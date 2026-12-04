@@ -14,6 +14,31 @@ mod pointer_drag;
 mod rehover;
 mod window_and_blit;
 
+/// A fresh folder under the system's temporary folder, named for `prefix`,
+/// the process and the time, removed with all it holds when dropped.
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    #[track_caller]
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn test_app(session: Session) -> App {
     let last_screen = session.screen_kind();
     let last_lot_generation = match &session {

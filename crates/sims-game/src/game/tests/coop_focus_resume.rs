@@ -481,23 +481,16 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(232);
-        let host_tx = mesh.add_node("mem://r24-c4-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r24-c4-peer");
         let manifest = ManifestDigest([0xCC; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
-            manifest,
-            CoopStartOptions::default(),
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r24-c4-host", "mem://r24-c4-peer"],
             manifest,
             "Peer",
-        )
-        .expect("peer join");
+            CoopStartOptions::default(),
+        );
         for _ in 0..25 {
             let _ = mesh.step_n(6);
             let _ = host.coop_pump(true, true).expect("host");
@@ -877,27 +870,16 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             .find(|(_, o)| o.guid == 0x7F00_0030)
             .expect("open-pack phone")
             .0;
-        let saved = host.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        if let Some(obj) = world.objects.get_mut(&phone) {
-            obj.set_flags(1, false);
-        }
-        world.dialogs.records.push(sims_sim::Dialog {
-            caller: phone,
-            operands: [0, 0, 2, 0, 0, 1, 0, 0],
-            status: 0,
+        splice_world(&mut host, |world| {
+            if let Some(obj) = world.objects.get_mut(&phone) {
+                obj.set_flags(1, false);
+            }
+            world.dialogs.records.push(sims_sim::Dialog {
+                caller: phone,
+                operands: [0, 0, 2, 0, 0, 1, 0, 0],
+                status: 0,
+            });
         });
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        host.lot
-            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
 
         let mesh = MemoryMesh::new(235 + u64::from(test_mode == Mode::Options));
         let host_tx = mesh.add_node("mem://r28-c8-host");
@@ -985,46 +967,28 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             .find(|(_, o)| o.guid == 0x7F00_0030)
             .expect("open-pack phone")
             .0;
-        let saved = host.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        if let Some(obj) = world.objects.get_mut(&phone) {
-            obj.set_flags(1, false);
-        }
-        world.dialogs.records.push(sims_sim::Dialog {
-            caller: phone,
-            operands: [0, 0, 2, 0, 0, 1, 0, 0],
-            status: 0,
+        splice_world(&mut host, |world| {
+            if let Some(obj) = world.objects.get_mut(&phone) {
+                obj.set_flags(1, false);
+            }
+            world.dialogs.records.push(sims_sim::Dialog {
+                caller: phone,
+                operands: [0, 0, 2, 0, 0, 1, 0, 0],
+                status: 0,
+            });
         });
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        host.lot
-            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
 
         let mesh = MemoryMesh::new(237 + u64::from(decline_first));
-        let host_tx = mesh.add_node("mem://r30-c9-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r30-c9-peer");
         let manifest = ManifestDigest([0xD1; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
-            manifest,
-            CoopStartOptions::default(),
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r30-c9-host", "mem://r30-c9-peer"],
             manifest,
             "Peer",
-        )
-        .expect("peer join");
+            CoopStartOptions::default(),
+        );
         for _ in 0..25 {
             let _ = mesh.step_n(6);
             let _ = host.coop_pump(true, true).expect("host tick");

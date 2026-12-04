@@ -4,9 +4,7 @@ use super::*;
 
 /// A game with the Downtown picker open over the open pack's lot.
 fn game_with_picker() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let world = game.lot.world().clone();
     game.preview_special_panel(SpecialPanelRequest::DowntownLotPicker, &world);
     assert!(game.destination_picker_open());

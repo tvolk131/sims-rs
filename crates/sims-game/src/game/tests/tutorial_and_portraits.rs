@@ -151,9 +151,7 @@ fn phone_book_eligibility_is_family_kind_and_caller_only() {
 #[test]
 fn the_tutorial_marker_follows_highlights_and_hides_for_clears_modals_and_escape() {
     use sims_ui::tutorial::{FRAME_US, cell_at};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.advance_while(1_000_000, 0, |_| true);
     let zoom_in = MarkerTarget::Button(sims_ui::hud::id::ZOOM_IN as i16);
@@ -299,9 +297,7 @@ fn portrait_help(game: &Game) -> Option<u16> {
 
 #[test]
 fn a_portraits_tip_opens_once_the_delay_after_a_press_is_over() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.advance_while(1_000_000, 0, |_| true);
     game.render();
@@ -372,9 +368,7 @@ fn a_portraits_tip_opens_once_the_delay_after_a_press_is_over() {
 
 #[test]
 fn a_portraits_tip_times_from_the_first_clock_after_the_press_with_or_without_a_hover() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.advance_while(1_000_000, 0, |_| true);
     game.hud.controls.options.play.quick_tips = false;
@@ -399,9 +393,7 @@ fn a_portraits_tip_times_from_the_first_clock_after_the_press_with_or_without_a_
 
 #[test]
 fn a_swap_queued_between_portraits_is_dropped_back_on_the_shown_one() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.render();
     let portraits: Vec<(u16, [i32; 2])> = game
@@ -435,9 +427,7 @@ fn a_swap_queued_between_portraits_is_dropped_back_on_the_shown_one() {
 
 #[test]
 fn enter_and_a_portrait_right_press_toggle_the_follow_and_scrolling_ends_it() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.render();
     let selected = game.local_selected_sim().expect("a selected Sim");

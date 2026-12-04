@@ -2,19 +2,19 @@
 //! running against real [`Game`] instances (open-pack for CI + install-backed
 //! travel fence test when `SIMS_INSTALL` is set).
 
+use crate::common::patch_world;
 use crate::common::{TempDir, install_root};
+use crate::common::{object_id, open_pack_game};
 use sims_game::coop::{CoopStartOptions, CoopTransport};
 use sims_game::game::{Game, Options, goth_house};
 use sims_game::neighborhood::NeighborhoodShell;
-use sims_game::open_pack::discover_open_pack_dir;
 use sims_net::{
     BuyBuildEdit, CameraRotation, Command as NetCommand, ManifestDigest, MemoryMesh, SessionConfig,
     Transport,
 };
-use sims_sim::{Dialog, World};
+use sims_sim::Dialog;
 use sims_ui::command::{Command as UiCommand, Mode, OptionsAction};
 use sims_vm::boot::Frames;
-use sims_vm::boot::save::Saved;
 use sims_vm::travel::{TravelParty, TravelRequest, TravelTransport, VacationAccommodation};
 
 const PHONE: u32 = 0x7F00_0030;
@@ -22,42 +22,6 @@ const LAMP: u32 = 0x7F00_0040;
 const NEW: u8 = 0;
 const YES_NO: u8 = 1;
 const TEXT: u8 = 2;
-
-fn open_pack_game() -> Game {
-    let pack = discover_open_pack_dir().expect("workspace open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    assert_eq!(game.run(1), 1);
-    game
-}
-
-fn find_object(game: &Game, guid: u32) -> u16 {
-    *game
-        .lot()
-        .world()
-        .objects
-        .iter()
-        .find(|(_, o)| o.guid == guid)
-        .unwrap_or_else(|| panic!("no object {guid:#x}"))
-        .0
-}
-
-fn patch_world(game: &mut Game, edit: impl FnOnce(&mut World)) {
-    let lot = game.lot_mut();
-    let saved = lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world comes first");
-    let mut world = saved.world().clone();
-    edit(&mut world);
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    lot.restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
-}
 
 fn find_ui_command_point(game: &Game, target: &UiCommand) -> [i32; 2] {
     let item = game
@@ -210,7 +174,7 @@ fn rapid_toggle_pause_and_remote_free_will_sync_end_to_end() {
 #[test]
 fn three_player_failover_with_distinct_camera_rotations_and_open_blocking_dialog() {
     let mut p1 = open_pack_game();
-    let phone = find_object(&p1, PHONE);
+    let phone = object_id(&p1, PHONE);
     patch_world(&mut p1, |w| {
         w.dialogs.records.push(Dialog {
             caller: phone,
@@ -370,7 +334,7 @@ fn three_player_failover_with_distinct_camera_rotations_and_open_blocking_dialog
 #[test]
 fn teardown_recovers_hidden_modal_and_fences_tick0_peer_saves_and_quit() {
     let mut host = open_pack_game();
-    let phone = find_object(&host, PHONE);
+    let phone = object_id(&host, PHONE);
     patch_world(&mut host, |w| {
         w.dialogs.records.push(Dialog {
             caller: phone,
@@ -509,7 +473,7 @@ fn teardown_recovers_hidden_modal_and_fences_tick0_peer_saves_and_quit() {
 fn remote_sell_clears_peer_held_coop_buy_preview() {
     let mut host = open_pack_game();
     let mut peer = open_pack_game();
-    let lamp = find_object(&host, LAMP);
+    let lamp = object_id(&host, LAMP);
     patch_world(&mut host, |w| {
         if let Some(o) = w.objects.get_mut(&lamp) {
             if o.data.len() <= 62 {

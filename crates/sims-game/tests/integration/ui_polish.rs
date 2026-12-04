@@ -10,6 +10,7 @@
 //! - Smooth camera pan interpolation on portrait re-click / double-click in `Game` without
 //!   altering static `clock_us == 0` headless/ratchet frames.
 
+use crate::common::find_lot_hit_point;
 use crate::common::{TempDir, install_root as install};
 use sims_game::game::{CAMERA_PAN_DURATION_US, goth_house};
 use sims_game::hud::DialogKey;
@@ -26,22 +27,6 @@ fn temp_redb(tag: &str) -> (TempDir, PathBuf) {
     let dir = TempDir::new(&format!("sims-game-ui-polish-{tag}"));
     let redb = dir.join("saves.redb");
     (dir, redb)
-}
-
-fn find_lot_hit_point(shell: &NeighborhoodShell, lot_id: u16) -> Option<[i32; 2]> {
-    let viewport = [800u32, 600u32];
-    let map = shell.map();
-    let lot = map.lot(lot_id)?;
-    let [left, top, right, bottom] = map.lot_screen_rect(lot, viewport);
-    let y_start = top.max(sims_ui::neighborhood::BAR_HEIGHT + 2);
-    for y in (y_start..bottom.min(600)).step_by(2) {
-        for x in (left.max(0)..right.min(800)).step_by(2) {
-            if map.hit_test(viewport, [x, y]) == Some(lot_id) {
-                return Some([x, y]);
-            }
-        }
-    }
-    None
 }
 
 fn has_maroon_top_bar(game: &Game) -> bool {

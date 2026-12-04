@@ -3,10 +3,10 @@
 //! radios, end to end through the shell. Both are local drawing settings:
 //! neither touches the world, its hash or what a co-op peer sees.
 
-use crate::common::{TempDir, goth_options, install_root};
+use crate::common::{TempDir, goth_options, install_root, start_coop_pair};
 use sims_game::Game;
-use sims_game::coop::{CoopStartOptions, CoopTransport};
-use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
+use sims_game::coop::CoopStartOptions;
+use sims_net::{ManifestDigest, MemoryMesh, SessionConfig};
 use sims_people::tint::MeshDetail;
 use sims_ui::command::{Command, DetailLevel, Mode, OptionsRadio, OptionsTab};
 use std::path::Path;
@@ -254,13 +254,14 @@ fn detail_options_are_local_to_each_coop_player() {
     assert!(!peer_people.is_empty(), "an untinted model keeps Low");
 
     let mesh = MemoryMesh::new(7);
-    let host_tx = mesh.add_node("mem://host");
-    let host_addr = host_tx.local_address().clone();
-    let peer_tx = mesh.add_node("mem://peer");
     let manifest = ManifestDigest([0x5A; 32]);
-    host.coop_start_host_with_transport(
-        CoopTransport::memory(host_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://host", "mem://peer"],
         manifest,
+        "Peer",
         CoopStartOptions {
             player_name: "Host".into(),
             session_config: SessionConfig {
@@ -270,15 +271,7 @@ fn detail_options_are_local_to_each_coop_player() {
             prime_tick_on_start: true,
             ..CoopStartOptions::default()
         },
-    )
-    .expect("host start");
-    peer.coop_start_join_with_transport(
-        CoopTransport::memory(peer_tx),
-        host_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("peer join");
+    );
     let pump = |host: &mut Game, peer: &mut Game| {
         for _ in 0..2 {
             let _ = mesh.step_n(4);

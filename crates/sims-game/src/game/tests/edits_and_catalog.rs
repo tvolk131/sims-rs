@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn pointed_sim_follows_the_pointer_and_stays_lit_for_its_open_menu() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let person = game.lot.world().selected().expect("selected starter Sim");
     let target = game
         .lot
@@ -57,9 +55,7 @@ fn pointed_sim_follows_the_pointer_and_stays_lit_for_its_open_menu() {
 /// entry names, or a listing with no entries, leaves them.
 #[test]
 fn a_deletion_that_the_pie_menu_names_closes_it() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let person = game.lot.world().selected().expect("selected starter Sim");
     let target = game
         .lot
@@ -181,9 +177,7 @@ fn a_deletion_that_the_pie_menu_names_closes_it() {
 /// (`integration::coop` in sims-vm).
 #[test]
 fn a_deletion_by_an_edit_closes_the_pie_menu_that_names_it() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let person = game.lot.world().selected().expect("selected starter Sim");
     game.set_mode(Mode::Buy);
     let funds = sims_vm::available_funds(game.lot.world());
@@ -234,9 +228,7 @@ fn a_deletion_by_an_edit_closes_the_pie_menu_that_names_it() {
 fn terrain_commit_undo_and_redo_rebuild_cutaway_masks_at_the_current_zoom() {
     use sims_render::Zoom;
 
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.set_mode(Mode::Build);
     game.select_build_tool(BuildTool::Terrain);
     let world = game.lot.world();

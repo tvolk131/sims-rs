@@ -9,9 +9,7 @@ use super::*;
 use sims_ui::hud::Kind;
 
 fn open_pack_game() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.advance_while(1_000_000, 0, |_| true);
     game.render();
@@ -225,27 +223,16 @@ pub(super) fn show_non_modal_dialog(game: &mut Game) {
         .find(|(_, o)| o.guid == 0x7F00_0030)
         .expect("open-pack phone object")
         .0;
-    let saved = game.lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world first");
-    let mut world = saved.world().clone();
-    if let Some(obj) = world.objects.get_mut(&phone) {
-        obj.set_flags(1, false);
-    }
-    world.dialogs.records.push(sims_sim::Dialog {
-        caller: phone,
-        operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
-        status: 1,
+    splice_world(game, |world| {
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
+            status: 1,
+        });
     });
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    game.lot
-        .restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
     game.advance_while(1_000_000, 0, |_| true);
     game.render();
     assert!(game.hud.has_non_modal_dialog(), "a non-modal dialog shown");

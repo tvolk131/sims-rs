@@ -9,13 +9,6 @@ const PRESSED: [u8; 3] = [0, 255, 255];
 /// Hovered text (state 2, `+0xe4`).
 const HOVERED: [u8; 3] = [255, 255, 255];
 
-fn open() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    game
-}
-
 fn count(game: &Game, rect: sims_ui::frame::Rect, rgb: [u8; 3]) -> usize {
     let mut n = 0;
     for y in rect.y.max(0)..(rect.y + rect.height).min(game.canvas.height as i32) {
@@ -46,7 +39,7 @@ fn sign_rect(game: &Game) -> sims_ui::frame::Rect {
 /// held button draws pressed (0x5e3b40) and hovered again once let go.
 #[test]
 fn a_held_button_draws_the_label_under_it_pressed() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.hud.controls.panel = Some(sims_ui::command::Panel::Personality);
     game.render();
     let rect = sign_rect(&game);
@@ -90,7 +83,7 @@ fn a_held_button_draws_the_label_under_it_pressed() {
 /// press panel tabs without letting go, draw as before.
 #[test]
 fn a_button_held_elsewhere_changes_no_label() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.hud.controls.panel = Some(sims_ui::command::Panel::Personality);
     game.render();
     let rect = sign_rect(&game);
@@ -120,7 +113,7 @@ fn a_button_held_elsewhere_changes_no_label() {
 #[test]
 fn the_pet_picture_is_made_at_the_dialogs_view_size() {
     use sims_ui::shop::{CHOICE_VIEW, ChoiceDialog, ShopSnapshot};
-    let mut game = open();
+    let mut game = open_pack_800x600();
     for (choice, size) in [
         (ChoiceDialog::Pet, [246, 193]),
         (ChoiceDialog::Clothing, CHOICE_VIEW),
@@ -144,7 +137,7 @@ fn the_pet_picture_is_made_at_the_dialogs_view_size() {
 #[test]
 fn the_pet_dialog_is_measured_when_it_opens() {
     use sims_ui::shop::{ChoiceDialog, ChoiceMetrics, ShopPickerDialog, ShopSnapshot};
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.shop_snapshot = Some(ShopSnapshot {
         choice: Some(ChoiceDialog::Pet),
         ..ShopSnapshot::default()
@@ -175,7 +168,7 @@ fn the_pet_dialog_is_measured_when_it_opens() {
 /// (only language 0x13 lifts them, 0x5213aa).
 #[test]
 fn the_hud_runs_in_us_english() {
-    let game = open();
+    let game = open_pack_800x600();
     assert_eq!(game.hud.language(), sims_content::ui_graphics::US_ENGLISH);
     assert_eq!(sims_ui::hud::personality_lift(game.hud.language()), 0);
 }
@@ -189,7 +182,7 @@ fn residents(game: &Game) -> Vec<u16> {
 /// another Sim selects it, and the next pass's follow shows its panel.
 #[test]
 fn a_click_on_the_selected_sim_centres_on_it() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     let people = residents(&game);
     assert!(people.len() >= 2, "the open pack's household has two Sims");
     game.render();
@@ -214,7 +207,7 @@ fn a_click_on_the_selected_sim_centres_on_it() {
 /// the select's signal 0xe4 kept it in the panel's cache (0x4ce9bf).
 #[test]
 fn space_and_n_select_the_next_sim() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     let people = residents(&game);
     assert!(people.len() >= 2);
     game.render();
@@ -256,7 +249,7 @@ fn space_and_n_select_the_next_sim() {
 /// a panel closed while the Sim stays selected opens again by itself.
 #[test]
 fn a_closed_panel_opens_needs_again_on_the_next_pass() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.render();
     assert!(game.lot.world().selected().is_some());
     assert!(game.hud.controls.panel.is_some());
@@ -271,7 +264,7 @@ fn a_closed_panel_opens_needs_again_on_the_next_pass() {
 /// Outside Live Mode the Live tool takes no keys.
 #[test]
 fn n_does_nothing_outside_live_mode() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.render();
     let first = game.lot.world().selected();
     game.set_mode(Mode::Buy);
@@ -285,7 +278,7 @@ fn n_does_nothing_outside_live_mode() {
 /// pressed.
 #[test]
 fn a_release_redraws_the_label_it_let_go() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.hud.controls.panel = Some(sims_ui::command::Panel::Personality);
     game.render();
     let rect = sign_rect(&game);
@@ -303,7 +296,7 @@ fn a_release_redraws_the_label_it_let_go() {
 /// old lot, so no label of the new one draws pressed.
 #[test]
 fn the_hud_forgets_a_held_button_with_the_lot() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.hud.controls.pointer_down = Some([10, 10]);
     game.hud.forget();
     assert_eq!(game.hud.controls.pointer_down, None);

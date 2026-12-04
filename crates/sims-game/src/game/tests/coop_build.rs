@@ -4,8 +4,6 @@ use super::*;
 
 #[test]
 fn coop_build_commit_enforces_horizontal_walls_split_floors_and_shift_wallpaper() {
-    use sims_net::Transport;
-
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open host");
     let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open peer");
@@ -38,27 +36,20 @@ fn coop_build_commit_enforces_horizontal_walls_split_floors_and_shift_wallpaper(
     assert!(init_diag.valid);
     assert!(host.lot.build_commit_wall(&init_diag).unwrap());
     let mesh = sims_net::MemoryMesh::new(4301);
-    let h_tx = mesh.add_node("mem://build-coop-host");
-    let h_addr = h_tx.local_address().clone();
-    let p_tx = mesh.add_node("mem://build-coop-peer");
     let manifest = sims_net::ManifestDigest([0x44; 32]);
-    host.coop_start_host_with_transport(
-        crate::coop::CoopTransport::memory(h_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://build-coop-host", "mem://build-coop-peer"],
         manifest,
+        "Peer",
         crate::coop::CoopStartOptions {
             player_name: "Host".into(),
             prime_tick_on_start: true,
             ..crate::coop::CoopStartOptions::default()
         },
-    )
-    .expect("start host");
-    peer.coop_start_join_with_transport(
-        crate::coop::CoopTransport::memory(p_tx),
-        h_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("start peer");
+    );
     for _ in 0..40 {
         let _ = mesh.step_n(4);
         let need_host_tick = peer.coop.session().is_none_or(|s| s.players.len() < 2);

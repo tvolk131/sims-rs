@@ -6,9 +6,7 @@ use super::*;
 /// `rotation` and moved so that a screen point unprojects to exactly lot
 /// point `fine` (level 1); that point.
 fn wall_tool_at(rotation: u8, fine: [i32; 2], coop: bool) -> (Game, [i32; 2]) {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     let mesh = sims_net::MemoryMesh::new(2_008);
     if coop {

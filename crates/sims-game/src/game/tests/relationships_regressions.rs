@@ -12,9 +12,7 @@ fn relationships_and_interests_round1_regressions_sync_selection_clamping_modal_
     use sims_ui::hud::Kind;
     use sims_vm::SoundEvent;
 
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
 
     let first = game.lot.world().selected().expect("selected Sim");
@@ -57,24 +55,7 @@ fn relationships_and_interests_round1_regressions_sync_selection_clamping_modal_
     let sync_traits = [500, 400, 800, 500, 300];
     let surname_traits = [800, 300, 300, 500, 600];
 
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
-    }
-
-    patch_world(&mut game, |world| {
+    splice_world(&mut game, |world| {
         if let Some(p) = world
             .objects
             .get_mut(&first)
@@ -360,7 +341,7 @@ fn relationships_and_interests_round1_regressions_sync_selection_clamping_modal_
     game.render();
 
     // 4. Real portrait press (`Command::Select`) without hover dismissal refreshes synchronously BEFORE render!
-    patch_world(&mut game, |world| {
+    splice_world(&mut game, |world| {
         world
             .neighbors
             .slots
@@ -410,7 +391,7 @@ fn relationships_and_interests_round1_regressions_sync_selection_clamping_modal_
     // 5. `DoModal` hold (`set_shell_modal(true)`): background world selection change
     //    keeps old balloon text, leaves `data[70] == 0`, and plays no dismissal whoosh until resume.
     assert!(game.select_next_sim()); // back to `first`
-    patch_world(&mut game, |world| {
+    splice_world(&mut game, |world| {
         world
             .neighbors
             .slots
@@ -537,7 +518,7 @@ fn relationships_and_interests_round1_regressions_sync_selection_clamping_modal_
     game.render();
 
     // Switch adult -> pet (`second` becomes dog `data[65] = 2`): leaves Interests and dismisses with whoosh.
-    patch_world(&mut game, |world| {
+    splice_world(&mut game, |world| {
         if let Some(p) = world
             .objects
             .get_mut(&second)
@@ -563,9 +544,7 @@ fn relationships_round2_regressions_stale_page_press_modal_resize_missing_slot_a
     use sims_ui::hud::Kind;
     use sims_vm::SoundEvent;
 
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
 
     let first = game.lot.world().selected().expect("selected Sim");
@@ -582,24 +561,7 @@ fn relationships_round2_regressions_stale_page_press_modal_resize_missing_slot_a
 
     let guids: Vec<u32> = (0u32..20).map(|i| 0x7F00_B000 + i).collect();
 
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
-    }
-
-    patch_world(&mut game, |world| {
+    splice_world(&mut game, |world| {
         if let Some(p) = world
             .objects
             .get_mut(&first)

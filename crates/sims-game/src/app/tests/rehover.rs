@@ -46,20 +46,7 @@ fn a_switch_under_a_still_pointer_hovers_again_on_the_next_tick() {
     let Some(install) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
         return;
     };
-    struct TempDirGuard(PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let dir = TempDirGuard(std::env::temp_dir().join(format!(
-        "sims-game-rehover-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    )));
-    std::fs::create_dir_all(&dir.0).expect("create temp dir");
+    let dir = TempDirGuard::new("sims-game-rehover-test");
     let mut shell = NeighborhoodShell::open(
         install,
         dir.0.join("saves.redb"),

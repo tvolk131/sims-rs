@@ -4,8 +4,8 @@ use super::*;
 
 #[test]
 fn coop_focus_pause_snapshot_cutoff_retains_newer_and_prunes_ignored_submissions() {
-    use crate::coop::{CoopStartOptions, CoopTransport};
-    use sims_net::{CameraRotation, Command, ManifestDigest, MemoryMesh, SessionConfig, Transport};
+    use crate::coop::CoopStartOptions;
+    use sims_net::{CameraRotation, Command, ManifestDigest, MemoryMesh, SessionConfig};
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
 
@@ -24,13 +24,14 @@ fn coop_focus_pause_snapshot_cutoff_retains_newer_and_prunes_ignored_submissions
         assert_eq!(peer.run(1), 1);
 
         let mesh = MemoryMesh::new(53);
-        let host_tx = mesh.add_node("mem://host-r7-retain");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://peer-r7-retain");
         let manifest = ManifestDigest([0x79; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://host-r7-retain", "mem://peer-r7-retain"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -40,15 +41,7 @@ fn coop_focus_pause_snapshot_cutoff_retains_newer_and_prunes_ignored_submissions
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -152,13 +145,14 @@ fn coop_focus_pause_snapshot_cutoff_retains_newer_and_prunes_ignored_submissions
         assert_eq!(peer.run(1), 1);
 
         let mesh = MemoryMesh::new(59);
-        let host_tx = mesh.add_node("mem://host-r7-prune");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://peer-r7-prune");
         let manifest = ManifestDigest([0x7A; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://host-r7-prune", "mem://peer-r7-prune"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -168,15 +162,7 @@ fn coop_focus_pause_snapshot_cutoff_retains_newer_and_prunes_ignored_submissions
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -434,13 +420,14 @@ fn coop_focus_pause_r8_failover_refocus_and_sync_dropped_acquire() {
         assert_eq!(peer.run(1), 1);
 
         let mesh = MemoryMesh::new(82);
-        let host_tx = mesh.add_node("mem://r8-sync-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r8-sync-peer");
         let manifest = ManifestDigest([0x82; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r8-sync-host", "mem://r8-sync-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -449,15 +436,7 @@ fn coop_focus_pause_r8_failover_refocus_and_sync_dropped_acquire() {
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         for _ in 0..25 {
             let _ = mesh.step_n(4);

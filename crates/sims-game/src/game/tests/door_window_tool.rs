@@ -4,13 +4,6 @@
 
 use super::*;
 
-fn open_pack() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    game
-}
-
 fn flag(game: &mut Game) -> bool {
     game.render();
     game.view.camera.focus.door_or_window_tool
@@ -18,7 +11,7 @@ fn flag(game: &mut Game) -> bool {
 
 #[test]
 fn the_flag_is_set_in_build_mode_with_the_door_or_window_tool_only() {
-    let mut game = open_pack();
+    let mut game = open_pack_800x600();
     assert!(!flag(&mut game), "Live Mode");
     game.set_mode(Mode::Build);
     for (tool, on) in [
@@ -45,7 +38,7 @@ fn the_flag_is_set_in_build_mode_with_the_door_or_window_tool_only() {
 
 #[test]
 fn choosing_the_door_or_window_tool_leaves_the_roof_view_for_walls_up() {
-    let mut game = open_pack();
+    let mut game = open_pack_800x600();
     game.set_mode(Mode::Build);
     // Other tools keep the Roof view.
     game.set_roof_view(true);

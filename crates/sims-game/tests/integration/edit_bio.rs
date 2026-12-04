@@ -1,3 +1,4 @@
+use crate::common::rect_center;
 use crate::common::{TempDir, goth_options, install_root};
 use sims_formats::{behavior::ObjectDefinition, iff::Iff, strings::StringTable};
 use sims_game::{
@@ -7,14 +8,10 @@ use sims_game::{
     neighborhood::NeighborhoodShell,
 };
 use sims_net::{ManifestDigest, MemoryMesh, Transport};
-use sims_ui::{command::Command, frame::Rect, hud::Kind};
+use sims_ui::{command::Command, hud::Kind};
 
 const SCREEN: [i32; 2] = [800, 600];
 const BIO: &str = "Bio one.\nSecond line.";
-
-fn center(rect: Rect) -> [i32; 2] {
-    [rect.x + rect.width / 2, rect.y + rect.height / 2]
-}
 
 fn another_portrait(game: &mut Game) -> (u16, u32, [i32; 2]) {
     game.resize(SCREEN);
@@ -25,7 +22,7 @@ fn another_portrait(game: &mut Game) -> (u16, u32, [i32; 2]) {
         .find_map(|item| match item.command {
             Some(Command::Select { sim }) if Some(sim) != selected => {
                 let guid = game.lot().world().objects.get(&sim)?.guid;
-                Some((sim, guid, center(item.rect)))
+                Some((sim, guid, rect_center(item.rect)))
             }
             _ => None,
         })
@@ -41,7 +38,7 @@ fn ctrl_click(game: &mut Game, point: [i32; 2]) {
 
 fn button(game: &Game, index: usize) -> [i32; 2] {
     let (_, editor) = game.edit_bio_dialog().unwrap();
-    center(editor.layout(SCREEN).buttons[index])
+    rect_center(editor.layout(SCREEN).buttons[index])
 }
 
 fn catalog_pair(game: &NeighborhoodShell, guid: u32) -> (String, String) {

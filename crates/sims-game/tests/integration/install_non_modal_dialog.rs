@@ -17,11 +17,10 @@
 //!
 //! Skipped without `SIMS_INSTALL`.
 
+use crate::common::patch_world;
 use crate::common::{TempDir, goth_options, install_root};
 use sims_game::{Game, Options};
-use sims_sim::World;
 use sims_ui::dialog_timer::AUTO_ANSWER_US;
-use sims_vm::boot::save::Saved;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
@@ -40,24 +39,6 @@ const NON_MODAL: u8 = 0x80;
 const MESSAGE: u8 = 4;
 const ONE_BUTTON: u8 = 0;
 
-/// Changes the lot's world as `edit` does, through a save and a restore.
-fn patch(game: &mut Game, edit: impl FnOnce(&mut World)) {
-    let lot = game.lot_mut();
-    let saved = lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("the world comes first");
-    let mut world = saved.world().clone();
-    edit(&mut world);
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    lot.restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
-}
-
 /// The suite's default install house, in play mode, with the help object's
 /// first dialog answered by a press of its last button, and the help
 /// object then sent into [`ASKS_AND_WAITS`]. Returns the game and the help
@@ -75,7 +56,7 @@ fn asking() -> Option<(Game, u16)> {
     let helper = game.asking().expect("the first dialog").shown.object;
     press_last_button(&mut game);
     assert!(game.asking().is_none());
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         let object = world.objects.get_mut(&helper).expect("the help object");
         let mut frame = object.stack[0].clone();
         frame.tree = ASKS_AND_WAITS;
@@ -200,7 +181,7 @@ fn the_40_s_timer_answers_an_install_objects_one_button_non_modal_dialog() {
     assert_eq!(game.run(1), 1);
     // The record made a one-button dialog, as the tutorial object's are,
     // and shown again: its timer runs.
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         for r in &mut world.dialogs.records {
             if r.caller == helper && r.operands[7] & NON_MODAL != 0 {
                 r.operands[5] = ONE_BUTTON;

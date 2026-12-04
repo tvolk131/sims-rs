@@ -305,27 +305,20 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
     let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open host");
     let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open peer");
     let mesh2 = sims_net::MemoryMesh::new(4243);
-    let h_tx = mesh2.add_node("mem://mode-race-host");
-    let h_addr = h_tx.local_address().clone();
-    let p_tx = mesh2.add_node("mem://mode-race-peer");
     let manifest = sims_net::ManifestDigest([0x22; 32]);
-    host.coop_start_host_with_transport(
-        crate::coop::CoopTransport::memory(h_tx),
+    start_coop_pair(
+        &mesh2,
+        &mut host,
+        &mut peer,
+        ["mem://mode-race-host", "mem://mode-race-peer"],
         manifest,
+        "Peer",
         crate::coop::CoopStartOptions {
             player_name: "Host".into(),
             prime_tick_on_start: true,
             ..crate::coop::CoopStartOptions::default()
         },
-    )
-    .expect("start host");
-    peer.coop_start_join_with_transport(
-        crate::coop::CoopTransport::memory(p_tx),
-        h_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("start peer");
+    );
     for _ in 0..40 {
         let _ = mesh2.step_n(4);
         let need_host_tick = peer.coop.session().is_none_or(|s| s.players.len() < 2);
@@ -899,9 +892,7 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
 
 #[test]
 fn coop_build_mode_sell_succeeds_and_non_deletable_keeps_preview() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
     let candidate_ids: Vec<u16> = game
         .lot

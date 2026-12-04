@@ -2,44 +2,15 @@
 //! closed by OK, Escape or Enter, and read-only on the world.
 
 use crate::common::{goth_options, install_root};
+use crate::common::{panel_button, pause_cell, rect_center};
 use sims_game::Game;
 use sims_game::hud::DialogKey;
 use sims_game::open_pack::discover_open_pack_dir;
 use sims_ui::command::{Command, Mode};
-use sims_ui::frame::Rect;
-use sims_ui::hud::Kind;
 use sims_vm::SoundEvent;
 use sims_vm::boot::Frames;
 
 const SIZE: [i32; 2] = [800, 600];
-
-fn center(rect: Rect) -> [i32; 2] {
-    [rect.x + rect.width / 2, rect.y + rect.height / 2]
-}
-
-fn button(game: &Game, command: Command) -> [i32; 2] {
-    center(
-        game.panel()
-            .iter()
-            .find(|item| item.command.as_ref() == Some(&command))
-            .unwrap()
-            .rect,
-    )
-}
-
-/// The pause button's `(paused, lit)` cell.
-fn pause(game: &Game) -> (bool, bool) {
-    match game
-        .panel()
-        .iter()
-        .find(|item| item.command == Some(Command::TogglePause))
-        .unwrap()
-        .kind
-    {
-        Kind::Pause { paused, lit } => (paused, lit),
-        _ => unreachable!(),
-    }
-}
 
 fn played(sounds: &[SoundEvent]) -> Vec<String> {
     sounds
@@ -58,8 +29,8 @@ fn budget_opens_from_the_funds_box_holds_ticks_and_closes_three_ways() {
     game.resize(SIZE);
     assert!(game.lot().residential());
     let corner = game.render().color[2 * SIZE[0] as usize + 2];
-    let funds = button(&game, Command::OpenBudget);
-    let build_button = button(&game, Command::SetMode(Mode::Build));
+    let funds = panel_button(&game, Command::OpenBudget);
+    let build_button = panel_button(&game, Command::SetMode(Mode::Build));
     let ticks = game.lot().ticks();
     let speed = game.speed();
     let world = game.lot().world().hash();
@@ -78,7 +49,7 @@ fn budget_opens_from_the_funds_box_holds_ticks_and_closes_three_ways() {
         // The game around the dialog is drawn as it was, not dimmed.
         assert_eq!(canvas.color[2 * SIZE[0] as usize + 2], corner);
         // 0x4d3d98(1): the pause button is held while it is open.
-        assert_eq!(pause(&game), (true, true));
+        assert_eq!(pause_cell(&game), (true, true));
         // The dialog holds the lot: presses behind it, the wheel and time
         // do nothing.
         game.press(build_button);
@@ -90,7 +61,7 @@ fn budget_opens_from_the_funds_box_holds_ticks_and_closes_three_ways() {
         assert_eq!(game.lot().ticks(), ticks);
         // A press on a row, or outside the dialog, neither closes it nor
         // clicks.
-        for point in [center(layout.rows[3]), [2, 2]] {
+        for point in [rect_center(layout.rows[3]), [2, 2]] {
             game.press(point);
             game.release(point);
             assert!(game.budget_open());
@@ -98,7 +69,7 @@ fn budget_opens_from_the_funds_box_holds_ticks_and_closes_three_ways() {
         assert!(game.take_sounds().is_empty());
         match close {
             0 => {
-                let ok = center(layout.close);
+                let ok = rect_center(layout.close);
                 // The OK button clicks on the press; dragged off and let go,
                 // it stays open; pressed and let go on it, it closes.
                 assert!(game.press(ok).redraw);
@@ -117,7 +88,7 @@ fn budget_opens_from_the_funds_box_holds_ticks_and_closes_three_ways() {
         assert!(!game.budget_open());
         assert!(!game.has_dialog());
         game.render();
-        assert_eq!(pause(&game), (false, false));
+        assert_eq!(pause_cell(&game), (false, false));
         assert_eq!(game.speed(), speed);
     }
     // Opening and closing changed nothing in the simulation.
@@ -138,7 +109,7 @@ fn budget_shows_the_installs_rows_and_the_worlds_figures() {
     let world = game.lot().world().hash();
     let funds = game.lot().world().budget.funds;
     let days = game.lot().world().globals[28];
-    let funds_box = button(&game, Command::OpenBudget);
+    let funds_box = panel_button(&game, Command::OpenBudget);
     assert!(game.press(funds_box).redraw);
     game.release(funds_box);
     let dialog = game.budget_dialog().expect("the Budget dialog");
@@ -198,7 +169,7 @@ fn budget_net_worth_counts_an_object_bought_just_before() {
     game.resize(SIZE);
     game.render();
     assert_eq!(game.run(60), 60);
-    let funds_box = button(&game, Command::OpenBudget);
+    let funds_box = panel_button(&game, Command::OpenBudget);
     let open = |game: &mut Game| {
         game.press(funds_box);
         game.release(funds_box);
@@ -223,7 +194,7 @@ fn budget_net_worth_counts_an_object_bought_just_before() {
     game.hover(spot);
     game.press(spot);
     game.release(spot);
-    let live = button(&game, Command::SetMode(Mode::Live));
+    let live = panel_button(&game, Command::SetMode(Mode::Live));
     game.press(live);
     game.release(live);
     assert_eq!(game.mode(), Mode::Live);

@@ -10,16 +10,9 @@ fn zoom_global(game: &Game) -> i16 {
     game.lot.world().globals[2]
 }
 
-fn open_pack() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    game
-}
-
 #[test]
 fn a_house_load_writes_the_zoom_shown_even_when_it_is_unchanged() {
-    let mut game = open_pack();
+    let mut game = open_pack_800x600();
     // The house opens at the far zoom (`View::new`), and the load writes it.
     assert_eq!(game.view.camera.zoom, Zoom::Far);
     assert_eq!(zoom_global(&game), 1);
@@ -46,7 +39,7 @@ fn a_house_load_writes_the_zoom_shown_even_when_it_is_unchanged() {
 
 #[test]
 fn each_zoom_that_changes_writes_the_new_zoom_and_no_other_move_does() {
-    let mut game = open_pack();
+    let mut game = open_pack_800x600();
     // A value no zoom gives shows which moves wrote the global.
     let sentinel = |game: &mut Game| game.lot.set_zoom_global(7);
 
@@ -95,33 +88,24 @@ fn coop_pair(
     prime: bool,
     before: impl Fn(&mut Game, &mut Game),
 ) -> (Game, Game, sims_net::MemoryMesh, u32) {
-    use sims_net::Transport;
-
-    let mut host = open_pack();
-    let mut peer = open_pack();
+    let mut host = open_pack_800x600();
+    let mut peer = open_pack_800x600();
     before(&mut host, &mut peer);
     let mesh = sims_net::MemoryMesh::new(seed);
-    let h_tx = mesh.add_node("mem://zoom-global-host");
-    let h_addr = h_tx.local_address().clone();
-    let p_tx = mesh.add_node("mem://zoom-global-peer");
     let manifest = sims_net::ManifestDigest([0x47; 32]);
-    host.coop_start_host_with_transport(
-        crate::coop::CoopTransport::memory(h_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://zoom-global-host", "mem://zoom-global-peer"],
         manifest,
+        "Peer",
         crate::coop::CoopStartOptions {
             player_name: "Host".into(),
             prime_tick_on_start: prime,
             ..crate::coop::CoopStartOptions::default()
         },
-    )
-    .expect("start host");
-    peer.coop_start_join_with_transport(
-        crate::coop::CoopTransport::memory(p_tx),
-        h_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("start peer");
+    );
     let mut snapshots = 0;
     for _ in 0..40 {
         snapshots += pump(&mesh, &mut host, &mut peer, prime);
@@ -243,7 +227,7 @@ fn a_start_refused_during_a_session_leaves_the_shared_global_alone() {
 fn a_co_op_start_left_before_it_connects_gives_the_global_back_to_the_camera() {
     use sims_net::Transport;
 
-    let mut game = open_pack();
+    let mut game = open_pack_800x600();
     assert!(game.apply(Move::ZoomIn));
     assert_eq!(zoom_global(&game), 2);
     let mesh = sims_net::MemoryMesh::new(4409);

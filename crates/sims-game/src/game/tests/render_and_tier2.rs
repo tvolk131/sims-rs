@@ -19,13 +19,6 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         .map(|(_, path)| path.clone())
         .expect("an occupied neighborhood house");
 
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        game.lot.restore(saved.with_world(world)).expect("restore");
-    }
-
     let mut game = Game::open(&Options {
         install: root,
         house,
@@ -395,13 +388,6 @@ fn full_view_censor_depth_shadow_mosaics_visible_sim_pixels_and_preserves_foregr
 fn keep_ui_effects_filters_headline_steps_and_tier2_restores_overheads_cleanly() {
     use sims_vm::{HeadlineIcon, UiEffectEvent};
 
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        game.lot.restore(saved.with_world(world)).expect("restore");
-    }
-
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut partial = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
     let mut reference = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
@@ -576,13 +562,6 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         .find(|&(&num, _)| neighborhood.family_in(num).is_some())
         .map(|(_, path)| path.clone())
         .expect("an occupied neighborhood house");
-
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        game.lot.restore(saved.with_world(world)).expect("restore");
-    }
 
     let opts = || Options {
         install: root.clone(),

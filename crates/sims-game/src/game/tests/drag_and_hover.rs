@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn right_drag_suppresses_live_hover_picking_and_restores_on_release() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.render();
 
     let ((obj_a, pt_a), (obj_b, pt_b)) = find_two_pickable_objects(&mut game);
@@ -82,9 +80,7 @@ fn right_drag_suppresses_live_hover_picking_and_restores_on_release() {
 
 #[test]
 fn right_drag_release_before_redraw_never_picks_stale_object_in_live_or_buy() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.render();
 
     let ((obj_a, pt_a), (obj_b, pt_b)) = find_two_pickable_objects(&mut game);
@@ -207,9 +203,7 @@ fn right_drag_release_before_redraw_never_picks_stale_object_in_live_or_buy() {
 
 #[test]
 fn right_drag_suppresses_buy_hover_and_cutaway_without_dropping_held_item() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.render();
 
     let ((obj_a, pt_a), (obj_b, pt_b)) = find_two_pickable_objects(&mut game);
@@ -341,9 +335,7 @@ fn right_drag_suppresses_buy_hover_and_cutaway_without_dropping_held_item() {
 
 #[test]
 fn right_drag_preserves_open_pie_menu_and_help_balloon_while_clearing_hud_hover() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.hud.controls.panel = Some(sims_ui::command::Panel::Personality);
     game.render();
 
@@ -418,9 +410,7 @@ fn right_drag_preserves_open_pie_menu_and_help_balloon_while_clearing_hud_hover(
 
 #[test]
 fn camera_drag_cancellation_leaves_no_stale_pointer_and_blocks_active_edge_scroll() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.hud.controls.options.play.edge_scrolling = true;
     game.render();
 
@@ -470,9 +460,7 @@ fn camera_drag_cancellation_leaves_no_stale_pointer_and_blocks_active_edge_scrol
 
 #[test]
 fn coop_overlay_and_hud_captures_block_lot_hover_and_camera_drag() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.render();
 
     let ((obj_a, pt_a), _) = find_two_pickable_objects(&mut game);
@@ -885,9 +873,7 @@ fn leave_and_help_topics_hover_track_overlay_and_clear_modal_hover() {
 /// behind it there. Nothing moving keeps no depth of its own.
 #[test]
 fn an_object_drawn_in_the_moving_pass_is_picked_as_when_it_is_still() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.clock_us = 1_000_000;
     game.render();
     assert_eq!(game.moving_depth.stored_pixels(), 0, "nothing moving");

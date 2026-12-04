@@ -21,13 +21,14 @@ fn coop_focus_pause_r12_locked_manual_unpause_same_tick_takeover_and_teardown() 
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(121);
-        let host_tx = mesh.add_node("mem://r12-lock-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r12-lock-peer");
         let manifest = ManifestDigest([0xC1; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r12-lock-host", "mem://r12-lock-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -36,15 +37,7 @@ fn coop_focus_pause_r12_locked_manual_unpause_same_tick_takeover_and_teardown() 
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -222,13 +215,14 @@ fn coop_focus_pause_r12_locked_manual_unpause_same_tick_takeover_and_teardown() 
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(123);
-        let host_tx = mesh.add_node("mem://r12-close-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r12-close-peer");
         let manifest = ManifestDigest([0xC3; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r12-close-host", "mem://r12-close-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -237,15 +231,7 @@ fn coop_focus_pause_r12_locked_manual_unpause_same_tick_takeover_and_teardown() 
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         for _ in 0..25 {
             let _ = mesh.step_n(6);
@@ -508,13 +494,14 @@ fn coop_focus_pause_r13_speed_lock_unlock_snapshot_manual_unpause_takeover_and_b
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(131);
-        let host_tx = mesh.add_node("mem://r13-c1-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r13-c1-peer");
         let manifest = ManifestDigest([0xD1; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r13-c1-host", "mem://r13-c1-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -524,15 +511,7 @@ fn coop_focus_pause_r13_speed_lock_unlock_snapshot_manual_unpause_takeover_and_b
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -587,13 +566,14 @@ fn coop_focus_pause_r13_speed_lock_unlock_snapshot_manual_unpause_takeover_and_b
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(132);
-        let host_tx = mesh.add_node("mem://r13-c2-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r13-c2-peer");
         let manifest = ManifestDigest([0xD2; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r13-c2-host", "mem://r13-c2-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -602,15 +582,7 @@ fn coop_focus_pause_r13_speed_lock_unlock_snapshot_manual_unpause_takeover_and_b
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -792,13 +764,14 @@ fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_tear
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(141);
-        let host_tx = mesh.add_node("mem://r14-c1-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r14-c1-peer");
         let manifest = ManifestDigest([0xE1; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r14-c1-host", "mem://r14-c1-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -807,15 +780,7 @@ fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_tear
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -954,13 +919,14 @@ fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_tear
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(143);
-        let host_tx = mesh.add_node("mem://r14-c3-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r14-c3-peer");
         let manifest = ManifestDigest([0xE5; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r14-c3-host", "mem://r14-c3-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -969,15 +935,7 @@ fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_tear
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -1026,8 +984,8 @@ fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_tear
 
 #[test]
 fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
-    use crate::coop::{CoopStartOptions, CoopTransport};
-    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport as _};
+    use crate::coop::CoopStartOptions;
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig};
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
 
@@ -1042,13 +1000,14 @@ fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(151);
-        let host_tx = mesh.add_node("mem://r15-c1-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r15-c1-peer");
         let manifest = ManifestDigest([0xF1; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r15-c1-host", "mem://r15-c1-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -1057,15 +1016,7 @@ fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {
@@ -1113,13 +1064,14 @@ fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(152);
-        let host_tx = mesh.add_node("mem://r15-c2-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r15-c2-peer");
         let manifest = ManifestDigest([0xF2; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r15-c2-host", "mem://r15-c2-peer"],
             manifest,
+            "Peer",
             CoopStartOptions {
                 player_name: "Host".into(),
                 session_config: SessionConfig {
@@ -1128,15 +1080,7 @@ fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
                 },
                 ..CoopStartOptions::default()
             },
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
-            manifest,
-            "Peer",
-        )
-        .expect("peer join");
+        );
 
         let pump = |host: &mut Game, peer: &mut Game, n: usize| {
             for _ in 0..n {

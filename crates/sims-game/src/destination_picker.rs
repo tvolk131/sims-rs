@@ -9,13 +9,11 @@
 //! placeholder `ShopPickerDialog` list.
 
 use crate::game::SpecialLotEntry;
-use crate::neighborhood::ui_sounds;
+use crate::neighborhood::{community_filter_for_lot_filter, ui_sounds};
 use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_render::Canvas;
-use sims_render::neighborhood::{
-    CommunityFilter, HoverFadeState, NeighborhoodKind, NeighborhoodMap, RenderOptions,
-};
+use sims_render::neighborhood::{HoverFadeState, NeighborhoodKind, NeighborhoodMap, RenderOptions};
 use sims_ui::art::Art;
 use sims_ui::frame::{Frame, Rect};
 use sims_ui::neighborhood::{
@@ -1170,24 +1168,6 @@ fn load_destination_map(
             NeighborhoodMap::load_from_dir(install, &fallback_dir, slot, kind, false)
         })
         .map_err(|e| e.to_string())
-}
-
-fn community_filter_for_lot_filter(filter: LotFilter) -> CommunityFilter {
-    match filter {
-        LotFilter::Lodging => CommunityFilter::Lodging,
-        LotFilter::Food => CommunityFilter::Food,
-        LotFilter::Gardening => CommunityFilter::Gardening,
-        LotFilter::Shopping => CommunityFilter::Shopping,
-        LotFilter::DogCat => CommunityFilter::Pets,
-        LotFilter::SmallAnimal => CommunityFilter::SmallAnimals,
-        LotFilter::Recreation => CommunityFilter::Park,
-        LotFilter::Spa => CommunityFilter::Spa,
-        LotFilter::Movie => CommunityFilter::Movie,
-        LotFilter::Model => CommunityFilter::Model,
-        LotFilter::Music => CommunityFilter::Music,
-        LotFilter::Magic => CommunityFilter::Magic,
-        LotFilter::Rides => CommunityFilter::Rides,
-    }
 }
 
 #[cfg(test)]

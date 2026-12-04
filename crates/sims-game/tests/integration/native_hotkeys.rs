@@ -1,6 +1,7 @@
 //! Headless integration tests for authentic Sims 1.91 hotkeys and zero
 //! gray-patch HUD compositing on the Goth house (`SIMS_INSTALL`).
 
+use crate::common::patch_world;
 use sims_game::game::goth_house;
 use sims_game::{Frames, Game, Options};
 use sims_render::{Walls, png};
@@ -298,25 +299,6 @@ fn expanded_hud_renders_zero_gray_background_leak_next_to_camera_button() {
         );
         game.close_camera_strip();
     }
-}
-
-/// Changes the lot's world as `edit` does, through a save and a restore.
-fn patch_world(game: &mut Game, edit: impl FnOnce(&mut sims_sim::World)) {
-    use sims_vm::boot::save::Saved;
-    let lot = game.lot_mut();
-    let saved = lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("the world comes first");
-    let mut world = saved.world().clone();
-    edit(&mut world);
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    lot.restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
 }
 
 /// A point inside the panel button showing art `id`.

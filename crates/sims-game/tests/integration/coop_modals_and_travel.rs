@@ -20,13 +20,12 @@
 //! hidden accessor (`Game::coop_marker_part_tiles`) on its multi-tile
 //! double bed, against the held chain single-player's cutaway reads.
 
+use crate::common::patch_world;
+use crate::common::{drawn_dialog, object_id, open_pack_game, pump, start_coop_pair};
 use sims_game::coop::{CoopStartOptions, CoopTransport};
 use sims_game::game::Game;
-use sims_game::open_pack::discover_open_pack_dir;
 use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
-use sims_sim::{Dialog, World};
-use sims_vm::boot::Frames;
-use sims_vm::boot::save::Saved;
+use sims_sim::Dialog;
 
 /// The open pack's wall phone, whose file holds the strings shown.
 const PHONE: u32 = 0x7F00_0030;
@@ -47,27 +46,6 @@ const TEXT: u8 = 2;
 /// The 40 s a simulation dialog's timer runs, in µs, and a bit more.
 const TIMER_US: u64 = 40_000_000;
 
-/// The open pack in play mode, waiting for answers, after its first tick.
-fn open() -> Game {
-    let pack = discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    assert_eq!(game.run(1), 1);
-    game
-}
-
-/// The object of `guid` on the lot.
-fn object(game: &Game, guid: u32) -> u16 {
-    *game
-        .lot()
-        .world()
-        .objects
-        .iter()
-        .find(|(_, o)| o.guid == guid)
-        .unwrap_or_else(|| panic!("no object {guid:#x}"))
-        .0
-}
-
 /// A Yes/No dialog record from `caller`, as its `Dialog` makes it: modal,
 /// or one that does not stop the game (operand 7 bit 7).
 fn record(caller: u16, modal: bool) -> Dialog {
@@ -76,31 +54,6 @@ fn record(caller: u16, modal: bool) -> Dialog {
         operands: [0, 0, TEXT, 0, 0, YES_NO, 0, if modal { 0 } else { 0x80 }],
         status: NEW,
     }
-}
-
-/// Changes the lot's world as `edit` does, through a save and a restore.
-fn patch(game: &mut Game, edit: impl FnOnce(&mut World)) {
-    let lot = game.lot_mut();
-    let saved = lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("the world comes first");
-    let mut world = saved.world().clone();
-    edit(&mut world);
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    lot.restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
-}
-
-/// The dialog drawn: its caller and its lines.
-fn drawn(game: &mut Game) -> Option<(u16, Vec<String>)> {
-    game.render();
-    game.dialog()
-        .map(|l| (l.caller, l.lines.iter().map(|(s, _)| s.clone()).collect()))
 }
 
 /// The statuses of `caller`'s records, in the registry's order.
@@ -124,16 +77,6 @@ fn open_dialog(game: &Game) -> Option<sims_net::DialogId> {
 fn prompt(game: &Game, caller: u16, modal: bool) -> Option<u64> {
     game.lot()
         .coop_non_modal_prompt(caller, record(caller, modal).operands)
-}
-
-/// Delivers the mesh's messages and lets each game handle them.
-fn pump(mesh: &MemoryMesh, host: &mut Game, peer: &mut Game) {
-    for _ in 0..2 {
-        let _ = mesh.step_n(4);
-        host.coop_pump(true, true).expect("host pump");
-        let _ = mesh.step_n(4);
-        peer.coop_pump(false, true).expect("peer pump");
-    }
 }
 
 /// Pumps until `done` holds, at most `rounds` times.
@@ -173,22 +116,23 @@ fn co_op(modal: bool) -> (MemoryMesh, Game, Game, u16) {
 
 /// [`co_op`], the peer first going through `prepare` on its own.
 fn co_op_with(modal: bool, prepare: impl FnOnce(&mut Game)) -> (MemoryMesh, Game, Game, u16) {
-    let mut host = open();
-    let mut peer = open();
+    let mut host = open_pack_game();
+    let mut peer = open_pack_game();
     prepare(&mut peer);
-    let phone = object(&host, PHONE);
-    patch(&mut host, |world| {
+    let phone = object_id(&host, PHONE);
+    patch_world(&mut host, |world| {
         world.dialogs.records.push(record(phone, modal));
         world.dialogs.records.push(record(phone, modal));
     });
     let mesh = MemoryMesh::new(7);
-    let host_tx = mesh.add_node("mem://host");
-    let host_addr = host_tx.local_address().clone();
-    let peer_tx = mesh.add_node("mem://peer");
     let manifest = ManifestDigest([0x3C; 32]);
-    host.coop_start_host_with_transport(
-        CoopTransport::memory(host_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://host", "mem://peer"],
         manifest,
+        "Peer",
         CoopStartOptions {
             player_name: "Host".into(),
             session_config: SessionConfig {
@@ -198,15 +142,7 @@ fn co_op_with(modal: bool, prepare: impl FnOnce(&mut Game)) -> (MemoryMesh, Game
             prime_tick_on_start: false,
             ..CoopStartOptions::default()
         },
-    )
-    .expect("host start");
-    peer.coop_start_join_with_transport(
-        CoopTransport::memory(peer_tx),
-        host_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("peer join");
+    );
     assert!(pump_until(&mesh, &mut host, &mut peer, 40, |_, p| {
         p.coop_controller().snapshot_restore_count() >= 1
     }));
@@ -351,23 +287,23 @@ fn a_callers_next_non_modal_prompt_can_be_answered_while_paused() {
 fn a_joining_peer_draws_the_hosts_non_modal_text_not_the_one_it_read() {
     let mut before = None;
     let (_mesh, mut host, mut peer, phone) = co_op_with(false, |peer| {
-        let phone = object(peer, PHONE);
-        let lamp = object(peer, LAMP);
+        let phone = object_id(peer, PHONE);
+        let lamp = object_id(peer, LAMP);
         let lamp_type = peer.lot().world().objects[&lamp].stack[0].code_owner_type;
-        patch(peer, |world| {
+        patch_world(peer, |world| {
             world.objects.get_mut(&phone).unwrap().stack[0].code_owner_type = lamp_type;
             world.dialogs.records.push(record(phone, false));
             world.dialogs.records.push(record(phone, false));
         });
         assert_eq!(peer.run(1), 1);
-        before = drawn(peer);
+        before = drawn_dialog(peer);
     });
     let (caller, before) = before.expect("the peer drew its own text");
     assert_eq!(caller, phone);
-    let hosts = drawn(&mut host).expect("the host draws the phone's dialog");
+    let hosts = drawn_dialog(&mut host).expect("the host draws the phone's dialog");
     assert_eq!(hosts.0, phone);
     assert_ne!(hosts.1, before, "the texts differ");
-    assert_eq!(drawn(&mut peer), Some(hosts));
+    assert_eq!(drawn_dialog(&mut peer), Some(hosts));
 }
 
 #[test]
@@ -452,10 +388,10 @@ fn the_hosts_timer_runs_again_after_a_full_queue_refuses_its_answer() {
 /// came for it.
 #[test]
 fn a_peer_promoted_with_a_restored_dialog_open_answers_it_on_time() {
-    let mut host = open();
-    let mut peer = open();
-    let phone = object(&host, PHONE);
-    patch(&mut host, |world| {
+    let mut host = open_pack_game();
+    let mut peer = open_pack_game();
+    let phone = object_id(&host, PHONE);
+    patch_world(&mut host, |world| {
         world.dialogs.records.push(record(phone, true));
         world.dialogs.records.push(record(phone, true));
     });
@@ -611,7 +547,7 @@ fn held_tiles(game: &Game, cursor: &sims_vm::BuyCursor) -> Vec<Option<[i32; 3]>>
 /// restore) so that moving it turns it.
 #[test]
 fn the_co_op_marker_covers_the_parts_single_player_holds() {
-    let mut game = open();
+    let mut game = open_pack_game();
     game.lot_mut().set_move_objects(true);
     let size = i32::from(game.lot().world().size);
     let at = |tile: [i32; 2]| [tile[0] * 16 + 8, tile[1] * 16 + 8];
@@ -652,7 +588,7 @@ fn the_co_op_marker_covers_the_parts_single_player_holds() {
         .next_parts
         .get(&lead)
         .expect("the bed's second tile");
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         for id in [lead, tile] {
             world.objects.get_mut(&id).unwrap().data[23] = 2;
         }
@@ -689,7 +625,7 @@ fn the_co_op_marker_covers_the_parts_single_player_holds() {
 /// gives the co-op marker no parts, not a panic.
 #[test]
 fn the_co_op_marker_has_no_parts_for_a_tile_whose_lead_is_gone() {
-    let mut game = open();
+    let mut game = open_pack_game();
     game.lot_mut().set_move_objects(true);
     let size = i32::from(game.lot().world().size);
     let middle = [size / 2, size / 2];
@@ -716,7 +652,7 @@ fn the_co_op_marker_has_no_parts_for_a_tile_whose_lead_is_gone() {
         .rev()
         .find(|&id| !game.lot().world().objects.contains_key(&(id as u16)))
         .unwrap();
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         world
             .objects
             .get_mut(&tile)

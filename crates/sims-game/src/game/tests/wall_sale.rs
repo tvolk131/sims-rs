@@ -23,19 +23,6 @@ fn goths() -> Option<Game> {
     Some(game)
 }
 
-/// The interface sounds `game` played since the last call.
-fn heard(game: &mut Game) -> Vec<String> {
-    game.take_sounds()
-        .into_iter()
-        .filter_map(|sound| match sound {
-            sims_vm::SoundEvent::Play { name, object } if object == crate::hud::INTERFACE => {
-                Some(name)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 fn on_the_lot(game: &Game, id: u16) -> bool {
     game.lot
         .world()
@@ -89,12 +76,12 @@ fn control_click_sells_a_window_from_its_wall_and_keeps_the_window_in_hand() {
     let value = game.lot.resale_value(72).unwrap();
     let refund = sims_vm::SellRefund::Scaled.refund(value);
     assert!(refund > 0);
-    let _ = heard(&mut game);
+    let _ = interface_sounds(&mut game);
 
     // The press takes nothing and plays nothing.
     let _ = game.press(point);
     assert_eq!(
-        heard(&mut game),
+        interface_sounds(&mut game),
         Vec::<String>::new(),
         "the press is silent"
     );
@@ -103,7 +90,7 @@ fn control_click_sells_a_window_from_its_wall_and_keeps_the_window_in_hand() {
 
     // The release sells 72 for 80 % of its value and keeps 74 in hand.
     let _ = game.release(point);
-    assert_eq!(heard(&mut game), ["UI_moneyback"]);
+    assert_eq!(interface_sounds(&mut game), ["UI_moneyback"]);
     assert!(!on_the_lot(&game, 72), "window 72 is sold");
     assert_eq!(game.lot.world().budget.funds, funds + refund);
     let cursor = game.buy_cursor().expect("74 still in hand");
@@ -120,7 +107,7 @@ fn control_click_sells_a_window_from_its_wall_and_keeps_the_window_in_hand() {
     assert_eq!(game.pointed(), None);
     let _ = game.press(point);
     let _ = game.release(point);
-    assert_eq!(heard(&mut game), Vec::<String>::new());
+    assert_eq!(interface_sounds(&mut game), Vec::<String>::new());
     assert_eq!(game.lot.world().budget.funds, funds + refund);
 
     // Control let go: the next move carries window 74 again.
@@ -237,11 +224,11 @@ fn the_panel_hides_the_wall_object_from_the_sale() {
     assert_eq!(game.pointed(), None, "the mark is gone over the panel");
 
     let funds = game.lot.world().budget.funds;
-    let _ = heard(&mut game);
+    let _ = interface_sounds(&mut game);
     let _ = game.hover(point);
     let _ = game.press(point);
     let _ = game.release(panel);
-    assert_eq!(heard(&mut game), Vec::<String>::new());
+    assert_eq!(interface_sounds(&mut game), Vec::<String>::new());
     assert!(on_the_lot(&game, 72), "nothing was sold");
     assert_eq!(game.lot.world().budget.funds, funds);
 }
@@ -315,11 +302,11 @@ fn a_coop_control_click_sends_sell_object_for_the_wall_object() {
     game.set_ctrl(true);
     let point = point_on_72(&mut game);
     assert!(on_the_lot(&game, 74), "a co-op preview stays on its wall");
-    let _ = heard(&mut game);
+    let _ = interface_sounds(&mut game);
     let _ = game.press(point);
-    assert_eq!(heard(&mut game), Vec::<String>::new());
+    assert_eq!(interface_sounds(&mut game), Vec::<String>::new());
     let _ = game.release(point);
-    assert_eq!(heard(&mut game), ["UI_moneyback"]);
+    assert_eq!(interface_sounds(&mut game), ["UI_moneyback"]);
     assert!(on_the_lot(&game, 72), "sent, not yet applied");
     game.coop_pump(true, true)
         .expect("pump the SellObject batch");
