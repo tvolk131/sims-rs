@@ -631,6 +631,21 @@ pub struct FamilyBin {
     drag_grab_y: i32,
     /// The member portrait under the pointer: (family index, member index).
     hovered_member: Option<(usize, usize)>,
+    /// Where the pointer was at the last pointer event, and the frame size
+    /// the hover above was measured in. The window can change size under a
+    /// still pointer, and then the hover is measured again
+    /// ([`relayout`](Self::relayout), [`draw`](Self::draw)).
+    pointer: Option<[i32; 2]>,
+    hover_frame: Option<[u32; 2]>,
+}
+
+/// What lies under the pointer in one layout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Hover {
+    row: Option<usize>,
+    button: Option<FamilyBinButton>,
+    header: Option<ColumnHeader>,
+    member: Option<(usize, usize)>,
 }
 
 impl FamilyBin {
@@ -677,7 +692,7 @@ impl FamilyBin {
         }
         let max_scroll = families.len().saturating_sub(visible_rows.max(1));
         if self.scroll_offset > max_scroll {
-            self.set_scroll_offset(max_scroll);
+            self.set_scroll_offset(max_scroll, families.len());
         }
         // A hover on a family or member that is gone is dropped.
         if let Some((family, member)) = self.hovered_member
@@ -689,11 +704,18 @@ impl FamilyBin {
         }
     }
 
-    /// Moves the list, dropping the member hover: the rows under the
-    /// pointer now hold other families.
-    fn set_scroll_offset(&mut self, offset: usize) {
+    /// Moves the list. The rows stay where they are on screen, so the
+    /// hovered row is the family now in the same slot (none past the last
+    /// family); the member hover is dropped, since that row now holds
+    /// another family's buttons.
+    fn set_scroll_offset(&mut self, offset: usize, family_count: usize) {
         if offset != self.scroll_offset {
             self.hovered_member = None;
+            self.hovered_row = self
+                .hovered_row
+                .and_then(|row| row.checked_sub(self.scroll_offset))
+                .map(|slot| offset + slot)
+                .filter(|&row| row < family_count);
         }
         self.scroll_offset = offset;
     }
@@ -704,7 +726,7 @@ impl FamilyBin {
         let next = (self.scroll_offset as i64)
             .saturating_add(i64::from(delta))
             .clamp(0, max_scroll as i64) as usize;
-        self.set_scroll_offset(next);
+        self.set_scroll_offset(next, family_count);
     }
 
     /// Clears hover/press/drag state when the pointer leaves the window.
@@ -715,6 +737,8 @@ impl FamilyBin {
         self.pressed_button = None;
         self.dragging_thumb = false;
         self.hovered_member = None;
+        self.pointer = None;
+        self.hover_frame = None;
     }
 
     /// The member portrait under the pointer, as (index into the view's
@@ -738,14 +762,10 @@ impl FamilyBin {
 
     /// Handles pointer motion at `(x, y)` (including active scrollbar thumb drag).
     pub fn hover(&mut self, x: i32, y: i32, frame_size: [u32; 2], view: &FamilyBinView<'_>) {
-        let layout = FamilyBinLayout::compute(
-            frame_size[0],
-            frame_size[1],
-            view.families.len(),
-            self.scroll_offset,
-            view.mode,
-        );
+        let layout = self.layout(frame_size, view);
         self.sync(view.families, layout.visible_rows);
+        self.pointer = Some([x, y]);
+        self.hover_frame = Some(frame_size);
 
         if self.dragging_thumb
             && let Some(sb) = layout.scrollbar
@@ -755,30 +775,141 @@ impl FamilyBin {
             let rel = (y - self.drag_grab_y - sb.track.y).clamp(0, travel);
             let offset = ((i64::from(rel) * max_scroll as i64 + i64::from(travel) / 2)
                 / i64::from(travel)) as usize;
-            self.set_scroll_offset(offset.min(max_scroll));
+            self.set_scroll_offset(offset.min(max_scroll), view.families.len());
             return;
         }
 
-        self.hovered_button = layout.hit_button(x, y);
-        self.hovered_header = layout.hit_header(x, y);
-        self.hovered_row = layout
-            .hit_row(x, y)
-            .map(|slot| self.scroll_offset + slot)
-            .filter(|&idx| idx < view.families.len());
-        self.hovered_member = self.member_at(x, y, &layout, view);
+        self.set_hover(self.hover_at(x, y, &layout, view, self.scroll_offset));
     }
 
-    /// The member whose button is at `(x, y)`: (family index, member index).
-    fn member_at(
+    /// Measures the hover again at the last pointer position, for a frame
+    /// of `frame_size` showing `view`. A host calls this when the window
+    /// changes size (or the list is rebuilt) under a still pointer, which
+    /// sends no pointer event: the buttons, headers and rows have moved, so
+    /// what the pointer is over has changed although the pointer has not.
+    /// With no pointer on the window the hover is cleared. A thumb drag in
+    /// progress keeps its hover until the next pointer move.
+    ///
+    /// Returns whether the hover changed, so a host that keys the members'
+    /// portraits on [`hovered_member`](Self::hovered_member) knows to
+    /// rebuild them. [`draw`](Self::draw) already measures the hover for
+    /// the frame it draws into, so a host that only draws needs no call.
+    pub fn relayout(&mut self, frame_size: [u32; 2], view: &FamilyBinView<'_>) -> bool {
+        // Before the list is clamped to the new size: a clamp can move or
+        // drop the hover too.
+        let before = self.current_hover();
+        let layout = self.layout(frame_size, view);
+        self.sync(view.families, layout.visible_rows);
+        if !self.dragging_thumb {
+            let hover = self
+                .pointer
+                .map(|[x, y]| self.hover_at(x, y, &layout, view, self.scroll_offset))
+                .unwrap_or_default();
+            self.set_hover(hover);
+            if self.pointer.is_some() {
+                self.hover_frame = Some(frame_size);
+            }
+        }
+        self.current_hover() != before
+    }
+
+    fn layout(&self, frame_size: [u32; 2], view: &FamilyBinView<'_>) -> FamilyBinLayout {
+        FamilyBinLayout::compute(
+            frame_size[0],
+            frame_size[1],
+            view.families.len(),
+            self.scroll_offset,
+            view.mode,
+        )
+    }
+
+    fn current_hover(&self) -> Hover {
+        Hover {
+            row: self.hovered_row,
+            button: self.hovered_button,
+            header: self.hovered_header,
+            member: self.hovered_member,
+        }
+    }
+
+    fn set_hover(&mut self, hover: Hover) {
+        self.hovered_row = hover.row;
+        self.hovered_button = hover.button;
+        self.hovered_header = hover.header;
+        self.hovered_member = hover.member;
+    }
+
+    /// What is under `(x, y)` in `layout`, with the list scrolled to
+    /// `offset`.
+    fn hover_at(
         &self,
         x: i32,
         y: i32,
         layout: &FamilyBinLayout,
         view: &FamilyBinView<'_>,
+        offset: usize,
+    ) -> Hover {
+        Hover {
+            row: layout
+                .hit_row(x, y)
+                .map(|slot| offset + slot)
+                .filter(|&idx| idx < view.families.len()),
+            button: layout.hit_button(x, y),
+            header: layout.hit_header(x, y),
+            member: Self::member_at(x, y, layout, view, offset),
+        }
+    }
+
+    /// The hover to draw in `layout`, for a frame of `frame_size` with the
+    /// list at `offset`: the stored one, or, when the frame has changed
+    /// size since it was measured, the one at the last pointer position.
+    fn hover_for(
+        &self,
+        layout: &FamilyBinLayout,
+        view: &FamilyBinView<'_>,
+        frame_size: [u32; 2],
+        offset: usize,
+    ) -> Hover {
+        match (self.pointer, self.hover_frame) {
+            (Some([x, y]), Some(measured)) if measured != frame_size && !self.dragging_thumb => {
+                self.hover_at(x, y, layout, view, offset)
+            }
+            _ => self.current_hover(),
+        }
+    }
+
+    /// Records a press or release at `(x, y)` as the pointer's position,
+    /// measuring the hover there first when the frame has changed size
+    /// since the last pointer event, or when `remeasure` asks (a thumb drag
+    /// just ended: its moves scrolled the list without hovering).
+    fn pointer_event(
+        &mut self,
+        x: i32,
+        y: i32,
+        frame_size: [u32; 2],
+        layout: &FamilyBinLayout,
+        view: &FamilyBinView<'_>,
+        remeasure: bool,
+    ) {
+        if (remeasure || self.hover_frame != Some(frame_size)) && !self.dragging_thumb {
+            self.set_hover(self.hover_at(x, y, layout, view, self.scroll_offset));
+        }
+        self.pointer = Some([x, y]);
+        self.hover_frame = Some(frame_size);
+    }
+
+    /// The member whose button is at `(x, y)` with the list at `offset`:
+    /// (family index, member index).
+    fn member_at(
+        x: i32,
+        y: i32,
+        layout: &FamilyBinLayout,
+        view: &FamilyBinView<'_>,
+        offset: usize,
     ) -> Option<(usize, usize)> {
         let magic = view.mode == FamilyBinMode::MagicTown;
         let slot = layout.hit_row(x, y)?;
-        let family = self.scroll_offset + slot;
+        let family = offset + slot;
         let entry = view.families.get(family)?;
         member_buttons(layout.row_rects[slot], magic, entry.members.len())
             .iter()
@@ -795,14 +926,9 @@ impl FamilyBin {
         frame_size: [u32; 2],
         view: &FamilyBinView<'_>,
     ) -> Option<FamilyBinCommand> {
-        let layout = FamilyBinLayout::compute(
-            frame_size[0],
-            frame_size[1],
-            view.families.len(),
-            self.scroll_offset,
-            view.mode,
-        );
+        let layout = self.layout(frame_size, view);
         self.sync(view.families, layout.visible_rows);
+        self.pointer_event(x, y, frame_size, &layout, view, false);
         let has_selection = self.selected_family(view.families).is_some();
 
         if let Some(btn) = layout.hit_button(x, y) {
@@ -859,14 +985,9 @@ impl FamilyBin {
         frame_size: [u32; 2],
         view: &FamilyBinView<'_>,
     ) -> Option<FamilyBinCommand> {
-        let layout = FamilyBinLayout::compute(
-            frame_size[0],
-            frame_size[1],
-            view.families.len(),
-            self.scroll_offset,
-            view.mode,
-        );
+        let layout = self.layout(frame_size, view);
         self.sync(view.families, layout.visible_rows);
+        self.pointer_event(x, y, frame_size, &layout, view, false);
         let slot = layout.hit_row(x, y)?;
         let idx = self.scroll_offset + slot;
         let family = view.families.get(idx)?;
@@ -883,16 +1004,11 @@ impl FamilyBin {
         frame_size: [u32; 2],
         view: &FamilyBinView<'_>,
     ) -> Option<FamilyBinCommand> {
-        self.dragging_thumb = false;
+        let dragged = std::mem::take(&mut self.dragging_thumb);
         let pressed = self.pressed_button.take();
-        let layout = FamilyBinLayout::compute(
-            frame_size[0],
-            frame_size[1],
-            view.families.len(),
-            self.scroll_offset,
-            view.mode,
-        );
+        let layout = self.layout(frame_size, view);
         self.sync(view.families, layout.visible_rows);
+        self.pointer_event(x, y, frame_size, &layout, view, dragged);
         let hit = layout.hit_button(x, y);
         self.hovered_button = hit;
         let has_selection = self.selected_family(view.families).is_some();
@@ -934,6 +1050,14 @@ impl FamilyBin {
             view.mode,
         );
         let has_selection = self.selected_family(view.families).is_some();
+        // The list as press and hover will see it: clamped to this frame's
+        // rows, as `sync` clamps it before any input in a resized frame.
+        let offset = self.scroll_offset.min(
+            view.families
+                .len()
+                .saturating_sub(layout.visible_rows.max(1)),
+        );
+        let hover = self.hover_for(&layout, view, [frame.width(), frame.height()], offset);
 
         // 1. Background fill and `PickBkg.bmp` / `PickBkgMagic.bmp`.
         frame.fill(
@@ -976,10 +1100,10 @@ impl FamilyBin {
         // 3. Family rows (populated + empty slot frames, matching 09-nb-family-bin.png).
         let magic = view.mode == FamilyBinMode::MagicTown;
         for (slot, &row_rect) in layout.row_rects.iter().enumerate() {
-            let family_idx = self.scroll_offset + slot;
+            let family_idx = offset + slot;
             let family = view.families.get(family_idx);
             let is_selected = family.is_some_and(|f| Some(f.id) == self.selected_id);
-            let is_hovered = family.is_some() && self.hovered_row == Some(family_idx);
+            let is_hovered = family.is_some() && hover.row == Some(family_idx);
             let row_state = if is_selected {
                 2
             } else if is_hovered {
@@ -1013,7 +1137,7 @@ impl FamilyBin {
                 3
             } else if self.pressed_button == Some(btn) {
                 1
-            } else if self.hovered_button == Some(btn) {
+            } else if hover.button == Some(btn) {
                 2
             } else {
                 0
@@ -1028,12 +1152,12 @@ impl FamilyBin {
         }
 
         // 6. Hover tooltip over buttons or column headers.
-        if let Some(btn) = self.hovered_button
+        if let Some(btn) = hover.button
             && let Some(tip) = strings.button_tooltip(btn)
             && let Some(rect) = layout.button_rect(btn)
         {
             draw_tooltip(frame, art, tip, [rect.x + rect.width / 2, rect.y - 18]);
-        } else if let Some(header) = self.hovered_header
+        } else if let Some(header) = hover.header
             && let Some(tip) = strings.header_tooltip(header)
             && let Some((_, rect)) = layout.headers.iter().find(|&&(h, _)| h == header)
         {

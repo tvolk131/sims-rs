@@ -33,6 +33,15 @@ const BALLOON_BODY_FONT: u8 = 9;
 const TOOLTIP_BACK: [u8; 3] = rgb565(0x000a);
 
 /// Lays out an Options help balloon anchored above `strip` (`0x50fc30..0x50fd40`).
+///
+/// Options fills the shared balloon (`[esi+0x198]`: `0x5106bc`,
+/// `0x5106ea`, `0x5103fe` with the picture in the left slot) and shows it
+/// through `0x50fa95` (`0x51675f..0x51679a`), so its body is laid out by
+/// the same rule as every live-panel balloon ([`crate::balloon::lay_out`]):
+/// broken by the font's own line fit to 535 less the text's left edge (530,
+/// or 367 beside a picture), and as tall as the title's line and the body's
+/// lines plus 24, at least 127. Only a window narrower than the balloon
+/// narrows the text further, by what the balloon loses.
 pub fn layout_balloon(
     strip: Rect,
     help: OptionsHelp,
@@ -50,13 +59,12 @@ pub fn layout_balloon(
     let text_left = if has_picture { BALLOON_SLOT_WIDTH } else { 5 };
     let window_w = strip.x.saturating_add(strip.width);
     let width = BALLOON_WIDTH.min(window_w.max(1));
-    let right_margin = BALLOON_WIDTH - BALLOON_TEXT_RIGHT;
-    let text_w = (width - right_margin - text_left - BALLOON_TEXT_INDENT).max(60);
+    let text_w = (BALLOON_TEXT_RIGHT - text_left - (BALLOON_WIDTH - width)).max(60);
     let title_h = art
         .and_then(|a| a.font(BALLOON_TITLE_FONT))
         .map_or(16, |f| f.line_height.max(1));
     let (lines, body_line_h) = match art.and_then(|a| a.font(BALLOON_BODY_FONT)) {
-        Some(font) => (font.wrap(body, text_w), font.line_height.max(1)),
+        Some(font) => (font.break_lines(body, text_w), font.line_height.max(1)),
         None => (
             if body.is_empty() {
                 Vec::new()
@@ -66,7 +74,7 @@ pub fn layout_balloon(
             14,
         ),
     };
-    let text_h = title_h + 4 + body_line_h * i32::try_from(lines.len()).unwrap_or(0);
+    let text_h = title_h + body_line_h * i32::try_from(lines.len()).unwrap_or(0);
     let height = (text_h + BALLOON_PADDING).max(BALLOON_MIN_HEIGHT);
     // `0x5100b2..0x5100c7`: native Options help balloons anchor to the right
     // edge of the window (`window_w - width`), clamping at `0` on narrow widths.
@@ -101,7 +109,8 @@ pub fn draw_balloon(frame: &mut Frame, art: &Art, balloon: &OptionsBalloon) {
     let mut ty = r.y.saturating_add(BALLOON_TITLE_TOP);
     if let Some(font) = art.font(BALLOON_TITLE_FONT) {
         font.draw(frame, &balloon.title, [tx, ty], LABEL);
-        ty = ty.saturating_add(font.line_height.max(1) + 4);
+        // The body starts on the title's next line (`0x50fc30`).
+        ty = ty.saturating_add(font.line_height.max(1));
     }
     if let Some(font) = art.font(BALLOON_BODY_FONT) {
         let step = font.line_height.max(1);

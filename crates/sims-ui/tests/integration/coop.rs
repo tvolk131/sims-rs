@@ -331,3 +331,50 @@ fn complete_collection_live_install_renders_lobby_and_overlay_with_native_chrome
         "expected rich 1.91 9-slice chrome rendering, got {non_black} non-black pixels"
     );
 }
+
+fn lobby_pixels(dialog: &CoopLobbyDialog, snapshot: &CoopSnapshot, size: [u32; 2]) -> Vec<[u8; 3]> {
+    let mut frame = Frame::new(size[0], size[1], [0, 0, 0]);
+    dialog.draw(&mut frame, snapshot, &Art::default());
+    frame.rgb().to_vec()
+}
+
+#[test]
+fn a_tab_switch_keeps_only_the_hovers_that_stay_in_place() {
+    const TICKET: &str = "sims1-ticket-abcdef";
+    let size = [800, 600];
+    let snapshot = CoopSnapshot::default();
+
+    // The pointer on the Host tab's primary button, near its left edge:
+    // in the Join tab that point is on the secondary button, and the
+    // primary button is narrower and elsewhere.
+    let mut dialog = CoopLobbyDialog::new();
+    dialog.open(LobbyTab::Host);
+    let host = dialog.layout(size, &snapshot);
+    let (x, y) = (host.primary_btn.x + 3, center(host.primary_btn).1);
+    dialog.pointer_move(size, &snapshot, x, y);
+    dialog.set_tab(LobbyTab::Join);
+    let join = dialog.layout(size, &snapshot);
+    assert!(!join.primary_btn.contains(x, y));
+    // A ticket, so Connect is enabled and would show a hover.
+    assert!(dialog.paste_text(TICKET));
+
+    let mut still = CoopLobbyDialog::new();
+    still.open(LobbyTab::Join);
+    assert!(still.paste_text(TICKET));
+    assert!(
+        lobby_pixels(&dialog, &snapshot, size) == lobby_pixels(&still, &snapshot, size),
+        "the Host tab's button hover does not light the Join tab's button"
+    );
+
+    // A hover on Close stays: it does not move.
+    let (tx, ty) = center(host.close_btn);
+    let mut dialog = CoopLobbyDialog::new();
+    dialog.open(LobbyTab::Host);
+    dialog.pointer_move(size, &snapshot, tx, ty);
+    dialog.set_tab(LobbyTab::Join);
+    let mut fresh = CoopLobbyDialog::new();
+    fresh.open(LobbyTab::Join);
+    fresh.pointer_move(size, &snapshot, tx, ty);
+    assert!(lobby_pixels(&dialog, &snapshot, size) == lobby_pixels(&fresh, &snapshot, size));
+    assert!(lobby_pixels(&dialog, &snapshot, size) != lobby_pixels(&still, &snapshot, size));
+}

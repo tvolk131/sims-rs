@@ -829,3 +829,71 @@ fn the_lot_card_blends_through_its_tiler_less_70() {
     assert_eq!(popup_alpha_shift(0.0), -255);
     assert_eq!(popup_alpha_shift(2.0), -70);
 }
+
+/// A four-cell button strip (rest, pressed, hover, disabled), each cell
+/// a flat colour, `cell` pixels wide.
+fn four_cells(cell: u32, height: u32) -> Image {
+    const COLOURS: [[u8; 3]; 4] = [[10, 20, 30], [200, 0, 0], [0, 200, 0], [90, 90, 90]];
+    let mut rgba = Vec::new();
+    for _ in 0..height {
+        for x in 0..cell * 4 {
+            let [r, g, b] = COLOURS[(x / cell) as usize];
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    Image {
+        width: cell * 4,
+        height,
+        rgba,
+    }
+}
+
+#[test]
+fn a_press_dragged_off_a_bar_button_leaves_it_at_rest_until_the_pointer_returns() {
+    let size = [800, 600];
+    let state = NeighborhoodState::default();
+    let strings = synthetic_strings();
+    let mut art = Art::default();
+    let layout = BarLayout::compute(size[0], size[1], &state, &art);
+    let quit = layout.button(BarButton::Quit).unwrap();
+    let cell = u32::try_from(quit.draw_rect.width).unwrap();
+    let height = u32::try_from(quit.draw_rect.height).unwrap();
+    art.insert(art_id::QUIT, four_cells(cell, height));
+    let at = [
+        quit.draw_rect.x + quit.draw_rect.width / 2,
+        quit.draw_rect.y + quit.draw_rect.height / 2,
+    ];
+    let look = |chrome: &NeighborhoodChrome| {
+        let mut frame = Frame::new(size[0], size[1], [0, 0, 0]);
+        chrome.draw(&mut frame, &state, &art, &strings);
+        frame.pixel(at[0], at[1]).unwrap()
+    };
+    let (rest, pressed, hover) = ([10, 20, 30], [200, 0, 0], [0, 200, 0]);
+
+    let mut chrome = NeighborhoodChrome::new();
+    let (qx, qy) = (
+        quit.hit_rect.x + quit.hit_rect.width / 2,
+        quit.hit_rect.y + quit.hit_rect.height / 2,
+    );
+    assert_eq!(
+        chrome.hover(qx, qy, size, &state, &art),
+        Some(BarButton::Quit)
+    );
+    assert_eq!(look(&chrome), hover);
+    assert!(chrome.press(qx, qy, size, &state, &art));
+    assert_eq!(look(&chrome), pressed);
+
+    // Dragged off: the press is still held, but the button is at rest.
+    assert_eq!(chrome.hover(10, 300, size, &state, &art), None);
+    assert_eq!(chrome.pressed(), Some(BarButton::Quit));
+    assert_eq!(look(&chrome), rest);
+
+    // Back on it: pressed again, and a release there activates it.
+    chrome.hover(qx, qy, size, &state, &art);
+    assert_eq!(look(&chrome), pressed);
+    assert_eq!(
+        chrome.release(qx, qy, size, &state, &art),
+        Some(NeighborhoodCommand::Quit)
+    );
+    assert_eq!(look(&chrome), hover);
+}

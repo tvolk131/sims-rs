@@ -632,6 +632,15 @@ impl CameraPanel {
         self.pressed
     }
 
+    /// Whether `button` shows its pressed look: it holds the press and the
+    /// pointer is still on it. A press dragged off a button leaves it at
+    /// rest until the pointer comes back (`0x5e46a2` → `0x5e475c` →
+    /// `0x5e480a(0)`, as for every 1.91 button); the release still decides
+    /// by where it lands.
+    fn held(&self, button: CameraButton) -> bool {
+        self.pressed == Some(button) && self.hovered == Some(button)
+    }
+
     pub fn clear_hover(&mut self) {
         self.hovered = None;
     }
@@ -791,7 +800,7 @@ impl CameraPanel {
             let enabled = is_enabled(btn, state);
             let cell = if !enabled {
                 3
-            } else if btn.is_selected(state) || self.pressed == Some(btn) {
+            } else if btn.is_selected(state) || self.held(btn) {
                 1
             } else if self.hovered == Some(btn) {
                 2
@@ -1005,6 +1014,47 @@ mod tests {
             snapshot_frame([100, 100], [600, 400], [0, 0, 320, 240]),
             [0, 0, 320, 240]
         );
+    }
+
+    #[test]
+    fn a_press_dragged_off_a_camera_button_leaves_it_at_rest_until_the_pointer_returns() {
+        let (state, strings, art) = (
+            CameraState::default(),
+            CameraStrings::default(),
+            Art::default(),
+        );
+        let strip = CameraPanel::strip_rect([800, 600]);
+        let layout = CameraLayout::compute(strip, &state, &strings, &art);
+        let target = layout
+            .buttons
+            .iter()
+            .find(|p| is_enabled(p.button, &state) && !p.button.is_selected(&state))
+            .copied()
+            .expect("an enabled, unselected button");
+        let (x, y) = (
+            target.rect.x + target.rect.width / 2,
+            target.rect.y + target.rect.height / 2,
+        );
+        let pixels = |panel: &CameraPanel| {
+            let mut frame = Frame::new(800, 600, [0, 0, 0]);
+            panel.draw(&mut frame, strip, &state, &strings, &art, false);
+            frame.rgb()
+        };
+        let at_rest = pixels(&CameraPanel::new());
+
+        let mut panel = CameraPanel::new();
+        assert!(panel.press(x, y, strip, &state, &strings, &art));
+        let held = pixels(&panel);
+        assert!(held != at_rest);
+
+        // Dragged off: still holding the press, drawn at rest.
+        assert_eq!(panel.hover(1, 1, strip, &state, &strings, &art), None);
+        assert_eq!(panel.pressed(), Some(target.button));
+        assert!(pixels(&panel) == at_rest);
+
+        // Back on: pressed again.
+        panel.hover(x, y, strip, &state, &strings, &art);
+        assert!(pixels(&panel) == held);
     }
 
     fn rects_overlap(a: Rect, b: Rect) -> bool {

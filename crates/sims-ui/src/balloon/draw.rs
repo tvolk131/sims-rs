@@ -29,9 +29,11 @@ pub struct Balloon {
     /// ties the balloon to its entry (0x51c09c..0x51c0c0), which stays
     /// pressed while it is open. `None` for other balloons.
     pub relation: Option<u32>,
-    /// The face a [`Picture::Face`] slot shows, cropped to 45 by 45 by the
-    /// HUD as it lays the balloon out ([`crop_face`]). `None` draws the
-    /// slot empty.
+    /// The picture a [`Picture::Face`] slot shows, filled in by the HUD as
+    /// it lays the balloon out: the personality balloon passes the
+    /// person's portrait atlas cell 0 (`Faces::portrait`, the 45 by 45 at
+    /// `(0, 0)` of the atlas `0x4e92a8` hands back). `None` draws the slot
+    /// empty.
     pub face: Option<sims_formats::bitmap::Image>,
 }
 
@@ -102,9 +104,11 @@ pub fn lay_out(art: &Art, text: &Text, owner: Rect) -> Balloon {
     }
 }
 
-/// The 45 by 45 a [`Picture::Face`] shows of `faces`, a person's faces
-/// side by side: its top left (`0x521707..0x52171d`, the rect
-/// `(0, 0, 45, 45)`), cut to what there is.
+/// The top left 45 by 45 of `faces` (`0x521707..0x52171d`, the rect
+/// `(0, 0, 45, 45)`), cut to what there is. 1.91 cuts it from the
+/// portrait atlas, whose cell 0 the HUD already has as
+/// `Faces::portrait(art, guid, 0)`, so the HUD's personality balloon no
+/// longer calls this.
 pub fn crop_face(faces: &sims_formats::bitmap::Image) -> sims_formats::bitmap::Image {
     const FACE: u32 = 45;
     let width = faces.width.min(FACE);

@@ -934,6 +934,15 @@ impl NeighborhoodChrome {
         self.pressed
     }
 
+    /// Whether `button` shows its pressed look: it holds the press and the
+    /// pointer is still on it. A press dragged off a button leaves it at
+    /// rest until the pointer comes back, as for every 1.91 button
+    /// (`0x5e46a2` → `0x5e475c` → `0x5e480a(0)`); the release still
+    /// decides by where it lands.
+    fn held(&self, button: BarButton) -> bool {
+        self.pressed == Some(button) && self.hovered == Some(button)
+    }
+
     /// Clears hover and press state (e.g., when the pointer leaves the window).
     pub fn clear_pointer(&mut self) {
         self.hovered = None;
@@ -1059,7 +1068,7 @@ impl NeighborhoodChrome {
             let enabled = btn.is_enabled(state);
             let cell = if !enabled {
                 3
-            } else if btn.is_toggled(state) || self.pressed == Some(btn) {
+            } else if btn.is_toggled(state) || self.held(btn) {
                 1
             } else if self.hovered == Some(btn) {
                 2

@@ -392,9 +392,20 @@ impl CoopLobbyDialog {
     }
 
     /// Switches between Host and Join tabs.
+    ///
+    /// The tabs and the Close button keep their place, so a hover on one
+    /// of them stays; every other control belongs to one tab (or sits
+    /// elsewhere in the other), so its hover goes, and the next pointer
+    /// move hovers what is under the pointer in the new tab.
     pub fn set_tab(&mut self, tab: LobbyTab) {
         if self.tab != tab {
             self.tab = tab;
+            self.hovered = self.hovered.filter(|hit| {
+                matches!(
+                    hit,
+                    LobbyHit::HostTab | LobbyHit::JoinTab | LobbyHit::CloseButton
+                )
+            });
             self.input_focused = tab == LobbyTab::Join;
             self.caret_visible = self.input_focused;
             self.blink_since = None;

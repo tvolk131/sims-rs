@@ -935,8 +935,33 @@ fn a_personality_rows_label_opens_its_balloon_with_the_face() {
         laid.pictures[0],
         Some(crate::balloon::Picture::Face(s.residents[0].guid))
     );
+    // The picture is the portrait atlas's first cell, the template around
+    // the face (0x4e92a8 hands back the atlas; 0x52171d shows its
+    // (0, 0, 45, 45)), not the bare face.
     let face = laid.face.as_ref().expect("the face");
     assert_eq!((face.width, face.height), (45, 45));
+    assert_eq!(
+        Some(face),
+        faces.portrait(&art, s.residents[0].guid, 0).as_ref()
+    );
+    assert_ne!(
+        face.pixel(0, 0),
+        Some([7, 8, 9, 255]),
+        "the template's corner"
+    );
+    // Without the template there is no atlas, and no picture (0x4e9360).
+    let mut bare = art.clone();
+    assert!(bare.remove(crate::hud::id::TEMPLATE).is_some());
+    let mut items = layout([800, 600], &s, &controls);
+    fit(&mut items, &bare, &texts, &faces);
+    let laid = items
+        .iter()
+        .find_map(|i| match &i.kind {
+            Kind::Balloon(b) => Some(b),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((laid.pictures[0], laid.face.is_none()), (None, true));
     // Without the face the slot stays empty (0x4e92a8 fails).
     let mut items = layout([800, 600], &s, &controls);
     fit(&mut items, &art, &texts, &Faces::default());

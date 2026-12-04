@@ -533,3 +533,36 @@ fn family_screen_double_click_edit_and_delete_clears_selection() {
     assert_eq!(ctrl.family().members.len(), 2);
     assert_eq!(ctrl.selected_member(), None);
 }
+
+#[test]
+fn a_click_that_changes_screens_drops_the_old_screens_tooltip() {
+    let texts = CafTexts::default();
+    let mut ctrl = CafController::new(texts.clone());
+    let size = [800, 600];
+    let layout = CafLayout::compute(size[0], size[1]);
+    for ch in "Oracle".chars() {
+        assert!(ctrl.key_char(ch));
+    }
+
+    let (ax, ay) = center(layout.family_add);
+    ctrl.pointer_move(ax, ay, size);
+    assert_eq!(ctrl.tooltip(), Some(texts.tip_add_sim.as_str()));
+    assert_eq!(
+        ctrl.pointer_down(ax, ay, size),
+        Some(CafCommand::OpenSimEditor { index: None })
+    );
+    ctrl.pointer_up();
+    assert_eq!(ctrl.screen(), CafScreen::EditSim);
+    // Add a Sim belongs to the Family screen, which is no longer shown.
+    assert_eq!(ctrl.tooltip(), None);
+
+    // The editor's own controls have their tips.
+    let (fx, fy) = center(layout.sim_female);
+    ctrl.pointer_move(fx, fy, size);
+    assert_eq!(ctrl.tooltip(), Some(texts.tip_female.as_str()));
+
+    // Leaving the window takes the hover, and its tip, away.
+    assert!(ctrl.clear_hover());
+    assert_eq!(ctrl.tooltip(), None);
+    assert!(!ctrl.clear_hover());
+}

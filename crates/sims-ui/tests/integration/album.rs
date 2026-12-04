@@ -507,3 +507,77 @@ fn caption_accepts_4096_chars_and_empty_album_clears_focus() {
     let mut frame = Frame::new(800, 600, [16, 24, 32]);
     dialog.draw(&mut frame, &empty, &art);
 }
+
+fn album_pixels(dialog: &mut PhotoAlbumDialog, snapshot: &AlbumSnapshot) -> Vec<[u8; 3]> {
+    let mut frame = Frame::new(800, 600, [40, 60, 80]);
+    dialog.draw(&mut frame, snapshot, &Art::default());
+    frame.rgb().to_vec()
+}
+
+#[test]
+fn a_key_that_changes_the_photo_hovers_the_control_now_under_the_pointer() {
+    let screen = [800, 600];
+    let snapshot = sample_snapshot();
+    let art = Art::default();
+    let mut dialog = PhotoAlbumDialog::default();
+    dialog.open(&snapshot);
+    let layout = dialog.layout(screen[0], screen[1]);
+    // On the first photo, Move Earlier is disabled; on the second it is
+    // enabled and is a different control (it names the photo).
+    let pos = center(layout.btn_move_earlier);
+    dialog.handle_pointer_move(pos, screen, &snapshot);
+    dialog.handle_key(AlbumKey::Right, screen, &snapshot, &art);
+    assert_eq!(dialog.selected_id(), Some(PhotoId(20)));
+
+    let mut fresh = PhotoAlbumDialog::default();
+    fresh.open(&snapshot);
+    fresh.handle_key(AlbumKey::Right, screen, &snapshot, &art);
+    fresh.handle_pointer_move(pos, screen, &snapshot);
+    assert!(album_pixels(&mut dialog, &snapshot) == album_pixels(&mut fresh, &snapshot));
+
+    // The delete question puts its own buttons up under a still pointer.
+    let yes = center(layout.btn_confirm_yes);
+    dialog.handle_pointer_move(yes, screen, &snapshot);
+    dialog.handle_key(AlbumKey::Delete, screen, &snapshot, &art);
+    fresh.handle_key(AlbumKey::Delete, screen, &snapshot, &art);
+    fresh.handle_pointer_move(yes, screen, &snapshot);
+    assert!(album_pixels(&mut dialog, &snapshot) == album_pixels(&mut fresh, &snapshot));
+
+    // Closing forgets the pointer: reopened, nothing is hovered until it
+    // moves, not even the Done button it was on.
+    dialog.handle_pointer_move(center(layout.btn_done), screen, &snapshot);
+    dialog.close();
+    dialog.open(&snapshot);
+    // The same steps without the pointer.
+    let mut reopened = PhotoAlbumDialog::default();
+    reopened.open(&snapshot);
+    reopened.handle_key(AlbumKey::Right, screen, &snapshot, &art);
+    reopened.handle_key(AlbumKey::Delete, screen, &snapshot, &art);
+    reopened.close();
+    reopened.open(&snapshot);
+    assert!(album_pixels(&mut dialog, &snapshot) == album_pixels(&mut reopened, &snapshot));
+}
+
+#[test]
+fn leaving_the_window_or_reopening_forgets_the_albums_pointer() {
+    let screen = [800, 600];
+    let snapshot = sample_snapshot();
+    let mut dialog = PhotoAlbumDialog::default();
+    dialog.open(&snapshot);
+    let layout = dialog.layout(screen[0], screen[1]);
+    let mut untouched = PhotoAlbumDialog::default();
+    untouched.open(&snapshot);
+
+    // The pointer leaves the window: nothing is hovered, and the draw
+    // re-hits nothing.
+    dialog.handle_pointer_move(center(layout.btn_done), screen, &snapshot);
+    assert!(dialog.clear_hover());
+    assert!(!dialog.clear_hover());
+    assert!(album_pixels(&mut dialog, &snapshot) == album_pixels(&mut untouched, &snapshot));
+
+    // An open without a close first (the host reopening it) starts with
+    // no pointer either.
+    dialog.handle_pointer_move(center(layout.btn_done), screen, &snapshot);
+    dialog.open(&snapshot);
+    assert!(album_pixels(&mut dialog, &snapshot) == album_pixels(&mut untouched, &snapshot));
+}

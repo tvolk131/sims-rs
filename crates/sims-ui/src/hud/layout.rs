@@ -712,11 +712,18 @@ pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
                 guid,
                 owner,
             } => {
-                // 0x4e92a8 fails without the face; the slot stays empty.
-                let face = faces.face(*guid);
-                if let Some(text) = texts.personality(*index, *pet, *value, face.map(|_| *guid)) {
+                // The picture is the portrait atlas's first cell: 0x4e92a8
+                // hands back the atlas 0x4e7082 builds from the template
+                // and the face (0x4e9362..0x4e937e), and 0x521707..
+                // 0x52172a shows its (0, 0, 45, 45). Without the face, or
+                // without the template (0x4e9360), there is no atlas and
+                // the slot stays empty.
+                let picture = faces.portrait(art, *guid, 0);
+                if let Some(text) =
+                    texts.personality(*index, *pet, *value, picture.as_ref().map(|_| *guid))
+                {
                     let mut laid = balloon::lay_out(art, &text, *owner);
-                    laid.face = face.map(balloon::crop_face);
+                    laid.face = picture;
                     item.rect = laid.rect;
                     item.kind = Kind::Balloon(laid);
                 }

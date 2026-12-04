@@ -10,6 +10,12 @@ impl PhotoAlbumDialog {
         }
         self.sync_snapshot(snapshot);
         let layout = self.layout(frame.width() as i32, frame.height() as i32);
+        // What is under the pointer now: a key (another photo, the delete
+        // question) or a release that changed the page moves or replaces
+        // the control under a still pointer, and a resize moves them all.
+        if let Some(pos) = self.pointer {
+            self.hovered = self.hit_test(&layout, pos);
+        }
 
         // 1. Subtle modal backdrop dimming
         dim_backdrop(frame);
