@@ -225,7 +225,7 @@ impl Translator<'_> {
     }
 
     /// A primitive usable as a condition.
-    fn prim_cond(&self, p: &PrimitiveCall) -> Option<String> {
+    pub(super) fn prim_cond(&self, p: &PrimitiveCall) -> Option<String> {
         match p {
             PrimitiveCall::TestObjectType { guid, object } => {
                 let obj = self.rvalue(object)?;
@@ -340,6 +340,17 @@ impl Translator<'_> {
                 })
             }
             PrimitiveCall::PlaySound { sound_id, flags } => self.play_sound(*sound_id, *flags),
+            // One step whose result is discarded: both of its exits go on. Without flag
+            // 0x20 the step has no event local, and `.step()` builds its local byte as 0, so
+            // a node with another byte there stays raw.
+            PrimitiveCall::Animate {
+                flags,
+                local_index: LocalRef::Index(local),
+                ..
+            } if flags & 0x20 != 0 || *local == 0 => {
+                let step = self.animate(p)?;
+                self.wave3().then_some(step)
+            }
             PrimitiveCall::Padded { call, pad } => match call.as_ref() {
                 PrimitiveCall::PlaySound { sound_id, flags } => {
                     let [lo, hi] = sound_id.to_le_bytes();

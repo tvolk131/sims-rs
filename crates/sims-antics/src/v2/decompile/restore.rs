@@ -12,8 +12,11 @@ const LOCAL_READ_BUILDS: usize = 4;
 const RESTORE_BUILDS: usize = 24;
 
 /// [`RESTORE_BUILDS`] in behavioral mode, where most parts are kept: 64 builds gave back 360
-/// more statements in the corpus than 24 (no object worse), for about 6% more lift time.
-const RESTORE_BUILDS_BEHAVIORAL: usize = 64;
+/// more statements in the corpus than 24 (no object worse), for about 6% more lift time. At
+/// 64, 9 objects still had parts to try when the builds ran out; the most any object takes is
+/// 310, so 512 lets every one finish, which gave back 219 more raw statements (no object
+/// worse) for about 2% more lift time.
+const RESTORE_BUILDS_BEHAVIORAL: usize = 512;
 
 /// A round the lift built and checked: its text, its build, and the trees' checks.
 pub(super) struct Checked {
