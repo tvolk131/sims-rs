@@ -5,7 +5,8 @@
 //! `0x6747b8`, created at `0x4d089d`) and keeps it at `[[0x6fe944] +
 //! 0x1f4]`. Its bitmap is UI graphic [`MARKER`], keyed on `[0x6f2ab4]`
 //! (`0xf81f`, the magenta [`crate::art::KEY`]) and cut into [`FRAMES`]
-//! cells by `0x5e999a(bitmap, 3, 6.0f)`, played at six a second.
+//! cells by `0x5e999a(bitmap, 3, 6.0f)`, one cell every [`FRAME_US`]
+//! (rate 6.0, rounded to whole milliseconds by `0x5e9aef`).
 //!
 //! A control's slot `+0x160` (`0x5de13f`) shows the marker over it or hides
 //! it: a highlight on a visible control moves the marker to [`origin`] and
@@ -21,8 +22,11 @@ pub const MARKER: i32 = 4980;
 /// The cells the bitmap is cut into (`0x5e999a(bitmap, 3, 6.0f)`).
 pub const FRAMES: u32 = 3;
 
-/// How long each cell shows: six cells a second.
-pub const FRAME_US: u64 = 1_000_000 / 6;
+/// How long each cell shows: 167 ms. `0x5e9aef` arms the step's timer for
+/// `_ftol(1 / rate × 1000.0 + 0.5)` whole milliseconds, so rate 6.0 gives
+/// 167, not a sixth of a second. It re-arms at each step, so the cells keep
+/// to whole 167 ms periods.
+pub const FRAME_US: u64 = 167_000;
 
 /// The cells in the order they play: up and back down.
 const SEQUENCE: [u32; 4] = [0, 1, 2, 1];
@@ -90,10 +94,19 @@ mod tests {
     }
 
     #[test]
-    fn the_marker_plays_its_cells_up_and_back_down_six_a_second() {
+    fn the_marker_plays_its_cells_up_and_back_down_every_167_ms() {
+        // `0x5e9aef`: 1 / 6.0 × 1000.0 + 0.5, truncated, is 167 ms.
+        assert_eq!(FRAME_US, 167_000);
+        assert_eq!((1.0f32 / 6.0 * 1000.0 + 0.5) as u64 * 1000, FRAME_US);
         let cells: Vec<u32> = (0..9).map(|n| cell_at(n * FRAME_US)).collect();
         assert_eq!(cells, [0, 1, 2, 1, 0, 1, 2, 1, 0]);
         assert_eq!(cell_at(FRAME_US - 1), 0);
+        // A sixth of a second is still the first cell: the step is 167 ms.
+        assert_eq!(cell_at(1_000_000 / 6 + 1), 0);
+        assert_eq!(cell_at(166_999), 0);
+        assert_eq!(cell_at(167_000), 1);
+        // One minute is 359 whole steps (59.953 s), not 360.
+        assert_eq!(60_000_000 / FRAME_US, 359);
         assert_eq!(next_cell_us(0), FRAME_US);
         assert_eq!(next_cell_us(FRAME_US - 1), 1);
         assert_eq!(next_cell_us(FRAME_US), FRAME_US);

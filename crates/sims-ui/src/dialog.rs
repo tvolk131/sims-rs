@@ -52,7 +52,7 @@ use icons::{
 };
 pub(crate) use layout::BUTTON_SIZE;
 use layout::{ASPECT, BODY_FONT, INSET, LARGE_ASPECT, TITLE_FONT};
-pub use layout::{Layout, dismiss_rect, layout};
+pub use layout::{Layout, anchored_origin, dismiss_rect, layout, layout_with_anchor};
 use message::{BUTTON_DISABLED, ENTRY_FILL, ENTRY_HEIGHT, MISSING};
 pub(crate) use message::{BUTTON_HOVER, BUTTON_SELECTED};
 pub use message::{

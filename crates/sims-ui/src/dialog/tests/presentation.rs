@@ -135,7 +135,7 @@ fn a_non_modal_dialog_draws_its_dismiss_box_not_a_button() {
 }
 
 #[test]
-fn an_anchored_dialog_sits_in_the_top_right_corner() {
+fn an_anchored_dialog_sits_by_the_event_icon_home() {
     let art = art();
     let anchored = Presentation {
         anchored: true,
@@ -143,8 +143,14 @@ fn an_anchored_dialog_sits_in_the_top_right_corner() {
     };
     for size in [[800, 600], [1024, 768]] {
         let laid = layout(size, &presented("B B B", 1, anchored), &art).unwrap();
-        assert_eq!(laid.rect.x + laid.rect.width, size[0]);
-        assert_eq!(laid.rect.y, 0);
+        // The icon's home is (w - 46, 1)..(w - 1, 46), in the top right
+        // quarter: the dialog's top right goes on its top right
+        // (0x523e83), so at 800 wide it is at (799 - w, 1).
+        assert_eq!(laid.rect.x + laid.rect.width, size[0] - 1);
+        assert_eq!(laid.rect.y, 1);
+        let home = crate::tutorial_icon::home(Rect::new(0, 0, size[0], size[1]));
+        let explicit = layout_with_anchor(size, &presented("B B B", 1, anchored), &art, Some(home));
+        assert_eq!(explicit, Some(laid.clone()));
         // The lines move with it.
         assert!(
             laid.lines
@@ -578,4 +584,68 @@ fn a_press_answers_with_the_button_under_it() {
         })
     );
     assert_eq!(press(&layout, [5, 5]), None);
+}
+
+#[test]
+fn an_anchored_dialog_goes_by_the_corner_of_the_quarter_its_anchor_overlaps_most() {
+    let size = [800, 600];
+    let dialog = [200, 100];
+    // Each quarter, an anchor wholly inside it.
+    for (anchor, at) in [
+        (Rect::new(10, 20, 30, 40), [10, 20]),
+        (Rect::new(700, 20, 30, 40), [730 - 200, 20]),
+        (Rect::new(10, 500, 30, 40), [10, 540 - 100]),
+        (Rect::new(700, 500, 30, 40), [730 - 200, 540 - 100]),
+    ] {
+        assert_eq!(anchored_origin(size, dialog, anchor), at, "{anchor:?}");
+    }
+    // The event icon's home at 800 wide: (799 - w, 1).
+    let home = crate::tutorial_icon::home(Rect::new(0, 0, 800, 600));
+    assert_eq!(anchored_origin(size, dialog, home), [599, 1]);
+    // Across the middle: the larger share wins (here the bottom right).
+    let straddle = Rect::new(390, 290, 30, 30);
+    assert_eq!(
+        anchored_origin(size, dialog, straddle),
+        [420 - 200, 320 - 100]
+    );
+    // A tie keeps the earlier quarter: split evenly left and right, top.
+    let tie = Rect::new(390, 10, 20, 20);
+    assert_eq!(anchored_origin(size, dialog, tie), [390, 10]);
+    // No overlap: the top left rule. Nothing is clamped to the window.
+    let outside = Rect::new(-500, -500, 10, 10);
+    assert_eq!(anchored_origin(size, dialog, outside), [-500, -500]);
+    let edge = Rect::new(790, 590, 10, 10);
+    assert_eq!(anchored_origin(size, dialog, edge), [600, 500]);
+    // The middle is truncated: a 801-wide window splits at 400.
+    let right_of_middle = Rect::new(400, 0, 1, 1);
+    assert_eq!(
+        anchored_origin([801, 600], dialog, right_of_middle),
+        [401 - 200, 0]
+    );
+}
+
+#[test]
+fn an_anchored_dialog_takes_the_anchor_it_is_given_and_a_centered_one_ignores_it() {
+    let art = art();
+    let anchored = Presentation {
+        anchored: true,
+        ..NON_MODAL
+    };
+    let m = presented("B B B", 1, anchored);
+    let anchor = Rect::new(40, 450, 120, 60);
+    let laid = layout_with_anchor([800, 600], &m, &art, Some(anchor)).unwrap();
+    // Bottom left quarter: its bottom left on the anchor's.
+    assert_eq!(
+        [laid.rect.x, laid.rect.y + laid.rect.height],
+        [40, 510],
+        "{:?}",
+        laid.rect
+    );
+    assert_eq!(laid.buttons, vec![dismiss_rect(laid.rect)]);
+    // Not anchored: centered whatever the anchor.
+    let plain = presented("B B B", 1, NON_MODAL);
+    assert_eq!(
+        layout_with_anchor([800, 600], &plain, &art, Some(anchor)),
+        layout([800, 600], &plain, &art)
+    );
 }

@@ -150,12 +150,33 @@ impl Arranged {
 /// A dialog bigger than the window is narrowed to it, loses lines from
 /// its end and keeps to the window's bottom, so a centered modal
 /// dialog's buttons are on screen in any window 100 a button wide and
-/// 54 high (an anchored one keeps to the window's right edge). That guard is the
-/// port's own: the original sizes a dialog without the window (0x523fe3,
-/// 0x524582..0x5245a0) and centers it (0x5dc247) without a clamp
+/// 54 high (an anchored one is also kept inside the window across). That
+/// guard is the port's own: the original sizes a dialog without the window
+/// (0x523fe3, 0x524582..0x5245a0) and centers it (0x5dc247) without a clamp
 /// (0x5ddb0c), so one bigger than the window overhangs every side by
 /// half the excess and a modal one's buttons can be off screen.
+///
+/// An anchored dialog ([`Presentation::anchored`]) is put by the event
+/// owner's icon at its home ([`crate::tutorial_icon::home`]), as the first
+/// anchored dialog is in the original; [`layout_with_anchor`] takes another
+/// anchor.
 pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
+    layout_with_anchor(size, message, art, None)
+}
+
+/// [`layout`], with the rect an anchored dialog is put by (mode 1,
+/// `0x5235f5(1, &anchor)` at `0x436d36`), in window coordinates. The
+/// caller (`0x436cea..0x436d5e`) passes the event owner's icon's
+/// remembered rect (`+0x10c`, read by `0x4ff7fa`) while that is
+/// non-empty, and the icon's own rect otherwise; `None` takes the icon's
+/// home. The anchor is used only for an anchored dialog; any other is
+/// centered.
+pub fn layout_with_anchor(
+    size: [i32; 2],
+    message: &Message,
+    art: &Art,
+    anchor: Option<Rect>,
+) -> Option<Layout> {
     let (title_font, body) = (art.font(TITLE_FONT)?, art.font(BODY_FONT)?);
     let size = size.map(|n| n.clamp(0, 32768));
     if message.save_card {
@@ -343,7 +364,8 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
     // clamped, 0x5dc247, 0x5ddb0c). A dialog that fits is placed as the
     // original places it.
     let room = size[0] - 2 * top;
-    if a.size[0] > size[0] || a.size[1] > size[1] {
+    let oversized = a.size[0] > size[0] || a.size[1] > size[1];
+    if oversized {
         a = arrange_within(a.text_width.min(room), buttons * BUTTON_SIZE[0]);
         before = a.size[0];
     }
@@ -356,31 +378,39 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
         a.buttons -= line;
     }
     let width = a.size[0];
-    // An anchored dialog is flush with the window's top right corner (the
-    // old prototype's placement); any other is centered (0x5dc247, `/`
-    // as the original's division). The original's Sim dialog with an
-    // anchor passes mode 1 (0x436d36), which picks the window's quarter
-    // the anchor overlaps most (0x523d3e..0x523e2a) and puts the dialog
-    // by the anchor's corner for that quarter (to 0x523ee2); its mode 2
-    // (0x523b5f..0x523d3b) centers, then moves a dialog that overlaps
-    // the anchor above or below it. Either needs the anchor, which is the
-    // host's and which this layout is not given. One taller than the
-    // window keeps to its bottom, where a modal dialog's buttons are, or,
-    // non-modal, to its top, where its dismiss box is.
-    let x = if presentation.anchored {
-        size[0] - width
+    // An anchored dialog is put by its anchor (mode 1, 0x436d36;
+    // [`anchored_origin`]); any other is centered (0x5dc247, `/` as the
+    // original's division). Mode 2 (0x523b5f..0x523d3b) has no caller here.
+    // One taller than the window keeps to its bottom, where a modal
+    // dialog's buttons are, or, non-modal, to its top, where its dismiss
+    // box is. Nothing clamps an anchored dialog that fits (0x523ee2), so
+    // only one the guard above cut down is kept inside the window, the
+    // same edge first.
+    let (x, y) = if presentation.anchored {
+        let anchor =
+            anchor.unwrap_or_else(|| crate::tutorial_icon::home(Rect::new(0, 0, size[0], size[1])));
+        let [x, y] = anchored_origin(size, [width, height], anchor);
+        if !oversized {
+            (x, y)
+        } else if presentation.modal {
+            (
+                x.min(size[0] - width).max(0),
+                y.max(0).min(size[1] - height),
+            )
+        } else {
+            (
+                x.min(size[0] - width).max(0),
+                y.min(size[1] - height).max(0),
+            )
+        }
     } else {
-        (size[0] - width) / 2
-    };
-    let y = if presentation.anchored {
-        0
-    } else {
-        (size[1] - height) / 2
-    };
-    let y = if presentation.modal {
-        y.min(size[1] - height)
-    } else {
-        y.max(0)
+        let y = (size[1] - height) / 2;
+        let y = if presentation.modal {
+            y.min(size[1] - height)
+        } else {
+            y.max(0)
+        };
+        ((size[0] - width) / 2, y)
     };
     let rect = Rect::new(x, y, width, height);
     let title_x = match (title, icon) {
@@ -445,6 +475,63 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
         buttons,
         choices: Vec::new(),
     })
+}
+
+/// Where a `dialog`-sized dialog goes against `anchor` in a window of
+/// `size` (mode 1, `0x523d3e..0x523ee2`): by the anchor's corner for the
+/// window's quarter the anchor overlaps most.
+///
+/// - The quarters split the window at its middle, `(w / 2, h / 2)`
+///   truncated, in the order top left, top right, bottom left, bottom
+///   right. Each is clipped to the anchor (`0x5de95f`) and the strictly
+///   largest overlap wins; a tie keeps the earlier quarter, and no overlap
+///   gives the top left.
+/// - Top left puts the dialog's top left on the anchor's; top right its
+///   top right (`0x523e83`); bottom left its bottom left (`0x523e67`);
+///   bottom right its bottom right (`0x523e4b`). Right and bottom are
+///   exclusive, as [`Rect`]'s are.
+/// - Nothing is clamped to the window.
+///
+/// At its home in an 800-wide window the event owner's icon is
+/// (754, 1)..(799, 46), wholly in the top right quarter, so a `w`-wide
+/// dialog goes at (799 − w, 1).
+pub fn anchored_origin(size: [i32; 2], dialog: [i32; 2], anchor: Rect) -> [i32; 2] {
+    let [w, h] = size.map(i64::from);
+    let [cx, cy] = [w / 2, h / 2];
+    let quarters = [
+        [0, 0, cx, cy],
+        [cx, 0, w, cy],
+        [0, cy, cx, h],
+        [cx, cy, w, h],
+    ];
+    let [al, at] = [i64::from(anchor.x), i64::from(anchor.y)];
+    let [ar, ab] = [al + i64::from(anchor.width), at + i64::from(anchor.height)];
+    let overlap = |[l, t, r, b]: [i64; 4]| {
+        let across = r.min(ar) - l.max(al);
+        let down = b.min(ab) - t.max(at);
+        if across > 0 && down > 0 {
+            across * down
+        } else {
+            0
+        }
+    };
+    let mut best = 0;
+    let mut most = overlap(quarters[0]);
+    for (n, quarter) in quarters.into_iter().enumerate().skip(1) {
+        let area = overlap(quarter);
+        if area > most {
+            (best, most) = (n, area);
+        }
+    }
+    let [dw, dh] = dialog;
+    let right = anchor.x.saturating_add(anchor.width);
+    let bottom = anchor.y.saturating_add(anchor.height);
+    match best {
+        0 => [anchor.x, anchor.y],
+        1 => [right.saturating_sub(dw), anchor.y],
+        2 => [anchor.x, bottom.saturating_sub(dh)],
+        _ => [right.saturating_sub(dw), bottom.saturating_sub(dh)],
+    }
 }
 
 /// Where a non-modal dialog at `rect` has its [`DISMISS`] box: 5 in
