@@ -194,6 +194,7 @@ pub(super) fn is_temp_independent_builder(noun: &str) -> bool {
             | "ChangeSuit"
             | "FindLocation"
             | "Breakpoint"
+            | "UiEffect"
     )
 }
 

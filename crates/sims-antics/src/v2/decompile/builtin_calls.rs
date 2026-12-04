@@ -26,13 +26,12 @@ impl Translator<'_> {
             PrimitiveCall::Drop => "drop()".to_owned(),
             PrimitiveCall::GosubFoundAction => "gosub_found_action()".to_owned(),
             PrimitiveCall::NotifyIdle => "notify_out_of_idle()".to_owned(),
-            // The spelling v2 writes for `notify_out_of_idle()`.
+            // The bytes v2 writes for `notify_out_of_idle()` (`notify_idle() pad 0xff`), so
+            // a tree that drops its extras keeps it: the build is the original's node.
             PrimitiveCall::Padded {
                 call,
                 pad: crate::ast::OperandPad::Fill(0xff),
-            } if **call == PrimitiveCall::NotifyIdle && self.extra() => {
-                "notify_out_of_idle()".to_owned()
-            }
+            } if **call == PrimitiveCall::NotifyIdle => "notify_out_of_idle()".to_owned(),
             // v2 restores `stack_obj` after the call (and, as a condition, carries the
             // result through a local).
             PrimitiveCall::RunFunctionalTree {

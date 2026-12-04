@@ -45,6 +45,9 @@ pub(super) struct Translator<'a> {
     pub(super) for_depth: usize,
     /// Number of leading frame slots declared for builtins with named local operands.
     pub(super) named_locals: u16,
+    /// The named locals declared `ObjectId`: the frame words a type test reads as its object
+    /// ([`type_test_locals`]), unless the tree is in [`Plan::i16_locals`].
+    pub(super) object_locals: BTreeSet<i16>,
     /// The tree names its locals although it is written without the extra idioms (see
     /// [`Plan::unname_locals`]).
     pub(super) plain_names: bool,

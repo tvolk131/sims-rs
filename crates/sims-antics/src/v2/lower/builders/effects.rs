@@ -460,4 +460,97 @@ impl<'a> TreeLowerer<'a> {
             Ok(format!("change_suit(index: {index}, scope: {scope})"))
         }
     }
+
+    // -------------------------------------------------------------------------
+    // 16. UiEffect (UI Effect opcode 34)
+    // -------------------------------------------------------------------------
+
+    /// `UiEffect::button(id)` / `::portrait(sim)` / `::relationship(sim)`, then
+    /// `.highlight()`, then `.run()`: `ui_effect(mode: 0 | 1 | 2, target: x, flags: 0 | 1)`.
+    /// The node reads its target itself, so an `i16` cell or an object handle is passed as
+    /// the node's operand. The VM always takes the node's true exit, so `.run()` is a
+    /// statement.
+    pub(super) fn format_ui_effect_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+        reject_type_args(chain.ctor_type_args, chain.ctor_span, "UiEffect")?;
+        reject_type_args(
+            chain.terminal_type_args,
+            chain.terminal_span,
+            "UiEffect::run()",
+        )?;
+        let mode = match chain.ctor {
+            "button" => 0,
+            "portrait" => 1,
+            "relationship" => 2,
+            other => {
+                return Err(Error::at(
+                    chain.ctor_span,
+                    format!(
+                        "unknown UiEffect constructor 'UiEffect::{other}()' (expected 'button(target)', 'portrait(target)' or 'relationship(target)')"
+                    ),
+                ));
+            }
+        };
+        if chain.terminal != "run" {
+            return Err(Error::at(
+                chain.terminal_span,
+                format!(
+                    "unknown UiEffect terminal '.{}()' (expected '.run()')",
+                    chain.terminal
+                ),
+            ));
+        }
+        expect_arity(
+            chain.terminal_args,
+            0,
+            chain.terminal_span,
+            "UiEffect::run()",
+        )?;
+        let [target_arg] = expect_arity(
+            chain.ctor_args,
+            1,
+            chain.ctor_span,
+            &format!("UiEffect::{}(target)", chain.ctor),
+        )?
+        else {
+            unreachable!()
+        };
+        let mut highlight = false;
+        for &(m, args, targs, mspan) in &chain.modifiers {
+            reject_type_args(targs, mspan, &format!("UiEffect::{m}()"))?;
+            match m {
+                "highlight" => {
+                    highlight = match args {
+                        [] => true,
+                        [a] => self.eval_const_bool_required(&a.value, a.span)?,
+                        _ => {
+                            return Err(Error::at(
+                                mspan,
+                                "UiEffect::highlight() expects 0 arguments or 1 bool",
+                            ));
+                        }
+                    };
+                }
+                other => {
+                    return Err(Error::at(
+                        mspan,
+                        format!("unknown UiEffect modifier '.{other}()' (expected '.highlight()')"),
+                    ));
+                }
+            }
+        }
+        let (target, ty) = self.lower_value_expr(&target_arg.value)?;
+        if !(i16_like(&ty) || ty.is_object_handle()) {
+            return Err(Error::at(
+                target_arg.span,
+                format!(
+                    "UiEffect target must be an i16 or an object handle, found '{}'",
+                    self.env.display_value_type(&ty)
+                ),
+            ));
+        }
+        let flags = u8::from(highlight);
+        Ok(format!(
+            "ui_effect(mode: {mode}, target: {target}, flags: {flags})"
+        ))
+    }
 }

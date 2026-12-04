@@ -219,9 +219,10 @@ fn an_inherit_tree_measures_from_me() {
 }
 
 #[test]
-fn a_local_is_never_an_is_type_receiver() {
-    // `local[N]` is a plain word: a type test of the object a local holds stays raw, and
-    // costs the tree none of its other locals.
+fn a_handle_local_is_an_is_type_receiver() {
+    // A local that only ever holds a handle is declared `ObjectId` (v2.30), so a type test
+    // of the object it holds is `slot_1.is_type(..)`. The other local, which arithmetic
+    // writes, stays `i16`.
     let tree = shuffled_locals_tree_with(4200, "t", false, false).replace(
         "@n2: expr(my.attr[0] := temp[0]) -> true: true, false: error;",
         "@n2: test_object_type(0x7E00_01E8, local[1]) -> true: true, false: false;",
@@ -231,14 +232,17 @@ fn a_local_is_never_an_is_type_receiver() {
     );
     let report = lift(&source, false);
     let t = body(&report.source, "t");
-    assert!(!t.contains("local[1].is_type"), "{}", report.source);
     for statement in [
-        "local[0] = 5;",
-        "temp[0] = local[0];",
-        "stack_obj = local[1];",
+        "let slot_0: i16 = 5;",
+        "let slot_1: ObjectId = stack_obj;",
+        "slot_0 += 2;",
+        "temp[0] = slot_0;",
+        "stack_obj = slot_1;",
+        "return slot_1.is_type(",
     ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
     }
+    assert!(!t.contains("raw {"), "{}", report.source);
     assert_eq!(build(&report.source), build(&source));
 }
 

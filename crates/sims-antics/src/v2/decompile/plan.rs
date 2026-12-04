@@ -87,6 +87,9 @@ pub(super) struct Plan {
     /// Trees whose comparisons of two literals stay raw, after a round that wrote one was
     /// not proven (see [`Plan::keep_literal_compares`]).
     pub(super) literal_compares_raw: BTreeSet<u16>,
+    /// Trees whose named locals are all `i16`, after a round that declared one `ObjectId`
+    /// failed to build or was not proven (see [`Plan::keep_i16_locals`]).
+    pub(super) i16_locals: BTreeSet<u16>,
     /// Tree ID -> the text of the tree (written without a pin) that a node pin was worked
     /// out for, whether that round wrote it with `keep_layout` (which changes the nodes the
     /// pin is predicted from), and the pin: `None` once it was tried and none is kept (see
@@ -236,6 +239,7 @@ impl Plan {
             fixed_locals: BTreeSet::new(),
             saves_kept: BTreeSet::new(),
             literal_compares_raw: BTreeSet::new(),
+            i16_locals: BTreeSet::new(),
             pins: BTreeMap::new(),
             layouts: BTreeMap::new(),
             layout_tried: BTreeSet::new(),
@@ -561,6 +565,7 @@ impl Plan {
             fixed_locals,
             saves_kept,
             literal_compares_raw,
+            i16_locals,
             pins,
             layouts,
             layout_tried,
@@ -595,6 +600,7 @@ impl Plan {
         sync_set(fixed_locals, &snapshot.fixed_locals, id);
         sync_set(saves_kept, &snapshot.saves_kept, id);
         sync_set(literal_compares_raw, &snapshot.literal_compares_raw, id);
+        sync_set(i16_locals, &snapshot.i16_locals, id);
         sync_map(pins, &snapshot.pins, id);
         sync_map(layouts, &snapshot.layouts, id);
         layout_tried.retain(|&(t, _)| t != id);
@@ -663,6 +669,26 @@ impl Plan {
     /// when it did not.
     pub(super) fn keep_literal_compares(&mut self, id: u16, generated: &Generated) -> bool {
         generated.literal_compares.contains(&id) && self.literal_compares_raw.insert(id)
+    }
+
+    /// Declares tree `id`'s named locals `i16` from now on, when the last round declared one
+    /// `ObjectId` for a type test (`slot_N.is_type(..)`): a local the tree also uses as a
+    /// number (arithmetic, a bit test, an animation's event local) does not build as an
+    /// `ObjectId`. With `line`, only when that failing line names one of them. The type
+    /// tests on those locals are then raw. `false` when it did not.
+    pub(super) fn keep_i16_locals(
+        &mut self,
+        id: u16,
+        generated: &Generated,
+        line: Option<&str>,
+    ) -> bool {
+        generated.object_locals.get(&id).is_some_and(|locals| {
+            line.is_none_or(|line| {
+                locals
+                    .iter()
+                    .any(|&i| names_word(line, &format!("slot_{i}")))
+            })
+        }) && self.i16_locals.insert(id)
     }
 
     /// Writes tree `id` without the wave 2 spellings from now on, with the original's
@@ -952,4 +978,11 @@ impl Plan {
             None => self.lower_all(model),
         }
     }
+}
+
+/// Whether `line` holds `word` as a whole identifier.
+fn names_word(line: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    line.match_indices(word)
+        .any(|(at, _)| !line[..at].ends_with(ident) && !line[at + word.len()..].starts_with(ident))
 }
