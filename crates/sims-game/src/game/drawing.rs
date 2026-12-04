@@ -467,6 +467,35 @@ impl Game {
         let attach = self.held_attach();
         let camera = self.view.camera;
         let mut censor_rects = Vec::new();
+        // What the pick reads (`0x4a97c3`) is the working buffer's depth:
+        // the lot's, with what the moving pass's depth-writing 2D sprites
+        // (moving objects, held objects, headlines) write over it. The 3D
+        // people do not write it, but here they write the canvas's depth,
+        // so it is tracked apart, in the censor's shadow buffer, which only
+        // those sprites update (and only where they also win the canvas's
+        // test). Only a frame whose moving pass may write depth tracks it.
+        // A person's draw draws slots 0, 2, 3 and 4 and what they hold
+        // (`0x459e25`..`0x45a047`); slot 1 (the head's) and the rest it
+        // skips, so a Sim holding only those draws nothing here.
+        let draws_held = |person: u16| {
+            world.objects.get(&person).is_some_and(|o| {
+                [0usize, 2, 3, 4].into_iter().any(|slot| {
+                    o.slots.get(slot + 1).is_some_and(|entry| {
+                        u16::try_from(entry.object).is_ok_and(|id| {
+                            id != 0 && id != person && world.objects.contains_key(&id)
+                        })
+                    })
+                })
+            })
+        };
+        let track_moving_depth = !deferred_moving.is_empty()
+            || world.people.iter().any(|&person| draws_held(person))
+            || person_moving.iter().any(|&(person, _)| {
+                self.hud
+                    .person_headline_for_draw(person, headline_selected)
+                    .is_some()
+            });
+        let moving_shadow;
         let held_by_people = if dirty_rect_redraw {
             // Dirty-rect redraw (`0x4b3489`): censor mosaic (`0x4b3510` ->
             // `0x4ac707`) reads static `lot_depth` before the moving 2D sprite
@@ -484,35 +513,9 @@ impl Game {
                     &mut censor_rects,
                 );
             }
-            sims_render::draw_moving_pass_for_objects(
-                world,
-                draw_shape,
-                &mut self.assets,
-                &camera,
-                viewport,
-                render_options,
-                &deferred_moving,
-                &person_moving,
-                &attach,
-                &highlights,
-                &mut self.canvas,
-                |person| self.hud.person_headline_for_draw(person, headline_selected),
-                |rect| headline_rects.push(rect),
-            )
-        } else {
-            // Full-view redraw (`0x4a8de6`): `0x4a9262` runs the moving 2D
-            // sprite pass (`0x4a94ab` -> `0x4aa1d7`) first, then returns to
-            // `0x4a8e42` (`0x4b017b` LockBuffers) and `0x4a8e6c` (`0x4ac707`
-            // censor). Because 3D people in 1.91 do not write `[0x6f0c20]`
-            // while winning depth-writing moving 2D sprites do (unlike
-            // color-only kind-7 headline pictures and legacy color-only
-            // sprites), seed a shadow censor depth buffer from `lot_depth`
-            // only when a Sim is censored; updating it only when a moving
-            // sprite wins the main depth test guarantees visible 3D Sim pixels
-            // (`mesh < sprite <= censor_plane`) are never left uncensored.
-            let will_censor = !self.open_pack_mode && self.people.has_censored();
-            if will_censor {
-                self.canvas.begin_censor_depth_tracking(lot_depth);
+            if track_moving_depth {
+                let buf = std::mem::take(&mut self.moving_shadow_buf);
+                self.canvas.begin_censor_depth_tracking_in(buf, lot_depth);
             }
             let held_by_people = sims_render::draw_moving_pass_for_objects(
                 world,
@@ -529,13 +532,48 @@ impl Game {
                 |person| self.hud.person_headline_for_draw(person, headline_selected),
                 |rect| headline_rects.push(rect),
             );
-            if let Some(full_view_censor_depth) = self.canvas.take_censor_depth() {
+            moving_shadow = self.canvas.take_censor_depth();
+            held_by_people
+        } else {
+            // Full-view redraw (`0x4a8de6`): `0x4a9262` runs the moving 2D
+            // sprite pass (`0x4a94ab` -> `0x4aa1d7`) first, then returns to
+            // `0x4a8e42` (`0x4b017b` LockBuffers) and `0x4a8e6c` (`0x4ac707`
+            // censor). Because 3D people in 1.91 do not write `[0x6f0c20]`
+            // while winning depth-writing moving 2D sprites do (unlike
+            // color-only kind-7 headline pictures and legacy color-only
+            // sprites), seed a shadow censor depth buffer from `lot_depth`
+            // when a Sim is censored (or the pick needs it, above); updating
+            // it only when a moving
+            // sprite wins the main depth test guarantees visible 3D Sim pixels
+            // (`mesh < sprite <= censor_plane`) are never left uncensored.
+            let will_censor = !self.open_pack_mode && self.people.has_censored();
+            if will_censor || track_moving_depth {
+                let buf = std::mem::take(&mut self.moving_shadow_buf);
+                self.canvas.begin_censor_depth_tracking_in(buf, lot_depth);
+            }
+            let held_by_people = sims_render::draw_moving_pass_for_objects(
+                world,
+                draw_shape,
+                &mut self.assets,
+                &camera,
+                viewport,
+                render_options,
+                &deferred_moving,
+                &person_moving,
+                &attach,
+                &highlights,
+                &mut self.canvas,
+                |person| self.hud.person_headline_for_draw(person, headline_selected),
+                |rect| headline_rects.push(rect),
+            );
+            moving_shadow = self.canvas.take_censor_depth();
+            if will_censor && let Some(full_view_censor_depth) = &moving_shadow {
                 self.people.draw_censor(
                     world,
                     draw_shape,
                     &camera,
                     viewport,
-                    &full_view_censor_depth,
+                    full_view_censor_depth,
                     self.restore_generation,
                     &mut self.canvas,
                     &mut censor_rects,
@@ -543,6 +581,33 @@ impl Game {
             }
             held_by_people
         };
+        // Kept over the rectangles the moving pass drew in, from the shadow
+        // depth tracked through it (`0x4aa1d7`, on both redraws).
+        match moving_shadow {
+            Some(shadow) if track_moving_depth => {
+                let canvas = &self.canvas;
+                let held_by_persons = world
+                    .people
+                    .iter()
+                    .flat_map(|&person| sims_render::held_by(world, person));
+                let objects = deferred_moving
+                    .iter()
+                    .chain(&held_by_people)
+                    .copied()
+                    .chain(held_by_persons);
+                let rects = objects
+                    .filter_map(|id| canvas.drawn(id))
+                    .chain(headline_rects.iter().copied());
+                self.moving_depth
+                    .capture(canvas.width, canvas.height, &shadow, rects);
+                self.moving_shadow_buf = shadow;
+            }
+            Some(shadow) => {
+                self.moving_depth.clear();
+                self.moving_shadow_buf = shadow;
+            }
+            None => self.moving_depth.clear(),
+        }
         self.highlights.drawn(&self.canvas, self.clock_us);
         // The boxes over the people (what a meal cost), drawn with the
         // people's draws in the original (0x437e68), here over the lot.

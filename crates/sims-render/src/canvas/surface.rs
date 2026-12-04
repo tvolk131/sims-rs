@@ -365,10 +365,18 @@ impl Canvas {
     /// kind-7 headline pictures and legacy color-only sprites) leave it
     /// untouched.
     pub fn begin_censor_depth_tracking(&mut self, base_depth: &[u16]) {
+        self.begin_censor_depth_tracking_in(Vec::new(), base_depth);
+    }
+
+    /// [`Canvas::begin_censor_depth_tracking`] in `buf`, whose allocation
+    /// is reused: a caller that tracks every frame hands back the buffer
+    /// [`Canvas::take_censor_depth`] gave it.
+    pub fn begin_censor_depth_tracking_in(&mut self, mut buf: Vec<u16>, base_depth: &[u16]) {
         let len = self.depth.len();
-        let mut buf = vec![EMPTY_DEPTH; len];
         let copy = len.min(base_depth.len());
-        buf[..copy].copy_from_slice(&base_depth[..copy]);
+        buf.clear();
+        buf.extend_from_slice(&base_depth[..copy]);
+        buf.resize(len, EMPTY_DEPTH);
         self.censor_depth = Some(buf);
     }
 

@@ -875,3 +875,174 @@ fn leave_and_help_topics_hover_track_overlay_and_clear_modal_hover() {
         "leaving a co-op overlay button while Help Topics is open must request redraw"
     );
 }
+
+/// The pick reads the working buffer's depth (`0x4a97c3`), which the moving
+/// 2D sprite pass (`0x4aa1d7`) writes. An object drawn in that pass (here
+/// each object the selected Sim has something to do with, in turn, marked
+/// moving by being pointed at, as a ringing phone is by its changing
+/// graphic) is picked on every pixel as
+/// it is when still, though the lot's depth alone shows the deeper object
+/// behind it there. Nothing moving keeps no depth of its own.
+#[test]
+fn an_object_drawn_in_the_moving_pass_is_picked_as_when_it_is_still() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.clock_us = 1_000_000;
+    game.render();
+    assert_eq!(game.moving_depth.stored_pixels(), 0, "nothing moving");
+    let (w, h) = (game.canvas.width as i32, game.canvas.height as i32);
+    let drawn = |game: &Game, id: u16| -> Vec<[i32; 2]> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| [x, y]))
+            .filter(|&[x, y]| game.canvas.id_at(x, y) == Some(id))
+            .collect()
+    };
+    let objects: Vec<u16> = game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.person.is_none())
+        .map(|(&id, _)| id)
+        .collect();
+    // Per redraw path (whole-view false, dirty-rectangle true): the
+    // pixels checked, and those the lot's depth alone picks wrongly.
+    let mut redraws = std::collections::BTreeMap::<bool, (usize, usize)>::new();
+    for id in objects {
+        let pixels = drawn(&game, id);
+        let still: Vec<Option<u16>> = pixels.iter().map(|&p| game.under(p)).collect();
+        let Some(&on_it) = pixels
+            .iter()
+            .zip(&still)
+            .find(|(_, s)| **s == Some(id))
+            .map(|(p, _)| p)
+        else {
+            continue;
+        };
+        game.hover(on_it);
+        // The frame that starts it moving, then one more while it moves:
+        // whole-view and dirty-rectangle redraws (`0x4a8de6`, `0x4b3489`).
+        for _ in 0..2 {
+            game.clock_us += 20_000;
+            game.render();
+            if game.pointed() != Some(id) {
+                break;
+            }
+            let counts = redraws
+                .entry(game.lot_cache.last_restore_was_partial())
+                .or_default();
+            assert!(game.moving_for_now(id), "object {id} is drawn as moving");
+            assert!(game.moving_depth.stored_pixels() > 0);
+            assert_eq!(
+                drawn(&game, id),
+                pixels,
+                "object {id} is drawn where it was"
+            );
+            let world = game.lot.world();
+            for (&point, &was) in pixels.iter().zip(&still) {
+                assert_eq!(game.under(point), was, "object {id} at {point:?}");
+                let lot_alone = crate::pick::at(
+                    &game.lot,
+                    &game.drawn_camera,
+                    &game.canvas,
+                    game.lot_depth_slice(),
+                    &game.people_ids,
+                    point,
+                    |i| game.people.is_bob(world, i),
+                );
+                counts.1 += usize::from(lot_alone != was);
+                counts.0 += 1;
+            }
+        }
+        let world = game.lot.world();
+        // A person's pixel is still the person's (`0x590ebd`).
+        for y in 0..h {
+            for x in 0..w {
+                if let Some(person) =
+                    crate::pick::noted(world, &game.drawn_camera, &game.people_ids, [x, y], |i| {
+                        game.people.is_bob(world, i)
+                    })
+                {
+                    assert_eq!(game.under([x, y]), Some(person));
+                }
+            }
+        }
+        game.hover([0, 0]);
+        game.clock_us += 50_000;
+        game.render();
+    }
+    assert_eq!(
+        redraws.keys().copied().collect::<Vec<_>>(),
+        [false, true],
+        "both whole-view and dirty-rectangle redraws"
+    );
+    for (partial, (checked, lot_alone_wrong)) in redraws {
+        assert!(
+            checked > 500,
+            "{checked} pixels checked (partial {partial})"
+        );
+        assert!(
+            lot_alone_wrong > 50,
+            "the lot's depth alone picks another object on {lot_alone_wrong} of \
+             them (partial {partial})"
+        );
+    }
+    // The kept depth is the moving sprites' over the lot's, never a
+    // person's: the 3D people write the canvas's depth but not 1.91's
+    // working buffer. Zoomed out at rotation 1, people stand over some
+    // objects' rects; where they do, the kept depth is not theirs.
+    game.view.camera.zoom = sims_render::Zoom::Far;
+    game.view.camera.rotation = 1;
+    game.clock_us += 1_000_000;
+    game.render();
+    let objects: Vec<u16> = game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.person.is_none())
+        .map(|(&id, _)| id)
+        .collect();
+    let mut people_kept_out = 0;
+    for id in objects {
+        let Some(on_it) = drawn(&game, id)
+            .into_iter()
+            .find(|&p| game.under(p) == Some(id))
+        else {
+            continue;
+        };
+        game.hover(on_it);
+        game.clock_us += 20_000;
+        game.render();
+        if game.pointed() != Some(id) {
+            continue;
+        }
+        let world = game.lot.world();
+        for y in 0..h {
+            for x in 0..w {
+                let (ux, uy) = (x as usize, y as usize);
+                if let Some(kept) = game.moving_depth.get(game.canvas.width, ux, uy)
+                    && crate::pick::noted(
+                        world,
+                        &game.drawn_camera,
+                        &game.people_ids,
+                        [x, y],
+                        |i| game.people.is_bob(world, i),
+                    )
+                    .is_some()
+                {
+                    let drawn = game.canvas.depth[uy * game.canvas.width + ux];
+                    people_kept_out += usize::from(kept != drawn);
+                }
+            }
+        }
+        game.hover([0, 0]);
+        game.clock_us += 50_000;
+        game.render();
+    }
+    assert!(
+        people_kept_out > 0,
+        "a person drew over a kept rect, and the kept depth is not theirs"
+    );
+}

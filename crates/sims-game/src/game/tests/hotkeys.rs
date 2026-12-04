@@ -418,10 +418,38 @@ fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
     // 1. Same-tick pending local pause in Live Mode: calling `set_paused(true)`
     //    followed immediately by `set_speed(Speed::Fast)` before pumping must
     //    see `expected_explicit_pause()` and release the pause at the new speed.
-    host.set_paused(true);
+    //    The sounds go by the pause this player expects, before the
+    //    commands commit (the panel's `+0x40`, 0x4939c0), and only this
+    //    player hears them.
+    let speed_sounds = |game: &mut Game| -> Vec<String> {
+        game.take_sounds()
+            .into_iter()
+            .filter_map(|sound| match sound {
+                sims_vm::SoundEvent::Play { name, .. } if name.starts_with("UI_speed_") => {
+                    Some(name)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    //    The session starts at speed 0, which the panel takes for the
+    //    pause (`0x53b7f5`), so Normal is committed first.
+    host.set_speed(Speed::Normal);
+    for _ in 0..10 {
+        let _ = mesh.step_n(4);
+        host.coop_pump(true, true).expect("host pump");
+        let _ = mesh.step_n(4);
+        peer.coop_pump(false, true).expect("peer pump");
+    }
+    assert_eq!(host.lot.world().speed(), pace::level(Speed::Normal));
+    let _ = speed_sounds(&mut host);
+    let _ = speed_sounds(&mut peer);
+    host.toggle_pause();
     assert!(host.coop.expected_explicit_pause());
+    assert_eq!(speed_sounds(&mut host), ["UI_speed_1toP"]);
     host.set_speed(Speed::Fast);
     assert!(!host.coop.expected_explicit_pause());
+    assert_eq!(speed_sounds(&mut host), ["UI_speed_Pto2"]);
     for _ in 0..10 {
         let _ = mesh.step_n(4);
         host.coop_pump(true, true).expect("host pump");
@@ -434,6 +462,10 @@ fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
     );
     assert_eq!(host.lot.world().speed(), pace::level(Speed::Fast));
     assert_eq!(peer.lot.world().speed(), pace::level(Speed::Fast));
+    assert_eq!(speed_sounds(&mut peer), Vec::<String>::new());
+    let _ = speed_sounds(&mut host);
+    host.set_speed(Speed::Fast);
+    assert_eq!(speed_sounds(&mut host), Vec::<String>::new());
 
     // 2. Host queue with only 1 slot left while paused in Live Mode: `SetSpeed`
     //    must take the last slot first so `set_speed` never unpauses at the old speed.

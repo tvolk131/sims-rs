@@ -372,7 +372,18 @@ fn window_focus_changes_forward_kind_25_and_deduplicate_initial_focus() {
         mixer.input(input);
     }));
     assert!(game.paused());
-    assert_eq!(sent, [Input::Active(false)]);
+    // The unpause button's sound went out when it was pressed (`0x53b7ea`),
+    // before the focus loss; no `Unpause` comes before `Active(false)`.
+    assert_eq!(
+        sent,
+        [
+            Input::Events(vec![SoundEvent::Play {
+                object: i32::from(sims_game::hud::INTERFACE) as u32,
+                name: "UI_speed_Pto1".into(),
+            }]),
+            Input::Active(false)
+        ]
+    );
     sent.clear();
     feed.update(&mut game, |input| {
         sent.push(input.clone());
@@ -580,4 +591,43 @@ fn streaming_buy_music_kills_native_launcher_track_517_so_native_loop_never_resp
         after_live.iter().all(|&s| s == 0),
         "native music launcher track 517 must not respawn native loop over streaming music"
     );
+}
+
+/// The speed buttons' twelve sounds (`0x53b7ea`) are the install's, each
+/// plays from the interface (object −4, `0x57a54c`), and a move to the
+/// pause plays on through the pause that follows it (`PAUSE_SPARES`).
+#[test]
+fn the_speed_buttons_sounds_play() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping the sound test");
+        return;
+    };
+    use sims_sim::speed::{FAST, NORMAL, ULTRA};
+    let interface = i32::from(sims_game::hud::INTERFACE) as u32;
+    let states = [0, NORMAL, FAST, ULTRA];
+    let mut names = Vec::new();
+    for &from in &states {
+        for &to in &states {
+            if let Some(name) = sims_game::pace::speed_sound(from, to) {
+                names.push((name, to == 0));
+            }
+        }
+    }
+    assert_eq!(names.len(), 12);
+    for (name, to_pause) in names {
+        let mut mixer = Mixer::open(std::path::Path::new(&root)).expect("the sound files");
+        mixer.input(Input::Hour(12));
+        mixer.input(Input::Speed(NORMAL));
+        let mut events = vec![SoundEvent::Play {
+            object: interface,
+            name: name.into(),
+        }];
+        if to_pause {
+            events.push(SoundEvent::Pause);
+        }
+        mixer.input(Input::Events(events));
+        let frames = mixer.render(RATE as usize / 4);
+        assert!(frames.iter().any(|&s| s != 0), "{name} is silent");
+        assert!(mixer.new_faults().is_empty(), "{name}");
+    }
 }

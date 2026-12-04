@@ -814,3 +814,61 @@ fn an_open_pie_keeps_every_other_key_from_the_lot() {
     app.key(&Key::Named(NamedKey::F2), unid, false);
     assert_eq!(app.session.game_mut().unwrap().mode(), Mode::Buy);
 }
+
+#[test]
+fn the_speed_and_pause_keys_play_the_panels_speed_sounds() {
+    // `1`/`2`/`3` (0x4d0f54..0x4d0f5b) and `` ` ``/`p`/`~` (0x4d1280)
+    // press the panel's buttons (0x53b92b → `+0x12c`), so they play the
+    // same sounds (0x53b7ea).
+    let unid = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+    let (mut app, _) = open_pack_standalone_app();
+    let speed_sounds = |app: &mut App| -> Vec<String> {
+        app.session
+            .game_mut()
+            .unwrap()
+            .take_sounds()
+            .into_iter()
+            .filter_map(|sound| match sound {
+                sims_vm::SoundEvent::Play { name, .. } if name.starts_with("UI_speed_") => {
+                    Some(name)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let character = |c: &str| Key::Character(c.into());
+    app.key(&character("1"), unid, false);
+    let _ = speed_sounds(&mut app);
+    for (key, physical, played) in [
+        (character("2"), unid, vec!["UI_speed_1to2"]),
+        (character("2"), unid, vec![]),
+        (character("3"), unid, vec!["UI_speed_2to3", "UI_speed_2to3"]),
+        (character("p"), unid, vec!["UI_speed_3toP"]),
+        (character("P"), unid, vec!["UI_speed_Pto3"]),
+        (character("`"), unid, vec!["UI_speed_3toP"]),
+        (character("1"), unid, vec!["UI_speed_Pto1"]),
+        (character("3"), unid, vec!["UI_speed_1to3", "UI_speed_1to3"]),
+        (character("1"), unid, vec!["UI_speed_3to1"]),
+        (character("~"), unid, vec!["UI_speed_1toP"]),
+        (character("2"), unid, vec!["UI_speed_Pto2"]),
+        (character("1"), unid, vec!["UI_speed_2to1"]),
+        (
+            Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+            PhysicalKey::Code(KeyCode::Backquote),
+            vec!["UI_speed_1toP"],
+        ),
+        (character("3"), unid, vec!["UI_speed_Pto3", "UI_speed_1to3"]),
+        (character("2"), unid, vec!["UI_speed_3to2"]),
+        (character("p"), unid, vec!["UI_speed_2toP"]),
+        (character("3"), unid, vec!["UI_speed_Pto3", "UI_speed_2to3"]),
+    ] {
+        app.key_downs.release();
+        app.key(&key, physical, false);
+        assert_eq!(speed_sounds(&mut app), played, "{key:?}");
+    }
+    // A held pause key repeats nothing (`!repeat`).
+    app.key(&character("p"), unid, false);
+    let _ = speed_sounds(&mut app);
+    app.key(&character("p"), unid, true);
+    assert_eq!(speed_sounds(&mut app), Vec::<String>::new());
+}
