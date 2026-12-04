@@ -232,10 +232,14 @@ What to bring from the old crate:
 
 ### App
 `sims-app`:
-- **PORT:**
-  - `owned_worker.rs` (single-owner worker with immutable publication);
-  - the `support.rs` shader bridge and pick math;
-  - `bin/inspector.rs` as a dev tool.
+- **PORT:** the `support.rs` shader bridge and pick math.
+- **SUPERSEDED** (`decisions/20261203-sims-app-port-verdicts-tutorial-marker-and-anchored-dialogs.md`
+  Decision 1; neither file holds game knowledge):
+  - `owned_worker.rs` (single-owner worker with immutable publication), by
+    `sims-game`'s main-thread sim, `sims_render::LotCache` and the
+    background `autosave_worker`;
+  - `bin/inspector.rs` (an iced asset browser), by `sims-cli`,
+    `sims-antics` and `sims-viewer`.
 - **REFERENCE:**
   - the HUD resource-ID-to-position tables (`hud_cluster.rs:150-300`,
     `original_hud.rs:22-102`, `ui_publication/view.rs:632-720`);
