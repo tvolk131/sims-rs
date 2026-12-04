@@ -211,7 +211,7 @@ impl People {
         let eye = view.eye(viewport);
         let spin = bob::spin(self.clock);
         let bob_light = bob::light(camera.rotation);
-        let mut problems = self.refresh_poses(world, camera.level, true);
+        let mut problems = self.refresh_poses(world, camera.level, true, true);
         let People {
             assets,
             people: loaded_people,

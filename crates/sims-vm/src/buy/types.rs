@@ -214,6 +214,20 @@ pub struct BuyPurchase {
     pub after: Option<BuyPlacement>,
 }
 
+/// A door or window the door/window Control drag sold from its wall
+/// ([`crate::Interpreter::sell_wall_object`], `0x48654d..0x4866e2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallObjectSale {
+    /// The sale's Undo record (`0x48ba19` with kind 3): the object's
+    /// placement with its occupied slots, priced at the refund.
+    pub record: BuyPurchase,
+    /// The money the household got back: the value scaled as the held
+    /// object's class says (`0x48663c..0x486665`). 0 plays the delete
+    /// sound and anything else the money-back one (`0x48667a`, `0x492b05`
+    /// and `0x492ad4`).
+    pub refund: i32,
+}
+
 /// Default facing direction for a newly purchased object at camera rotation
 /// `rotation` (`0x422776`: `[2, 0, 6, 4][rotation & 3]`).
 pub fn default_buy_direction(rotation: u8) -> i16 {

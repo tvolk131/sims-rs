@@ -1,6 +1,8 @@
 //! The house view's sprite pick (0x4aa713): which object a point on the
 //! screen lands on, from the tile under the point and each object's
-//! screen rectangle.
+//! screen rectangle. Its third argument says what it looks for
+//! ([`PickFor`]): the pointer's move asks for anything it may list, the
+//! door/window Control drag for a door or a window on a wall.
 
 use crate::boot::Lot;
 use crate::placement::{Cursor, off_lot};
@@ -13,6 +15,10 @@ const STEPS: usize = 20;
 /// of these bits set is never the fallback (0x4aa8da).
 const FLAGS: usize = 40;
 const NOT_FALLBACK: u16 = 0xc000;
+/// The bit of data word 40 the door pick takes (0x4aa8ae, 0x4aa8d5).
+const DOOR_FLAG: u16 = 0x8000;
+/// The bit of data word 40 the window pick takes (0x4aa8a8, 0x4aa8d0).
+const WINDOW_FLAG: u16 = 0x4000;
 
 /// Definition word 91 (+0xb6): with bit 0 set, the object may be the
 /// fallback in live mode (0x4aa8ec), as it may be listed with the other
@@ -28,6 +34,74 @@ const MODE: usize = 19;
 /// positions within: 0x47bc1f is passed 0x400 and reflects about one
 /// less.
 const SPAN: i32 = 64 * 16;
+
+/// What the sprite pick (0x4aa713) looks for: its third argument, 0 to 3.
+/// It decides which object found under the point counts (0x4aa894..
+/// 0x4aa8b4) and which may be the first tile's fallback (0x4aa8c0..
+/// 0x4aa8f5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickFor {
+    /// 0: every object found counts, and every object on the first tile
+    /// may be the fallback.
+    Any,
+    /// 1, the pointer's move (0x476af0): every object found counts. The
+    /// fallback is an object whose data word 40 has neither bit 0xc000,
+    /// and in live mode only one whose definition word 91 has bit 0.
+    Pointer,
+    /// 2, the door/window Control drag with the tool in mode 3 (the door
+    /// list): only an object whose data word 40 has bit 0x8000 counts,
+    /// found or fallback.
+    Door,
+    /// 3, the same drag in mode 4 (the window list): bit 0x4000.
+    Window,
+}
+
+impl PickFor {
+    /// The pick the door/window Control drag asks for with the object
+    /// tool in `mode` (`+0x34`): `2 + (mode != 3)` (0x485ac2..0x485acd on
+    /// the move, 0x486597..0x4865a2 on the press). The drag runs only in
+    /// modes 3 and 4 (`+0x79`, 0x485a68..0x485a7c), so any other mode is
+    /// `None`.
+    pub fn wall_drag(mode: u8) -> Option<Self> {
+        match mode {
+            3 => Some(Self::Door),
+            4 => Some(Self::Window),
+            _ => None,
+        }
+    }
+
+    /// The bit of data word 40 this pick needs, if it needs one.
+    fn wall_flag(self) -> Option<u16> {
+        match self {
+            Self::Door => Some(DOOR_FLAG),
+            Self::Window => Some(WINDOW_FLAG),
+            Self::Any | Self::Pointer => None,
+        }
+    }
+
+    /// Whether an object with data word 40 `flags` counts when the point
+    /// lies in its rectangle (0x4aa894..0x4aa8b4).
+    pub fn finds(self, flags: u16) -> bool {
+        self.wall_flag().is_none_or(|bit| flags & bit != 0)
+    }
+}
+
+/// Where on the screen a sprite pick looks ([`Lot::sprite_pick`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickPoint {
+    /// Where the depth buffer puts the pixel: a lot position (sixteenths
+    /// of a tile) and the level its height is on, `None` where nothing
+    /// was drawn.
+    pub depth: Option<([i32; 2], i32)>,
+    /// The lot position under the point on `level`'s floor.
+    pub ground: [i32; 2],
+    /// The level the pick looks on.
+    pub level: i8,
+    /// The view's rotation the frame was drawn with.
+    pub rotation: u8,
+    /// The point on the screen.
+    pub point: [i32; 2],
+}
 
 impl Lot {
     /// The object a point on the screen lands on, by the house view's
@@ -72,7 +146,48 @@ impl Lot {
         point: [i32; 2],
         rect: impl Fn(u16) -> Option<[i32; 4]>,
     ) -> Option<u16> {
-        let world = self.world();
+        let at = PickPoint {
+            depth,
+            ground,
+            level,
+            rotation,
+            point,
+        };
+        self.sprite_pick_for(PickFor::Pointer, &at, rect)
+    }
+
+    /// [`Lot::sprite_pick`] looking for `kind` (0x4aa713's third
+    /// argument) at `at`. Steps 3 and 4 take only the objects `kind` lets
+    /// count ([`PickFor`]); the walk is the same. The door/window Control
+    /// drag asks for [`PickFor::wall_drag`] of the tool's mode on the
+    /// camera's level (0x4a68a5 → 0x4aa713): the pointer's move does at
+    /// 0x485ad3, and [`Lot::buy_sell_wall_object`] does for the press
+    /// (0x4865a8), after the press has taken the held cursor off the lot.
+    pub fn sprite_pick_for(
+        &self,
+        kind: PickFor,
+        at: &PickPoint,
+        rect: impl Fn(u16) -> Option<[i32; 4]>,
+    ) -> Option<u16> {
+        self.sprite_pick_in(self.world(), kind, at, rect)
+    }
+
+    /// The sprite pick over `world`, which may be a staged copy of this
+    /// lot's.
+    pub(crate) fn sprite_pick_in(
+        &self,
+        world: &sims_sim::World,
+        kind: PickFor,
+        at: &PickPoint,
+        rect: impl Fn(u16) -> Option<[i32; 4]>,
+    ) -> Option<u16> {
+        let &PickPoint {
+            depth,
+            ground,
+            level,
+            rotation,
+            point,
+        } = at;
         let start = match depth {
             Some((place, on)) if on == i32::from(level) && !off_lot(world, place) => place,
             _ => ground,
@@ -94,8 +209,10 @@ impl Lot {
                     (left..right).contains(&point[0]) && (top..bottom).contains(&point[1])
                 });
                 if holds {
-                    found = Some(id);
-                } else if step == 0 && self.may_fall_back(id, live) {
+                    if kind.finds(flags_of(world, id)) {
+                        found = Some(id);
+                    }
+                } else if step == 0 && self.may_fall_back(world, kind, id, live) {
                     fallback = Some(id);
                 }
                 if cursor.advance(world).is_err() {
@@ -119,13 +236,17 @@ impl Lot {
         fallback
     }
 
-    /// Whether object `id` may be the sprite pick's fallback.
-    fn may_fall_back(&self, id: u16, live: bool) -> bool {
-        let world = self.world();
+    /// Whether object `id` may be the fallback of a pick for `kind`.
+    fn may_fall_back(&self, world: &sims_sim::World, kind: PickFor, id: u16, live: bool) -> bool {
         let Some(object) = world.objects.get(&id) else {
             return false;
         };
-        let flags = object.data.get(FLAGS).copied().unwrap_or(0) as u16;
+        let flags = flags_of(world, id);
+        match kind {
+            PickFor::Any => return true,
+            PickFor::Door | PickFor::Window => return kind.finds(flags),
+            PickFor::Pointer => {}
+        }
         if flags & NOT_FALLBACK != 0 {
             return false;
         }
@@ -136,6 +257,16 @@ impl Lot {
             .and_then(|d| self.program().definition(d.resource, d.chunk))
             .is_some_and(|words| words[MENU_WORD] & 1 != 0)
     }
+}
+
+/// Data word 40 of object `id` (+0x9a, read as a word at 0x4aa83b), 0 for
+/// an object that is gone.
+pub(crate) fn flags_of(world: &sims_sim::World, id: u16) -> u16 {
+    world
+        .objects
+        .get(&id)
+        .and_then(|object| object.data.get(FLAGS))
+        .map_or(0, |&word| word as u16)
 }
 
 /// A lot position turned into the view by `rotation` (0x47bc1f).
@@ -188,6 +319,38 @@ pub(crate) fn turn_tile_back(rotation: u8, [x, y]: [i32; 2]) -> [i32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Control drag asks for doors in mode 3 and windows in mode 4
+    /// (0x4865a2), and nothing in any other mode (+0x79).
+    #[test]
+    fn the_wall_drag_picks_doors_or_windows_by_the_tools_mode() {
+        assert_eq!(PickFor::wall_drag(3), Some(PickFor::Door));
+        assert_eq!(PickFor::wall_drag(4), Some(PickFor::Window));
+        for mode in [0, 1, 2, 5, 6, 7, 8, 9, 255] {
+            assert_eq!(PickFor::wall_drag(mode), None, "{mode}");
+        }
+    }
+
+    /// A door pick takes only bit 0x8000 of data word 40 and a window
+    /// pick only bit 0x4000 (0x4aa8a8..0x4aa8b4); the pointer's and the
+    /// open pick take anything they find.
+    #[test]
+    fn a_wall_pick_finds_only_its_own_flag() {
+        for flags in [0, 0x0001, 0x3fff, 0x4000, 0x8000, 0xc000, 0xffff] {
+            assert!(PickFor::Any.finds(flags));
+            assert!(PickFor::Pointer.finds(flags));
+            assert_eq!(
+                PickFor::Door.finds(flags),
+                flags & 0x8000 != 0,
+                "{flags:#x}"
+            );
+            assert_eq!(
+                PickFor::Window.finds(flags),
+                flags & 0x4000 != 0,
+                "{flags:#x}"
+            );
+        }
+    }
 
     #[test]
     fn a_turned_tile_turns_back() {

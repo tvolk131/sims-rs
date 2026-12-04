@@ -19,6 +19,8 @@ impl People {
             cast,
             clips: BTreeMap::new(),
             people: BTreeMap::new(),
+            hold_bones: false,
+            held: BTreeMap::new(),
             wardrobe: None,
             bobs: BTreeMap::new(),
             bob_models: BTreeMap::new(),
@@ -99,6 +101,13 @@ impl People {
         }
         // A bob made later under the same ID is a new graphic too.
         self.bob_models.remove(&id);
+        // So is a skin: a person made later under the same ID starts at
+        // rest ([`People::set_hold_bones`]).
+        if self.held.remove(&id).is_some()
+            && let Some(loaded) = self.people.get_mut(&id)
+        {
+            loaded.cached_pose = None;
+        }
     }
 
     /// Every model is built again, as for a lot read again (a co-op
@@ -111,6 +120,13 @@ impl People {
         }
         for model in self.bob_models.values_mut() {
             model.meshes = Meshes::new(default);
+        }
+        // Every skin is made again too, at rest.
+        if self.hold_bones {
+            self.held.clear();
+            for loaded in self.people.values_mut() {
+                loaded.cached_pose = None;
+            }
         }
     }
 

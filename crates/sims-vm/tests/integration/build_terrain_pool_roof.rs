@@ -23,6 +23,7 @@ mod parity;
 mod regressions;
 mod tools;
 mod wall_refunds;
+mod wall_sale;
 
 const FULL: usize = 64;
 const WALL_CELL: usize = 14;

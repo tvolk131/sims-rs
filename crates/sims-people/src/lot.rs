@@ -159,6 +159,7 @@ pub(crate) fn person_depth(depth: &Depth, fine: [f32; 2], elevation: f32, level:
 mod canvas;
 mod cast;
 mod drawing;
+mod held;
 mod keys;
 mod parts;
 mod portrait;
@@ -170,7 +171,8 @@ mod view;
 
 pub(crate) use canvas::Packed565;
 use canvas::TrackedLotCanvas;
-use keys::{CachedPose, Key, PoseCacheKey};
+use held::HeldBones;
+use keys::{CachedPose, Key, PoseCacheKey, SampleKey};
 use parts::{
     censored, draw_person_part, hidden, person_attach, person_shown, project_lot_vertex, tile_shown,
 };
@@ -275,6 +277,13 @@ pub struct People {
     /// Clips loaded so far, kept between frames.
     clips: BTreeMap<String, Clip>,
     people: BTreeMap<u16, Loaded>,
+    /// Whether each person's skin keeps its bones between frames
+    /// ([`People::set_hold_bones`]). Off to start with.
+    hold_bones: bool,
+    /// The bones each person's skin holds between frames ([`held`]), while
+    /// [`People::hold_bones`] is on: kept apart from the loaded body, as
+    /// new clothes keep them.
+    held: BTreeMap<u16, HeldBones>,
     /// The names a suit's templates are matched against, gathered the
     /// first time a person wears a suit.
     wardrobe: Option<Wardrobe>,

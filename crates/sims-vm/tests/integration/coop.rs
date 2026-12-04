@@ -1294,6 +1294,53 @@ fn live_pip_is_a_single_player_input_and_on_in_coop() {
     );
 }
 
+/// Control-click with the Door or Window Tool (`Lot::buy_sell_wall_object`)
+/// holds a cursor a co-op peer does not have in the shared world, so a lot
+/// with a session attached refuses it; a peer sends the sale as
+/// `BuyBuildEdit::SellObject`. The cursor and the shared world stay as
+/// they were.
+#[test]
+fn coop_refuses_the_local_wall_object_sale() {
+    let Some((root, house)) = goth_house() else {
+        return;
+    };
+    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).expect("load Goth house");
+    for _ in 0..60 {
+        lot.step().unwrap();
+    }
+    lot.set_mode(PanelMode::Build).unwrap();
+    // Window 72 on the wall at [26, 21]..[26, 22], and window 74 picked
+    // up: the tool holds a window.
+    let mut cursor = lot
+        .buy_pick_up(74)
+        .unwrap()
+        .expect("window 74 is picked up");
+    let mut node = LockstepNode::new_host(
+        "Alice",
+        Some("mem:host".to_string()),
+        sample_manifest(),
+        SessionConfig::default(),
+    );
+    lot.sync_initial_coop_session(node.session_mut());
+    lot.attach_coop(node.session().clone())
+        .expect("attach host coop");
+    let before = lot.coop_state_fingerprint(node.session());
+    let held = cursor.clone();
+    let position = lot.world().objects[&72].position;
+    let at = sims_vm::PickPoint {
+        depth: None,
+        ground: [position[0], position[1]],
+        level: 1,
+        rotation: 0,
+        point: [0, 0],
+    };
+    let rect = |id: u16| (id == 72).then_some([-1, -1, 1, 1]);
+    assert!(lot.buy_sell_wall_object(&mut cursor, &at, rect).is_err());
+    assert_eq!(cursor, held);
+    assert_eq!(lot.coop_state_fingerprint(node.session()), before);
+    assert!(lot.world().objects[&72].position[0] >= 0, "72 stays");
+}
+
 /// The `/` slot key (`Lot::buy_cycle_slot`) has no co-op command, so a lot
 /// with a session attached refuses it, even with a Buy cursor left from
 /// before the attach, and the shared world stays as it was.

@@ -244,6 +244,46 @@ impl BasePoseKey {
     }
 }
 
+/// The animator's state the layers are sampled from: what decides the
+/// bones a skin is posed with, apart from where it stands and how its
+/// head is turned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SampleKey {
+    base: BasePoseKey,
+    foreground: Option<LayerKey>,
+    carry: Option<LayerKey>,
+    /// Which of the two goes first among layers of the same priority.
+    carry_first: bool,
+}
+
+impl SampleKey {
+    pub(super) fn from_state(animator: &Animator, base_layer: Option<&Layer>, base: &str) -> Self {
+        Self {
+            base: BasePoseKey::from_state(animator, base_layer, base),
+            foreground: animator.foreground.as_ref().map(LayerKey::from_layer),
+            carry: animator.carry.as_ref().map(LayerKey::from_layer),
+            carry_first: animator.carry_first,
+        }
+    }
+
+    pub(super) fn matches(
+        &self,
+        animator: &Animator,
+        base_layer: Option<&Layer>,
+        base: &str,
+    ) -> bool {
+        let opt_matches = |cached: &Option<LayerKey>, live: &Option<Layer>| match (cached, live) {
+            (None, None) => true,
+            (Some(k), Some(l)) => k.matches(l),
+            _ => false,
+        };
+        opt_matches(&self.foreground, &animator.foreground)
+            && opt_matches(&self.carry, &animator.carry)
+            && self.carry_first == animator.carry_first
+            && self.base.matches(animator, base_layer, base)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PoseCacheKey {
     pub(super) placed: [F32; 3],
@@ -252,11 +292,7 @@ pub(super) struct PoseCacheKey {
     /// which the skinned parts are scaled by.
     scale_bits: u32,
     head_turn: F32,
-    base: BasePoseKey,
-    foreground: Option<LayerKey>,
-    carry: Option<LayerKey>,
-    /// Which of the two goes first among layers of the same priority.
-    carry_first: bool,
+    sample: SampleKey,
 }
 
 impl PoseCacheKey {
@@ -273,10 +309,7 @@ impl PoseCacheKey {
             ground_bits,
             scale_bits,
             head_turn: animator.head.turn,
-            base: BasePoseKey::from_state(animator, base_layer, base),
-            foreground: animator.foreground.as_ref().map(LayerKey::from_layer),
-            carry: animator.carry.as_ref().map(LayerKey::from_layer),
-            carry_first: animator.carry_first,
+            sample: SampleKey::from_state(animator, base_layer, base),
         }
     }
 
@@ -289,19 +322,11 @@ impl PoseCacheKey {
         base_layer: Option<&Layer>,
         base: &str,
     ) -> bool {
-        let opt_matches = |cached: &Option<LayerKey>, live: &Option<Layer>| match (cached, live) {
-            (None, None) => true,
-            (Some(k), Some(l)) => k.matches(l),
-            _ => false,
-        };
         self.placed == placed
             && self.ground_bits == ground_bits
             && self.scale_bits == scale_bits
             && self.head_turn == animator.head.turn
-            && opt_matches(&self.foreground, &animator.foreground)
-            && opt_matches(&self.carry, &animator.carry)
-            && self.carry_first == animator.carry_first
-            && self.base.matches(animator, base_layer, base)
+            && self.sample.matches(animator, base_layer, base)
     }
 }
 

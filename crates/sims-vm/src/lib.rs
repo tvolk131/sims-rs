@@ -104,8 +104,8 @@ pub use build::{
 };
 pub use buy::{
     BuyActionKind, BuyCursor, BuyPlacement, BuyPurchase, BuyRefusal, COMEANDSEE_GUID,
-    CatalogSource, PointerBits, SellRefund, TILE_CURSOR_GUID, ToolClass, available_funds,
-    default_buy_direction, panel_mode, snap_to_tile_centre,
+    CatalogSource, PointerBits, SellRefund, TILE_CURSOR_GUID, ToolClass, WallObjectSale,
+    available_funds, default_buy_direction, panel_mode, snap_to_tile_centre,
 };
 pub use coop::{
     CoopBatchReport, CoopCommandStatus, CoopError, CoopFork, CoopVmContext,
@@ -125,6 +125,7 @@ pub use load::{INDICATORS, Reconciled, Roomed};
 pub use memory::scope_name;
 pub use objects::{READ_BEFORE_THE_FIRST_LOAD, SavedRead, read_before_the_first_load};
 pub use people::{curve_table, persistent_fields, reload_profile};
+pub use pick::{PickFor, PickPoint};
 pub use primitives::dialog::{
     CALL_NEIGHBOR_CANCELLED, SPECIAL_PANEL_ACCEPTED, SPECIAL_PANEL_CANCELLED, SpecialPanelRequest,
     SpecialPanelResponse, SpecialPanels,

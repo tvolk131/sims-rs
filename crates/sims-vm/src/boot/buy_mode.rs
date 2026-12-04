@@ -366,19 +366,16 @@ impl Lot {
             return Ok(false);
         };
         if let Some(sell_record) = record {
-            let mut keep = BTreeSet::new();
-            crate::buy::collect_buy_ids(&self.buy_undo, &mut keep);
-            crate::buy::collect_buy_ids(std::slice::from_ref(&sell_record), &mut keep);
-            interpreter
-                .buy_purge_detached(&mut world, &self.buy_redo, &keep)
-                .map_err(OrderError::Refused)?;
-            let mut build_redo_detached = Vec::new();
-            for entry in &self.build_redo {
-                build_redo_detached.extend_from_slice(entry.detached_objects());
-            }
-            interpreter
-                .buy_purge_detached(&mut world, &build_redo_detached, &keep)
-                .map_err(OrderError::Refused)?;
+            purge_redo_for(
+                &interpreter,
+                &mut world,
+                &self.buy_undo,
+                &self.buy_redo,
+                &self.build_redo,
+                &sell_record,
+                None,
+            )
+            .map_err(OrderError::Refused)?;
             self.world = world;
             keep_removed(&mut self.removed, &ui_effects);
             self.buy_undo.push(sell_record);
@@ -392,6 +389,189 @@ impl Lot {
         }
         self.active_buy_cursor = None;
         Ok(true)
+    }
+
+    /// Sells the door or window under `at` from its wall while `cursor`
+    /// stays in hand: Control-click with the Door or Window Tool, the press
+    /// of the door/window Control drag (`0x48654d..0x4866e2`). `at` and
+    /// `rect` are the sprite pick's ([`Lot::sprite_pick`]); the press picks
+    /// with [`crate::PickFor::wall_drag`] of the held object's mode
+    /// (`0x4a68a5` → `0x4aa713`, at `0x4865a8`), after it has taken the
+    /// held cursor off the lot, so the held object is never what it finds.
+    ///
+    /// - The press acts only with a door or a window in hand: the held
+    ///   object's class ([`Interpreter::pick_up_class`]) must be mode 3 or
+    ///   4 with `+0x77` (`0x48654d..0x486559`). Otherwise, or for a stale
+    ///   `cursor`, it returns `Ok(None)` and changes nothing.
+    /// - It takes the held cursor and object off the lot when the cursor is
+    ///   on it (`0x48655f..0x486576`, `0x421963`; [`Lot::buy_hide`]),
+    ///   whether or not anything is sold. `cursor` is updated.
+    /// - It sells what the pick finds, if anything, as
+    ///   [`Interpreter::sell_wall_object`] says, paying
+    ///   into the held object's category. The sale goes on the Undo stack
+    ///   as Buy Mode's (`0x493259`) and clears the Redo stacks, as
+    ///   [`Lot::buy_sell`] does. `Ok(Some(sale))` gives the refund, whose
+    ///   sound the caller plays.
+    /// - Any fault leaves the lot as it was, the cursor included.
+    ///
+    /// Refused while a co-op session is attached: a co-op peer holds no
+    /// cursor in the shared world, and sends the sale as
+    /// `BuyBuildEdit::SellObject` instead.
+    ///
+    /// The catalog's doors and windows are multi-tile groups, whose cursor
+    /// (`0x463050`) is not armed by the port yet, so today the held door
+    /// or window is one picked up from a wall ([`Lot::buy_pick_up`]).
+    pub fn buy_sell_wall_object(
+        &mut self,
+        cursor: &mut BuyCursor,
+        at: &crate::PickPoint,
+        rect: impl Fn(u16) -> Option<[i32; 4]>,
+    ) -> Result<Option<crate::WallObjectSale>, OrderError> {
+        self.ready()?;
+        if self.coop.is_some() {
+            return Err(OrderError::Refused(crate::Fault {
+                object: 0,
+                at: None,
+                trap: crate::Trap::invalid(
+                    "cannot sell a wall object with a held cursor while a co-op session is \
+                     attached; send BuyBuildEdit::SellObject"
+                        .into(),
+                ),
+            }));
+        }
+        self.refuse_during_emergency("Buy mode")?;
+        if !self.is_live_buy_cursor(cursor) {
+            return Ok(None);
+        }
+        let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let held = interpreter
+            .pick_up_class(&self.world, cursor.held)
+            .map_err(OrderError::Refused)?;
+        let Some(kind) = crate::PickFor::wall_drag(held.mode).filter(|_| held.scaled) else {
+            return Ok(None);
+        };
+        let mut world = self.world.clone();
+        let mut next = cursor.clone();
+        let cursor_on_lot = world
+            .objects
+            .get(&cursor.cursor)
+            .is_some_and(|o| crate::placement::on_lot([o.position[0], o.position[1]]));
+        if cursor_on_lot {
+            interpreter
+                .buy_hide(&mut world, &mut next)
+                .map_err(OrderError::Refused)?;
+        }
+        let sale = match self.sprite_pick_in(&world, kind, at, rect) {
+            Some(id) => interpreter
+                .sell_wall_object(&mut world, id, held, cursor.budget_category)
+                .map_err(OrderError::Refused)?,
+            None => None,
+        };
+        if let Some(sale) = &sale {
+            purge_redo_for(
+                &interpreter,
+                &mut world,
+                &self.buy_undo,
+                &self.buy_redo,
+                &self.build_redo,
+                &sale.record,
+                Some(&next),
+            )
+            .map_err(OrderError::Refused)?;
+            self.buy_undo.push(sale.record.clone());
+            self.buy_redo.clear();
+            self.build_redo.clear();
+            self.undo_order.push(HistoryKind::Buy);
+            self.redo_order.clear();
+        }
+        self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
+        if let Some(active) = self.active_buy_cursor.as_mut() {
+            active.cursor = next.clone();
+        }
+        *cursor = next;
+        Ok(sale)
+    }
+
+    /// The pick the door/window Control drag asks for with `cursor` in
+    /// hand: [`crate::PickFor::wall_drag`] of its class's mode, when the
+    /// class has `+0x77` (the drag's `+0x79`, `0x485a68..0x485a7c`).
+    /// `None` when the drag does not run: no door or window in hand, or a
+    /// stale cursor. With Control held, a caller uses it to choose between
+    /// the drag ([`Lot::buy_sell_wall_object`]) and the usual press, and to
+    /// pick for the drag's hover mark.
+    pub fn buy_wall_drag(&self, cursor: &BuyCursor) -> Result<Option<crate::PickFor>, OrderError> {
+        self.ready()?;
+        if !self.is_live_buy_cursor(cursor) {
+            return Ok(None);
+        }
+        let held = Interpreter::new(&self.program, &self.catalog, Stream::Global)
+            .pick_up_class(&self.world, cursor.held)
+            .map_err(OrderError::Refused)?;
+        Ok(crate::PickFor::wall_drag(held.mode).filter(|_| held.scaled))
+    }
+
+    /// What a co-op peer's door/window Control-click would sell, for it to
+    /// send as `BuyBuildEdit::SellObject`. A peer's pickup is only a
+    /// preview: `held`, the door or window it shows in hand, stays placed
+    /// in the shared world. So this picks as [`Lot::buy_sell_wall_object`]
+    /// does after hiding the cursor (`0x48655f..0x486576`), on a copy of
+    /// the world with `held`'s whole group taken off the lot: neither its
+    /// rectangles nor the first tile's fallback can find it. `None` when
+    /// `held` is no door or window the drag runs for
+    /// ([`Lot::buy_wall_drag`]), or the pick finds nothing. Nothing on the
+    /// lot changes, and it is not refused under co-op.
+    pub fn coop_wall_sale_pick(
+        &self,
+        held: u16,
+        at: &crate::PickPoint,
+        rect: impl Fn(u16) -> Option<[i32; 4]>,
+    ) -> Result<Option<u16>, OrderError> {
+        self.ready()?;
+        let Some(object) = self.world.objects.get(&held) else {
+            return Ok(None);
+        };
+        if object.person.is_some() {
+            return Ok(None);
+        }
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            move_objects: self.move_objects,
+            live_pip: self.coop.is_some() || self.live_pip,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let class = interpreter
+            .pick_up_class(&self.world, held)
+            .map_err(OrderError::Refused)?;
+        let Some(kind) = crate::PickFor::wall_drag(class.mode).filter(|_| class.scaled) else {
+            return Ok(None);
+        };
+        let mut world = self.world.clone();
+        let lead = interpreter.lead_object(&world, held);
+        if world.objects.get(&lead).is_some_and(|o| o.position[0] >= 0) {
+            interpreter
+                .take_off(&mut world, lead, false)
+                .map_err(OrderError::Refused)?;
+        }
+        Ok(self.sprite_pick_in(&world, kind, at, rect))
     }
 
     /// Moves an active Buy Mode cursor and its held object to fine lot
@@ -1083,4 +1263,34 @@ impl Lot {
         self.active_buy_cursor = None;
         Ok(())
     }
+}
+
+/// Purges, before `record` goes on the Undo stack, the detached objects
+/// only the Redo stacks still name (the Buy Redo's and the Build Redo's
+/// sold or undone objects), keeping every object the Buy Undo stack or
+/// `record` names, as a new edit drops both Redo stacks. A cursor still in
+/// hand (`held`) keeps its own objects too: one the press took off the lot
+/// may be named by a Redo record from before it was picked up.
+#[allow(clippy::too_many_arguments)]
+fn purge_redo_for(
+    interpreter: &Interpreter<'_>,
+    world: &mut World,
+    buy_undo: &[crate::BuyPurchase],
+    buy_redo: &[crate::BuyPurchase],
+    build_redo: &[crate::BuildHistory],
+    record: &crate::BuyPurchase,
+    held: Option<&BuyCursor>,
+) -> Result<(), crate::Fault> {
+    let mut keep = BTreeSet::new();
+    crate::buy::collect_buy_ids(buy_undo, &mut keep);
+    crate::buy::collect_buy_ids(std::slice::from_ref(record), &mut keep);
+    if let Some(cursor) = held {
+        crate::buy::collect_cursor_ids(cursor, &mut keep);
+    }
+    interpreter.buy_purge_detached(world, buy_redo, &keep)?;
+    let mut build_redo_detached = Vec::new();
+    for entry in build_redo {
+        build_redo_detached.extend_from_slice(entry.detached_objects());
+    }
+    interpreter.buy_purge_detached(world, &build_redo_detached, &keep)
 }

@@ -271,9 +271,65 @@ impl<'a> Player<'a> {
 
     /// Like [`Player::pose`], optionally honoring [`Layer::interpolate`]
     /// (`cAnimLayer::Update`, `0x597f1b`–`0x597f38`, `0x59844d`–`0x5985f8`)
-    /// when `respect_layer_interpolation` is `true`.
+    /// when `respect_layer_interpolation` is `true`. The layers go on over
+    /// the rest pose, as on a skin just made ([`Player::pose_held`] keeps
+    /// the bones between frames instead).
     pub fn pose_with_layer_interpolation(
         &mut self,
+        skeleton: &Skeleton,
+        animator: &Animator,
+        layer: Option<&Layer>,
+        base: &str,
+        respect_layer_interpolation: bool,
+    ) -> Result<Pose, String> {
+        let mut held = Pose::rest(skeleton);
+        self.sample_held(
+            &mut held,
+            skeleton,
+            animator,
+            layer,
+            base,
+            respect_layer_interpolation,
+        )
+    }
+
+    /// Like [`Player::pose`], but the layers go on over `held`, the bones
+    /// as the skin last left them, and `held` keeps what they wrote.
+    ///
+    /// 1.91's skin never puts a bone back at rest as it updates
+    /// (`0x5992b3`): a layer writes a bone's translation (`+0x30`) and its
+    /// rotation (`+0x3c`) only when its motion has that channel, the bone
+    /// is not taken by a higher layer and the layer's weight is above 0
+    /// (`0x597c4c`). Every other bone, and every other channel, keeps what
+    /// the last layer to write it left, and a blending bone at a partial
+    /// weight blends from that. Only a new skin starts at the skeleton's
+    /// rest pose (`0x5a06d4`, copying the skeleton at `0x598da3`).
+    ///
+    /// The head's turn is not held: 1.91 saves the head bone's rotation
+    /// before it turns the head and puts it back after the draw
+    /// (`+0x154`, `0x590b27`), so the returned pose has the turn and
+    /// `held` does not.
+    ///
+    /// A `held` that is not a pose of `skeleton` (another bone count)
+    /// starts again at rest. When a clip cannot be loaded, the error is
+    /// returned and `held` is left as it was.
+    pub fn pose_held(
+        &mut self,
+        held: &mut Pose,
+        skeleton: &Skeleton,
+        animator: &Animator,
+        layer: Option<&Layer>,
+        base: &str,
+    ) -> Result<Pose, String> {
+        self.sample_held(held, skeleton, animator, layer, base, true)
+    }
+
+    /// Samples the animator's layers onto `held` and returns it with the
+    /// head turned ([`Player::pose_with_layer_interpolation`],
+    /// [`Player::pose_held`]).
+    fn sample_held(
+        &mut self,
+        held: &mut Pose,
         skeleton: &Skeleton,
         animator: &Animator,
         layer: Option<&Layer>,
@@ -356,11 +412,15 @@ impl<'a> Player<'a> {
             skeleton,
             order.iter().map(|&i| (clip(&layers[i].0), layers[i].2)),
         );
-        let mut pose = Pose::rest(skeleton);
+        // Every clip is loaded, so nothing fails from here on.
+        if held.local.len() != skeleton.bones.len() {
+            *held = Pose::rest(skeleton);
+        }
         for &i in &order {
             let (name, playback, mask) = &layers[i];
-            clip(name).apply_masked(skeleton, &mut pose, *playback, *mask, &bones);
+            clip(name).apply_masked(skeleton, held, *playback, *mask, &bones);
         }
+        let mut pose = held.clone();
         pose.turn_head(skeleton, animator.head.turn);
         Ok(pose)
     }
@@ -619,6 +679,221 @@ pub(crate) mod tests {
             refreshed_pose.local[1].translation,
             Vec3::new(0.0, 2.0, 0.0)
         );
+    }
+
+    /// A one-motion clip named `name` for bone `bone`, two frames over
+    /// 100 ms, with the translations and rotations given (each channel
+    /// only when given).
+    fn held_clip(
+        name: &str,
+        bone: &str,
+        translations: Option<[[f32; 3]; 2]>,
+        rotations: Option<[[f32; 4]; 2]>,
+    ) -> Clip {
+        use sims_formats::animation::{Animation, Motion, Samples};
+        Clip {
+            animation: Animation {
+                name: name.into(),
+                skill: name.into(),
+                duration_ms: 100.0,
+                distance: 0.0,
+                moving: false,
+                translation_count: if translations.is_some() { 2 } else { 0 },
+                rotation_count: if rotations.is_some() { 2 } else { 0 },
+                frames: 2,
+                motions: vec![Motion {
+                    bone: bone.into(),
+                    frames: 2,
+                    duration_ms: 100.0,
+                    translation: translations.map(|_| 0),
+                    rotation: rotations.map(|_| 0),
+                    properties: Vec::new(),
+                    event_lists: Vec::new(),
+                }],
+                events: Vec::new(),
+            },
+            samples: Samples {
+                translations: translations.map(Vec::from).unwrap_or_default(),
+                rotations: rotations.map(Vec::from).unwrap_or_default(),
+            },
+        }
+    }
+
+    /// An animator playing `clip` in the foreground at phase 0 (its first
+    /// frame), at `weight`.
+    fn playing(clip: &str, weight: f32) -> Animator {
+        let mut layer = Layer::start(clip, F32::from_f32(100.0), 2, true, 0, false, 0);
+        layer.mode = 1;
+        layer.weight = F32::from_f32(weight);
+        let mut animator = Animator::new(0);
+        animator.foreground = Some(layer);
+        animator
+    }
+
+    /// A pose of `skeleton` whose bones are all moved off the rest pose.
+    fn moved(skeleton: &Skeleton) -> Pose {
+        let mut pose = Pose::rest(skeleton);
+        for (i, local) in pose.local.iter_mut().enumerate() {
+            local.translation = Vec3::new(5.0 + i as f32, 6.0, 7.0);
+            local.rotation = crate::rig::rotation([0.0, 0.6, 0.0, 0.8]);
+        }
+        pose
+    }
+
+    #[test]
+    fn a_bone_no_layer_writes_keeps_its_held_pose() {
+        let skeleton = crate::rig::tests::skeleton();
+        let (assets, library) = (Assets::default(), Library::default());
+        let mut clips = BTreeMap::new();
+        let root = held_clip("root", "ROOT", Some([[1.0, 2.0, 3.0]; 2]), None);
+        clips.insert("root".into(), root);
+        let mut player = Player::with_clips(&assets, &library, clips);
+        let animator = playing("root", 1.0);
+
+        let mut held = moved(&skeleton);
+        let before = held.clone();
+        let pose = player
+            .pose_held(&mut held, &skeleton, &animator, None, "")
+            .unwrap();
+        // The root's translation is written; its rotation, and every
+        // channel of the child, keep what the skin held (0x5992b3 puts
+        // nothing back at rest).
+        assert_eq!(held.local[0].translation, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(held.local[0].rotation, before.local[0].rotation);
+        assert_eq!(held.local[1], before.local[1]);
+        // With no head to turn, the pose drawn is the pose held.
+        assert_eq!(pose, held);
+
+        // Over a new skin, as before, the child is at rest.
+        let fresh = player.pose(&skeleton, &animator, None, "").unwrap();
+        assert_eq!(fresh.local[1], Pose::rest(&skeleton).local[1]);
+        assert_eq!(fresh.local[0].translation, Vec3::new(1.0, 2.0, 3.0));
+        // A held pose that starts at rest gives what `pose` gives.
+        let mut rest = Pose::rest(&skeleton);
+        let from_rest = player
+            .pose_held(&mut rest, &skeleton, &animator, None, "")
+            .unwrap();
+        assert_eq!(from_rest, fresh);
+    }
+
+    #[test]
+    fn translation_and_rotation_are_held_apart() {
+        let skeleton = crate::rig::tests::skeleton();
+        let (assets, library) = (Assets::default(), Library::default());
+        let mut clips = BTreeMap::new();
+        let turn = [0.0, 0.0, 0.6, 0.8];
+        clips.insert(
+            "turn".into(),
+            held_clip("turn", "CHILD", None, Some([turn; 2])),
+        );
+        let mut player = Player::with_clips(&assets, &library, clips);
+        let mut held = moved(&skeleton);
+        let before = held.clone();
+        player
+            .pose_held(&mut held, &skeleton, &playing("turn", 1.0), None, "")
+            .unwrap();
+        assert_eq!(held.local[1].rotation, crate::rig::rotation(turn));
+        assert_eq!(held.local[1].translation, before.local[1].translation);
+        assert_eq!(held.local[0], before.local[0]);
+    }
+
+    #[test]
+    fn a_partial_weight_blends_from_the_held_pose() {
+        // The child carries the blend marker (flags[2]), so a layer below
+        // full weight blends its motion with what the bone holds.
+        let skeleton = crate::rig::tests::skeleton();
+        assert_ne!(skeleton.bones[1].flags[2], 0);
+        let (assets, library) = (Assets::default(), Library::default());
+        let mut clips = BTreeMap::new();
+        clips.insert(
+            "lift".into(),
+            held_clip("lift", "CHILD", Some([[0.0, 1.0, 0.0]; 2]), None),
+        );
+        let mut player = Player::with_clips(&assets, &library, clips);
+
+        let mut held = Pose::rest(&skeleton);
+        held.local[1].translation = Vec3::new(0.0, 5.0, 0.0);
+        player
+            .pose_held(&mut held, &skeleton, &playing("lift", 0.5), None, "")
+            .unwrap();
+        assert_eq!(held.local[1].translation, Vec3::new(0.0, 3.0, 0.0));
+        // The next frame blends from there, not from rest.
+        player
+            .pose_held(&mut held, &skeleton, &playing("lift", 0.5), None, "")
+            .unwrap();
+        assert_eq!(held.local[1].translation, Vec3::new(0.0, 2.0, 0.0));
+        // A layer at weight 0 writes nothing (0x597c4c).
+        let kept = held.clone();
+        player
+            .pose_held(&mut held, &skeleton, &playing("lift", 0.0), None, "")
+            .unwrap();
+        assert_eq!(held, kept);
+    }
+
+    #[test]
+    fn the_head_turn_is_drawn_but_not_held() {
+        let mut skeleton = crate::rig::tests::skeleton();
+        skeleton.bones[1].name = "HEAD".into();
+        let (assets, library) = (Assets::default(), Library::default());
+        let mut player = Player::with_clips(&assets, &library, BTreeMap::new());
+        let mut animator = Animator::new(0);
+        animator.head.turn = F32::from_f32(1.0);
+
+        let mut held = moved(&skeleton);
+        let before = held.clone();
+        let pose = player
+            .pose_held(&mut held, &skeleton, &animator, None, "")
+            .unwrap();
+        // 0x590b27 puts the head's rotation back after the draw.
+        assert_eq!(held, before);
+        let mut want = before.clone();
+        want.turn_head(&skeleton, animator.head.turn);
+        assert_eq!(pose, want);
+        assert_ne!(pose, held);
+        // Drawn again, the turn is not taken twice.
+        let again = player
+            .pose_held(&mut held, &skeleton, &animator, None, "")
+            .unwrap();
+        assert_eq!(again, want);
+    }
+
+    #[test]
+    fn a_clip_that_cannot_load_leaves_the_held_pose_alone() {
+        let skeleton = crate::rig::tests::skeleton();
+        let (assets, library) = (Assets::default(), Library::default());
+        let mut clips = BTreeMap::new();
+        clips.insert(
+            "root".into(),
+            held_clip("root", "ROOT", Some([[1.0, 2.0, 3.0]; 2]), None),
+        );
+        let mut player = Player::with_clips(&assets, &library, clips);
+        // The base layer's clip is loaded first and is missing, so the
+        // foreground the player could sample writes nothing either.
+        let mut animator = playing("root", 1.0);
+        animator.base = Base::Posture;
+        let mut held = moved(&skeleton);
+        let before = held.clone();
+        assert!(
+            player
+                .pose_held(&mut held, &skeleton, &animator, None, "missing")
+                .is_err()
+        );
+        assert_eq!(held, before);
+    }
+
+    #[test]
+    fn a_held_pose_of_another_skeleton_starts_again_at_rest() {
+        let skeleton = crate::rig::tests::skeleton();
+        let (assets, library) = (Assets::default(), Library::default());
+        let mut player = Player::with_clips(&assets, &library, BTreeMap::new());
+        let mut held = Pose {
+            local: vec![Transform::IDENTITY; 5],
+        };
+        let pose = player
+            .pose_held(&mut held, &skeleton, &Animator::new(0), None, "")
+            .unwrap();
+        assert_eq!(held, Pose::rest(&skeleton));
+        assert_eq!(pose, held);
     }
 
     /// The scale person 1 is drawn at once their tick has sampled

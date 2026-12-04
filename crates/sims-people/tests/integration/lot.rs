@@ -17,6 +17,7 @@ use std::path::PathBuf;
 
 mod benches_and_caches;
 mod bobs_and_highlights;
+mod held_bones;
 mod lot_view;
 mod outfits_and_offsets;
 mod poses_and_light;
