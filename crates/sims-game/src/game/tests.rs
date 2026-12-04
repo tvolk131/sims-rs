@@ -18,6 +18,7 @@ mod door_window_tool;
 mod drag_and_hover;
 mod drawn_terrain;
 mod edits_and_catalog;
+mod grab_offset;
 mod host_191_followups;
 mod hotkeys;
 mod interface_pass;

@@ -286,7 +286,7 @@ impl Game {
             let should_commit = self.buy_commit_on_release || dragged;
             self.buy_commit_on_release = false;
             if should_commit {
-                return self.commit_buy(point);
+                return self.commit_buy(point, anchor);
             }
             return Outcome::redraw();
         }

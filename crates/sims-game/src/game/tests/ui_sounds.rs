@@ -1008,42 +1008,196 @@ fn each_build_tool_errors_once_in_400_ms() {
     game.set_mode(Mode::Build);
     game.view.camera.level = 2;
     later(&mut game, 1_000);
-    let refuse = |game: &mut Game, tool| {
+    let refuse = |game: &mut Game, tool, at| {
         game.select_build_tool(tool);
         let _ = heard(game);
-        let _ = game.press_build([400, 220]);
+        let _ = game.press_build(at);
+        game.build_drag = None;
         heard(game)
     };
-    assert_eq!(refuse(&mut game, BuildTool::Terrain), names(&[ERROR]));
+    let up = [400, 220];
+    assert_eq!(refuse(&mut game, BuildTool::Terrain, up), names(&[ERROR]));
     assert_eq!(
-        refuse(&mut game, BuildTool::Terrain),
+        refuse(&mut game, BuildTool::Terrain, up),
         Vec::<String>::new(),
         "at once"
     );
-    assert_eq!(
-        refuse(&mut game, BuildTool::Water),
-        names(&[ERROR]),
-        "another tool"
-    );
     later(&mut game, 400);
     assert_eq!(
-        refuse(&mut game, BuildTool::Terrain),
+        refuse(&mut game, BuildTool::Terrain, up),
         Vec::<String>::new(),
         "400 ms on"
     );
     later(&mut game, 1);
     assert_eq!(
-        refuse(&mut game, BuildTool::Terrain),
+        refuse(&mut game, BuildTool::Terrain, up),
         names(&[ERROR]),
         "401 ms on"
     );
-    // Pool and Water are two tools.
-    game.hud.build_state.water_subtool = WaterSubtool::Pool;
+
+    // Water and Pool refuse a dig the household cannot pay for with their
+    // own limiters, just after Terrain's error (`0x48fa7b`, `0x498310`).
+    game.view.camera.level = 1;
+    let v = raisable(&game);
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    world.budget.funds = 0;
+    game.restore(saved.with_world(world)).expect("restore");
+    let prices = game.hud.tool_prices(&game.assets);
+    {
+        let world = game.lot.world();
+        let water = sims_vm::plan_water_edit(world, v, v, WaterMode::Paint, &prices);
+        let pool = sims_vm::plan_pool_edit(world, v, v, PoolMode::Dig, &prices);
+        assert!(water.valid && !water.affordable, "{water:?}");
+        assert!(pool.valid && !pool.affordable, "{pool:?}");
+    }
+    let at = build_at(&mut game, BuildTool::Water, v.map(|n| n * 16 + 8));
+    let refuse_with = |game: &mut Game, sub, at| {
+        game.select_build_tool(BuildTool::Water);
+        game.hud.build_state.water_subtool = sub;
+        let _ = heard(game);
+        let _ = game.press_build(at);
+        game.build_drag = None;
+        heard(game)
+    };
     assert_eq!(
-        refuse(&mut game, BuildTool::Water),
+        refuse_with(&mut game, WaterSubtool::Water, at),
+        names(&[ERROR]),
+        "another tool"
+    );
+    assert_eq!(
+        refuse_with(&mut game, WaterSubtool::Water, at),
+        Vec::<String>::new(),
+        "Water at once"
+    );
+    // Pool and Water are two tools (9 and 10).
+    assert_eq!(
+        refuse_with(&mut game, WaterSubtool::Pool, at),
         names(&[ERROR]),
         "the Pool tool"
     );
+    assert_eq!(
+        refuse_with(&mut game, WaterSubtool::Pool, at),
+        Vec::<String>::new(),
+        "Pool at once"
+    );
+
+    // Off the lot's inner edge both show message 1 and play nothing
+    // (`0x48f286`), whatever their limiters allow.
+    later(&mut game, 401);
+    let corner = build_at(&mut game, BuildTool::Water, [8, 8]);
+    for sub in [WaterSubtool::Water, WaterSubtool::Pool] {
+        assert_eq!(
+            refuse_with(&mut game, sub, corner),
+            Vec::<String>::new(),
+            "{sub:?} off the lot"
+        );
+    }
+}
+
+/// Pool and Water (`0x48effb`, `0x497774`): the upper floor is refused
+/// with a message and no sound (`0x48f017`, `0x497790`); removing never
+/// plays the drag press, refused or not; digging plays it when the press
+/// changes a tile. The Wall press (`0x48b1a4..0x48b1cc`) plays it when it
+/// builds and not when it demolishes.
+#[test]
+fn the_wall_pool_and_water_presses_follow_their_handlers() {
+    use crate::hud::BLD_DRAG_DOWN;
+    let mut game = open_pack();
+    let v = raisable(&game);
+    let fine = v.map(|n| n * 16 + 8);
+    let prices = game.hud.tool_prices(&game.assets);
+    {
+        let world = game.lot.world();
+        let pool = sims_vm::plan_pool_edit(world, v, v, PoolMode::Dig, &prices);
+        let water = sims_vm::plan_water_edit(world, v, v, WaterMode::Paint, &prices);
+        assert!(pool.valid && !pool.pool_changes.is_empty(), "{pool:?}");
+        assert!(water.valid && !water.water_changes.is_empty(), "{water:?}");
+    }
+    later(&mut game, 1_000);
+    let press = |game: &mut Game, tool, sub, ctrl: bool, level: i32| {
+        let point = build_at(game, tool, fine);
+        game.hud.build_state.water_subtool = sub;
+        game.view.camera.level = level;
+        game.ctrl_held = ctrl;
+        let _ = game.press_build(point);
+        game.build_drag = None;
+        game.ctrl_held = false;
+        game.view.camera.level = 1;
+        heard(game)
+    };
+    for sub in [WaterSubtool::Pool, WaterSubtool::Water] {
+        assert_eq!(
+            press(&mut game, BuildTool::Water, sub, false, 1),
+            names(&[BLD_DRAG_DOWN]),
+            "{sub:?} digs"
+        );
+        assert_eq!(
+            press(&mut game, BuildTool::Water, sub, true, 1),
+            Vec::<String>::new(),
+            "{sub:?} removes"
+        );
+        assert_eq!(
+            press(&mut game, BuildTool::Water, sub, false, 2),
+            Vec::<String>::new(),
+            "{sub:?} upstairs"
+        );
+    }
+    assert_eq!(
+        press(&mut game, BuildTool::Wall, WaterSubtool::Pool, false, 1),
+        names(&[BLD_DRAG_DOWN]),
+        "a wall"
+    );
+    assert_eq!(
+        press(&mut game, BuildTool::Wall, WaterSubtool::Pool, true, 1),
+        Vec::<String>::new(),
+        "a demolition"
+    );
+
+    // The press's `+[1, 1]` corner must be inside the lot's inner edge as
+    // well (`0x48f0d2..0x48f0f6`): the last inner column is silent.
+    let edge = i32::from(game.lot.world().size) - 2;
+    for sub in [WaterSubtool::Pool, WaterSubtool::Water] {
+        later(&mut game, 401);
+        let point = build_at(&mut game, BuildTool::Water, [edge * 16 + 8, v[1] * 16 + 8]);
+        game.hud.build_state.water_subtool = sub;
+        let _ = game.press_build(point);
+        game.build_drag = None;
+        assert_eq!(
+            heard(&mut game),
+            Vec::<String>::new(),
+            "{sub:?} at the far edge"
+        );
+    }
+}
+
+/// A Pool or Water press on a tile the tool has already dug counts no tile
+/// (`0x48fa06`, `0x4980b2`) and is silent, refused by no check.
+#[test]
+fn a_press_on_an_already_dug_tile_is_silent() {
+    for sub in [WaterSubtool::Pool, WaterSubtool::Water] {
+        let mut game = open_pack();
+        let v = raisable(&game);
+        let point = build_at(&mut game, BuildTool::Water, v.map(|n| n * 16 + 8));
+        game.hud.build_state.water_subtool = sub;
+        later(&mut game, 1_000);
+        let _ = game.press_build(point);
+        let _ = game.release_build(point);
+        let world = game.lot.world();
+        let [x, y] = v.map(|n| n as usize);
+        assert!(
+            match sub {
+                WaterSubtool::Pool => sims_vm::is_pool_tile(world, x, y),
+                WaterSubtool::Water => sims_vm::is_water_tile(world, x, y),
+            },
+            "{sub:?} dug the tile"
+        );
+        let _ = heard(&mut game);
+        later(&mut game, 401);
+        let _ = game.press_build(point);
+        game.build_drag = None;
+        assert_eq!(heard(&mut game), Vec::<String>::new(), "{sub:?} again");
+    }
 }
 
 /// Floor (`0x488850..0x48888e`, `0x488a8a..0x488aed`): laying sounds the
@@ -1170,5 +1324,65 @@ fn turning_the_held_object_by_dragging_plays_the_rotate_sound() {
         heard(&mut game),
         Vec::<String>::new(),
         "the key turns silently"
+    );
+}
+
+/// The destination picker's Enter and Escape play nothing: the map
+/// screens' key handlers (`0x54c985`, `0x566cb4`, `0x56b934`, `0x554de2`)
+/// never click, and Enter goes to the focused child (`0x5dd823`).
+#[test]
+fn the_destination_pickers_enter_and_escape_are_silent() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let world = game.lot.world().clone();
+    let request = SpecialPanelRequest::DowntownLotPicker;
+
+    game.preview_special_panel(request.clone(), &world);
+    assert!(game.destination_picker_open(), "the Downtown picker opens");
+    // The open pack has no Downtown lots: offer one, drawn as a chip.
+    let lot = 21;
+    let entry = SpecialLotEntry {
+        lot_id: lot,
+        name: "Lot".into(),
+        address: None,
+        description: String::new(),
+        zoning: 2,
+    };
+    game.destination_picker = Some(
+        DestinationMapPicker::open(game.hud.install(), 1, request.clone(), vec![entry], 0, 0, 0)
+            .expect("a picker with one lot"),
+    );
+    let picker = game.destination_picker().expect("the picker");
+    assert!(picker.visitable_lots().contains(&lot));
+    let point = picker
+        .hit_point_for_lot(game.view.size, lot)
+        .expect("a point on the lot");
+    let _ = game.hover(point);
+    assert_eq!(
+        game.destination_picker().and_then(|p| p.hovered_lot()),
+        Some(lot)
+    );
+    game.take_sounds();
+    let _ = game.destination_picker_submit();
+    assert!(!game.destination_picker_open(), "Enter answers the picker");
+    let played = game.take_sounds();
+    assert!(
+        !played
+            .iter()
+            .any(|s| matches!(s, SoundEvent::Play { name, .. } if name == CLICK || name == ERROR)),
+        "Enter: {played:?}"
+    );
+
+    game.preview_special_panel(request, &world);
+    game.take_sounds();
+    let _ = game.destination_picker_escape();
+    assert!(!game.destination_picker_open(), "Escape answers the picker");
+    let played = game.take_sounds();
+    assert!(
+        !played
+            .iter()
+            .any(|s| matches!(s, SoundEvent::Play { name, .. } if name == CLICK || name == ERROR)),
+        "Escape: {played:?}"
     );
 }

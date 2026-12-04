@@ -658,17 +658,19 @@ impl Game {
         self.destination_picker.as_ref()
     }
 
-    /// Cancels the open graphical destination map picker (`Esc` or Return button),
+    /// Cancels the open graphical destination map picker from `Esc`,
     /// delivering `SpecialPanelResponse::Lot(None)` to the VM.
+    ///
+    /// Silent, answered or not: no map screen's key handler plays a sound
+    /// of its own (Downtown `0x54c985`, Studio Town `0x566cb4`, Vacation
+    /// `0x56b934`, Magic Town `0x554de2`). Their Escape only leaves a tool
+    /// mode, and the only sound there is leaving Bulldoze's
+    /// `UI_Nhood_bdoze_cancel`, which the picker has no button for.
     pub fn destination_picker_escape(&mut self) -> Outcome {
         if self.destination_picker.is_none() {
             return Outcome::default();
         }
-        if self.answer_special_panel(SpecialPanelResponse::Lot(None)) {
-            self.hud.play(crate::hud::CLICK);
-        } else {
-            self.hud.play(crate::hud::ERROR);
-        }
+        let _ = self.answer_special_panel(SpecialPanelResponse::Lot(None));
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
         Outcome::redraw()
@@ -684,11 +686,9 @@ impl Game {
         else {
             return Outcome::default();
         };
-        if self.answer_special_panel(SpecialPanelResponse::Lot(Some(lot_id as i16))) {
-            self.hud.play(crate::hud::CLICK);
-        } else {
-            self.hud.play(crate::hud::ERROR);
-        }
+        // Silent like Escape: the map screens hand Enter to the focused
+        // child (`0x5dd823` -> `+0x40`) and play nothing themselves.
+        let _ = self.answer_special_panel(SpecialPanelResponse::Lot(Some(lot_id as i16)));
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
         Outcome::redraw()

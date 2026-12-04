@@ -100,6 +100,9 @@ impl NeighborhoodShell {
                 if !matches!(self.nbhd_state.mode, NeighborhoodMode::Normal)
                     || self.travel_state.mode != TravelBarMode::Browse
                 {
+                    if let Some(name) = ui_sounds::escape_mode(&self.nbhd_state.mode) {
+                        self.play_ui(name);
+                    }
                     self.nbhd_state.mode = NeighborhoodMode::Normal;
                     self.travel_state.mode = TravelBarMode::Browse;
                     self.move_in_family_id = None;

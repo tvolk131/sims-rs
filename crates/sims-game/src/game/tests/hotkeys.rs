@@ -613,7 +613,7 @@ fn buy_commit_sounds_and_unaffordable_entry_stays_armed() {
     game.buy_in_house = true;
     game.take_sounds();
     let before = game.lot.world().budget.funds;
-    let _ = game.commit_buy([0, 0]);
+    let _ = game.commit_buy([0, 0], [0, 0]);
     game.lot.set_move_objects(false);
     assert!(game.buy_cursor().is_none());
     assert_eq!(game.lot.world().budget.funds, before - price);
@@ -725,7 +725,9 @@ fn build_ground_tools_refuse_level_two_and_fire_blocks_press_build() {
     game.set_mode(Mode::Build);
 
     // Move camera to level 2: Terrain, Pool, and Water tools must refuse drags
-    // and overlays (`0x490a5c`, `0x48f00d`, `0x497786`) and play the error cue.
+    // and overlays (`0x490a5c`, `0x48f00d`, `0x497786`). Terrain plays the
+    // error cue; Pool and Water show message `0x1f` with no sound
+    // (`0x48f017..0x48f28f`, `0x497790..0x497a08`).
     game.view.camera.level = 2;
     game.select_build_tool(BuildTool::Terrain);
     let _ = game.take_sounds();
@@ -745,8 +747,8 @@ fn build_ground_tools_refuse_level_two_and_fire_blocks_press_build() {
     let _ = game.press_build([400, 220]);
     assert!(game.build_drag.is_none());
     assert!(
-        played(&mut game, crate::hud::ERROR),
-        "Water/Pool tool on level 2 must play ERROR"
+        !played(&mut game, crate::hud::ERROR),
+        "Water/Pool tool on level 2 is silent"
     );
 
     // Back on level 1: Terrain hover and drag work normally until a fire starts.

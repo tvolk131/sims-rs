@@ -1410,7 +1410,11 @@ impl Game {
                     mode,
                     plan: None,
                 });
-                self.hud.play(crate::hud::BLD_DRAG_DOWN);
+                // `0x48b1a4..0x48b1cc`: a drag that builds plays the drag
+                // tool's press; a demolition (cursor mode 1) is silent.
+                if !mode.is_demolish() {
+                    self.hud.play(crate::hud::BLD_DRAG_DOWN);
+                }
                 let sounds = self.hud.take_sounds();
                 self.keep_sounds(sounds);
                 Outcome::redraw()
@@ -1565,21 +1569,25 @@ impl Game {
             }
             Some(BuildTool::Water) => {
                 // Native `cPoolTool::OnMouseDown` (`0x48f00d`) and
-                // `cWaterTool::OnMouseDown` (`0x497786`): refuse on `level > 1`.
+                // `cWaterTool::OnMouseDown` (`0x497786`): refuse on
+                // `level > 1`, with message `0x1f` (`0x4863ba`) and no
+                // sound (`0x48f017..0x48f28f`, `0x497790..0x497a08`).
                 if level > 1 {
-                    let tool = match self.hud.build_state.water_subtool {
-                        WaterSubtool::Pool => Tool::Pool,
-                        WaterSubtool::Water => Tool::Water,
-                    };
-                    self.play_limited(tool, Limited::Error);
-                    let sounds = self.hud.take_sounds();
-                    self.keep_sounds(sounds);
                     return Outcome::redraw();
                 }
+                let tool = match self.hud.build_state.water_subtool {
+                    WaterSubtool::Pool => Tool::Pool,
+                    WaterSubtool::Water => Tool::Water,
+                };
                 let fine = self.unproject_build_fine(point);
                 let tile = [fine[0] >> 4, fine[1] >> 4];
                 let tool_prices = self.hud.tool_prices(&self.assets);
-                match self.hud.build_state.water_subtool {
+                // The press's tile and its `+[1, 1]` corner both inside the
+                // lot's inner edge (`1..=size-2`, as the plans bound it).
+                let edge = i32::from(self.lot.world().size) - 2;
+                let in_lot = tile.iter().all(|&t| (1..edge).contains(&t));
+                let at = tile.map(|t| usize::try_from(t).unwrap_or(usize::MAX));
+                let press = match self.hud.build_state.water_subtool {
                     WaterSubtool::Pool => {
                         let mode = self.current_pool_mode();
                         let plan = sims_vm::plan_pool_edit(
@@ -1588,6 +1596,13 @@ impl Game {
                             tile,
                             mode,
                             &tool_prices,
+                        );
+                        let press = water_press(
+                            in_lot,
+                            mode == PoolMode::Demolish,
+                            sims_vm::is_pool_tile(self.lot.world(), at[0], at[1]),
+                            plan.valid && plan.affordable,
+                            !plan.pool_changes.is_empty(),
                         );
                         self.water_hover_overlay = Some(WaterOverlay {
                             tool: RenderWaterTool::Pool,
@@ -1605,6 +1620,7 @@ impl Game {
                             mode,
                             plan: Some(plan),
                         });
+                        press
                     }
                     WaterSubtool::Water => {
                         let mode = self.current_water_mode();
@@ -1614,6 +1630,13 @@ impl Game {
                             tile,
                             mode,
                             &tool_prices,
+                        );
+                        let press = water_press(
+                            in_lot,
+                            mode == WaterMode::Remove,
+                            sims_vm::is_water_tile(self.lot.world(), at[0], at[1]),
+                            plan.valid && plan.affordable,
+                            !plan.water_changes.is_empty(),
                         );
                         self.water_hover_overlay = Some(WaterOverlay {
                             tool: RenderWaterTool::Pond,
@@ -1631,9 +1654,14 @@ impl Game {
                             mode,
                             plan: Some(plan),
                         });
+                        press
                     }
+                };
+                match press {
+                    Some(WaterPress::Drag) => self.hud.play(crate::hud::BLD_DRAG_DOWN),
+                    Some(WaterPress::Refused) => self.play_limited(tool, Limited::Error),
+                    None => {}
                 }
-                self.hud.play(crate::hud::BLD_DRAG_DOWN);
                 let sounds = self.hud.take_sounds();
                 self.keep_sounds(sounds);
                 Outcome::redraw()
@@ -1926,5 +1954,47 @@ pub(super) fn terrain_sound(mode: TerrainMode) -> Option<&'static str> {
         TerrainMode::Lower => Some(crate::hud::TERRAIN_LOWER),
         TerrainMode::Level | TerrainMode::LevelAverage => Some(crate::hud::TERRAIN_LEVEL),
         TerrainMode::RestoreGrass | TerrainMode::RemoveGrass => None,
+    }
+}
+
+/// What a Pool or Water press plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaterPress {
+    /// `UI_bld_dragtool_mousedown`, direct.
+    Drag,
+    /// The tool's limited `UI_error` (`0x492a72`).
+    Refused,
+}
+
+/// The sound of a Pool or Water press on the ground floor
+/// (`0x48effb`, `0x497774`), from what the press's tile allows.
+///
+/// The press's tile and its `+[1, 1]` corner must lie inside the lot's
+/// inner edge (`[world + 0x70] + 1 ..= [world + 0x74] - 1` across,
+/// `+0x78`/`+0x7c` down, `0x48f085..0x48f0f6`); otherwise it shows message
+/// 1 with no sound (`0x48f286`), before either check (`in_lot`). Building
+/// checks the tile and the funds next (`0x48fa7b`, `0x498310`): a refusal
+/// shows its message and plays the limited `UI_error` (`0x48f175`,
+/// `0x4978ee`). A removal's check (`0x48fe8b`, `0x498127`) refuses without
+/// a sound. A press that gets through starts the drag and plays the drag
+/// tool's press when the tool's tile count (`+0x48`) is not 0 and it is
+/// not removing (`+0x2c` is not 1, `0x48f265..0x48f27f`,
+/// `0x4979de..0x4979f8`), as the Floor press does. A tile already dug
+/// (`dug`) counts no tile (`0x48fa06`, `0x4980b2`) and is silent; the
+/// port's planners call that plan invalid, so it is told apart here.
+fn water_press(
+    in_lot: bool,
+    removing: bool,
+    dug: bool,
+    allowed: bool,
+    changes: bool,
+) -> Option<WaterPress> {
+    if !in_lot || removing || dug {
+        return None;
+    }
+    match (allowed, changes) {
+        (false, _) => Some(WaterPress::Refused),
+        (true, true) => Some(WaterPress::Drag),
+        (true, false) => None,
     }
 }
