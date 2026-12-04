@@ -8,9 +8,7 @@ use super::*;
 #[test]
 fn money_shows_over_the_person_for_100_ticks() {
     use sims_ui::overhead::{self, Overhead};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     let person = game.lot.world().selected().expect("selected starter Sim");
     let place = |game: &Game, text: &str| {
@@ -120,9 +118,7 @@ fn money_shows_over_the_person_for_100_ticks() {
 /// frame, and at once on a press on another Sim's portrait.
 #[test]
 fn the_live_panel_writes_a_sign_where_there_is_none() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     let sign =
         |game: &Game, id: u16| game.lot.world().objects[&id].person.as_ref().unwrap().data[70];
@@ -176,9 +172,7 @@ fn the_live_panel_writes_a_sign_where_there_is_none() {
 #[test]
 fn the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu() {
     use sims_ui::command::{Command, Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     assert_eq!(game.lot.world().speed(), sims_sim::speed::NORMAL);
@@ -271,9 +265,7 @@ fn the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu() {
 #[test]
 fn coop_snapshot_restore_clears_needs_trend_and_latched_meters() {
     use sims_ui::command::{Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     game.hud.controls.expanded = true;
@@ -316,9 +308,7 @@ fn coop_snapshot_restore_clears_needs_trend_and_latched_meters() {
 #[test]
 fn split_interface_update_and_draw_latch_pre_tick_meters_and_freeze_under_pie_menu() {
     use sims_ui::command::{Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     game.hud.controls.expanded = true;
@@ -368,9 +358,7 @@ fn split_interface_update_and_draw_latch_pre_tick_meters_and_freeze_under_pie_me
 #[test]
 fn interactive_advance_while_and_render_latch_pre_tick_meters_across_rounding_boundary() {
     use sims_ui::command::{Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     game.hud.controls.expanded = true;
@@ -420,9 +408,7 @@ fn interactive_advance_while_and_render_latch_pre_tick_meters_across_rounding_bo
 #[test]
 fn split_hud_interface_methods_honor_coop_local_selection_override() {
     use sims_ui::command::{Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     game.hud.controls.expanded = true;
@@ -479,9 +465,7 @@ fn split_hud_interface_methods_honor_coop_local_selection_override() {
 #[test]
 fn options_mode_pass_skips_sampling_and_following_live_pass_takes_forced_sample() {
     use sims_ui::command::Mode;
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
 
     game.set_mode(Mode::Options);
@@ -506,9 +490,7 @@ fn options_mode_pass_skips_sampling_and_following_live_pass_takes_forced_sample(
 #[test]
 fn render_internal_redraw_reuses_pre_tick_meters_without_resampling() {
     use sims_ui::command::{Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     game.hud.controls.expanded = true;
@@ -594,9 +576,7 @@ fn render_internal_redraw_reuses_pre_tick_meters_without_resampling() {
 #[test]
 fn prepared_pass_reupdates_when_input_changes_mode_or_selection_before_render() {
     use sims_ui::command::{Mode, Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     game.hud.controls.expanded = true;
@@ -654,9 +634,7 @@ fn prepared_pass_reupdates_when_input_changes_mode_or_selection_before_render() 
 #[test]
 fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not() {
     use sims_ui::command::{Panel as UiPanel, Speed};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_speed(Speed::Normal);
     game.hud.controls.expanded = true;
@@ -674,26 +652,15 @@ fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not
     // Clear `second`'s zodiac sign (`data[70] = 0`) so selecting `second` makes
     // `second` eligible for `sign_to_save` (`0x51cd3e` -> `0x51cd44`).
     {
-        let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        if let Some(p) = world
-            .objects
-            .get_mut(&second)
-            .and_then(|o| o.person.as_mut())
-        {
-            p.data[70] = 0;
-        }
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
+        splice_world(&mut game, |world| {
+            if let Some(p) = world
+                .objects
+                .get_mut(&second)
+                .and_then(|o| o.person.as_mut())
+            {
+                p.data[70] = 0;
+            }
+        });
     }
 
     // Prime two passes on `first`: pass 1 points the bars (`0x513aa8`),
@@ -808,27 +775,16 @@ fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not
         .find(|(_, o)| o.guid == 0x7F00_0030)
         .expect("open-pack phone object")
         .0;
-    let saved = game.lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world first");
-    let mut world = saved.world().clone();
-    if let Some(obj) = world.objects.get_mut(&phone) {
-        obj.set_flags(1, false);
-    }
-    world.dialogs.records.push(sims_sim::Dialog {
-        caller: phone,
-        operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
-        status: 1,
+    splice_world(&mut game, |world| {
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
+            status: 1,
+        });
     });
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    game.lot
-        .restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
     game.advance_while(1_000_000, 0, |_| true);
     game.render();
     assert!(
@@ -847,9 +803,7 @@ fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not
 
 #[test]
 fn enter_during_edge_scroll_completes_smooth_pan_and_holds_follow() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.set_smooth_camera_pan(true);
     game.hud.controls.options.play.edge_scrolling = true;
@@ -939,9 +893,7 @@ fn enter_during_edge_scroll_completes_smooth_pan_and_holds_follow() {
 fn job_gadget_balloon_stays_open_across_selection_change_to_child() {
     use sims_ui::balloon::{Help, JobGadget};
     use sims_ui::command::{Command, Panel as UiPanel};
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.hud.controls.expanded = true;
     game.hud.controls.panel = Some(UiPanel::Job);
@@ -957,33 +909,22 @@ fn job_gadget_balloon_stays_open_across_selection_change_to_child() {
         .expect("second household Sim");
     // Make `first` an adult and `second` a school-age child (`data[58] = 9`),
     // so selecting `second` hides `cTSWinJobPanel` and shows Report Card.
-    let saved = game.lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world first");
-    let mut world = saved.world().clone();
-    if let Some(p) = world
-        .objects
-        .get_mut(&first)
-        .and_then(|o| o.person.as_mut())
-    {
-        p.data[58] = 27;
-    }
-    if let Some(p) = world
-        .objects
-        .get_mut(&second)
-        .and_then(|o| o.person.as_mut())
-    {
-        p.data[58] = 9;
-    }
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    game.lot
-        .restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
+    splice_world(&mut game, |world| {
+        if let Some(p) = world
+            .objects
+            .get_mut(&first)
+            .and_then(|o| o.person.as_mut())
+        {
+            p.data[58] = 27;
+        }
+        if let Some(p) = world
+            .objects
+            .get_mut(&second)
+            .and_then(|o| o.person.as_mut())
+        {
+            p.data[58] = 9;
+        }
+    });
     game.render();
 
     // Click the Career gadget on the adult Job panel.
@@ -1024,9 +965,7 @@ fn job_gadget_balloon_stays_open_across_selection_change_to_child() {
 fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
     use sims_ui::dialog_timer::AUTO_ANSWER_US;
 
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
 
     let phone = *game
@@ -1038,33 +977,22 @@ fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
         .expect("open-pack phone object")
         .0;
     let inject_pair = |game: &mut Game, kind: u8| {
-        let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        if let Some(obj) = world.objects.get_mut(&phone) {
-            obj.set_flags(1, false);
-        }
-        // Two identical blocking records (`operands[7] = 0`, `status = 0`) so
-        // answering the first directly replays into an identical second prompt
-        // in the same tick (`Err(StepError::Asking)`), and answering the second
-        // finishes the tick (`Ok(update)`).
-        for _ in 0..2 {
-            world.dialogs.records.push(sims_sim::Dialog {
-                caller: phone,
-                operands: [0, 0, 2, 0, 0, kind, 0, 0],
-                status: 0,
-            });
-        }
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
+        splice_world(game, |world| {
+            if let Some(obj) = world.objects.get_mut(&phone) {
+                obj.set_flags(1, false);
+            }
+            // Two identical blocking records (`operands[7] = 0`, `status = 0`) so
+            // answering the first directly replays into an identical second prompt
+            // in the same tick (`Err(StepError::Asking)`), and answering the second
+            // finishes the tick (`Ok(update)`).
+            for _ in 0..2 {
+                world.dialogs.records.push(sims_sim::Dialog {
+                    caller: phone,
+                    operands: [0, 0, 2, 0, 0, kind, 0, 0],
+                    status: 0,
+                });
+            }
+        });
     };
 
     // Part 1: identical kind-1 (Yes/No) prompts — direct `Lot::answer` must
@@ -1152,8 +1080,8 @@ fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
 
 #[test]
 fn shell_modal_updates_coop_do_modal_hold_without_intervening_redraw() {
-    use crate::coop::{CoopStartOptions, CoopTransport};
-    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
+    use crate::coop::CoopStartOptions;
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig};
     use sims_ui::command::{Panel as UiPanel, Speed};
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
@@ -1168,13 +1096,14 @@ fn shell_modal_updates_coop_do_modal_hold_without_intervening_redraw() {
     host.hud.controls.panel = Some(UiPanel::Needs);
 
     let mesh = MemoryMesh::new(11);
-    let host_tx = mesh.add_node("mem://host-modal");
-    let host_addr = host_tx.local_address().clone();
-    let peer_tx = mesh.add_node("mem://peer-modal");
     let manifest = ManifestDigest([0x5A; 32]);
-    host.coop_start_host_with_transport(
-        CoopTransport::memory(host_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://host-modal", "mem://peer-modal"],
         manifest,
+        "Peer",
         CoopStartOptions {
             player_name: "Host".into(),
             session_config: SessionConfig {
@@ -1183,15 +1112,7 @@ fn shell_modal_updates_coop_do_modal_hold_without_intervening_redraw() {
             },
             ..CoopStartOptions::default()
         },
-    )
-    .expect("host start");
-    peer.coop_start_join_with_transport(
-        CoopTransport::memory(peer_tx),
-        host_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("peer join");
+    );
     for _ in 0..40 {
         let _ = mesh.step_n(4);
         let _ = host.advance(10_000);

@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn speed_hotkeys_outside_live_mode_preserve_pause_state() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
 
     // Live Mode (`0x53a620`, `0x53a6a3`, `0x53a723`): pressing 1/2/3 unpauses and sets speed.
@@ -40,9 +38,7 @@ fn speed_hotkeys_outside_live_mode_preserve_pause_state() {
 
 #[test]
 fn enter_follow_only_works_in_live_mode() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.run(1);
     let _ = game.render();
     assert!(game.local_selected_sim().is_some());
@@ -67,9 +63,7 @@ fn enter_follow_only_works_in_live_mode() {
 
 #[test]
 fn page_up_down_play_ui_error_at_boundaries() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
     let _ = game.take_sounds();
 
@@ -134,9 +128,7 @@ fn page_up_down_play_ui_error_at_boundaries() {
 
 #[test]
 fn escape_cancels_build_drag_and_tool_help_balloon_and_delete_clears_build_selection() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
     let ((target_id, _), _) = find_two_pickable_objects(&mut game);
 
@@ -186,9 +178,7 @@ fn escape_cancels_build_drag_and_tool_help_balloon_and_delete_clears_build_selec
 
 #[test]
 fn rotate_held_rotates_object_without_overwriting_uncommitted_buy_facing() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
 
     // Native `0x486cb8` rotates the held object in place without overwriting
@@ -234,9 +224,7 @@ fn rotate_held_rotates_object_without_overwriting_uncommitted_buy_facing() {
 
 #[test]
 fn camera_mode_f4_stays_open_and_isolates_live_and_buy_build_hotkeys() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.run(1);
     let _ = game.render();
     let ((target_id, _), _) = find_two_pickable_objects(&mut game);
@@ -327,9 +315,7 @@ fn camera_mode_f4_stays_open_and_isolates_live_and_buy_build_hotkeys() {
 
 #[test]
 fn edit_mode_blocks_camera_strip_and_fire_blocks_buy_build_hotkeys() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
 
     // Active fire emergency blocks F2 (Buy) and F3 (Build) hotkeys while leaving F5 (Options) active.
@@ -367,33 +353,24 @@ fn edit_mode_blocks_camera_strip_and_fire_blocks_buy_build_hotkeys() {
 
 #[test]
 fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
-    use sims_net::Transport;
-
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open host");
     let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open peer");
     let mesh = sims_net::MemoryMesh::new(4299);
-    let h_tx = mesh.add_node("mem://hotkey-coop-host");
-    let h_addr = h_tx.local_address().clone();
-    let p_tx = mesh.add_node("mem://hotkey-coop-peer");
     let manifest = sims_net::ManifestDigest([0x33; 32]);
-    host.coop_start_host_with_transport(
-        crate::coop::CoopTransport::memory(h_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://hotkey-coop-host", "mem://hotkey-coop-peer"],
         manifest,
+        "Peer",
         crate::coop::CoopStartOptions {
             player_name: "Host".into(),
             prime_tick_on_start: true,
             ..crate::coop::CoopStartOptions::default()
         },
-    )
-    .expect("start host");
-    peer.coop_start_join_with_transport(
-        crate::coop::CoopTransport::memory(p_tx),
-        h_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("start peer");
+    );
     for _ in 0..40 {
         let _ = mesh.step_n(4);
         let need_host_tick = peer.coop.session().is_none_or(|s| s.players.len() < 2);
@@ -537,9 +514,7 @@ fn coop_blocks_local_shop_and_preserves_pause_and_speed_queue_order() {
 /// (`0x486fb6..0x486fc6`).
 #[test]
 fn buy_commit_sounds_and_unaffordable_entry_stays_armed() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.render();
     game.set_mode(Mode::Buy);
     let names = |sounds: &[SoundEvent]| -> Vec<String> {
@@ -645,9 +620,7 @@ fn buy_commit_sounds_and_unaffordable_entry_stays_armed() {
 /// still switches and disarms it.
 #[test]
 fn reselecting_the_current_buy_subcategory_keeps_the_armed_item() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.render();
     game.set_mode(Mode::Buy);
     if !game.hud.controls.expanded {
@@ -718,9 +691,7 @@ fn reselecting_the_current_buy_subcategory_keeps_the_armed_item() {
 
 #[test]
 fn build_ground_tools_refuse_level_two_and_fire_blocks_press_build() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
     game.set_mode(Mode::Build);
 

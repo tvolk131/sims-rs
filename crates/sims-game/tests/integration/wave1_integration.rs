@@ -9,6 +9,7 @@
 //! - 400 ms `PieAnimState` transitions + `edge_scroll` Build/Buy hover refresh,
 //! - In-lot stereo/TV radio streaming & environmental lot ambience in `Sound`.
 
+use crate::common::TempDir;
 use sims_audio::SoundEvent;
 use sims_audio::ambience::AmbienceZone;
 use sims_audio::player::RATE;
@@ -23,30 +24,6 @@ use sims_ui::caf::{Age, CafScreen, Gender, Personality, SimAppearance, SimDraft,
 use sims_ui::command::{BuildTool, Mode};
 use sims_ui::saves::{SaveHealth, SaveManagerCommand};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-struct TempTestDir(PathBuf);
-
-impl TempTestDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("sims-game-wave1-{tag}-{}-{id}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create temp test dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempTestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn install_dir() -> Option<PathBuf> {
     let root = std::env::var_os("SIMS_INSTALL")?;
@@ -73,7 +50,7 @@ fn background_cow_autosave_worker_and_save_manager_end_to_end() {
         eprintln!("SIMS_INSTALL is not set; skipping wave1 autosave E2E test");
         return;
     };
-    let tmp = TempTestDir::new("autosave");
+    let tmp = TempDir::new("sims-game-wave1-autosave");
     let saves = tmp.path().join("saves.redb");
 
     let mut shell = NeighborhoodShell::open(
@@ -300,7 +277,7 @@ fn restoring_pre_caf_lot_slot_preserves_newer_caf_family_and_neighbors() {
         eprintln!("SIMS_INSTALL is not set; skipping wave1 pre-CAF reconciliation test");
         return;
     };
-    let tmp = TempTestDir::new("pre-caf-reconcile");
+    let tmp = TempDir::new("sims-game-wave1-pre-caf-reconcile");
     let saves = tmp.path().join("saves.redb");
 
     let mut shell = NeighborhoodShell::open(
@@ -450,7 +427,7 @@ fn end_to_end_caf_create_family_bin_move_in_lot_boot_and_delete() {
         eprintln!("SIMS_INSTALL is not set; skipping wave1 CAF E2E test");
         return;
     };
-    let tmp = TempTestDir::new("caf");
+    let tmp = TempDir::new("sims-game-wave1-caf");
     let saves = tmp.path().join("saves.redb");
 
     let mut shell = NeighborhoodShell::open(
@@ -871,7 +848,7 @@ fn an_old_world_snapshot_slot_adopts_its_star_pools() {
         eprintln!("SIMS_INSTALL is not set; skipping the old snapshot star pools test");
         return;
     };
-    let tmp = TempTestDir::new("old-snapshot-pools");
+    let tmp = TempDir::new("sims-game-wave1-old-snapshot-pools");
     let saves = tmp.path().join("saves.redb");
     let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
         .expect("NeighborhoodShell opens");
@@ -947,7 +924,7 @@ fn a_world_snapshot_slot_restores_its_own_indicator_queues() {
         eprintln!("SIMS_INSTALL is not set; skipping the snapshot queues restore test");
         return;
     };
-    let tmp = TempTestDir::new("snapshot-queues");
+    let tmp = TempDir::new("sims-game-wave1-snapshot-queues");
     let saves = tmp.path().join("saves.redb");
     let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
         .expect("NeighborhoodShell opens");
@@ -1005,7 +982,7 @@ fn a_world_snapshot_slot_restores_its_own_animator_offsets() {
         eprintln!("SIMS_INSTALL is not set; skipping the snapshot animator offsets restore test");
         return;
     };
-    let tmp = TempTestDir::new("snapshot-animator-offsets");
+    let tmp = TempDir::new("sims-game-wave1-snapshot-animator-offsets");
     let saves = tmp.path().join("saves.redb");
     let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
         .expect("NeighborhoodShell opens");
@@ -1106,7 +1083,7 @@ fn a_world_snapshot_slot_does_not_inherit_open_lots_deferred_joiners() {
         eprintln!("SIMS_INSTALL is not set; skipping the snapshot deferred_joiners isolation test");
         return;
     };
-    let tmp = TempTestDir::new("snapshot-deferred-joiners");
+    let tmp = TempDir::new("sims-game-wave1-snapshot-deferred-joiners");
     let saves = tmp.path().join("saves.redb");
     let mut shell = NeighborhoodShell::open(
         install.clone(),
@@ -1416,7 +1393,7 @@ fn save_slots_restore_bodies_at_the_natural_scale() {
         eprintln!("SIMS_INSTALL is not set; skipping the body scale restore test");
         return;
     };
-    let tmp = TempTestDir::new("body-scales");
+    let tmp = TempDir::new("sims-game-wave1-body-scales");
     let saves = tmp.path().join("saves.redb");
     let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
         .expect("NeighborhoodShell opens");

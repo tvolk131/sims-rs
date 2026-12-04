@@ -6,15 +6,6 @@
 
 use super::*;
 
-fn open_pack() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    assert_eq!(game.run(1), 1);
-    game.render();
-    game
-}
-
 /// Orders the first offered entry of `object`'s pie for the selected Sim.
 fn queue_on(game: &mut Game, object: u16) -> menu::Entry {
     let person = game.local_selected_sim().expect("a selected Sim");
@@ -58,7 +49,7 @@ fn action_uids(game: &Game, person: u16) -> Vec<i32> {
 
 #[test]
 fn a_new_queue_icon_takes_its_actions_label_once() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let entry = queue_on(&mut game, 13);
     game.render();
     let uids = icon_uids(&game);
@@ -101,7 +92,7 @@ fn a_new_queue_icon_takes_its_actions_label_once() {
 
 #[test]
 fn outside_live_mode_the_tooltips_stand_and_a_new_icon_takes_its_label_on_return() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let person = game.local_selected_sim().expect("a selected Sim");
     let entry = queue_on(&mut game, 13);
     game.render();
@@ -146,7 +137,7 @@ fn outside_live_mode_the_tooltips_stand_and_a_new_icon_takes_its_label_on_return
 
 #[test]
 fn another_sim_and_a_restore_leave_no_stale_tooltip() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     queue_on(&mut game, 13);
     game.render();
     let first = icon_uids(&game);
@@ -181,7 +172,7 @@ fn another_sim_and_a_restore_leave_no_stale_tooltip() {
 
 #[test]
 fn a_co_op_snapshot_restore_drops_every_tooltip() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     queue_on(&mut game, 13);
     game.render();
     let uids = icon_uids(&game);

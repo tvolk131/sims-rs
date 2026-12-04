@@ -51,10 +51,12 @@
 //!
 //! [`Lot::coop_world_hash`]: sims_vm::boot::Lot::coop_world_hash
 
+use crate::common::TempDir;
 use crate::common::install_root;
+use crate::common::open_pack_game;
+use crate::common::patch_world;
 use sims_game::coop::{CoopStartOptions, CoopTransport};
 use sims_game::game::{Game, Options, goth_house};
-use sims_game::open_pack::discover_open_pack_dir;
 use sims_game::view::Move;
 use sims_net::{Command, ManifestDigest, MemoryMesh, PeerAddress, SessionConfig, Transport};
 use sims_sim::{Dialog, World};
@@ -63,8 +65,7 @@ use sims_vm::boot::Frames;
 use sims_vm::boot::save::Saved;
 use sims_vm::coop::cancel_uid_to_wire;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 /// The open pack's wall phone: its interactions 0 ("Use Phone") and 1
 /// ("Order Groceries") show blocking modal dialogs, and its file holds the
@@ -90,32 +91,6 @@ impl Rng {
     /// True one time in `n`.
     fn one_in(&mut self, n: u64) -> bool {
         self.below(n) == 0
-    }
-}
-
-/// A folder removed when dropped.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sims-game-coop-soak-{tag}-{}-{id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).expect("create temp test dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -746,31 +721,11 @@ fn shows_non_modal(game: &Game, caller: u16) -> bool {
         .any(|d| d.caller == caller)
 }
 
-/// Changes the lot's world as `edit` does, through a save and a restore
-/// (as `non_modal_dialogs.rs` does): only before hosting, so the change
-/// reaches the peer in the snapshot.
-fn patch(game: &mut Game, edit: impl FnOnce(&mut World)) {
-    let lot = game.lot_mut();
-    let saved = lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("the world comes first");
-    let mut world = saved.world().clone();
-    edit(&mut world);
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    lot.restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
-}
-
 /// Puts a new Yes/No non-modal record from `caller` in the world, its
 /// text the caller's own string 2, as the caller's `Dialog` with operand 7
 /// bit 7 set leaves it; the next tick shows it.
 fn add_non_modal(game: &mut Game, caller: u16) {
-    patch(game, |world| {
+    patch_world(game, |world| {
         world.dialogs.records.push(Dialog {
             caller,
             operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
@@ -841,15 +796,6 @@ fn debug_diff(a: &World, b: &World) -> String {
     out.join("\n")
 }
 
-/// The open pack in play mode, after its first tick.
-fn open_pack_game() -> Game {
-    let pack = discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    assert_eq!(game.run(1), 1);
-    game
-}
-
 /// The Goth house below `install`, in play mode.
 fn goth_game(install: &Path) -> Game {
     let mut game = Game::open(&Options {
@@ -903,7 +849,7 @@ fn soak(open: impl Fn() -> Game, plan: &Plan) -> Tally {
     s.play(plan.stretch, plan.every, "after the rejoin");
 
     // 3. The save/load cycle: the host saves mid-session; the peer can't.
-    let dir = TempDir::new("store");
+    let dir = TempDir::new("sims-game-coop-soak-store");
     let store = sims_sim::Snapshots::open(&dir.path().join("saves.redb")).expect("save store");
     // A dialog's held tick saves as the lot before it; answer it first so
     // the cycle starts from a running lot.

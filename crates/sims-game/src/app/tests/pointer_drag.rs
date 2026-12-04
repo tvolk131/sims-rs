@@ -432,21 +432,7 @@ fn host_shell_right_drag_and_shell_modal_reconciliation() {
     let Some(install) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
         return;
     };
-    struct TempDirGuard(PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let unique = format!(
-        "sims-game-shell-drag-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    );
-    let dir = TempDirGuard(std::env::temp_dir().join(unique));
-    std::fs::create_dir_all(&dir.0).expect("create temp dir");
+    let dir = TempDirGuard::new("sims-game-shell-drag-test");
     let saves = dir.0.join("saves.redb");
 
     let mut shell = NeighborhoodShell::open(

@@ -4,9 +4,7 @@ use super::*;
 
 #[test]
 fn live_pause_and_rotation_refresh_visible_people_and_skip_non_live_modes() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.set_mode(Mode::Live);
     let _ = game.run(10);
     let person = game.lot.world().selected().expect("selected starter Sim");
@@ -219,9 +217,7 @@ fn focus_cycle_while_live_paused_runs_zero_delta_refresh_and_requests_redraw() {
     use sims_core::F32;
     use sims_sim::animator::Layer;
 
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.set_mode(Mode::Live);
     let _ = game.run(10);
     let person = game.lot.world().selected().expect("selected starter Sim");
@@ -346,9 +342,7 @@ fn pause_refresh_sound_events_precede_deferred_sound_pause() {
     //    arrive strictly AFTER `SoundEvent::Pause`.
     // 3. First-tick sounds emitted AFTER `Unpause` must arrive strictly AFTER
     //    `SoundEvent::Unpause`.
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.set_mode(Mode::Live);
     let _ = game.run(10);
     let person = game.lot.world().selected().expect("selected starter Sim");

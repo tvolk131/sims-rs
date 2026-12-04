@@ -4,16 +4,9 @@
 
 use super::*;
 
-fn open_pack() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    game
-}
-
 #[test]
 fn the_ground_pick_reads_the_terrain_the_frame_was_drawn_from() {
-    let mut game = open_pack();
+    let mut game = open_pack_800x600();
     game.render();
     let drawn = game.lot_shape.clone();
     // A point on the lot whose ground point the raised terrain moves.
@@ -68,7 +61,7 @@ fn under_over(game: &Game, shape: &sims_render::Lot, point: [i32; 2]) -> Option<
 
 #[test]
 fn the_pointer_picks_the_object_the_frame_shows_until_the_next_draw() {
-    let mut game = open_pack();
+    let mut game = open_pack_800x600();
     game.render();
     let points: Vec<[i32; 2]> = (0..600)
         .step_by(3)

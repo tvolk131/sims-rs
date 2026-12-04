@@ -20,6 +20,7 @@
 //!
 //! Needs an install (`SIMS_INSTALL`); skipped otherwise.
 
+use crate::common::TempDir;
 use crate::common::install_root;
 use sims_game::Frames;
 use sims_game::hud::DialogKey;
@@ -49,21 +50,6 @@ const KIND: usize = 65;
 /// it called to come and ask where to go.
 const CALL_FRAMES: u32 = 6000;
 const SIZE: [i32; 2] = [1024, 768];
-
-struct TempDir(PathBuf);
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("sims-game-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        Self(dir)
-    }
-}
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn open_shell(root: PathBuf, dir: &Path) -> NeighborhoodShell {
     let mut shell = NeighborhoodShell::open(
@@ -281,13 +267,13 @@ fn a_lot_save_writes_neighborhood_iff_beside_the_saves() {
         eprintln!("skipping: set SIMS_INSTALL to run the Neighborhood.iff test");
         return;
     };
-    let dir = TempDir::new("nbhd-iff-save");
-    let mut shell = open_shell(root.clone(), &dir.0);
+    let dir = TempDir::new("sims-game-nbhd-iff-save");
+    let mut shell = open_shell(root.clone(), &dir);
     let path = shell.neighborhood_iff_path();
     // The folder is named for the whole saves file name, so `saves.redb`
     // and a `saves.backup` beside it do not share one.
     assert!(
-        path.starts_with(dir.0.join("saves.redb.userdata")),
+        path.starts_with(dir.join("saves.redb.userdata")),
         "{} is not beside the saves",
         path.display()
     );
@@ -307,7 +293,7 @@ fn a_lot_save_writes_neighborhood_iff_beside_the_saves() {
         "the save committed"
     );
 
-    let written = read_back(&path, &dir.0);
+    let written = read_back(&path, &dir);
     let stored = shell.stored_neighborhood();
     let (family, _) = stored.family_in(HOME).expect("the household");
     assert_eq!(written.families.len(), stored.families.len());
@@ -331,8 +317,8 @@ fn a_destination_go_home_returns_through_the_shell() {
         eprintln!("skipping: set SIMS_INSTALL to run the Go Home test");
         return;
     };
-    let dir = TempDir::new("go-home");
-    let mut shell = open_shell(root, &dir.0);
+    let dir = TempDir::new("sims-game-go-home");
+    let mut shell = open_shell(root, &dir);
     shell.enter_lot(HOME).expect("enter the house");
     let game = shell.game_mut().expect("the house");
     assert_eq!(game.run(30), 30);
@@ -348,7 +334,7 @@ fn a_destination_go_home_returns_through_the_shell() {
     assert_eq!(shell.active_lot_house(), Some(DOWNTOWN_LOT));
     let path = shell.neighborhood_iff_path();
     assert_eq!(
-        houses_of(&read_back(&path, &dir.0), family),
+        houses_of(&read_back(&path, &dir), family),
         (HOME as i32, DOWNTOWN_LOT as i32),
         "the saved neighborhood has the family Downtown"
     );
@@ -430,7 +416,7 @@ fn a_destination_go_home_returns_through_the_shell() {
         [],
         "the store kept the saved state"
     );
-    let written = read_back(&path, &dir.0);
+    let written = read_back(&path, &dir);
     assert_eq!(
         houses_of(&written, family),
         (HOME as i32, 0),
@@ -497,8 +483,8 @@ fn a_destination_go_somewhere_else_travels_on_through_the_shell() {
         eprintln!("skipping: set SIMS_INSTALL to run the Go Somewhere Else test");
         return;
     };
-    let dir = TempDir::new("go-somewhere-else");
-    let mut shell = open_shell(root, &dir.0);
+    let dir = TempDir::new("sims-game-go-somewhere-else");
+    let mut shell = open_shell(root, &dir);
     shell.enter_lot(HOME).expect("enter the house");
     let game = shell.game_mut().expect("the house");
     assert_eq!(game.run(30), 30);
@@ -527,7 +513,7 @@ fn a_destination_go_somewhere_else_travels_on_through_the_shell() {
     assert_ne!(trip.trip_id, trip_id, "the trip on has a new trip ID");
     let path = shell.neighborhood_iff_path();
     assert_eq!(
-        houses_of(&read_back(&path, &dir.0), family),
+        houses_of(&read_back(&path, &dir), family),
         (HOME as i32, onward as i32),
         "the saved neighborhood has the family on the other lot"
     );
@@ -600,9 +586,9 @@ fn options_are_saved_in_the_saves_files_own_folder() {
         eprintln!("skipping: set SIMS_INSTALL to run the Options folder test");
         return;
     };
-    let dir = TempDir::new("options-folder");
-    let saves = dir.0.join("saves.redb");
-    let mut shell = open_shell(root.clone(), &dir.0);
+    let dir = TempDir::new("sims-game-options-folder");
+    let saves = dir.join("saves.redb");
+    let mut shell = open_shell(root.clone(), &dir);
     shell.enter_lot(HOME).expect("enter the house");
     let default = music_volume(&shell);
     let changed = if default == 2 { 3 } else { 2 };
@@ -612,27 +598,27 @@ fn options_are_saved_in_the_saves_files_own_folder() {
         .set_volume(VolumeChannel::Music, changed);
     shell.persist_options();
     let saved = user_files::options_path(&saves);
-    assert_eq!(saved, dir.0.join("saves.redb.userdata/Options.iff"));
+    assert_eq!(saved, dir.join("saves.redb.userdata/Options.iff"));
     assert!(saved.is_file(), "the Options were saved in the folder");
     assert!(
-        !dir.0.join("saves.options.iff").exists(),
+        !dir.join("saves.options.iff").exists(),
         "nothing was saved as a sibling"
     );
     assert_eq!(
-        user_files::options_to_load(&dir.0.join("saves.backup")),
+        user_files::options_to_load(&dir.join("saves.backup")),
         None,
         "another saves file does not share them"
     );
     drop(shell);
-    let mut shell = open_shell(root.clone(), &dir.0);
+    let mut shell = open_shell(root.clone(), &dir);
     shell.enter_lot(HOME).expect("enter the house again");
     assert_eq!(music_volume(&shell), changed, "the saved Options load");
     drop(shell);
 
     // An older build's sibling file loads for a saves file without its own.
-    let old = TempDir::new("options-sibling");
-    std::fs::copy(&saved, old.0.join("saves.options.iff")).expect("the old file");
-    let mut shell = open_shell(root, &old.0);
+    let old = TempDir::new("sims-game-options-sibling");
+    std::fs::copy(&saved, old.join("saves.options.iff")).expect("the old file");
+    let mut shell = open_shell(root, &old);
     shell.enter_lot(HOME).expect("enter the house");
     assert_eq!(music_volume(&shell), changed, "the old file loads");
 }

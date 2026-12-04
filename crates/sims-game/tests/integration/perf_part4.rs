@@ -3,6 +3,7 @@
 //!
 //! Requires `SIMS_INSTALL` for full install benchmarks; skipped cleanly when unset.
 
+use crate::common::TempDir;
 use sims_audio::SoundEvent;
 use sims_audio::player::{BLOCK, RATE};
 use sims_content::{ArchivePool, Catalog, Index, Install};
@@ -19,28 +20,6 @@ use sims_vm::boot::Frames;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-
-struct TempTestDir(PathBuf);
-
-impl TempTestDir {
-    fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("sims-game-perf-part4-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for TempTestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn validate_save_payload_header_rejects_short_and_bad_versions() {
@@ -74,7 +53,7 @@ fn validate_save_payload_header_rejects_short_and_bad_versions() {
 
 #[test]
 fn autosave_worker_rejects_corrupt_body_bytes_and_tracks_unread_completions() {
-    let tmp = TempTestDir::new("sol-r1-autosave");
+    let tmp = TempDir::new("sims-game-perf-part4-sol-r1-autosave");
     let autosaves = sims_sim::AutosaveStore::open(&tmp.path().join("autosaves.redb"))
         .expect("open standalone autosave store");
     let worker = AutosaveWorker::spawn(autosaves);
@@ -145,7 +124,7 @@ fn perf_part4_track1_measurements_and_parity() {
     );
 
     // 2. NeighborhoodShell::open (cold with REDB import + warm pre-imported).
-    let tmp = TempTestDir::new("bench");
+    let tmp = TempDir::new("sims-game-perf-part4-bench");
     let saves = tmp.path().join("saves.redb");
     let t_cold_nb = Instant::now();
     let shell_cold = NeighborhoodShell::open(

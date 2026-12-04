@@ -38,21 +38,7 @@ fn lot_escape_never_exits_dirty_lot_in_standalone_or_shell() {
     // 2. Shell desktop mode (when SIMS_INSTALL is present): verify Escape on a
     //    dirty Shell lot also goes through `App::handle_escape_key` without exiting.
     if let Some(install) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) {
-        struct TempDirGuard(PathBuf);
-        impl Drop for TempDirGuard {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let unique = format!(
-            "sims-game-shell-escape-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        );
-        let dir = TempDirGuard(std::env::temp_dir().join(unique));
-        std::fs::create_dir_all(&dir.0).expect("create temp dir");
+        let dir = TempDirGuard::new("sims-game-shell-escape-test");
         let saves = dir.0.join("saves.redb");
         let mut shell = NeighborhoodShell::open(
             install,

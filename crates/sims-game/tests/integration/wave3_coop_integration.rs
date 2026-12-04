@@ -20,6 +20,7 @@
 // Real iroh QUIC loopback integration tests poll live sockets with wall-clock deadlines.
 #![allow(clippy::disallowed_methods)]
 
+use crate::common::TempDir;
 use crate::common::install_root;
 use sims_game::coop::{CoopStartOptions, CoopTransport, IrohBridge};
 use sims_game::game::{Game, Options, goth_house};
@@ -32,34 +33,8 @@ use sims_net::{
 use sims_ui::command::{Mode, Speed};
 use sims_ui::coop::{ConnectionState, CoopRole, LobbyTab};
 use sims_vm::boot::Frames;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::time::{Duration, Instant};
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "sims-game-wave3-coop-{tag}-{}-{id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).expect("create temp test dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn open_goth_game(install: &Path) -> Game {
     let mut game = Game::open(&Options {
@@ -839,7 +814,7 @@ fn coop_preflight_refuses_tutorial_and_travel_and_options_button_opens_lobby() {
     }
 
     // 4. NeighborhoodShell lobby toggle + invalid ticket refusal.
-    let tmp = TempDir::new("shell");
+    let tmp = TempDir::new("sims-game-wave3-coop-shell");
     let saves = tmp.path().join("saves.redb");
     let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
         .expect("open NeighborhoodShell");
@@ -880,7 +855,7 @@ fn sol_round1_regressions_build_guards_saves_restage_advance_and_failover() {
 
     let mut host = open_goth_game(&install);
     let mut peer = open_goth_game(&install);
-    let tmp = TempDir::new("save-guards");
+    let tmp = TempDir::new("sims-game-wave3-coop-save-guards");
     let store = sims_sim::Snapshots::open(&tmp.path().join("standalone.redb")).expect("open store");
     // Seed a real saved slot BEFORE co-op so F9 restore_from tests prove co-op actively blocks
     // restore (rather than returning false for an empty slot).

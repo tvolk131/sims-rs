@@ -12,9 +12,7 @@ fn relationships_card_balloon_writes_zodiac_sign_and_refreshes_on_selection_chan
     use sims_ui::hud::Kind;
     use sims_vm::SoundEvent;
 
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
 
     let first = game.lot.world().selected().expect("selected Sim");
@@ -56,138 +54,125 @@ fn relationships_card_balloon_writes_zodiac_sign_and_refreshes_on_selection_chan
     //   and `nameless` (data[70] == 0, empty 0x4e9af8 name).
     // - `second` knows ONLY `off_lot` (1 card, slot 0) so switching from `first` to `second`
     //   with slot 0 open refreshes to `off_lot`, and with slot 2 open dismisses cleanly.
-    let saved = game.lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world first");
-    let mut world = saved.world().clone();
-
     let second_traits = [800, 300, 300, 500, 600]; // Aries (1)
     let off_lot_traits = [500, 400, 800, 500, 300]; // Taurus (2)
     let pet_traits = [200, 500, 300, 900, 600]; // Virgo (6)
-    if let Some(p) = world
-        .objects
-        .get_mut(&second)
-        .and_then(|o| o.person.as_mut())
-    {
-        p.data[32] = 1;
-        p.data[61] = 1;
-        p.data[65] = 0;
-        p.data[ZODIAC] = 0;
-        p.data[6] = second_traits[0];
-        p.data[2] = second_traits[1];
-        p.data[5] = second_traits[2];
-        p.data[7] = second_traits[3];
-        p.data[3] = second_traits[4];
-    }
-
-    let mut next_id = world
-        .neighbors
-        .slots
-        .iter()
-        .flatten()
-        .map(|n| n.id)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let ensure_neighbor = |world: &mut sims_sim::World, guid: u32, next_id: &mut i16| -> i16 {
-        if let Some(n) = world.neighbors.first_of(guid) {
-            return n.id;
+    splice_world(&mut game, |world| {
+        if let Some(p) = world
+            .objects
+            .get_mut(&second)
+            .and_then(|o| o.person.as_mut())
+        {
+            p.data[32] = 1;
+            p.data[61] = 1;
+            p.data[65] = 0;
+            p.data[ZODIAC] = 0;
+            p.data[6] = second_traits[0];
+            p.data[2] = second_traits[1];
+            p.data[5] = second_traits[2];
+            p.data[7] = second_traits[3];
+            p.data[3] = second_traits[4];
         }
-        let id = *next_id;
-        *next_id += 1;
-        world.neighbors.slots.push(Some(Neighbor {
-            id,
-            guid,
-            revision: 1,
-            data: make_data(1, 1, 0, 0, [500; 5]),
-            relationships: Vec::new(),
-            friends: 0,
-            stale: false,
-        }));
-        id
-    };
-    let first_nid = ensure_neighbor(&mut world, first_guid, &mut next_id);
-    let second_nid = ensure_neighbor(&mut world, second_guid, &mut next_id);
-    let mut push_neighbor = |guid: u32, data: Vec<i16>| -> i16 {
-        let id = next_id;
-        next_id += 1;
-        world.neighbors.slots.push(Some(Neighbor {
-            id,
-            guid,
-            revision: 1,
-            data,
-            relationships: Vec::new(),
-            friends: 0,
-            stale: false,
-        }));
-        id
-    };
-    let off_lot_nid = push_neighbor(off_lot_guid, make_data(1, 2, 0, 0, off_lot_traits));
-    let pet_nid = push_neighbor(pet_guid, make_data(4, 2, 2, 0, pet_traits));
-    let preset_nid = push_neighbor(preset_guid, make_data(1, 2, 0, 9, [500; 5]));
-    let nameless_nid = push_neighbor(nameless_guid, make_data(0, 0, 0, 0, [500; 5]));
 
-    // Ensure `nameless` is listed via word 32 == 6 (LISTED_ANYWAY) while still having
-    // empty `Faces::name` and empty `surname` (`data[61] == 0`), so `0x4e9af8` is empty.
-    if let Some(n) = world
-        .neighbors
-        .slots
-        .iter_mut()
-        .flatten()
-        .find(|n| n.id == nameless_nid)
-    {
-        n.data[32] = 6;
-    }
+        let mut next_id = world
+            .neighbors
+            .slots
+            .iter()
+            .flatten()
+            .map(|n| n.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let ensure_neighbor = |world: &mut sims_sim::World, guid: u32, next_id: &mut i16| -> i16 {
+            if let Some(n) = world.neighbors.first_of(guid) {
+                return n.id;
+            }
+            let id = *next_id;
+            *next_id += 1;
+            world.neighbors.slots.push(Some(Neighbor {
+                id,
+                guid,
+                revision: 1,
+                data: make_data(1, 1, 0, 0, [500; 5]),
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }));
+            id
+        };
+        let first_nid = ensure_neighbor(world, first_guid, &mut next_id);
+        let second_nid = ensure_neighbor(world, second_guid, &mut next_id);
+        let mut push_neighbor = |guid: u32, data: Vec<i16>| -> i16 {
+            let id = next_id;
+            next_id += 1;
+            world.neighbors.slots.push(Some(Neighbor {
+                id,
+                guid,
+                revision: 1,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }));
+            id
+        };
+        let off_lot_nid = push_neighbor(off_lot_guid, make_data(1, 2, 0, 0, off_lot_traits));
+        let pet_nid = push_neighbor(pet_guid, make_data(4, 2, 2, 0, pet_traits));
+        let preset_nid = push_neighbor(preset_guid, make_data(1, 2, 0, 9, [500; 5]));
+        let nameless_nid = push_neighbor(nameless_guid, make_data(0, 0, 0, 0, [500; 5]));
 
-    let set_rel = |world: &mut sims_sim::World, from: i16, to: i16, vals: Vec<i32>| {
-        let n = world
+        // Ensure `nameless` is listed via word 32 == 6 (LISTED_ANYWAY) while still having
+        // empty `Faces::name` and empty `surname` (`data[61] == 0`), so `0x4e9af8` is empty.
+        if let Some(n) = world
             .neighbors
             .slots
             .iter_mut()
             .flatten()
-            .find(|n| n.id == from)
-            .expect("from neighbor");
-        n.relationships.retain(|r| r.target != i32::from(to));
-        n.relationships.push(Row {
-            target: i32::from(to),
-            values: vals,
-        });
-    };
-    // `first`'s cards in sorted order:
-    // slot 0: `second` (family + on-lot, daily 90, lifetime 80, pink_heart=1)
-    // slot 1: `off_lot` (off-lot, daily 70, lifetime 75)
-    // slot 2: `pet` (off-lot, daily 50, lifetime 30)
-    // slot 3: `preset` (off-lot, daily 30, lifetime -30)
-    // slot 4: `nameless` (off-lot, daily 10, lifetime -80)
-    set_rel(&mut world, first_nid, second_nid, vec![90, 1, 80, 0]);
-    set_rel(&mut world, second_nid, first_nid, vec![90, 1, 80, 0]);
-    set_rel(&mut world, first_nid, off_lot_nid, vec![70, 0, 75, 0]);
-    set_rel(&mut world, off_lot_nid, first_nid, vec![70, 0, 75, 0]);
-    set_rel(&mut world, first_nid, pet_nid, vec![50, 0, 30, 0]);
-    set_rel(&mut world, first_nid, preset_nid, vec![30, 0, -30, 0]);
-    set_rel(&mut world, first_nid, nameless_nid, vec![10, 0, -80, 0]);
-    // `second` knows ONLY `off_lot` (daily 65, lifetime 65) + `first`? Keep ONLY `off_lot`!
-    if let Some(n) = world
-        .neighbors
-        .slots
-        .iter_mut()
-        .flatten()
-        .find(|n| n.id == second_nid)
-    {
-        n.relationships.clear();
-    }
-    set_rel(&mut world, second_nid, off_lot_nid, vec![65, 0, 65, 0]);
-    set_rel(&mut world, off_lot_nid, second_nid, vec![65, 0, 65, 0]);
+            .find(|n| n.id == nameless_nid)
+        {
+            n.data[32] = 6;
+        }
 
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    game.lot
-        .restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
+        let set_rel = |world: &mut sims_sim::World, from: i16, to: i16, vals: Vec<i32>| {
+            let n = world
+                .neighbors
+                .slots
+                .iter_mut()
+                .flatten()
+                .find(|n| n.id == from)
+                .expect("from neighbor");
+            n.relationships.retain(|r| r.target != i32::from(to));
+            n.relationships.push(Row {
+                target: i32::from(to),
+                values: vals,
+            });
+        };
+        // `first`'s cards in sorted order:
+        // slot 0: `second` (family + on-lot, daily 90, lifetime 80, pink_heart=1)
+        // slot 1: `off_lot` (off-lot, daily 70, lifetime 75)
+        // slot 2: `pet` (off-lot, daily 50, lifetime 30)
+        // slot 3: `preset` (off-lot, daily 30, lifetime -30)
+        // slot 4: `nameless` (off-lot, daily 10, lifetime -80)
+        set_rel(world, first_nid, second_nid, vec![90, 1, 80, 0]);
+        set_rel(world, second_nid, first_nid, vec![90, 1, 80, 0]);
+        set_rel(world, first_nid, off_lot_nid, vec![70, 0, 75, 0]);
+        set_rel(world, off_lot_nid, first_nid, vec![70, 0, 75, 0]);
+        set_rel(world, first_nid, pet_nid, vec![50, 0, 30, 0]);
+        set_rel(world, first_nid, preset_nid, vec![30, 0, -30, 0]);
+        set_rel(world, first_nid, nameless_nid, vec![10, 0, -80, 0]);
+        // `second` knows ONLY `off_lot` (daily 65, lifetime 65) + `first`? Keep ONLY `off_lot`!
+        if let Some(n) = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| n.id == second_nid)
+        {
+            n.relationships.clear();
+        }
+        set_rel(world, second_nid, off_lot_nid, vec![65, 0, 65, 0]);
+        set_rel(world, off_lot_nid, second_nid, vec![65, 0, 65, 0]);
+    });
 
     // Populate synthetic acquaintance table, faces, families, and STR# 132 / 140 / 142.
     {
@@ -431,27 +416,16 @@ fn relationships_card_balloon_writes_zodiac_sign_and_refreshes_on_selection_chan
     game.render();
     // Reset `off_lot` data[70] to 0 via save/patch/restore while slot 0 is open.
     {
-        let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        world
-            .neighbors
-            .slots
-            .iter_mut()
-            .flatten()
-            .find(|n| n.guid == off_lot_guid)
-            .unwrap()
-            .data[ZODIAC] = 0;
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
+        splice_world(&mut game, |world| {
+            world
+                .neighbors
+                .slots
+                .iter_mut()
+                .flatten()
+                .find(|n| n.guid == off_lot_guid)
+                .unwrap()
+                .data[ZODIAC] = 0;
+        });
     }
     assert_eq!(
         game.lot
@@ -536,8 +510,8 @@ fn relationships_card_balloon_writes_zodiac_sign_and_refreshes_on_selection_chan
 
 #[test]
 fn relationships_card_balloon_skips_zodiac_write_in_coop_while_displaying_sign() {
-    use crate::coop::{CoopStartOptions, CoopTransport};
-    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
+    use crate::coop::CoopStartOptions;
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig};
     use sims_sim::neighbors::{Neighbor, Row};
     use sims_ui::balloon::{Help, Texts};
     use sims_ui::command::{Command, Panel as UiPanel, Relations};
@@ -566,76 +540,65 @@ fn relationships_card_balloon_skips_zodiac_write_in_coop_while_displaying_sign()
     let second_traits = [800, 300, 300, 500, 600];
 
     let patch_world = |game: &mut Game| {
-        let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        if let Some(p) = world
-            .objects
-            .get_mut(&second)
-            .and_then(|o| o.person.as_mut())
-        {
-            p.data[32] = 1;
-            p.data[61] = 1;
-            p.data[65] = 0;
-            p.data[ZODIAC] = 0;
-            p.data[6] = second_traits[0];
-            p.data[2] = second_traits[1];
-            p.data[5] = second_traits[2];
-            p.data[7] = second_traits[3];
-            p.data[3] = second_traits[4];
-        }
-        let mut next_id = world
-            .neighbors
-            .slots
-            .iter()
-            .flatten()
-            .map(|n| n.id)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let mut ensure = |guid: u32| -> i16 {
-            if let Some(n) = world.neighbors.first_of(guid) {
-                return n.id;
+        splice_world(game, |world| {
+            if let Some(p) = world
+                .objects
+                .get_mut(&second)
+                .and_then(|o| o.person.as_mut())
+            {
+                p.data[32] = 1;
+                p.data[61] = 1;
+                p.data[65] = 0;
+                p.data[ZODIAC] = 0;
+                p.data[6] = second_traits[0];
+                p.data[2] = second_traits[1];
+                p.data[5] = second_traits[2];
+                p.data[7] = second_traits[3];
+                p.data[3] = second_traits[4];
             }
-            let id = next_id;
-            next_id += 1;
-            world.neighbors.slots.push(Some(Neighbor {
-                id,
-                guid,
-                revision: 1,
-                data: vec![0i16; 88],
-                relationships: Vec::new(),
-                friends: 0,
-                stale: false,
-            }));
-            id
-        };
-        let first_nid = ensure(first_guid);
-        let second_nid = ensure(second_guid);
-        if let Some(n) = world
-            .neighbors
-            .slots
-            .iter_mut()
-            .flatten()
-            .find(|n| n.id == first_nid)
-        {
-            n.relationships
-                .retain(|r| r.target != i32::from(second_nid));
-            n.relationships.push(Row {
-                target: i32::from(second_nid),
-                values: vec![60, 0, 60, 0],
-            });
-        }
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
+            let mut next_id = world
+                .neighbors
+                .slots
+                .iter()
+                .flatten()
+                .map(|n| n.id)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let mut ensure = |guid: u32| -> i16 {
+                if let Some(n) = world.neighbors.first_of(guid) {
+                    return n.id;
+                }
+                let id = next_id;
+                next_id += 1;
+                world.neighbors.slots.push(Some(Neighbor {
+                    id,
+                    guid,
+                    revision: 1,
+                    data: vec![0i16; 88],
+                    relationships: Vec::new(),
+                    friends: 0,
+                    stale: false,
+                }));
+                id
+            };
+            let first_nid = ensure(first_guid);
+            let second_nid = ensure(second_guid);
+            if let Some(n) = world
+                .neighbors
+                .slots
+                .iter_mut()
+                .flatten()
+                .find(|n| n.id == first_nid)
+            {
+                n.relationships
+                    .retain(|r| r.target != i32::from(second_nid));
+                n.relationships.push(Row {
+                    target: i32::from(second_nid),
+                    values: vec![60, 0, 60, 0],
+                });
+            }
+        });
     };
     patch_world(&mut host);
     patch_world(&mut peer);
@@ -665,13 +628,14 @@ fn relationships_card_balloon_skips_zodiac_write_in_coop_while_displaying_sign()
     *host.hud.texts_mut() = texts;
 
     let mesh = MemoryMesh::new(29);
-    let host_tx = mesh.add_node("mem://host-rel");
-    let host_addr = host_tx.local_address().clone();
-    let peer_tx = mesh.add_node("mem://peer-rel");
     let manifest = ManifestDigest([0x3C; 32]);
-    host.coop_start_host_with_transport(
-        CoopTransport::memory(host_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://host-rel", "mem://peer-rel"],
         manifest,
+        "Peer",
         CoopStartOptions {
             player_name: "Host".into(),
             session_config: SessionConfig {
@@ -680,15 +644,7 @@ fn relationships_card_balloon_skips_zodiac_write_in_coop_while_displaying_sign()
             },
             ..CoopStartOptions::default()
         },
-    )
-    .expect("host start");
-    peer.coop_start_join_with_transport(
-        CoopTransport::memory(peer_tx),
-        host_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("peer join");
+    );
     for _ in 0..40 {
         let _ = mesh.step_n(4);
         let _ = host.advance(10_000);
@@ -761,101 +717,87 @@ fn relationships_resize_before_redraw_writes_exact_hit_card_and_never_stale_slot
     use sims_ui::household::{ZODIAC, nearest_zodiac_sign};
     use sims_ui::hud::Kind;
 
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
 
     let first = game.lot.world().selected().expect("selected Sim");
     let first_guid = game.lot.world().objects[&first].guid;
 
-    let saved = game.lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world first");
-    let mut world = saved.world().clone();
+    let guids = splice_world(&mut game, |world| {
+        let mut next_id = world
+            .neighbors
+            .slots
+            .iter()
+            .flatten()
+            .map(|n| n.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let first_nid = if let Some(n) = world.neighbors.first_of(first_guid) {
+            n.id
+        } else {
+            let id = next_id;
+            next_id += 1;
+            world.neighbors.slots.push(Some(Neighbor {
+                id,
+                guid: first_guid,
+                revision: 1,
+                data: vec![0i16; 88],
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }));
+            id
+        };
 
-    let mut next_id = world
-        .neighbors
-        .slots
-        .iter()
-        .flatten()
-        .map(|n| n.id)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let first_nid = if let Some(n) = world.neighbors.first_of(first_guid) {
-        n.id
-    } else {
-        let id = next_id;
-        next_id += 1;
-        world.neighbors.slots.push(Some(Neighbor {
-            id,
-            guid: first_guid,
-            revision: 1,
-            data: vec![0i16; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            stale: false,
-        }));
-        id
-    };
-
-    // 20 synthetic off-lot neighbors with strictly descending daily scores and
-    // zero zodiac signs (`data[70] == 0`):
-    // - index 5 (`0x7F00_9005`): 6th neighbor = page 1 slot 0 at 800 px (5/page)
-    // - index 10 (`0x7F00_900A`): 11th neighbor = page 1 slot 0 at 1024 px (10/page)
-    // - index 11 (`0x7F00_900B`): 12th neighbor = page 1 slot 1 at 1024 px
-    let guids: Vec<u32> = (0u32..20).map(|i| 0x7F00_9000 + i).collect();
-    let mut nids = Vec::new();
-    for (i, &guid) in guids.iter().enumerate() {
-        let id = next_id;
-        next_id += 1;
-        let mut data = vec![0i16; 88];
-        data[32] = 1;
-        data[61] = 2;
-        data[ZODIAC] = 0;
-        data[6] = 800 - (i as i16 * 20);
-        data[2] = 300;
-        data[5] = 400;
-        data[7] = 500;
-        data[3] = 600;
-        world.neighbors.slots.push(Some(Neighbor {
-            id,
-            guid,
-            revision: 1,
-            data,
-            relationships: Vec::new(),
-            friends: 0,
-            stale: false,
-        }));
-        nids.push(id);
-    }
-    if let Some(n) = world
-        .neighbors
-        .slots
-        .iter_mut()
-        .flatten()
-        .find(|n| n.id == first_nid)
-    {
-        n.relationships.clear();
-        for (i, &nid) in nids.iter().enumerate() {
-            let score = 100 - (i as i32 * 4);
-            n.relationships.push(Row {
-                target: i32::from(nid),
-                values: vec![score, 0, score, 0],
-            });
+        // 20 synthetic off-lot neighbors with strictly descending daily scores and
+        // zero zodiac signs (`data[70] == 0`):
+        // - index 5 (`0x7F00_9005`): 6th neighbor = page 1 slot 0 at 800 px (5/page)
+        // - index 10 (`0x7F00_900A`): 11th neighbor = page 1 slot 0 at 1024 px (10/page)
+        // - index 11 (`0x7F00_900B`): 12th neighbor = page 1 slot 1 at 1024 px
+        let guids: Vec<u32> = (0u32..20).map(|i| 0x7F00_9000 + i).collect();
+        let mut nids = Vec::new();
+        for (i, &guid) in guids.iter().enumerate() {
+            let id = next_id;
+            next_id += 1;
+            let mut data = vec![0i16; 88];
+            data[32] = 1;
+            data[61] = 2;
+            data[ZODIAC] = 0;
+            data[6] = 800 - (i as i16 * 20);
+            data[2] = 300;
+            data[5] = 400;
+            data[7] = 500;
+            data[3] = 600;
+            world.neighbors.slots.push(Some(Neighbor {
+                id,
+                guid,
+                revision: 1,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }));
+            nids.push(id);
         }
-    }
-
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    game.lot
-        .restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
+        if let Some(n) = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| n.id == first_nid)
+        {
+            n.relationships.clear();
+            for (i, &nid) in nids.iter().enumerate() {
+                let score = 100 - (i as i32 * 4);
+                n.relationships.push(Row {
+                    target: i32::from(nid),
+                    values: vec![score, 0, score, 0],
+                });
+            }
+        }
+        guids
+    });
 
     {
         let known = game.hud.known_mut();

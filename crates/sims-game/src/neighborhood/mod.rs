@@ -1085,7 +1085,8 @@ fn ui_transport_for_vm(transport: VmTravelTransport) -> UiTravelTransport {
     }
 }
 
-fn community_filter_for_lot_filter(filter: LotFilter) -> CommunityFilter {
+/// The neighborhood map's community filter for the travel bar's lot filter.
+pub(crate) fn community_filter_for_lot_filter(filter: LotFilter) -> CommunityFilter {
     match filter {
         LotFilter::Lodging => CommunityFilter::Lodging,
         LotFilter::Food => CommunityFilter::Food,

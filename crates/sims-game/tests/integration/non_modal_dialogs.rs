@@ -18,13 +18,13 @@
 //! The tests compare the text shown between records, never with words:
 //! they are the open pack's own.
 
+use crate::common::patch_world;
+use crate::common::{drawn_dialog, object_id, open_pack_game, pump};
 use sims_game::coop::{CoopStartOptions, CoopTransport};
 use sims_game::game::Game;
 use sims_game::hud::DialogKey;
-use sims_game::open_pack::discover_open_pack_dir;
 use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
 use sims_sim::{Dialog, World};
-use sims_vm::boot::Frames;
 use sims_vm::boot::save::Saved;
 use std::collections::BTreeMap;
 
@@ -46,29 +46,9 @@ const TEXT: u8 = 3;
 const ONE: u8 = 2;
 const OTHER: u8 = 7;
 
-/// The open pack in play mode, waiting for answers, after its first tick.
-fn open() -> Game {
-    let pack = discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    assert_eq!(game.run(1), 1);
-    game
-}
-
-/// The object of `guid` on the lot.
-fn object(game: &Game, guid: u32) -> u16 {
-    let world = game.lot().world();
-    *world
-        .objects
-        .iter()
-        .find(|(_, o)| o.guid == guid)
-        .unwrap_or_else(|| panic!("no object {guid:#x}"))
-        .0
-}
-
 /// The code owner type of the object of `guid` (its own type).
 fn own_type(game: &Game, guid: u32) -> i16 {
-    let id = object(game, guid);
+    let id = object_id(game, guid);
     game.lot().world().objects[&id].stack[0].code_owner_type
 }
 
@@ -80,24 +60,6 @@ fn record(caller: u16, kind: u8, text: u8) -> Dialog {
         operands: [0, 0, text, 0, 0, kind, 0, 0x80],
         status: NEW,
     }
-}
-
-/// Changes the lot's world as `edit` does, through a save and a restore.
-fn patch(game: &mut Game, edit: impl FnOnce(&mut World)) {
-    let lot = game.lot_mut();
-    let saved = lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("the world comes first");
-    let mut world = saved.world().clone();
-    edit(&mut world);
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    lot.restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
 }
 
 /// The scheduler flag that lets the scheduler's pass (`0x46d553`) tick an
@@ -146,7 +108,7 @@ fn type_text(game: &mut Game, text: &str) {
 /// Makes `caller`'s shown record new again, as its caller's next `Dialog`
 /// does, and runs the tick that shows it.
 fn reshow(game: &mut Game, caller: u16) {
-    patch(game, |world| {
+    patch_world(game, |world| {
         for r in &mut world.dialogs.records {
             if r.caller == caller {
                 r.status = NEW;
@@ -155,13 +117,6 @@ fn reshow(game: &mut Game, caller: u16) {
     });
     assert_eq!(game.run(1), 1);
     assert_eq!(status(game, caller), SHOWN);
-}
-
-/// The dialog drawn: its caller and its lines.
-fn drawn(game: &mut Game) -> Option<(u16, Vec<String>)> {
-    game.render();
-    game.dialog()
-        .map(|l| (l.caller, l.lines.iter().map(|(s, _)| s.clone()).collect()))
 }
 
 /// The middle of the drawn dialog's dismiss box.
@@ -176,10 +131,10 @@ fn help_lets_a_non_modal_auto_answer_fire_at_40_s() {
     use sims_ui::command::Command;
     use sims_ui::dialog_timer::AUTO_ANSWER_US;
 
-    let mut game = open();
-    let phone = object(&game, PHONE);
+    let mut game = open_pack_game();
+    let phone = object_id(&game, PHONE);
     let phone_type = own_type(&game, PHONE);
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         set_owner(world, phone, phone_type);
         world.dialogs.records.push(record(phone, YES_NO, ONE));
     });
@@ -212,14 +167,14 @@ fn help_lets_a_non_modal_auto_answer_fire_at_40_s() {
 
 #[test]
 fn the_hud_keeps_each_records_text_and_passes_over_one_it_cannot_read() {
-    let mut game = open();
-    let phone = object(&game, PHONE);
-    let lamp = object(&game, LAMP);
-    let basin = object(&game, BASIN);
+    let mut game = open_pack_game();
+    let phone = object_id(&game, PHONE);
+    let lamp = object_id(&game, LAMP);
+    let basin = object_id(&game, BASIN);
     let phone_type = own_type(&game, PHONE);
     // First in the registry, the basin's record, which cannot be read; then
     // the phone's and the lamp's, both read from the phone's file.
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         set_owner(world, basin, NO_TYPE);
         set_owner(world, lamp, phone_type);
         world.dialogs.records.push(record(basin, YES_NO, ONE));
@@ -231,54 +186,54 @@ fn the_hud_keeps_each_records_text_and_passes_over_one_it_cannot_read() {
         assert_eq!(status(&game, caller), SHOWN);
     }
     // The one that cannot be read does not hide the others.
-    let (caller, phone_text) = drawn(&mut game).expect("a dialog drawn");
+    let (caller, phone_text) = drawn_dialog(&mut game).expect("a dialog drawn");
     assert_eq!(caller, phone);
     assert!(!phone_text.is_empty());
     assert!(!game.has_non_modal_dialog_entry());
 
     // The lamp's text was read when it was shown: once its frame can no
     // longer be read, the text kept is what shows.
-    patch(&mut game, |world| set_owner(world, lamp, NO_TYPE));
+    patch_world(&mut game, |world| set_owner(world, lamp, NO_TYPE));
     game.answer(phone, 0);
     assert_eq!(game.note(), None);
     assert_eq!(status(&game, phone), FIRST, "the first button's answer");
-    let (caller, lamp_text) = drawn(&mut game).expect("the lamp's dialog drawn");
+    let (caller, lamp_text) = drawn_dialog(&mut game).expect("the lamp's dialog drawn");
     assert_eq!(caller, lamp);
     assert!(!lamp_text.is_empty());
     assert_ne!(lamp_text, phone_text, "its own text, not the phone's");
     // Shown again unread, it keeps that text.
     reshow(&mut game, lamp);
-    assert_eq!(drawn(&mut game), Some((lamp, lamp_text)));
+    assert_eq!(drawn_dialog(&mut game), Some((lamp, lamp_text)));
 
     // Once the lamp's is answered only the basin's is left, which was never
     // read: nothing is drawn, though the record stays shown.
     game.answer(lamp, 1);
     assert_eq!(status(&game, lamp), FIRST + 1, "the second button's answer");
-    assert_eq!(drawn(&mut game), None);
+    assert_eq!(drawn_dialog(&mut game), None);
     assert_eq!(status(&game, basin), SHOWN);
     // Readable again, it is read and drawn.
-    patch(&mut game, |world| set_owner(world, basin, phone_type));
-    assert_eq!(drawn(&mut game), Some((basin, phone_text)));
+    patch_world(&mut game, |world| set_owner(world, basin, phone_type));
+    assert_eq!(drawn_dialog(&mut game), Some((basin, phone_text)));
 }
 
 #[test]
 fn a_reshown_dialog_with_other_text_replaces_the_one_shown_and_its_press() {
-    let mut game = open();
-    let phone = object(&game, PHONE);
+    let mut game = open_pack_game();
+    let phone = object_id(&game, PHONE);
     let phone_type = own_type(&game, PHONE);
     let lamp_type = own_type(&game, LAMP);
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         world.dialogs.records.push(record(phone, YES_NO, ONE))
     });
     assert_eq!(game.run(1), 1);
-    let (_, text) = drawn(&mut game).expect("the phone's dialog drawn");
+    let (_, text) = drawn_dialog(&mut game).expect("the phone's dialog drawn");
 
     // Shown again with the same text, the widget is the same one: a press
     // held on it answers on release.
     let point = dismiss(&mut game);
     game.press(point);
     reshow(&mut game, phone);
-    assert_eq!(drawn(&mut game), Some((phone, text.clone())));
+    assert_eq!(drawn_dialog(&mut game), Some((phone, text.clone())));
     game.release(point);
     assert_eq!(status(&game, phone), FIRST, "the press answered");
 
@@ -286,12 +241,12 @@ fn a_reshown_dialog_with_other_text_replaces_the_one_shown_and_its_press() {
     // values), it replaces the one shown with fresh input state: a press
     // held on the old text answers nothing.
     reshow(&mut game, phone);
-    assert_eq!(drawn(&mut game), Some((phone, text.clone())));
+    assert_eq!(drawn_dialog(&mut game), Some((phone, text.clone())));
     let point = dismiss(&mut game);
     game.press(point);
-    patch(&mut game, |world| set_owner(world, phone, lamp_type));
+    patch_world(&mut game, |world| set_owner(world, phone, lamp_type));
     reshow(&mut game, phone);
-    let (caller, other) = drawn(&mut game).expect("the new text drawn");
+    let (caller, other) = drawn_dialog(&mut game).expect("the new text drawn");
     assert_eq!(caller, phone);
     assert_ne!(other, text);
     game.release(point);
@@ -301,31 +256,31 @@ fn a_reshown_dialog_with_other_text_replaces_the_one_shown_and_its_press() {
         "the old press answered nothing"
     );
     // A press on the new one answers it.
-    patch(&mut game, |world| set_owner(world, phone, phone_type));
+    patch_world(&mut game, |world| set_owner(world, phone, phone_type));
     let point = dismiss(&mut game);
     game.press(point);
     game.release(point);
     assert_eq!(status(&game, phone), FIRST);
-    assert_eq!(drawn(&mut game), None);
+    assert_eq!(drawn_dialog(&mut game), None);
 }
 
 #[test]
 fn a_non_modal_text_field_takes_the_keys_after_a_modal_dialog() {
-    let mut game = open();
-    let phone = object(&game, PHONE);
-    let lamp = object(&game, LAMP);
+    let mut game = open_pack_game();
+    let phone = object_id(&game, PHONE);
+    let lamp = object_id(&game, LAMP);
     let phone_type = own_type(&game, PHONE);
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         world.dialogs.records.push(record(phone, TEXT, ONE))
     });
     assert_eq!(game.run(1), 1);
-    assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == phone));
+    assert!(drawn_dialog(&mut game).is_some_and(|(caller, _)| caller == phone));
     assert!(game.has_non_modal_dialog_entry());
     let start = game.dialog_entry().expect("a field").to_owned();
 
     // A modal dialog in front (a choice: a one-button one answers itself)
     // has the keys: Enter answers it, not the field behind it.
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         set_owner(world, lamp, phone_type);
         let mut modal = record(lamp, YES_NO, OTHER);
         modal.operands[7] = 0;
@@ -333,7 +288,7 @@ fn a_non_modal_text_field_takes_the_keys_after_a_modal_dialog() {
     });
     assert_eq!(game.run(1), 0, "the modal dialog stops the game");
     assert!(game.asking().is_some());
-    assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == lamp));
+    assert!(drawn_dialog(&mut game).is_some_and(|(caller, _)| caller == lamp));
     assert!(!game.has_non_modal_dialog_entry());
     assert!(!game.type_dialog_char('x'), "the modal dialog has no field");
     // Enter presses its button, which comes up and answers 200 ms on
@@ -356,7 +311,7 @@ fn a_non_modal_text_field_takes_the_keys_after_a_modal_dialog() {
     // Back on the field: characters, Backspace, a reshow of the same text
     // keeping what was typed, and Escape doing nothing to a one-button
     // field, as on a modal one.
-    assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == phone));
+    assert!(drawn_dialog(&mut game).is_some_and(|(caller, _)| caller == phone));
     assert!(game.has_non_modal_dialog_entry());
     assert!(game.dialog_end(false, false));
     for _ in start.chars() {
@@ -369,7 +324,7 @@ fn a_non_modal_text_field_takes_the_keys_after_a_modal_dialog() {
     assert!(game.type_dialog_char('e'));
     assert_eq!(game.dialog_entry(), Some("Abe"));
     reshow(&mut game, phone);
-    drawn(&mut game);
+    drawn_dialog(&mut game);
     assert_eq!(game.dialog_entry(), Some("Abe"), "a reshow keeps the text");
     let _ = game.dialog_confirm_key(DialogKey::Escape);
     assert_eq!(status(&game, phone), SHOWN);
@@ -424,19 +379,9 @@ fn a_non_modal_text_field_takes_the_keys_after_a_modal_dialog() {
         texts(&game),
         BTreeMap::from([(phone, vec!["Abe".to_owned()])])
     );
-    assert_eq!(drawn(&mut game), None);
+    assert_eq!(drawn_dialog(&mut game), None);
     assert!(!game.has_non_modal_dialog_entry());
     assert!(!game.type_dialog_char('x'), "no field takes keys now");
-}
-
-/// Delivers the mesh's messages and lets each game handle them.
-fn pump(mesh: &MemoryMesh, host: &mut Game, peer: &mut Game) {
-    for _ in 0..2 {
-        let _ = mesh.step_n(4);
-        host.coop_pump(true, true).expect("host pump");
-        let _ = mesh.step_n(4);
-        peer.coop_pump(false, true).expect("peer pump");
-    }
 }
 
 /// A host and a peer on a memory mesh, the host's world holding new
@@ -450,12 +395,12 @@ fn co_op(prime: bool) -> (MemoryMesh, Game, Game, u16, u16) {
 
 /// [`co_op`] with the phone's and the lamp's records of `kinds`.
 fn co_op_of(prime: bool, kinds: [u8; 2]) -> (MemoryMesh, Game, Game, u16, u16) {
-    let mut host = open();
-    let mut peer = open();
-    let phone = object(&host, PHONE);
-    let lamp = object(&host, LAMP);
+    let mut host = open_pack_game();
+    let mut peer = open_pack_game();
+    let phone = object_id(&host, PHONE);
+    let lamp = object_id(&host, LAMP);
     let phone_type = own_type(&host, PHONE);
-    patch(&mut host, |world| {
+    patch_world(&mut host, |world| {
         set_owner(world, lamp, phone_type);
         world.dialogs.records.push(record(phone, kinds[0], ONE));
         world.dialogs.records.push(record(lamp, kinds[1], OTHER));
@@ -512,9 +457,9 @@ fn co_op_of(prime: bool, kinds: [u8; 2]) -> (MemoryMesh, Game, Game, u16, u16) {
 fn a_host_reads_the_non_modal_dialogs_its_prime_tick_showed() {
     let (_mesh, mut host, mut peer, phone, _) = co_op(true);
     assert!(host.auto_answer_running());
-    let drawn_host = drawn(&mut host).expect("the host draws it");
+    let drawn_host = drawn_dialog(&mut host).expect("the host draws it");
     assert_eq!(drawn_host.0, phone);
-    assert_eq!(drawn(&mut peer), Some(drawn_host));
+    assert_eq!(drawn_dialog(&mut peer), Some(drawn_host));
 }
 
 #[test]
@@ -523,9 +468,9 @@ fn a_co_op_answer_closes_a_non_modal_dialog_on_every_peer() {
     // The host read them from the batch that showed them, before any frame
     // is drawn, and its timer runs: in co-op a non-modal dialog's does.
     assert!(host.auto_answer_running());
-    let host_drawn = drawn(&mut host).expect("the host draws it");
+    let host_drawn = drawn_dialog(&mut host).expect("the host draws it");
     assert_eq!(host_drawn.0, phone);
-    assert_eq!(drawn(&mut peer), Some(host_drawn.clone()));
+    assert_eq!(drawn_dialog(&mut peer), Some(host_drawn.clone()));
     assert!(peer.auto_answer_running());
 
     // The peer answers the phone's with its second button: a command,
@@ -544,7 +489,7 @@ fn a_co_op_answer_closes_a_non_modal_dialog_on_every_peer() {
     assert_eq!(status(&peer, phone), FIRST + 1);
     assert_eq!(host.lot().coop_world_hash(), peer.lot().coop_world_hash());
     // Both go on to the lamp's (the peer's drawn to compare).
-    let (caller, lamp_text) = drawn(&mut peer).expect("the lamp's drawn");
+    let (caller, lamp_text) = drawn_dialog(&mut peer).expect("the lamp's drawn");
     assert_eq!(caller, lamp);
     assert_ne!(lamp_text, host_drawn.1);
 
@@ -562,8 +507,8 @@ fn a_co_op_answer_closes_a_non_modal_dialog_on_every_peer() {
     assert!(answered > SHOWN, "the timer answered");
     assert_eq!(status(&peer, lamp), answered);
     assert_eq!(host.lot().coop_world_hash(), peer.lot().coop_world_hash());
-    assert_eq!(drawn(&mut host), None);
-    assert_eq!(drawn(&mut peer), None);
+    assert_eq!(drawn_dialog(&mut host), None);
+    assert_eq!(drawn_dialog(&mut peer), None);
 }
 
 /// Two text fields answered one after the other keep their own text, each
@@ -572,23 +517,23 @@ fn a_co_op_answer_closes_a_non_modal_dialog_on_every_peer() {
 /// overwrite the first, and both go through a save and a restore.
 #[test]
 fn each_text_field_keeps_its_own_text_through_a_save() {
-    let mut game = open();
-    let phone = object(&game, PHONE);
-    let lamp = object(&game, LAMP);
+    let mut game = open_pack_game();
+    let phone = object_id(&game, PHONE);
+    let lamp = object_id(&game, LAMP);
     let phone_type = own_type(&game, PHONE);
     let before = game.last_dialog_text().to_owned();
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         set_owner(world, phone, phone_type);
         set_owner(world, lamp, phone_type);
         world.dialogs.records.push(record(phone, TEXT, ONE));
         world.dialogs.records.push(record(lamp, TEXT, OTHER));
     });
     assert_eq!(game.run(1), 1, "neither stops the game");
-    assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == phone));
+    assert!(drawn_dialog(&mut game).is_some_and(|(caller, _)| caller == phone));
     type_text(&mut game, "Ann");
     let _ = game.dialog_submit();
     assert_eq!(status(&game, phone), FIRST);
-    assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == lamp));
+    assert!(drawn_dialog(&mut game).is_some_and(|(caller, _)| caller == lamp));
     type_text(&mut game, "Bob");
     let _ = game.dialog_submit();
     assert_eq!(status(&game, lamp), FIRST);
@@ -617,7 +562,7 @@ fn each_text_field_keeps_its_own_text_through_a_save() {
     assert_eq!(game.lot().world().hash(), hash);
 
     // A record its caller is done with takes its text with it.
-    patch(&mut game, |world| {
+    patch_world(&mut game, |world| {
         world.dialogs.records.retain(|r| r.caller != phone);
     });
     assert_eq!(game.run(1), 1);
@@ -633,7 +578,7 @@ fn each_text_field_keeps_its_own_text_through_a_save() {
 fn co_op_text_fields_keep_each_answers_text_on_every_peer() {
     let (mesh, mut host, mut peer, phone, lamp) = co_op_of(false, [TEXT, TEXT]);
     // The peer answers the phone's, the host then the lamp's.
-    assert!(drawn(&mut peer).is_some_and(|(caller, _)| caller == phone));
+    assert!(drawn_dialog(&mut peer).is_some_and(|(caller, _)| caller == phone));
     type_text(&mut peer, "Ann");
     let _ = peer.dialog_submit();
     for _ in 0..20 {
@@ -644,7 +589,7 @@ fn co_op_text_fields_keep_each_answers_text_on_every_peer() {
     }
     assert_eq!(status(&host, phone), FIRST);
     assert_eq!(status(&peer, phone), FIRST);
-    assert!(drawn(&mut host).is_some_and(|(caller, _)| caller == lamp));
+    assert!(drawn_dialog(&mut host).is_some_and(|(caller, _)| caller == lamp));
     type_text(&mut host, "Bob");
     let _ = host.dialog_submit();
     for _ in 0..20 {

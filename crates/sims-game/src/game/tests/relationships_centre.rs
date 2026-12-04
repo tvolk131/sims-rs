@@ -14,9 +14,7 @@ fn relationships_shown() -> (Game, u16, u16, u32) {
 }
 
 fn open_pack_game() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game
 }
@@ -43,69 +41,56 @@ fn show_relationships(game: &mut Game) -> (u16, u16, u32) {
     // A synthetic GUID, never an original one.
     let off_lot_guid: u32 = 0x7F00_8101;
 
-    let saved = game.lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world first");
-    let mut world = saved.world().clone();
-
-    let mut next_id = world
-        .neighbors
-        .slots
-        .iter()
-        .flatten()
-        .map(|n| n.id)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let mut neighbor = |world: &mut sims_sim::World, guid: u32| -> i16 {
-        if let Some(n) = world.neighbors.first_of(guid) {
-            return n.id;
-        }
-        let id = next_id;
-        next_id += 1;
-        let mut data = vec![0i16; 88];
-        data[32] = 1;
-        data[61] = 1;
-        world.neighbors.slots.push(Some(Neighbor {
-            id,
-            guid,
-            revision: 1,
-            data,
-            relationships: Vec::new(),
-            friends: 0,
-            stale: false,
-        }));
-        id
-    };
-    let first_nid = neighbor(&mut world, first_guid);
-    let second_nid = neighbor(&mut world, second_guid);
-    let off_lot_nid = neighbor(&mut world, off_lot_guid);
-    let set_rel = |world: &mut sims_sim::World, from: i16, to: i16, values: Vec<i32>| {
-        let n = world
+    splice_world(game, |world| {
+        let mut next_id = world
             .neighbors
             .slots
-            .iter_mut()
+            .iter()
             .flatten()
-            .find(|n| n.id == from)
-            .expect("from neighbor");
-        n.relationships.retain(|r| r.target != i32::from(to));
-        n.relationships.push(Row {
-            target: i32::from(to),
-            values,
-        });
-    };
-    set_rel(&mut world, first_nid, second_nid, vec![90, 0, 80, 0]);
-    set_rel(&mut world, first_nid, off_lot_nid, vec![50, 0, 40, 0]);
-
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    game.lot
-        .restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
+            .map(|n| n.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let mut neighbor = |world: &mut sims_sim::World, guid: u32| -> i16 {
+            if let Some(n) = world.neighbors.first_of(guid) {
+                return n.id;
+            }
+            let id = next_id;
+            next_id += 1;
+            let mut data = vec![0i16; 88];
+            data[32] = 1;
+            data[61] = 1;
+            world.neighbors.slots.push(Some(Neighbor {
+                id,
+                guid,
+                revision: 1,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }));
+            id
+        };
+        let first_nid = neighbor(world, first_guid);
+        let second_nid = neighbor(world, second_guid);
+        let off_lot_nid = neighbor(world, off_lot_guid);
+        let set_rel = |world: &mut sims_sim::World, from: i16, to: i16, values: Vec<i32>| {
+            let n = world
+                .neighbors
+                .slots
+                .iter_mut()
+                .flatten()
+                .find(|n| n.id == from)
+                .expect("from neighbor");
+            n.relationships.retain(|r| r.target != i32::from(to));
+            n.relationships.push(Row {
+                target: i32::from(to),
+                values,
+            });
+        };
+        set_rel(world, first_nid, second_nid, vec![90, 0, 80, 0]);
+        set_rel(world, first_nid, off_lot_nid, vec![50, 0, 40, 0]);
+    });
     {
         let known = game.hud.known_mut();
         for guid in [first_guid, second_guid, off_lot_guid] {
@@ -225,8 +210,8 @@ fn a_right_press_on_a_card_is_refused_when_the_card_is_not_live() {
 
 #[test]
 fn a_right_press_on_a_card_in_co_op_moves_only_the_local_view() {
-    use crate::coop::{CoopStartOptions, CoopTransport};
-    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
+    use crate::coop::CoopStartOptions;
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig};
 
     let mut host = open_pack_game();
     let mut peer = open_pack_game();
@@ -234,13 +219,14 @@ fn a_right_press_on_a_card_in_co_op_moves_only_the_local_view() {
     show_relationships(&mut peer);
 
     let mesh = MemoryMesh::new(31);
-    let host_tx = mesh.add_node("mem://host-centre");
-    let host_addr = host_tx.local_address().clone();
-    let peer_tx = mesh.add_node("mem://peer-centre");
     let manifest = ManifestDigest([0x3D; 32]);
-    host.coop_start_host_with_transport(
-        CoopTransport::memory(host_tx),
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://host-centre", "mem://peer-centre"],
         manifest,
+        "Peer",
         CoopStartOptions {
             player_name: "Host".into(),
             session_config: SessionConfig {
@@ -249,15 +235,7 @@ fn a_right_press_on_a_card_in_co_op_moves_only_the_local_view() {
             },
             ..CoopStartOptions::default()
         },
-    )
-    .expect("host start");
-    peer.coop_start_join_with_transport(
-        CoopTransport::memory(peer_tx),
-        host_addr,
-        manifest,
-        "Peer",
-    )
-    .expect("peer join");
+    );
     // `coop_active` is true from the peer's first connecting step, so wait
     // until both sessions list both players: the peer has joined.
     let joined = |game: &Game| game.coop.session().is_some_and(|s| s.players.len() == 2);

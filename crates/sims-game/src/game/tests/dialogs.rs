@@ -4,13 +4,6 @@ use super::*;
 
 #[test]
 fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_modals() {
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        game.lot.restore(saved.with_world(world)).expect("restore");
-    }
-
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
     game.resize([800, 600]);
@@ -61,12 +54,6 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
     use sims_ui::command::Camera as UiCamera;
     use sims_ui::frame::Rect;
 
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        game.lot.restore(saved.with_world(world)).expect("restore");
-    }
     fn pixel(game: &Game, [x, y]: [i32; 2]) -> u32 {
         game.canvas.color[y as usize * game.canvas.width + x as usize]
     }
@@ -228,13 +215,6 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
 #[test]
 fn an_anchored_dialog_is_put_by_the_icons_home_then_by_where_the_last_one_stood() {
     use sims_ui::frame::Rect;
-
-    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
-        let saved = game.lot.save().expect("save");
-        let mut world = saved.world().clone();
-        f(&mut world);
-        game.lot.restore(saved.with_world(world)).expect("restore");
-    }
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
@@ -493,9 +473,7 @@ fn travel_splash_renders_blocks_input_dismisses_on_call3_and_has_safe_fallbacks(
 
 #[test]
 fn dispose_popup_works_in_build_mode_and_respects_interface_effects() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
 
     // Pick a real placed lot object visible on the open-pack lot and ensure it
@@ -573,9 +551,7 @@ fn dispose_popup_works_in_build_mode_and_respects_interface_effects() {
 
 #[test]
 fn interface_effects_controls_modal_dialog_fade_and_snaps_in_flight() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.clock_us = 100_000;
     game.hud.set_clock_us(game.clock_us);
     let _ = game.render();
@@ -608,9 +584,7 @@ fn interface_effects_controls_modal_dialog_fade_and_snaps_in_flight() {
 
 #[test]
 fn edit_bio_wheel_scrolls_long_biography_without_closing() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let _ = game.render();
     let sim = game
         .lot

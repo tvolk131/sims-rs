@@ -1,43 +1,14 @@
 use crate::common::{goth_options, install_root};
+use crate::common::{panel_button, pause_cell, rect_center};
 use sims_game::Game;
 use sims_game::hud::DialogKey;
 use sims_game::open_pack::discover_open_pack_dir;
 use sims_ui::command::{Command, Mode};
-use sims_ui::frame::Rect;
 use sims_ui::help::Key;
-use sims_ui::hud::Kind;
 use sims_vm::SoundEvent;
 use sims_vm::boot::Frames;
 
 const SIZE: [i32; 2] = [800, 600];
-
-fn center(rect: Rect) -> [i32; 2] {
-    [rect.x + rect.width / 2, rect.y + rect.height / 2]
-}
-
-/// The pause button's `(paused, lit)` cell.
-fn pause(game: &Game) -> (bool, bool) {
-    match game
-        .panel()
-        .iter()
-        .find(|item| item.command == Some(Command::TogglePause))
-        .unwrap()
-        .kind
-    {
-        Kind::Pause { paused, lit } => (paused, lit),
-        _ => unreachable!(),
-    }
-}
-
-fn button(game: &Game, command: Command) -> [i32; 2] {
-    center(
-        game.panel()
-            .iter()
-            .find(|item| item.command.as_ref() == Some(&command))
-            .unwrap()
-            .rect,
-    )
-}
 
 #[test]
 fn help_opens_without_an_install_and_holds_single_player_ticks() {
@@ -45,8 +16,8 @@ fn help_opens_without_an_install_and_holds_single_player_ticks() {
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).unwrap();
     game.resize(SIZE);
     let corner = game.render().color[2 * SIZE[0] as usize + 2];
-    let question_mark = button(&game, Command::OpenHelp);
-    let build_button = button(&game, Command::SetMode(Mode::Build));
+    let question_mark = panel_button(&game, Command::OpenHelp);
+    let build_button = panel_button(&game, Command::SetMode(Mode::Build));
     let ticks = game.lot().ticks();
     let speed = game.speed();
     assert!(game.press(question_mark).redraw);
@@ -62,7 +33,7 @@ fn help_opens_without_an_install_and_holds_single_player_ticks() {
     assert_eq!(at(panel.x + 6, panel.y + panel.height - 6), 0x0018_2642);
     assert_eq!(at(2, 2), corner);
     // 0x4d3d98(1): the unpaused pause button is held steady red.
-    assert_eq!(pause(&game), (true, true));
+    assert_eq!(pause_cell(&game), (true, true));
     game.press(build_button);
     game.release(build_button);
     assert_eq!(game.mode(), Mode::Live);
@@ -70,7 +41,7 @@ fn help_opens_without_an_install_and_holds_single_player_ticks() {
     assert_eq!(game.run(3), 0);
     assert_eq!(game.lot().ticks(), ticks);
     assert_eq!(game.speed(), speed);
-    let ok = center(game.help_dialog().unwrap().layout(SIZE).close);
+    let ok = rect_center(game.help_dialog().unwrap().layout(SIZE).close);
     game.take_sounds();
     // The OK button clicks on the press (0x5e4478); the release is silent.
     assert!(game.press(ok).redraw);
@@ -89,7 +60,7 @@ fn help_opens_without_an_install_and_holds_single_player_ticks() {
     assert!(game.release(ok).redraw);
     assert!(!game.has_dialog());
     game.render();
-    assert_eq!(pause(&game), (false, false));
+    assert_eq!(pause_cell(&game), (false, false));
     assert_eq!(game.lot().ticks(), ticks);
     assert_eq!(game.advance(1), 0);
     assert_eq!(game.run(1), 1);
@@ -106,7 +77,7 @@ fn help_loads_install_topics_and_remembers_selection_across_openings() {
     let mut game = Game::open(&goth_options(root)).unwrap();
     game.resize(SIZE);
     game.render();
-    let question_mark = button(&game, Command::OpenHelp);
+    let question_mark = panel_button(&game, Command::OpenHelp);
     assert!(game.press(question_mark).redraw);
     let dialog = game.help_dialog().unwrap();
     assert!(dialog.topics().len() > 13);

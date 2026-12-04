@@ -9,9 +9,7 @@ use super::*;
 /// the Hand Tool, as a press over it does (`0x485f98` → `0x486960`). The
 /// lot's objects move only with `moveobjects` on.
 fn holding() -> (Game, [i32; 2]) {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.render();
     let ((_, point), _) = find_two_pickable_objects(&mut game);
     game.set_mode(Mode::Buy);

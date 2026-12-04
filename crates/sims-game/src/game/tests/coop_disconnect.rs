@@ -8,7 +8,6 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
         Command as NetCommand, DialogAnswer as NetDialogAnswer, IrohConfig, ManifestDigest,
         MemoryMesh, SessionConfig, Transport as _,
     };
-    use sims_vm::boot::save::Saved;
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
 
@@ -21,29 +20,18 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
             .find(|(_, o)| o.guid == 0x7F00_0030)
             .expect("open-pack phone object")
             .0;
-        let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        if let Some(obj) = world.objects.get_mut(&phone) {
-            obj.set_flags(1, false);
-        }
-        for _ in 0..count {
-            world.dialogs.records.push(sims_sim::Dialog {
-                caller: phone,
-                operands: [0, 0, 2, 0, 0, 1, 0, 0],
-                status: 0,
-            });
-        }
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
+        splice_world(game, |world| {
+            if let Some(obj) = world.objects.get_mut(&phone) {
+                obj.set_flags(1, false);
+            }
+            for _ in 0..count {
+                world.dialogs.records.push(sims_sim::Dialog {
+                    caller: phone,
+                    operands: [0, 0, 2, 0, 0, 1, 0, 0],
+                    status: 0,
+                });
+            }
+        });
     };
 
     // 1. P1: Disconnect in Options with Help Topics open and blocking dialogs:
@@ -457,23 +445,16 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(185);
-        let host_tx = mesh.add_node("mem://r18-c5-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r18-c5-peer");
         let manifest = ManifestDigest([0x85; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
-            manifest,
-            CoopStartOptions::default(),
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r18-c5-host", "mem://r18-c5-peer"],
             manifest,
             "Peer",
-        )
-        .expect("peer join");
+            CoopStartOptions::default(),
+        );
         for _ in 0..25 {
             let _ = mesh.step_n(6);
             let _ = host.coop_pump(true, true).expect("host");
@@ -632,23 +613,16 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(207);
-        let host_tx = mesh.add_node("mem://r20-c7-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r20-c7-peer");
         let manifest = ManifestDigest([0xA7; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
-            manifest,
-            CoopStartOptions::default(),
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r20-c7-host", "mem://r20-c7-peer"],
             manifest,
             "Peer",
-        )
-        .expect("peer join");
+            CoopStartOptions::default(),
+        );
         for _ in 0..25 {
             let _ = mesh.step_n(6);
             let _ = host.coop_pump(true, true).expect("host");
@@ -858,23 +832,16 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
             assert_eq!(g.run(1), 1);
         }
         let mesh = MemoryMesh::new(229);
-        let host_tx = mesh.add_node("mem://r22-c9-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r22-c9-peer");
         let manifest = ManifestDigest([0xC9; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
-            manifest,
-            CoopStartOptions::default(),
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r22-c9-host", "mem://r22-c9-peer"],
             manifest,
             "Peer",
-        )
-        .expect("peer join");
+            CoopStartOptions::default(),
+        );
         for _ in 0..25 {
             let _ = mesh.step_n(6);
             let _ = host.coop_pump(true, true).expect("host");
@@ -962,8 +929,8 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
 
 #[test]
 fn coop_r31_buy_catalog_preserved_on_disconnect_replay_and_failed_startup_blur() {
-    use crate::coop::{CoopStartOptions, CoopTransport};
-    use sims_net::{Command as NetCommand, IrohConfig, ManifestDigest, MemoryMesh, Transport as _};
+    use crate::coop::CoopStartOptions;
+    use sims_net::{Command as NetCommand, IrohConfig, ManifestDigest, MemoryMesh};
     use sims_ui::command::Mode;
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
@@ -986,46 +953,28 @@ fn coop_r31_buy_catalog_preserved_on_disconnect_replay_and_failed_startup_blur()
             .keys()
             .next()
             .expect("lot has objects");
-        let saved = host.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
-        let mut world = saved.world().clone();
-        if let Some(obj) = world.objects.get_mut(&caller) {
-            obj.set_flags(1, false);
-        }
-        world.dialogs.records.push(sims_sim::Dialog {
-            caller,
-            operands: [0, 0, 2, 0, 0, 1, 0, 0],
-            status: 0,
+        splice_world(&mut host, |world| {
+            if let Some(obj) = world.objects.get_mut(&caller) {
+                obj.set_flags(1, false);
+            }
+            world.dialogs.records.push(sims_sim::Dialog {
+                caller,
+                operands: [0, 0, 2, 0, 0, 1, 0, 0],
+                status: 0,
+            });
         });
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        host.lot
-            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
 
         let mesh = MemoryMesh::new(if decline_first { 311 } else { 312 });
-        let host_tx = mesh.add_node("mem://r31-c1-host");
-        let host_addr = host_tx.local_address().clone();
-        let peer_tx = mesh.add_node("mem://r31-c1-peer");
         let manifest = ManifestDigest([0x71; 32]);
-        host.coop_start_host_with_transport(
-            CoopTransport::memory(host_tx),
-            manifest,
-            CoopStartOptions::default(),
-        )
-        .expect("host start");
-        peer.coop_start_join_with_transport(
-            CoopTransport::memory(peer_tx),
-            host_addr,
+        start_coop_pair(
+            &mesh,
+            &mut host,
+            &mut peer,
+            ["mem://r31-c1-host", "mem://r31-c1-peer"],
             manifest,
             "Peer",
-        )
-        .expect("peer join");
+            CoopStartOptions::default(),
+        );
 
         for _ in 0..25 {
             let _ = mesh.step_n(6);

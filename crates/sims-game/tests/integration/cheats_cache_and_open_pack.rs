@@ -13,6 +13,7 @@
 //!   migration that never resurrects deleted families), and `AutosaveStore`
 //!   SHA-256 fast path.
 
+use crate::common::TempDir;
 use sims_audio::SoundEvent;
 use sims_game::autosave_worker::{AutosaveWorker, validate_save_payload_cached_with_sha256};
 use sims_game::game::Game;
@@ -31,32 +32,7 @@ use sims_vm::boot::Frames;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-
-struct TempTestDir(PathBuf);
-
-impl TempTestDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("sims-game-b13-{tag}-{}-{id}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp test dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempTestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn open_pack_path() -> PathBuf {
     discover_open_pack_dir().expect("workspace open-pack/ directory must be discoverable")
@@ -525,7 +501,7 @@ fn open_pack_boots_renders_steps_interacts_cheats_and_plays_wavs() {
 
 #[test]
 fn open_pack_two_packs_isolate_save_slots_and_custom_archive_names_boot() {
-    let tmp = TempTestDir::new("two-packs-slots");
+    let tmp = TempDir::new("sims-game-b13-two-packs-slots");
     let src_pack = open_pack_path();
     let pack_a = tmp.path().join("pack-alpha");
     let pack_b = tmp.path().join("pack-beta");
@@ -639,7 +615,7 @@ fn open_pack_two_packs_isolate_save_slots_and_custom_archive_names_boot() {
 
 #[test]
 fn open_pack_cli_png_renders_non_blank_screenshot_without_sims_install() {
-    let tmp = TempTestDir::new("cli-open-pack-png");
+    let tmp = TempDir::new("sims-game-b13-cli-open-pack-png");
     let exe = env!("CARGO_BIN_EXE_sims-game");
     let pack_dir = open_pack_path();
 
@@ -790,7 +766,7 @@ fn open_pack_cli_png_renders_non_blank_screenshot_without_sims_install() {
 
 #[test]
 fn autosave_worker_sha256_fast_path_commits_and_loads_cleanly() {
-    let tmp = TempTestDir::new("autosave-sha256");
+    let tmp = TempDir::new("sims-game-b13-autosave-sha256");
     let db_path = tmp.path().join("autosaves.redb");
     let store = AutosaveStore::open(&db_path).expect("open autosave store");
     let worker = AutosaveWorker::spawn(store.clone());
@@ -859,7 +835,7 @@ fn complete_collection_native_cheats_move_objects_and_undo_preservation() {
         );
         return;
     };
-    let tmp = TempTestDir::new("cc-cheats");
+    let tmp = TempDir::new("sims-game-b13-cc-cheats");
     let saves = tmp.path().join("saves.redb");
     let mut shell = NeighborhoodShell::open(root, saves, 1, true, vec![3], Frames::default())
         .expect("open neighborhood shell");
@@ -980,7 +956,7 @@ fn complete_collection_warm_enter_lot_vm_cache_parity_and_speedup() {
         );
         return;
     };
-    let tmp = TempTestDir::new("cc-vm-cache");
+    let tmp = TempDir::new("sims-game-b13-cc-vm-cache");
     let saves = tmp.path().join("saves.redb");
     let mut shell =
         NeighborhoodShell::open(root.clone(), saves, 1, true, vec![3], Frames::default())
@@ -1118,7 +1094,7 @@ fn complete_collection_native_caf_surnames_without_sidecar_and_legacy_fallback()
         );
         return;
     };
-    let tmp = TempTestDir::new("cc-caf-surnames");
+    let tmp = TempDir::new("sims-game-b13-cc-caf-surnames");
     let saves = tmp.path().join("saves.redb");
     let sidecar = saves.with_extension("caf-names.tsv");
 

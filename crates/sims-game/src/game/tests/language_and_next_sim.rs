@@ -5,13 +5,6 @@
 use super::*;
 use crate::game::PieKey;
 
-fn open() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    game
-}
-
 fn clicked(sounds: &[SoundEvent]) -> bool {
     sounds
         .iter()
@@ -24,7 +17,7 @@ fn clicked(sounds: &[SoundEvent]) -> bool {
 #[test]
 fn the_hud_draws_the_panel_in_its_language() {
     use sims_content::ui_graphics::US_ENGLISH;
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.hud.controls.panel = Some(sims_ui::command::Panel::Personality);
     game.hud.controls.pointer = None;
     game.render();
@@ -77,7 +70,7 @@ fn start_coop_host(game: &mut Game, node: &str) {
 /// (0x48dead..0x48dec8, `Game::resolve_space_centre`). No click.
 #[test]
 fn coop_space_centres_once_its_selection_applies() {
-    let mut host = open();
+    let mut host = open_pack_800x600();
     assert_eq!(host.run(1), 1);
     host.render();
     start_coop_host(&mut host, "mem://space-centre-host");
@@ -186,7 +179,7 @@ fn open_an_object_pie(game: &mut Game) -> [i32; 2] {
 /// pie opens again at the same place, for the same Sim.
 #[test]
 fn space_and_n_leave_an_outsider_selected() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     let (outsider, _) = select_an_outsider(&mut game);
     let _ = game.take_sounds();
     let camera = game.view.camera;
@@ -219,7 +212,7 @@ fn space_and_n_leave_an_outsider_selected() {
 /// 0x48dce2) plays a click: only a click's select does (0x4cfa51).
 #[test]
 fn the_pie_space_selects_the_next_sim_without_a_click() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     assert_eq!(game.run(1), 1);
     game.render();
     open_an_object_pie(&mut game);

@@ -4,9 +4,7 @@ use super::*;
 use sims_ui::command::Command;
 
 fn open() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     game.set_mode(Mode::Live);
     let _ = game.render();
     let _ = game.take_sounds();

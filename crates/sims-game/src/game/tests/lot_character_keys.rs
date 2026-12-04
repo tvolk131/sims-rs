@@ -4,13 +4,6 @@
 
 use super::*;
 
-fn open() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    game
-}
-
 /// The UI dialog up: its kind, title and text.
 fn shown(game: &Game) -> Option<(OptionsDialog, String, String)> {
     let kind = game.hud.ui_dialog_kind()?;
@@ -24,7 +17,7 @@ fn shown(game: &Game) -> Option<(OptionsDialog, String, String)> {
 /// while it is up opens nothing more.
 #[test]
 fn q_opens_the_quit_prompt_without_the_save_card() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     game.dirty = false;
     assert!(game.quit_key());
     let (kind, ..) = shown(&game).expect("a prompt");
@@ -50,7 +43,7 @@ fn q_opens_the_quit_prompt_without_the_save_card() {
 /// lot is drawn with.
 #[test]
 fn s_flips_the_shadows_the_lot_is_drawn_with() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     let before = game.options().graphics.shadows;
     assert!(game.toggle_shadows());
     assert_eq!(game.options().graphics.shadows, !before);
@@ -65,7 +58,7 @@ fn s_flips_the_shadows_the_lot_is_drawn_with() {
 /// it is up.
 #[test]
 fn v_shows_the_build_version_and_holds_the_simulation() {
-    let mut game = open();
+    let mut game = open_pack_800x600();
     assert!(game.build_version_key());
     let (kind, title, text) = shown(&game).expect("the notice");
     assert_eq!(kind, OptionsDialog::Notice);

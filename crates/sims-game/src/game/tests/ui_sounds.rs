@@ -35,15 +35,6 @@ enum Target {
     Disabled(i32),
 }
 
-fn open_pack() -> Game {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
-    assert_eq!(game.run(1), 1);
-    game.render();
-    game
-}
-
 fn centre(item: &Item) -> [i32; 2] {
     [
         item.rect.x + item.rect.width / 2,
@@ -65,7 +56,7 @@ fn press_command(game: &mut Game, command: &Command) {
 
 /// The open pack in `state`, drawn, its sounds forgotten.
 fn open(state: State) -> Game {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     match state {
         State::Mode(mode, expanded) => {
             game.set_mode(mode);
@@ -642,7 +633,7 @@ fn open_pie_on(game: &mut Game, object: u16) {
 /// new icon queues again (`0x4d2cfd`).
 #[test]
 fn the_pie_appears_highlights_selects_and_queues() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let _ = game.take_sounds();
     // Object 13 offers three entries.
     open_pie_on(&mut game, 13);
@@ -673,7 +664,7 @@ fn the_pie_appears_highlights_selects_and_queues() {
 /// (`0x5eba1b`).
 #[test]
 fn a_submenu_and_the_way_back_each_appear() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let person = game.local_selected_sim().expect("a selected Sim");
     let entries = ["Read", "Study/Cooking", "Study/Mechanical"]
         .iter()
@@ -735,7 +726,7 @@ fn a_submenu_and_the_way_back_each_appear() {
 /// hidden sounds its new icon when it first shows, not before.
 #[test]
 fn a_queue_icon_sounds_when_it_first_shows() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let person = game.local_selected_sim().expect("a selected Sim");
     open_pie_on(&mut game, 13);
     let entry = game.menu().expect("the pie").entries[1].clone();
@@ -758,7 +749,7 @@ fn a_queue_icon_sounds_when_it_first_shows() {
 /// of the interface clock (`0x48de48` → `0x492a72`).
 #[test]
 fn a_refused_pick_errors_once_in_400_ms() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let person = game.local_selected_sim().expect("a selected Sim");
     let refuse = |game: &mut Game| {
         let entry = menu::Entry {
@@ -926,7 +917,7 @@ fn raisable(game: &Game) -> [i32; 2] {
 #[test]
 fn the_terrain_tools_sound_their_step() {
     use crate::hud::{TERRAIN_LEVEL, TERRAIN_LOWER, TERRAIN_RAISE};
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let v = raisable(&game);
     let point = build_at(&mut game, BuildTool::Terrain, v.map(|n| n * 16 + 1));
     // The press is silent; the step sounds once, at the release.
@@ -972,7 +963,7 @@ fn the_terrain_tools_sound_their_step() {
 /// slope holds the vertex) plays the tool's limited `UI_error` (`0x491fd4`) and no step sound.
 #[test]
 fn a_blocked_terrain_step_errs_once_in_400_ms() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let blocked = {
         let world = game.lot.world();
         let prices = sims_vm::ToolPrices::default();
@@ -1004,7 +995,7 @@ fn a_blocked_terrain_step_errs_once_in_400_ms() {
 /// tool played.
 #[test]
 fn each_build_tool_errors_once_in_400_ms() {
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     game.set_mode(Mode::Build);
     game.view.camera.level = 2;
     later(&mut game, 1_000);
@@ -1103,7 +1094,7 @@ fn each_build_tool_errors_once_in_400_ms() {
 #[test]
 fn the_wall_pool_and_water_presses_follow_their_handlers() {
     use crate::hud::BLD_DRAG_DOWN;
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let v = raisable(&game);
     let fine = v.map(|n| n * 16 + 8);
     let prices = game.hud.tool_prices(&game.assets);
@@ -1176,7 +1167,7 @@ fn the_wall_pool_and_water_presses_follow_their_handlers() {
 #[test]
 fn a_press_on_an_already_dug_tile_is_silent() {
     for sub in [WaterSubtool::Pool, WaterSubtool::Water] {
-        let mut game = open_pack();
+        let mut game = open_pack_drawn();
         let v = raisable(&game);
         let point = build_at(&mut game, BuildTool::Water, v.map(|n| n * 16 + 8));
         game.hud.build_state.water_subtool = sub;
@@ -1207,7 +1198,7 @@ fn a_press_on_an_already_dug_tile_is_silent() {
 #[test]
 fn the_wall_press_refuses_the_lot_edge_and_a_locked_tile() {
     use crate::hud::BLD_DRAG_DOWN;
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let v = raisable(&game);
     let inside = build_at(&mut game, BuildTool::Wall, v.map(|n| n * 16 + 8));
     let edge = screen(&game, [8, v[1] * 16 + 8]);
@@ -1338,7 +1329,7 @@ fn wall_press(
 #[test]
 fn the_wall_press_asks_the_corner_upstairs_and_mode_2_clicks() {
     use crate::hud::BLD_DRAG_DOWN;
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let v = raisable(&game);
     let far = upstairs_support_at(&mut game, v);
     // `+4` rounds down: the corner is `v`, whose four tiles hold `v`.
@@ -1414,7 +1405,7 @@ fn the_wall_press_asks_the_corner_upstairs_and_mode_2_clicks() {
 #[test]
 fn the_coop_wall_press_asks_the_corner_upstairs() {
     use crate::hud::BLD_DRAG_DOWN;
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let v = raisable(&game);
     let far = upstairs_support_at(&mut game, v);
     let mesh = sims_net::MemoryMesh::new(1_908);
@@ -1476,7 +1467,7 @@ fn the_coop_wall_press_asks_the_corner_upstairs() {
 #[test]
 fn a_refused_or_off_lot_pool_or_water_press_starts_no_drag() {
     for sub in [WaterSubtool::Pool, WaterSubtool::Water] {
-        let mut game = open_pack();
+        let mut game = open_pack_drawn();
         let v = raisable(&game);
         let inside = build_at(&mut game, BuildTool::Water, v.map(|n| n * 16 + 8));
         game.hud.build_state.water_subtool = sub;
@@ -1520,7 +1511,7 @@ fn a_refused_or_off_lot_pool_or_water_press_starts_no_drag() {
 #[test]
 fn the_floor_tool_lays_with_the_drag_sounds_and_removes_with_a_limited_delete() {
     use crate::hud::{ARCHTOOL_DELETE, BLD_DRAG_DOWN, BLD_DRAG_UP};
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     let v = raisable(&game);
     let point = build_at(&mut game, BuildTool::Floor, v.map(|n| n * 16 + 8));
     let drag = |game: &mut Game, ctrl: bool| {
@@ -1555,7 +1546,7 @@ fn the_floor_tool_lays_with_the_drag_sounds_and_removes_with_a_limited_delete() 
 #[test]
 fn turning_the_held_object_by_dragging_plays_the_rotate_sound() {
     use crate::hud::OBJECT_ROTATE;
-    let mut game = open_pack();
+    let mut game = open_pack_drawn();
     game.set_mode(Mode::Buy);
     let funds = sims_vm::available_funds(game.lot.world());
     let guid = {
@@ -1645,9 +1636,7 @@ fn turning_the_held_object_by_dragging_plays_the_rotate_sound() {
 /// never click, and Enter goes to the focused child (`0x5dd823`).
 #[test]
 fn the_destination_pickers_enter_and_escape_are_silent() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
-    game.resize([800, 600]);
+    let mut game = open_pack_800x600();
     let world = game.lot.world().clone();
     let request = SpecialPanelRequest::DowntownLotPicker;
 

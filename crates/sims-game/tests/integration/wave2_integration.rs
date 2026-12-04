@@ -19,6 +19,7 @@
 //!    (`VoiceCatalog` PCM mixing in `Mixer`, live lot `Game::play_sim_voice`, and
 //!    Create-a-Family `CafSession` Sim voice preview emission).
 
+use crate::common::TempDir;
 use crate::common::install_root;
 use sims_audio::music::MusicMode;
 use sims_audio::voices::{VoiceAgeGender, VoicePitch};
@@ -34,31 +35,6 @@ use sims_ui::shop::{CurrencyKind, ShopCommand, ShopItem, ShopKind};
 use sims_ui::travel::{Destination, LotFilter, TravelCommand};
 use sims_vm::boot::Frames;
 use sims_vm::travel::TravelRequest;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("sims-game-wave2-{tag}-{}-{id}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("create temp test dir");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn find_open_grass_tile(game: &Game) -> [i32; 2] {
     let world = game.lot().world();
@@ -317,7 +293,7 @@ fn wave2_photo_album_and_persistent_custom_lot_thumbnails() {
     let Some(install) = install_root() else {
         return;
     };
-    let tmp = TempDir::new("album-thumbs");
+    let tmp = TempDir::new("sims-game-wave2-album-thumbs");
     let saves = tmp.path().join("wave2-album.redb");
 
     // First session: open Neighborhood 1, enter Goth lot 5, test Photo Album + thumbnail save.
@@ -507,7 +483,7 @@ fn wave2_travel_shell_shop_picker_crash_recovery_and_community_edit() {
     let Some(install) = install_root() else {
         return;
     };
-    let tmp = TempDir::new("travel-shop");
+    let tmp = TempDir::new("sims-game-wave2-travel-shop");
     let saves = tmp.path().join("wave2-travel.redb");
 
     let mut shell = NeighborhoodShell::open(
@@ -912,7 +888,7 @@ fn wave2_loading_screen_transitions_and_simlish_voices() {
     let Some(install) = install_root() else {
         return;
     };
-    let tmp = TempDir::new("loading-voices");
+    let tmp = TempDir::new("sims-game-wave2-loading-voices");
     let saves = tmp.path().join("wave2-loading.redb");
 
     let mut shell = NeighborhoodShell::open(
@@ -1069,7 +1045,7 @@ fn wave2_large_photo_album_60_snapshots_and_loading_presenter() {
     let Some(install) = install_root() else {
         return;
     };
-    let tmp = TempDir::new("album-60");
+    let tmp = TempDir::new("sims-game-wave2-album-60");
     let saves = tmp.path().join("wave2-album-60.redb");
 
     let mut shell = NeighborhoodShell::open(
@@ -1305,7 +1281,7 @@ fn album_delete_clamps_the_shown_photo_and_a_freed_family_forgets_it() {
     let Some(install) = install_root() else {
         return;
     };
-    let tmp = TempDir::new("album-delete");
+    let tmp = TempDir::new("sims-game-wave2-album-delete");
     let saves = tmp.path().join("album-delete.redb");
     let mut shell = NeighborhoodShell::open(install, saves, 1, true, vec![3], Frames::default())
         .expect("open NeighborhoodShell");
