@@ -64,15 +64,37 @@ impl Translator<'_> {
             } else if self.model.literal_calls.contains_key(&id) {
                 return None;
             }
-        } else {
-            let arity = *self.model.literal_calls.get(&id)?;
+        } else if let Some(&arity) = self.model.literal_calls.get(&id) {
             let args = args.get(..arity)?;
             if !self.extra() {
                 return None;
             }
             params.extend(args.iter().map(i16::to_string));
+        } else if !(self.model.behavioral && self.takes_no_args(id) && self.extra()) {
+            return None;
         }
         Some(format!("{name}({})", params.join(", ")))
+    }
+
+    /// Whether tree `id` takes no arguments and is entered at node 0 whatever its caller
+    /// passes: a call into it copies none of its four operand words, so the argless
+    /// spelling `f()` (`call ID(temps)`) runs it as the original's `call ID(0, 0, 0, 0)` does.
+    /// The nodes differ, so behavioral mode alone writes it, and the check proves it. An
+    /// indexed tree (kind 4) is entered at the node its first argument names, so it is left
+    /// out, and so is a format 0x8000 tree, whose frame always takes four arguments whatever
+    /// its header says (`Behavior::frame_dimensions`; the check reads the frame the same way
+    /// and would refuse the call, so this spares a lift it throws away). A library tree
+    /// counts when its file says so ([`Model::library_argless`]), which is also what lets the
+    /// check compare the two calls.
+    fn takes_no_args(&self, id: u16) -> bool {
+        if PRIVATE_TREES.contains(&id) {
+            self.model.tree(id).is_some_and(|t| {
+                let b = &t.original;
+                b.args == 0 && b.kind != 4 && matches!(b.format, 0x8001 | 0x8002)
+            })
+        } else {
+            self.model.library_argless.contains(&id)
+        }
     }
 
     /// Whether tree `id`'s frame reads at most the 8 temps, which `f(temps)` needs (v2 refuses a

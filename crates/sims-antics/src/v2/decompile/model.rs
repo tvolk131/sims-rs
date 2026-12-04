@@ -270,6 +270,8 @@ pub(super) struct Model {
     /// Conservative `(may_read, may_write)` temp effects for trusted global and semi-global
     /// library trees (behavioral only).
     pub(super) library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// [`DecompileV2Options::library_argless`], each also 0 in `library_arities`.
+    pub(super) library_argless: BTreeSet<u16>,
     /// Audit of external global/semi-global libraries for calls back into private trees
     /// (behavioral only).
     pub(super) library_private_callers: LibraryPrivateCallers,
@@ -783,7 +785,13 @@ impl Model {
                 && (std_global(*id).is_some() || std_global_names().contains(ident.as_str()))
         });
 
-        let ctx_original = live_context(iff, &options.library_arities);
+        let library_argless: BTreeSet<u16> = options
+            .library_argless
+            .iter()
+            .copied()
+            .filter(|id| !PRIVATE_TREES.contains(id) && options.library_arities.get(id) == Some(&0))
+            .collect();
+        let ctx_original = live_context(iff, &options.library_arities, &library_argless);
         for t in &mut trees {
             t.original_without_unused =
                 without_unused_operands(&t.original, &ctx_original).into_owned();
@@ -879,6 +887,7 @@ impl Model {
             live_out_temps,
             callee_temp_effects,
             library_temp_effects,
+            library_argless,
             library_private_callers: options.library_private_callers.clone(),
             main_trees,
             entry_trees,

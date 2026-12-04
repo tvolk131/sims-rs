@@ -242,6 +242,15 @@ pub struct DecompileV2Options {
     /// Conservative `(may_read_temps, may_write_temps)` bitmasks for trusted global
     /// (`256..=4095`) and semi-global (`8192+`) library trees (behavioral mode only).
     pub library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Global and semi-global library trees that read none of a call's operand bytes: no
+    /// arguments, not indexed (`library_argless_from_iff`). One counts only when
+    /// `library_arities` also gives it 0 arguments. The check then compares calls into
+    /// them without their operands, as `verify-equiv` does with `--global`/`--semi-global`,
+    /// and behavioral lifts write such a call argless whatever operands it carries. The set
+    /// must come from the library the file actually links: a call into a tree that is
+    /// indexed there, or takes arguments, would be proven wrongly (a `--semiglobal` override
+    /// in a batch applies to every object in it).
+    pub library_argless: BTreeSet<u16>,
     /// Audit of external global/semi-global libraries for calls back into private trees
     /// (behavioral mode only).
     pub library_private_callers: LibraryPrivateCallers,
@@ -264,6 +273,7 @@ impl Default for DecompileV2Options {
             library_arities: BTreeMap::new(),
             library_names: BTreeMap::new(),
             library_temp_effects: BTreeMap::new(),
+            library_argless: BTreeSet::new(),
             library_private_callers: LibraryPrivateCallers::default(),
             validate: true,
             behavioral: false,

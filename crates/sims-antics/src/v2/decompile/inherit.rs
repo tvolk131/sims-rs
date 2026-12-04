@@ -64,7 +64,7 @@ fn preserves_omissions(cand_trees: &[TreeModel], best_trees: &[TreeModel]) -> bo
 /// Whether finalized `cand` preserves every non-omitted tree's omission and verification
 /// standing relative to finalized `best` (after `type_engine_fields`, `flip_negations`, and
 /// `propagate_unproven_callees`).
-fn preserves_report_standing(cand: &[DecompiledTree], best: &[DecompiledTree]) -> bool {
+pub(super) fn preserves_report_standing(cand: &[DecompiledTree], best: &[DecompiledTree]) -> bool {
     for (ct, bt) in cand.iter().zip(best) {
         if !matches!(bt.check, TreeCheck::Omitted(_)) {
             if matches!(ct.check, TreeCheck::Omitted(_) | TreeCheck::Different(_)) {

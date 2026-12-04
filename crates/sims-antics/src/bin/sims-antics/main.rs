@@ -218,6 +218,9 @@ struct ArityOptions {
 struct LiftV2LibraryInfo {
     names: BTreeMap<u16, String>,
     temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// The library trees a call runs the same with any operand bytes
+    /// ([`library_argless_from_iff`]), for [`DecompileV2Options::library_argless`].
+    argless: BTreeSet<u16>,
     private_callers: LibraryPrivateCallers,
 }
 
