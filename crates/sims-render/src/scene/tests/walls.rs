@@ -292,14 +292,7 @@ fn diagonal_wall_uniform_floor_splits_lighting_and_filters_room_lamps() {
     lot.room_lights.insert(1, 64);
     lot.lamps[0][cell] = crate::lot::Lamps([Some([-1, 0]), None]);
 
-    let camera = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
-    };
+    let camera = camera(0);
 
     // Direct helper check: lamp at `[-1, 0]` belongs to room 1 only.
     assert_eq!(

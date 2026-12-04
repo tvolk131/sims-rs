@@ -987,32 +987,9 @@ mod tests {
         }
         world.rooms.map = [map, vec![0; full]];
         let lamp = |id: u16, tile: [i32; 2], level: i32, light: i16| {
-            let mut data = vec![0i16; 64];
-            (data[16], data[40], data[51]) = (1, 0x400, light);
-            sims_sim::Object {
-                id,
-                guid: 0,
-                footprint: [0; 4],
-                position: [tile[0] * 16 + 8, tile[1] * 16 + 8, level],
-                unknown_short: 0,
-                attributes: Vec::new(),
-                temps: Default::default(),
-                data,
-                obsolete_word: 0,
-                stack_capacity_bytes: 0,
-                stack: Vec::new(),
-                relationship_flag: 0,
-                relationships: Vec::new(),
-                slots: Vec::new(),
-                dynamic_sprites: Vec::new(),
-                multipart: None,
-                portal: None,
-                person: None,
-                registry_word: None,
-                last_result: false,
-                removal_skips_resets: false,
-                selected: false,
-            }
+            let position = [tile[0] * 16 + 8, tile[1] * 16 + 8, level];
+            let words = [(16, 1), (40, 0x400), (51, light)];
+            crate::scene::tests::object(id, 0, position, &words)
         };
         world.objects.insert(1, lamp(1, [2, 10], 1, 1));
         world.objects.insert(2, lamp(2, [20, 20], 1, 0));

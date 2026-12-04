@@ -197,6 +197,27 @@ impl Mul for Transform {
     }
 }
 
+/// Right-handed rotation about the X axis (`0x5c3a20` axis 0).
+#[inline]
+pub(crate) fn rot_x(v: Vec3, angle: f32) -> Vec3 {
+    let (s, c) = angle.sin_cos();
+    Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c)
+}
+
+/// Right-handed rotation about the Y axis (`0x5c3a20` axis 1).
+#[inline]
+pub(crate) fn rot_y(v: Vec3, angle: f32) -> Vec3 {
+    let (s, c) = angle.sin_cos();
+    Vec3::new(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
+}
+
+/// Right-handed rotation about the Z axis (`0x5c3a20` axis 2).
+#[inline]
+pub(crate) fn rot_z(v: Vec3, angle: f32) -> Vec3 {
+    let (s, c) = angle.sin_cos();
+    Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -335,14 +335,7 @@ fn floors_interleave_grass_and_floor_back_to_front_per_tile() {
             depth: None,
         },
     );
-    let base_cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
-    };
+    let base_cam = camera(0);
     let center = base_cam.project_fine(
         base_cam.rotate_fine([front_grass[0] as i32 * 16, front_grass[1] as i32 * 16]),
         1,
@@ -442,14 +435,7 @@ fn only_a_diagonal_wall_splits_a_tile_and_a_whole_split_floor_draws_nothing() {
     // same cell draws both halves.
     let tile = [5usize, 5usize];
     let cell = Lot::cell(tile[0], tile[1]);
-    let camera = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
-    };
+    let camera = camera(0);
     let p = camera.project_fine(camera.rotate_fine([5 * 16, 5 * 16]), 1, 0);
     let centered = Camera {
         origin: [96 - p[0], 96 - p[1]],
@@ -528,14 +514,7 @@ fn an_ascending_wall_beside_another_segment_splits_only_at_rotation_0() {
     let red = [248, 0, 0];
     let blue = [0, 0, 248];
     let render = |segments: u8, rotation: u8| {
-        let camera = Camera {
-            zoom: Zoom::Near,
-            rotation,
-            level: 1,
-            origin: [0, 0],
-            walls: Walls::Up,
-            focus: crate::cutaway::Focus::default(),
-        };
+        let camera = camera(rotation);
         let p = camera.project_fine(camera.rotate_fine([5 * 16 + 8, 5 * 16 + 8]), 1, 0);
         let centered = Camera {
             origin: [96 - p[0], 96 - p[1]],
@@ -622,14 +601,7 @@ fn the_blue_presets_rim_draws_in_color_0_through_the_scene() {
     let mut blue = lot.clone();
     blue.house = 99;
     let mut assets = Assets::synthetic_for_tests();
-    let base = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
-    };
+    let base = camera(0);
     let center = base.project_fine(base.rotate_fine([5 * 16, 16]), 1, 0);
     let camera = Camera {
         origin: [256 - center[0], 128 - center[1]],

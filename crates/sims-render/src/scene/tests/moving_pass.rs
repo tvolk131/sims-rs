@@ -86,14 +86,7 @@ fn draw_moving_pass_interleaves_people_and_holders_by_view_tile_and_slot_order()
     );
 
     let run_rotation = |rotation: u8| {
-        let base_cam = Camera {
-            zoom: Zoom::Near,
-            rotation,
-            level: 1,
-            origin: [0, 0],
-            walls: Walls::Up,
-            focus: crate::Focus::default(),
-        };
+        let base_cam = camera(rotation);
         let bench_screen0 = object_screen(&base_cam, &lot, pos_bench);
         let camera = Camera {
             origin: [48 - bench_screen0[0], 48 - bench_screen0[1]],
@@ -401,14 +394,7 @@ fn draw_moving_pass_respects_person_slot_order_nested_people_hidden_parent_and_s
     visible_sibling.data[BEFORE] = 50;
     world.objects.insert(52, visible_sibling);
 
-    let base_cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let base_cam = camera(0);
     let screen0 = object_screen(&base_cam, &lot, pos_far);
     let camera = Camera {
         origin: [48 - screen0[0], 48 - screen0[1]],
@@ -511,14 +497,7 @@ fn draw_moving_pass_respects_person_slot_order_nested_people_hidden_parent_and_s
 fn canvas_censor_depth_tracking_tracks_moving_sprites_independent_of_3d_mesh() {
     let lot = flat_lot(0);
     let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
-    let base_cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let base_cam = camera(0);
     let screen0 = object_screen(&base_cam, &lot, pos);
     let camera = Camera {
         origin: [48 - screen0[0], 48 - screen0[1]],
@@ -935,14 +914,7 @@ fn moving_pass_objects_includes_animated_and_transient_and_excludes_preview() {
     // held sibling `8` renders at cursor sibling `16`'s on-lot position
     // with the red blocked preview tint (`0x42242f`).
     let lot = flat_lot(0);
-    let base_cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
-    };
+    let base_cam = camera(0);
     let dir = view_direction(0, &base_cam);
     assets.insert_test_object(
         GUID_PREVIEW,
@@ -1012,14 +984,7 @@ fn draw_moving_pass_for_objects_respects_tile_places_on_equal_tile() {
     const GUID_B: u32 = 0x5577_0002;
     let lot = flat_lot(0);
     let pos = [5 * 16 + 8, 5 * 16 + 8, 1];
-    let base_cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
-    };
+    let base_cam = camera(0);
     let p = base_cam.project_fine(base_cam.rotate_fine([pos[0], pos[1]]), 1, 0);
     let camera = Camera {
         origin: [48 - p[0], 48 - p[1]],

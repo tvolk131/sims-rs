@@ -31,6 +31,8 @@ pub mod raster;
 pub mod rig;
 pub mod skin;
 pub mod suit;
+#[cfg(test)]
+mod test_support;
 pub mod texture;
 pub mod tint;
 

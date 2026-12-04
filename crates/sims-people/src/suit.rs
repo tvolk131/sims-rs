@@ -656,7 +656,7 @@ mod tests {
     /// the body and hands the suit replaces, so the head after it stays.
     #[test]
     fn an_empty_hand_slot_keeps_the_head_after_it() {
-        let mut person = crate::person::tests::blank_person();
+        let mut person = crate::lot::blank_record();
         person.appearance[0] = "body".into();
         person.appearance[4] = crate::appearance::NO_APPEARANCE.into();
         person.appearance[6] = "hand".into();
@@ -683,7 +683,7 @@ mod tests {
     /// `Clothes::wear` falls back to the type's body strings.
     #[test]
     fn unchosen_clothes_preserve_person_accessories() {
-        let mut person = crate::person::tests::blank_person();
+        let mut person = crate::lot::blank_record();
         person.appearance = Default::default();
         person.accessories = vec![
             sims_formats::saved_objects::Accessory {
@@ -729,7 +729,7 @@ mod tests {
     /// (never duplicated) when `Clothes::extra` provides a new secondary piece.
     #[test]
     fn saved_body_alt_is_preserved_or_replaced_without_duplication() {
-        let mut person = crate::person::tests::blank_person();
+        let mut person = crate::lot::blank_record();
         person.appearance = [
             "saved_body".into(),
             "BODY=sb".into(),

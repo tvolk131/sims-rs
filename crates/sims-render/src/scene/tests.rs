@@ -92,7 +92,9 @@ fn person_object(id: u16, position: [i32; 3]) -> Object {
     o
 }
 
-fn object(id: u16, guid: u32, position: [i32; 3], words: &[(usize, i16)]) -> Object {
+/// Object `id` of `guid` at fine `position` with 64 object-data words,
+/// `words` set and the rest 0, and nothing else set.
+pub(crate) fn object(id: u16, guid: u32, position: [i32; 3], words: &[(usize, i16)]) -> Object {
     let mut data = vec![0; 64];
     for &(i, v) in words {
         data[i] = v;

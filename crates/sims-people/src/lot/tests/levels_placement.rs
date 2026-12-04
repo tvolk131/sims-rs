@@ -9,7 +9,7 @@ fn a_3d_graphic_shows_on_the_inner_tiles_of_the_levels_shown() {
     for tile in [[0, 5, 1], [5, 0, 1], [63, 5, 1], [5, 63, 1], [5, 5, 2]] {
         assert!(!tile_shown(64, tile, 1), "{tile:?}");
     }
-    let mut person = crate::person::tests::blank_person();
+    let mut person = crate::lot::blank_record();
     person.data = vec![0; 80];
     assert!(person_shown(64, [5, 5, 1], 1, &person));
     assert!(!person_shown(64, [5, 5, 2], 1, &person));

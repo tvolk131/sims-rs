@@ -9,14 +9,7 @@ fn luminous_dgrp_part_draws_full_light_at_night_unless_pointed_or_blocked() {
     lot.time_of_day = 2;
     lot.levels[0].rooms = Some(vec![1; lot::FULL * lot::FULL]);
     lot.room_lights.insert(1, 0);
-    let camera = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let camera = camera(0);
     let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
     let screen = object_screen(&camera, &lot, pos);
     let camera = Camera {
@@ -170,11 +163,7 @@ fn draw_person_headline_skips_far_zoom_clips_depth_tests_and_stacks_layers() {
     // Zoom::Far (`zoom == 1`) skips drawing completely (0x43811d).
     let cam_far = Camera {
         zoom: Zoom::Far,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
+        ..camera(0)
     };
     let mut canvas_far = Canvas::new(128, 128, [5, 5, 5]);
     assert_eq!(
@@ -193,14 +182,7 @@ fn draw_person_headline_skips_far_zoom_clips_depth_tests_and_stacks_layers() {
     );
 
     // Unbound head_top draws nothing.
-    let cam_near_base = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let cam_near_base = camera(0);
     let head = attach.head_top.unwrap();
     let fine = [
         (head[0] + 0.5).trunc() as i32,
@@ -387,14 +369,7 @@ fn draw_person_headline_supports_kind7_pictures_spr2_depth_legacy_left_and_upsta
         (head[0] + 0.5).trunc() as i32,
         (head[1] + 0.5).trunc() as i32,
     ];
-    let cam_near_base = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let cam_near_base = camera(0);
     let depth_near = Depth::new(&cam_near_base);
     let (raw_near, _) = place_moved(&depth_near, &cam_near_base, &lot, fine, 1, head[2]);
     let cam_near = Camera {
@@ -550,11 +525,7 @@ fn draw_person_headline_supports_kind7_pictures_spr2_depth_legacy_left_and_upsta
     world.objects.get_mut(&10).unwrap().position[2] = 2;
     let cam_med_base = Camera {
         zoom: Zoom::Medium,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
+        ..camera(0)
     };
     let depth_med = Depth::new(&cam_med_base);
     let (raw_up, _) = place_moved(&depth_med, &cam_med_base, &lot, fine, 2, head[2]);
@@ -588,14 +559,7 @@ fn draw_person_headline_supports_kind7_pictures_spr2_depth_legacy_left_and_upsta
 
 #[test]
 fn translucent_spr2_headline_uses_faint_cutoff_blend565_and_writes_depth() {
-    let cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let cam = camera(0);
     let depth = Depth::new(&cam);
     let anchor = Anchor {
         depth: 10_000,
@@ -694,14 +658,7 @@ fn legacy_spr_dgrp_part_draws_color_only_at_left_origin_without_modifying_depth(
     lot.time_of_day = 2;
     lot.levels[0].rooms = Some(vec![1; lot::FULL * lot::FULL]);
     lot.room_lights.insert(1, 0);
-    let camera = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let camera = camera(0);
     let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
     let screen = object_screen(&camera, &lot, pos);
     let camera = Camera {
@@ -781,14 +738,7 @@ fn legacy_spr_dgrp_part_draws_color_only_at_left_origin_without_modifying_depth(
 fn an_spr_part_with_companion_depth_tests_and_writes_depth() {
     let mut lot = flat_lot(0);
     lot.time_of_day = 2;
-    let camera = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
-        origin: [0, 0],
-        walls: Walls::Up,
-        focus: crate::Focus::default(),
-    };
+    let camera = camera(0);
     let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
     let screen = object_screen(&camera, &lot, pos);
     let camera = Camera {

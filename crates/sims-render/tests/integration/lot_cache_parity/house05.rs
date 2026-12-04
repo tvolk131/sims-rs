@@ -42,28 +42,8 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
     };
 
     // 1. Cold draw + repeated steady-camera hit.
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "initial cold",
-    );
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "steady hit",
-    );
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "initial cold");
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "steady hit");
 
     // 2. Viewport clip_bottom change (expanded live strip) & canvas resize.
     assert_parity(
@@ -91,32 +71,19 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
 
     // 3. Camera pan (reusing cached Grass), zooms, rotations, wall modes, levels.
     camera.origin[0] += 24;
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "pan right",
-    );
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "pan right");
     for zoom in Zoom::ALL {
         for rotation in 0..4 {
             for walls in [Walls::Up, Walls::Cutaway, Walls::Down] {
                 camera.zoom = zoom;
                 camera.rotation = rotation;
                 camera.walls = walls;
-                assert_parity(
+                assert_parity_at_400x300(
                     &mut cache,
                     &world,
                     &lot,
                     assets,
                     &camera,
-                    (400, 300),
-                    None,
-                    size,
                     &format!("{zoom:?} r{rotation} {walls:?}"),
                 );
             }
@@ -126,57 +93,31 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
     camera.rotation = 0;
     camera.walls = Walls::Cutaway;
     camera.level = 2;
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "level 2",
-    );
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "level 2");
     camera.level = 1;
 
     // 4. Cutaway focus changes (pointer moves within same room, different rooms, selected Sim).
     let snap = camera;
     camera.focus.point(&lot, &snap, [200, 150]);
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "cutaway hover 1",
-    );
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "cutaway hover 1");
     let snap = camera;
     camera.focus.point(&lot, &snap, [201, 150]);
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "cutaway hover same room",
     );
     let snap = camera;
     camera.focus.point(&lot, &snap, [120, 110]);
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "cutaway hover other room",
     );
     camera.focus.selected = Some(Selected {
@@ -184,15 +125,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
         level: 1,
         room: 1,
     });
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "cutaway selected sim",
     );
 
@@ -203,15 +141,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
     for tod in [0, 1, 2, 3] {
         world.globals[4] = tod;
         lot.time_of_day = tod;
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             &format!("time_of_day {tod}"),
         );
     }
@@ -225,71 +160,42 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
     }
     let lamp_cell = Lot::cell(25, 25);
     lot.lamps[0][lamp_cell] = Lamps([Some([0, 0]), None]);
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "room lighting + lamp pool change",
     );
 
     // 6. Floor, wall, terrain height, and grass edits.
     let edit_cell = Lot::cell(26, 26);
     lot.levels[0].floors[edit_cell] = 1;
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "floor edit",
-    );
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "floor edit");
     lot.levels[0].walls[edit_cell].segments |= WEST | NORTH;
     lot.levels[0].walls[edit_cell].styles = [1, 1];
     lot.levels[0].walls[edit_cell].patterns = [2, 2, 2, 2];
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "wall edit",
-    );
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "wall edit");
     lot.heights[edit_cell] = [2, 2, 2, 2];
     lot.grass[edit_cell] = 80;
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "terrain + grass edit",
     );
 
     // 7. Buy Mode terrain grid toggle and buildable-flags array 8 edit.
     world.globals[19] = 2;
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "buy mode grid on",
     );
     world
@@ -303,15 +209,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
             data: vec![0; FULL * FULL],
         })
         .data[Lot::cell(24, 24)] ^= 0x20;
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "buy mode grid array 8 edit",
     );
     world.globals[19] = 0;
@@ -329,70 +232,48 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
         obj.data.resize(52, 0);
     }
     obj.data[0] = obj.data[0].wrapping_add(1);
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "object graphic change",
     );
     let obj = world.objects.get_mut(&target_id).unwrap();
     obj.data[1] = (obj.data[1] + 2) & 7;
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "object facing change",
     );
     let obj = world.objects.get_mut(&target_id).unwrap();
     obj.data[51] = if obj.data[51] == 0 { 100 } else { 0 };
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "object glow light change",
     );
     let obj = world.objects.get_mut(&target_id).unwrap();
     obj.data[34] = 1;
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "object hidden toggle",
     );
     let obj = world.objects.get_mut(&target_id).unwrap();
     obj.data[34] = 0;
     obj.position[0] += 16;
-    assert_parity(
-        &mut cache,
-        &world,
-        &lot,
-        assets,
-        &camera,
-        (400, 300),
-        None,
-        size,
-        "object moved",
-    );
+    assert_parity_at_400x300(&mut cache, &world, &lot, assets, &camera, "object moved");
 
     // Simulate a Buy Mode preview pairing two objects.
     let second_id = *world
@@ -450,15 +331,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
         }
     }
     if let Some(head_id) = shadow_head_id {
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             "before shadow chain edit",
         );
         // Hide the head object so `shadow_of_chain` follows `slots[0].object`,
@@ -469,29 +347,23 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
             }
             o.data[34] = 1;
         }
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             "shadow head hidden",
         );
         if let Some(o) = world.objects.get_mut(&head_id) {
             o.slots[0].object = target_id as i16;
         }
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             "shadow chain successor changed with same array-3 head",
         );
     }
@@ -522,15 +394,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
             person.data[14] = 1;
             person.data[26] = target_id as i16;
         }
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             "holds_person tree added",
         );
 
@@ -661,15 +530,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
         );
 
         // Wall-shaping object person-flag toggle.
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             "wall shaper before person flag toggle",
         );
         world
@@ -695,15 +561,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
             baseline_stats.objects, wall_after_stats.objects,
             "wall-shaper person toggle must change Stats.objects"
         );
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             "wall shaper gained person flag",
         );
         world
@@ -711,15 +574,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
             .get_mut(&visible_wall_shaper_id)
             .unwrap()
             .person = None;
-        assert_parity(
+        assert_parity_at_400x300(
             &mut cache,
             &world,
             &lot,
             assets,
             &camera,
-            (400, 300),
-            None,
-            size,
             "wall shaper cleared person flag",
         );
     }
@@ -728,15 +588,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
     //     must be cleared and preserved on a cache hit identically to uncached
     //     `draw_lot_with_preview`, and must not leak padding to subsequent
     //     standard-sized canvases.
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "prime cache before padded canvas hit",
     );
     {
@@ -811,15 +668,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
         assert_eq!(s_cached, s_uncached);
         assert_eq!(padded_miss, uncached_miss);
     }
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "standard canvas hit after padded miss",
     );
 
@@ -831,15 +685,12 @@ fn lot_cache_matches_uncached_across_house05_states_and_mutations() {
     let mut other_assets =
         sims_render::Assets::new(&install, assets.index().clone(), trimmed_catalog)
             .expect("construct alternate Assets");
-    assert_parity(
+    assert_parity_at_400x300(
         &mut cache,
         &world,
         &lot,
         &mut other_assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         "alternate Assets catalog from same install",
     );
 

@@ -90,28 +90,8 @@ fn room_lamps_use_parallel_point_direction_from_camera_eye() {
     world.objects.insert(
         71,
         sims_sim::Object {
-            id: 71,
-            guid: 0,
-            footprint: [0; 4],
-            position: [12 * 16 + 8, 12 * 16 + 8, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: Default::default(),
             data,
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::object(71, 0, [12 * 16 + 8, 12 * 16 + 8, 1])
         },
     );
 
@@ -268,28 +248,8 @@ fn indexed_lit_lamps_match_reference_scan_with_duplicates_and_cap() {
         let mut data = vec![0i16; 64];
         (data[16], data[40], data[51]) = (1, 0x400, 25);
         sims_sim::Object {
-            id,
-            guid: 0,
-            footprint: [0; 4],
-            position: [fx, fy, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: Default::default(),
             data,
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::object(id, 0, [fx, fy, 1])
         }
     };
     // Two lit lamps on the same tile with distinct fine coordinates so
@@ -381,33 +341,9 @@ fn indexed_lit_lamps_match_reference_scan_with_duplicates_and_cap() {
 /// The light [`level`] gives a person standing at `position` seen at
 /// camera `rotation`.
 fn person_light(world: &mut World, position: [i32; 3], rotation: u8) -> f32 {
-    world.objects.insert(
-        7,
-        sims_sim::Object {
-            id: 7,
-            guid: 0,
-            footprint: [0; 4],
-            position,
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: Default::default(),
-            data: Vec::new(),
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
-        },
-    );
+    world
+        .objects
+        .insert(7, crate::test_support::object(7, 0, position));
     level(world, 7, rotation)
 }
 

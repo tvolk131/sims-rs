@@ -219,28 +219,8 @@ mod tests {
     fn gone_people_retyped_objects_and_remade_skins_are_forgotten() {
         let skeleton = crate::rig::tests::skeleton();
         let object = |id: u16, guid: u32, person: bool| sims_sim::Object {
-            id,
-            guid,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: Default::default(),
-            data: Vec::new(),
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: person.then(|| Box::new(crate::person::tests::blank_person())),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            person: person.then(|| Box::new(crate::lot::blank_record())),
+            ..crate::test_support::object(id, guid, [0; 3])
         };
         let mut world = World::empty();
         world.objects.insert(1, object(1, 7, true));

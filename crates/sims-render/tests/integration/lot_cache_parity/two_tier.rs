@@ -40,27 +40,21 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     };
 
     // 1. Cold draw populates both Tier 1 (environment) and Tier 2 (full lot).
-    let baseline = assert_parity_with_hit(
+    let baseline = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "tier2 cold draw",
     );
-    assert_parity_with_hit(
+    assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Full,
         "tier2 steady hit",
     );
@@ -149,15 +143,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
         }
         obj.data[0] = obj.data[0].wrapping_add(1);
     }
-    let after_anim = assert_parity_with_hit(
+    let after_anim = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Environment,
         "animated non-wall object graphic frame",
     );
@@ -165,15 +156,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
         after_anim.color, baseline.color,
         "non-wall graphic animation must visibly change pixels"
     );
-    assert_parity_with_hit(
+    assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Full,
         "steady after animated object",
     );
@@ -187,15 +175,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
         }
         door.data[0] = door.data[0].wrapping_add(1);
     }
-    let after_door = assert_parity_with_hit(
+    let after_door = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Environment,
         "door graphic frame open/close",
     );
@@ -227,15 +212,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     for &(id, _) in &door_group {
         world.objects.get_mut(&id).unwrap().position = [-16, -16, 1];
     }
-    let after_door_removed = assert_parity_with_hit(
+    let after_door_removed = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "wall-shaper removed off-lot invalidates tier 1",
     );
@@ -246,15 +228,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     for &(id, pos) in &door_group {
         world.objects.get_mut(&id).unwrap().position = pos;
     }
-    let after_door_restored = assert_parity_with_hit(
+    let after_door_restored = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "wall-shaper restored",
     );
@@ -279,15 +258,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     for v in lot.room_fractions.values_mut() {
         *v = (*v).min(0.25);
     }
-    let night_base = assert_parity_with_hit(
+    let night_base = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "nighttime dim room baseline",
     );
@@ -331,15 +307,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
         }
         obj.data[51] = if obj.data[51] == 0 { 100 } else { 0 };
     }
-    let after_glow = assert_parity_with_hit(
+    let after_glow = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Environment,
         "lamp glow word toggle at night",
     );
@@ -356,15 +329,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     );
     lot.levels[0].floors[lamp_cell] = lot.levels[0].floors[lamp_cell].max(1);
     lot.lamps[0][lamp_cell] = Lamps([Some([0, 0]), None]);
-    let after_lamp_pool = assert_parity_with_hit(
+    let after_lamp_pool = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "lot lamp pool change invalidates tier 1",
     );
@@ -418,28 +388,22 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
             None
         })
         .expect("placed House05 dynamic-sprite object whose dynamic_sprites visibly change pixels");
-    let before_dyn = assert_parity_with_hit(
+    let before_dyn = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &dyn_cam,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "dynamic-sprite object framed cold",
     );
     world.objects.get_mut(&dyn_id).unwrap().dynamic_sprites = dyn_target;
-    let after_dyn_framed = assert_parity_with_hit(
+    let after_dyn_framed = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &dyn_cam,
-        (400, 300),
-        None,
-        size,
         CacheHit::Environment,
         "appliance dynamic_sprites toggle",
     );
@@ -447,15 +411,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
         after_dyn_framed.color, before_dyn.color,
         "dynamic_sprites toggle must visibly change pixels"
     );
-    let after_dyn = assert_parity_with_hit(
+    let after_dyn = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "restore main camera after dynamic-sprite check",
     );
@@ -563,27 +524,21 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     lot.levels[1].walls[lamp_cell].patterns = [2, 2, 2, 2];
     camera.level = 2;
     camera.walls = Walls::Down;
-    let level2_cold = assert_parity_with_hit(
+    let level2_cold = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Miss,
         "level 2 cold",
     );
-    assert_parity_with_hit(
+    assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Full,
         "level 2 steady",
     );
@@ -613,15 +568,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
         }
         obj.data[34] = 1;
     }
-    let level2_anim = assert_parity_with_hit(
+    let level2_anim = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Environment,
         "level 2 with level-1 object hidden toggle",
     );
@@ -630,15 +582,12 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
         "level-1 object mutation on level 2 must visibly change pixels"
     );
     camera.walls = Walls::Up;
-    let level2_walls_up = assert_parity_with_hit(
+    let level2_walls_up = assert_hit_at_400x300(
         &mut cache,
         &world,
         &lot,
         assets,
         &camera,
-        (400, 300),
-        None,
-        size,
         CacheHit::Environment,
         "level 2 walls mode switch keeps level-1 tier 1",
     );
