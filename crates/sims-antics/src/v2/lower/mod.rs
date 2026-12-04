@@ -39,6 +39,7 @@ mod callable;
 mod cond;
 mod consteval;
 mod dialog;
+mod direction;
 mod env;
 mod expr;
 pub(crate) mod incremental;

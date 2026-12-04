@@ -668,13 +668,14 @@ pub(crate) fn first_unassigned_read(
         {
             return (CondWrite::Written, CondWrite::Unknown);
         }
-        // Pure-out builtin calls (`random(&mut x, n)`, `distance_to(&mut x, other)`) write
+        // Pure-out builtin calls (`random(&mut x, n)`, `distance_to(&mut x, other)`,
+        // `direction_to(&mut x, other)`, `direction_from(&mut x, from, other)`) write
         // `&mut x` without reading `x` first; all other calls (including `inc_lt`, `dec_gt`, and
         // user helpers taking `&mut T`) require `x` to be initialized before borrowing `&mut x`.
         if let V2Expr::Call { callee, args, .. } = e {
             let pure_out_builtin = matches!(
                 callee.as_ref(),
-                V2Expr::Ident(_, f) if matches!(f.as_str(), "random" | "distance_to") && !user(f)
+                V2Expr::Ident(_, f) if matches!(f.as_str(), "random" | "distance_to" | "direction_to" | "direction_from") && !user(f)
             );
             expr_events(callee, cx, flags, out, breaks);
             let mut writes_name = false;

@@ -94,6 +94,10 @@ impl<'a> TreeLowerer<'a> {
                 {
                     return Ok(());
                 }
+                // `place = direction_to(..);` measures straight into a direct word.
+                if self.lower_direction_assign(target, *op, value)? {
+                    return Ok(());
+                }
                 let value_aliases_self = *op == V2AssignOp::Set && self.expr_may_alias_self(value);
                 let value_restores_self =
                     *op == V2AssignOp::Set && self.expr_restores_self_cursor(value);

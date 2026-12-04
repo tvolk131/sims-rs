@@ -1008,6 +1008,18 @@ pub(super) fn expr_may_clobber_stack_obj(
                         return true;
                     }
                 }
+                // So do `direction_to` and `direction_from`, whose target is the last argument,
+                // unless a function or tree of that name is called instead (as lowering
+                // resolves it: `TreeLowerer::direction_call`).
+                if matches!(fname.as_str(), "direction_to" | "direction_from")
+                    && env.lookup_fn(owner_mod, fname, allow_local_fns).is_none()
+                    && !(allow_local_fns && env.trees.contains_key(fname.as_str()))
+                    && !args.last().is_some_and(
+                        |a| matches!(&a.value, V2Expr::Ident(_, n) if n == "stack_obj"),
+                    )
+                {
+                    return true;
+                }
                 if matches!(
                     fname.as_str(),
                     "find_best_interaction" | "gosub_found_action"

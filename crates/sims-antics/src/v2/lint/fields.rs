@@ -307,8 +307,8 @@ pub(super) fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -
     }
     if let V2Expr::Call { callee, args, .. } = e
         && let V2Expr::Ident(_, f) = callee.as_ref()
-        && matches!(f.as_str(), "random" | "distance_to")
-        && args.len() == 2
+        && (matches!(f.as_str(), "random" | "distance_to" | "direction_to") && args.len() == 2
+            || f == "direction_from" && args.len() == 3)
         && !user(f)
     {
         return args.iter().enumerate().any(|(k, a)| {

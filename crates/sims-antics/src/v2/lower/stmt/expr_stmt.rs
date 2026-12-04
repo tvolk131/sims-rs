@@ -202,6 +202,9 @@ impl<'a> TreeLowerer<'a> {
                             if fname == "set_dynamic_sprite" {
                                 return self.lower_set_dynamic_sprite(args, *span);
                             }
+                            if let Some((name, call_span, call_args)) = self.direction_call(expr)? {
+                                return self.lower_direction_stmt(name, call_args, call_span);
+                            }
                             if fname == "distance_to" && args.len() == 2 {
                                 return self
                                     .lower_distance_into_place(&args[0], &args[1], None, None);
