@@ -904,6 +904,51 @@ impl Game {
         true
     }
 
+    /// `q` on the lot (0x4d1014): the app's Quit prompt (its virtual
+    /// `+0x28`, 0x4f290d), as the Options panel's Quit button opens it but
+    /// without that button's edit-mode Save Card step (0x517c03): "Do you
+    /// want to save before quitting?" when the game is dirty and may be
+    /// saved, "Are you sure you want to quit?" otherwise. Nothing while a
+    /// dialog is up (0x4f290d's re-entry guard, 0x6f2a60).
+    pub fn quit_key(&mut self) -> bool {
+        if self.hud.has_dialog() || self.travel_splash.is_some() {
+            return false;
+        }
+        let can_save = self.lot_visibility().can_save && !self.coop_blocks_local_save();
+        let dialog = if self.dirty && can_save {
+            OptionsDialog::ConfirmSaveBeforeQuit
+        } else {
+            OptionsDialog::ConfirmQuit
+        };
+        self.hud.open_options_dialog(
+            dialog,
+            self.view.size,
+            self.lot.lot_name(),
+            self.lot.lot_description(),
+        );
+        true
+    }
+
+    /// `s` on the lot (0x4d1194): flips object shadows (`0x6f0188`, the
+    /// Options panel's Graphics checkbox, 0x4e5fac) and refreshes the view
+    /// as that checkbox does (`[[0x6e48bc]+4]`, virtual `+0x48`). Purely
+    /// local; the options file takes it when the lot closes.
+    pub fn toggle_shadows(&mut self) -> bool {
+        let graphics = &mut self.hud.controls.options.graphics;
+        graphics.shadows = !graphics.shadows;
+        true
+    }
+
+    /// `v` on the lot (0x4d104b): the build version notice
+    /// ([`Hud::open_build_version_notice`]). Nothing while a dialog is up.
+    pub fn build_version_key(&mut self) -> bool {
+        if self.hud.has_dialog() || self.travel_splash.is_some() {
+            return false;
+        }
+        self.hud.open_build_version_notice(self.view.size);
+        true
+    }
+
     /// Sets `mode` as a mode button or `F2`/`F3`/`F5` does: a collapsed
     /// panel expands first, whooshing (`0x53a468..0x53a479` and its twins,
     /// `0x4d16f2..0x4d17b4` for the keys, each `0x4cfc75(0, 0)`).
@@ -1173,17 +1218,17 @@ impl Game {
     /// Sim that is already the selected one is left alone, as
     /// `0x445501`'s select (`0x445449`) returns at once when the selected
     /// person is its target (`0x445460`..`0x445465`). A select the lot
-    /// refuses still returns the Sim chosen; the note says why.
+    /// (or the co-op session) refuses is `None` too, so no reopened pie
+    /// waits on a selection that will never come; the note says why.
     ///
     /// No click: neither `0x445501` nor the answer that follows
     /// (`0x51ba62`..`0x51bae0` → `0x5eb762`; the picker's −2,
     /// `0x48dc0d` → `0x48dce2`) plays one. `UI_click` (`0x6c7b64`) is
     /// played by a click's select only (`0x4cf9c4`, at `0x4cfa51`).
     pub(in crate::game) fn cycle_next_sim(&mut self) -> Option<u16> {
-        let next = self.next_resident()?;
-        let _ = self.step_next_sim();
+        let next = self.step_next_sim().ok();
         self.flush_hud_sounds();
-        Some(next)
+        next
     }
 
     /// The person the camera follows (`[0x6f6bac]`), if any.

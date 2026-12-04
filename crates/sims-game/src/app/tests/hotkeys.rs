@@ -562,8 +562,10 @@ fn focus_loss_clears_held_modifiers() {
 /// An open pie menu takes Tab and Space before the lot's hotkeys
 /// (`cWinLive` key handler `0x51ba1c` while the menu runs modally): Tab
 /// pages it instead of stepping the floor, Space cycles the Sim and opens
-/// the pie again at the same press, and a held key's repeats do nothing.
-/// With no pie open both are the lot's floor and next-Sim keys again.
+/// the pie again at the same press, and a held key's repeats do the same
+/// again (the window manager makes a key down of each `WM_KEYDOWN`,
+/// 0x5d678c, repeats too). With no pie open both are the lot's floor and
+/// next-Sim keys again.
 #[test]
 fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
     let (mut app, _) = open_pack_standalone_app();
@@ -593,7 +595,8 @@ fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
     };
     let level = app.session.game_mut().unwrap().view.camera.level;
 
-    // Tab, and its repeats, stay with the pie: no floor step, no UI_error
+    // Tab, and its repeat, stay with the pie and page it twice, each run
+    // of the menu showing it with its sound: no floor step, no UI_error
     // from the floor-up test.
     app.key(&Key::Named(NamedKey::Tab), unid, false);
     app.key(&Key::Named(NamedKey::Tab), unid, true);
@@ -601,17 +604,28 @@ fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
         let game = app.session.game_mut().unwrap();
         assert!(game.menu().is_some(), "Tab keeps the pie open");
         assert_eq!(game.view.camera.level, level);
-        assert!(!error(game), "Tab with a pie open reached the floor key");
+        let sounds = game.take_sounds();
+        let played = |want: &str| {
+            sounds
+                .iter()
+                .filter(|s| matches!(s, sims_vm::SoundEvent::Play { name, .. } if name == want))
+                .count()
+        };
+        assert_eq!(
+            played(sims_ui::pie::SOUNDS[0]),
+            2,
+            "the press and its repeat"
+        );
+        assert_eq!(
+            played("UI_error"),
+            0,
+            "Tab with a pie open reached the floor key"
+        );
     }
 
-    // Space: the next Sim, and the same press opens the pie for them.
+    // Space: the next Sim, and the same press opens the pie for them; its
+    // repeat does it again, for the Sim after.
     let first = app.session.game_mut().unwrap().lot().world().selected();
-    app.key(&Key::Named(NamedKey::Space), unid, true);
-    assert_eq!(
-        app.session.game_mut().unwrap().lot().world().selected(),
-        first,
-        "a repeated Space with a pie open does nothing"
-    );
     app.key(&Key::Named(NamedKey::Space), unid, false);
     let second = {
         let game = app.session.game_mut().unwrap();
@@ -619,9 +633,18 @@ fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
         assert_ne!(second, first, "Space selects the next Sim");
         let menu = game.menu().expect("the press opens the pie again");
         assert_eq!((Some(menu.person), menu.opened_at()), (second, point));
+        second
+    };
+    app.key(&Key::Named(NamedKey::Space), unid, true);
+    let second = {
+        let game = app.session.game_mut().unwrap();
+        let third = game.lot().world().selected();
+        assert_ne!(third, second, "a held Space's repeat selects the next Sim");
+        let menu = game.menu().expect("the repeat opens the pie again");
+        assert_eq!((Some(menu.person), menu.opened_at()), (third, point));
         assert!(game.close_menu());
         let _ = game.take_sounds();
-        second
+        third
     };
 
     // No pie: Tab is the floor key again (Live Mode's floor-up test plays
@@ -786,13 +809,34 @@ fn an_open_pie_keeps_every_other_key_from_the_lot() {
         (Key::Character("+".into()), unid),
         (Key::Character(",".into()), unid),
         (Key::Character("n".into()), unid),
+        // `Z` in any case, and F11, go to 0x51ba42's signal 0xd8, which no
+        // listener takes: nothing happens (#727).
+        (Key::Character("z".into()), unid),
+        (Key::Character("Z".into()), unid),
+        (Key::Named(NamedKey::F11), unid),
+        // The lot's `q`, `s` and `v` (0x4d0ef0) are its window's.
+        (Key::Character("q".into()), unid),
+        (Key::Character("s".into()), unid),
+        (Key::Character("v".into()), unid),
     ] {
-        app.key(&key, physical, false);
-        let game = app.session.game_mut().unwrap();
-        assert!(game.menu().is_some(), "{key:?} leaves the pie open");
-        assert!(app.key_downs.first(), "{key:?} is not counted");
-        assert_eq!(state(&mut app), before, "{key:?} reached the lot");
+        // A held key's repeats are key downs the pie swallows as well.
+        for repeat in [false, true] {
+            app.key(&key, physical, repeat);
+            let game = app.session.game_mut().unwrap();
+            assert!(game.menu().is_some(), "{key:?} leaves the pie open");
+            assert!(!game.has_dialog(), "{key:?} opened a dialog");
+            assert!(app.key_downs.first(), "{key:?} is not counted");
+            assert_eq!(state(&mut app), before, "{key:?} reached the lot");
+        }
     }
+    // Ctrl+Z (Undo on the lot) is `Z` to the pie too.
+    app.ctrl_or_cmd_held = true;
+    app.key(&Key::Character("z".into()), unid, false);
+    app.ctrl_or_cmd_held = false;
+    assert!(app.session.game().unwrap().menu().is_some());
+    assert_eq!(state(&mut app), before, "Ctrl+Z reached the lot");
+    let shadows = |app: &App| app.session.game().unwrap().options().graphics.shadows;
+    assert!(shadows(&app), "`s` with a pie open left the shadows alone");
 
     assert!(!cheat_toggle_allowed(KeyboardFocus {
         pie_open: true,
@@ -871,4 +915,60 @@ fn the_speed_and_pause_keys_play_the_panels_speed_sounds() {
     let _ = speed_sounds(&mut app);
     app.key(&character("p"), unid, true);
     assert_eq!(speed_sounds(&mut app), Vec::<String>::new());
+}
+
+/// The lot's second character switch (0x4d0ef0), reached once the cursor
+/// tool declines the character: `q` (0x4d1014), `s` (0x4d1194) and `v`
+/// (0x4d104b), lowercase only. `t` (0x4d117a, a frames-per-second label)
+/// is left out. Ctrl+S stays the quick save.
+#[test]
+fn q_s_and_v_are_the_lots_quit_shadows_and_version_keys() {
+    let unid = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+    let class = |c: &str, ctrl: bool, repeat: bool| {
+        let shift = c.chars().any(char::is_uppercase);
+        classify_lot_hotkey(&Key::Character(c.into()), unid, ctrl, shift, false, repeat)
+    };
+    assert_eq!(class("q", false, false), Some(LotHotkey::QuitPrompt));
+    assert_eq!(class("s", false, false), Some(LotHotkey::ToggleShadows));
+    assert_eq!(class("v", false, false), Some(LotHotkey::BuildVersion));
+    for c in ["Q", "S", "V", "t", "T"] {
+        assert_eq!(class(c, false, false), None, "{c}");
+    }
+    for c in ["q", "s", "v"] {
+        assert_eq!(class(c, false, true), None, "a held {c}'s repeat");
+    }
+    assert_eq!(class("s", true, false), Some(LotHotkey::QuickSave));
+
+    let (mut app, _) = open_pack_standalone_app();
+    let shadows = |app: &App| app.session.game().unwrap().options().graphics.shadows;
+    let before = shadows(&app);
+    app.key(&Key::Character("s".into()), unid, false);
+    assert_eq!(shadows(&app), !before, "`s` flips the shadows");
+    app.key(&Key::Character("s".into()), unid, false);
+    assert_eq!(shadows(&app), before, "and back");
+
+    app.key(&Key::Character("v".into()), unid, false);
+    assert!(
+        app.session.game().unwrap().has_ui_dialog(),
+        "`v` opens the notice"
+    );
+    let game = app.session.game_mut().unwrap();
+    let _ = game.dialog_confirm_key(DialogKey::Enter);
+    assert!(!game.has_ui_dialog(), "OK closes it");
+
+    app.key(&Key::Character("q".into()), unid, false);
+    assert!(
+        app.session.game().unwrap().has_ui_dialog(),
+        "`q` opens the prompt"
+    );
+}
+
+/// A held Escape's repeats act only while a pie has the keyboard, which
+/// takes them as presses (0x5d678c).
+#[test]
+fn a_held_escapes_repeats_act_only_on_an_open_pie() {
+    assert!(escape_acts(false, false));
+    assert!(escape_acts(false, true));
+    assert!(escape_acts(true, true));
+    assert!(!escape_acts(true, false));
 }

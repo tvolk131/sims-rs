@@ -651,6 +651,12 @@ impl Game {
         {
             consider(us);
         }
+        // A key's press of the simulation dialog comes up on its timer.
+        if !self.auto_answer_held()
+            && let Some(us) = self.hud.key_press_remaining_us(self.clock_us)
+        {
+            consider(us.max(1));
+        }
         // The simulation dialog's 40 s timer presses its button whether or
         // not the window can draw.
         if (!self.coop.is_active_or_starting() || self.coop_runs_auto_answer())
@@ -863,6 +869,19 @@ impl Game {
             && self.marker_cell_drawn != Some(sims_ui::tutorial::cell_at(elapsed))
         {
             self.blink_dirty = true;
+        }
+        // A key's press of the simulation dialog comes up 200 ms on, by
+        // the timer the idle pass pumps before it draws (`0x5248a8`), and
+        // answers the dialog as a press of its button does.
+        if !self.auto_answer_held() && self.take_key_answer() {
+            self.blink_dirty = true;
+            if !self.coop.is_active_or_starting() {
+                self.reconcile_offline_blur_fallback();
+                // The answered tick ran again at once; the time spent
+                // waiting is owed nothing, as after the timer's answer.
+                self.pace.restart();
+                return (0, false);
+            }
         }
         if self.coop.is_active_or_starting() {
             self.dismiss_travel_splash();

@@ -944,6 +944,7 @@ fn an_object_drawn_in_the_moving_pass_is_picked_as_when_it_is_still() {
                 assert_eq!(game.under(point), was, "object {id} at {point:?}");
                 let lot_alone = crate::pick::at(
                     &game.lot,
+                    &game.lot_shape,
                     &game.drawn_camera,
                     &game.canvas,
                     game.lot_depth_slice(),

@@ -641,3 +641,16 @@ fn shown_headline_steps_every_twelve_ticks_and_gates_unselected_visibility() {
     };
     assert_eq!(empty.for_draw(10, Some(10)), None);
 }
+
+/// The `v` notice reads the install's `UIText.iff` `STR# 154` entries 11
+/// and 10 (0x4d104b).
+#[test]
+fn the_build_version_notice_reads_the_installs_misc_strings() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        return;
+    };
+    let install = Install::detect(std::path::Path::new(&root)).expect("the install");
+    let (title, product) = dialog_input::build_version_strings(&install);
+    assert_eq!(title, "Build Version");
+    assert_eq!(product.as_deref(), Some("The Sims Complete Collection"));
+}

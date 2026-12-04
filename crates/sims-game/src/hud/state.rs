@@ -232,6 +232,9 @@ pub struct Hud {
     /// the answer it gives when it runs out.
     pub(super) auto_answer: AutoAnswer,
     pub(super) auto_answer_status: Option<u8>,
+    /// A key's press of the simulation dialog's button, answered when its
+    /// 200 ms timer fires ([`Hud::take_key_answer`]).
+    pub(super) key_press: Option<KeyPress>,
     /// Each non-modal dialog still shown, read at the end of the update
     /// that showed it, while its caller's frame (and so its `$Local`
     /// text) was still there: one queued behind another keeps its text.

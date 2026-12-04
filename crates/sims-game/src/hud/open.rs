@@ -243,6 +243,7 @@ impl Hud {
             shift_held: false,
             auto_answer: AutoAnswer::default(),
             auto_answer_status: None,
+            key_press: None,
             non_modal_read: Vec::new(),
             dialog_context_rev: 0,
             synced_character_names: std::collections::BTreeMap::new(),
@@ -361,6 +362,7 @@ impl Hud {
         self.menu = None;
         self.message = None;
         self.disarm_auto_answer();
+        self.key_press = None;
         self.non_modal_read.clear();
         self.ui_dialog = None;
         self.dialog_state = DialogState::default();

@@ -38,7 +38,11 @@ impl Game {
             return self.leave();
         }
         let pointed_before = self.pointed();
+        let entered_balloon = self.enters_balloon_from_the_lot(point);
         self.pointer = Some(point);
+        if entered_balloon {
+            self.edge_scroll_rem = None;
+        }
         if self.coop_lobby.is_open() {
             let size = [
                 self.view.size[0].max(1) as u32,
@@ -124,6 +128,21 @@ impl Game {
 }
 
 impl Game {
+    /// Whether a move to `point` takes the pointer from the lot proper onto
+    /// an open help balloon over it. The lot view's leave (`0x4d2436`)
+    /// resets its edge scroller (`0x4d5173`) unless the pointer goes to the
+    /// control panel, and the balloon's enter (`0x5dd9e9` → `0x4d24b7`)
+    /// hands the move back to the lot view, which enters its scroll mode
+    /// afresh: in the edge band that ends the follow again (`0x4d53f7`). A
+    /// move from the panel, between balloons or off a balloon does not.
+    fn enters_balloon_from_the_lot(&self, point: [i32; 2]) -> bool {
+        let items = self.hud.items();
+        let on_lot = |at: [i32; 2]| !self.over_panel(at) && !sims_ui::hud::on_balloon(items, at);
+        self.pointer.is_some_and(on_lot)
+            && sims_ui::hud::on_balloon(items, point)
+            && !self.over_panel(point)
+    }
+
     pub(in crate::game) fn pointed_person(&self) -> Option<u16> {
         let object = self.pointed_live()?;
         self.lot.world().objects.get(&object)?.person.as_ref()?;
@@ -320,6 +339,7 @@ impl Game {
         let world = self.lot.world();
         pick::at_over(
             &self.lot,
+            &self.lot_shape,
             &self.drawn_camera,
             &self.canvas,
             self.lot_depth_slice(),

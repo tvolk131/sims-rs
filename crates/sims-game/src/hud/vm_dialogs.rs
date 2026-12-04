@@ -160,6 +160,7 @@ impl Hud {
         self.covered_dialog_rect = None;
         self.message = None;
         self.disarm_auto_answer();
+        self.key_press = None;
         if self.ui_dialog.is_none() {
             self.dialog = None;
             self.dialog_state = DialogState::default();
@@ -254,6 +255,7 @@ impl Hud {
         };
         if candidates.is_empty() {
             self.disarm_auto_answer();
+            self.key_press = None;
             self.remember_anchored_dialog();
             if self.message.take().is_some() && self.ui_dialog.is_none() {
                 self.dialog = None;
@@ -352,6 +354,7 @@ impl Hud {
             }
         }
         self.disarm_auto_answer();
+        self.key_press = None;
         self.remember_anchored_dialog();
         if self.message.take().is_some() && self.ui_dialog.is_none() {
             self.dialog = None;
@@ -418,6 +421,8 @@ impl Hud {
             };
             self.start_dialog_fade();
         }
+        // A key's press belonged to the widget this one replaces.
+        self.key_press = None;
         self.auto_answer_status = dialog_timer::auto_answer_status(&key.1, m.presentation.anchored);
         match self.auto_answer_status {
             Some(_) => self.auto_answer.arm(self.last_clock_us),

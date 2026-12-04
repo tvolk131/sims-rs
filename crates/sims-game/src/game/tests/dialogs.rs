@@ -1285,7 +1285,16 @@ fn space_presses_the_only_button_of_a_simulation_dialog() {
         game.hud
             .show_message(message, (caller, [0, 0, 2, 0, 0, kind, 0, flags]));
     };
-    let space = |game: &mut Game| game.hud.confirm_key(DialogKey::Char(' '));
+    // A simulation dialog's key presses its button, which answers when it
+    // comes up 200 ms on (`0x5248a8`); a UI dialog's answers at once.
+    let key = |game: &mut Game, key: DialogKey| {
+        if let Some(command) = game.hud.confirm_key(key) {
+            return Some(command);
+        }
+        game.hud.arm_key_press(0);
+        game.hud.take_key_answer(crate::hud::KEY_PRESS_US)
+    };
+    let space = |game: &mut Game| key(game, DialogKey::Char(' '));
     let first = Some(Command::AnswerDialog { caller, button: 0 });
 
     // Kind 0 (and 4): one button, which Space presses.
@@ -1297,7 +1306,7 @@ fn space_presses_the_only_button_of_a_simulation_dialog() {
         let buttons = buttons.into_iter().map(str::to_owned).collect();
         show(&mut game, Message::confirm("", "Two", buttons), kind, true);
         assert_eq!(space(&mut game), None, "kind {kind}");
-        assert_eq!(game.hud.confirm_key(DialogKey::Enter), first, "kind {kind}");
+        assert_eq!(key(&mut game, DialogKey::Enter), first, "kind {kind}");
     }
 
     // Kind 3: one button, but the field has the focus and takes the Space.
@@ -1322,4 +1331,75 @@ fn space_presses_the_only_button_of_a_simulation_dialog() {
     // A non-modal dialog takes no key but its field's.
     show(&mut game, Message::notice("", "One", "OK"), 0, false);
     assert_eq!(space(&mut game), None);
+}
+
+/// A key's press belongs to the widget it was taken on: when that dialog
+/// goes (answered, shown anew, restored away) nothing comes up to answer
+/// the next one, even the same caller's same prompt. And the press's
+/// timer replaces the widget's 40 s one (`0x5daf06` sets the window's
+/// timer anew), so a key in the auto-answer's last 200 ms answers with
+/// its own button.
+#[test]
+fn a_keys_press_goes_with_its_dialog_and_replaces_the_auto_answer() {
+    use crate::hud::{DialogKey, KEY_PRESS_US};
+    use sims_ui::command::Command;
+    use sims_ui::dialog::Message;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    let caller = game.lot.world().people[0];
+    let show = |game: &mut Game, kind: u8| {
+        let mut message = match kind {
+            0 => Message::notice("", "One", "OK"),
+            _ => Message::confirm("", "Two", vec!["Yes".to_owned(), "No".to_owned()]),
+        };
+        message.caller = caller;
+        message.presentation.modal = true;
+        game.hud
+            .show_message(message, (caller, [0, 0, 2, 0, 0, kind, 0, 0]));
+    };
+    let press = |game: &mut Game| {
+        assert_eq!(game.hud.confirm_key(DialogKey::Enter), None);
+        assert!(game.hud.arm_key_press(0));
+        assert!(game.hud.key_press_pending());
+    };
+
+    // Answered, and the same caller asks the same again.
+    show(&mut game, 0);
+    press(&mut game);
+    game.hud.clear_vm_dialog();
+    show(&mut game, 0);
+    assert!(!game.hud.key_press_pending());
+    assert_eq!(game.hud.take_key_answer(KEY_PRESS_US), None);
+    // Shown anew without closing: a new widget.
+    press(&mut game);
+    show(&mut game, 0);
+    assert_eq!(game.hud.take_key_answer(KEY_PRESS_US), None);
+    // Restored away.
+    press(&mut game);
+    game.hud.forget();
+    show(&mut game, 0);
+    assert_eq!(game.hud.take_key_answer(KEY_PRESS_US), None);
+    game.hud.clear_vm_dialog();
+
+    // Yes/No: the timer would answer No (the last button); Enter's Yes
+    // taken late in its 40 s stops it.
+    show(&mut game, 1);
+    assert!(game.hud.auto_answer_running());
+    press(&mut game);
+    assert!(!game.hud.auto_answer_running());
+    assert_eq!(game.hud.take_auto_answer(u64::MAX / 2), None);
+    assert_eq!(
+        game.hud.take_key_answer(KEY_PRESS_US),
+        Some(Command::AnswerDialog { caller, button: 0 })
+    );
+    // An answer that was not sent (a co-op host's queue full) starts the
+    // timer again, with the button it would press.
+    game.hud.restart_auto_answer(caller);
+    assert!(game.hud.auto_answer_running());
+    assert_eq!(
+        game.hud.take_auto_answer(u64::MAX / 2),
+        Some((caller, 3, true))
+    );
 }
