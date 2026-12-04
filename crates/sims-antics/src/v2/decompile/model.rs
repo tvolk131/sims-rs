@@ -62,11 +62,25 @@ pub(super) struct TreeModel {
     /// [`Plan::copy_tails`] swaps it in. The shorter spelling is written first
     /// ([`swap_tails`]).
     pub(super) other_tails: Option<Box<(OrderedLift, Option<OrderedLift>)>>,
-    /// Whether the idiomatic body runs as a Sim acting on this object (`(sim: Sim)`).
+    /// Whether the idiomatic body runs as a Sim acting on this object (`(sim: Sim)`), by
+    /// what its operands prefer ([`prefers_sim_context`]).
     pub(super) sim_ctx: bool,
+    /// The context every tree that calls this one runs in, when only private trees call it
+    /// and they agree ([`contexts_from_callers`], behavioral mode only): the tree runs with
+    /// its caller's `me`, so this is the context it is written in when it is not
+    /// `context = inherit` ([`TreeModel::own_sim`]).
+    pub(super) caller_sim: Option<bool>,
     pub(super) lifecycle: Option<Lifecycle>,
     /// Why the tree cannot be written at all (unsupported header).
     pub(super) omitted: Option<String>,
+}
+
+impl TreeModel {
+    /// The context the tree is written in when it is not `context = inherit`: its callers'
+    /// ([`Self::caller_sim`]) when they agree, else the one its operands prefer.
+    pub(super) fn own_sim(&self) -> bool {
+        self.caller_sim.unwrap_or(self.sim_ctx)
+    }
 }
 
 /// Swaps `t`'s structured lift for its other branch order, if it has one.
@@ -454,6 +468,7 @@ impl Model {
                 other_order: None,
                 other_tails: None,
                 sim_ctx: false,
+                caller_sim: None,
                 lifecycle: lifecycle.get(&c.id).copied(),
                 omitted: None,
                 original,
@@ -801,6 +816,20 @@ impl Model {
         } else {
             (BTreeMap::new(), BTreeMap::new(), None)
         };
+        // Behavioral mode only: strict mode's inherit trial (`try_drop_callee_inherit`)
+        // proves some callers only once their calls into a callee of the other context go
+        // raw, which a callee in its callers' context never makes them.
+        if behavioral
+            && let Some(entries) = entry_tree_refs(
+                iff,
+                &trees,
+                (primary_init, primary_main),
+                &variants,
+                &options.library_private_callers,
+            )
+        {
+            contexts_from_callers(&mut trees, &entries);
+        }
         let strings = strings_models(iff, &trees);
         let entry_trees = if behavioral {
             entry_trees(
@@ -858,6 +887,86 @@ impl Model {
     }
 }
 
+/// Sets [`TreeModel::caller_sim`] on each private tree that only other private trees call,
+/// when its callers agree on a context: a tree runs with its caller's `me`, so a tree only
+/// object trees call runs as the object, and one only Sim trees call runs as the Sim,
+/// whichever its operands prefer ([`prefers_sim_context`]). A caller counts in its own
+/// [`TreeModel::own_sim`] context, so a chain of such trees takes the context of the tree at
+/// its top.
+///
+/// The callers are read from the original nodes, so a caller written all raw counts too.
+/// Only the nodes node 0 reaches count (a dead node never runs), except in an indexed tree
+/// (kind 4), which a call may enter at any node, and in a tree whose reached nodes branch
+/// out of it (`split_dead_nodes` refuses it): there every node counts.
+///
+/// A tree is decided once all its callers are: a caller with no structured body (its context
+/// is not known) leaves the tree in the context its operands prefer. So does a call cycle:
+/// its trees wait on each other and are never decided, nor are the trees only they call. A
+/// cycle through a tree that is decided from the start (an entry, say) is no such cycle.
+///
+/// A tree something else may run is left out: `entries` (the interactions, the object's own
+/// slots, the library's known calls and the trees named by string), a lifecycle tree, and a
+/// variant's init/main (in `entries`). So is a tree whose callers differ (it is written
+/// `context = inherit`, or in the context its operands prefer) or that no tree calls.
+///
+/// The context is only how the tree is written (`(sim: Sim)` and what `self` names): the
+/// nodes it builds are the same, so the check proves the same tree either way.
+fn contexts_from_callers(trees: &mut [TreeModel], entries: &BTreeSet<u16>) {
+    let index: BTreeMap<u16, usize> = trees.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let mut callers: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); trees.len()];
+    for (i, t) in trees.iter().enumerate() {
+        // Only the nodes a call may run: from node 0, or any node of an indexed tree.
+        let all = &t.original.instructions;
+        let live = if t.original.kind == 4 {
+            None
+        } else {
+            crate::node_order::split_dead_nodes(all).map(|(live, _)| live)
+        };
+        for ins in live.as_deref().unwrap_or(all) {
+            if ins.opcode != t.id
+                && let Some(&callee) = index.get(&ins.opcode)
+            {
+                callers[callee].insert(i);
+            }
+        }
+    }
+    // The context each decided tree runs in (`None`: not known), and which trees are decided.
+    let mut context: Vec<Option<bool>> = trees
+        .iter()
+        .map(|t| t.body.is_some().then_some(t.sim_ctx))
+        .collect();
+    let mut decided: Vec<bool> = trees
+        .iter()
+        .zip(&callers)
+        .map(|(t, from)| {
+            t.body.is_none()
+                || t.lifecycle.is_some()
+                || t.omitted.is_some()
+                || entries.contains(&t.id)
+                || from.is_empty()
+        })
+        .collect();
+    // Each pass decides at least one more tree, or stops.
+    loop {
+        let mut progress = false;
+        for i in 0..trees.len() {
+            if decided[i] || !callers[i].iter().all(|&c| decided[c]) {
+                continue;
+            }
+            let mut contexts = callers[i].iter().map(|&c| context[c]);
+            let first = contexts.next().flatten();
+            let agreed = first.filter(|&f| contexts.all(|c| c == Some(f)));
+            trees[i].caller_sim = agreed;
+            context[i] = Some(trees[i].own_sim());
+            decided[i] = true;
+            progress = true;
+        }
+        if !progress {
+            break;
+        }
+    }
+}
+
 /// [`Model::entry_trees`]: `None` unless every `TTAB` and `OBJf` parses and both libraries
 /// were audited, completely, for the private trees they call.
 fn entry_trees(
@@ -870,6 +979,19 @@ fn entry_trees(
     if !library.globals_audited || !library.semiglobal_audited || library.incomplete {
         return None;
     }
+    entry_tree_refs(iff, trees, (init, main), variants, library)
+}
+
+/// The trees [`entry_trees`] names, from what this file and the library audit show, however
+/// complete the audit is: `None` when a `TTAB`, `OBJf`, `STR#` or the callback slots do not
+/// parse.
+fn entry_tree_refs(
+    iff: &Iff,
+    trees: &[TreeModel],
+    (init, main): (u16, u16),
+    variants: &[VariantModel],
+    library: &LibraryPrivateCallers,
+) -> Option<BTreeSet<u16>> {
     let mut out: BTreeSet<u16> = BTreeSet::from([init, main]);
     for v in variants {
         out.extend([v.init, v.main]);

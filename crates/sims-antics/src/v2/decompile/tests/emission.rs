@@ -473,3 +473,22 @@ fn lint_spellings_rewrite_both_question_mark_shapes_to_the_same_bytes() {
     };
     assert_eq!(bytes(text), bytes(&rewritten));
 }
+
+/// `steps_stack_obj` (v2.32): a string literal's text, a `//` or a brace inside one, and the
+/// statements of a `raw { }` block are not steps; the step after them is.
+#[test]
+fn the_cursor_step_scan_skips_strings_comments_and_raw_blocks() {
+    let step = "SetToNext::part().step(&mut stack_obj);";
+    let before = [
+        r#"        log("a \" make_new_character( // { raw {");"#,
+        r#"        let s = "}"; // .spawn_into_stack()"#,
+        "        raw {",
+        r#"            expr(temp[0] := 1); // "{"#,
+        "            find_best_object(1);",
+        "        }",
+    ]
+    .join("\n");
+    assert!(!steps_stack_obj(&before), "{before}");
+    let with_step = format!("{before}\n        {step}\n");
+    assert!(steps_stack_obj(&with_step), "{with_step}");
+}

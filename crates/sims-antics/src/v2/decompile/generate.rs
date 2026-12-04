@@ -59,6 +59,8 @@ impl Model {
         let mut layout_kept = BTreeSet::new();
         let mut named_plain = BTreeSet::new();
         let mut saves_dropped = BTreeSet::new();
+        let mut stack_for = BTreeSet::new();
+        let mut stack_for_clash = BTreeSet::new();
         let mut literal_compares = BTreeSet::new();
         let mut object_locals = BTreeMap::new();
         let mut refused = BTreeMap::new();
@@ -499,6 +501,7 @@ impl Model {
                         local_read: std::cell::Cell::new(false),
                         local_write: std::cell::Cell::new(false),
                         stack_moves: sim && assigns_stack_obj(body),
+                        stack_for: false,
                         cur: std::cell::Cell::new(OUTSIDE_STMTS),
                         refused: std::cell::RefCell::new(BTreeSet::new()),
                         pads_omitted: std::cell::RefCell::new(BTreeSet::new()),
@@ -542,6 +545,9 @@ impl Model {
                     }
                     if tr.literal_compare.get() {
                         literal_compares.insert(t.id);
+                    }
+                    if tr.stack_for {
+                        stack_for.insert(t.id);
                     }
                     if tr.extras.get() {
                         extras.insert(t.id);
@@ -919,6 +925,9 @@ impl Model {
                     layout_kept.insert(rec.id);
                 }
             }
+            if stack_for.contains(&rec.id) && steps_stack_obj(&text) {
+                stack_for_clash.insert(rec.id);
+            }
             tree_texts.insert(rec.id, text);
             tree_ranges.push((rec.id, start, end + added_here));
             raw_counts.insert(rec.id, rec.raw_count);
@@ -1013,6 +1022,7 @@ impl Model {
             layout_kept,
             named_plain,
             saves_dropped,
+            stack_for_clash,
             literal_compares,
             object_locals,
             variant_lines,

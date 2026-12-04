@@ -383,8 +383,10 @@ impl Translator<'_> {
             [init, w, ..] => bare(init, w),
             _ => None,
         }?;
-        // The zero-local form is v2 PR F's: a tree that does not prove keeps it raw.
-        if stack_cursor && !self.extra() {
+        // The zero-local form is v2 PR F's: a tree that does not prove keeps it raw. In a
+        // tree that also steps `stack_obj` itself, v2 runs the loop on a local of its own
+        // (`explicit_stack_obj`), not the original's nodes ([`Plan::no_stack_for`]).
+        if stack_cursor && (!self.extra() || self.plan.no_stack_for.contains(&self.tree.id)) {
             return None;
         }
         let used = head + usize::from(restores);
@@ -434,6 +436,7 @@ impl Translator<'_> {
         if head == 2 && restores {
             self.hoisted_used += 1;
         }
+        self.stack_for |= stack_cursor;
         self.record(id, start, out);
         Some(used)
     }

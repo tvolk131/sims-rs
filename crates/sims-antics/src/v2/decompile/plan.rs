@@ -55,6 +55,9 @@ pub(super) struct Plan {
     /// Inherit trees [`Self::drop_inherit`] took out: a new order or context tries them
     /// again, as it does the extras, unless [`Self::inherit_blocked`] keeps them out.
     pub(super) inherit_dropped: BTreeSet<u16>,
+    /// Trees whose `for` loops over the lot are not written on `stack_obj` (the zero-local
+    /// form), since the tree also steps `stack_obj` itself ([`Self::no_stack_for`]).
+    pub(super) no_stack_for: BTreeSet<u16>,
     /// Trees [`try_drop_callee_inherit`] fixed in their own context: neither
     /// [`Self::reset_tree`] nor [`Self::retry_extras`] gives `context = inherit` back to them.
     pub(super) inherit_blocked: BTreeSet<u16>,
@@ -189,10 +192,12 @@ impl Plan {
             .map(|t| t.id)
             .collect();
         // A private tree called from a tree of the other context (by the contexts the
-        // trees prefer), or from an inherit tree (which, lowered in both contexts, calls
-        // only inherit trees); never a lifecycle tree or a variant's init/main. A tree whose
-        // body depends on the context fails to compile as inherit and drops back to its own
-        // context (`drop_inherit`), keeping its other extras.
+        // trees' operands prefer, or by the contexts they are written in, which follow
+        // their callers' where those agree: `TreeModel::own_sim`), or from an inherit tree
+        // (which, lowered in both contexts, calls only inherit trees); never a lifecycle tree
+        // or a variant's init/main. A tree whose body depends on the context fails to
+        // compile as inherit and drops back to the context it is written in
+        // (`drop_inherit`), keeping its other extras.
         let mut inherit = BTreeSet::new();
         loop {
             let before = inherit.len();
@@ -204,7 +209,9 @@ impl Plan {
                 walk_stmts(body, &mut |s| {
                     if let Some((id, _)) = stmt_call(s)
                         && let Some(callee) = model.tree(id)
-                        && (caller_inherits || callee.sim_ctx != caller.sim_ctx)
+                        && (caller_inherits
+                            || callee.sim_ctx != caller.sim_ctx
+                            || callee.own_sim() != caller.own_sim())
                         && callee.body.is_some()
                         && callee.lifecycle.is_none()
                         && !model.variants.iter().any(|v| v.init == id || v.main == id)
@@ -229,6 +236,7 @@ impl Plan {
             raw_bcons_numbered: BTreeSet::new(),
             inherit,
             inherit_dropped: BTreeSet::new(),
+            no_stack_for: BTreeSet::new(),
             inherit_blocked: BTreeSet::new(),
             swapped: BTreeMap::new(),
             locals: BTreeMap::new(),
@@ -556,6 +564,7 @@ impl Plan {
             inherit,
             inherit_dropped,
             inherit_blocked,
+            no_stack_for,
             swapped,
             locals,
             unmerged,
@@ -616,6 +625,20 @@ impl Plan {
         sync_set(raw_local_writes, &snapshot.raw_local_writes, id);
         sync_map(restored, &snapshot.restored, id);
         sync_set(keep_pads, &snapshot.keep_pads, id);
+        sync_set(no_stack_for, &snapshot.no_stack_for, id);
+    }
+
+    /// Stops writing `for` loops over the lot on `stack_obj` in the trees whose last round
+    /// did so while also stepping `stack_obj` itself ([`Generated::stack_for_clash`]). v2
+    /// gives such a tree's `for` loop a cursor local of its own (`explicit_stack_obj`), so it
+    /// would never build the original's loop on the stack object. `false` when there were
+    /// none new.
+    pub(super) fn no_stack_for(&mut self, generated: &Generated) -> bool {
+        let mut changed = false;
+        for &id in &generated.stack_for_clash {
+            changed |= self.no_stack_for.insert(id);
+        }
+        changed
     }
 
     /// Gives tree `id` its extras, inherit included (unless blocked), another try.
@@ -816,7 +839,7 @@ impl Plan {
 
     /// Whether the tree is written with `(sim: Sim)` this round.
     pub(super) fn sim(&self, t: &TreeModel) -> bool {
-        t.sim_ctx && self.level(t) == Level::Idiomatic && !self.inherits(t)
+        t.own_sim() && self.level(t) == Level::Idiomatic && !self.inherits(t)
     }
 
     /// Tries tree `id`'s other branch order at its current level, once per level: node
@@ -870,7 +893,7 @@ impl Plan {
             return false;
         };
         let next = match self.level(t) {
-            Level::Idiomatic if t.sim_ctx => {
+            Level::Idiomatic if t.own_sim() => {
                 // The extra idioms get another try in the object's context.
                 self.retry_extras(id);
                 Level::IdiomaticObject
