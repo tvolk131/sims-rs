@@ -428,6 +428,9 @@ impl Translator<'_> {
                 }
                 Some(format!("stop_all_sounds({target})"))
             }
+            PrimitiveCall::GetDirectionTo { dst, flags, from } => {
+                self.direction(dst, *flags, from.as_ref())
+            }
             PrimitiveCall::RemoveObject { target, flags } => {
                 let mine = if self.sim { 1 } else { 0 };
                 if *target != mine {
@@ -440,6 +443,44 @@ impl Translator<'_> {
                 })
             }
             other => self.builtin(other),
+        }
+    }
+
+    /// Get Direction To as `place = direction_to(stack_obj)` (from the running object, the
+    /// node's default) or `place = direction_from(from, stack_obj)`. v2 measures straight into
+    /// `place` when it is a local, a parameter, a temp or an attribute of the running object,
+    /// so only those are written. A global `from` stays raw: v2 refuses global 34 (the node
+    /// stores into it when it names the object by it), and another global's spelling may be
+    /// typed.
+    fn direction(&self, dst: &OperandRef, flags: u8, from: Option<&OperandRef>) -> Option<String> {
+        let OperandRef::Direct(Operand { scope, index }) = dst else {
+            return None;
+        };
+        let word = matches!(scope, 0 | 9 | 25) || (*scope == 8 && (0..8).contains(index));
+        if !word
+            || !self.wave3()
+            || self
+                .model
+                .trees
+                .iter()
+                .any(|t| matches!(t.ident.as_str(), "direction_to" | "direction_from"))
+        {
+            return None;
+        }
+        let place = self.lvalue(dst)?;
+        // Not in a `for` loop over the stack object: there a call on the cursor binding is
+        // lowered as a move.
+        if self.cursor.is_some() {
+            return None;
+        }
+        let target = "stack_obj";
+        match (flags, from) {
+            (0, None) => Some(format!("{place} = direction_to({target})")),
+            (1, Some(f)) => {
+                let from = self.measure_from(f)?;
+                Some(format!("{place} = direction_from({from}, {target})"))
+            }
+            _ => None,
         }
     }
 

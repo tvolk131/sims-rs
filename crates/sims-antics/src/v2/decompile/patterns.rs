@@ -109,8 +109,9 @@ impl Translator<'_> {
         let PrimitiveCall::GetDistanceTo { temp, flags, from } = unpadded(prim) else {
             return None;
         };
-        let from = match (flags, from) {
-            (0, None) => None,
+        // `id_word`: the `from` is an `i16` word holding an object's ID, not a handle.
+        let (from, id_word) = match (flags, from) {
+            (0, None) => (None, false),
             (1, Some(from)) => {
                 if used > 1
                     && matches!(from, OperandRef::Direct(o) if matches!(o.scope, 4 | 10 | 16))
@@ -118,41 +119,78 @@ impl Translator<'_> {
                     // With a move, v2 reads a stack-relative 'from' before changing stack_obj.
                     return None;
                 }
-                Some(self.distance_handle(from)?)
+                match self.distance_handle(from) {
+                    Some(handle) => (Some(handle), false),
+                    None => (Some(self.measure_from(from)?), true),
+                }
             }
             _ => return None,
         };
+        let mut chain = format!("Distance::to({target})");
+        if let Some(f) = &from {
+            chain.push_str(&format!(".from({f})"));
+        }
+        if *temp != 0 {
+            chain.push_str(&format!(".temp({temp})"));
+        }
         let call = if from.is_none() && *temp == 0 {
             format!("distance_to({target})")
         } else {
-            let mut chain = format!("Distance::to({target})");
-            if let Some(f) = from {
-                chain.push_str(&format!(".from({f})"));
-            }
-            if *temp != 0 {
-                chain.push_str(&format!(".temp({temp})"));
-            }
             format!("{chain}.get()")
         };
-        if let [
-            Stmt::Assign {
-                lhs,
-                op: AssignOp::Set,
-                rhs,
-                ..
-            },
-            ..,
-        ] = tail
-            && is_operand(rhs, 8, i16::from(*temp))
+        let store = match tail {
+            [
+                Stmt::Assign {
+                    lhs,
+                    op: AssignOp::Set,
+                    rhs,
+                    ..
+                },
+                ..,
+            ] if is_operand(rhs, 8, i16::from(*temp)) => Some(lhs),
+            _ => None,
+        };
+        if let Some(lhs) = store
             && let Some(lhs) = self.lvalue(lhs)
         {
-            return Some((used + 1, format!("{lhs} = {call};")));
+            // From an ID word the measure goes straight into the place (`.into(&mut place)`
+            // stores `temp[N]` there, as the node and the store do). The value form copies it
+            // through a new frame word first, which a tree with every local in use has no
+            // room for (the same holds for a handle, whose spelling predates this one).
+            if id_word && lhs != format!("temp[{temp}]") {
+                return Some((used + 1, format!("{chain}.into(&mut {lhs});")));
+            }
+            if !id_word {
+                return Some((used + 1, format!("{lhs} = {call};")));
+            }
+        }
+        // From an ID word only where frame storage is not compared: in strict mode the value's
+        // copy through a frame word, which lowering keeps where a tree's locals are declared by
+        // slot, is compared, so the spelling rarely builds the same bytes there and costs the
+        // tree a ladder step when it does not.
+        // Nor where the next statement stores the value into a place not yet spelled (a frame
+        // word before the lift reads them in place): the value form's copy would need a frame
+        // word the tree may not have, and a failed build there costs the tree every frame word
+        // it reads by number.
+        if id_word && (!self.model.behavioral || store.is_some()) {
+            return None;
         }
         // Lowering can eliminate the resulting temp-to-itself store before an Expression.
         Some((used, format!("temp[{temp}] = {call};")))
     }
 
-    fn distance_handle(&self, operand: &OperandRef) -> Option<String> {
+    /// The `from` of a measure (Get Distance To, Get Direction To): an object handle, or an
+    /// `i16` word of the frame or of this object holding an object's ID (a temp, a parameter,
+    /// a frame word, an attribute or an object data word). A global stays raw: Get Direction
+    /// To stores into global 34 when it names the object by it.
+    pub(super) fn measure_from(&self, operand: &OperandRef) -> Option<String> {
+        self.distance_handle(operand).or_else(|| match operand {
+            OperandRef::Direct(o) if matches!(o.scope, 0 | 3 | 8 | 9 | 25) => self.rvalue(operand),
+            _ => None,
+        })
+    }
+
+    pub(super) fn distance_handle(&self, operand: &OperandRef) -> Option<String> {
         let OperandRef::Direct(o) = operand else {
             return None;
         };

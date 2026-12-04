@@ -96,6 +96,8 @@ fn counter_only_read(air: &str, cell: &str) -> bool {
         "flag_set",
         "flag_clear",
         "sqrt",
+        // A measure's `from:` operand (Get Direction To, Get Distance To) is only read.
+        "from:",
     ];
     air.match_indices(cell).all(|(at, _)| {
         // A longer name that merely contains `cell` (`__v_i_10` for `__v_i_1`) is not a use.

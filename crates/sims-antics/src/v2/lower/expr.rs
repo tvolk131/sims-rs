@@ -1057,6 +1057,9 @@ impl<'a> TreeLowerer<'a> {
                     {
                         return self.lower_distance_to(args, *span);
                     }
+                    if let Some((name, call_span, call_args)) = self.direction_call(expr)? {
+                        return self.lower_direction_value(name, call_args, call_span);
+                    }
                     let is_random_mut_pair = fname == "random"
                         && matches!(args.as_slice(), [first, _] if matches!(first.value, V2Expr::MutRef { .. }));
                     if fname == "random"
@@ -1535,7 +1538,7 @@ impl<'a> TreeLowerer<'a> {
         // write anything gets a copy of the target first.
         // That includes `stack_obj` itself, which a `from` that moves and restores the stack
         // object (a nested `distance_to`) leaves pointing elsewhere.
-        if from_arg.is_some_and(|a| !self.is_pure_single_operand(&a.value)) {
+        if from_arg.is_some_and(|a| !self.pure_measure_operand(&a.value)) {
             target = self.snapshot_operand(target, "dist_target");
         }
         let mut from = match from_arg {
@@ -1603,11 +1606,18 @@ impl<'a> TreeLowerer<'a> {
 
     pub(super) fn lower_distance_handle(&mut self, key: &str, arg: &CallArg) -> Result<String> {
         let (air, ty) = self.lower_value_expr(&arg.value)?;
-        if !ty.is_object_handle() {
+        // The node reads its `from` operand as an object ID: an `i16` word holding one is as
+        // good as a handle.
+        if !ty.is_object_handle() && !(key == "from" && i16_like(&ty)) {
+            let what = if key == "from" {
+                "an object or an i16 object ID"
+            } else {
+                "an object"
+            };
             return Err(Error::at(
                 arg.span,
                 format!(
-                    "distance_to {key} must be an object, found '{}'",
+                    "distance_to {key} must be {what}, found '{}'",
                     self.env.display_value_type(&ty)
                 ),
             ));
