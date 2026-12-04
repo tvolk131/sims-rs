@@ -68,6 +68,7 @@ fn a_clip_binds_only_a_motion_whose_bone_the_skeleton_has() {
                 tracks: Vec::new(),
                 channels: vec![sims_content::Channel {
                     bone: motion.into(),
+                    frames: 4,
                     translation: None,
                     rotation: None,
                 }],

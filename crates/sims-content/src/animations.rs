@@ -79,7 +79,14 @@ fn registry_read_order(
 }
 
 /// What the animator reads of one clip.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Two clips are equal when they hold the same data. Of a motion's own
+/// frame count ([`Channel::frames`]), that takes only the root motion's
+/// ([`Clip::root`]), since nothing else reads one. Two definitions of a clip
+/// that differ only in another motion's count play alike, so the library's
+/// choice between definitions ([`Animations::clip`]) treats them as one,
+/// as it did before the count was kept.
+#[derive(Debug, Clone, Eq)]
 pub struct Clip {
     /// The clip's name, as the file spells it.
     pub name: String,
@@ -112,7 +119,49 @@ pub struct Clip {
     pub samples: [u32; 2],
 }
 
+impl PartialEq for Clip {
+    fn eq(&self, other: &Self) -> bool {
+        let Clip {
+            name,
+            skill,
+            duration,
+            distance,
+            moving,
+            frames,
+            motions,
+            tracks,
+            channels,
+            samples,
+        } = self;
+        let alike = |a: &Channel, b: &Channel| {
+            a.bone == b.bone && a.translation == b.translation && a.rotation == b.rotation
+        };
+        *name == other.name
+            && *skill == other.skill
+            && *duration == other.duration
+            && *distance == other.distance
+            && *moving == other.moving
+            && *frames == other.frames
+            && *motions == other.motions
+            && *tracks == other.tracks
+            && *samples == other.samples
+            && channels.len() == other.channels.len()
+            && channels
+                .iter()
+                .zip(&other.channels)
+                .all(|(a, b)| alike(a, b))
+            && self.root().map(|c| c.frames) == other.root().map(|c| c.frames)
+    }
+}
+
 impl Clip {
+    /// The motion the root displacement reads: the first whose bone is
+    /// named exactly `ROOT` (0x597832 compares each name with the string at
+    /// 0x6c45b4 by 0x431726).
+    pub fn root(&self) -> Option<&Channel> {
+        self.channels.iter().find(|channel| channel.bone == "ROOT")
+    }
+
     /// Whether a layer playing this clip on `skeleton` binds a motion
     /// (layer +8, 1.91 0x597b41..0x597bb4).
     ///
@@ -139,6 +188,10 @@ impl Clip {
 pub struct Channel {
     /// The bone the motion moves.
     pub bone: String,
+    /// The motion's own frame count (motion +0x14). The root displacement
+    /// reads the position at this less 1 (0x588efb, 0x596b60); the clip's
+    /// [`Clip::frames`] is only its first motion's.
+    pub frames: u32,
     /// The index of the motion's first position, if it has positions.
     pub translation: Option<u32>,
     /// The index of the motion's first rotation, if it has rotations.
@@ -651,6 +704,7 @@ impl Animations {
                                 .iter()
                                 .map(|m| Channel {
                                     bone: m.bone.clone(),
+                                    frames: m.frames,
                                     translation: m.translation,
                                     rotation: m.rotation,
                                 })
@@ -1274,6 +1328,7 @@ mod tests {
         assert_eq!(skeleton.bone("head"), None);
         let channel = |bone: &str| Channel {
             bone: bone.into(),
+            frames: 1,
             translation: None,
             rotation: Some(0),
         };
@@ -1563,5 +1618,57 @@ mod tests {
             .or_default()
             .insert(vec![1, 2, 3], vec!["GameData/Animation/two.cfp".into()]);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn only_the_first_root_motions_frame_count_tells_two_clips_apart() {
+        let channel = |bone: &str, frames| Channel {
+            bone: bone.into(),
+            frames,
+            translation: Some(0),
+            rotation: Some(0),
+        };
+        let with = |channels: Vec<Channel>| Clip {
+            motions: channels.len(),
+            channels,
+            ..clip(1)
+        };
+        let roots = |first, second| {
+            with(vec![
+                channel("PELVIS", 9),
+                channel("ROOT", first),
+                channel("root", 9),
+                channel("ROOT", second),
+            ])
+        };
+        assert_eq!(roots(4, 6), roots(4, 6));
+        assert_ne!(roots(4, 6), roots(5, 6));
+        // Another motion's count is not read: not the pelvis's, not a
+        // lower-case root's, not a second root's.
+        let mut other = roots(4, 7);
+        other.channels[0].frames = 3;
+        other.channels[2].frames = 3;
+        assert_eq!(roots(4, 6), other);
+        // The rest of a motion still counts.
+        let mut moved = roots(4, 6);
+        moved.channels[0].translation = None;
+        assert_ne!(roots(4, 6), moved);
+        // So two definitions with no reading order are one clip when only
+        // the second root's count differs, and are refused when the first's
+        // does.
+        let twin = "ExpansionPack7/Animations/a2o-clip.cmx.bcf";
+        let pack7 = "ExpansionPack7/ExpansionPack7.far/Animations\\a2o-clip.cmx.bcf";
+        let unordered = |a: Clip, b: Clip| {
+            let mut animations = Animations::default();
+            animations.insert_samples("xskill-a2o-clip");
+            animations.insert(twin, a);
+            animations.insert(pack7, b);
+            animations.read_order = Arc::default();
+            animations.rebuild_resolved();
+            duration(&animations)
+        };
+        assert_eq!(unordered(roots(4, 6), roots(4, 7)), Ok(1));
+        let refused = unordered(roots(4, 6), roots(5, 6)).unwrap_err();
+        assert!(refused.contains("defined differently"), "{refused}");
     }
 }

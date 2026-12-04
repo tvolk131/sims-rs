@@ -72,6 +72,7 @@ fn root_clip(fx: &mut Fixture, selection: usize, root: [f32; 3]) {
             tracks: Vec::new(),
             channels: vec![Channel {
                 bone: "ROOT".into(),
+                frames: 4,
                 translation: Some(0),
                 rotation: None,
             }],
@@ -225,22 +226,77 @@ fn a_sidestep_nearer_than_1_is_weighted_by_its_share_of_the_clip() {
     assert_eq!(weight.to_bits(), f32::INFINITY.to_bits());
 }
 
-#[test]
-fn a_root_motion_that_is_not_the_clips_first_fails_loudly() {
+/// A sidestep 1 east with clip 15's root motion (see [`root_clip`]: its
+/// last position, (0.5, 0.25), is position 3 of 4) changed by `edit`.
+fn sidestep_with(edit: impl FnOnce(&mut Clip)) -> Result<Fixture, String> {
     let mut fx = walking_to(0, [1.0, 0.0], 2.0);
     root_clip(&mut fx, 15, [0.5, 0.25, 0.0]);
     let mut clip = fx.program.animations.clip("test-side-15").unwrap().clone();
-    clip.channels.insert(
-        0,
-        Channel {
-            bone: "PELVIS".into(),
-            translation: None,
-            rotation: None,
-        },
-    );
+    edit(&mut clip);
     fx.program.animations.insert("walk.far", clip);
-    let fault = tick(&mut fx).unwrap_err().to_string();
-    assert!(fault.contains("0x596b60"), "{fault}");
+    tick(&mut fx).map_err(|fault| fault.to_string())?;
+    Ok(fx)
+}
+
+/// Where a sidestep 1 east (see [`sidestep_with`]) leaves the destination.
+fn destination(fx: &Fixture) -> [u32; 3] {
+    bits(fx.world.animators[&SIM].destination)
+}
+
+#[test]
+fn a_root_motion_anywhere_in_the_clip_is_read_at_its_own_last_frame() {
+    // 0x597832 takes the first motion named exactly ROOT, wherever it is,
+    // and 0x588efb asks 0x596b60 for that motion's position at its own
+    // frame count (+0x14) less 1, not the clip's first motion's.
+    let moved = floats([100.5, 199.75, 2.0]);
+    let fx = sidestep_with(|clip| {
+        clip.frames = 1;
+        clip.motions = 3;
+        let other = |bone: &str| Channel {
+            bone: bone.into(),
+            frames: 1,
+            translation: Some(0),
+            rotation: None,
+        };
+        clip.channels.insert(0, other("PELVIS"));
+        clip.channels.insert(1, other("root"));
+        clip.channels.push(other("ROOT"));
+    })
+    .unwrap();
+    assert_eq!(destination(&fx), moved);
+    // The position is the motion's first plus its frames less 1: from 1
+    // with 3 frames, and from 4 with none (the position before its first).
+    for (start, frames) in [(1, 3), (4, 0)] {
+        let fx = sidestep_with(|clip| {
+            clip.channels[0].translation = Some(start);
+            clip.channels[0].frames = frames;
+        })
+        .unwrap();
+        assert_eq!(destination(&fx), moved, "{start} {frames}");
+    }
+    // With 2 frames it reads position 1, which is (0, 0): the clip moves
+    // the person nowhere and the destination stays.
+    let fx = sidestep_with(|clip| clip.channels[0].frames = 2).unwrap();
+    assert_eq!(destination(&fx), floats([101.0, 200.0, 2.0]));
+}
+
+#[test]
+fn a_root_position_the_clip_does_not_hold_fails_loudly() {
+    // Off the clip's positions 0x596b60 reads whatever memory is there;
+    // a motion with no positions has a first index the file holds but
+    // the content crate does not keep. Neither is ported.
+    for edit in [
+        (|clip: &mut Clip| clip.channels[0].frames = 5) as fn(&mut Clip),
+        |clip| clip.channels[0].translation = Some(2),
+        |clip| {
+            clip.channels[0].translation = Some(0);
+            clip.channels[0].frames = 0;
+        },
+        |clip| clip.channels[0].translation = None,
+    ] {
+        let fault = sidestep_with(edit).err().expect("a fault");
+        assert!(fault.contains("0x596b60"), "{fault}");
+    }
 }
 
 #[test]

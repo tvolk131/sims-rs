@@ -31,9 +31,14 @@
 //! every key. The file system's order of a directory on disk
 //! (`GameData/Floors`, `GameData/Walls`) only decides which of two names
 //! sharing a bucket of the file table comes first, and no two entries of
-//! either share one in this install. The colour
-//! each pattern is matched by when a house's file is missing (+0x2c, from
-//! 0x49fd95) is not ported.
+//! either share one in this install.
+//!
+//! Each floor pattern also gets its category (0x49fd95 into the entry's
+//! +0x2c, [`floor_category`]), from the label of the sprite whose ID is the
+//! pattern's number, the same sprite that lists the pattern (0x4a0900 to
+//! 0x4a097b). A footstep reads it by key (0x4a1463). Wall patterns have
+//! none. The colour 0x49fd95 also reads from the label, which matches a
+//! pattern when a house's file is missing, is not ported.
 
 use crate::index::Index;
 use crate::install::resolve;
@@ -139,7 +144,36 @@ struct ParsedSurface {
     location: String,
     count: i16,
     present: Vec<u16>,
+    /// Each present pattern's [`floor_category`], in the order of
+    /// `present`; empty for walls.
+    categories: Vec<u8>,
     meta: FileMetadata,
+}
+
+/// One kind's scan: its catalog, its plug-in patterns (when asked for),
+/// the files it skipped, and (for floors) each listed pattern's category.
+#[derive(Default)]
+struct Scan {
+    catalog: SurfaceCatalog,
+    plugins: BTreeMap<u16, SurfacePlugin>,
+    diagnostics: Vec<String>,
+    categories: FloorCategories,
+}
+
+/// Floor pattern categories by catalog key (see [`floor_category`]).
+pub type FloorCategories = BTreeMap<u16, u8>;
+
+/// The category of a floor pattern (0x49fd95, the low byte of the
+/// catalog entry's +0x2c) from its sprite's label: by the label's first
+/// byte, `C` 3, `M` 1, `S` 2, and anything else (`H` included, and
+/// lower case) or an empty label 0.
+pub fn floor_category(label: &[u8]) -> u8 {
+    match label.first() {
+        Some(b'C') => 3,
+        Some(b'M') => 1,
+        Some(b'S') => 2,
+        _ => 0,
+    }
 }
 
 fn parse_surface(
@@ -159,9 +193,16 @@ fn parse_surface(
     if count < 1 {
         return Ok(None);
     }
-    let present = (1..=count as u16)
-        .filter(|&number| iff.get(&sprite, number).is_some())
-        .collect();
+    let mut present = Vec::new();
+    let mut categories = Vec::new();
+    for number in 1..=count as u16 {
+        if let Some(chunk) = iff.get(&sprite, number) {
+            present.push(number);
+            if sprite == *b"SPR2" {
+                categories.push(floor_category(iff.label_bytes(chunk)));
+            }
+        }
+    }
     let meta = if collect_plugins {
         metadata(&iff)
     } else {
@@ -175,6 +216,7 @@ fn parse_surface(
         location,
         count,
         present,
+        categories,
         meta,
     }))
 }
@@ -230,9 +272,8 @@ impl SurfaceCatalog {
         install: &Install,
         kind: SurfaceKind,
     ) -> Result<(Self, Vec<String>)> {
-        let (catalog, _, diagnostics) =
-            Self::scan_with_pool(install, kind, false, &ArchivePool::new())?;
-        Ok((catalog, diagnostics))
+        let scan = Self::scan_with_pool(install, kind, false, &ArchivePool::new())?;
+        Ok((scan.catalog, scan.diagnostics))
     }
 
     /// Scans the plug-in floor (`.flr`) or wall (`.wll`) patterns of `kind`
@@ -248,8 +289,23 @@ impl SurfaceCatalog {
         kind: SurfaceKind,
         pool: &ArchivePool,
     ) -> Result<BTreeMap<u16, SurfacePlugin>> {
-        let (_, plugins, _) = Self::scan_with_pool(install, kind, true, pool)?;
-        Ok(plugins)
+        Ok(Self::scan_with_pool(install, kind, true, pool)?.plugins)
+    }
+
+    /// Builds the floor catalog with each listed pattern's category by key
+    /// ([`floor_category`]; the built-in file's patterns are not listed).
+    pub fn floors_with_categories(install: &Install) -> Result<(Self, FloorCategories)> {
+        Self::floors_with_categories_and_pool(install, &ArchivePool::new())
+    }
+
+    /// Like [`Self::floors_with_categories`], reusing open FAR archive
+    /// handles from `pool`.
+    pub fn floors_with_categories_and_pool(
+        install: &Install,
+        pool: &ArchivePool,
+    ) -> Result<(Self, FloorCategories)> {
+        let scan = Self::scan_with_pool(install, SurfaceKind::Floor, false, pool)?;
+        Ok((scan.catalog, scan.categories))
     }
 
     pub(crate) fn build_with_pool(
@@ -257,17 +313,15 @@ impl SurfaceCatalog {
         kind: SurfaceKind,
         pool: &ArchivePool,
     ) -> Result<Self> {
-        let (catalog, _, _) = Self::scan_with_pool(install, kind, false, pool)?;
-        Ok(catalog)
+        Ok(Self::scan_with_pool(install, kind, false, pool)?.catalog)
     }
 
-    #[allow(clippy::type_complexity)]
     fn scan_with_pool(
         install: &Install,
         kind: SurfaceKind,
         collect_plugins: bool,
         pool: &ArchivePool,
-    ) -> Result<(Self, BTreeMap<u16, SurfacePlugin>, Vec<String>)> {
+    ) -> Result<Scan> {
         let Profile { own, .. } = kind.profile();
         let mut directories = shared_surface_directories(install);
         directories.push((own.to_owned(), ""));
@@ -287,7 +341,6 @@ impl SurfaceCatalog {
         Self::from_listings(install, kind, &refs, trailing_err, collect_plugins, pool)
     }
 
-    #[allow(clippy::type_complexity)]
     fn from_listings(
         install: &Install,
         kind: SurfaceKind,
@@ -295,7 +348,7 @@ impl SurfaceCatalog {
         trailing_error: Option<Error>,
         collect_plugins: bool,
         pool: &ArchivePool,
-    ) -> Result<(Self, BTreeMap<u16, SurfacePlugin>, Vec<String>)> {
+    ) -> Result<Scan> {
         let Profile {
             builtin,
             suffix,
@@ -370,6 +423,7 @@ impl SurfaceCatalog {
             price: None,
         }];
         let mut plugins = BTreeMap::new();
+        let mut categories = FloorCategories::new();
         let mut diagnostics = Vec::new();
         // The free list: 0x58055b puts each range at the front, and a key
         // is taken from the front range (0x4a1a08).
@@ -391,6 +445,7 @@ impl SurfaceCatalog {
                 };
                 let mut keys = BTreeMap::new();
                 let mut present_idx = 0usize;
+                let mut categorized = surface.categories.iter();
                 for number in 1..=surface.count as u16 {
                     let Some((low, high)) = free.first().copied() else {
                         break;
@@ -401,6 +456,9 @@ impl SurfaceCatalog {
                     }
                     if surface.present.get(present_idx) == Some(&number) {
                         keys.insert(number, low);
+                        if let Some(&category) = categorized.next() {
+                            categories.insert(low, category);
+                        }
                         present_idx += 1;
                     }
                 }
@@ -432,7 +490,12 @@ impl SurfaceCatalog {
         if let Some(error) = trailing_error {
             return Err(error);
         }
-        Ok((Self { files }, plugins, diagnostics))
+        Ok(Scan {
+            catalog: Self { files },
+            plugins,
+            diagnostics,
+            categories,
+        })
     }
     /// The first file whose name is `name`, ignoring ASCII case, as the
     /// load matches a house's map entry (0x4a1d25, comparing at 0x46f891).
@@ -522,8 +585,8 @@ impl Surfaces {
     ) -> (BTreeMap<u16, SurfacePlugin>, BTreeMap<u16, SurfacePlugin>) {
         let (floors, walls) = Self::scan_both_with_pool(install, true, pool, false);
         (
-            floors.map(|(_, plugins, _)| plugins).unwrap_or_default(),
-            walls.map(|(_, plugins, _)| plugins).unwrap_or_default(),
+            floors.map(|scan| scan.plugins).unwrap_or_default(),
+            walls.map(|scan| scan.plugins).unwrap_or_default(),
         )
     }
 
@@ -539,32 +602,30 @@ impl Surfaces {
         Vec<String>,
     )> {
         let (floors, walls) = Self::scan_both_with_pool(install, collect_plugins, pool, true);
-        let (floors, floor_plugins, floor_diagnostics) = floors?;
-        let (walls, wall_plugins, wall_diagnostics) = walls?;
-        let mut diagnostics = floor_diagnostics;
-        for entry in wall_diagnostics {
+        let (floors, walls) = (floors?, walls?);
+        let mut diagnostics = floors.diagnostics;
+        for entry in walls.diagnostics {
             if !diagnostics.contains(&entry) {
                 diagnostics.push(entry);
             }
         }
         Ok((
-            Self { floors, walls },
-            floor_plugins,
-            wall_plugins,
+            Self {
+                floors: floors.catalog,
+                walls: walls.catalog,
+            },
+            floors.plugins,
+            walls.plugins,
             diagnostics,
         ))
     }
 
-    #[allow(clippy::type_complexity)]
     fn scan_both_with_pool(
         install: &Install,
         collect_plugins: bool,
         pool: &ArchivePool,
         fail_fast_wall_on_floor_err: bool,
-    ) -> (
-        Result<(SurfaceCatalog, BTreeMap<u16, SurfacePlugin>, Vec<String>)>,
-        Result<(SurfaceCatalog, BTreeMap<u16, SurfacePlugin>, Vec<String>)>,
-    ) {
+    ) -> (Result<Scan>, Result<Scan>) {
         let shared = shared_surface_directories(install);
         let shared_len = shared.len();
         let mut all_dirs = shared;
@@ -606,10 +667,7 @@ impl Surfaces {
                 collect_plugins,
                 pool,
             );
-            return (
-                floors,
-                Ok((SurfaceCatalog::default(), BTreeMap::new(), Vec::new())),
-            );
+            return (floors, Ok(Scan::default()));
         }
         let (floor_own_ok, floor_err) = match floor_own {
             Ok(dir) => (Some(dir), None),
@@ -737,8 +795,28 @@ pub fn atoi(text: &[u8]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{atoi, price};
+    use super::{atoi, floor_category, price};
     use sims_formats::iff::Iff;
+
+    #[test]
+    fn a_floor_category_is_the_labels_first_byte() {
+        // 0x49fd95: an empty label is 0; then 'C' 3, 'H' 0, 'M' 1, 'S' 2,
+        // compared exactly, and anything else 0.
+        for (label, category) in [
+            (&b"C"[..], 3),
+            (b"Ceramic", 3),
+            (b"M 0 0 0", 1),
+            (b"S", 2),
+            (b"H", 0),
+            (b"", 0),
+            (b"c", 0),
+            (b"s", 0),
+            (b"Xyz", 0),
+            (b" C", 0),
+        ] {
+            assert_eq!(floor_category(label), category, "{label:?}");
+        }
+    }
 
     #[test]
     fn atoi_reads_as_c_does() {

@@ -253,7 +253,7 @@ pub struct Interpreter<'a> {
     /// reads (0x4a1463; `crate::footsteps`), when given. None takes
     /// them from `Interpreter::architecture_prices`, which a booted lot
     /// gives.
-    pub floor_categories: Option<&'a std::collections::BTreeMap<u16, u8>>,
+    pub floor_categories: Option<&'a crate::footsteps::FootstepFloors>,
     /// The objects an interactive tick goes back to if a dialog stops it
     /// ([`crate::boot::Rollback`]): the scheduler's countdown changes the
     /// objects they share in place and notes the old registry word there.
@@ -283,7 +283,7 @@ pub struct Asked {
 impl<'a> Interpreter<'a> {
     /// The floor patterns' categories a footstep reads
     /// ([`Interpreter::floor_categories`]).
-    pub(crate) fn floor_categories(&self) -> Option<&'a std::collections::BTreeMap<u16, u8>> {
+    pub(crate) fn floor_categories(&self) -> Option<&'a crate::footsteps::FootstepFloors> {
         self.floor_categories
             .or_else(|| self.architecture_prices.map(|p| p.floor_categories()))
     }
@@ -592,7 +592,7 @@ pub(crate) struct Machine<'a, 'w> {
     /// See [`Interpreter::floor_categories`]: the table the machine's
     /// interpreter had, so a service's nested interpreter hears the same
     /// floors.
-    pub(crate) floor_categories: Option<&'a std::collections::BTreeMap<u16, u8>>,
+    pub(crate) floor_categories: Option<&'a crate::footsteps::FootstepFloors>,
     /// See [`Interpreter::global_lib`].
     pub(crate) global_lib: Option<&'a Library>,
     /// See [`Interpreter::fast`].

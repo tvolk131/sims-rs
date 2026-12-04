@@ -315,6 +315,7 @@ fn only_a_bound_motions_timed_events_are_handled() {
     };
     let channel = |bone: &str| sims_content::Channel {
         bone: bone.into(),
+        frames: 4,
         translation: None,
         rotation: None,
     };
@@ -762,6 +763,7 @@ fn the_skins_update_notes_the_bones_its_layers_move() {
     let clip = fx.program.animations.clip(CLIP).unwrap().clone();
     let channel = |bone: &str, translation| sims_content::Channel {
         bone: bone.into(),
+        frames: clip.frames,
         translation,
         rotation: Some(0),
     };

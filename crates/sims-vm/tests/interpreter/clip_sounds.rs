@@ -1,7 +1,8 @@
 //! The sounds a clip's timed events play (0x5912fd at 0x591505 to
 //! 0x59175e; `footsteps.rs`): "sound", "selectedsound",
 //! "deselectedsound" and "footstep", with the floor surface under the
-//! animator (0x58900f, 0x5890a8). Synthetic; no game data.
+//! animator (0x58900f, 0x5890a8). Synthetic, but for the plug-in floors'
+//! categories, read from the install `SIMS_INSTALL` names.
 
 use crate::animate::{CLIP, HUNDRED, SKILL, standing, track, tuning};
 use crate::support::*;
@@ -10,7 +11,7 @@ use sims_core::F32;
 use sims_formats::lot::Array;
 use sims_sim::PersonOutfit;
 use sims_sim::animator::{Animator, LOADED, Layer};
-use sims_vm::{Interpreter, SoundEvent};
+use sims_vm::{FootstepFloors, Interpreter, SoundEvent};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -30,8 +31,12 @@ const HARD: u16 = 42;
 const SOFT: u16 = 43;
 const UNREAD: u16 = 44;
 
-fn categories() -> BTreeMap<u16, u8> {
-    BTreeMap::from([(CERAMIC, 3), (METAL, 1), (HARD, 0), (SOFT, 2)])
+/// The categories of four patterns, not known to be all of them.
+fn categories() -> FootstepFloors {
+    FootstepFloors {
+        categories: BTreeMap::from([(CERAMIC, 3), (METAL, 1), (HARD, 0), (SOFT, 2)]),
+        complete: false,
+    }
 }
 
 fn array(stride: usize, fill: u8) -> Array {
@@ -93,7 +98,7 @@ fn footstep(value: &str, floor: u16) -> Fixture {
 }
 
 /// One tick, noting the sounds, with the floor categories given.
-fn hear_with(fx: &mut Fixture, floors: Option<&BTreeMap<u16, u8>>) -> Vec<SoundEvent> {
+fn hear_with(fx: &mut Fixture, floors: Option<&FootstepFloors>) -> Vec<SoundEvent> {
     let sink = RefCell::new(Vec::new());
     let mut interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     interpreter.sounds = Some(&sink);
@@ -147,6 +152,22 @@ fn a_footstep_on_a_floor_sounds_of_the_patterns_category() {
     // pattern when no categories are given; the ground needs none.
     let mut fx = footstep("1", UNREAD);
     assert_eq!(hear(&mut fx), []);
+    // When the table lists the whole catalog, a key it lacks is one the
+    // catalog lacks: category 2 (0x4a148c), so soft.
+    let complete = FootstepFloors {
+        complete: true,
+        ..categories()
+    };
+    let mut fx = footstep("1", UNREAD);
+    assert_eq!(
+        hear_with(&mut fx, Some(&complete)),
+        played(SIM as i16, "footstep_soft")
+    );
+    let mut fx = footstep("1", CERAMIC);
+    assert_eq!(
+        hear_with(&mut fx, Some(&complete)),
+        played(SIM as i16, "footstep_hard")
+    );
     let mut fx = footstep("1", CERAMIC);
     assert_eq!(hear_with(&mut fx, None), []);
     let mut fx = footstep("1", 0);
@@ -154,6 +175,61 @@ fn a_footstep_on_a_floor_sounds_of_the_patterns_category() {
         hear_with(&mut fx, None),
         played(SIM as i16, "footstep_terrain")
     );
+}
+
+/// Needs the game: set `SIMS_INSTALL` to the install folder.
+///
+/// A plug-in floor pattern's footstep sounds of its category, read from
+/// its sprite's label (0x49fd95) by the scan that keys it. The Complete
+/// Collection's plug-in patterns are categories 0, 1 and 2 (none 3), and
+/// the table lists the whole catalog, so a key no pattern has is 2.
+#[test]
+fn a_footstep_on_a_plug_in_floor_sounds_of_its_category() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL not set; skipping");
+        return;
+    };
+    let install = sims_content::Install::detect(std::path::Path::new(&root)).unwrap();
+    let surfaces = sims_content::Surfaces::build(&install).unwrap();
+    let floors = FootstepFloors::load(&install, &surfaces.floors);
+    assert!(floors.complete);
+    assert_eq!(floors.categories.range(..256).count(), 29);
+    assert_eq!(floors.categories.range(256..).count(), 208);
+    for (category, name) in [
+        (0, "footstep_medium"),
+        (1, "footstep_hard"),
+        (2, "footstep_soft"),
+    ] {
+        let key = floors
+            .categories
+            .range(256..)
+            .find(|(_, c)| **c == category)
+            .map(|(&key, _)| key)
+            .unwrap();
+        let mut fx = footstep("1", key);
+        assert_eq!(
+            hear_with(&mut fx, Some(&floors)),
+            played(SIM as i16, name),
+            "{key}"
+        );
+    }
+    let unused = (256..=u16::MAX)
+        .find(|key| !floors.categories.contains_key(key))
+        .unwrap();
+    let mut fx = footstep("1", unused);
+    assert_eq!(
+        hear_with(&mut fx, Some(&floors)),
+        played(SIM as i16, "footstep_soft")
+    );
+    // A catalog other than the install's (another lot's keys) leaves the
+    // plug-in patterns unknown, so their footsteps play nothing.
+    let mut other = surfaces.floors.clone();
+    other.files.truncate(1);
+    let partial = FootstepFloors::load(&install, &other);
+    assert!(!partial.complete);
+    assert_eq!(partial.categories.len(), 29);
+    let mut fx = footstep("1", 256);
+    assert_eq!(hear_with(&mut fx, Some(&partial)), []);
 }
 
 #[test]

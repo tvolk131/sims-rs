@@ -47,7 +47,10 @@ pub use people::{
     skeleton_scales,
 };
 pub use pool::ArchivePool;
-pub use surfaces::{SurfaceCatalog, SurfaceFile, SurfaceKind, SurfacePlugin, Surfaces, atoi};
+pub use surfaces::{
+    FloorCategories, SurfaceCatalog, SurfaceFile, SurfaceKind, SurfacePlugin, Surfaces, atoi,
+    floor_category,
+};
 pub use wardrobe::Wardrobe;
 
 pub type Result<T> = std::result::Result<T, Error>;

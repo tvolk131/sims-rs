@@ -24,7 +24,9 @@
 use crate::fault::Trap;
 use crate::placement::{Cursor, off_lot};
 use crate::sounds::SoundEvent;
+use sims_content::{Install, SurfaceCatalog};
 use sims_core::{Ext, F32};
+use sims_formats::iff::Iff;
 use sims_sim::World;
 use sims_sim::animator::{Animator, Layer};
 use sims_sim::load::FLOORS;
@@ -74,22 +76,61 @@ const OBJECT_SURFACES: [(u32, i32); 11] = [
     (0x5c67_fc8f, 10),
 ];
 
-/// The category of a floor pattern (0x49fd95, kept in the low byte of the
-/// pattern's +0x2c): the first byte of its sprite's label, 'C' 3, 'M' 1,
-/// 'S' 2, anything else ('H' included) or an empty label 0.
-pub(crate) fn floor_category(label: &[u8]) -> u8 {
-    match label.first() {
-        Some(b'C') => 3,
-        Some(b'M') => 1,
-        Some(b'S') => 2,
-        _ => 0,
+/// The category 0x4a1463 gives a key its catalog lacks (0x4a148c).
+const UNLISTED: u8 = 2;
+
+/// The floor patterns' categories a footstep reads by key (0x4a1463): each
+/// the low byte of the catalog entry's +0x2c, from the label of the
+/// pattern's sprite ([`sims_content::floor_category`], 0x49fd95).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FootstepFloors {
+    /// Each listed pattern's category by its key.
+    pub categories: BTreeMap<u16, u8>,
+    /// Whether `categories` lists every pattern of the original's floor
+    /// catalog. Then a key it lacks is one the catalog lacks, which
+    /// 0x4a1463 gives category 2; otherwise such a key's category is not
+    /// known, and a footstep on it plays nothing.
+    pub complete: bool,
+}
+
+impl FootstepFloors {
+    /// Every floor pattern's category of `install`: the base game's own
+    /// file's (`GameData/floors.iff`, keys 1 to 29) and the plug-in files',
+    /// read by the same scan that keys them
+    /// ([`SurfaceCatalog::floors_with_categories`]). Each is kept when it is
+    /// read, the plug-in files' only when that scan's catalog is `floors`, the
+    /// one the lot's keys come from. The table is complete (a key it lacks is
+    /// one the catalog lacks, category 2) only when both are; otherwise a
+    /// footstep on a pattern it lacks plays nothing.
+    pub fn load(install: &Install, floors: &SurfaceCatalog) -> Self {
+        let builtin = builtin_floor_categories(install);
+        let plug_ins = SurfaceCatalog::floors_with_categories(install)
+            .ok()
+            .filter(|(scanned, _)| scanned == floors);
+        let complete = builtin.is_some() && plug_ins.is_some();
+        let mut categories = builtin.unwrap_or_default();
+        if let Some((_, plug_ins)) = plug_ins {
+            categories.extend(plug_ins);
+        }
+        Self {
+            categories,
+            complete,
+        }
+    }
+
+    /// The category of the pattern with key `key`, if known.
+    pub fn category(&self, key: u16) -> Option<u8> {
+        match self.categories.get(&key) {
+            Some(&category) => Some(category),
+            None => self.complete.then_some(UNLISTED),
+        }
     }
 }
 
 /// What a timed event's sound key plays, if anything (0x591505 to
-/// 0x59175e). `floors` gives each floor pattern's category
-/// ([`floor_category`]) by its key; a footstep on a pattern it does not
-/// list plays nothing.
+/// 0x59175e). `floors` gives the floor patterns' categories
+/// ([`FootstepFloors`]); a footstep on a pattern whose category it does
+/// not know plays nothing.
 pub(crate) fn pick(
     world: &World,
     id: u16,
@@ -97,7 +138,7 @@ pub(crate) fn pick(
     layer: &Layer,
     key: &str,
     value: &str,
-    floors: Option<&BTreeMap<u16, u8>>,
+    floors: Option<&FootstepFloors>,
 ) -> Result<Option<SoundEvent>, Trap> {
     let number = crate::clip_events::atoi(value);
     let object = world
@@ -164,7 +205,7 @@ fn footstep(
     a: &Animator,
     layer: &Layer,
     number: i32,
-    floors: Option<&BTreeMap<u16, u8>>,
+    floors: Option<&FootstepFloors>,
     word: &dyn Fn(usize) -> Result<i16, Trap>,
 ) -> Result<Option<String>, Trap> {
     let off = (Ext::from_f32(a.position[0]) - Ext::from_f32(F32::from_bits(UNPLACED)))
@@ -234,17 +275,17 @@ fn footstep(
 ///    edge (16, 0x478fa3) 1. A lot without the pool array has neither
 ///    (0x478f76 tests for it; 0x478fa3, asked first, does not).
 /// 4. The floor pattern (0x4330b7): none 0; 255 2; else by its category
-///    (0x4a1463; [`floor_category`]): 0 is 3, 1 is 2, 2 is 4, 3 is 1. A
-///    pattern the original's catalog lacks is category 2.
+///    (0x4a1463; [`FootstepFloors::category`]): 0 is 3, 1 is 2, 2 is 4,
+///    3 is 1. A pattern the original's catalog lacks is category 2.
 ///
-/// None when the pattern's category is not in `floors`: only the
-/// patterns of the base game's own file and those the lot used when it
-/// loaded are read ([`crate::lifecycle::LotPrices`]).
+/// None when `floors` does not know the pattern's category
+/// ([`FootstepFloors::complete`]; [`crate::lifecycle::LotPrices`] reads
+/// every pattern of the base game's own file and of the plug-in files).
 pub(crate) fn surface(
     world: &World,
     id: u16,
     a: &Animator,
-    floors: Option<&BTreeMap<u16, u8>>,
+    floors: Option<&FootstepFloors>,
 ) -> Result<Option<i32>, Trap> {
     let zero = Ext::from_f32(F32::ZERO);
     let [x, y, _] = a.position;
@@ -302,7 +343,7 @@ pub(crate) fn surface(
         0 => Some(0),
         255 => Some(2),
         _ => floors
-            .and_then(|f| f.get(&covering))
+            .and_then(|f| f.category(covering))
             .map(|category| match category {
                 0 => 3,
                 1 => 2,
@@ -340,4 +381,26 @@ fn cell(world: &World, array: u16, stride: usize, tile: [i8; 3]) -> Result<&[u8]
 /// `a >= b`, false when either is NaN (a compare and `jae`: unordered sets the carry).
 fn at_least(a: Ext, b: Ext) -> bool {
     a >= b
+}
+
+/// The categories of the base game's own floor patterns, keys 1 to 29
+/// (each the `SPR2` of that ID in `GameData/floors.iff`). A key without
+/// its sprite is still listed, with the category its entry is made with
+/// (0x4a0722 clears +0x2c; 0x4a029a inserts it either way): 0. None when
+/// the file cannot be read.
+fn builtin_floor_categories(install: &Install) -> Option<BTreeMap<u16, u8>> {
+    let iff = install
+        .file("GameData/floors.iff")
+        .ok()
+        .and_then(|path| Iff::parse(std::fs::read(path).ok()?).ok())?;
+    Some(
+        (1u16..=29)
+            .map(|key| {
+                let category = iff.get(b"SPR2", key).map_or(0, |chunk| {
+                    sims_content::floor_category(iff.label_bytes(chunk))
+                });
+                (key, category)
+            })
+            .collect(),
+    )
 }
