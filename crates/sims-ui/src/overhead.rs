@@ -9,12 +9,12 @@
 //!
 //! - **Kinds** (`0x4a69aa`). Below -20000 the value is -20000 less it,
 //!   written as a number (`"%d"`), drawn magenta on black (`0x4d356a`).
-//!   From -20000 up to -10000 the interface plays a sound and shows
-//!   -10000 less the value (`0x4d3516`); the port's tick refuses that
-//!   kind, so it never reaches here. From -10000 up the value is money,
-//!   written by the locale's currency formatter as the funds box writes
-//!   it ([`crate::currency::simoleons`]), drawn green (`[0x6f2ab0]`) on
-//!   navy (`[0x6f2aa4]`) (`0x4d34f7`).
+//!   From -20000 up to -10001 the value is -10000 less it, also written
+//!   `"%d"` (`0x6c08e4`), drawn yellow on black (`0x4d3516`); the tick
+//!   plays a sound for it first (`0x4a6a5b`), which is the VM's. From
+//!   -10000 up the value is money, written by the locale's currency
+//!   formatter as the funds box writes it ([`crate::currency::simoleons`]),
+//!   drawn green (`[0x6f2ab0]`) on navy (`[0x6f2aa4]`) (`0x4d34f7`).
 //! - **The surface** (`0x4d322c`). The text is measured in font 7
 //!   (`[0x6f2ae0]`); the surface is that size plus 4 each way, filled
 //!   with the background, with the text at (2, 2).
@@ -46,9 +46,16 @@ pub const MONEY_FILL: [u8; 3] = rgb565(0x000a);
 pub const NUMBER_INK: [u8; 3] = rgb565(0xf81f);
 pub const NUMBER_FILL: [u8; 3] = [0, 0, 0];
 
-/// Below this, person word 1 is a number (`0x4a69aa`).
+/// The sound kind's colors (`0x4d3516`): RGB (0xff, 0xcb, 0x17) on
+/// (0, 0, 0), each through the display's 16-bit color (vtable `+0x38`),
+/// so the ink is `0xfe42` widened back.
+pub const SOUND_INK: [u8; 3] = rgb565(0xfe42);
+pub const SOUND_FILL: [u8; 3] = [0, 0, 0];
+
+/// Below this, person word 1 is a number (`0x4a69aa`, `0xffffb1e0`).
 const NUMBER_BELOW: i16 = -20000;
-/// From [`NUMBER_BELOW`] up to this, it plays a sound as it shows.
+/// From [`NUMBER_BELOW`] up to below this, it is the sound kind; from
+/// this up, money (`0x4a69da`, `0xffffd8f0`).
 const MONEY_FROM: i16 = -10000;
 
 /// A box to show over a person: its text and colors.
@@ -61,10 +68,9 @@ pub struct Overhead {
 
 impl Overhead {
     /// What the interface shows for person word 1 = `value` (`0x4a69aa`),
-    /// or `None` for 0 and for the sound kind (-20000 up to -10000),
-    /// which the port does not show.
+    /// or `None` for 0, which the tick never hands over (`0x45ce61`).
     pub fn of(value: i16) -> Option<Self> {
-        if value == 0 || (NUMBER_BELOW..MONEY_FROM).contains(&value) {
+        if value == 0 {
             return None;
         }
         Some(if value < NUMBER_BELOW {
@@ -72,6 +78,12 @@ impl Overhead {
                 text: (i32::from(NUMBER_BELOW) - i32::from(value)).to_string(),
                 ink: NUMBER_INK,
                 fill: NUMBER_FILL,
+            }
+        } else if value < MONEY_FROM {
+            Self {
+                text: (i32::from(MONEY_FROM) - i32::from(value)).to_string(),
+                ink: SOUND_INK,
+                fill: SOUND_FILL,
             }
         } else {
             Self {
@@ -129,14 +141,30 @@ mod tests {
     }
 
     #[test]
-    fn below_minus_20000_is_a_number_and_the_sound_kind_is_not_shown() {
+    fn below_minus_20000_is_a_magenta_number() {
         let number = Overhead::of(-20005).unwrap();
         assert_eq!(number.text, "5");
         assert_eq!((number.ink, number.fill), ([255, 0, 255], [0, 0, 0]));
+        assert_eq!(Overhead::of(-20001).unwrap().text, "1");
+        assert_eq!(Overhead::of(-20001).unwrap().ink, NUMBER_INK);
         assert_eq!(Overhead::of(i16::MIN).unwrap().text, "12768");
         assert_eq!(Overhead::of(0), None);
-        assert_eq!(Overhead::of(-20000), None);
-        assert_eq!(Overhead::of(-10001), None);
+    }
+
+    #[test]
+    fn from_minus_20000_to_minus_10001_is_a_yellow_number() {
+        // `0x4a69da..0x4a69ea`: -10000 less the value, `"%d"`.
+        for (value, text) in [(-20000, "10000"), (-15000, "5000"), (-10001, "1")] {
+            let shown = Overhead::of(value).unwrap();
+            assert_eq!(shown.text, text, "{value}");
+            assert_eq!((shown.ink, shown.fill), (SOUND_INK, SOUND_FILL), "{value}");
+        }
+        // RGB (0xff, 0xcb, 0x17) through 5-6-5 bits and widened back.
+        assert_eq!(SOUND_INK, [0xff, 0xcb, 0x10]);
+        assert_eq!(SOUND_FILL, [0, 0, 0]);
+        // -10000 is money again, -20001 the magenta number.
+        assert_eq!(Overhead::of(-10000).unwrap().ink, MONEY_INK);
+        assert_eq!(Overhead::of(-20001).unwrap().ink, NUMBER_INK);
     }
 
     #[test]
