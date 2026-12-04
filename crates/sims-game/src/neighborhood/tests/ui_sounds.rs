@@ -142,7 +142,8 @@ fn escape_leaves_a_tool_mode_with_one_cancel_and_never_clicks() {
 
 /// The shell's own Escape on the map (with an install): exactly one cancel
 /// out of Bulldoze or Rezone, nothing out of the browse mode, and never
-/// `UI_click`.
+/// `UI_click`. In the browse mode Escape does nothing, on the home map
+/// and on a destination, as every native map handler passes it over.
 #[test]
 fn the_map_escape_plays_one_cancel_through_the_shell() {
     let Some(install) = std::env::var_os("SIMS_INSTALL").map(std::path::PathBuf::from) else {
@@ -190,6 +191,21 @@ fn the_map_escape_plays_one_cancel_through_the_shell() {
             matches!(shell.nbhd_state.mode, NeighborhoodMode::Normal),
             "{mode:?}"
         );
+    }
+    for kind in [shell.kind, NeighborhoodKind::Downtown] {
+        shell.switch_kind(kind).expect("the map opens");
+        assert_eq!(shell.kind, kind);
+        let _ = shell.take_audio_inputs();
+        let out = shell.escape();
+        assert!(!out.redraw, "{kind:?}");
+        assert_eq!(shell.kind, kind, "Escape stays on {kind:?}");
+        assert!(shell.dialog.is_none(), "{kind:?}: no quit dialog");
+        assert!(
+            matches!(shell.nbhd_state.mode, NeighborhoodMode::Normal),
+            "{kind:?}"
+        );
+        let heard = format!("{:?}", shell.take_audio_inputs());
+        assert!(!heard.contains("UI_"), "{kind:?}: {heard}");
     }
 }
 

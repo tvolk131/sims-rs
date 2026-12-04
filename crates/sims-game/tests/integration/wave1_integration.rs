@@ -1401,3 +1401,71 @@ fn caf_session_animates_idle_clip_and_rejects_non_human_draft_members() {
         "CafSession::commit_family_draft must reject non-human MemberKind entries"
     );
 }
+
+/// The body nodes' scales (`World::body_scales`, the person tick's sample
+/// of person word 85) ride in-process copies and not persisted ones:
+/// - an in-memory `Saved` handed to `Lot::restore` keeps them;
+/// - a `WorldSnapshot` slot's payload holds them (`World::encode_snapshot`),
+///   but loading the slot boots the lot from the store as any load does,
+///   so every body starts at the identity, as 1.91's load does (its save
+///   holds no scale) until the next sample;
+/// - the F9 restore reads the lot's saved `Saved` bytes, which hold none.
+#[test]
+fn save_slots_restore_bodies_at_the_natural_scale() {
+    let Some(install) = install_dir() else {
+        eprintln!("SIMS_INSTALL is not set; skipping the body scale restore test");
+        return;
+    };
+    let tmp = TempTestDir::new("body-scales");
+    let saves = tmp.path().join("saves.redb");
+    let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
+        .expect("NeighborhoodShell opens");
+    shell.enter_lot(5).expect("enter Goth lot 5");
+    let first = shell.game().expect("lot game").lot().world().people[0];
+    let scale = sims_sim::body_scale::body_scale(150).expect("word 150 scales");
+    let scale_in_process = |shell: &mut NeighborhoodShell| {
+        let game = shell.game_mut().expect("lot game");
+        let mut world = game.lot().world().clone();
+        world.body_scales.insert(first, scale);
+        let saved = game.save().expect("save the open lot").with_world(world);
+        game.lot_mut().restore(saved).expect("restore the open lot");
+        assert_eq!(game.lot().world().body_scale(first), Some(scale));
+    };
+    scale_in_process(&mut shell);
+
+    shell
+        .enqueue_background_world_save(SaveTarget::Manual)
+        .expect("enqueue a WorldSnapshot manual save");
+    shell.flush_background_saves();
+    let loaded = shell
+        .store()
+        .autosaves()
+        .load_manual(shell.neighborhood_id(), 5)
+        .expect("the manual slot");
+    let (payload, ..) =
+        sims_sim::World::decode_snapshot_parts(&loaded.payload).expect("the slot's world");
+    assert_eq!(
+        payload.body_scale(first),
+        Some(scale),
+        "the payload holds it"
+    );
+
+    assert!(shell.open_save_manager(None));
+    let _ = shell.handle_save_manager_command(SaveManagerCommand::LoadSlot {
+        slot_id: "manual".into(),
+    });
+    assert!(
+        !shell.save_manager_open(),
+        "loading the WorldSnapshot slot must succeed"
+    );
+    let world = shell.game().expect("lot game").lot().world();
+    assert!(world.people.contains(&first));
+    assert!(world.body_scales.is_empty(), "{:?}", world.body_scales);
+
+    shell.save_current_lot().expect("save the lot");
+    scale_in_process(&mut shell);
+    shell.restore_current_lot().expect("F9 restore");
+    let world = shell.game().expect("lot game").lot().world();
+    assert!(world.people.contains(&first));
+    assert!(world.body_scales.is_empty(), "{:?}", world.body_scales);
+}

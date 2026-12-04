@@ -109,13 +109,12 @@ impl NeighborhoodShell {
                     self.refresh_hovered_lot();
                     return ShellOutcome::redraw();
                 }
-                if destination_for_kind(self.kind).is_some() {
-                    let home_kind = default_map_kind(&self.install, self.slot);
-                    let _ = self.switch_kind(home_kind);
-                    return ShellOutcome::redraw();
-                }
-                self.open_quit_dialog();
-                ShellOutcome::redraw()
+                // In the browse mode (`+0xd4` 0) every map screen's key
+                // handler (`0x54c985`, `0x554de2`, `0x55c5c2`, `0x56220a`,
+                // `0x566cb4`, `0x56b934`) passes Escape over: it neither
+                // goes back to the home map nor asks to quit. The bar's
+                // buttons do both.
+                ShellOutcome::default()
             }
             ActiveScreen::FamilyBin => {
                 let cmd = self.family_bin.cancel();

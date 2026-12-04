@@ -558,9 +558,13 @@ impl DestinationMapPicker {
         let raw_hit = self.hit_test_lot(viewport, point, clock_us);
         self.pressed_lot_id = raw_hit;
         let visitable_hit = raw_hit.filter(|id| self.visitable_lots.contains(id));
-        // A lot the trip cannot go to errs at the release, as before; whether
-        // 1.91 disables it (a silent press) was not read.
-        if visitable_hit.is_some() {
+        // Every lot clicks at the press, one the trip cannot go to as well:
+        // the main map's picker mode (`0x55b3d4`, mode `0x29`) puts every lot
+        // of its list in lot mode 2 (`0x55b40a..0x55b42b`), as Magic Town
+        // does its nine (`0x55462c..0x55464a`), and mode 2 is mask 1
+        // (`0x54f17c..0x54f188`). What such a lot does at the release is in
+        // [`Self::release`].
+        if raw_hit.is_some() {
             self.press_sound = Some(ui_sounds::NHOOD_CLICK);
         }
         if visitable_hit != self.hovered_lot_id {
@@ -620,6 +624,15 @@ impl DestinationMapPicker {
         let pressed = self.pressed_lot_id.take()?;
         let hit = self.hit_test_lot(viewport, point, clock_us);
         if hit == Some(pressed) {
+            // 1.91's lot callbacks end the picker's modal loop only for a lot
+            // the trip can go to: the main map's (`0x558f6c`) posts message
+            // `0x10` (event `0x700`, which ends `DoModal` `0x5dab4b` with the
+            // lot, `0x5dac3a..0x5dac96`) for a community lot, and for a
+            // residential one opens a message box (`[0x6f2a58]+0x48`'s
+            // `+0x2c`) with UIText `STR# 260`'s first two strings (a title
+            // and a residential-lot refusal) and stays; Magic Town's (`0x556305`) does the same for lots 90 to
+            // 92 with its own strings. The port plays `UI_error` and stays
+            // instead of that message box.
             if self.visitable_lots.contains(&pressed) {
                 Some(DestinationPickerAction::SelectLot(pressed))
             } else {
