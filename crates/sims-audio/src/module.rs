@@ -6,7 +6,7 @@
 //! game's two in `SoundData`, one per expansion pack, and one per
 //! downloaded object that brings its own sounds.
 
-use crate::files::{Entry, SoundFiles};
+use crate::files::{self, Entry, SoundFiles};
 use crate::hit::Program;
 use crate::hot::{Hot, Value};
 use crate::hsm::Symbols;
@@ -118,6 +118,23 @@ impl Module {
     /// ([`listing_key`]). A HIT file without its HSM or HOT file is an
     /// error.
     pub fn load_all(files: &SoundFiles) -> Result<Vec<Self>> {
+        Self::load_where(files, &|_| true)
+    }
+
+    /// Loads the modules as the original does once it knows which
+    /// directories hold downloaded objects (see
+    /// [`Module::arrange_downloads`]). A download module in no listed
+    /// folder is not read at all, so its missing or broken files are no
+    /// error, as the original never lists its directory.
+    pub fn load_with_downloads(files: &SoundFiles, folders: &[&str]) -> Result<Vec<Self>> {
+        let folders = DownloadFolders::new(folders);
+        let modules = Self::load_where(files, &|stem| folders.place(stem).is_some())?;
+        Ok(folders.arrange(modules))
+    }
+
+    /// Loads the modules whose stem (lower case, without extension)
+    /// `keep` accepts, sorted by [`listing_key`].
+    fn load_where(files: &SoundFiles, keep: &dyn Fn(&str) -> bool) -> Result<Vec<Self>> {
         let mut parts: BTreeMap<String, [Option<&Entry>; 3]> = BTreeMap::new();
         for entry in files.iter() {
             let extension = entry.extension();
@@ -127,11 +144,12 @@ impl Module {
                 "hot" => 2,
                 _ => continue,
             };
-            let key = crate::files::key(&entry.path);
+            let key = files::key(&entry.path);
             let stem = &key[..key.len() - extension.len() - 1];
             parts.entry(stem.to_owned()).or_default()[slot] = Some(entry);
         }
-        let mut list: Vec<(String, [Option<&Entry>; 3])> = parts.into_iter().collect();
+        let mut list: Vec<(String, [Option<&Entry>; 3])> =
+            parts.into_iter().filter(|(stem, _)| keep(stem)).collect();
         list.sort_by_cached_key(|(name, _)| listing_key(name));
         let load_one = |(name, [hit, hsm, hot]): &(String, [Option<&Entry>; 3])| -> Result<Self> {
             let module_error = |message: String| Error::Module {
@@ -194,11 +212,26 @@ impl Module {
     /// and the base game's directory loads only when its file is
     /// directly in one of `folders`, and the downloads go in the order of
     /// their directories' first mention, then by name. [`Module::load_all`]
-    /// alone, which knows no content scan, loads every one, by name.
+    /// alone, which knows no content scan, loads every one, by name; a
+    /// caller with the folder list should load with
+    /// [`Module::load_with_downloads`], which leaves the other download
+    /// modules unread.
     pub fn arrange_downloads(modules: Vec<Self>, folders: &[&str]) -> Vec<Self> {
+        DownloadFolders::new(folders).arrange(modules)
+    }
+}
+
+/// The content scan's download folders, each once, in [`files::key`]
+/// form with a trailing separator (0x43bdc5, 0x46f874).
+struct DownloadFolders {
+    order: Vec<String>,
+}
+
+impl DownloadFolders {
+    fn new(folders: &[&str]) -> Self {
         let mut order: Vec<String> = Vec::new();
         for folder in folders {
-            let mut folder = crate::files::key(folder);
+            let mut folder = files::key(folder);
             if !folder.is_empty() && !folder.ends_with('\\') {
                 folder.push('\\');
             }
@@ -206,17 +239,33 @@ impl Module {
                 order.push(folder);
             }
         }
+        Self { order }
+    }
+
+    /// Whether a module of this name loads (`Some`), and if it is a
+    /// download, at which folder's place (`Some(Some(at))`). The name is
+    /// compared in [`files::key`] form.
+    fn place(&self, name: &str) -> Option<Option<usize>> {
+        let name = files::key(name);
         // The downloads' place in the order of registration.
-        let download = EXPANSION_DIRECTORIES.len() + 1;
-        let (mut downloads, mut kept): (Vec<(usize, Self)>, Vec<Self>) = (Vec::new(), Vec::new());
+        if Registry::rank(&name) != EXPANSION_DIRECTORIES.len() + 1 {
+            return Some(None);
+        }
+        let directory = directory(&name);
+        let at = self.order.iter().position(|f| f == directory)?;
+        Some(Some(at))
+    }
+
+    /// The modules that load, the downloads after the others, by folder
+    /// and then [`listing_key`].
+    fn arrange(&self, modules: Vec<Module>) -> Vec<Module> {
+        let mut kept = Vec::new();
+        let mut downloads = Vec::new();
         for module in modules {
-            if Registry::rank(&module.name) != download {
-                kept.push(module);
-                continue;
-            }
-            let directory = directory(&module.name);
-            if let Some(at) = order.iter().position(|f| f == directory) {
-                downloads.push((at, module));
+            match self.place(&module.name) {
+                Some(None) => kept.push(module),
+                Some(Some(at)) => downloads.push((at, module)),
+                None => {}
             }
         }
         downloads.sort_by_cached_key(|(at, module)| (*at, listing_key(&module.name)));
@@ -231,15 +280,19 @@ fn directory(name: &str) -> &str {
     name.rfind('\\').map_or("", |at| &name[..=at])
 }
 
-/// *(code)* Where a module comes in a listing of its directory: NTFS
-/// keeps a directory's names in upper-case order, which
+/// *(code)* Where a module (named by its HIT file's path without the
+/// extension) comes in a listing of its directory: NTFS keeps a
+/// directory's names in upper-case order, which
 /// `FindFirstFile`/`FindNextFile` (0x572470) list them in, so `_` (and
 /// `[`, `\`, `]`, `^`, `` ` ``) comes after the letters, not before them
-/// as in lower case. Modules of different directories go by directory.
+/// as in lower case. The listing is of whole file names, `.hit`
+/// included, so `a!.hit` comes before `a.hit` (`!` is below `.`).
+/// Modules of different directories go by directory ([`files::key`]
+/// form).
 pub fn listing_key(name: &str) -> (String, String) {
-    let directory = directory(name);
-    (
-        directory.to_owned(),
-        name[directory.len()..].to_ascii_uppercase(),
-    )
+    let name = files::key(name);
+    let directory = directory(&name);
+    let mut file = name[directory.len()..].to_ascii_uppercase();
+    file.push_str(".HIT");
+    (directory.to_owned(), file)
 }

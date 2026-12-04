@@ -88,14 +88,18 @@ What the port does differently:
 
 - **Random numbers.** The draw uses the player's own generator, so a seed
   replays its choices, but they are not 1.91's.
-- **Item cap.** A list holds at most 65,536 items (`smart::MAX_ITEMS`);
-  a `smart_add` beyond that stops the track. This is a host guard: 1.91
-  has no bound.
+- **Item cap.** A script's `smart_add` may bring a list to at most
+  65,536 items (`smart::MAX_ITEMS`); one more stops the track. This is a
+  host guard: 1.91 has no bound. Lists built from the sound tables are
+  bounded by the HOT reader instead (100,000 entries per file,
+  `hot::MAX_HIT_LIST_ENTRIES`), so one may hold more than 65,536, and
+  every `smart_add` to it is then refused.
 - **Undefined behaviour.** In 1.91 two cases read past the list:
   - choosing from a list with both sublists empty, which `smart_choose`
-    refuses but kind 53 does not check (0x573f1b..0x573f24). Kind 53
-    does not check that the list exists either; the port reports a
-    missing list, as before;
+    refuses but kind 53 does not check (0x573f1b..0x573f24). A script
+    can empty a shared list (`smart_setlist`, then `smart_removeall`)
+    before a kind 53 event names it. Kind 53 does not check that the
+    list exists either; the port reports a missing list, as before;
   - a negative fixed `crit`, once `played` has emptied.
 
   The port returns patch 0 for the first (and no note loads, as before)
@@ -146,8 +150,10 @@ calls the track's vtable +0xa8 (0x57e088), the routine kind 53 also uses:
 The write takes when the value is 0 or when the lookup finds a patch or
 track of that ID (0x57f69a).
 
-The port does the same, using its existing `chain` queue. One case
-follows from step 2: when `target` points at another track, the write
+The port does the same, using its existing `chain` queue. In step 1 a
+patch that does not exist is reported and nothing is queued, and the
+script goes on: only step 2 can stop the track. One case follows from
+step 2: when `target` points at another track, the write
 goes there, but the note started is this track's own `patch`.
 
 ## `test1`..`test4` (Residual: a debug voice)
@@ -206,22 +212,27 @@ same file. A folder already in the list, compared without case
   loader's search-path splitter (0x5c2f41, 0x5c3136, the rule #739 and
   #748 ported for `sims-content`). A folder name containing `;` is used
   as it is.
-- **Listing order.** NTFS lists names in upper-case order, so `_`, `[`,
-  `\`, `]`, `^` and `` ` `` come after the letters.
+- **Listing order.** NTFS lists whole names, extension included, in
+  upper-case order. So `_`, `[`, `\`, `]`, `^` and `` ` `` come after
+  the letters, and `a!.hit` comes before `a.hit` (`!` is below `.`).
 
 The port now:
 
 - orders each directory's modules by `module::listing_key`, the
-  directory and then the upper-cased name, in `Module::load_all`. For
+  directory and then the upper-cased file name with `.HIT`, in
+  `Module::load_all`. For
   the install's 27 modules this is the lower-case order the port used
   before, in every directory, so no digest moves;
-- adds `Module::arrange_downloads(modules, folders)` for a caller that
-  has the content scan's folder list. It keeps the base and expansion
+- adds `Module::load_with_downloads(files, folders)` for a caller that
+  has the content scan's folder list. A download module in no listed
+  folder is never read, so its missing or broken files are no error, as
+  in 1.91. `Module::arrange_downloads(modules, folders)` applies the
+  same rule to modules already loaded. It keeps the base and expansion
   modules as they are. It keeps a download module only when its file is
   directly in a listed folder, and orders the downloads by their
-  folder's first mention, then by `listing_key`. Folders are compared
-  by `files::key` (case-insensitive, `/` or `\`, trailing separator
-  optional) and never split at `;`.
+  folder's first mention, then by `listing_key`. Folders and module
+  names are compared by `files::key` (case-insensitive, `/` or `\`,
+  trailing separator optional) and never split at `;`.
 
 `sims-audio` cannot see the content scan: it depends only on
 `sims-core` and `sims-formats`. Wiring the folder list from

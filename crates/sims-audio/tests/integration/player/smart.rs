@@ -285,3 +285,101 @@ fn chain_patch_stops_the_track_when_nothing_starts() {
         "{faults:?}"
     );
 }
+
+#[test]
+fn kind_53_and_smart_choose_share_a_list_s_history() {
+    // `seq` (kind 53) chooses from hit list 5 (patches 1 and 2, crit 1)
+    // on the idle track 10; then track 10's own script chooses from the
+    // same list, and cannot get the same patch.
+    let routine: Vec<u8> = [
+        &[LOADL, V1][..],
+        &long(5),
+        &[SMART_SETLIST, V1, SMART_CHOOSE, V2, SET, G, V2, END],
+    ]
+    .concat();
+    let mut seen = BTreeSet::new();
+    for seed in 1..=8 {
+        let module = module_with(&[&routine], 0, 10, "seq=53,10,0,5\n");
+        let mut player = Player::new(vec![module], samples(), seed);
+        play(&mut player, "seq");
+        let by_seq = match player.render(1, &NoSources)[0] {
+            1 => 1,
+            2000 => 2,
+            other => panic!("seed {seed}: frame {other}"),
+        };
+        play(&mut player, "e0");
+        player.render(TIMER_FRAMES * 2, &NoSources);
+        assert!(player.faults.is_empty(), "{:?}", player.faults);
+        let by_script = player.global(G);
+        assert_eq!(by_seq + by_script, 3, "seed {seed}: {by_seq}, {by_script}");
+        seen.insert(by_seq);
+    }
+    assert_eq!(seen.len(), 2, "both patches come first for some seed");
+}
+
+#[test]
+fn a_restart_empties_the_own_list_but_keeps_a_fixed_crit() {
+    // Track 10 sets interrupt (55), so a second play starts it anew in
+    // place. The first run adds 7, 8, 9 and fixes crit at 100; the second
+    // adds 1, 2, 3 and chooses four times. With the list emptied, only 1
+    // to 3 come; with crit still fixed, all three stay played, so the
+    // fourth choice is the first again. (Half the items, 1, would let
+    // the third or fourth come back sooner.)
+    let first: Vec<u8> = [
+        &[LOADB_V1, 55, 1, TEST, G + 5, IFNE][..],
+        &long(0x101),
+        &with_v1(SMART_ADD, 7),
+        &with_v1(SMART_ADD, 8),
+        &with_v1(SMART_ADD, 9),
+        &with_v1(SMART_SETCRIT, 100),
+        &[LOADB_V1, V1, 1, SET, G + 5, V1],
+        &WAIT_FOREVER,
+    ]
+    .concat();
+    let again: Vec<u8> = [
+        &with_v1(SMART_ADD, 1)[..],
+        &with_v1(SMART_ADD, 2),
+        &with_v1(SMART_ADD, 3),
+        &choices(4),
+        &WAIT_FOREVER,
+    ]
+    .concat();
+    for seed in 1..=8 {
+        let mut player = Player::new(vec![module(&[&first, &again], 0)], samples(), seed);
+        play(&mut player, "e0");
+        player.render(TIMER_FRAMES * 2, &NoSources);
+        assert_eq!(player.global(G + 5), 1);
+        play(&mut player, "e0");
+        player.render(TIMER_FRAMES * 2, &NoSources);
+        assert!(player.faults.is_empty(), "{:?}", player.faults);
+        let got: Vec<i32> = (0..4).map(|n| player.global(G + n)).collect();
+        let mut first_three = got[..3].to_vec();
+        first_three.sort_unstable();
+        assert_eq!(first_three, [1, 2, 3], "seed {seed}: {got:?}");
+        assert_eq!(got[3], got[0], "seed {seed}: {got:?}");
+    }
+}
+
+#[test]
+fn chain_patch_writes_through_target_but_starts_its_own_note() {
+    // Track 11 copies its `patch` to g100 every tick. Track 10 sets its
+    // own patch to 1, points `target` at track 11 and chains patch 2:
+    // track 11's `patch` becomes 2, and track 10 plays patch 1.
+    let watcher: Vec<u8> = vec![SET_LOOP, LOADB_V1, 15, 1, WAIT, 15, SET, G, 50, LOOP];
+    let chainer: Vec<u8> = [
+        &[LOADB_V1, V1, 1, SET, 50, V1][..],
+        &[LOADB_V1, V1, 11, SET, 53, V1],
+        &with_v1(CHAIN_PATCH, 2),
+        &WAIT_FOREVER,
+    ]
+    .concat();
+    let mut player = Player::new(vec![module(&[&chainer, &watcher], 0)], samples(), 1);
+    play(&mut player, "e1");
+    player.render(TIMER_FRAMES * 2, &NoSources);
+    assert_eq!(player.global(G), 0);
+    play(&mut player, "e0");
+    assert_eq!(player.render(3, &NoSources), [1, 2, 3]);
+    player.render(TIMER_FRAMES * 3, &NoSources);
+    assert!(player.faults.is_empty(), "{:?}", player.faults);
+    assert_eq!(player.global(G), 2);
+}

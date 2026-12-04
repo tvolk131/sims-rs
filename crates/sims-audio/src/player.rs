@@ -84,11 +84,13 @@
 //!   drawn with the player's own random numbers. Each stops the track on
 //!   register 0 or past 127, `smart_choose` on an empty list, and
 //!   `smart_setlist` on a list ID no sound table defines.
-//! - *(code)* `chain_patch` (83, 0x57e116) chains a patch as kind 53 does:
-//!   after the track's note if it still plays, otherwise written to
-//!   `patch` through `target` and started; a patch or track ID that is
-//!   neither registered nor 0, or a note that does not start, stops the
-//!   track.
+//! - *(code)* `chain_patch` (83, 0x57e116) chains a patch as kind 53 does.
+//!   While the track's note still plays, the patch is queued after it
+//!   and the script goes on, even when no such patch exists (the
+//!   missing patch is reported and nothing is queued). Otherwise the
+//!   patch is written to `patch` through `target` and the track's own
+//!   note starts; there, a patch or track ID that is neither registered
+//!   nor 0, or a note that does not start, stops the track.
 //! - *(code)* `wait r` (0x57e42d..0x57e459) sets the thread's wake tick to
 //!   `hit_clock + r` (20 ms HIT ticks; `r == 0` continues in the same tick);
 //!   the `wait` comparisons (`waiteq..waitle`, 0x57e48a..0x57e6cd) poll every

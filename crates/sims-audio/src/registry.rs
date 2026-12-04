@@ -28,7 +28,7 @@
 //! names them (0x43bdc5, each once, 0x46f874; the loop at 0x41446c),
 //! each listed alone and never split at `;`. That list belongs to the
 //! content scan, which this crate does not see:
-//! [`Module::arrange_downloads`](crate::module::Module::arrange_downloads)
+//! [`Module::load_with_downloads`](crate::module::Module::load_with_downloads)
 //! takes it from the caller, and without it the downloads go by
 //! directory, then name.
 //!

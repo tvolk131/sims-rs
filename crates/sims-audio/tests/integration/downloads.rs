@@ -1,6 +1,7 @@
 //! The order modules load in: a directory's listing, and the downloads'
 //! directories (`Module::arrange_downloads`).
 
+use sims_audio::files::{Entry, SoundFiles, Source};
 use sims_audio::module::{Module, listing_key};
 
 fn named(name: &str) -> Module {
@@ -32,7 +33,7 @@ fn a_directory_lists_its_names_in_upper_case_order() {
     // Directories still go by directory: a deeper one is its own.
     assert!(listing_key("sounddata\\z") < listing_key("sounddata\\sub\\a"));
     assert!(listing_key("sounddata\\z") < listing_key("sounddatab\\a"));
-    assert_eq!(listing_key("root"), (String::new(), "ROOT".to_owned()));
+    assert_eq!(listing_key("root"), (String::new(), "ROOT.HIT".to_owned()));
 }
 
 #[test]
@@ -97,4 +98,41 @@ fn no_folders_keep_only_the_base_and_expansion_modules() {
         names(&Module::arrange_downloads(modules, &[""])),
         ["sounddata\\sims", "expansionshared\\sound\\x", "loose"]
     );
+}
+
+#[test]
+fn the_listing_compares_whole_file_names_with_their_extension() {
+    // `A!.HIT` comes before `A.HIT`: `!` (0x21) is below `.` (0x2e).
+    let modules = ["dl\\a", "dl\\a!", "dl\\a_"].map(named).to_vec();
+    assert_eq!(
+        names(&Module::arrange_downloads(modules, &["dl"])),
+        ["dl\\a!", "dl\\a", "dl\\a_"]
+    );
+    assert!(listing_key("dl\\a!") < listing_key("dl\\a"));
+}
+
+#[test]
+fn module_names_are_compared_in_key_form() {
+    // A name given with `/` and in mixed case is still in its folder.
+    let modules = ["Downloads/A/One", "downloads/b/two"].map(named).to_vec();
+    assert_eq!(
+        names(&Module::arrange_downloads(modules, &["downloads\\a"])),
+        ["Downloads/A/One"]
+    );
+    assert_eq!(listing_key("Dl/X"), listing_key("dl\\x"));
+}
+
+#[test]
+fn download_modules_in_no_listed_folder_are_never_read() {
+    // A HIT file with no HSM or HOT file beside it, and nothing to read.
+    let mut files = SoundFiles::default();
+    files.insert(Entry {
+        path: "downloads\\ghost\\ghost.hit".into(),
+        source: Source::Loose("no such file".into()),
+    });
+    assert!(Module::load_all(&files).is_err());
+    let loaded = Module::load_with_downloads(&files, &["downloads\\other"]).unwrap();
+    assert!(loaded.is_empty());
+    // Listed, it is read, and its missing files are an error.
+    assert!(Module::load_with_downloads(&files, &["downloads\\ghost"]).is_err());
 }

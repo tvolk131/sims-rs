@@ -44,8 +44,8 @@ pub(super) fn registration_order(modules: &[Module]) -> Vec<usize> {
 /// with its `.hot` file read through (0x572470 → 0x571278).
 ///
 /// Downloads of one rank go in the order the modules come in: 1.91's
-/// content list order when the caller arranged them with
-/// [`Module::arrange_downloads`] (0x43bdc5, 0x41446c..0x41447c; see
+/// content list order when the caller loaded them with
+/// [`Module::load_with_downloads`] (0x43bdc5, 0x41446c..0x41447c; see
 /// [`Registry::rank`]), otherwise by directory and name, where two
 /// downloads that name one event could win the other way round.
 pub(super) fn event_owners(modules: &[Module], order: &[usize]) -> BTreeMap<String, usize> {

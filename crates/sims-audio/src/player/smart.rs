@@ -17,14 +17,20 @@
 //!   goes back to the back of `fresh`. With `fresh` empty, the front of
 //!   `played` moves to its back, with no random draw. With both empty
 //!   the original reads past its list; `smart_choose` (`0x57f166`)
-//!   refuses that case first (`0x57f198`), and kind 53 never asks it
-//!   of a list it reads from a sound table, so here it is `None`.
+//!   refuses that case first (`0x57f198`), but kind 53 (`0x573f1b..
+//!   0x573f24`) does not, and a script can empty a shared list
+//!   (`smart_setlist` then `smart_removeall` or `smart_remove`). Here
+//!   that choice is `None`, and kind 53 plays patch 0 (no note loads).
 
 use std::collections::VecDeque;
 
-/// The most items a list may hold here. The original has no bound; a
-/// routine that adds in a loop would grow its list until memory runs
-/// out. Past this, [`SmartList::add`] refuses and the routine stops.
+/// The most items a script's `smart_add` may bring a list to here. The
+/// original has no bound; a routine that adds in a loop would grow its
+/// list until memory runs out. At this many, [`SmartList::add`] refuses
+/// and the routine stops. A list a sound table builds
+/// ([`SmartList::from_items`]) is bounded by the HOT reader instead
+/// ([`crate::hot::MAX_HIT_LIST_ENTRIES`] across a file's lists) and may
+/// hold more, in which case every `smart_add` to it is refused.
 pub(super) const MAX_ITEMS: usize = 1 << 16;
 
 /// One smart list (see the module documentation).
