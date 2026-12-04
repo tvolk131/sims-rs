@@ -1951,7 +1951,7 @@ mod tests {
 
         // `with_saved_extras` preserves saved `body_alt` (`appearance[2..4]`)
         // alongside accessories even when `appearance[0]` is empty.
-        let mut person = crate::person::tests::blank_person();
+        let mut person = crate::lot::blank_record();
         person.appearance[2] = "saved_alt".into();
         person.appearance[3] = "ALT=sa".into();
         person.accessories = accessories;

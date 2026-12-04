@@ -201,7 +201,7 @@ fn direct3d_integer_pixel_centers_shift_projected_triangles_half_a_pixel() {
     use crate::raster::draw_part;
     use crate::skin::Skinned;
     use crate::texture::Texture;
-    use sims_formats::avatar::{Mesh, MeshBinding, Vertex};
+    use sims_formats::avatar::{Mesh, Vertex};
     use sims_render::Canvas as LotCanvas;
 
     let c = Camera {
@@ -256,13 +256,7 @@ fn direct3d_integer_pixel_centers_shift_projected_triangles_half_a_pixel() {
             name: "quad".into(),
             texture: String::new(),
             bones: vec!["ROOT".into()],
-            bindings: vec![MeshBinding {
-                bone: 0,
-                first_vertex: 0,
-                vertex_count: 4,
-                first_blend: 0,
-                blend_count: 0,
-            }],
+            bindings: vec![crate::test_support::one_bone_binding(4)],
             triangles: vec![[0, 1, 2], [0, 2, 3]],
             vertices: corners.into_iter().map(vertex).collect(),
             blends: Vec::new(),
@@ -308,7 +302,7 @@ fn draw_lot_part_culls_counter_clockwise_back_faces() {
     use crate::appearance::Part;
     use crate::skin::Skinned;
     use crate::texture::Texture;
-    use sims_formats::avatar::{Mesh, MeshBinding, Vertex};
+    use sims_formats::avatar::{Mesh, Vertex};
     use sims_render::Canvas as LotCanvas;
 
     let make_part = |triangles: Vec<[u32; 3]>, color: [u8; 4]| Part {
@@ -319,13 +313,7 @@ fn draw_lot_part_culls_counter_clockwise_back_faces() {
             name: "tri".into(),
             texture: String::new(),
             bones: vec!["ROOT".into()],
-            bindings: vec![MeshBinding {
-                bone: 0,
-                first_vertex: 0,
-                vertex_count: 3,
-                first_blend: 0,
-                blend_count: 0,
-            }],
+            bindings: vec![crate::test_support::one_bone_binding(3)],
             triangles,
             vertices: vec![
                 Vertex {
@@ -367,7 +355,7 @@ fn a_model_at_low_detail_draws_its_texels_unlit() {
     use crate::appearance::Part;
     use crate::skin::Skinned;
     use crate::texture::Texture;
-    use sims_formats::avatar::{Mesh, MeshBinding, Vertex};
+    use sims_formats::avatar::{Mesh, Vertex};
     use sims_render::Canvas as LotCanvas;
 
     let part = Part {
@@ -378,13 +366,7 @@ fn a_model_at_low_detail_draws_its_texels_unlit() {
             name: "tri".into(),
             texture: String::new(),
             bones: vec!["ROOT".into()],
-            bindings: vec![MeshBinding {
-                bone: 0,
-                first_vertex: 0,
-                vertex_count: 3,
-                first_blend: 0,
-                blend_count: 0,
-            }],
+            bindings: vec![crate::test_support::one_bone_binding(3)],
             triangles: vec![[0, 1, 2]],
             vertices: vec![
                 Vertex {

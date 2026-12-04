@@ -48,6 +48,29 @@ fn assert_parity(
     assert_eq!(cached, uncached, "canvas mismatch at {label}");
 }
 
+/// [`assert_parity`] with a 400×300 viewport on a 400×300 canvas and no
+/// preview.
+fn assert_parity_at_400x300(
+    cache: &mut LotCache,
+    world: &World,
+    lot: &Lot,
+    assets: &mut sims_render::Assets,
+    camera: &Camera,
+    label: &str,
+) {
+    assert_parity(
+        cache,
+        world,
+        lot,
+        assets,
+        camera,
+        (400, 300),
+        None,
+        [400, 300],
+        label,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn assert_parity_with_hit(
     cache: &mut LotCache,
@@ -75,4 +98,29 @@ fn assert_parity_with_hit(
     assert_eq!(stats_cached, stats_uncached, "stats mismatch at {label}");
     assert_eq!(cached, uncached, "canvas mismatch at {label}");
     cached
+}
+
+/// [`assert_parity_with_hit`] with a 400×300 viewport on a 400×300 canvas
+/// and no preview.
+fn assert_hit_at_400x300(
+    cache: &mut LotCache,
+    world: &World,
+    lot: &Lot,
+    assets: &mut sims_render::Assets,
+    camera: &Camera,
+    expected_hit: CacheHit,
+    label: &str,
+) -> Canvas {
+    assert_parity_with_hit(
+        cache,
+        world,
+        lot,
+        assets,
+        camera,
+        (400, 300),
+        None,
+        [400, 300],
+        expected_hit,
+        label,
+    )
 }

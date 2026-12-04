@@ -138,12 +138,8 @@ fn grass_clips_to_active_house_viewport_height() {
     // viewport flips dither parity above row 500 and draws no grass or
     // blades in rows >= 500.
     let cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
         origin: [400, -199],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
+        ..camera(0)
     };
     let grass = Grass::new(&lot, &cam);
     let depth = Depth::new(&cam);
@@ -177,12 +173,8 @@ fn a_flagged_grass_tile_draws_in_its_highlight_color() {
     let mut lot = flat_lot(0);
     lot.grass.fill(100);
     let cam = Camera {
-        zoom: Zoom::Near,
-        rotation: 0,
-        level: 1,
         origin: [400, -199],
-        walls: Walls::Up,
-        focus: crate::cutaway::Focus::default(),
+        ..camera(0)
     };
     let mut flags = TerrainFlags::new();
     flags.set(cam.rotate_tile([10, 10]), 2);
@@ -320,11 +312,8 @@ fn object_screen_includes_object_column_across_rotations_and_zooms() {
         for rotation in 0..4u8 {
             let camera = Camera {
                 zoom,
-                rotation,
-                level: 1,
                 origin: [120, -45],
-                walls: Walls::Up,
-                focus: crate::Focus::default(),
+                ..camera(rotation)
             };
             let base = project_fine_terrain(
                 &camera,

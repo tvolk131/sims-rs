@@ -58,10 +58,10 @@ use crate::animation::Clip;
 use crate::appearance::{Body, Outfit};
 use crate::assets::Assets;
 use crate::lot::Packed565;
-use crate::math::{Transform, Vec3};
-use crate::pie_head::{BASE_PITCH, HEAD_BONE};
-use crate::raster::{Canvas, Shade, Target, draw_shaded_culled};
-use crate::rig::{self, Pose};
+use crate::math::{Transform, Vec3, rot_x, rot_y, rot_z};
+use crate::pie_head::{BASE_PITCH, skinned_head_parts};
+use crate::raster::{Canvas, D3D6Target, Shade, draw_shaded_culled};
+use crate::rig::Pose;
 use crate::skin::skin;
 use crate::suit::Wardrobe;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, SQRT_2};
@@ -723,27 +723,6 @@ pub fn turntable_yaw(elapsed_ms: u64) -> f32 {
     TURNTABLE_AMPLITUDE * (phase.sin() as f32) + TURNTABLE_BASE_YAW
 }
 
-/// Right-handed rotation about the X axis (`0x5c3a20` axis 0).
-#[inline]
-fn rot_x(v: Vec3, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
-    Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c)
-}
-
-/// Right-handed rotation about the Y axis (`0x5c3a20` axis 1).
-#[inline]
-fn rot_y(v: Vec3, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
-    Vec3::new(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
-}
-
-/// Right-handed rotation about the Z axis (`0x5c3a20` axis 2).
-#[inline]
-fn rot_z(v: Vec3, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
-    Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
-}
-
 /// Projects a posed Sim vertex `point` (in skeleton/world units) into
 /// `cWin3DView` screen pixels and view depth, matching `0x56cf13`–`0x56d039`
 /// composed with the house camera at rotation `0` (`0x49b0de`):
@@ -760,26 +739,6 @@ pub fn project_turntable(point: Vec3, origin: [f32; 2], yaw: f32, pixels_per_uni
         origin[1] - v.y * pixels_per_unit,
         v.z,
     )
-}
-
-/// Target wrapper matching Direct3D 6's half-up 8-bit modulation rounding
-/// (same rule as `PieTarget` in [`crate::pie_head`]).
-struct D3D6Target<'a>(&'a mut Canvas);
-
-impl Target for D3D6Target<'_> {
-    fn size(&self) -> (u32, u32) {
-        self.0.size()
-    }
-
-    fn passes(&self, x: u32, y: u32, z: f32) -> bool {
-        self.0.passes(x, y, z)
-    }
-
-    fn write(&mut self, x: u32, y: u32, z: f32, texel: [u8; 4], s: f32) {
-        let lit = |c: u8| (f32::from(c) * s + 0.5).clamp(0.0, 255.0) as u8;
-        let [r, g, b, a] = texel;
-        self.0.write(x, y, z, [lit(r), lit(g), lit(b), a], 1.0);
-    }
 }
 
 /// Renders a full-body 3D CAF dress-up turntable preview of `body` into an
@@ -1372,25 +1331,6 @@ fn auto_crop_bounds(canvas: &Canvas, bg: Option<[u8; 3]>, pad: [u32; 4]) -> [u32
     ]
 }
 
-fn skinned_head_parts(
-    body: &Body,
-) -> Result<Vec<(&crate::appearance::Part, crate::skin::Skinned)>, String> {
-    let head_bone = rig::bone(&body.skeleton, HEAD_BONE)
-        .ok_or_else(|| "skeleton has no HEAD bone".to_owned())?;
-    let identity = vec![Transform::IDENTITY; body.skeleton.bones.len()];
-    let parts: Vec<_> = body
-        .parts
-        .iter()
-        .filter(|p| p.censor == 0 && p.bone == head_bone)
-        .map(|p| (p, skin(p, &identity)))
-        .collect();
-    let count: usize = parts.iter().map(|(_, s)| s.positions.len()).sum();
-    if count == 0 {
-        return Err("body has no head to draw".to_owned());
-    }
-    Ok(parts)
-}
-
 /// Renders one 3D Sim portrait frame using `Sims.exe`'s supersampled `200×200`
 /// render + aspect-fit crop + separable cubic Hermite downsample pipeline
 /// (`0x4e77c6`).
@@ -1619,7 +1559,7 @@ mod tests {
     use crate::appearance::Part;
     use crate::raster::Lighting;
     use crate::texture::Texture;
-    use sims_formats::avatar::{Bone, Mesh, MeshBinding, Skeleton, Vertex, Wiggle};
+    use sims_formats::avatar::{Mesh, Skeleton, Vertex};
 
     /// 0x4e7b24..0x4e7bb0 turns the view's light about Y by
     /// `[0x673438] × [0x669424]` (π and 1/9 as f32, multiplied on the x87
@@ -1695,37 +1635,15 @@ mod tests {
         let skeleton = Skeleton {
             name: "adult".into(),
             bones: vec![
-                Bone {
-                    name: "ROOT".into(),
-                    parent: None,
-                    translation: [0.0, 0.0, 0.0],
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                    properties: Vec::new(),
-                    flags: [0; 3],
-                    wiggle: Wiggle::default(),
-                },
-                Bone {
-                    name: "HEAD".into(),
-                    parent: Some(0),
-                    translation: [0.0, 4.0, 0.0],
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                    properties: Vec::new(),
-                    flags: [0; 3],
-                    wiggle: Wiggle::default(),
-                },
+                crate::test_support::rest_bone("ROOT", None, [0.0, 0.0, 0.0]),
+                crate::test_support::rest_bone("HEAD", Some(0), [0.0, 4.0, 0.0]),
             ],
         };
         let body_quad = Mesh {
             name: "test-PELVIS-BODY".into(),
             texture: String::new(),
             bones: vec!["ROOT".into()],
-            bindings: vec![MeshBinding {
-                bone: 0,
-                first_vertex: 0,
-                vertex_count: 4,
-                first_blend: 0,
-                blend_count: 0,
-            }],
+            bindings: vec![crate::test_support::one_bone_binding(4)],
             triangles: vec![[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]],
             vertices: vec![
                 Vertex {
@@ -1760,13 +1678,7 @@ mod tests {
             name: "test-HEAD-HEAD".into(),
             texture: String::new(),
             bones: vec!["HEAD".into()],
-            bindings: vec![MeshBinding {
-                bone: 0,
-                first_vertex: 0,
-                vertex_count: 4,
-                first_blend: 0,
-                blend_count: 0,
-            }],
+            bindings: vec![crate::test_support::one_bone_binding(4)],
             triangles: vec![[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]],
             vertices: vec![
                 Vertex {

@@ -163,6 +163,8 @@ mod held;
 mod keys;
 mod parts;
 mod portrait;
+#[cfg(test)]
+pub(crate) use portrait::blank_record;
 mod posing;
 mod room_lamps;
 #[cfg(test)]

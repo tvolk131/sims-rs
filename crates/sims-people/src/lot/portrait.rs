@@ -148,28 +148,8 @@ mod tests {
 
     fn person(id: u16, guid: u32, record: bool) -> sims_sim::Object {
         sims_sim::Object {
-            id,
-            guid,
-            footprint: [0; 4],
-            position: [0, 0, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: Default::default(),
-            data: Vec::new(),
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: record.then(|| Box::new(blank_record())),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::object(id, guid, [0, 0, 1])
         }
     }
 

@@ -41,8 +41,8 @@
 
 use crate::appearance::Body;
 use crate::lot::Packed565;
-use crate::math::{Transform, Vec3};
-use crate::raster::{Canvas, Shade, Target, draw_shaded_culled};
+use crate::math::{Transform, Vec3, rot_x, rot_y, rot_z};
+use crate::raster::{Canvas, D3D6Target, Shade, Target, draw_shaded_culled};
 use crate::rig;
 use crate::skin::skin;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI, SQRT_2};
@@ -133,6 +133,25 @@ pub struct HeadPose {
 }
 
 impl HeadPose {
+    /// This pose as the draw uses it: a pitch, yaw or `y_offset` that is not
+    /// finite takes its idle value ([`IDLE_BIAS`], [`IDLE_BIAS`],
+    /// [`Y_OFFSET`]), and the ambient is clamped to `0.0..=1.0`, or
+    /// [`AMBIENT_IDLE`] when it is not finite. The scale is left as it is.
+    fn finite(self) -> Self {
+        let or_idle = |value: f32, idle: f32| if value.is_finite() { value } else { idle };
+        Self {
+            pitch: or_idle(self.pitch, IDLE_BIAS),
+            yaw: or_idle(self.yaw, IDLE_BIAS),
+            y_offset: or_idle(self.y_offset, Y_OFFSET),
+            ambient: if self.ambient.is_finite() {
+                self.ambient.clamp(0.0, 1.0)
+            } else {
+                AMBIENT_IDLE
+            },
+            ..self
+        }
+    }
+
     /// Steady-state pose matching [`draw_body`] and [`draw_body_in_viewport`]
     /// bit-for-bit once all 400 ms transitions finish.
     pub fn steady(look: Look) -> Self {
@@ -573,24 +592,6 @@ pub fn compass_direction(index: usize, item_count: usize) -> Option<u8> {
     (dir <= 7).then_some(dir as u8)
 }
 
-/// Right-handed rotation about the X axis (`0x5c3a20` axis 0).
-fn rot_x(v: Vec3, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
-    Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c)
-}
-
-/// Right-handed rotation about the Y axis (`0x5c3a20` axis 1).
-fn rot_y(v: Vec3, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
-    Vec3::new(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
-}
-
-/// Right-handed rotation about the Z axis (`0x5c3a20` axis 2).
-fn rot_z(v: Vec3, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
-    Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
-}
-
 /// Projects a HEAD-bone-local vertex `point` into screen pixels and depth,
 /// with `origin` the screen position of the HEAD bone origin (shifted by
 /// `(+0.5, +0.5)` for Direct3D 6 integer pixel-centre sampling).
@@ -611,27 +612,6 @@ pub fn project_scaled(point: Vec3, origin: [f32; 2], pitch: f32, yaw: f32, scale
     let v = rot_x(v, -FRAC_PI_6);
     let px_scale = SCALE_PIXELS * scale;
     Vec3::new(origin[0] + v.x * px_scale, origin[1] - v.y * px_scale, v.z)
-}
-
-/// Target wrapper matching Direct3D 6's half-up 8-bit modulation rounding
-/// (same rule as `sims_render::Canvas`'s `Target` impl in [`crate::lot`])
-/// when writing opaque pie-head pixels into a [`Canvas`].
-struct PieTarget<'a>(&'a mut Canvas);
-
-impl Target for PieTarget<'_> {
-    fn size(&self) -> (u32, u32) {
-        self.0.size()
-    }
-
-    fn passes(&self, x: u32, y: u32, z: f32) -> bool {
-        self.0.passes(x, y, z)
-    }
-
-    fn write(&mut self, x: u32, y: u32, z: f32, texel: [u8; 4], s: f32) {
-        let lit = |c: u8| (f32::from(c) * s + 0.5).clamp(0.0, 255.0) as u8;
-        let [r, g, b, a] = texel;
-        self.0.write(x, y, z, [lit(r), lit(g), lit(b), a], 1.0);
-    }
 }
 
 /// A pie-menu 3D head rasterized at exact house-viewport coordinates and
@@ -749,7 +729,9 @@ pub fn depth_clip_bounds(zoom: sims_render::Zoom) -> (f32, f32) {
     (-z_origin / z_per_unit, (65_535.0 - z_origin) / z_per_unit)
 }
 
-fn skinned_head_parts(
+/// `body`'s visible (uncensored) parts bound to the HEAD bone, skinned at
+/// rest; an error when the skeleton has no HEAD bone or nothing to draw.
+pub(crate) fn skinned_head_parts(
     body: &Body,
 ) -> Result<Vec<(&crate::appearance::Part, crate::skin::Skinned)>, String> {
     let head_bone = rig::bone(&body.skeleton, HEAD_BONE)
@@ -797,26 +779,13 @@ pub fn draw_body_pose(body: &Body, size: [u32; 2], pose: HeadPose) -> Result<Can
     if scale == 0.0 {
         return Ok(canvas);
     }
-    let pitch = if pose.pitch.is_finite() {
-        pose.pitch
-    } else {
-        IDLE_BIAS
-    };
-    let yaw = if pose.yaw.is_finite() {
-        pose.yaw
-    } else {
-        IDLE_BIAS
-    };
-    let y_offset = if pose.y_offset.is_finite() {
-        pose.y_offset
-    } else {
-        Y_OFFSET
-    };
-    let ambient_level = if pose.ambient.is_finite() {
-        pose.ambient.clamp(0.0, 1.0)
-    } else {
-        AMBIENT_IDLE
-    };
+    let HeadPose {
+        pitch,
+        yaw,
+        y_offset,
+        ambient: ambient_level,
+        ..
+    } = pose.finite();
     // 0x4625ae + 0x462621: bone origin sits `y_offset` px below the face center
     // (width/2, height/2), with (+0.5, +0.5) for D3D6 integer pixel centres.
     let origin = [
@@ -824,7 +793,7 @@ pub fn draw_body_pose(body: &Body, size: [u32; 2], pose: HeadPose) -> Result<Can
         (height / 2) as f32 + y_offset + 0.5,
     ];
     let ambient = Shade::Grey(ambient_level);
-    let mut target = PieTarget(&mut canvas);
+    let mut target = D3D6Target(&mut canvas);
     for (part, skinned) in &parts {
         let shade = vec![ambient; skinned.positions.len()];
         let proj = |p| project_scaled(p, origin, pitch, yaw, scale);
@@ -878,26 +847,13 @@ pub fn draw_body_in_viewport_pose(
             depth: Vec::new(),
         });
     }
-    let pitch = if pose.pitch.is_finite() {
-        pose.pitch
-    } else {
-        IDLE_BIAS
-    };
-    let yaw = if pose.yaw.is_finite() {
-        pose.yaw
-    } else {
-        IDLE_BIAS
-    };
-    let y_offset = if pose.y_offset.is_finite() {
-        pose.y_offset
-    } else {
-        Y_OFFSET
-    };
-    let ambient_level = if pose.ambient.is_finite() {
-        pose.ambient.clamp(0.0, 1.0)
-    } else {
-        AMBIENT_IDLE
-    };
+    let HeadPose {
+        pitch,
+        yaw,
+        y_offset,
+        ambient: ambient_level,
+        ..
+    } = pose.finite();
     let origin = [center[0] as f32 + 0.5, center[1] as f32 + y_offset + 0.5];
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
@@ -1088,20 +1044,12 @@ mod tests {
     fn draw_body_in_viewport_handles_extreme_finite_coordinates_without_overflow() {
         use crate::appearance::Part;
         use crate::texture::Texture;
-        use sims_formats::avatar::{Bone, Mesh, MeshBinding, Skeleton, Vertex, Wiggle};
+        use sims_formats::avatar::{Mesh, Skeleton, Vertex};
 
         let body = Body {
             skeleton: Skeleton {
                 name: "test".into(),
-                bones: vec![Bone {
-                    name: "HEAD".into(),
-                    parent: None,
-                    translation: [0.0; 3],
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                    properties: Vec::new(),
-                    flags: [0; 3],
-                    wiggle: Wiggle::default(),
-                }],
+                bones: vec![crate::test_support::rest_bone("HEAD", None, [0.0; 3])],
             },
             parts: vec![Part {
                 appearance: "extreme".into(),
@@ -1111,13 +1059,7 @@ mod tests {
                     name: "extreme-HEAD".into(),
                     texture: String::new(),
                     bones: vec!["HEAD".into()],
-                    bindings: vec![MeshBinding {
-                        bone: 0,
-                        first_vertex: 0,
-                        vertex_count: 3,
-                        first_blend: 0,
-                        blend_count: 0,
-                    }],
+                    bindings: vec![crate::test_support::one_bone_binding(3)],
                     triangles: vec![[0, 1, 2]],
                     vertices: vec![
                         Vertex {
@@ -1292,20 +1234,12 @@ mod tests {
     fn draw_body_pose_handles_zero_scale_and_matches_steady_bit_for_bit() {
         use crate::appearance::Part;
         use crate::texture::Texture;
-        use sims_formats::avatar::{Bone, Mesh, MeshBinding, Skeleton, Vertex, Wiggle};
+        use sims_formats::avatar::{Mesh, Skeleton, Vertex};
 
         let body = Body {
             skeleton: Skeleton {
                 name: "test".into(),
-                bones: vec![Bone {
-                    name: "HEAD".into(),
-                    parent: None,
-                    translation: [0.0; 3],
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                    properties: Vec::new(),
-                    flags: [0; 3],
-                    wiggle: Wiggle::default(),
-                }],
+                bones: vec![crate::test_support::rest_bone("HEAD", None, [0.0; 3])],
             },
             parts: vec![Part {
                 appearance: "tri".into(),
@@ -1315,13 +1249,7 @@ mod tests {
                     name: "tri-HEAD".into(),
                     texture: String::new(),
                     bones: vec!["HEAD".into()],
-                    bindings: vec![MeshBinding {
-                        bone: 0,
-                        first_vertex: 0,
-                        vertex_count: 3,
-                        first_blend: 0,
-                        blend_count: 0,
-                    }],
+                    bindings: vec![crate::test_support::one_bone_binding(3)],
                     triangles: vec![[0, 1, 2]],
                     vertices: vec![
                         Vertex {

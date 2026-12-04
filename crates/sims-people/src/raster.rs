@@ -344,6 +344,28 @@ impl Target for Canvas {
     }
 }
 
+/// Target wrapper matching Direct3D 6's half-up 8-bit modulation rounding
+/// (same rule as `sims_render::Canvas`'s `Target` impl in [`crate::lot`])
+/// when writing opaque pixels into a [`Canvas`]: the pie-menu head and the
+/// CAF previews draw through it.
+pub(crate) struct D3D6Target<'a>(pub(crate) &'a mut Canvas);
+
+impl Target for D3D6Target<'_> {
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn passes(&self, x: u32, y: u32, z: f32) -> bool {
+        self.0.passes(x, y, z)
+    }
+
+    fn write(&mut self, x: u32, y: u32, z: f32, texel: [u8; 4], s: f32) {
+        let lit = |c: u8| (f32::from(c) * s + 0.5).clamp(0.0, 255.0) as u8;
+        let [r, g, b, a] = texel;
+        self.0.write(x, y, z, [lit(r), lit(g), lit(b), a], 1.0);
+    }
+}
+
 impl Canvas {
     #[inline]
     fn write_at(&mut self, i: usize, z: f32, texel: [u8; 4], s: f32) {
@@ -925,18 +947,10 @@ mod tests {
     /// A one-bone body: a square one unit wide facing -Z, standing on the
     /// origin, with `texture`.
     fn square(texture: crate::texture::Texture) -> (Body, Vec<Transform>) {
-        use sims_formats::avatar::{Bone, Mesh, MeshBinding, Skeleton, Vertex, Wiggle};
+        use sims_formats::avatar::{Mesh, Skeleton, Vertex};
         let skeleton = Skeleton {
             name: "test".into(),
-            bones: vec![Bone {
-                name: "ROOT".into(),
-                parent: None,
-                translation: [0.0; 3],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                properties: Vec::new(),
-                flags: [0; 3],
-                wiggle: Wiggle::default(),
-            }],
+            bones: vec![crate::test_support::rest_bone("ROOT", None, [0.0; 3])],
         };
         let vertex = |x: f32, y: f32| Vertex {
             position: [x, y, 0.0],
@@ -948,13 +962,7 @@ mod tests {
             name: "square".into(),
             texture: String::new(),
             bones: vec!["ROOT".into()],
-            bindings: vec![MeshBinding {
-                bone: 0,
-                first_vertex: 0,
-                vertex_count: 4,
-                first_blend: 0,
-                blend_count: 0,
-            }],
+            bindings: vec![crate::test_support::one_bone_binding(4)],
             triangles: vec![[0, 1, 2], [0, 2, 3]],
             vertices: vec![
                 vertex(-0.5, 0.0),
@@ -1132,7 +1140,7 @@ mod tests {
 
     #[test]
     fn draw_shaded_culled_drops_counter_clockwise_back_faces() {
-        use sims_formats::avatar::{Mesh, MeshBinding, Vertex};
+        use sims_formats::avatar::{Mesh, Vertex};
 
         let make_part = |triangles: Vec<[u32; 3]>, color: [u8; 4]| Part {
             appearance: "tri".into(),
@@ -1142,13 +1150,7 @@ mod tests {
                 name: "tri".into(),
                 texture: String::new(),
                 bones: vec!["ROOT".into()],
-                bindings: vec![MeshBinding {
-                    bone: 0,
-                    first_vertex: 0,
-                    vertex_count: 3,
-                    first_blend: 0,
-                    blend_count: 0,
-                }],
+                bindings: vec![crate::test_support::one_bone_binding(3)],
                 triangles,
                 vertices: vec![
                     Vertex {

@@ -36,7 +36,7 @@ mod painter;
 mod painting;
 mod placement;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod walls;
 
 use bands::{MAX_BAND_WORKERS, band_pool, default_band_count, rasterize_band};

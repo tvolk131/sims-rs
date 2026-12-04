@@ -431,41 +431,6 @@ pub(crate) mod tests {
     use super::*;
     use sims_core::F32;
 
-    /// A person record with nothing in it.
-    pub(crate) fn blank_person() -> Person {
-        let idle = sims_formats::saved_objects::Interaction {
-            join: 0,
-            uid: 0,
-            caller: 0,
-            target: 0,
-            icon: 0,
-            table_index: -1,
-            args: [0; 4],
-            priority: 0,
-            action: 0,
-            attenuation: 0.0,
-            flags: 0,
-        };
-        Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
-            data: Vec::new(),
-            routing_frames: 0,
-            active: idle.clone(),
-            last: idle,
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
-        }
-    }
-
     fn close(a: [f32; 2], b: [f32; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
     }
@@ -489,7 +454,7 @@ pub(crate) mod tests {
         // Any other name, however short, is taken as an adult's.
         assert_eq!(walk_clip(""), "a2o-walking-loop");
         assert_eq!(walk_clip("a"), "a2o-walking-loop");
-        let mut person = blank_person();
+        let mut person = crate::lot::blank_record();
         assert_eq!(base_clip(&person, "child"), "c2o-standing-loop");
         person.animations[2] = "a;-10;1000".into();
         assert_eq!(base_clip(&person, "adult"), "a");

@@ -14,7 +14,7 @@ fn body_cache_key_invalidates_on_authoritative_outfit_changes_and_fallback_trans
         order: 0,
         catalog: None,
     };
-    let mut person = crate::person::tests::blank_person();
+    let mut person = crate::lot::blank_record();
     person.data = vec![0; 80];
     let written = BTreeMap::new();
     let po = sims_sim::PersonOutfit {
