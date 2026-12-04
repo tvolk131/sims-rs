@@ -135,7 +135,9 @@ fn perf_part4_track1_measurements_and_parity() {
         cat_objects = cat.objects.len();
         cat_diags = cat.diagnostics.len();
     }
-    assert_eq!(cat_objects, 5289, "Catalog object count must be bit-exact");
+    // 5282: the catalog passes over the install's 7 definitions with word
+    // 16 set, as 1.91 does (0x43baba..0x43badb, `Catalog::passes_over`).
+    assert_eq!(cat_objects, 5282, "Catalog object count must be bit-exact");
     assert_eq!(cat_diags, 0, "Catalog diagnostics must stay zero");
     eprintln!(
         "BENCH Catalog::build_with_pool: {:?} ms (objects={cat_objects}, diags={cat_diags})",

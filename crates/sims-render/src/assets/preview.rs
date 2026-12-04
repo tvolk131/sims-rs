@@ -500,7 +500,7 @@ fn reflect(mut j: i64, size: i64) -> usize {
 /// weighted by the filter at `(centre - j) * scale` times the scale, and
 /// the weights are then divided by their sum (multiplied by it when the
 /// sum is 1e-12 or less, 0x4bac23).
-fn contributions(dst: usize, src: usize, scale: f32) -> Contributions {
+pub(super) fn contributions(dst: usize, src: usize, scale: f32) -> Contributions {
     let (width, factor) = if scale < 1.0 {
         let width = 1.0 / f64::from(scale);
         (width as f32, (1.0 / width) as f32)
@@ -536,12 +536,55 @@ fn contributions(dst: usize, src: usize, scale: f32) -> Contributions {
         .collect()
 }
 
+/// How far apart 0x4ba79c lays out each output pixel's sources in its one
+/// source buffer (0x4baa6a..0x4baa7b): twice the across filter's width
+/// plus 1, cut toward zero, where the width is `1 / x_scale` as a
+/// single-precision float when shrinking, else 1. The down pass reuses it
+/// (0x4bafa6..0x4bafc4).
+pub(super) fn slot_spacing(x_scale: f32) -> usize {
+    let width = if x_scale < 1.0 {
+        (1.0 / f64::from(x_scale)) as f32
+    } else {
+        1.0
+    };
+    (2.0 * f64::from(width) + 1.0) as usize
+}
+
+/// `rows`, each output pixel's sources, as 0x4ba79c reads them back
+/// from the one buffer where pixel `i`'s start at `i * spacing`
+/// (0x4bab10). It builds and normalizes the pixels in order, so a pixel
+/// with more sources than `spacing` spills into the next pixel's slots,
+/// and the next pixel's sources then overwrite that tail. Pixel `i` still
+/// reads as many sources as it built, and [`filtered`] divides by their
+/// weights' sum, no longer 1 once overwritten. The across pass does not
+/// spill on the 200×200 surface, because its spacing comes from its own
+/// width. The down pass spills when its filter is wider than the across
+/// one by enough to cross an integer: an odd width over an even height at
+/// a scale of a half, for example.
+pub(super) fn share_slots(rows: Contributions, spacing: usize) -> Contributions {
+    if rows.iter().all(|row| row.len() <= spacing) {
+        return rows;
+    }
+    let mut buffer = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let start = i * spacing;
+        if buffer.len() < start + row.len() {
+            buffer.resize(start + row.len(), (0, 0.0));
+        }
+        buffer[start..start + row.len()].copy_from_slice(row);
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| buffer[i * spacing..i * spacing + row.len()].to_vec())
+        .collect()
+}
+
 /// One pixel filtered from its sources (0x4bad4c..0x4baf18,
 /// 0x4bb1a6..0x4bb379): each channel and the weight summed as
 /// single-precision floats; under [`LEAST_WEIGHT`] in all the pixel is 0,
 /// else each channel is its sum over the weight's, plus a half, cut toward
 /// zero, packed 5-6-5.
-fn filtered(sources: &[(usize, f32)], pixel: impl Fn(usize) -> u16) -> u16 {
+pub(super) fn filtered(sources: &[(usize, f32)], pixel: impl Fn(usize) -> u16) -> u16 {
     let mut sums = [0f32; 3];
     let mut total = 0f32;
     for &(n, weight) in sources {
@@ -564,7 +607,10 @@ fn filtered(sources: &[(usize, f32)], pixel: impl Fn(usize) -> u16) -> u16 {
 /// output is the ceiling of each side times the scale, then rows are
 /// resized across into a 5-6-5 picture as wide as the output and as tall
 /// as the rect, and its columns down; each axis's scale is the output
-/// side over the rect's, as single-precision floats. None when the scale
+/// side over the rect's, as single-precision floats. The down pass's
+/// sources are laid out at the across pass's spacing ([`share_slots`]), so
+/// a rect that `fit` clipped to a non-square can alias them as the
+/// original does. None when the scale
 /// is under 1e-6 or the rect is empty. The words and the output's width
 /// and height.
 pub(super) fn resample(
@@ -592,7 +638,7 @@ pub(super) fn resample(
             middle[y * dst_w + x] = filtered(sources, |n| surface[row + n]);
         }
     }
-    let down = contributions(dst_h, src_h, y_scale);
+    let down = share_slots(contributions(dst_h, src_h, y_scale), slot_spacing(x_scale));
     let mut out = vec![0u16; dst_w * dst_h];
     for x in 0..dst_w {
         for (y, sources) in down.iter().enumerate() {

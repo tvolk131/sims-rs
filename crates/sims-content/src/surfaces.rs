@@ -36,9 +36,11 @@
 //! Each floor pattern also gets its category (0x49fd95 into the entry's
 //! +0x2c, [`floor_category`]), from the label of the sprite whose ID is the
 //! pattern's number, the same sprite that lists the pattern (0x4a0900 to
-//! 0x4a097b). A footstep reads it by key (0x4a1463). Wall patterns have
-//! none. The colour 0x49fd95 also reads from the label, which matches a
-//! pattern when a house's file is missing, is not ported.
+//! 0x4a097b). That label is the one the table entry holds (0x41cbe8): the
+//! resource map's when the file has one ([`Iff::resource_label_bytes`]).
+//! A footstep reads it by key (0x4a1463). Wall patterns have none. The
+//! colour 0x49fd95 also reads from the label, which matches a pattern when
+//! a house's file is missing, is not ported.
 
 use crate::index::Index;
 use crate::install::resolve;
@@ -199,7 +201,7 @@ fn parse_surface(
         if let Some(chunk) = iff.get(&sprite, number) {
             present.push(number);
             if sprite == *b"SPR2" {
-                categories.push(floor_category(iff.label_bytes(chunk)));
+                categories.push(floor_category(iff.resource_label_bytes(chunk)));
             }
         }
     }

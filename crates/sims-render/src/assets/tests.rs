@@ -1136,6 +1136,55 @@ fn a_shrink_can_come_out_a_pixel_past_its_target() {
 }
 
 #[test]
+fn the_down_pass_shares_the_across_slot_spacing() {
+    use super::preview::{contributions, filtered, resample, share_slots, slot_spacing};
+    // 0x4baa6a: twice the across width plus 1, cut toward zero.
+    assert_eq!(slot_spacing(0.5), 5);
+    assert_eq!(slot_spacing((32.0f64 / 63.0) as f32), 4);
+    assert_eq!(slot_spacing(1.0), 3);
+    let rows = vec![
+        vec![(0, 0.25), (1, 0.5), (2, 0.25)],
+        vec![(3, 1.0), (4, 0.0)],
+    ];
+    assert_eq!(
+        share_slots(rows.clone(), 2),
+        [
+            vec![(0, 0.25), (1, 0.5), (3, 1.0)],
+            vec![(3, 1.0), (4, 0.0)]
+        ]
+    );
+    assert_eq!(share_slots(rows.clone(), 3), rows);
+
+    // A rect 3 wide and 65 tall at 0.49 comes out 2 by 32: across, a
+    // width of 1.5 lays sources 4 apart; down, 65 / 32 needs 5 in places,
+    // and the next pixel's first source takes the place of the fifth.
+    let mut surface = vec![0u16; 200 * 200];
+    for y in 0..65 {
+        let grey = ((y * 97) % 256) as u8;
+        surface[(10 + y) * 200 + 20..(10 + y) * 200 + 23].fill(super::preview::pack565([grey; 3]));
+    }
+    let (words, w, h) = resample(&surface, 200, [20, 10, 23, 75], 0.49).expect("a picture");
+    assert_eq!((w, h), (2, 32));
+    let plain = contributions(32, 65, (32.0f64 / f64::from(65.0f32)) as f32);
+    let shared = share_slots(plain.clone(), slot_spacing((2.0f64 / 3.0) as f32));
+    assert!(plain.iter().any(|row| row.len() > 4));
+    let column: Vec<u16> = (0..65).map(|y| surface[(10 + y) * 200 + 20]).collect();
+    for (y, sources) in shared.iter().enumerate() {
+        assert_eq!(words[y * 2], filtered(sources, |n| column[n]), "row {y}");
+    }
+    assert!(
+        (0..32).any(|y| filtered(&shared[y], |n| column[n]) != filtered(&plain[y], |n| column[n]))
+    );
+
+    // Whatever sources a pixel reads, a flat colour stays flat: the pixel
+    // is divided by its weights' sum (0x4bb322..0x4bb343).
+    let grey = super::preview::pack565([128; 3]);
+    let flat = vec![grey; 200 * 200];
+    let (words, _, _) = resample(&flat, 200, [20, 10, 23, 75], 0.49).expect("a picture");
+    assert!(words.iter().all(|&word| word == grey));
+}
+
+#[test]
 fn a_speech_picture_without_a_zoom_3_view_stays_white() {
     // 0x4384c8 tries zoom 3 first: with no view the rect stays empty,
     // which leaves margins that fit, so zoom 3 is kept and nothing is

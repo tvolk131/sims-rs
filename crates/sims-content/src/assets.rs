@@ -19,7 +19,7 @@
 //!   archives of `GameData/Animation` are read last, through their index
 //!   ([`Search::Index`], 0x5843cb..0x584562).
 //! - **Textures** ([`Search::Textures`]). The texture search path built at
-//!   0x414633..0x415056 and searched by 0x5c9a3c: the expansions' texture
+//!   0x414633..0x415056 and searched by 0x5c9a3b: the expansions' texture
 //!   folders, the latest first, then the base game's `Skins`, `Textures2`
 //!   and `Textures`, then `Downloads` ([`TEXTURE_FOLDERS`]).
 //!

@@ -116,8 +116,11 @@ impl Pose {
         }
     }
 
-    /// Each bone's place on the body, with the root placed by `root`.
-    /// The skeleton reader guarantees one root and no cycles.
+    /// Each bone's place on the body, with every root placed by `root`.
+    /// The skeleton reader links each bone as 1.91 does when it is added
+    /// (0x599028): the first bone is a root, and a later bone whose parent
+    /// names no bone added before it is another root. Every parent comes
+    /// before its child, so there is no cycle.
     pub fn world(&self, skeleton: &Skeleton, root: Transform) -> Vec<Transform> {
         let mut out: Vec<Option<Transform>> = vec![None; skeleton.bones.len()];
         for i in 0..skeleton.bones.len() {

@@ -284,6 +284,62 @@ fn a_file_that_registers_nothing_is_not_held() {
 }
 
 #[test]
+fn a_definition_with_word_16_set_is_not_registered() {
+    // 0x43baba..0x43badb: with the catalog's flag +0x1240 set (0x43a9fc,
+    // 0x413f86 → 0x43ae81), a definition whose word 16 (+0x20) is not 0
+    // is passed over. It replaces no GUID, and a file holding only such
+    // definitions registers nothing, so it is let go (0x43ba46) and its
+    // semi-global link is never looked up.
+    let tree = Tree::new("word-16");
+    base(&tree, &[]);
+    let passed_over = |guid: u32| {
+        let mut bytes = objd(guid);
+        bytes[0x20..0x22].copy_from_slice(&1u16.to_le_bytes());
+        bytes
+    };
+    // Only the high byte set counts too.
+    let mut high = objd(0x4444);
+    high[0x21] = 0x80;
+    let first = iff(&[
+        (b"OBJD", 128, &objd(0x1111)),
+        (b"OBJD", 129, &passed_over(0x2222)),
+        (b"OBJD", 130, &high),
+    ]);
+    tree.file("GameData/Objects/Chair.iff", &first)
+        .file(
+            "GameData/Objects/Lamp.iff",
+            &iff(&[
+                (b"OBJD", 128, &passed_over(0x1111)),
+                (b"GLOB", 128, b"\x0bLampGlobals"),
+            ]),
+        )
+        .file(
+            "GameData/Objects/Shade.iff",
+            &iff(&[(b"OBJD", 128, &passed_over(0x5555)), (b"GLOB", 128, b"\0")]),
+        )
+        .file("Downloads/Lamp.iff", &iff(&[(b"OBJD", 128, &objd(0x3333))]));
+    let (index, catalog) = catalog(&tree);
+    assert_eq!(
+        registered(&index, &catalog),
+        [
+            (0x1111, "GameData/Objects/Chair.iff".into()),
+            (0x3333, "Downloads/Lamp.iff".into()),
+        ]
+    );
+    assert!(catalog.object(0x2222).is_none());
+    assert!(catalog.object(0x4444).is_none());
+    assert_eq!(catalog.object(0x1111).unwrap().chunk, 128);
+    // 0x43badb jumps past the link lookup (0x43bb61..0x43bb71): a file
+    // that registers nothing links nothing, not even a missing file.
+    assert!(
+        catalog.semi_globals.is_empty(),
+        "{:?}",
+        catalog.semi_globals
+    );
+    assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
+}
+
+#[test]
 fn a_name_with_a_second_extension_is_not_opened() {
     // 0x43b89c asks for `chair.v2`, whose extension the IFF format refuses
     // (0x46aff9), so the cache opens nothing.

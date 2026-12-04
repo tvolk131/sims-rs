@@ -1012,10 +1012,66 @@ pub fn load_mesh_in(assets: &Assets, name: &str, search: Search) -> Result<Mesh,
     }
 }
 
-/// The texture named `name` (`<name>.bmp`).
+/// The texture named `name`, found as 0x5c9a3b finds it. It asks 0x5c1c65
+/// for an image, whose extensions 0x5c80eb lists as `.bmp` then `.tga`.
+/// 0x5c1c65 tries one extension on every folder of the texture path before
+/// the next (0x5c1c8f..0x5c1cb5). So a `.bmp` in a later folder beats a
+/// `.tga` in an earlier one, and a `.tga` is read only when no folder on
+/// the path holds the `.bmp`. A folder whose file cannot be opened is
+/// passed over (0x5c22f0 fails, and 0x5c1cfd..0x5c1d24 go on to the next
+/// folder); a file that opens but does not decode is the end of the search
+/// (0x5c9abd..0x5c9ac4). A `.bmp` is decoded by 0x5c9b34 ([`read_bmp`]), a
+/// `.tga` by 0x5cb16b (`sims_formats::bitmap::tga`). The original also
+/// looks in each folder for `<name>/_*_.<ext>` (0x5c20a7..0x5c2147); no
+/// installed texture is laid out that way, and the port does not. The
+/// original finds nothing past the path. The port then takes the `.bmp`,
+/// then the `.tga`, from the first folder past the path that holds one, as
+/// [`load_mesh_in`] does.
 pub fn load_texture(assets: &Assets, name: &str) -> Result<Texture, String> {
-    let file = format!("{name}.bmp");
-    read_bmp(&assets.read(&file)?).map_err(|e| format!("{file}: {e}"))
+    let bmp = format!("{name}.bmp");
+    let tga = format!("{name}.tga");
+    let decode = |file: &str, bytes: &[u8]| {
+        if file.ends_with(".bmp") {
+            read_bmp(bytes).map_err(|e| format!("{file}: {e}"))
+        } else {
+            sims_formats::bitmap::tga(bytes)
+                .map(|image| Texture {
+                    width: image.width,
+                    height: image.height,
+                    rgba: image.rgba,
+                })
+                .map_err(|e| format!("{file}: {e}"))
+        }
+    };
+    for file in [&bmp, &tga] {
+        let mut on_path: Vec<_> = assets
+            .sources(file)
+            .iter()
+            .map(|resource| {
+                (
+                    assets.rank(Search::Textures, &assets.folder(resource)),
+                    resource,
+                )
+            })
+            .filter(|&(rank, _)| Search::Textures.holds(rank))
+            .collect();
+        on_path.sort_by_key(|&(rank, _)| rank);
+        for (_, resource) in on_path {
+            if let Ok(bytes) = resource.read() {
+                return decode(file, &bytes);
+            }
+        }
+    }
+    for file in [&bmp, &tga] {
+        let past_path = assets.sources(file).iter().find(|resource| {
+            !Search::Textures.holds(assets.rank(Search::Textures, &assets.folder(resource)))
+        });
+        if let Some(resource) = past_path {
+            let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
+            return decode(file, &bytes);
+        }
+    }
+    Err(format!("no person file is named {bmp:?}"))
 }
 
 #[cfg(test)]
@@ -1348,6 +1404,95 @@ mod tests {
                 pair("head_new", "HEAD-HEAD=h2"),
             ]
         );
+    }
+
+    /// A one-texel 24-bit bitmap of `rgb`.
+    fn one_texel_bmp([r, g, b]: [u8; 3]) -> Vec<u8> {
+        let mut out = b"BM".to_vec();
+        out.extend(58u32.to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend(54u32.to_le_bytes());
+        out.extend(40u32.to_le_bytes());
+        out.extend(1i32.to_le_bytes());
+        out.extend(1i32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(24u16.to_le_bytes());
+        out.extend([0u8; 24]);
+        out.extend([b, g, r, 0]);
+        out
+    }
+
+    /// A one-texel 32-bit TGA of `rgba`.
+    fn one_texel_tga([r, g, b, a]: [u8; 4]) -> Vec<u8> {
+        let mut out = vec![0u8, 0, 2];
+        out.extend([0u8; 9]);
+        out.extend(1u16.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend([32, 0x28]);
+        out.extend([b, g, r, a]);
+        out
+    }
+
+    /// 0x5c9a3b asks 0x5c1c65 for `.bmp` on the whole texture path, then
+    /// `.tga` (0x5c80eb's order): a `.tga` alone is read, and a `.bmp` in a
+    /// later folder beats a `.tga` in an earlier one.
+    #[test]
+    fn a_texture_is_a_bmp_on_the_whole_path_then_a_tga() {
+        let install = ScratchInstall::new("tga");
+        install.write(
+            "GameData/Textures/only.tga",
+            &one_texel_tga([10, 20, 30, 40]),
+        );
+        install.write(
+            "ExpansionShared/Skins/both.tga",
+            &one_texel_tga([1, 2, 3, 4]),
+        );
+        install.write("GameData/Textures/both.bmp", &one_texel_bmp([50, 60, 70]));
+        let assets = Assets::scan(&install.0).unwrap();
+        assert_eq!(
+            load_texture(&assets, "only").unwrap(),
+            Texture {
+                width: 1,
+                height: 1,
+                rgba: vec![10, 20, 30, 40],
+            }
+        );
+        assert_eq!(
+            load_texture(&assets, "both").unwrap().rgba,
+            [50, 60, 70, 255]
+        );
+        assert!(load_texture(&assets, "none").is_err());
+    }
+
+    #[test]
+    fn a_texture_that_cannot_be_opened_is_passed_over_but_one_that_cannot_be_decoded_is_not() {
+        let install = ScratchInstall::new("open");
+        install.write("ExpansionShared/Skins/gone.bmp", &one_texel_bmp([1, 2, 3]));
+        install.write("GameData/Textures/gone.bmp", &one_texel_bmp([4, 5, 6]));
+        install.write("ExpansionShared/Skins/bad.bmp", b"not a bitmap");
+        install.write("GameData/Textures/bad.bmp", &one_texel_bmp([7, 8, 9]));
+        let assets = Assets::scan(&install.0).unwrap();
+        assert_eq!(load_texture(&assets, "gone").unwrap().rgba, [1, 2, 3, 255]);
+        std::fs::rename(
+            install.0.join("ExpansionShared/Skins/gone.bmp"),
+            install.0.join("moved.bin"),
+        )
+        .unwrap();
+        assert_eq!(load_texture(&assets, "gone").unwrap().rgba, [4, 5, 6, 255]);
+        assert!(load_texture(&assets, "bad").is_err());
+
+        // Past the path the port reads only what is past it, not the `.bmp`
+        // it already passed over.
+        let install = ScratchInstall::new("past");
+        install.write("GameData/Textures/stale.bmp", &one_texel_bmp([1, 2, 3]));
+        install.write("GameData/Animation/stale.tga", &one_texel_tga([4, 5, 6, 7]));
+        let assets = Assets::scan(&install.0).unwrap();
+        std::fs::rename(
+            install.0.join("GameData/Textures/stale.bmp"),
+            install.0.join("moved.bin"),
+        )
+        .unwrap();
+        assert_eq!(load_texture(&assets, "stale").unwrap().rgba, [4, 5, 6, 7]);
     }
 
     /// Minimal temporary install directory, removed unconditionally on `Drop`.

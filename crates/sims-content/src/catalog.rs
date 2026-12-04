@@ -208,6 +208,31 @@ fn scan_loose_iff(
     Ok(scanned)
 }
 
+impl Catalog {
+    /// Whether the catalog passes over the object definition `definition`,
+    /// an `OBJD` chunk's bytes, rather than registering it
+    /// (0x43baba..0x43badb): word 16 (`+0x20`) of the definition as
+    /// 0x431759 holds it is not 0, and the catalog's flag `+0x1240` is set.
+    /// The constructor sets that flag (0x43a9fc), and startup sets it again
+    /// (0x413f7d..0x413f86, then 0x41415f → 0x43ae81 at 0x43aee7), so it is
+    /// always set. Such a definition is not registered and does not count as
+    /// the file registering something. So it stands for no GUID, its file
+    /// looks up no semi-global link for it (0x43badb jumps past
+    /// 0x43bb61..0x43bb71), and a file holding only such definitions is let
+    /// go (0x43ba46). 0x431759 fills a short definition out with zeros. Its
+    /// other change, clearing the last byte of an odd-length version 136 or
+    /// 137 definition, reaches word 16 only in a definition 33 bytes long,
+    /// which [`ObjectDefinition::parse`] refuses anyway. Anything that
+    /// registers definitions outside [`Catalog::build`], such as a splice of
+    /// new files, applies it too.
+    pub fn passes_over(definition: &[u8]) -> bool {
+        definition
+            .get(0x20..0x22)
+            .or(definition.get(0x20..0x21))
+            .is_some_and(|word| word.iter().any(|&b| b != 0))
+    }
+}
+
 fn scan_iff_resource(
     index: &Index,
     number: usize,
@@ -248,6 +273,7 @@ fn scan_iff_resource(
     };
     let definitions = chunks
         .into_iter()
+        .filter(|chunk| !Catalog::passes_over(&chunk.data))
         .map(|chunk| {
             ObjectDefinition::parse(&chunk.data)
                 .map(|def| (chunk.id, def))
@@ -484,8 +510,12 @@ impl Catalog {
         if !registered && !held {
             cache.held.remove(&key);
         }
-        // An object file links at most one semi-global file.
-        let Some(glob) = glob else {
+        // The original looks the link up once each definition is registered
+        // (0x43bb61..0x43bb71), so a file that registers nothing, such as
+        // one whose definitions are all passed over ([`Catalog::passes_over`],
+        // 0x43badb jumps past it), links nothing. An object file links at
+        // most one semi-global file.
+        let Some(glob) = glob.filter(|_| registered) else {
             return;
         };
         match glob {

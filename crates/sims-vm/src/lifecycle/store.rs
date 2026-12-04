@@ -142,9 +142,18 @@ fn splice_character_catalog(
                 continue;
             }
         };
+        // As `Catalog::build` registers them: a definition the catalog
+        // passes over (0x43baba..0x43badb) is not registered, and a file
+        // that registers nothing looks up no semi-global link
+        // (0x43bb61..0x43bb71).
+        let mut registered = false;
         for chunk in objd_chunks {
+            if Catalog::passes_over(&chunk.data) {
+                continue;
+            }
             match ObjectDefinition::parse(&chunk.data) {
                 Ok(definition) => {
+                    registered = true;
                     inserted_objects.push(Object {
                         guid: definition.guid,
                         resource: res_idx,
@@ -158,7 +167,7 @@ fn splice_character_catalog(
                 }
             }
         }
-        if let Some(link) = iff.all(b"GLOB").next() {
+        if let Some(link) = iff.all(b"GLOB").next().filter(|_| registered) {
             match global_link(&link.data) {
                 Ok(target) => inserted_globs.push((res_idx, location, target)),
                 Err(error) => {
