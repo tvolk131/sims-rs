@@ -27,6 +27,30 @@ impl ShopPickerDialog {
         }
     }
 
+    /// The item card under the pointer in `layout`, measured at the
+    /// pointer's last point rather than kept from the last pointer event:
+    /// a keyboard selection the list follows (or any other scroll) moves
+    /// the cards under a still pointer, and the card it lands on is the
+    /// one that lights up.
+    fn card_hover(&self, layout: &ShopLayout) -> Option<usize> {
+        match self.pointer.and_then(|[x, y]| layout.hit(x, y)) {
+            Some(ShopHit::ItemCard(idx)) => Some(idx),
+            _ => None,
+        }
+    }
+
+    /// What the draw lights in `layout`: the card under the kept pointer,
+    /// and any other control by the stored hover.
+    pub(super) fn drawn_hover(&self, layout: &ShopLayout) -> (Option<usize>, Option<ShopHit>) {
+        if !self.open {
+            return (None, None);
+        }
+        let other = self
+            .hovered
+            .filter(|hit| !matches!(hit, ShopHit::ItemCard(_)));
+        (self.card_hover(layout), other)
+    }
+
     /// Draws the shop / wardrobe / pet adoption / Magic Town vendor picker.
     pub fn draw(
         &self,
@@ -54,6 +78,7 @@ impl ShopPickerDialog {
         let title_font = art.font(12).or_else(|| art.font(10));
         let body_font = art.font(10).or_else(|| art.font(12));
         let small_font = art.font(9).or_else(|| art.font(10));
+        let card_hover = self.card_hover(&layout);
 
         // Header title.
         if let Some(font) = title_font {
@@ -142,7 +167,7 @@ impl ShopPickerDialog {
                     continue;
                 };
                 let is_selected = selected_idx == Some(idx);
-                let is_hovered = self.hovered == Some(ShopHit::ItemCard(idx));
+                let is_hovered = card_hover == Some(idx);
                 let is_tried = snapshot
                     .tried_on_item_id
                     .as_deref()

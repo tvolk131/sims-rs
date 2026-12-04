@@ -511,3 +511,254 @@ fn scrolling_drops_the_member_hover() {
     bin.sync(&[], layout.visible_rows);
     assert_eq!(bin.hovered_member(), None);
 }
+
+/// Draws `bin` into a `size` frame with no art.
+fn drawn(bin: &FamilyBin, view: &FamilyBinView<'_>, size: [u32; 2]) -> Frame {
+    let mut frame = Frame::new(size[0], size[1], [0, 0, 0]);
+    bin.draw(&mut frame, view, &Art::default(), &synthetic_strings());
+    frame
+}
+
+fn same_pixels(a: &Frame, b: &Frame) -> bool {
+    a.width() == b.width()
+        && a.height() == b.height()
+        && (0..a.height() as i32)
+            .all(|y| (0..a.width() as i32).all(|x| a.pixel(x, y) == b.pixel(x, y)))
+}
+
+#[test]
+fn a_resize_under_a_still_pointer_measures_the_hover_again() {
+    let families = sample_families(3);
+    let view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &families,
+    };
+    let small = [800, 600];
+    let large = [1280, 960];
+    let old = FamilyBinLayout::compute(800, 600, families.len(), 0, FamilyBinMode::Standard);
+    let new = FamilyBinLayout::compute(1280, 960, families.len(), 0, FamilyBinMode::Standard);
+    // The first member's button in the 800×600 layout.
+    let point = [old.row_rects[0].x + 130, old.row_rects[0].y + 30];
+
+    // What a pointer at `point` is over in each layout.
+    let mut at_small = FamilyBin::new();
+    at_small.hover(point[0], point[1], small, &view);
+    assert_eq!(at_small.hovered_member(), Some((0, 0)));
+    let mut at_large = FamilyBin::new();
+    at_large.hover(point[0], point[1], large, &view);
+    assert_ne!(
+        at_large.hovered_member(),
+        Some((0, 0)),
+        "the rows move when the window grows"
+    );
+    assert_ne!(old.row_rects[0], new.row_rects[0]);
+
+    // The window grows under the still pointer. The draw already shows
+    // what the pointer is over now, not the row it was over.
+    let mut bin = at_small.clone();
+    assert!(same_pixels(
+        &drawn(&bin, &view, large),
+        &drawn(&at_large, &view, large)
+    ));
+    // `relayout` brings the stored hover along, and says it changed.
+    assert!(bin.relayout(large, &view));
+    assert_eq!(bin.hovered_member(), at_large.hovered_member());
+    assert!(!bin.relayout(large, &view), "nothing moved this time");
+    // And back again.
+    assert!(same_pixels(
+        &drawn(&bin, &view, small),
+        &drawn(&at_small, &view, small)
+    ));
+    assert!(bin.relayout(small, &view));
+    assert_eq!(bin.hovered_member(), Some((0, 0)));
+
+    // Over a button: the tooltip and the hover cell follow the button.
+    let cancel = old.button_rect(FamilyBinButton::Cancel).unwrap();
+    let point = [cancel.x + 2, cancel.y + 2];
+    let mut bin = FamilyBin::new();
+    bin.hover(point[0], point[1], small, &view);
+    let mut fresh = FamilyBin::new();
+    fresh.hover(point[0], point[1], large, &view);
+    assert!(same_pixels(
+        &drawn(&bin, &view, large),
+        &drawn(&fresh, &view, large)
+    ));
+
+    // A press after the resize, with no move between, is measured in the
+    // new layout too.
+    let mut bin = at_small.clone();
+    let _ = bin.press(point[0], point[1], large, &view);
+    let mut fresh = FamilyBin::new();
+    let _ = fresh.press(point[0], point[1], large, &view);
+    assert_eq!(bin.hovered_member(), fresh.hovered_member());
+    assert!(same_pixels(
+        &drawn(&bin, &view, large),
+        &drawn(&fresh, &view, large)
+    ));
+
+    // With the pointer gone there is nothing to measure.
+    let mut bin = at_small.clone();
+    bin.clear_pointer();
+    assert!(!bin.relayout(large, &view));
+    assert_eq!(bin.hovered_member(), None);
+}
+
+#[test]
+fn a_wheel_scroll_keeps_the_row_hover_on_the_row_under_the_pointer() {
+    let families = sample_families(VISIBLE_ROWS + 2);
+    let view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &families,
+    };
+    let size = [800, 600];
+    let layout = FamilyBinLayout::compute(800, 600, families.len(), 0, FamilyBinMode::Standard);
+    let row = layout.row_rects[1];
+    // On the row, clear of the members' buttons.
+    let point = [row.x + row.width - 60, row.y + row.height / 2];
+
+    let mut bin = FamilyBin::new();
+    bin.hover(point[0], point[1], size, &view);
+    // The host's wheel: a scroll with no pointer move.
+    bin.scroll(1, families.len(), layout.visible_rows);
+    let mut fresh = FamilyBin::new();
+    fresh.scroll(1, families.len(), layout.visible_rows);
+    fresh.hover(point[0], point[1], size, &view);
+    assert!(same_pixels(
+        &drawn(&bin, &view, size),
+        &drawn(&fresh, &view, size)
+    ));
+    // Back up again.
+    bin.scroll(-1, families.len(), layout.visible_rows);
+    let mut fresh = FamilyBin::new();
+    fresh.hover(point[0], point[1], size, &view);
+    assert!(same_pixels(
+        &drawn(&bin, &view, size),
+        &drawn(&fresh, &view, size)
+    ));
+
+    // The list shrinks until the slot under the pointer is empty: no row
+    // is hovered.
+    let last = layout.row_rects[layout.visible_rows - 1];
+    let point = [last.x + last.width - 60, last.y + last.height / 2];
+    let mut bin = FamilyBin::new();
+    bin.scroll(2, families.len(), layout.visible_rows);
+    bin.hover(point[0], point[1], size, &view);
+    let fewer = &families[..VISIBLE_ROWS - 1];
+    let shrunk = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: fewer,
+    };
+    bin.sync(fewer, layout.visible_rows);
+    assert_eq!(bin.scroll_offset(), 0);
+    let mut fresh = FamilyBin::new();
+    fresh.hover(point[0], point[1], size, &shrunk);
+    assert!(same_pixels(
+        &drawn(&bin, &shrunk, size),
+        &drawn(&fresh, &shrunk, size)
+    ));
+}
+
+#[test]
+fn a_list_scrolled_in_a_short_window_draws_and_hits_the_same_rows_in_a_taller_one() {
+    let families = sample_families(VISIBLE_ROWS + 3);
+    let view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &families,
+    };
+    let (short, tall) = ([800, 400], [800, 600]);
+    let compact = FamilyBinLayout::compute(800, 400, families.len(), 0, view.mode);
+    let native = FamilyBinLayout::compute(800, 600, families.len(), 0, view.mode);
+    assert!(compact.visible_rows < native.visible_rows);
+    let row = native.row_rects[0];
+    let point = [row.x + row.width - 60, row.y + row.height / 2];
+
+    // Scrolled to the bottom in the short window, with the pointer on it.
+    let mut bin = FamilyBin::new();
+    bin.scroll(100, families.len(), compact.visible_rows);
+    bin.hover(point[0], point[1], short, &view);
+    // In the tall window the list can only go to `len - rows`: drawn there,
+    // with the row under the pointer lit, before any event clamps it.
+    let max = families.len() - native.visible_rows;
+    assert!(bin.scroll_offset() > max);
+    let mut fresh = FamilyBin::new();
+    fresh.scroll(max as i32, families.len(), native.visible_rows);
+    fresh.hover(point[0], point[1], tall, &view);
+    assert!(same_pixels(
+        &drawn(&bin, &view, tall),
+        &drawn(&fresh, &view, tall)
+    ));
+    // And the first drawn row is the one a press selects.
+    assert_eq!(
+        bin.press(point[0], point[1], tall, &view),
+        Some(FamilyBinCommand::SelectFamily(families[max].id))
+    );
+}
+
+#[test]
+fn a_thumb_drag_ends_with_the_row_under_the_release_hovered() {
+    let families = sample_families(VISIBLE_ROWS + 6);
+    let view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &families,
+    };
+    let size = [800, 600];
+    let layout = FamilyBinLayout::compute(800, 600, families.len(), 0, view.mode);
+    let sb = layout.scrollbar.unwrap();
+    let grab = [sb.thumb.x + sb.thumb.width / 2, sb.thumb.y + 2];
+
+    let mut bin = FamilyBin::new();
+    bin.hover(grab[0], grab[1], size, &view);
+    assert_eq!(bin.press(grab[0], grab[1], size, &view), None);
+    // Dragged down by a row's worth of track, then across onto a row: the
+    // moves scroll the list and hover nothing.
+    let row = layout.row_rects[1];
+    let at = [row.x + row.width - 60, row.y + row.height / 2];
+    bin.hover(grab[0], grab[1] + 40, size, &view);
+    bin.hover(at[0], grab[1] + 40, size, &view);
+    assert!(bin.scroll_offset() > 0);
+    let offset = bin.scroll_offset();
+    // Released over the row: the bin hovers it, like a fresh pointer there.
+    let _ = bin.release(at[0], grab[1] + 40, size, &view);
+    let mut fresh = FamilyBin::new();
+    fresh.scroll(offset as i32, families.len(), layout.visible_rows);
+    fresh.hover(at[0], grab[1] + 40, size, &view);
+    assert!(same_pixels(
+        &drawn(&bin, &view, size),
+        &drawn(&fresh, &view, size)
+    ));
+}
+
+#[test]
+fn relayout_reports_a_hover_the_shrunk_list_moved() {
+    let size = [800, 600];
+    let long = sample_families(VISIBLE_ROWS + 3);
+    let short = sample_families(VISIBLE_ROWS);
+    let long_view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &long,
+    };
+    let short_view = FamilyBinView {
+        mode: FamilyBinMode::Standard,
+        families: &short,
+    };
+    let layout = FamilyBinLayout::compute(800, 600, long.len(), 0, long_view.mode);
+    let row = layout.row_rects[0];
+    let point = [row.x + row.width - 60, row.y + row.height / 2];
+
+    // Scrolled to the bottom, the pointer on the top row (the fourth
+    // family).
+    let mut bin = FamilyBin::new();
+    bin.scroll(100, long.len(), layout.visible_rows);
+    assert_eq!(bin.scroll_offset(), 3);
+    bin.hover(point[0], point[1], size, &long_view);
+    // The list shrinks to fit: it scrolls back to the top, and the row under
+    // the pointer is now the first family. `relayout` says the hover moved.
+    assert!(bin.relayout(size, &short_view));
+    assert!(!bin.relayout(size, &short_view));
+    let mut fresh = FamilyBin::new();
+    fresh.hover(point[0], point[1], size, &short_view);
+    assert!(same_pixels(
+        &drawn(&bin, &short_view, size),
+        &drawn(&fresh, &short_view, size)
+    ));
+}

@@ -42,6 +42,8 @@ impl PhotoAlbumDialog {
         self.open = true;
         self.pending_delete = None;
         self.pressed = None;
+        self.hovered = None;
+        self.pointer = None;
         self.focus = None;
         self.blink_us = 0;
         self.sync_snapshot(snapshot);
@@ -53,7 +55,16 @@ impl PhotoAlbumDialog {
         self.pending_delete = None;
         self.pressed = None;
         self.hovered = None;
+        self.pointer = None;
         self.focus = None;
+    }
+
+    /// Forgets the pointer when it leaves the window, keeping any press:
+    /// nothing is hovered, and the draw re-hits nothing. Returns whether a
+    /// control was hovered.
+    pub fn clear_hover(&mut self) -> bool {
+        self.pointer = None;
+        self.hovered.take().is_some()
     }
 
     /// Forgets the last opening's dialog state: no selection (the first

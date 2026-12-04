@@ -26,6 +26,7 @@ impl ShopPickerDialog {
         self.scroll_offset = 0;
         self.follow_selection = false;
         self.hovered = None;
+        self.pointer = None;
         self.pressed = None;
         self.pressed_item = None;
         self.pressed_metrics = None;
@@ -37,6 +38,7 @@ impl ShopPickerDialog {
         self.open = false;
         self.follow_selection = false;
         self.hovered = None;
+        self.pointer = None;
         self.pressed = None;
         self.pressed_item = None;
         self.pressed_metrics = None;
@@ -184,12 +186,12 @@ impl ShopPickerDialog {
         } else {
             current.saturating_sub(delta_rows.unsigned_abs() as usize)
         };
-        if next != self.scroll_offset {
-            self.scroll_offset = next;
-            true
-        } else {
-            false
-        }
+        // Stored even when the list does not move, so the offset is the
+        // one on show once the selection stops leading it.
+        self.scroll_offset = next;
+        // The list moved under a still pointer when this differs: the draw
+        // lights the card under the kept pointer in the layout it draws.
+        next != current
     }
 
     /// Returns `true` when the selected item supports Try-On and is available.

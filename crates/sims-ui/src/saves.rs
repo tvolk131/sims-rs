@@ -347,6 +347,10 @@ pub struct SaveManagerDialog {
     scroll_offset: usize,
     follow_selection: bool,
     hovered: Option<SaveManagerHit>,
+    /// Where the pointer was last seen over the open dialog, kept so the
+    /// slot row under it is measured again when the list moves under a
+    /// still pointer (a scroll, or a selection the list follows).
+    pointer: Option<[i32; 2]>,
     pressed: Option<SaveManagerHit>,
     pressed_slot_id: Option<String>,
 }
@@ -370,6 +374,7 @@ impl SaveManagerDialog {
         self.scroll_offset = 0;
         self.follow_selection = false;
         self.hovered = None;
+        self.pointer = None;
         self.pressed = None;
         self.pressed_slot_id = None;
     }
@@ -379,8 +384,18 @@ impl SaveManagerDialog {
         self.open = false;
         self.follow_selection = false;
         self.hovered = None;
+        self.pointer = None;
         self.pressed = None;
         self.pressed_slot_id = None;
+    }
+
+    /// Forgets the pointer when it leaves the window, keeping any press:
+    /// nothing is hovered, and a later scroll or followed selection lights
+    /// no row. Returns `true` if a hover or the kept pointer (which the
+    /// draw lights a row under) was cleared.
+    pub fn clear_hover(&mut self) -> bool {
+        let had_pointer = self.pointer.take().is_some();
+        self.hovered.take().is_some() || had_pointer
     }
 
     /// Explicitly selects a slot by ID.
@@ -482,12 +497,12 @@ impl SaveManagerDialog {
         } else {
             current.saturating_sub(delta_rows.unsigned_abs() as usize)
         };
-        if next != self.scroll_offset {
-            self.scroll_offset = next;
-            true
-        } else {
-            false
-        }
+        // Stored even when the list does not move, so the offset is the
+        // one on show once the selection stops leading it.
+        self.scroll_offset = next;
+        // The list moved under a still pointer when this differs: the draw
+        // lights the row under the kept pointer in the layout it draws.
+        next != current
     }
 
     /// Returns whether the Load button is enabled for `snapshot`.
@@ -677,8 +692,10 @@ impl SaveManagerDialog {
     ) {
         if !self.open {
             self.hovered = None;
+            self.pointer = None;
             return;
         }
+        self.pointer = Some([x, y]);
         let layout = self.layout(frame_size, snapshot);
         self.hovered = layout.hit(x, y);
     }
@@ -696,6 +713,7 @@ impl SaveManagerDialog {
         }
         let layout = self.layout(frame_size, snapshot);
         let hit = layout.hit(x, y);
+        self.pointer = Some([x, y]);
         self.hovered = hit;
         self.pressed = hit;
         self.pressed_slot_id = match hit {
@@ -729,6 +747,7 @@ impl SaveManagerDialog {
         let pressed_slot_id = self.pressed_slot_id.take();
         let layout = self.layout(frame_size, snapshot);
         let released = layout.hit(x, y);
+        self.pointer = Some([x, y]);
         self.hovered = released;
         if released != Some(pressed) {
             return None;
@@ -804,6 +823,12 @@ impl SaveManagerDialog {
         }
         let layout = self.layout([frame.width(), frame.height()], snapshot);
         draw_dialog_frame(frame, art, layout.dialog);
+        // The row under the pointer now: a selection the list follows
+        // moves the rows under a still pointer.
+        let row_hover = match self.pointer.and_then(|[x, y]| layout.hit(x, y)) {
+            Some(SaveManagerHit::SlotRow(idx)) => Some(idx),
+            _ => None,
+        };
 
         let title_font = art.font(12).or_else(|| art.font(10));
         let body_font = art.font(10).or_else(|| art.font(12));
@@ -880,7 +905,7 @@ impl SaveManagerDialog {
                     continue;
                 };
                 let is_selected = selected_idx == Some(idx);
-                let is_hovered = self.hovered == Some(SaveManagerHit::SlotRow(idx));
+                let is_hovered = row_hover == Some(idx);
                 let bg = if is_selected {
                     ROW_SELECTED_BG
                 } else if !slot.health.is_loadable() {

@@ -8,14 +8,21 @@ impl ShopPickerDialog {
     pub fn pointer_move(&mut self, frame_size: [u32; 2], snapshot: &ShopSnapshot, x: i32, y: i32) {
         if !self.open {
             self.hovered = None;
+            self.pointer = None;
             return;
         }
+        self.pointer = Some([x, y]);
         let layout = self.layout(frame_size, snapshot);
         self.hovered = layout.hit(x, y);
     }
 
-    /// Updates hover state for `(x, y)` and returns `true` only if the
-    /// hovered control changed.
+    /// Updates hover state for `(x, y)` and returns `true` only if what
+    /// the draw lights changed.
+    ///
+    /// The comparison is between what the draw shows: the item card under
+    /// the kept pointer in the current layout (a keyboard selection the
+    /// list follows moves the cards under a still pointer), and the other
+    /// controls by the hover the last pointer event measured.
     pub fn pointer_move_changed(
         &mut self,
         frame_size: [u32; 2],
@@ -23,15 +30,17 @@ impl ShopPickerDialog {
         x: i32,
         y: i32,
     ) -> bool {
-        let prev = self.hovered;
+        let before = self.drawn_hover(&self.layout(frame_size, snapshot));
         self.pointer_move(frame_size, snapshot, x, y);
-        self.hovered != prev
+        self.drawn_hover(&self.layout(frame_size, snapshot)) != before
     }
 
     /// Clears transient hover highlight when the pointer leaves the window,
-    /// preserving any active press capture. Returns `true` if hover changed.
+    /// preserving any active press capture. Returns `true` if a hover or
+    /// the kept pointer (which the draw lights a card under) was cleared.
     pub fn clear_hover(&mut self) -> bool {
-        self.hovered.take().is_some()
+        let had_pointer = self.pointer.take().is_some();
+        self.hovered.take().is_some() || had_pointer
     }
 
     /// Handles pointer press; returns `true` if captured by the dialog.
@@ -47,6 +56,7 @@ impl ShopPickerDialog {
         }
         let layout = self.layout(frame_size, snapshot);
         let hit = layout.hit(x, y);
+        self.pointer = Some([x, y]);
         self.hovered = hit;
         self.pressed = hit;
         self.pressed_metrics = snapshot
@@ -83,6 +93,7 @@ impl ShopPickerDialog {
         let pressed_item = self.pressed_item.take();
         let layout = self.layout_with(frame_size, snapshot, pressed_metrics);
         let released = layout.hit(x, y);
+        self.pointer = Some([x, y]);
         self.hovered = released;
         if released != Some(pressed) {
             return None;

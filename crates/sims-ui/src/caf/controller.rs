@@ -104,8 +104,24 @@ impl CafController {
     }
 
     /// Current tooltip string for the hovered control, if any.
+    ///
+    /// Only a control of the screen on show has one: a click that changes
+    /// screens (Add, Edit, Done, Cancel) leaves the pointer's last hover
+    /// on a control of the screen it left until the pointer moves, and
+    /// that hidden control's tip does not show over the new screen.
     pub fn tooltip(&self) -> Option<&str> {
         let control = self.hovered?;
+        let family_control = matches!(
+            control,
+            ControlId::FamilyAdd
+                | ControlId::FamilyDelete
+                | ControlId::FamilyEdit
+                | ControlId::FamilyDone
+                | ControlId::FamilyCancel
+        );
+        if family_control != (self.screen == CafScreen::Family) {
+            return None;
+        }
         let t = &self.texts;
         Some(match control {
             ControlId::FamilyAdd => &t.tip_add_sim,
@@ -134,6 +150,13 @@ impl CafController {
             | ControlId::DialogPrimary
             | ControlId::DialogSecondary => return None,
         })
+    }
+
+    /// Forgets the hover when the pointer leaves the window, keeping any
+    /// press, slider or turntable drag it holds. Returns whether a control
+    /// was hovered (its tooltip goes with it).
+    pub fn clear_hover(&mut self) -> bool {
+        self.hovered.take().is_some()
     }
 
     pub(super) fn clear_pointer_capture(&mut self) {

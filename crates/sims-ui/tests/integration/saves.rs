@@ -368,3 +368,158 @@ fn complete_collection_live_install_renders_save_manager_with_native_chrome() {
         font9.width("Unsupported")
     );
 }
+
+fn long_snapshot() -> SaveManagerSnapshot {
+    let mut snap = sample_snapshot();
+    for i in 4..14u32 {
+        snap.slots.push(SaveSlotSummary {
+            slot_id: format!("n1-l1-auto-{i}"),
+            neighborhood: 1,
+            lot: 1,
+            label: format!("Autosave #{i}"),
+            kind: SaveSlotKind::Autosave { rotation_index: i },
+            sim_day: i,
+            sim_hour: 10,
+            sim_minute: 0,
+            tick: u64::from(i) * 1000,
+            saved_at_epoch_secs: Some(1_700_000_000 + u64::from(i)),
+            household_name: Some("Goth".into()),
+            health: SaveHealth::Intact,
+        });
+    }
+    snap
+}
+
+fn saves_pixels(
+    dialog: &SaveManagerDialog,
+    snap: &SaveManagerSnapshot,
+    size: [u32; 2],
+) -> Vec<[u8; 3]> {
+    let mut frame = Frame::new(size[0], size[1], [0, 0, 0]);
+    dialog.draw(&mut frame, snap, &Art::default());
+    frame.rgb().to_vec()
+}
+
+#[test]
+fn a_scroll_under_a_still_pointer_lights_the_row_now_under_it() {
+    let snap = long_snapshot();
+    let size = [800, 600];
+    let mut dialog = SaveManagerDialog::new();
+    dialog.open();
+    let layout = dialog.layout(size, &snap);
+    let (x, y) = center(layout.visible_rows[2].1);
+    dialog.pointer_move(size, &snap, x, y);
+
+    for delta in [3, -1] {
+        assert!(dialog.scroll(delta, size, &snap));
+        let mut fresh = SaveManagerDialog::new();
+        fresh.open();
+        assert!(fresh.scroll(dialog.scroll_offset() as i32, size, &snap));
+        fresh.pointer_move(size, &snap, x, y);
+        assert!(
+            saves_pixels(&dialog, &snap, size) == saves_pixels(&fresh, &snap, size),
+            "after scrolling {delta} the row under the pointer lights up"
+        );
+    }
+}
+
+#[test]
+fn a_selection_the_list_follows_lights_the_row_now_under_the_pointer() {
+    let snap = long_snapshot();
+    let size = [800, 600];
+    let mut dialog = SaveManagerDialog::new();
+    dialog.open();
+    let layout = dialog.layout(size, &snap);
+    assert!(layout.visible_rows.len() >= 2);
+    let (x, y) = center(layout.visible_rows[0].1);
+    dialog.pointer_move(size, &snap, x, y);
+
+    let mut steps = 0;
+    while dialog.select_next(&snap) {
+        steps += 1;
+    }
+    let top = dialog.layout(size, &snap).visible_rows[0].0;
+    assert!(top != 0, "the selection scrolled the list");
+
+    let mut fresh = SaveManagerDialog::new();
+    fresh.open();
+    for _ in 0..steps {
+        assert!(fresh.select_next(&snap));
+    }
+    fresh.pointer_move(size, &snap, x, y);
+    assert!(saves_pixels(&dialog, &snap, size) == saves_pixels(&fresh, &snap, size));
+}
+
+#[test]
+fn a_wheel_after_a_followed_selection_moves_the_list_from_where_it_shows() {
+    let snap = long_snapshot();
+    let size = [800, 600];
+    let mut dialog = SaveManagerDialog::new();
+    dialog.open();
+    let (x, y) = center(dialog.layout(size, &snap).visible_rows[0].1);
+    dialog.pointer_move(size, &snap, x, y);
+    // Wheeled to the bottom, then a selection near the top pulls the list
+    // back up to it.
+    assert!(dialog.scroll(100, size, &snap));
+    let bottom = dialog.layout(size, &snap).visible_rows[0].0;
+    assert!(dialog.select_next(&snap));
+    let top = dialog.layout(size, &snap).visible_rows[0].0;
+    assert!(top < bottom);
+
+    // A wheel back down to the bottom moves the list on show.
+    assert!(dialog.scroll((bottom - top) as i32, size, &snap));
+    assert_eq!(dialog.layout(size, &snap).visible_rows[0].0, bottom);
+    let mut fresh = SaveManagerDialog::new();
+    fresh.open();
+    assert!(fresh.select_next(&snap));
+    assert!(fresh.scroll(100, size, &snap));
+    fresh.pointer_move(size, &snap, x, y);
+    assert!(saves_pixels(&dialog, &snap, size) == saves_pixels(&fresh, &snap, size));
+}
+
+#[test]
+fn leaving_the_window_forgets_the_save_managers_pointer() {
+    let snap = long_snapshot();
+    let size = [800, 600];
+    let mut dialog = SaveManagerDialog::new();
+    dialog.open();
+    let (x, y) = center(dialog.layout(size, &snap).visible_rows[1].1);
+    dialog.pointer_move(size, &snap, x, y);
+    assert!(dialog.clear_hover());
+    assert!(!dialog.clear_hover());
+    // A later scroll lights no row under the old point.
+    assert!(dialog.scroll(2, size, &snap));
+    let mut away = SaveManagerDialog::new();
+    away.open();
+    assert!(away.scroll(2, size, &snap));
+    assert!(saves_pixels(&dialog, &snap, size) == saves_pixels(&away, &snap, size));
+}
+
+#[test]
+fn leaving_after_a_refresh_lit_a_row_under_the_pointer_asks_for_a_redraw() {
+    let short = sample_snapshot();
+    let long = long_snapshot();
+    let size = [800, 600];
+    let mut dialog = SaveManagerDialog::new();
+    dialog.open();
+    // A point in the list below the short list's last row: the long list's
+    // last row on show, one of its intact autosaves.
+    let rows = dialog.layout(size, &long).visible_rows;
+    let below = rows.last().unwrap().1;
+    let (x, y) = center(below);
+    assert!(
+        dialog
+            .layout(size, &short)
+            .visible_rows
+            .iter()
+            .all(|(_, r)| !r.contains(x, y))
+    );
+    dialog.pointer_move(size, &short, x, y);
+    // The refreshed list has a row there, which the draw lights; leaving the
+    // window takes the light down, so it reports a change.
+    let mut away = SaveManagerDialog::new();
+    away.open();
+    assert!(saves_pixels(&dialog, &long, size) != saves_pixels(&away, &long, size));
+    assert!(dialog.clear_hover());
+    assert!(saves_pixels(&dialog, &long, size) == saves_pixels(&away, &long, size));
+}

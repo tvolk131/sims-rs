@@ -958,3 +958,144 @@ fn the_pet_dialog_can_be_measured_when_it_opens() {
         ChoiceMetrics::default()
     );
 }
+
+fn long_boutique_snapshot() -> ShopSnapshot {
+    let mut snap = sample_boutique_snapshot();
+    for i in 4..12 {
+        snap.items.push(ShopItem {
+            id: format!("item_{i}"),
+            name: format!("Catalog Item {i}"),
+            description: "Scrollable item card description.".into(),
+            price: 50 * i,
+            currency: CurrencyKind::Simoleons,
+            icon: Some(sample_icon([80, 140, 200])),
+            supports_try_on: true,
+            owned: false,
+            available: true,
+        });
+    }
+    snap
+}
+
+fn shop_pixels(dialog: &ShopPickerDialog, snap: &ShopSnapshot, size: [u32; 2]) -> Vec<[u8; 3]> {
+    let mut frame = Frame::new(size[0], size[1], [0, 0, 0]);
+    dialog.draw(&mut frame, snap, &ShopStrings::default(), &Art::default());
+    frame.rgb().to_vec()
+}
+
+#[test]
+fn a_scroll_under_a_still_pointer_lights_the_card_now_under_it() {
+    let snap = long_boutique_snapshot();
+    let size = [800, 600];
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let layout = dialog.layout(size, &snap);
+    let (x, y) = center(layout.visible_cards[1].1);
+    dialog.pointer_move(size, &snap, x, y);
+
+    assert!(dialog.scroll(1, size, &snap));
+    let mut fresh = ShopPickerDialog::new();
+    fresh.open();
+    assert!(fresh.scroll(1, size, &snap));
+    fresh.pointer_move(size, &snap, x, y);
+    assert!(
+        shop_pixels(&dialog, &snap, size) == shop_pixels(&fresh, &snap, size),
+        "the hover follows the card now under the pointer, not the card it was on"
+    );
+    // A move to the same point after the scroll changes nothing.
+    assert!(!dialog.pointer_move_changed(size, &snap, x, y));
+
+    // Leaving the window clears it, and a later scroll lights nothing.
+    assert!(dialog.clear_hover());
+    assert!(dialog.scroll(1, size, &snap));
+    let mut away = ShopPickerDialog::new();
+    away.open();
+    assert!(away.scroll(2, size, &snap));
+    assert!(shop_pixels(&dialog, &snap, size) == shop_pixels(&away, &snap, size));
+}
+
+#[test]
+fn a_selection_the_list_follows_lights_the_card_now_under_the_pointer() {
+    let snap = long_boutique_snapshot();
+    let size = [800, 600];
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let layout = dialog.layout(size, &snap);
+    assert!(layout.visible_cards.len() >= 2);
+    let (x, y) = center(layout.visible_cards[0].1);
+    dialog.pointer_move(size, &snap, x, y);
+
+    // Down to the last item: the list follows it, so the top card (under
+    // the pointer) is another item, and not the selected one.
+    let steps = snap.items.len() - 1;
+    for _ in 0..steps {
+        assert!(dialog.select_next(&snap));
+    }
+    let top = dialog.layout(size, &snap).visible_cards[0].0;
+    assert!(top != 0 && top != steps, "the selection scrolled the list");
+
+    let mut fresh = ShopPickerDialog::new();
+    fresh.open();
+    for _ in 0..steps {
+        assert!(fresh.select_next(&snap));
+    }
+    fresh.pointer_move(size, &snap, x, y);
+    assert!(shop_pixels(&dialog, &snap, size) == shop_pixels(&fresh, &snap, size));
+    // The card the draw lights is the one under the pointer, so a move to
+    // the same point changes nothing.
+    assert!(!dialog.pointer_move_changed(size, &snap, x, y));
+}
+
+#[test]
+fn a_wheel_after_a_followed_selection_moves_the_list_from_where_it_shows() {
+    let snap = long_boutique_snapshot();
+    let size = [800, 600];
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let (x, y) = center(dialog.layout(size, &snap).visible_cards[0].1);
+    dialog.pointer_move(size, &snap, x, y);
+    // Wheeled to the bottom, then a selection near the top pulls the list
+    // back up to it.
+    assert!(dialog.scroll(100, size, &snap));
+    let bottom = dialog.layout(size, &snap).visible_cards[0].0;
+    assert!(dialog.select_next(&snap));
+    let top = dialog.layout(size, &snap).visible_cards[0].0;
+    assert!(top < bottom);
+
+    // A wheel back down to the bottom moves the list on show.
+    assert!(dialog.scroll((bottom - top) as i32, size, &snap));
+    assert_eq!(dialog.layout(size, &snap).visible_cards[0].0, bottom);
+    let mut fresh = ShopPickerDialog::new();
+    fresh.open();
+    assert!(fresh.select_next(&snap));
+    assert!(fresh.scroll(100, size, &snap));
+    fresh.pointer_move(size, &snap, x, y);
+    assert!(shop_pixels(&dialog, &snap, size) == shop_pixels(&fresh, &snap, size));
+    assert!(!dialog.pointer_move_changed(size, &snap, x, y));
+}
+
+#[test]
+fn a_move_onto_a_button_the_preview_slid_under_the_pointer_redraws() {
+    let snap = sample_boutique_snapshot();
+    let size = [800, 600];
+    let mut dialog = ShopPickerDialog::new();
+    dialog.open();
+    let plain = dialog.layout(size, &snap);
+    // Near the right edge of Try On.
+    let try_on = plain.try_on_btn;
+    let (x, y) = (try_on.x + try_on.width - 4, try_on.y + try_on.height / 2);
+    dialog.pointer_move(size, &snap, x, y);
+    let lit = plain.hit(x, y);
+    assert!(lit.is_some());
+
+    // Trying the item on opens the preview, which widens the dialog: another
+    // button is now under the still pointer, while Try On stays lit until
+    // the pointer moves.
+    let mut tried = snap.clone();
+    tried.tried_on_item_id = Some(snap.items[0].id.clone());
+    let widened = dialog.layout(size, &tried);
+    assert!(widened.hit(x + 1, y).is_some());
+    assert_ne!(widened.hit(x + 1, y), lit);
+    assert!(dialog.pointer_move_changed(size, &tried, x + 1, y));
+    assert!(!dialog.pointer_move_changed(size, &tried, x + 2, y));
+}

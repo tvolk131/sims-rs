@@ -123,6 +123,12 @@ pub struct ShopPickerDialog {
     scroll_offset: usize,
     follow_selection: bool,
     hovered: Option<ShopHit>,
+    /// Where the pointer was last seen over the open dialog, kept so the
+    /// item card under it is measured again when the list moves under a
+    /// still pointer (a scroll, or a selection the list follows): the
+    /// card hover is the card at this point, never the card that was
+    /// there before the list moved.
+    pointer: Option<[i32; 2]>,
     pressed: Option<ShopHit>,
     pressed_item: Option<(String, CurrencyKind, i32)>,
     /// A choice dialog's measures, taken by

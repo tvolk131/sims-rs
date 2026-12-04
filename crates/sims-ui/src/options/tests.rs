@@ -180,3 +180,102 @@ fn layout_hides_save_and_tutorial_reset_on_community_lots() {
             .any(|i| i.command == Some(Command::OptionsAction(OptionsAction::TutorialReset)))
     );
 }
+
+/// A font with every printable ASCII glyph 3 wide, for wrapping tests.
+fn ascii_font() -> crate::font::Font {
+    let glyphs = (32u16..127)
+        .map(|code| sims_formats::ffn::Glyph {
+            code,
+            width: 3,
+            height: 4,
+            atlas_x: 0,
+            atlas_y: 0,
+            first_bearing: 0,
+            bearing_x: 0,
+            bearing_y: 0,
+        })
+        .collect();
+    crate::font::Font::new(sims_formats::ffn::Font {
+        flags: 0,
+        glyphs,
+        width: 3,
+        height: 4,
+        coverage: vec![15; 12],
+    })
+}
+
+#[test]
+fn the_help_balloon_is_laid_out_by_the_live_panels_balloon_rule() {
+    let help = OptionsHelp::Shadows;
+    let mut texts = OptionsTexts::default();
+    let body = "Shadows make every object and person cast a soft shape on the \
+        floor beneath them, which looks better but asks more of the machine. "
+        .repeat(40);
+    texts.help_entries = std::array::from_fn(|_| ("Shadows".to_owned(), body.clone()));
+    let mut art = Art::default();
+    // The balloon's title and body fonts (10 and 9), with line heights
+    // taller than their 4-row glyphs and unlike each other, so the drawn
+    // lines show where each one starts.
+    let (title_step, body_step) = (9, 6);
+    let mut title_font = ascii_font();
+    title_font.line_height = title_step;
+    let mut body_font = ascii_font();
+    body_font.line_height = body_step;
+    art.insert_font(10, title_font);
+    art.insert_font(9, body_font);
+    let strip = Rect::new(0, 500, 800, 100);
+
+    for picture in [false, true] {
+        if picture {
+            art.insert(
+                help_bitmap(help),
+                Image {
+                    width: 4,
+                    height: 4,
+                    rgba: vec![255; 64],
+                },
+            );
+        }
+        let ours = layout_balloon(strip, help, &texts, Some(&art));
+        let shared = crate::balloon::lay_out(
+            &art,
+            &crate::balloon::Text {
+                title: "Shadows".to_owned(),
+                body: body.clone(),
+                pictures: [
+                    picture.then_some(crate::balloon::Picture::Image(help_bitmap(help))),
+                    None,
+                ],
+            },
+            strip,
+        );
+        assert!(ours.lines.len() > 2, "{picture}: the body wraps");
+        assert_eq!(ours.lines, shared.lines, "picture: {picture}");
+        assert_eq!(ours.rect, shared.rect, "picture: {picture}");
+        assert_eq!(ours.text_left, shared.text_left, "picture: {picture}");
+        // The title's line and the body's lines plus 24, past the minimum.
+        let lines = i32::try_from(ours.lines.len()).unwrap();
+        assert_eq!(ours.rect.height, title_step + body_step * lines + 24);
+        assert!(ours.rect.height > 127, "picture: {picture}");
+
+        // Drawn, the body's first line starts one title line below the
+        // title, and each next line one body line further.
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        draw_balloon(&mut frame, &art, &ours);
+        let x = ours.rect.x + ours.text_left + 10;
+        let back = frame.rgb()[(ours.rect.y as usize + 1) * 800 + x as usize];
+        let painted: Vec<i32> = (ours.rect.y..ours.rect.y + ours.rect.height)
+            .filter(|&y| frame.rgb()[y as usize * 800 + x as usize] != back)
+            .collect();
+        let starts: Vec<i32> = painted
+            .iter()
+            .enumerate()
+            .filter(|&(i, &y)| i == 0 || painted[i - 1] != y - 1)
+            .map(|(_, &y)| y)
+            .take(3)
+            .collect();
+        assert_eq!(starts.len(), 3, "picture: {picture}");
+        assert_eq!(starts[1] - starts[0], title_step, "picture: {picture}");
+        assert_eq!(starts[2] - starts[1], body_step, "picture: {picture}");
+    }
+}

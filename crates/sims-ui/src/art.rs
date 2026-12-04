@@ -204,6 +204,12 @@ impl Art {
         self.images.insert(id, image);
     }
 
+    /// Drops image `id`, for tests of art an install lacks.
+    #[cfg(test)]
+    pub(crate) fn remove(&mut self, id: i32) -> Option<Image> {
+        self.images.remove(&id)
+    }
+
     /// Adds or replaces a font.
     pub fn insert_font(&mut self, size: u8, font: Font) {
         self.fonts.insert(size, font);
