@@ -29,6 +29,10 @@ pub struct Balloon {
     /// ties the balloon to its entry (0x51c09c..0x51c0c0), which stays
     /// pressed while it is open. `None` for other balloons.
     pub relation: Option<u32>,
+    /// The face a [`Picture::Face`] slot shows, cropped to 45 by 45 by the
+    /// HUD as it lays the balloon out ([`crop_face`]). `None` draws the
+    /// slot empty.
+    pub face: Option<sims_formats::bitmap::Image>,
 }
 
 impl Balloon {
@@ -94,6 +98,27 @@ pub fn lay_out(art: &Art, text: &Text, owner: Rect) -> Balloon {
         text_left,
         pictures: text.pictures,
         relation: None,
+        face: None,
+    }
+}
+
+/// The 45 by 45 a [`Picture::Face`] shows of `faces`, a person's faces
+/// side by side: its top left (`0x521707..0x52171d`, the rect
+/// `(0, 0, 45, 45)`), cut to what there is.
+pub fn crop_face(faces: &sims_formats::bitmap::Image) -> sims_formats::bitmap::Image {
+    const FACE: u32 = 45;
+    let width = faces.width.min(FACE);
+    let height = faces.height.min(FACE);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            rgba.extend_from_slice(&faces.pixel(x, y).unwrap_or([0; 4]));
+        }
+    }
+    sims_formats::bitmap::Image {
+        width,
+        height,
+        rgba,
     }
 }
 
@@ -266,6 +291,15 @@ fn draw_with_thumbnails_inner(
             SLOT_WIDTH,
             slot_h,
         );
+        if let Picture::Face(_) = picture {
+            // Drawn as a bitmap picture is (`0x5105cb..0x51065d`).
+            if let Some(face) = &balloon.face {
+                let w = i32::try_from(face.width).unwrap_or(0);
+                let h = i32::try_from(face.height).unwrap_or(0);
+                frame.draw(face, Rect::new(0, 0, w, h), centered(slot, w, h));
+            }
+            continue;
+        }
         draw_picture(frame, art, thumbnails, *picture, slot);
     }
     let left = r.x.saturating_add(balloon.text_left + TEXT_INDENT);
@@ -305,20 +339,10 @@ fn draw_picture(
     picture: Picture,
     slot: Rect,
 ) {
-    let center = |w: i32, h: i32| {
-        let x = if slot.width > w {
-            slot.x.saturating_add((slot.width - w) / 2)
-        } else {
-            slot.x
-        };
-        let y = if slot.height > h {
-            slot.y.saturating_add((slot.height - h) / 2)
-        } else {
-            slot.y
-        };
-        [x, y]
-    };
+    let center = |w: i32, h: i32| centered(slot, w, h);
     match picture {
+        // Drawn by the caller, which has the balloon's face.
+        Picture::Face(_) => {}
         Picture::Image(id) => {
             let Some(image) = art.image(id) else { return };
             let w = i32::try_from(image.width).unwrap_or(0);
@@ -363,6 +387,22 @@ fn draw_picture(
             }
         }
     }
+}
+
+/// Where a `w` by `h` picture goes in `slot` (`0x5105cb..0x51065d`):
+/// centred, truncating toward zero, on each axis the slot is larger in.
+fn centered(slot: Rect, w: i32, h: i32) -> [i32; 2] {
+    let x = if slot.width > w {
+        slot.x.saturating_add((slot.width - w) / 2)
+    } else {
+        slot.x
+    };
+    let y = if slot.height > h {
+        slot.y.saturating_add((slot.height - h) / 2)
+    } else {
+        slot.y
+    };
+    [x, y]
 }
 
 /// Fills `target` with copies of `source`, the first at its top left.

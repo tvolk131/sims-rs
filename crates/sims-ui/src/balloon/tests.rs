@@ -610,3 +610,117 @@ fn relation_balloon_formats_all_five_bands_friends_crush_sign_and_empty_guards()
         " Doe (Sign3) -- Bio"
     );
 }
+
+#[test]
+fn the_personality_and_house_balloons_are_distinct_and_toggle_alone() {
+    // Each row and each label its own balloon (`[row + 0x19c]`,
+    // 0x52e8fd), apart from every other help's.
+    let rows: Vec<u32> = (0..5).map(|n| Help::Trait(n).balloon()).collect();
+    let labels: Vec<u32> = (0..9).map(|n| Help::House(n).balloon()).collect();
+    assert_eq!(rows, [0x2_0000, 0x2_0001, 0x2_0002, 0x2_0003, 0x2_0004]);
+    assert_eq!(labels, (0x2_0010..0x2_0019).collect::<Vec<u32>>());
+    for other in [
+        Help::Sign(1),
+        Help::ReportCard,
+        Help::Interest(0),
+        Help::Relation(0),
+        Help::JobSkill(0),
+    ] {
+        assert!(!rows.contains(&other.balloon()), "{other:?}");
+        assert!(!labels.contains(&other.balloon()), "{other:?}");
+        assert!(!Help::Trait(0).same_balloon(other), "{other:?}");
+        assert!(!Help::House(0).same_balloon(other), "{other:?}");
+    }
+    // The same row or label toggles; another replaces (0x51bf4b,
+    // 0x52e857).
+    assert!(Help::Trait(2).same_balloon(Help::Trait(2)));
+    assert!(!Help::Trait(2).same_balloon(Help::Trait(3)));
+    assert!(Help::House(6).same_balloon(Help::House(6)));
+    assert!(!Help::House(6).same_balloon(Help::House(0)));
+    assert!(!Help::Trait(0).same_balloon(Help::House(0)));
+    assert!((0..5).all(|n| Help::Trait(n).is_valid()));
+    assert!(!Help::Trait(5).is_valid());
+    assert!((0..9).all(|n| Help::House(n).is_valid()));
+    assert!(!Help::House(9).is_valid());
+}
+
+#[test]
+fn a_personality_balloon_takes_its_band_kind_and_face() {
+    // Each table: the title, then seven strings a row: the label, three
+    // titles, three bodies (0x51dfb5..0x51e060, 0x520b18).
+    let table = |tag: &str| -> Vec<String> {
+        let mut out = vec![format!("{tag}title")];
+        for row in 0..5 {
+            out.push(format!("{tag}{row}label"));
+            out.extend((0..3).map(|b| format!("{tag}{row}t{b}")));
+            out.extend((0..3).map(|b| format!("{tag}{row}b{b}")));
+        }
+        out
+    };
+    let mut texts = Texts::default();
+    assert_eq!(texts.personality(0, false, 500, None), None);
+    texts.set_traits(&table("h"), &table("p"));
+    // 0x5215c2: value / 100, as `idiv` rounds: under 3, 3 to 7, over 7.
+    for (value, band) in [
+        (-150, 0),
+        (0, 0),
+        (299, 0),
+        (300, 1),
+        (799, 1),
+        (800, 2),
+        (1000, 2),
+    ] {
+        let t = texts.personality(3, false, value, None).unwrap();
+        assert_eq!(t.title, format!("h3t{band}"), "{value}");
+        assert_eq!(t.body, format!("h3b{band}"), "{value}");
+        assert_eq!(t.pictures, [None, None]);
+    }
+    // A pet's from the pet table; the face on the left where there is
+    // one.
+    let pet = texts.personality(4, true, 900, Some(0xBEEF)).unwrap();
+    assert_eq!((pet.title.as_str(), pet.body.as_str()), ("p4t2", "p4b2"));
+    assert_eq!(pet.pictures, [Some(Picture::Face(0xBEEF)), None]);
+    assert_eq!(texts.personality(5, false, 0, None), None);
+    // Made per person, never from the static table.
+    assert_eq!(texts.get(Help::Trait(0)), None);
+    // A short table leaves the missing strings empty; a missing one
+    // leaves its kind out.
+    let mut short = Texts::default();
+    short.set_traits(&["x".into(), "l".into(), "t0".into()], &[]);
+    let t = short.personality(0, false, 0, None).unwrap();
+    assert_eq!((t.title.as_str(), t.body.as_str()), ("t0", ""));
+    assert_eq!(short.personality(0, true, 0, None), None);
+}
+
+#[test]
+fn a_house_label_takes_its_pair() {
+    let table: Vec<String> = (0..17).map(|n| format!("s{n}")).collect();
+    let mut texts = Texts::default();
+    assert_eq!(texts.get(Help::House(0)), None);
+    texts.set_house(&table);
+    let t = texts.get(Help::House(3)).unwrap();
+    assert_eq!((t.title.as_str(), t.body.as_str()), ("s6", "s7"));
+    assert_eq!(t.pictures, [None, None]);
+    // The odd string out is a title without a body.
+    let last = texts.get(Help::House(8)).unwrap();
+    assert_eq!((last.title.as_str(), last.body.as_str()), ("s16", ""));
+    assert_eq!(texts.get(Help::House(9)), None);
+}
+
+#[test]
+fn a_face_is_cropped_to_its_first_45_square() {
+    let image = |w: u32, h: u32| sims_formats::bitmap::Image {
+        width: w,
+        height: h,
+        rgba: (0..w * h)
+            .flat_map(|n| [(n % w) as u8, (n / w) as u8, 0, 255])
+            .collect(),
+    };
+    let face = crop_face(&image(90, 50));
+    assert_eq!((face.width, face.height), (45, 45));
+    assert_eq!(face.pixel(44, 44), Some([44, 44, 0, 255]));
+    assert_eq!(face.pixel(0, 0), Some([0, 0, 0, 255]));
+    let small = crop_face(&image(20, 10));
+    assert_eq!((small.width, small.height), (20, 10));
+    assert_eq!(small.pixel(19, 9), Some([19, 9, 0, 255]));
+}

@@ -1,7 +1,10 @@
 //! The live-mode panel tests and their shared fixtures.
 
 use super::draw::meter;
-use super::panels::{HOUSE_FONT, RATING_BARS, SKILL_BAR, SKILL_FONT, TRAIT_FONT};
+use super::panels::{
+    HOUSE_FONT, JOB_SKILL_BUTTON, RATING_BARS, SKILL_BAR, SKILL_FONT, TRAIT_FONT, house_labels,
+    job_layout, job_title, tall_panel, trait_rows,
+};
 use super::relationships::{
     BAR_BASE, BAR_GREEN, NUMBER_BACK, RELATION_FONT, blend565, relation_colors,
 };

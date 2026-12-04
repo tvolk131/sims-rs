@@ -313,6 +313,7 @@ fn the_job_panels_left_column_follows_the_original() {
             0,
             family_friends,
             false,
+            &JobLayout::WESTERN,
         );
         frame
     };
@@ -435,6 +436,7 @@ fn the_house_panel_draws_each_rating_in_tenths() {
         Rect::new(0, 0, 220, 100),
         &s.house,
         Pointer::default(),
+        None,
     );
     // 7 tenths, none, all 10, none (kept to 0), none (9 is 0 tenths).
     for (n, tenths) in [7, 0, 10, 0, 0].into_iter().enumerate() {
@@ -506,6 +508,7 @@ fn the_job_panel_shows_the_skills_and_what_the_next_level_needs() {
         Rect::new(0, 0, 220, 100),
         &[250, -5, 1000, 0, 450, 380],
         &[0, 300, 0, 0, 700, 700],
+        &JobLayout::WESTERN,
     );
     // 4 pixels a point: 2, none, 10 (all 40), none, 4, 3.
     for (n, points) in [2, 0, 10, 0, 4, 3].into_iter().enumerate() {
@@ -567,6 +570,7 @@ fn the_job_panel_shows_the_skills_and_what_the_next_level_needs() {
         Rect::new(0, 0, 220, 100),
         &[0; 6],
         &[0, 0, 0, 0, 40_000, 0],
+        &JobLayout::WESTERN,
     );
     assert_eq!(wide.pixel(157 + 1600 - 1, 67), Some(LABEL));
     assert_eq!(wide.pixel(157 + 1600, 67), Some([0; 3]));
@@ -579,6 +583,47 @@ fn the_job_panel_shows_the_skills_and_what_the_next_level_needs() {
             Rect::new(at, at, 220, 100),
             &[1000; 6],
             &[i32::MAX; 6],
+            &JobLayout::WESTERN,
         );
     }
+}
+
+#[test]
+fn a_tall_languages_skill_bars_and_labels_follow_its_tables() {
+    // Language 0x13's tables (0x6f43c0, 0x6f42d0): bars from (157, 19)
+    // and labels from (91, 15), 20 apart; the label boxes 1 higher than
+    // their hit tests as in the western ones.
+    let (empty, full) = ([1, 1, 1], [2, 2, 2]);
+    let mut art = Art::default();
+    art.insert_font(SKILL_FONT, crate::font::tests::hanging_font());
+    art.insert(id::SKILL_EMPTY, solid(40, 11, empty));
+    art.insert(id::SKILL_FULL, solid(40, 11, full));
+    let tables = JobLayout::for_language(0x13);
+    let mut frame = Frame::new(220, 160, [0; 3]);
+    draw_skills(
+        &mut frame,
+        &art,
+        Rect::new(0, 0, 220, 150),
+        &[250, -5, 1000, 0, 450, 380],
+        &[0; 6],
+        &tables,
+    );
+    for (n, points) in [2, 0, 10, 0, 4, 3].into_iter().enumerate() {
+        let [x, y] = tables.skill_bars[n];
+        assert_eq!([x, y], [157, 19 + 20 * n as i32]);
+        assert_eq!(frame.pixel(x - 1, y + 5), Some([0; 3]), "bar {n}");
+        assert_eq!(
+            frame.pixel(x, y + 5),
+            Some(if points > 0 { full } else { empty }),
+            "bar {n}"
+        );
+        assert_eq!(frame.pixel(x, y - 1), Some([0; 3]), "bar {n}");
+    }
+    // Cooking's `g` where the western test finds it, moved by the
+    // tables: right-aligned in the 62 by 16 box from (91, 14).
+    let [lx, ly] = tables.skill_labels[0];
+    let [x, y] = [lx + 61, ly - 1 + 6 + 2];
+    assert_eq!(frame.pixel(x, y), Some(LABEL));
+    assert_eq!(frame.pixel(x, y + 1), Some(LABEL));
+    assert_eq!(frame.pixel(x - 1, y), Some([0; 3]));
 }

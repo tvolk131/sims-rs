@@ -125,7 +125,8 @@ pub struct ShopPickerDialog {
     hovered: Option<ShopHit>,
     pressed: Option<ShopHit>,
     pressed_item: Option<(String, CurrencyKind, i32)>,
-    /// A choice dialog's measures, taken at its first draw after
+    /// A choice dialog's measures, taken by
+    /// [`ShopPickerDialog::measure_choice`] or at its first draw after
     /// [`ShopPickerDialog::open`] (native measures once, when it makes the
     /// dialog); until then, and for another choice, the layout takes
     /// [`ChoiceMetrics::default`].

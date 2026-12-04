@@ -99,6 +99,27 @@ pub fn draw_with_thumbnails(
         Kind::Balloon(balloon) => balloon.relation,
         _ => None,
     });
+    // A personality row or house label is pressed while its balloon is
+    // open (`latch_colour`). A balloon `fit` could not lay out, for want
+    // of its text, stays an unfitted item and shows nothing, so its label
+    // is not pressed either. The host may draw the items without the
+    // laid-out balloon while it fades, so a missing `Kind::Balloon` does
+    // not count.
+    let unshown = |help: Help| {
+        items.iter().any(|i| match &i.kind {
+            Kind::TraitHelp { index, .. } => help == Help::Trait(*index),
+            Kind::Help { help: h, .. } => *h == help,
+            _ => false,
+        })
+    };
+    let open_trait = match controls.help {
+        Some(help @ Help::Trait(index)) if !unshown(help) => Some(index),
+        _ => None,
+    };
+    let open_house = match controls.help {
+        Some(help @ Help::House(index)) if !unshown(help) => Some(index),
+        _ => None,
+    };
     for item in items {
         let r = item.rect;
         match &item.kind {
@@ -268,12 +289,25 @@ pub fn draw_with_thumbnails(
                 pet,
             } => {
                 let pointer = Pointer::of(controls);
-                draw_personality(frame, art, r, traits, *pet, pointer, controls.language);
+                let open = open_trait;
+                draw_personality(
+                    frame,
+                    art,
+                    r,
+                    traits,
+                    *pet,
+                    pointer,
+                    controls.language,
+                    open,
+                );
                 if let Some(sign) = zodiac {
                     draw_zodiac(frame, art, r, *sign, pointer);
                 }
             }
-            Kind::Skills { skills, needs } => draw_skills(frame, art, r, skills, needs),
+            Kind::Skills { skills, needs } => {
+                let layout = job_layout(r, controls.language);
+                draw_skills(frame, art, r, skills, needs, &layout);
+            }
             Kind::PetSkills { kind, skills } => draw_pet_skills(frame, art, r, *kind, skills),
             Kind::ReportCard { grade } => draw_report_card(frame, art, r, grade),
             Kind::Fame {
@@ -305,6 +339,7 @@ pub fn draw_with_thumbnails(
                 *performance,
                 *family_friends,
                 controls.performance_lit,
+                &job_layout(r, controls.language),
             ),
             Kind::Relation { relation, lit } => {
                 // The entry stays pressed while the balloon shows its
@@ -321,14 +356,19 @@ pub fn draw_with_thumbnails(
                 let hovered = controls.pointer.is_some_and(|[x, y]| r.contains(x, y));
                 draw_inventory_item(frame, art, thumbnails, r, entry, *selected, hovered);
             }
-            Kind::House { house } => draw_house(frame, art, r, house, Pointer::of(controls)),
+            Kind::House { house } => {
+                draw_house(frame, art, r, house, Pointer::of(controls), open_house);
+            }
             Kind::Needs { .. }
             | Kind::ReportCardButton { .. }
             | Kind::Area
             | Kind::JobGadget { .. }
             | Kind::Sign { .. }
+            | Kind::TraitLabel { .. }
+            | Kind::HouseLabel { .. }
             | Kind::Help { .. }
             | Kind::JobHelp { .. }
+            | Kind::TraitHelp { .. }
             | Kind::RelationHelp { .. } => {}
             Kind::Balloon(b) => balloon::draw_with_thumbnails(frame, art, thumbnails, b),
             Kind::OptionsBalloon(b) => options::draw_balloon(frame, art, b),

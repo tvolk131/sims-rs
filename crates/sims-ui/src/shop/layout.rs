@@ -10,10 +10,46 @@ impl ShopPickerDialog {
     /// Computes responsive dialog geometry centered inside `frame_size`.
     /// A choice dialog ([`ShopSnapshot::choice`]) takes the native
     /// geometry, sized by [`ShopPickerDialog::choice_metrics`]: the
-    /// measures of its first draw since it opened, or, while a press is
-    /// held, those the press was hit with.
+    /// measures taken since it opened ([`ShopPickerDialog::measure_choice`]
+    /// or its first draw), or, while a press is held, those the press was
+    /// hit with.
     pub fn layout(&self, frame_size: [u32; 2], snapshot: &ShopSnapshot) -> ShopLayout {
         self.layout_with(frame_size, snapshot, self.pressed_metrics)
+    }
+
+    /// The size of `choice`'s 3D view laid out with `metrics`, which
+    /// does not depend on the screen: [`CHOICE_VIEW`] for the clothing
+    /// and charm dialogs (0x509779), and for the pet's the room between
+    /// its arrows (0x521e41..0x521f7d), the window's width less 2 by (9 +
+    /// 18) wide and 300 less the title's line, 18, a button (33) and 36
+    /// high: 246 by 193 for a 300-wide window and a 20-pixel line. The
+    /// view's own `SetRect` (0x5e4a34, through 0x4cb040) keeps the size
+    /// it is given, so the centring that follows (0x521f8f..0x521fc5)
+    /// leaves it where the area starts. It is what
+    /// [`ShopPickerDialog::layout`]'s `preview_pane` is for those
+    /// measures, worked out without a screen and saturating, so measures
+    /// of any size give a size (none below 0).
+    pub fn choice_view_size(choice: ChoiceDialog, metrics: ChoiceMetrics) -> [u32; 2] {
+        if choice != ChoiceDialog::Pet {
+            return CHOICE_VIEW;
+        }
+        let [title_w, title_h] = metrics.title;
+        let needed = title_w.max(
+            metrics
+                .ok_width
+                .saturating_add(metrics.cancel_width)
+                .saturating_add(15),
+        );
+        let width = if needed > 300 {
+            needed.saturating_add(10)
+        } else {
+            300
+        };
+        // 9 and an arrow (18) in from each side; from the title's line
+        // plus 18 down to a button (33) and 36 above the bottom.
+        let view_w = width.saturating_sub(2 * (9 + 18));
+        let view_h = (300i32 - 33 - 2 * 18 - 18).saturating_sub(title_h);
+        [view_w, view_h].map(|v| u32::try_from(v).unwrap_or(0))
     }
 
     /// [`ShopPickerDialog::layout`], a choice dialog sized by `metrics`

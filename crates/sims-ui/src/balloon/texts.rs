@@ -57,6 +57,23 @@ pub struct Texts {
     /// Interests panel balloon texts (`Live.iff STR# 140` titles and
     /// `STR# 142` bodies, 19 entries at indices `1..=19`, `0x50f171`).
     interests: Vec<Text>,
+    /// The personality rows' balloons, human (`Live.iff STR# 131`) then
+    /// pet (`STR# 170`): each row's three titles and three bodies by band
+    /// ([`Texts::personality`]).
+    traits: [Vec<TraitTexts>; 2],
+    /// The house panel's labels' balloons (`Live.iff STR# 135` pairs,
+    /// `0x52e138..0x52e25c`).
+    house: Vec<Text>,
+}
+
+/// A personality row's balloon strings (`0x520b18` copies them into
+/// `+0x1a8..+0x1bc` from the human table and `+0x1c0..+0x1d4` from the
+/// pet one): the titles and the bodies for a trait under 3 points, 3 to
+/// 7, and over 7.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TraitTexts {
+    titles: [String; 3],
+    bodies: [String; 3],
 }
 
 /// The job gadgets' strings in `Live.iff STR# 137` (`0x530af1`): each
@@ -117,6 +134,11 @@ const LIVE_INTEREST_TITLES: u16 = 140;
 const LIVE_INTEREST_BODIES: u16 = 142;
 const LIVE_PET_SKILLS: u16 = 172;
 const LIVE_PET_NEEDS: u16 = 180;
+/// The personality panel's human and pet tables (`0x51df6a`, `0x51df9c`)
+/// and the house panel's balloon table (`0x52e138`).
+const LIVE_TRAITS: u16 = 131;
+const LIVE_PET_TRAITS: u16 = 170;
+const LIVE_HOUSE_HELP: u16 = 135;
 
 /// `fame.iff` panel & popup text table (`0x52bd10`).
 const FAME_PANEL_TEXT: u16 = 1;
@@ -308,6 +330,11 @@ impl Texts {
                 &read_table(&live, LIVE_INTEREST_TITLES),
                 &read_table(&live, LIVE_INTEREST_BODIES),
             );
+            out.set_traits(
+                &read_table(&live, LIVE_TRAITS),
+                &read_table(&live, LIVE_PET_TRAITS),
+            );
+            out.set_house(&read_table(&live, LIVE_HOUSE_HELP));
         }
         if let Some(fame) = read_optional_iff(install, "GameData/fame.iff") {
             out.set_fame(&read_table(&fame, FAME_PANEL_TEXT));
@@ -587,6 +614,67 @@ impl Texts {
             .collect();
     }
 
+    /// Populates the personality rows' balloons from `Live.iff STR# 131`
+    /// (`human`) and `STR# 170` (`pet`), as the panel reads them
+    /// (`0x51dfb5..0x51e060`): string 0 is the panel's title, then seven
+    /// strings a row in panel order, which the row's constructor
+    /// (`0x520b18`) takes as its label, three titles and three bodies. A
+    /// table missing leaves its kind's balloons out.
+    pub fn set_traits(&mut self, human: &[String], pet: &[String]) {
+        let rows = |list: &[String]| -> Vec<TraitTexts> {
+            if list.is_empty() {
+                return Vec::new();
+            }
+            let get = |n: usize| list.get(n).cloned().unwrap_or_default();
+            (0..5)
+                .map(|row| {
+                    let base = 1 + 7 * row;
+                    TraitTexts {
+                        titles: [1, 2, 3].map(|n| get(base + n)),
+                        bodies: [4, 5, 6].map(|n| get(base + n)),
+                    }
+                })
+                .collect()
+        };
+        self.traits = [rows(human), rows(pet)];
+    }
+
+    /// Populates the house labels' balloons from `Live.iff STR# 135`: the
+    /// whole table in pairs, title then body (`0x52e19a..0x52e25c` fills
+    /// the title list `[esi + 0xf0]` and the body list `[esi + 0xfc]`),
+    /// label `n` taking pair `n` (`0x52e928..0x52e954`).
+    pub fn set_house(&mut self, house: &[String]) {
+        self.house = house
+            .chunks(2)
+            .map(|pair| Text {
+                title: pair[0].clone(),
+                body: pair.get(1).cloned().unwrap_or_default(),
+                pictures: [None, None],
+            })
+            .collect();
+    }
+
+    /// The balloon of personality row `index` (`0x5215c2`) for a trait
+    /// of `value` (`0..=1000`): the pet table's where `pet`
+    /// (`person.data[65] > 1`), else the human one's; the first title
+    /// and body under 3 points (`value / 100`, as `idiv` rounds), the
+    /// third over 7, else the second. `face` is the GUID of the person's
+    /// type, whose face the balloon shows on the left (`0x5216ee..`)
+    /// where the host has it ([`Picture::Face`]).
+    pub fn personality(&self, index: u8, pet: bool, value: i16, face: Option<u32>) -> Option<Text> {
+        let row = self.traits[usize::from(pet)].get(usize::from(index))?;
+        let band = match value / 100 {
+            ..3 => 0,
+            8.. => 2,
+            _ => 1,
+        };
+        Some(Text {
+            title: row.titles[band].clone(),
+            body: row.bodies[band].clone(),
+            pictures: [face.map(Picture::Face), None],
+        })
+    }
+
     /// Builds a Relationships card balloon (`0x528bdd`) for `relation` using
     /// `full_name` (`0x4e9af8`), resolved zodiac `sign` (`0` for none, else
     /// `1..=12` from `0x528c6d..0x528cac`), and character `bio` (`0x4e9a81`).
@@ -657,9 +745,10 @@ impl Texts {
             Help::FameLevel(level) => self.fame_levels.get(usize::from(level)),
             Help::FameFriends => self.fame_friends.as_ref(),
             Help::Interest(index) => self.interests.get(usize::from(index)),
+            Help::House(index) => self.house.get(usize::from(index)),
             // Made dynamically from the person/neighbor: [`Texts::portrait`],
-            // [`Texts::job`], and [`Texts::relation`].
-            Help::Portrait { .. } | Help::JobGadget(_) | Help::Relation(_) => None,
+            // [`Texts::job`], [`Texts::relation`] and [`Texts::personality`].
+            Help::Portrait { .. } | Help::JobGadget(_) | Help::Relation(_) | Help::Trait(_) => None,
         }
     }
 }
