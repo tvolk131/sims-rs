@@ -541,6 +541,7 @@ impl NeighborhoodShell {
                 self.prev_nb_steady_key = None;
                 self.prev_nb_dynamic_rects.clear();
                 self.present_damage = None;
+                self.sync_family_bin_portraits();
                 let packed = std::mem::take(&mut self.canvas.color);
                 if let Ok(mut frame) = Frame::from_packed(w as u32, h as u32, packed) {
                     let view = self.family_bin_view();

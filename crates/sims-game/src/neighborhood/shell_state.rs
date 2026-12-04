@@ -355,6 +355,39 @@ impl NeighborhoodShell {
         &self.family_bin_entries
     }
 
+    /// Gives the hovered member's entry cell 2 of the portrait atlas and
+    /// puts the member it leaves back to cell 0 (`0x543287`: the members'
+    /// button shows cell 2 while hovered or pressed, and a press is only
+    /// held under the pointer). Run before each Family Bin draw.
+    pub(super) fn sync_family_bin_portraits(&mut self) {
+        let hovered = self.family_bin.hovered_member();
+        if hovered == self.family_bin_portrait_hover {
+            return;
+        }
+        let families = self.stored.family_bin();
+        for (family, member) in [self.family_bin_portrait_hover, hovered]
+            .into_iter()
+            .flatten()
+        {
+            let Some(guid) = families
+                .get(family)
+                .and_then(|(_, fam)| fam.members.get(member).copied())
+            else {
+                continue;
+            };
+            let cell = self.family_bin.member_cell(family, member);
+            if let Some(entry) = self
+                .family_bin_entries
+                .get_mut(family)
+                .and_then(|entry| entry.members.get_mut(member))
+            {
+                entry.portrait =
+                    super::family_bin_portrait(&self.faces, &self.dialog_art, guid, cell);
+            }
+        }
+        self.family_bin_portrait_hover = hovered;
+    }
+
     pub fn game(&self) -> Option<&Game> {
         match &self.screen {
             ActiveScreen::Lot(session) => Some(&session.game),

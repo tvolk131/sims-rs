@@ -622,10 +622,10 @@ fn a_build_list_object_repeats_after_placement_from_build_mode_but_not_from_buy_
 }
 
 /// `0x485a2e`: the buy tool lights the object in hand, or with nothing in
-/// hand the object under the pointer, whatever modifier is held. Its bit 4
-/// mark belongs to the door/window drag, read with Control (`0x485a43`),
-/// not Shift (`0x485a3f` is discarded); that drag is not ported, so
-/// neither key changes what is pointed at.
+/// hand the object under the pointer, whatever modifier is held. Control
+/// changes it only with a door or window in hand (the door/window drag,
+/// `0x485a43`, `game::tests::wall_sale`); Shift never does (`0x485a3f` is
+/// discarded). Neither object here is a door or a window.
 #[test]
 fn modifier_keys_do_not_change_the_buy_tools_pointed_object() {
     let mut game = open_with_build_list_object(7);

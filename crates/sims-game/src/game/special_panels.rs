@@ -253,6 +253,16 @@ impl Game {
                 let snapshot = self.build_phonebook_snapshot(world, *caller_neighbor);
                 self.phonebook_snapshot = Some(snapshot);
                 self.phonebook_dialog.open();
+                // `Init` (`0x523275`) stores the caller's atlas, shown
+                // while the caller knows no one.
+                let caller_portrait = world
+                    .neighbors
+                    .slots
+                    .iter()
+                    .flatten()
+                    .find(|r| r.id == *caller_neighbor)
+                    .and_then(|r| self.hud.portrait(r.guid, 0));
+                self.phonebook_dialog.set_caller_portrait(caller_portrait);
                 self.active_special_panel = Some(ActiveSpecialPanel {
                     tick,
                     request,
@@ -1347,7 +1357,14 @@ impl Game {
                         name,
                         daily: clamp(daily),
                         lifetime: clamp(lifetime),
-                        portrait: self.hud.face(record.guid).cloned(),
+                        // The atlas's top-left cell (`0x5231d7` stores
+                        // the neighbor's atlas; the draw takes
+                        // `(0, 0, 45, 45)`, `0x522a5b`), or the bare face
+                        // without the atlas's art.
+                        portrait: self
+                            .hud
+                            .portrait(record.guid, 0)
+                            .or_else(|| self.hud.face(record.guid).cloned()),
                         is_friend,
                     }
                 })

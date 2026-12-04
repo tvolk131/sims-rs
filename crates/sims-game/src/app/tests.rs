@@ -74,6 +74,16 @@ fn open_pack_standalone_app() -> (App, PhysicalSize<u32>) {
     (app, PhysicalSize::new(800, 600))
 }
 
+/// A game opens with the skins posing from rest each frame, as the ratchet
+/// replays it; the window's first frame turns holding on (`0x597c4c`).
+#[test]
+fn the_window_holds_the_skins_bones() {
+    let (mut app, _) = open_pack_standalone_app();
+    assert!(!app.session.game().expect("lot").hold_bones());
+    app.session.render();
+    assert!(app.session.game().expect("lot").hold_bones());
+}
+
 #[test]
 fn an_f9_restore_sends_no_stop_of_every_sound() {
     // 0x44279a: the lot clear stops each object's sounds (kind 23), so

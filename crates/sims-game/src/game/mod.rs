@@ -370,6 +370,16 @@ pub struct Game {
     /// (`0x485f98`), for drag-to-rotate (`dx^2 + dy^2 > 36`, `0x485a2e`) and
     /// commit on release (`0x4864d0`).
     buy_dragging: Option<[i32; 2]>,
+    /// The release's drag anchor (`+0x64`, `+0x68`): the point of the last
+    /// ordinary Buy Mode press over the lot (`0x486233`), kept after its
+    /// release. The release places after a drag of 2 pixels or more from
+    /// it (`0x486700..0x48671e`). The move's rotation and the grab offset
+    /// measure from the press point (`+0x5c`, `+0x60`), `buy_dragging`.
+    buy_anchor: Option<[i32; 2]>,
+    /// The point of a door/window drag press (`press_wall_sale`), which
+    /// writes the press point but not `buy_anchor`. Its release, when it
+    /// is the ordinary one (Control let go), measures from `buy_anchor`.
+    wall_sale_press: Option<[i32; 2]>,
     /// Screen-pixel offset from the picked-up object's projected origin to the
     /// pickup click point (`[tool + 0x50]`, `[tool + 0x54]`, `0x486960`),
     /// subtracted before terrain unprojection in `0x485a2e`. Zero for new
@@ -404,10 +414,15 @@ pub struct Game {
     shift_held: bool,
     /// Whether Ctrl is currently held (`VK_CONTROL`), which switches Build Mode
     /// Wall/Floor/Wallpaper tools to Demolish / Remove / Strip. 1.91's buy
-    /// tool also reads it (`0x485a43`) for the door/window drag and its
-    /// bit 4 hover mark, which are not ported, so the pointed object
-    /// ([`Game::pointed`]) does not depend on it.
+    /// tool also reads it on each of its handlers (`0x485a43`) for the
+    /// door/window drag (`wall_sale`): with a door or window in hand, the
+    /// move marks the wall object under the pointer instead, and a
+    /// Control-click sells it.
     ctrl_held: bool,
+    /// The door/window drag's mark at the last move: the object in hand it
+    /// was made for, and the wall object found (`0x486d95(id, 1)`), if any.
+    /// None after an ordinary move.
+    wall_sale_mark: Option<(u16, Option<u16>)>,
     /// Active Build Mode `"Wall Cursor"` (`0x00000439`) when the Wall or
     /// Wallpaper tool is active.
     wall_cursor: Option<WallCursor>,
@@ -693,6 +708,7 @@ mod special_panels;
 mod ticking;
 mod tool_sounds;
 mod try_on;
+mod wall_sale;
 
 #[cfg(test)]
 mod tests;

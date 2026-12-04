@@ -1445,3 +1445,100 @@ fn the_sell_popup_reads_its_preview_graphic_from_a_cold_cache() {
         );
     }
 }
+
+/// The Phonebook shows portrait atlas cells: each entry's is its
+/// neighbor's cell 0 (`0x5231d7`, drawn from `(0, 0, 45, 45)` at
+/// `0x522a5b`), and opening it stores the caller's (`Init`, `0x523275`),
+/// which shows while the caller knows no one.
+#[test]
+fn the_phonebook_shows_portrait_atlas_cells() {
+    use sims_sim::neighbors::{FAMILY, Neighbor, Row};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("discover open-pack");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open game");
+    game.resize([800, 600]);
+    let mut world = game.lot().world().clone();
+    let guid = world
+        .objects
+        .values()
+        .find(|o| o.person.is_some())
+        .map(|o| o.guid)
+        .expect("a person");
+    let cell = game
+        .hud
+        .portrait(guid, 0)
+        .expect("the open pack's template and face");
+    assert_eq!((cell.width, cell.height), (45, 45));
+    assert_ne!(
+        Some(&cell),
+        game.hud.face(guid),
+        "a cell, not the bare face"
+    );
+    let neighbor = |id: i16, family: i16, rows: Vec<Row>| {
+        let mut data = vec![0i16; 88];
+        data[FAMILY] = family;
+        Neighbor {
+            id,
+            guid,
+            revision: 0,
+            friends: 0,
+            stale: false,
+            data,
+            relationships: rows,
+        }
+    };
+    world.families = vec![
+        sims_sim::neighbors::Family {
+            id: 1,
+            house: 1,
+            members: vec![guid],
+            friends: 0,
+            stale: false,
+        },
+        sims_sim::neighbors::Family {
+            id: 2,
+            house: 2,
+            members: vec![guid],
+            friends: 0,
+            stale: false,
+        },
+    ]
+    .into();
+    let row = |target| Row {
+        target,
+        values: vec![10, 10],
+    };
+    world.neighbors.slots = vec![
+        Some(neighbor(1, 1, vec![row(2)])),
+        Some(neighbor(2, 2, vec![row(1)])),
+        Some(neighbor(3, 1, vec![])),
+    ];
+
+    game.preview_special_panel(
+        SpecialPanelRequest::CallNeighbor { caller_neighbor: 1 },
+        &world,
+    );
+    assert!(game.phonebook_open());
+    assert_eq!(game.phonebook_dialog().caller_portrait(), Some(&cell));
+    let snapshot = game.phonebook_snapshot().expect("snapshot").clone();
+    assert_eq!(snapshot.entries.len(), 1);
+    assert_eq!(snapshot.entries[0].portrait.as_ref(), Some(&cell));
+    assert_eq!(
+        game.phonebook_dialog().shown_portrait(&snapshot),
+        Some(&cell),
+        "the selected entry's"
+    );
+
+    // A caller who knows no one: the caller's own cell is shown.
+    game.preview_special_panel(
+        SpecialPanelRequest::CallNeighbor { caller_neighbor: 3 },
+        &world,
+    );
+    let snapshot = game.phonebook_snapshot().expect("snapshot").clone();
+    assert!(snapshot.entries.is_empty());
+    assert_eq!(
+        game.phonebook_dialog().shown_portrait(&snapshot),
+        Some(&cell),
+        "the caller's"
+    );
+}

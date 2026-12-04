@@ -241,6 +241,14 @@ impl Game {
         if matches!(self.hud.controls.mode, Mode::Buy | Mode::Build)
             && let Some(anchor) = self.buy_dragging
         {
+            // `+0x64`, `+0x68`: the ordinary press wrote its point; the
+            // door/window drag's press left the last one.
+            let from = if self.wall_sale_press.take() == Some(anchor) {
+                self.buy_anchor.unwrap_or(anchor)
+            } else {
+                anchor
+            };
+            self.buy_anchor = Some(from);
             // Dropping a held object onto an open Camera sub-strip cancels the
             // drag safely without committing a placement behind the HUD.
             if self
@@ -280,8 +288,15 @@ impl Game {
             self.pointer = Some(point);
             self.hover_buy(point);
             self.buy_dragging = None;
-            let dx = point[0] - anchor[0];
-            let dy = point[1] - anchor[1];
+            // `0x48654d`: with Control held and a door or window in hand,
+            // the release sells the wall object under the pointer and
+            // places nothing.
+            if let Some(outcome) = self.release_wall_sale(point) {
+                self.buy_commit_on_release = false;
+                return outcome;
+            }
+            let dx = point[0] - from[0];
+            let dy = point[1] - from[1];
             let dragged = dx * dx + dy * dy >= 4;
             let should_commit = self.buy_commit_on_release || dragged;
             self.buy_commit_on_release = false;

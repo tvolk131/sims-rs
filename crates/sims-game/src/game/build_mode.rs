@@ -1386,6 +1386,12 @@ impl Game {
         match self.hud.build_state.tool {
             Some(BuildTool::Wall) => {
                 let fine = self.unproject_build_fine(point);
+                if !wall_press_open(self.lot.world(), fine, self.lot.move_objects()) {
+                    self.play_limited(Tool::Wall, Limited::Error);
+                    let sounds = self.hud.take_sounds();
+                    self.keep_sounds(sounds);
+                    return Outcome::redraw();
+                }
                 let corner = sims_vm::snap_wall_corner(fine, active);
                 let style = WallStyle::from_style_id(self.hud.build_state.last_wall_style)
                     .unwrap_or(WallStyle::Standard);
@@ -1657,6 +1663,13 @@ impl Game {
                         press
                     }
                 };
+                // An off-lot or refused press returns before the drag
+                // starts (`0x48f286`, `0x48f17a` → `0x48f296`; Water
+                // `0x4979ff`, `0x4978f3` → `0x497a0f`): no drag object
+                // (`+0x34`), so the release has nothing to commit.
+                if !in_lot || press == Some(WaterPress::Refused) {
+                    self.build_drag = None;
+                }
                 match press {
                     Some(WaterPress::Drag) => self.hud.play(crate::hud::BLD_DRAG_DOWN),
                     Some(WaterPress::Refused) => self.play_limited(tool, Limited::Error),
@@ -1955,6 +1968,27 @@ pub(super) fn terrain_sound(mode: TerrainMode) -> Option<&'static str> {
         TerrainMode::Level | TerrainMode::LevelAverage => Some(crate::hud::TERRAIN_LEVEL),
         TerrainMode::RestoreGrass | TerrainMode::RemoveGrass => None,
     }
+}
+
+/// Whether the Wall press may start at lot point `fine`
+/// (`0x48af8b..0x48afc4`), before it snaps to a corner. Its tile must be
+/// inside the lot's inner edge (`0x484a6e`: `[world + 0x70] + 1 ..=
+/// [world + 0x74] - 1`, and `+0x78`/`+0x7c` the other way) and not locked
+/// (`0x4887a4`: `Arry 8` without `0x20`; the placement bypass `0x6e4ad4`,
+/// the port's `move_objects`, skips the lock, `0x4887bc`). Otherwise the
+/// press shows message 1 (`0x48b210`), plays the tool's limited `UI_error`
+/// (`0x48b228`) and starts no drag. [`sims_vm::is_buildable_tile`] on
+/// level 2 is the bounds and the lock, without the ground floor's road
+/// test, which `0x4887a4` does not make.
+fn wall_press_open(world: &sims_sim::World, fine: [i32; 2], move_objects: bool) -> bool {
+    let [x, y] = fine.map(|n| usize::try_from(n >> 4).ok());
+    let (Some(x), Some(y)) = (x, y) else {
+        return false;
+    };
+    let size = usize::try_from(world.size).unwrap_or(0);
+    let inside =
+        (1..size.saturating_sub(1)).contains(&x) && (1..size.saturating_sub(1)).contains(&y);
+    inside && (move_objects || sims_vm::is_buildable_tile(world, x, y, 2))
 }
 
 /// What a Pool or Water press plays.

@@ -31,7 +31,8 @@ impl NeighborhoodShell {
         let lot_meta = build_lot_meta(&self.store, &id, &map, &descriptions, self.arch_multiplier);
         let custom_thumbs = load_persisted_custom_thumbs(&self.store, &id);
         sync_map_with_store(&mut map, &stored, &lot_meta, &id, &custom_thumbs);
-        let family_bin_entries = build_family_bin_entries(&stored, &family_names, &faces);
+        let family_bin_entries =
+            build_family_bin_entries(&stored, &family_names, &faces, &self.dialog_art);
 
         self.slot = slot;
         self.neighborhood_id = id;
@@ -50,6 +51,7 @@ impl NeighborhoodShell {
         self.lot_meta = lot_meta;
         self.custom_thumbs = custom_thumbs;
         self.family_bin_entries = family_bin_entries;
+        self.family_bin_portrait_hover = None;
         self.family_bin
             .sync(&self.family_bin_entries, sims_ui::family_bin::VISIBLE_ROWS);
         self.nbhd_state.neighborhood_number = slot;
@@ -135,8 +137,13 @@ impl NeighborhoodShell {
 
     /// Opens the Family Bin ("Select a Family") overlay screen.
     pub fn open_family_bin(&mut self) {
-        self.family_bin_entries =
-            build_family_bin_entries(&self.stored, &self.family_names, &self.faces);
+        self.family_bin_entries = build_family_bin_entries(
+            &self.stored,
+            &self.family_names,
+            &self.faces,
+            &self.dialog_art,
+        );
+        self.family_bin_portrait_hover = None;
         self.family_bin.clear_pointer();
         self.family_bin
             .sync(&self.family_bin_entries, sims_ui::family_bin::VISIBLE_ROWS);
@@ -762,8 +769,13 @@ impl NeighborhoodShell {
             &self.neighborhood_id,
             &self.custom_thumbs,
         );
-        self.family_bin_entries =
-            build_family_bin_entries(&self.stored, &self.family_names, &self.faces);
+        self.family_bin_entries = build_family_bin_entries(
+            &self.stored,
+            &self.family_names,
+            &self.faces,
+            &self.dialog_art,
+        );
+        self.family_bin_portrait_hover = None;
         self.family_bin
             .sync(&self.family_bin_entries, sims_ui::family_bin::VISIBLE_ROWS);
         self.refresh_importable_families();

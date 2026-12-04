@@ -247,7 +247,14 @@ impl Session {
         }
     }
 
+    /// Draws the window's frame. The window draws the lot on each frame
+    /// it shows, so a lot's skins hold their bones from frame to frame as
+    /// 1.91's do ([`Game::set_hold_bones`]); a replay that draws only some
+    /// ticks (the ratchet) never comes here and keeps posing from rest.
     pub(super) fn render(&mut self) {
+        if let Some(game) = self.game_mut() {
+            game.set_hold_bones(true);
+        }
         match self {
             Self::Starting(start) => start.render(),
             Self::Standalone { game, .. } => {
