@@ -48,7 +48,7 @@ use draw::{entry_slide, multiline_caret_line, multiline_scroll_y, wrap_multiline
 pub use icons::{NamedIcon, job_row, named_icon};
 use icons::{
     catalog_description, catalog_display_name, is_listed_person, master_guid_opt,
-    resolve_guid_icon, resolve_named_icon, resolve_person_portrait,
+    resolve_guid_icon, resolve_named_icon,
 };
 pub(crate) use layout::BUTTON_SIZE;
 use layout::{ASPECT, BODY_FONT, INSET, LARGE_ASPECT, TITLE_FONT};

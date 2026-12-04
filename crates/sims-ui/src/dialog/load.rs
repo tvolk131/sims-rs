@@ -289,7 +289,8 @@ impl Message {
         //   120×120 picture (`0x436408..0x436533`).
         // - mode 1: None (`0x436279`).
         // - mode 2: `world.neighbors.get(stack_object)` directly (`0x4362f4`),
-        //   never checking `world.objects` first, else None.
+        //   never checking `world.objects` first, else None; its type then
+        //   takes mode 0's path from `0x436399`.
         // - mode 3: custom `BMP_` (`1000 + operands[1]`, loaded in `from_file`).
         // - mode 4: formats `operands[1]` text (`0x436297..0x4362c0`, discarding
         //   portrait out-param) and reads it as a named icon
@@ -319,8 +320,16 @@ impl Message {
                     });
                 }
                 2 => {
-                    msg.icon = stack_neighbor_guid
-                        .and_then(|g| resolve_person_portrait(g, world, index, catalog, ctx.faces));
+                    msg.icon = stack_neighbor_guid.and_then(|g| {
+                        resolve_guid_icon(
+                            g,
+                            world,
+                            index,
+                            catalog,
+                            ctx.faces,
+                            ctx.thumbnails.as_deref_mut(),
+                        )
+                    });
                 }
                 4 => {
                     if let Ok(Some(entries)) = load_dialog_strings(&iff)

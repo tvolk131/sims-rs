@@ -167,6 +167,85 @@ fn a_legacy_draw_groups_direction_byte_is_sign_extended() {
 }
 
 #[test]
+fn a_zoom_with_no_view_or_no_sprites_draws_nothing() {
+    // 0x407847 takes the view of exactly the asked zoom; a zoom whose
+    // view lists no sprites, or with no view at all, leaves 0x43878f's
+    // rect empty (0x4387a1), which the fit takes.
+    let file = iff(&[
+        (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+        (b"SPR2", 10, spr2(1)),
+        (
+            b"DGRP",
+            100,
+            dgrp(&[(1, 1, &[10]), (1, 2, &[10]), (1, 3, &[])]),
+        ),
+    ]);
+    let definition = drawn(100, 1, 0, 4);
+    let render = |zoom| render_zoom(&file, &definition, zoom, 0, None, false, [0; 4], None);
+    assert!(matches!(render(1), Rendered::Picture(_)));
+    assert!(matches!(render(2), Rendered::Picture(_)));
+    assert_eq!(render(3), Rendered::Empty);
+    assert_eq!(render(0), Rendered::Empty);
+    assert_eq!(render(4), Rendered::Empty);
+}
+
+#[test]
+fn a_read_preview_keeps_an_empty_near_zoom_so_the_slot_stays_blank() {
+    // The readers keep each zoom's measure, so an empty zoom 3 is taken
+    // (0x4386e6) where the drawn zoom 2 would also fit.
+    const GUID: u32 = 0x3300_0001;
+    let mut definition = drawn(100, 1, 0, 4);
+    definition[0x1e..0x22].copy_from_slice(&GUID.to_le_bytes());
+    let bytes = iff_bytes(&[
+        (b"OBJD", 128, definition),
+        (b"PALT", 1, palt(&[[0, 0, 0], RED])),
+        (b"SPR2", 10, spr2(1)),
+        (
+            b"DGRP",
+            100,
+            dgrp(&[(1, 1, &[10]), (1, 2, &[10]), (1, 3, &[])]),
+        ),
+    ]);
+    let mut index = Index {
+        root: std::path::PathBuf::new(),
+        mounts: Vec::new(),
+        resources: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    index
+        .add_character_files(&BTreeMap::from([("thing.iff".to_owned(), bytes)]))
+        .unwrap();
+    let catalog = Catalog {
+        global: 0,
+        objects: vec![sims_content::Object {
+            guid: GUID,
+            resource: 0,
+            chunk: 128,
+            kind: 4,
+            master: 0,
+        }],
+        by_guid: BTreeMap::from([(GUID, 0)]),
+        semi_globals: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+    let mut thumbnails = Thumbnails::default();
+    thumbnails.read_balloon(&index, &catalog, GUID).unwrap();
+    assert!(thumbnails.has_balloon_pictures(GUID));
+    assert!(thumbnails.balloon_picture(GUID, None, 168, 127).is_none());
+    assert!(
+        thumbnails
+            .balloon_picture(GUID, Some(2), 168, 127)
+            .is_some()
+    );
+    thumbnails.insert(GUID, Some(Item { thumbnail: None }));
+    thumbnails
+        .read_dialog_preview(&index, &catalog, GUID)
+        .unwrap();
+    let picture = thumbnails.dialog_picture(GUID).unwrap();
+    assert!(picture.rgba.chunks(4).all(|p| p == [0, 0, 0x52, 255]));
+}
+
+#[test]
 fn a_dialogs_object_picture_is_120_square_on_navy_where_the_icon_is_45() {
     let mut thumbnails = Thumbnails::default();
     let red = [200, 0, 0, 255];
@@ -175,11 +254,15 @@ fn a_dialogs_object_picture_is_120_square_on_navy_where_the_icon_is_45() {
     // 0x438660: zoom 3 leaves (120 - 118) / 2 = 1 < 3, so zoom 2 fits.
     let z3 = image(118, 60, |_, _| [0, 200, 0, 255]);
     thumbnails.insert(7, Some(Item { thumbnail: None }));
-    thumbnails.insert_dialog_preview(7, Some([Some(z1), Some(z2), Some(z3)]));
+    thumbnails.insert_dialog_preview(7, Some([z1, z2, z3].map(Rendered::Picture)));
     // A balloon's pictures (graphic 0, 0x51068b) are not the dialog's.
     thumbnails.insert_balloon(
         7,
-        Some([None, Some(image(4, 4, |_, _| [9, 9, 9, 255])), None]),
+        Some([
+            Rendered::Empty,
+            Rendered::Picture(image(4, 4, |_, _| [9, 9, 9, 255])),
+            Rendered::Empty,
+        ]),
     );
     let picture = thumbnails.dialog_picture(7).unwrap();
     assert_eq!([picture.width, picture.height], [120, 120]);
@@ -199,7 +282,14 @@ fn a_dialogs_object_picture_is_120_square_on_navy_where_the_icon_is_45() {
     let fill = thumbnails.dialog_picture(8).unwrap();
     assert!(fill.rgba.chunks(4).all(|p| p == navy));
     thumbnails.insert(9, None);
-    thumbnails.insert_dialog_preview(9, Some([None, Some(image(4, 4, |_, _| red)), None]));
+    thumbnails.insert_dialog_preview(
+        9,
+        Some([
+            Rendered::Oversized,
+            Rendered::Picture(image(4, 4, |_, _| red)),
+            Rendered::Oversized,
+        ]),
+    );
     assert!(thumbnails.dialog_picture(9).is_none());
 }
 

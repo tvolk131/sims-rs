@@ -251,14 +251,21 @@ pub fn draw_dispose_popup(
                 frame.draw(img, Rect::new(src.x, src.y, src.width, max_h), [dx, dy]);
             }
         };
-    if let Some(pic) = thumbnails.balloon_picture(prompt.guid, None, thumb_w, thumb_h) {
-        let draw_w = (pic.width as i32).min(thumb_w);
-        let draw_h = (pic.height as i32).min(thumb_h);
-        let src_x = ((pic.width as i32 - draw_w) / 2).max(0);
-        let src_y = ((pic.height as i32 - draw_h) / 2).max(0);
-        let dx = thumb_x + (thumb_w - draw_w) / 2;
-        let dy = dst_y + (thumb_h - draw_h) / 2;
-        draw_clipped(frame, pic, Rect::new(src_x, src_y, draw_w, draw_h), dx, dy);
+    // 0x4384c8 may take a zoom that draws nothing, leaving the preview
+    // blank; the catalog art stands in only where no preview was read.
+    let fitted = thumbnails
+        .has_balloon_pictures(prompt.guid)
+        .then(|| thumbnails.balloon_picture(prompt.guid, None, thumb_w, thumb_h));
+    if let Some(fitted) = fitted {
+        if let Some(pic) = fitted {
+            let draw_w = (pic.width as i32).min(thumb_w);
+            let draw_h = (pic.height as i32).min(thumb_h);
+            let src_x = ((pic.width as i32 - draw_w) / 2).max(0);
+            let src_y = ((pic.height as i32 - draw_h) / 2).max(0);
+            let dx = thumb_x + (thumb_w - draw_w) / 2;
+            let dy = dst_y + (thumb_h - draw_h) / 2;
+            draw_clipped(frame, pic, Rect::new(src_x, src_y, draw_w, draw_h), dx, dy);
+        }
     } else if let Some(icon) = thumbnails.icon(art, prompt.guid) {
         let draw_w = (icon.width as i32).min(thumb_w);
         let draw_h = (icon.height as i32).min(thumb_h);

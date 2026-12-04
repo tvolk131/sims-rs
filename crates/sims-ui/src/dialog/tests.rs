@@ -1,7 +1,7 @@
 //! The dialog tests and their shared fixtures.
 
 use super::draw::{BOTTOM, FILL, LEFT, RIGHT, TOP, draw_entry, frame_color};
-use super::icons::{global_picture, job_picture};
+use super::icons::{global_picture, in_portrait_table, job_picture};
 use super::layout::{PAD, text_box};
 use super::state::word_target;
 use super::tokens::{parse_token_numbers, replace_token_safe};
