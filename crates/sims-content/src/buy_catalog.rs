@@ -542,6 +542,13 @@ pub struct BuyVisit<'a> {
     /// The definition's `OBJD` chunk in [`Self::iff`].
     pub chunk: &'a Chunk,
     pub definition: &'a BuyDefinition,
+    /// Whether the catalog lists it: its eligibility tests
+    /// (0x4cd840..0x4cd86b) pass, so the native list appends it
+    /// (0x4cd8a6), whether or not its catalog text reads. A
+    /// [`BuyEligibility::Listed`] definition always is; a
+    /// [`BuyEligibility::NeedsInteractions`] one is when its interaction
+    /// table has an entry (0x4575a1).
+    pub listed: bool,
     /// What the catalog lists for it, if it is listed and its text read.
     pub entry: Option<&'a BuyEntry>,
 }
@@ -661,6 +668,7 @@ impl Catalog {
                     iff,
                     chunk,
                     definition: &definition,
+                    listed: false,
                     entry: None,
                 });
                 continue;
@@ -692,6 +700,7 @@ impl Catalog {
                         iff,
                         chunk,
                         definition: &entry.definition,
+                        listed: true,
                         entry: Some(&entry),
                     });
                     catalog.entries.push(entry);
@@ -707,6 +716,7 @@ impl Catalog {
                         iff,
                         chunk,
                         definition: &definition,
+                        listed: true,
                         entry: None,
                     });
                 }

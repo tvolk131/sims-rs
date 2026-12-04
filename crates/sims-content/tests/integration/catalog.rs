@@ -682,3 +682,30 @@ fn definitions_in_the_global_folder_are_not_registered() {
     assert_eq!(name(&index, target), "SofaGlobals.iff");
     assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
 }
+
+#[test]
+fn a_three_byte_file_name_registers_nothing() {
+    // The object folders' `.iff` test (0x43a4df) looks for `.iff` from
+    // `len - 4` and takes the name when the find returns that place
+    // (0x46fa19 compares A–Z ignoring case). For a 3-byte name that place
+    // is -1, which is also what the find returns when it finds nothing, so
+    // the name is passed on to 0x43b89c. That asks for the extension after
+    // the name's last `.` (0x412196 → 0x41200b, dot included) and goes on
+    // only when it is `.iff` (0x43b937..0x43b945, through 0x46f874), which
+    // no 3-byte name holds: such a file registers nothing and asks the
+    // cache for nothing, as the port's `len >= 4` test gives.
+    let tree = Tree::new("cache-three-bytes");
+    base(&tree, &[]);
+    let definition = iff(&[(b"OBJD", 128, &objd(3))]);
+    tree.file("GameData/Objects/abc", &definition)
+        .file("Downloads/iff", &iff(&[(b"OBJD", 128, &objd(4))]))
+        .file("Downloads/a.i", &iff(&[(b"OBJD", 128, &objd(5))]))
+        .file("Downloads/abc.iff", &iff(&[(b"OBJD", 128, &objd(6))]));
+    let (index, catalog) = catalog(&tree);
+    assert!(index.named("abc").next().is_some(), "the index holds it");
+    assert_eq!(
+        registered(&index, &catalog),
+        [(6, "Downloads/abc.iff".into())]
+    );
+    assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
+}

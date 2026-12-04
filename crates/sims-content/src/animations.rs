@@ -61,6 +61,35 @@ fn registry_read_order(
     Ok(order)
 }
 
+/// Places each file a numbered entry opens instead of itself (`twins`, by
+/// location, with the entry's location) where 0x5c1f62 reads it: at the
+/// entry's place in the registry's listing, when that comes before the
+/// file's own place or the file has none (its own listing is another
+/// folder's). A clip read twice keeps its first reading (0x59ed2c), so the
+/// earlier place is the one that counts. An entry's place is where the
+/// listing lists it, not where the file it names is read through another
+/// entry, so every place is taken from `order` before any is moved. A file
+/// whose own entry opens another file instead is not read at its own place,
+/// so only the places of the entries opening it count.
+fn place_twins(order: &mut BTreeMap<String, usize>, twins: &[(String, String)]) {
+    let opening_another: BTreeSet<&String> = twins.iter().map(|(_, numbered)| numbered).collect();
+    let mut placed: BTreeMap<&String, usize> = BTreeMap::new();
+    for (twin, numbered) in twins {
+        if let Some(&at) = order.get(numbered) {
+            let place = placed.entry(twin).or_insert(at);
+            *place = (*place).min(at);
+        }
+    }
+    for (twin, at) in placed {
+        let own = if opening_another.contains(twin) {
+            None
+        } else {
+            order.get(twin).copied()
+        };
+        order.insert(twin.clone(), own.map_or(at, |own| own.min(at)));
+    }
+}
+
 /// What the animator reads of one clip.
 ///
 /// Two clips are equal when they hold the same data. Of a motion's own
@@ -613,6 +642,9 @@ impl Animations {
         // else nothing.
         let mut listed = BTreeSet::new();
         let mut read_first = BTreeSet::new();
+        // Each plain twin a numbered entry opens, and that entry: the
+        // twin is read at the entry's place in the listing too.
+        let mut twins = Vec::new();
         for &(_, at, entry, numbered) in &order {
             if !listed.insert(entry) {
                 continue;
@@ -629,8 +661,17 @@ impl Animations {
                     let &candidate = in_folder.get(&(folders[at].as_str(), file))?;
                     (candidate == at || resources[candidate].read().is_ok()).then_some(candidate)
                 });
+            if let Some(twin) = opened
+                && twin != at
+            {
+                twins.push((
+                    resources[twin].location(&install.root),
+                    resources[at].location(&install.root),
+                ));
+            }
             read_first.extend(opened);
         }
+        place_twins(&mut read_order, &twins);
         let mut items = Vec::new();
         let mut located = BTreeMap::new();
         for (at, (resource, folder)) in resources.into_iter().zip(folders).enumerate() {
@@ -783,7 +824,8 @@ impl Animations {
         animations.rebuild_resolved();
         if animations.read_order.is_empty() && animations.has_registry_tie() {
             match registry_read_order(install, &mut paths, pool) {
-                Ok(order) => {
+                Ok(mut order) => {
+                    place_twins(&mut order, &twins);
                     animations.read_order = Arc::new(order);
                     animations.rebuild_resolved();
                 }
@@ -1315,6 +1357,50 @@ impl Animations {
 #[cfg(test)]
 mod tests {
     use super::{Animations, Channel, Clip, Error};
+
+    #[test]
+    fn a_twin_takes_the_listing_place_of_the_entry_opening_it() {
+        // `_1__2_step` (listed first) opens `_2_step`; `_2_step` (listed
+        // third) opens `step`. `step` is read at the third place, after
+        // `winner`, not at the first place `_2_step` was read at.
+        let mut order: std::collections::BTreeMap<String, usize> = [
+            ("_1__2_step", 0),
+            ("winner", 1),
+            ("_2_step", 2),
+            ("step", 3),
+        ]
+        .into_iter()
+        .map(|(file, at)| (file.to_owned(), at))
+        .collect();
+        let twins = [
+            ("_2_step".to_owned(), "_1__2_step".to_owned()),
+            ("step".to_owned(), "_2_step".to_owned()),
+        ];
+        super::place_twins(&mut order, &twins);
+        assert_eq!(order["_2_step"], 0);
+        assert_eq!(order["step"], 2);
+        assert!(order["winner"] < order["step"]);
+    }
+
+    #[test]
+    fn a_file_whose_own_entry_opens_another_is_read_only_where_it_is_opened() {
+        // `_1_step` (listed first) opens `step`; `_5__1_step` (listed
+        // fourth) opens `_1_step`. `step` is read first, and `_1_step` only
+        // at the fourth place, after `rival`: its own entry never read it.
+        let mut order: std::collections::BTreeMap<String, usize> =
+            [("_1_step", 0), ("step", 1), ("rival", 2), ("_5__1_step", 3)]
+                .into_iter()
+                .map(|(file, at)| (file.to_owned(), at))
+                .collect();
+        let twins = [
+            ("step".to_owned(), "_1_step".to_owned()),
+            ("_1_step".to_owned(), "_5__1_step".to_owned()),
+        ];
+        super::place_twins(&mut order, &twins);
+        assert_eq!(order["step"], 0);
+        assert_eq!(order["_1_step"], 3);
+        assert!(order["rival"] < order["_1_step"]);
+    }
     use crate::people::{Bone, Skeleton};
     use std::sync::Arc;
 

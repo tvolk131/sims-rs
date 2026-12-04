@@ -35,7 +35,7 @@ pub use buy_catalog::{
     BuyCatalog, BuyDefinition, BuyEligibility, BuyEntry, BuyLabels, BuyVisit, CatalogText,
     has_interactions, master_of,
 };
-pub use catalog::{Catalog, Object};
+pub use catalog::{Catalog, Object, SpliceBase};
 pub use error::Error;
 pub use file_table::SuitTable;
 pub use import_wardrobe::ImportWardrobe;

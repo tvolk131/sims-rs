@@ -13,6 +13,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod splice;
+
+pub use splice::SpliceBase;
+
 /// One registered object definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object {
@@ -107,6 +111,14 @@ fn file_name_bytes(resource: &Resource) -> Vec<u8> {
     }
 }
 
+/// Whether the object scan looks at `resource`: its name ends in `.iff`,
+/// compared ignoring case.
+fn is_iff(resource: &Resource) -> bool {
+    let name = resource.name_cow();
+    let bytes = name.as_bytes();
+    bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".iff")
+}
+
 /// Whether `mount` is `GameData/Global`. The object scan (0x43c609)
 /// never visits it: it scans `GameData/Objects`, the user objects, the
 /// people of the user data, `Downloads` and each pack's folder, so a
@@ -169,6 +181,11 @@ struct ObjectCache {
     /// for a `<name>.iff.iff` file's sibling ([`Opens::Sibling`]). Built
     /// only when some file asks for one.
     siblings: Option<BTreeMap<(String, Vec<u8>), usize>>,
+    /// What a [`SpliceBase`] needs, recorded only when one is asked for.
+    trace: Option<splice::Trace>,
+    /// The files the cache opened as themselves, recorded only when asked
+    /// for ([`Catalog::build_recording_opened`]).
+    opened: Option<BTreeSet<usize>>,
 }
 
 fn scan_loose_iff(
@@ -383,6 +400,32 @@ impl Catalog {
     /// share a key, no file name with a second extension and no definition
     /// under `GameData/Global`, so none of this changes what it registers.
     pub fn build_with_pool(index: &Index, pool: &ArchivePool) -> Result<Self> {
+        Self::build_traced(index, pool, None, false).map(|(catalog, _, _)| catalog)
+    }
+
+    /// [`Catalog::build_with_pool`], also giving every file the object
+    /// cache opened as itself (0x465949): asked for a key it did not hold,
+    /// or held for that file still unregistered, under a name that opens
+    /// as itself ([`Opens::Itself`]). Such a file is read, whether or not it
+    /// parses. A file whose key was held and then let go (0x43ba46) is
+    /// among them.
+    pub(crate) fn build_recording_opened(
+        index: &Index,
+        pool: &ArchivePool,
+    ) -> Result<(Self, BTreeSet<usize>)> {
+        let (catalog, cache, _) = Self::build_traced(index, pool, None, true)?;
+        Ok((catalog, cache.opened.unwrap_or_default()))
+    }
+
+    /// [`Catalog::build_with_pool`], recording in `cache.trace` what a
+    /// [`SpliceBase`] needs when `trace` is given. Returns the catalog, the
+    /// cache it ends with and the first `.iff` file of each name.
+    fn build_traced(
+        index: &Index,
+        pool: &ArchivePool,
+        trace: Option<splice::Trace>,
+        record_opened: bool,
+    ) -> Result<(Self, ObjectCache, BTreeMap<String, usize>)> {
         let global = index
             .resources
             .iter()
@@ -395,12 +438,7 @@ impl Catalog {
             .resources
             .iter()
             .enumerate()
-            .filter_map(|(number, resource)| {
-                let name = resource.name_cow();
-                let bytes = name.as_bytes();
-                (bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".iff"))
-                    .then_some(number)
-            })
+            .filter_map(|(number, resource)| is_iff(resource).then_some(number))
             .collect();
         let workers = worker_count(iff_indices.len());
         let scanned: Vec<(usize, ScannedResource)> = if workers <= 1 {
@@ -456,6 +494,8 @@ impl Catalog {
                 .filter(|(_, entry)| matches!(entry, ScannedResource::Error(_)))
                 .map(|&(number, _)| number)
                 .collect(),
+            trace,
+            opened: record_opened.then(BTreeSet::new),
             ..ObjectCache::default()
         };
         for (number, resource) in index.resources.iter().enumerate() {
@@ -474,12 +514,15 @@ impl Catalog {
             semi_globals: BTreeMap::new(),
             diagnostics: Vec::new(),
         };
+        let search = |file: &str| first_by_name.get(file).copied();
         for &number in scanned.keys() {
+            splice::Trace::reach(&mut cache, &catalog, number);
             if !is_global_mount(index, index.resources[number].mount) {
-                catalog.register_scanned(index, &first_by_name, &mut cache, &scanned, number);
+                catalog.register_scanned(index, &search, &mut cache, &scanned, number);
             }
         }
-        Ok(catalog)
+        splice::Trace::reach(&mut cache, &catalog, usize::MAX);
+        Ok((catalog, cache, first_by_name))
     }
 
     /// The object a GUID resolves to.
@@ -512,10 +555,13 @@ impl Catalog {
         siblings.get(&(folder, stem.to_ascii_lowercase())).copied()
     }
 
+    /// Registers the file `asking` as the object scan reaches it.
+    /// `first_by_name` gives the first `.iff` file of a name, in ASCII
+    /// lowercase, for a link's search further.
     fn register_scanned(
         &mut self,
         index: &Index,
-        first_by_name: &BTreeMap<String, usize>,
+        first_by_name: &dyn Fn(&str) -> Option<usize>,
         cache: &mut ObjectCache,
         scanned: &BTreeMap<usize, ScannedResource>,
         asking: usize,
@@ -529,9 +575,17 @@ impl Catalog {
         // Looked up first (0x411bbf), then opened (0x465949).
         let opened = match opens(stem) {
             Opens::Itself => Some(asking),
-            Opens::Sibling => self.sibling(index, cache, asking, stem),
+            Opens::Sibling => {
+                if let Some(trace) = &mut cache.trace {
+                    trace.sibling();
+                }
+                self.sibling(index, cache, asking, stem)
+            }
             Opens::Nothing => None,
         };
+        if let Some(trace) = &mut cache.trace {
+            trace.query(&key);
+        }
         let held = match cache.held.get(&key) {
             Some(&holder) if Some(holder) != opened || cache.registered.contains(&holder) => {
                 self.diagnostics.push(format!(
@@ -552,6 +606,11 @@ impl Catalog {
             ));
             return;
         };
+        if resource == asking
+            && let Some(opened) = &mut cache.opened
+        {
+            opened.insert(asking);
+        }
         let Some(entry) = scanned.get(&resource) else {
             return;
         };
@@ -655,14 +714,22 @@ impl Catalog {
                     let place = (folder.to_ascii_lowercase(), base.to_ascii_lowercase());
                     cache.global_files.get(&place).copied()
                 });
-                let found = cache.held.get(&key).copied().or(opened).or_else(|| {
-                    let file = file.as_deref()?;
-                    if file.contains(['\\', '/']) {
-                        index.named(file).next().map(|(target, _)| target)
-                    } else {
-                        first_by_name.get(&file.to_ascii_lowercase()).copied()
-                    }
-                });
+                let found = match cache.held.get(&key).copied().or(opened) {
+                    Some(found) => Some(found),
+                    None => file.as_deref().and_then(|file| {
+                        if let Some(trace) = &mut cache.trace {
+                            trace.searched(file);
+                        }
+                        if file.contains(['\\', '/']) {
+                            index.named(file).next().map(|(target, _)| target)
+                        } else {
+                            first_by_name(&file.to_ascii_lowercase())
+                        }
+                    }),
+                };
+                if let Some(trace) = &mut cache.trace {
+                    trace.link(&key, found);
+                }
                 match found {
                     Some(target) => {
                         self.semi_globals.insert(resource, Some(target));

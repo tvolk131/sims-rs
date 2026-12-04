@@ -1027,6 +1027,44 @@ fn a_numbered_registry_file_listed_first_holds_its_listing_though_it_opens_nothi
 }
 
 #[test]
+fn a_numbered_registry_file_reads_its_twin_at_the_numbered_place() {
+    let tree = Tree::new("cc-animations-numbered-twin-place");
+    base_install(&tree);
+    // Providers P, Q and R (0x43bdc5); the registry's path reads Q, R, P.
+    // Q's `twin.bcf` takes the plain listing, so R's `twin.bcf` is read
+    // only when R's `_5_twin.bcf` opens it (0x5c1f62): at the numbered
+    // entry's place, before P. Of the two definitions of `a2o-shared`, R's
+    // is read first and kept (0x59ed2c).
+    for (folder, guid) in [("P", 0x5555_00d0), ("Q", 0x5555_00d1), ("R", 0x5555_00d2)] {
+        tree.file(
+            &format!("Downloads/{folder}/{folder}a.iff"),
+            &iff(&[(b"OBJD", 128, &objd(guid))]),
+        );
+    }
+    tree.file("Downloads/Q/twin.bcf", &clip_bcf("a2o-held", "held", 0))
+        .file(
+            "Downloads/R/_5_twin.bcf",
+            &clip_bcf("a2o-numbered", "numbered", 0),
+        )
+        .file("Downloads/R/twin.bcf", &clip_bcf("a2o-shared", "r", 0))
+        .file("Downloads/P/rival.bcf", &clip_bcf("a2o-shared", "p", 0));
+    for skill in ["held", "numbered", "r", "p"] {
+        tree.file(&format!("Downloads/{skill}.cfp"), b"");
+    }
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-held"), "held");
+    assert!(animations.clip("a2o-numbered").is_err());
+    assert_eq!(skill_of(&animations, "a2o-shared"), "r");
+    assert!(
+        animations.diagnostics().is_empty(),
+        "{:?}",
+        animations.diagnostics()
+    );
+}
+
+#[test]
 fn download_folders_sharing_a_file_name_read_it_from_the_first() {
     let tree = Tree::new("cc-animations-download-dedup");
     base_install(&tree);
@@ -1213,6 +1251,66 @@ fn a_download_file_the_object_cache_does_not_open_as_itself_adds_no_provider() {
         assert!(has_suit(&wardrobe, b"b505mafit_cc"));
         assert!(!has_suit(&wardrobe, b"b506mafit_cc"));
     }
+}
+
+#[test]
+fn a_download_opened_under_a_key_let_go_is_read() {
+    // The base game's Rug.iff registers nothing (its one definition is
+    // passed over, 0x43baba..0x43badb), so the cache lets it go (0x43ba46)
+    // and opens the download rug.iff as itself (0x465949). A strict load
+    // fails on its broken bytes and a lenient one records them, as for any
+    // download file read; the shadowed CHAIR.iff is still never opened.
+    let tree = Tree::new("cc-released-key-download");
+    base_install(&tree);
+    let mut passed_over = objd(0x5555_00e0);
+    passed_over[0x20] = 1;
+    tree.file(
+        "GameData/Objects/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00e1))]),
+    )
+    .file(
+        "GameData/Objects/Rug.iff",
+        &iff(&[(b"OBJD", 128, &passed_over)]),
+    )
+    .file("Downloads/f/rug.iff", b"not an iff")
+    .file("Downloads/f/b505mafit_cc.cmx", &minimal_cmx("b505mafit_cc"))
+    .file("Downloads/g/CHAIR.iff", b"not an iff")
+    .file("Downloads/g/b506mafit_cc.cmx", &minimal_cmx("b506mafit_cc"));
+    let install = Install::detect(&tree.0).unwrap();
+    let Err(error) = ImportWardrobe::load(&install) else {
+        panic!("a strict load fails");
+    };
+    assert!(error.to_string().contains("rug.iff"), "{error}");
+    let (wardrobe, diagnostics) = ImportWardrobe::load_lenient(&install).unwrap();
+    let broken: Vec<_> = diagnostics.keys().collect();
+    assert_eq!(broken.len(), 1, "{diagnostics:?}");
+    assert!(
+        broken[0].ends_with("Downloads/f/rug.iff"),
+        "{diagnostics:?}"
+    );
+    assert!(!has_suit(&wardrobe, b"b505mafit_cc"));
+    assert!(!has_suit(&wardrobe, b"b506mafit_cc"));
+}
+
+#[test]
+fn two_downloads_of_a_key_let_go_are_not_told_apart() {
+    // Which of two download files of one key the scan opens depends on how
+    // their folders' names sort, which the cache's replay need not match:
+    // neither is taken as opened, so neither broken file is read.
+    let tree = Tree::new("cc-released-key-two-downloads");
+    base_install(&tree);
+    let mut passed_over = objd(0x5555_00e0);
+    passed_over[0x20] = 1;
+    tree.file(
+        "GameData/Objects/Rug.iff",
+        &iff(&[(b"OBJD", 128, &passed_over)]),
+    )
+    .file("Downloads/f/rug.iff", b"not an iff")
+    .file("Downloads/h/RUG.iff", b"not an iff either");
+    let install = Install::detect(&tree.0).unwrap();
+    ImportWardrobe::load(&install).unwrap();
+    let (_, diagnostics) = ImportWardrobe::load_lenient(&install).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
 #[test]
