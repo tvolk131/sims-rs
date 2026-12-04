@@ -134,10 +134,11 @@ pub fn layout_with_sell(
 
     match state.category {
         None => {
+            let coords = &ROOT_POSITIONS[state.zone.catalog(state.sort)];
             if state.zone == BuyZone::Residential {
-                let (bmps, coords) = match state.sort {
-                    BuySort::ByFunction => (&FUNC_CAT_BMPS, &FUNC_CAT_POS),
-                    BuySort::ByRoom => (&ROOM_CAT_BMPS, &ROOM_CAT_POS),
+                let bmps = match state.sort {
+                    BuySort::ByFunction => &FUNC_CAT_BMPS,
+                    BuySort::ByRoom => &ROOM_CAT_BMPS,
                 };
                 for i in 0..8 {
                     let id = bmps[i];
@@ -156,12 +157,13 @@ pub fn layout_with_sell(
             } else {
                 // 0x506765 hides root buttons 4 to 6 on a commercial lot
                 // (`BuyLabels::shown`): its five buttons are columns 0 to 3
-                // and 7, the bits of `COMMERCIAL_BITS`.
+                // and 7, the bits of `COMMERCIAL_BITS`, each at its
+                // column's point of the zone's own table.
                 let bmps = commercial_cat_bmps(state.zone);
                 let columns = state.zone.root_columns();
                 for (i, (&id, &column)) in bmps.iter().zip(&columns).enumerate() {
                     let [w, h] = btn_size(id);
-                    let pos = COMMERCIAL_CAT_POS[i];
+                    let pos = coords[column];
                     widgets.push(BuyWidget {
                         rect: Rect::new(pos[0], strip_y + pos[1], w, h),
                         kind: BuyWidgetKind::Button {
@@ -214,8 +216,9 @@ pub fn layout_with_sell(
                     continue;
                 };
                 let [w, h] = btn_size(id);
+                let [x, y] = SUBCATEGORY_POSITIONS[state.zone.catalog(state.sort)][sub];
                 widgets.push(BuyWidget {
-                    rect: Rect::new(SUBCAT_POS[sub][0], strip_y + SUBCAT_POS[sub][1], w, h),
+                    rect: Rect::new(x, strip_y + y, w, h),
                     kind: BuyWidgetKind::Button {
                         id,
                         selected: state.subcategory == sub,

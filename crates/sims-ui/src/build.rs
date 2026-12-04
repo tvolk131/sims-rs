@@ -104,7 +104,7 @@ pub fn resource_ids() -> Vec<i32> {
 
 /// Native `cWinArch` tool button table (`0x6f2bf0`..`0x6f2c58` and
 /// `0x6cc28c`..`0x6cc2bc`): `(tool, resource_id, [x, y_offset_from_strip_top], fallback_tip)`.
-const TOOL_BUTTONS: [(BuildTool, i32, [i32; 2], &str); 12] = [
+pub(crate) const TOOL_BUTTONS: [(BuildTool, i32, [i32; 2], &str); 12] = [
     (
         BuildTool::Terrain,
         id::TOOL_TERRAIN,
@@ -144,10 +144,13 @@ const TOOL_BUTTONS: [(BuildTool, i32, [i32; 2], &str); 12] = [
     (BuildTool::Hand, id::TOOL_HAND, [502, 55], "Hand Tool"),
 ];
 
-const UNDO_POS: [i32; 2] = [231, 21];
-const REDO_POS: [i32; 2] = [231, 53];
-const PREV_ARROW_X: i32 = 539;
-const ARROW_Y: i32 = 32;
+pub(crate) const UNDO_POS: [i32; 2] = [231, 21];
+pub(crate) const REDO_POS: [i32; 2] = [231, 53];
+/// Page arrows: the previous arrow at `(0x222, 0x1a)` less the parent's x
+/// offset (the same screen convention as [`UNDO_POS`] at `0x6f2c58`), the next
+/// arrow at `(width - 0xe, 0x1a)`: `0x500e21..0x500e4e`.
+const PREV_ARROW_X: i32 = 546;
+const ARROW_Y: i32 = 26;
 /// Catalog grid left edge. The 1.91 oracle (`build-windows.png`) matches our
 /// 45 px cells pixel-for-pixel only with the grid at `558`.
 const GRID_LEFT: i32 = 558;
@@ -202,6 +205,15 @@ const ROOF_PREV_DX: i32 = 62 - 4;
 /// `(Next Page x, pattern columns)`: the 16-pattern layout, then the
 /// 800-wide 8-pattern one.
 const ROOF_PAGES: [(i32, usize); 2] = [(460 - 27, 8), (256 - 3, 4)];
+/// Pitch button tops in the wide layout, top to bottom: `STR# 147`'s
+/// `(10;1)`, `(10;30)`, `(10;50)`, `(10;71)` read through `0x5001cc` at
+/// `0x529192..0x5291cd` and placed at `0x529360`, plus [`ROOF_PANEL_DY`].
+const ROOF_PITCH_Y: [i32; 4] = [
+    1 + ROOF_PANEL_DY,
+    30 + ROOF_PANEL_DY,
+    50 + ROOF_PANEL_DY,
+    71 + ROOF_PANEL_DY,
+];
 /// Pitch buttons top to bottom (oracle `build-roof.png`).
 const ROOF_PITCH_ORDER: [RoofPitchPreset; 4] = [
     RoofPitchPreset::Steep,

@@ -31,14 +31,23 @@ pub(super) const ADULT_INTERESTS: [usize; 15] =
 /// Child interest indices in `cWinInterests` order (`0x51e26a..0x51e293`: 8 items).
 pub(super) const CHILD_INTERESTS: [usize; 8] = [8, 9, 10, 11, 4, 5, 6, 7];
 
+/// The Interests paging arrows' size.
+const INTEREST_ARROW: [i32; 2] = [9, 49];
+/// One interest cell's size; cells step by its width + 3 and height + 2.
+const INTEREST_CELL: [i32; 2] = [120, 25];
+/// Interest cell rows per column.
+const INTEREST_ROWS: usize = 3;
+/// The grid's origin in the panel, `(arrow_w + 4, title_h + 0x6f3af4 + 5)`
+/// (`0x51f72b..0x51f742`, `0x51f8fc..0x51f913`).
+const INTEREST_GRID: [i32; 2] = [INTEREST_ARROW[0] + 4, 18];
+
 /// Computes `(per_page, pages)` for `cWinInterests` at `panel_width`
 /// (`0x519251`, `0x519274`, `0x51e1cc`).
 fn interests_grid_in_width(list_len: usize, panel_width: i32) -> (usize, usize) {
-    let arrow_w = 9;
-    let cell_w = 120;
-    let col_stride = cell_w + 3;
-    let rows = 3usize;
-    let left = arrow_w + 6;
+    let arrow_w = INTEREST_ARROW[0];
+    let col_stride = INTEREST_CELL[0] + 3;
+    let rows = INTEREST_ROWS;
+    let left = INTEREST_GRID[0];
     let right = panel_width - arrow_w - 4;
     // 0x519251 / 0x519274: 2 columns (6/page) at 800 px (`panel.width == 280`),
     // 3 columns (9/page) at 1024 px (`panel.width == 504`), never exceeding
@@ -110,19 +119,20 @@ pub(super) fn interests(
     } else {
         &ADULT_INTERESTS
     };
-    let [arrow_w, arrow_h] = [9, 49];
-    let cell_w = 120;
-    let cell_h = 25;
+    let [arrow_w, arrow_h] = INTEREST_ARROW;
+    let [cell_w, cell_h] = INTEREST_CELL;
     let col_stride = cell_w + 3;
     let row_stride = cell_h + 2;
-    let rows = 3usize;
-    let left = arrow_w + 6;
+    let rows = INTEREST_ROWS;
+    // Both arrows are centred in the band below the grid top, the left one
+    // at x 2 (`0x51f87d..0x51f8f7`).
+    let [left, top] = INTEREST_GRID;
     let (per_page, pages) = interests_grid_in_width(list.len(), panel.width);
     let page = (controls.interests_page as usize).min(pages - 1);
-    let arrow_y = (panel.height - arrow_h) / 2;
+    let arrow_y = top + (panel.height - arrow_h - top) / 2;
     if page > 0 {
         items.push(Item {
-            rect: panel.offset(3, arrow_y).with_size(arrow_w, arrow_h),
+            rect: panel.offset(2, arrow_y).with_size(arrow_w, arrow_h),
             kind: Kind::Button {
                 id: id::PAGE_BACK,
                 cells: 4,
@@ -148,7 +158,7 @@ pub(super) fn interests(
         let col = (slot / rows) as i32;
         let row = (slot % rows) as i32;
         let x = left + col * col_stride;
-        let y = 18 + row * row_stride;
+        let y = top + row * row_stride;
         let points = (resident.interests[idx] / 100).clamp(0, 10) as u8;
         items.push(Item {
             rect: panel.offset(x, y).with_size(cell_w, cell_h),

@@ -64,7 +64,6 @@ pub use layout::{
 };
 use live_strip::live_strip;
 pub use live_strip::{portrait_at, portrait_block, relation_at};
-pub(crate) use panels::text_box_y;
 use panels::{
     FAME_FRIENDS_BUTTON, FAME_LEVEL_BUTTON, FAME_SKILL_LABEL, HOUSE_TITLE, PET_SKILL_LABEL,
     PET_SKILLS_TITLE, Pointer, REPORT_CARD_GRADE_FONT, SKILL_PITCH, ZODIAC_FONT, ZODIAC_NAMES,
@@ -72,6 +71,7 @@ use panels::{
     draw_zodiac, house_labels, job_layout, job_skill_button, job_title, trait_rows,
 };
 pub use panels::{JobLayout, personality_lift};
+pub(crate) use panels::{native_tables, text_box_y};
 pub use relationships::visible_relations;
 use relationships::{draw_relation, relationships};
 use work::{draw_portrait_badge, draw_work, job_friends_shown};

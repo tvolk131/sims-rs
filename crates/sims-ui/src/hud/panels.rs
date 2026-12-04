@@ -951,3 +951,68 @@ pub(super) fn house_labels(art: &Art, panel: Rect) -> Option<[Rect; 9]> {
         }
     }))
 }
+
+/// The panels' static tables (see [`crate::native_tables`]).
+pub(crate) fn native_tables() -> Vec<crate::native_tables::NativeTable> {
+    use crate::native_tables::NativeTable;
+    fn column(origin: [i32; 2], rows: i32) -> Vec<[i32; 2]> {
+        (0..rows)
+            .map(|n| [origin[0], origin[1] + SKILL_PITCH * n])
+            .collect()
+    }
+    vec![
+        NativeTable {
+            address: 0x6f3c38,
+            what: "fame panel title",
+            points: || vec![FAME_TITLE_POS],
+        },
+        NativeTable {
+            address: 0x6f3c58,
+            what: "fame panel friends button",
+            points: || vec![[FAME_FRIENDS_BUTTON[0], FAME_FRIENDS_BUTTON[1]]],
+        },
+        NativeTable {
+            address: 0x6f3d28,
+            what: "fame skill bars, then the fame bar",
+            points: || {
+                let mut points = column(FAME_SKILL_BAR, 6);
+                points.push(FAME_BAR_POS);
+                points
+            },
+        },
+        NativeTable {
+            address: 0x6f3eb0,
+            what: "fame skill labels, then the fame level button",
+            points: || {
+                let mut points = column([FAME_SKILL_LABEL[0], FAME_SKILL_LABEL[1]], 6);
+                points.push([FAME_LEVEL_BUTTON[0], FAME_LEVEL_BUTTON[1]]);
+                points
+            },
+        },
+        NativeTable {
+            address: 0x6f3f30,
+            what: "house rating bars",
+            points: || RATING_BARS.to_vec(),
+        },
+        NativeTable {
+            address: 0x6f4030,
+            what: "house fact box sizes",
+            points: || vec![FACT_SIZE; FACT_TOPS.len()],
+        },
+        NativeTable {
+            address: 0x6f4198,
+            what: "house fact boxes",
+            points: || FACT_TOPS.iter().map(|&y| [0, y]).collect(),
+        },
+        NativeTable {
+            address: 0x6f4488,
+            what: "pet skill bars",
+            points: || column(PET_SKILL_BAR, 3),
+        },
+        NativeTable {
+            address: 0x6f4518,
+            what: "pet skill labels",
+            points: || column([PET_SKILL_LABEL[0], PET_SKILL_LABEL[1]], 3),
+        },
+    ]
+}
