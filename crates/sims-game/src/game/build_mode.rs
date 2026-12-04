@@ -1396,6 +1396,36 @@ impl Game {
                 let style = WallStyle::from_style_id(self.hud.build_state.last_wall_style)
                     .unwrap_or(WallStyle::Standard);
                 let mode = self.current_wall_drag_mode();
+                // `0x48b1d3..0x48b22d`, `0x48b055..0x48b146`: upstairs a
+                // build (any mode but 1, Control without Shift) needs an
+                // open, supported tile around the corner. None is message
+                // `0x20` and the limited `UI_error`; a closed own tile with
+                // support ends the press silently. Co-op asks it too, in
+                // the rotation its peers plan wall edits in (0, as the
+                // preview above) and without the host's Move Objects.
+                let press = if self.coop.is_active() {
+                    sims_vm::wall_press_at(
+                        self.lot.world(),
+                        corner,
+                        level,
+                        0,
+                        mode == WallDragMode::Demolish,
+                        false,
+                    )
+                } else {
+                    self.lot
+                        .wall_press(corner, level, mode == WallDragMode::Demolish)
+                };
+                match press {
+                    sims_vm::WallPress::Drag => {}
+                    sims_vm::WallPress::Unsupported => {
+                        self.play_limited(Tool::Wall, Limited::Error);
+                        let sounds = self.hud.take_sounds();
+                        self.keep_sounds(sounds);
+                        return Outcome::redraw();
+                    }
+                    sims_vm::WallPress::Ignored => return Outcome::redraw(),
+                }
                 if !self.coop.is_active()
                     && let Some(mut cur) = self.wall_cursor.take()
                 {
@@ -1416,9 +1446,10 @@ impl Game {
                     mode,
                     plan: None,
                 });
-                // `0x48b1a4..0x48b1cc`: a drag that builds plays the drag
-                // tool's press; a demolition (cursor mode 1) is silent.
-                if !mode.is_demolish() {
+                // `0x48b1a4..0x48b1cc`: the press plays the drag tool's
+                // press unless the mode is 1 (Control without Shift); a
+                // Shift+Control room-box demolition (mode 2) plays it.
+                if mode != WallDragMode::Demolish {
                     self.hud.play(crate::hud::BLD_DRAG_DOWN);
                 }
                 let sounds = self.hud.take_sounds();

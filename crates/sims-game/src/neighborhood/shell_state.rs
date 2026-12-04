@@ -13,6 +13,38 @@ impl NeighborhoodShell {
         }
     }
 
+    /// What a still pointer is over: the screen, the map and the open
+    /// modals. It changes on a screen switch ([`Self::switch_kind`],
+    /// [`Self::close_family_bin`], a lot entry) and when a modal opens or
+    /// closes.
+    pub fn pointer_layer(&self) -> PointerLayer {
+        let modals = [
+            self.save_manager.is_open(),
+            self.album_dialog.is_open(),
+            self.travel_dialog_state.is_some(),
+            self.coop_lobby.is_open(),
+            self.import_picker.is_open(),
+            self.credits.is_some(),
+            self.dialog.is_some(),
+        ]
+        .into_iter()
+        .enumerate()
+        .fold(0u8, |bits, (bit, open)| bits | (u8::from(open) << bit));
+        PointerLayer {
+            screen: self.screen(),
+            kind: self.kind,
+            modals,
+        }
+    }
+
+    /// Hovers again at the pointer the shell last saw, if it is still on
+    /// the window ([`Self::leave`] forgets it): after a switch, so that
+    /// the control under a still pointer lights at once rather than on
+    /// its next move. Returns whether to redraw.
+    pub fn rehover(&mut self) -> bool {
+        self.pointer.is_some_and(|point| self.hover(point))
+    }
+
     /// Monotonic counter incremented on every lot entry or Save Manager / F9
     /// restore so the window host resets error indices and lot-scoped audio.
     pub fn lot_generation(&self) -> u64 {

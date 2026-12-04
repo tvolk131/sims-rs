@@ -11,6 +11,7 @@ use winit::dpi::PhysicalSize;
 mod hotkeys;
 mod pacing_and_cli;
 mod pointer_drag;
+mod rehover;
 mod window_and_blit;
 
 fn test_app(session: Session) -> App {
@@ -27,6 +28,7 @@ fn test_app(session: Session) -> App {
         session,
         last_screen,
         last_lot_generation,
+        last_pointer_layer: None,
         window: None,
         surface: Rc::new(RefCell::new(None)),
         surface_size: Rc::new(Cell::new(None)),

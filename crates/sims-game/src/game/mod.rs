@@ -17,7 +17,7 @@ use crate::coop::{
     clipboard_paste, default_player_name, player_badge_color,
 };
 use crate::destination_picker::{
-    DestinationMapPicker, DestinationPickerAction, DestinationPickerAssets,
+    DestinationMapPicker, DestinationPickerAction, DestinationPickerAssets, LotRefusal,
 };
 use crate::hud::{DialogKey, Hud, HudShared, HudStatic, OptionsDialog};
 use crate::menu::{self, Listing, Menu};
@@ -480,6 +480,10 @@ pub struct Game {
     /// (`Dialog` kinds `5, 7, 8, 11, 13`: Downtown, Vacation, Old Town,
     /// Studio Town, Magic Town).
     destination_picker: Option<DestinationMapPicker>,
+    /// The title and body of the notice the picker's map opened for a lot
+    /// the trip cannot go to ([`Game::open_picker_notice`]), while it may
+    /// still be up: closing the picker closes it too.
+    picker_refusal: Option<(String, String)>,
     destination_picker_assets: Option<DestinationPickerAssets>,
     /// Neighborhood slot (`1..=8`) owning this lot, used to load the matching
     /// graphical destination map when a special lot picker opens.
@@ -701,6 +705,7 @@ pub use special_effect::{AutoSnapshot, SNAPSHOT_SOUND};
 mod help_dialog;
 mod highlights;
 mod opening;
+mod picker_notice;
 mod pointer;
 mod shell_state;
 mod shop_dialog;

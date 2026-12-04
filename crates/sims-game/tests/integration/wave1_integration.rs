@@ -1423,15 +1423,20 @@ fn save_slots_restore_bodies_at_the_natural_scale() {
     shell.enter_lot(5).expect("enter Goth lot 5");
     let first = shell.game().expect("lot game").lot().world().people[0];
     let scale = sims_sim::body_scale::body_scale(150).expect("word 150 scales");
-    let scale_in_process = |shell: &mut NeighborhoodShell| {
+    // Each save holds its own tick count, so each restore shows which saved
+    // world it loaded.
+    let scale_in_process = |shell: &mut NeighborhoodShell, ticks: u32| {
         let game = shell.game_mut().expect("lot game");
         let mut world = game.lot().world().clone();
         world.body_scales.insert(first, scale);
+        world.ticks = ticks;
         let saved = game.save().expect("save the open lot").with_world(world);
         game.lot_mut().restore(saved).expect("restore the open lot");
         assert_eq!(game.lot().world().body_scale(first), Some(scale));
+        assert_eq!(game.lot().world().ticks, ticks);
     };
-    scale_in_process(&mut shell);
+    let ticks = |shell: &NeighborhoodShell| shell.game().expect("lot game").lot().world().ticks;
+    scale_in_process(&mut shell, 11_111);
 
     shell
         .enqueue_background_world_save(SaveTarget::Manual)
@@ -1449,7 +1454,10 @@ fn save_slots_restore_bodies_at_the_natural_scale() {
         Some(scale),
         "the payload holds it"
     );
+    assert_eq!(payload.ticks, 11_111, "the slot's world");
 
+    // The lot moves on from the slot before it is loaded back.
+    scale_in_process(&mut shell, 22_222);
     assert!(shell.open_save_manager(None));
     let _ = shell.handle_save_manager_command(SaveManagerCommand::LoadSlot {
         slot_id: "manual".into(),
@@ -1458,13 +1466,24 @@ fn save_slots_restore_bodies_at_the_natural_scale() {
         !shell.save_manager_open(),
         "loading the WorldSnapshot slot must succeed"
     );
+    assert_eq!(ticks(&shell), 11_111, "the slot's world was loaded");
     let world = shell.game().expect("lot game").lot().world();
     assert!(world.people.contains(&first));
     assert!(world.body_scales.is_empty(), "{:?}", world.body_scales);
 
+    // The lot runs on from the slot before it is saved, so its saved
+    // world is neither the slot's nor the one F9 replaces.
+    assert_eq!(shell.game_mut().expect("lot game").run(3), 3);
+    let saved_ticks = ticks(&shell);
+    assert_ne!(saved_ticks, 11_111);
     shell.save_current_lot().expect("save the lot");
-    scale_in_process(&mut shell);
+    scale_in_process(&mut shell, 44_444);
     shell.restore_current_lot().expect("F9 restore");
+    assert_eq!(
+        ticks(&shell),
+        saved_ticks,
+        "F9 loaded the lot's saved world"
+    );
     let world = shell.game().expect("lot game").lot().world();
     assert!(world.people.contains(&first));
     assert!(world.body_scales.is_empty(), "{:?}", world.body_scales);

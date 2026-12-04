@@ -122,6 +122,17 @@ pub enum ScreenKind {
     Lot,
 }
 
+/// What a still pointer is over in a [`NeighborhoodShell`]: the screen,
+/// the map and which of the shell's modals are open
+/// ([`NeighborhoodShell::pointer_layer`]). A host compares two to know
+/// that a switch moved what is under the pointer without a pointer event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerLayer {
+    screen: ScreenKind,
+    kind: NeighborhoodKind,
+    modals: u8,
+}
+
 /// Host-visible side effects from a [`NeighborhoodShell`] input event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ShellOutcome {

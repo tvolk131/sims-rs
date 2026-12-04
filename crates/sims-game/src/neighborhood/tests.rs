@@ -51,6 +51,7 @@ fn a_staged_save_carries_only_the_character_files_it_changed() {
 }
 
 mod family_bin;
+mod host_hooks;
 mod ui_sounds;
 
 #[test]

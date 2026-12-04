@@ -26,6 +26,21 @@ impl NeighborhoodShell {
             }
             self.refresh_hovered_lot();
         }
+        // The bin's buttons, headers and rows move with the size under a
+        // still pointer: measure its hover again, as the map's above, so
+        // that the member portraits keyed on it follow before the draw.
+        if changed && matches!(self.screen, ActiveScreen::FamilyBin) {
+            let frame_size = self.frame_size_u32();
+            let view = FamilyBinView {
+                mode: if self.kind == NeighborhoodKind::MagicTown {
+                    FamilyBinMode::MagicTown
+                } else {
+                    FamilyBinMode::Standard
+                },
+                families: &self.family_bin_entries,
+            };
+            let _ = self.family_bin.relayout(frame_size, &view);
+        }
         changed
     }
 

@@ -94,6 +94,9 @@ impl App {
         pump_autosave: bool,
     ) {
         self.drain_shell_audio();
+        if self.rehover_after_switch() {
+            self.changed(true, false);
+        }
         let shell_modal_open = matches!(
             &self.session,
             Session::Shell(shell)

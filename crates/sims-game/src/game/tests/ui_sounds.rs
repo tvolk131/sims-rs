@@ -1267,6 +1267,203 @@ fn the_wall_press_refuses_the_lot_edge_and_a_locked_tile() {
     );
 }
 
+/// The open pack with `Arry 108` bit 0 (an upper floor's support) on tile
+/// `v` only, so that upstairs a Wall corner touching `v` is supported and
+/// one three tiles away is not; and the farther corner.
+fn upstairs_support_at(game: &mut Game, v: [i32; 2]) -> [i32; 2] {
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    let mut upper = world.arrays.get(&8).expect("Arry 8").clone();
+    upper.data.fill(0);
+    let [x, y] = v.map(|n| n as usize);
+    upper.data[x * sims_render::lot::FULL + y] = 1;
+    world.arrays.insert(108, upper);
+    game.restore(saved.with_world(world)).expect("restore");
+    let half = i32::from(game.lot.world().size) / 2;
+    [v[0] + if v[0] > half { -3 } else { 3 }, v[1]]
+}
+
+/// A Wall press at the corner nearest lot point `fine` on `level` (the
+/// camera moved so that the point is drawn at the press), with Shift and
+/// Control as given: what it played and whether it dragged.
+fn wall_press(
+    game: &mut Game,
+    fine: [i32; 2],
+    level: i32,
+    shift: bool,
+    ctrl: bool,
+) -> (Vec<String>, bool) {
+    let _ = build_at(game, BuildTool::Wall, fine);
+    game.view.camera.level = level;
+    let at = lot_point(
+        &game.view.camera,
+        &game.lot_shape,
+        [fine[0], fine[1], level],
+    );
+    game.view.camera.origin[0] += 400 - at[0] - pick::ORIGIN_COLUMN;
+    game.view.camera.origin[1] += 200 - at[1];
+    let point = [400, 200];
+    let size = game.lot_shape.size;
+    assert_eq!(
+        sims_vm::snap_wall_corner(game.unproject_build_fine(point), size),
+        sims_vm::snap_wall_corner(fine, size),
+        "the press's corner"
+    );
+    // Co-op leaves the lot's rotation alone: its press asks in rotation 0.
+    if !game.coop.is_active() {
+        game.lot.set_view_rotation(game.view.camera.rotation);
+    }
+    game.shift_held = shift;
+    game.ctrl_held = ctrl;
+    let _ = game.press_build(point);
+    game.shift_held = false;
+    game.ctrl_held = false;
+    game.view.camera.level = 1;
+    let dragging = game.build_drag.take().is_some();
+    (heard(game), dragging)
+}
+
+/// Past the press tile's checks, the Wall press asks the corner
+/// (`Lot::wall_press`, #808): upstairs a build needs an open, supported
+/// tile among the corner's four (`0x48b055..0x48b146`), or it plays the
+/// limited `UI_error` and starts no drag (message `0x20`, `0x48b209`); a
+/// closed own tile otherwise ends the press silently (`0x48b22d`). Only
+/// mode 1 (Control without Shift) skips the support and the press sound
+/// (`0x48b1a4`): a Shift+Control room-box demolition (mode 2) asks one
+/// and plays the other.
+#[test]
+fn the_wall_press_asks_the_corner_upstairs_and_mode_2_clicks() {
+    use crate::hud::BLD_DRAG_DOWN;
+    let mut game = open_pack();
+    let v = raisable(&game);
+    let far = upstairs_support_at(&mut game, v);
+    // `+4` rounds down: the corner is `v`, whose four tiles hold `v`.
+    let at = |c: [i32; 2]| c.map(|n| n * 16 + 4);
+    later(&mut game, 1_000);
+    assert_eq!(
+        wall_press(&mut game, at(far), 2, false, false),
+        (names(&[ERROR]), false),
+        "unsupported"
+    );
+    assert_eq!(
+        wall_press(&mut game, at(v), 2, false, false),
+        (names(&[BLD_DRAG_DOWN]), true),
+        "supported"
+    );
+    assert_eq!(
+        wall_press(&mut game, at(far), 2, false, true),
+        (vec![], true),
+        "a mode 1 demolition upstairs"
+    );
+    later(&mut game, 401);
+    assert_eq!(
+        wall_press(&mut game, at(far), 2, true, true),
+        (names(&[ERROR]), false),
+        "a mode 2 demolition upstairs, unsupported"
+    );
+    assert_eq!(
+        wall_press(&mut game, at(v), 2, true, true),
+        (names(&[BLD_DRAG_DOWN]), true),
+        "a mode 2 demolition upstairs, supported"
+    );
+    assert_eq!(
+        wall_press(&mut game, at(far), 1, true, true),
+        (names(&[BLD_DRAG_DOWN]), true),
+        "a mode 2 demolition"
+    );
+    assert_eq!(
+        wall_press(&mut game, at(far), 1, true, false),
+        (names(&[BLD_DRAG_DOWN]), true),
+        "a room box"
+    );
+
+    // A closed own tile with the press tile open: silent, no drag. `+12`
+    // rounds up, so the corner is `v + 1` and the press tile `v`.
+    let corner = [v[0] + 1, v[1] + 1];
+    let own = match game.view.camera.rotation & 3 {
+        0 => corner,
+        1 => [corner[0], corner[1] - 1],
+        2 => [corner[0] - 1, corner[1] - 1],
+        _ => [corner[0] - 1, corner[1]],
+    };
+    assert_ne!(own, v, "the press tile stays open");
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    let flags = world.arrays.get_mut(&8).expect("Arry 8");
+    let [x, y] = own.map(|n| n as usize);
+    flags.data[x * sims_render::lot::FULL + y] |= sims_vm::FLAG_LOCKED;
+    game.restore(saved.with_world(world)).expect("restore");
+    game.lot.set_view_rotation(game.view.camera.rotation);
+    assert_eq!(
+        game.lot.wall_press(corner, 1, false),
+        sims_vm::WallPress::Ignored
+    );
+    later(&mut game, 401);
+    assert_eq!(
+        wall_press(&mut game, v.map(|n| n * 16 + 12), 1, false, false),
+        (vec![], false),
+        "a closed own tile"
+    );
+}
+
+/// The co-op host's Wall press asks the corner the same way.
+#[test]
+fn the_coop_wall_press_asks_the_corner_upstairs() {
+    use crate::hud::BLD_DRAG_DOWN;
+    let mut game = open_pack();
+    let v = raisable(&game);
+    let far = upstairs_support_at(&mut game, v);
+    let mesh = sims_net::MemoryMesh::new(1_908);
+    game.coop_start_host_with_transport(
+        crate::coop::CoopTransport::memory(mesh.add_node("mem://wall-press-host")),
+        sims_net::ManifestDigest([0x19; 32]),
+        crate::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: false,
+            ..crate::coop::CoopStartOptions::default()
+        },
+    )
+    .expect("start host");
+    assert!(game.coop.is_active());
+    let at = |c: [i32; 2]| c.map(|n| n * 16 + 4);
+    later(&mut game, 1_000);
+    assert_eq!(
+        wall_press(&mut game, at(far), 2, false, false),
+        (names(&[ERROR]), false),
+        "unsupported"
+    );
+    assert_eq!(
+        wall_press(&mut game, at(v), 2, false, false),
+        (names(&[BLD_DRAG_DOWN]), true),
+        "supported"
+    );
+
+    // Peers plan wall edits in rotation 0, so the press asks there too,
+    // whatever the host's view rotation: the own tile of the corner `v + 1`
+    // is `v + 1` itself, closed here, while rotation 2's would be the open
+    // `v`.
+    let corner = [v[0] + 1, v[1] + 1];
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    let flags = world.arrays.get_mut(&8).expect("Arry 8");
+    let [x, y] = corner.map(|n| n as usize);
+    flags.data[x * sims_render::lot::FULL + y] |= sims_vm::FLAG_LOCKED;
+    game.restore(saved.with_world(world)).expect("restore");
+    game.lot.set_view_rotation(2);
+    assert_eq!(
+        game.lot.wall_press(corner, 1, false),
+        sims_vm::WallPress::Drag,
+        "rotation 2 would drag"
+    );
+    later(&mut game, 401);
+    assert_eq!(
+        wall_press(&mut game, v.map(|n| n * 16 + 12), 1, false, false),
+        (vec![], false),
+        "rotation 0's closed own tile"
+    );
+    game.leave_coop();
+}
+
 /// A Pool or Water press that is off the lot's inner edge, or that its
 /// build check refuses, returns before the drag starts (`0x48f286`,
 /// `0x48f17a`; Water `0x4979ff`, `0x4978f3`): the release commits

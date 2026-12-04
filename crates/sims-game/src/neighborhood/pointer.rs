@@ -122,6 +122,11 @@ impl NeighborhoodShell {
         if let Some(credits) = &mut self.credits {
             credits.hover(None);
         }
+        // The modals keep the pointer they last saw, which their draws
+        // re-hit: forget it, and their hover, before the early return.
+        let _ = self.save_manager.clear_hover();
+        let _ = self.album_dialog.clear_hover();
+        let _ = self.coop_lobby.clear_hover();
         if self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
@@ -135,7 +140,7 @@ impl NeighborhoodShell {
         if let ActiveScreen::Lot(session) = &mut self.screen {
             return session.game.leave();
         }
-        match self.screen {
+        match &mut self.screen {
             ActiveScreen::Loading(_) => false,
             ActiveScreen::Neighborhood => {
                 let had_state = self.chrome.hovered().is_some()
@@ -158,7 +163,9 @@ impl NeighborhoodShell {
                 self.family_bin.clear_pointer();
                 true
             }
-            ActiveScreen::CreateFamily(_) => false,
+            // The hover goes, and its tooltip with it; a held press, slider
+            // or turntable drag stays.
+            ActiveScreen::CreateFamily(caf) => caf.controller_mut().clear_hover(),
             ActiveScreen::Lot(_) => unreachable!(),
         }
     }

@@ -5,7 +5,9 @@ use sims_content::Install;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_game::game::goth_house;
 use sims_game::hud::DialogKey;
-use sims_game::neighborhood::{LoadingPresenter, NeighborhoodShell, ScreenKind, ShellOutcome};
+use sims_game::neighborhood::{
+    LoadingPresenter, NeighborhoodShell, PointerLayer, ScreenKind, ShellOutcome,
+};
 use sims_game::sound::{self, Input};
 use sims_game::user_files;
 use sims_game::view::Move;

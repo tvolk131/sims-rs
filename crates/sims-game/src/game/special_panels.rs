@@ -55,7 +55,7 @@ impl Game {
             self.book_snapshot = None;
             self.phonebook_dialog.close();
             self.phonebook_snapshot = None;
-            self.destination_picker = None;
+            self.close_destination_picker();
             self.hud.close_special_book_dialog();
         }
         self.sync_do_modal();
@@ -120,7 +120,7 @@ impl Game {
         self.book_snapshot = None;
         self.phonebook_dialog.close();
         self.phonebook_snapshot = None;
-        self.destination_picker = None;
+        self.close_destination_picker();
         self.shop_dialog.close();
         self.shop_snapshot = None;
         self.shop_preview_yaw_deg = 0;

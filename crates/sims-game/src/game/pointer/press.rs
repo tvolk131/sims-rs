@@ -61,6 +61,11 @@ impl Game {
                 ..Outcome::default()
             };
         }
+        // A notice up over the destination picker takes the press before
+        // the co-op status buttons it is drawn over, and the picker.
+        if self.picker_notice_open() {
+            return self.picker_notice_press(point);
+        }
         if self.coop_overlay_buttons.press(point) {
             self.pointer = Some(point);
             return Outcome::redraw();

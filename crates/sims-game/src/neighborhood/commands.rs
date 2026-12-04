@@ -510,6 +510,15 @@ impl NeighborhoodShell {
         self.hover_fade_was_animating = false;
     }
 
+    /// Forgets the map's hover and the bar's and the lots' hover and press,
+    /// for a modal that takes the pointer from them.
+    pub(super) fn release_bar_pointer(&mut self) {
+        self.clear_hover_state();
+        self.chrome.clear_pointer();
+        let _ = self.travel_chrome.clear_pointer();
+        self.pressed_lot_id = None;
+    }
+
     pub(super) fn open_dialog(&mut self, kind: ShellDialogKind, message: Message) {
         self.clear_hover_state();
         let state = DialogState::for_message(&message);

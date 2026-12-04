@@ -533,21 +533,8 @@ impl Hud {
         if self.dialog.is_some() && !self.controls.options.graphics.interface_effects {
             self.dialog_fade = DialogFadeState::opaque();
         }
-        if let (Some(message), Some(layout)) = (self.active_message(), &self.dialog) {
-            let alpha = if clock_us == 0 || !self.controls.options.graphics.interface_effects {
-                255
-            } else {
-                self.dialog_fade.alpha(now_ms)
-            };
-            dialog::draw_with_state_alpha(
-                &mut frame,
-                &self.art,
-                message,
-                layout,
-                self.controls.pointer,
-                &self.dialog_state,
-                alpha,
-            );
+        if !self.dialog_over_overlay {
+            self.draw_dialog_into(&mut frame, clock_us);
         }
         self.band = status.and_then(|status| self.status(&mut frame, status));
         if self.cheat_console.is_open() {
@@ -773,6 +760,67 @@ impl Hud {
             font.draw(frame, line, [8, y], STATUS_TEXT);
         }
         Some(band)
+    }
+
+    /// Draws the open dialog, laid out by the last [`Hud::draw`], into
+    /// `frame` at its fade's alpha for `clock_us`.
+    fn draw_dialog_into(&self, frame: &mut Frame, clock_us: u64) {
+        let Some((message, layout)) = self.active_message().zip(self.dialog.as_ref()) else {
+            return;
+        };
+        let alpha = if clock_us == 0 || !self.controls.options.graphics.interface_effects {
+            255
+        } else {
+            self.dialog_fade.alpha((clock_us / 1_000) as u32)
+        };
+        dialog::draw_with_state_alpha(
+            frame,
+            &self.art,
+            message,
+            layout,
+            self.controls.pointer,
+            &self.dialog_state,
+            alpha,
+        );
+    }
+
+    /// Sets whether the game draws an overlay over the panel that the
+    /// dialog goes above this frame: the panel's pass then leaves the
+    /// dialog out, and [`Hud::draw_dialog_over`] draws it after the
+    /// overlay.
+    pub fn set_dialog_over_overlay(&mut self, over: bool) {
+        self.dialog_over_overlay = over;
+    }
+
+    /// Whether the last frame left the dialog for
+    /// [`Hud::draw_dialog_over`].
+    #[cfg(test)]
+    pub(crate) fn dialog_over_overlay(&self) -> bool {
+        self.dialog_over_overlay
+    }
+
+    /// Draws the open dialog onto `canvas` over whatever the game drew
+    /// after the panel (see [`Hud::set_dialog_over_overlay`]). Returns
+    /// whether a dialog was drawn.
+    pub fn draw_dialog_over(&self, canvas: &mut Canvas, clock_us: u64) -> bool {
+        if !self.dialog_over_overlay || self.dialog.is_none() {
+            return false;
+        }
+        let (width, height) = (
+            u32::try_from(canvas.width).unwrap_or(u32::MAX),
+            u32::try_from(canvas.height).unwrap_or(u32::MAX),
+        );
+        match Frame::from_packed(width, height, std::mem::take(&mut canvas.color)) {
+            Ok(mut frame) => {
+                self.draw_dialog_into(&mut frame, clock_us);
+                canvas.color = frame.into_packed();
+                true
+            }
+            Err(pixels) => {
+                canvas.color = pixels;
+                false
+            }
+        }
     }
 
     /// Draws the tutorial highlight marker over `target` on `canvas`,

@@ -28,6 +28,7 @@ mod lot_character_keys;
 mod panel_presses;
 mod pause_refresh;
 mod pick_clickability;
+mod picker_notice;
 mod pie_keys;
 mod pip;
 mod queue_tooltips;

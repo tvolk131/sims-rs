@@ -14,6 +14,9 @@ pub(super) struct App {
     pub(super) session: Session,
     pub(super) last_screen: ScreenKind,
     pub(super) last_lot_generation: (u64, u64),
+    /// The shell's [`PointerLayer`] when the window last looked
+    /// ([`App::rehover_after_switch`]).
+    pub(super) last_pointer_layer: Option<PointerLayer>,
     pub(super) window: Option<Rc<Window>>,
     pub(super) surface: SharedSurface,
     pub(super) surface_size: SharedSurfaceSize,

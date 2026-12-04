@@ -5,6 +5,8 @@
 //!    Cab (`DowntownLotPicker`), both in standalone `Game` and `NeighborhoodShell`.
 
 use crate::common::{TempDir, install_root};
+use sims_formats::iff::Iff;
+use sims_formats::strings::StringTable;
 use sims_game::destination_picker::DestinationMapPicker;
 use sims_game::game::{SpecialLotEntry, goth_house};
 use sims_game::neighborhood::NeighborhoodShell;
@@ -14,7 +16,7 @@ use sims_render::{Walls, png};
 use sims_ui::command::{BuildTool, Camera as UiCamera, Command, Mode};
 use sims_ui::hud::{self, Kind, STRIP, id};
 use sims_vm::SpecialPanelRequest;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const MAGIC_PORTAL_GUID: u32 = 0x2baa_0029;
 
@@ -29,6 +31,168 @@ fn save_shot_if_requested(name: &str, canvas: &sims_render::Canvas) {
     if let Some(dir) = std::env::var_os("SIMS_PLAYTEST_SHOTS_DIR").map(PathBuf::from) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join(format!("{name}.png")), png::encode(canvas));
+    }
+}
+
+/// `GameData/UIText.iff` `STR# id`'s first two US English strings.
+fn ui_text_pair(root: &Path, id: u16) -> (String, String) {
+    let install = sims_content::Install::detect(root).expect("detect install");
+    let bytes = std::fs::read(install.file("GameData/UIText.iff").expect("UIText.iff"))
+        .expect("read UIText.iff");
+    let scanned = Iff::scan_types(&bytes, &[*b"STR#"]).expect("scan UIText.iff");
+    let chunk = scanned
+        .all(b"STR#")
+        .find(|c| c.id == id)
+        .unwrap_or_else(|| panic!("UIText.iff has STR# {id}"));
+    let table = StringTable::parse(&chunk.data).expect("parse STR#");
+    let entry = |i| table.get(i, 1).expect("a US English string").to_owned();
+    (entry(0), entry(1))
+}
+
+/// The interface sounds played since the last call.
+fn played(shell: &mut NeighborhoodShell) -> Vec<String> {
+    shell
+        .game_mut()
+        .expect("active lot")
+        .take_sounds()
+        .into_iter()
+        .filter_map(|event| match event {
+            sims_vm::SoundEvent::Play { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Opens the notice the picker's map shows for the lot at `lot_pt` and
+/// checks it: silent, `expected`'s strings, drawn above the picker, which
+/// stays open under it and takes no input while it is up; its OK button,
+/// Enter and Escape each close only the notice. `visitable` is a lot the
+/// trip can go to and a point on it.
+fn check_picker_notice(
+    shell: &mut NeighborhoodShell,
+    lot_pt: [i32; 2],
+    expected: (String, String),
+    visitable: (u16, [i32; 2]),
+) {
+    let hovered = |shell: &NeighborhoodShell| {
+        shell
+            .game()
+            .expect("active lot")
+            .destination_picker()
+            .expect("the picker")
+            .hovered_lot()
+    };
+    // `via`: a point the pointer passes on the way back to the lot while
+    // the button is down, which the picker hovers.
+    let open_notice = |shell: &mut NeighborhoodShell, via: Option<[i32; 2]>| {
+        let _ = played(shell);
+        let _ = shell.press(lot_pt);
+        // Every lot clicks at the press (lot mode 2).
+        assert_eq!(played(shell), ["UI_Nhood_click"]);
+        if let Some(via) = via {
+            let _ = shell.hover(via);
+        }
+        let _ = shell.release(lot_pt);
+        assert!(shell.destination_picker_open(), "the picker stays open");
+        // Nothing in the message box's path plays as it opens.
+        assert_eq!(
+            played(shell),
+            Vec::<String>::new(),
+            "the notice opens silently"
+        );
+        let game = shell.game().expect("active lot");
+        assert_eq!(
+            game.picker_notice(),
+            Some((expected.0.as_str(), expected.1.as_str())),
+            "the notice reads the map's UIText strings"
+        );
+    };
+
+    open_notice(shell, None);
+    shell.render();
+    let with_notice = shell.canvas().color.clone();
+    let rect = shell
+        .game()
+        .expect("active lot")
+        .dialog()
+        .expect("the notice is laid out")
+        .rect;
+
+    // The notice takes a press on the map before the picker does.
+    let _ = shell.press(lot_pt);
+    let _ = shell.release(lot_pt);
+    assert_eq!(
+        played(shell),
+        Vec::<String>::new(),
+        "the picker took no press"
+    );
+    assert!(shell.game().expect("active lot").picker_notice().is_some());
+    assert!(shell.destination_picker_open());
+    // Nor does the picker see a move: a lot the trip can go to does not
+    // light under the pointer.
+    assert_ne!(hovered(shell), Some(visitable.0));
+    let _ = shell.hover(visitable.1);
+    assert_ne!(hovered(shell), Some(visitable.0), "the picker took no move");
+
+    // Its OK button closes it, and only it.
+    let ok = shell
+        .game()
+        .expect("active lot")
+        .dialog()
+        .expect("the notice")
+        .buttons[0];
+    let ok_pt = [ok.x + ok.width / 2, ok.y + ok.height / 2];
+    let _ = shell.hover(ok_pt);
+    let _ = shell.press(ok_pt);
+    let _ = shell.release(ok_pt);
+    assert!(shell.game().expect("active lot").picker_notice().is_none());
+    assert!(shell.destination_picker_open(), "OK leaves the picker open");
+    assert!(!played(shell).iter().any(|s| s == "UI_error"));
+    shell.render();
+    assert!(shell.game().expect("active lot").dialog().is_none());
+    // The notice was drawn over the picker, which shows the same around
+    // it with the notice and without.
+    let without = &shell.canvas().color;
+    let width = shell.canvas().width as i32;
+    let (mut inside, mut inside_changed, mut outside, mut outside_same) = (0, 0, 0, 0);
+    for (i, (a, b)) in with_notice.iter().zip(without).enumerate() {
+        let (x, y) = (i as i32 % width, i as i32 / width);
+        if rect.contains(x, y) {
+            inside += 1;
+            inside_changed += usize::from(a != b);
+        } else {
+            outside += 1;
+            outside_same += usize::from(a == b);
+        }
+    }
+    assert!(
+        inside_changed * 10 > inside * 9,
+        "the notice is drawn over the picker: {inside_changed} of {inside} pixels differ"
+    );
+    assert!(
+        outside_same * 100 > outside * 99,
+        "the picker shows around the notice: {outside_same} of {outside} pixels kept"
+    );
+
+    // Enter and Escape close the notice first, the picker staying open,
+    // though it has a lot the trip can go to hovered for Enter to choose.
+    for key in ["Enter", "Escape"] {
+        open_notice(shell, Some(visitable.1));
+        assert_eq!(hovered(shell), Some(visitable.0));
+        let _ = if key == "Enter" {
+            shell.key_enter()
+        } else {
+            shell.escape()
+        };
+        assert!(
+            shell.game().expect("active lot").picker_notice().is_none(),
+            "{key} closes the notice"
+        );
+        assert!(
+            shell.destination_picker_open(),
+            "{key} leaves the picker open"
+        );
+        assert_eq!(hovered(shell), Some(visitable.0), "{key} reached no lot");
     }
 }
 
@@ -397,7 +561,8 @@ fn magic_hole_and_downtown_pickers_use_real_graphical_destination_maps_end_to_en
         Some(93)
     );
 
-    // Clicking non-visitable residential lot 90 must keep the map open!
+    // Clicking Magic Town's lot 90 opens its notice (`STR# 261`) over the
+    // map, which stays open under it (`0x556305`).
     {
         let lot_90_pt = shell
             .game()
@@ -406,29 +571,12 @@ fn magic_hole_and_downtown_pickers_use_real_graphical_destination_maps_end_to_en
             .expect("picker")
             .hit_point_for_lot([1024, 768], 90)
             .expect("a point on Magic Town lot 90");
-        let _ = shell.game_mut().expect("active lot").take_sounds();
-        let _ = shell.press(lot_90_pt);
-        let played = |shell: &mut NeighborhoodShell| -> Vec<String> {
-            shell
-                .game_mut()
-                .expect("active lot")
-                .take_sounds()
-                .into_iter()
-                .filter_map(|event| match event {
-                    sims_vm::SoundEvent::Play { name, .. } => Some(name),
-                    _ => None,
-                })
-                .collect()
-        };
-        // Lot 90 is in lot mode 2 like the other eight (`0x55462c`): it
-        // clicks at the press.
-        assert_eq!(played(&mut shell), ["UI_Nhood_click"]);
-        let _ = shell.release(lot_90_pt);
-        assert!(
-            shell.destination_picker_open(),
-            "clicking non-visitable Magic Town residential lot 90 must keep destination map open"
+        check_picker_notice(
+            &mut shell,
+            lot_90_pt,
+            ui_text_pair(&root, 261),
+            (93, lot_93_pt),
         );
-        assert_eq!(played(&mut shell), ["UI_error"]);
     }
 
     // Clicking visitable Magic Town community lot 93 travels to lot 93 cleanly:
@@ -494,4 +642,48 @@ fn magic_hole_and_downtown_pickers_use_real_graphical_destination_maps_end_to_en
         Some(5),
         "cancelling Magic Town destination map must stay cleanly on Goth house lot 5"
     );
+}
+
+/// The main map's picker (`Dialog` kind 8) answers a residential lot with
+/// its notice (`STR# 260`, `0x558f6c`) over the map, which stays open.
+#[test]
+fn the_main_map_picker_opens_its_notice_for_a_residential_lot() {
+    let Some(root) = install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to run the main map notice test");
+        return;
+    };
+    let (_tmp, saves) = temp_redb("main-map-notice");
+    let mut shell =
+        NeighborhoodShell::open(root.clone(), saves, 1, true, vec![], Frames::default())
+            .expect("open NeighborhoodShell");
+    shell.resize([1024, 768]);
+    shell.enter_lot(5).expect("enter Goth house");
+    {
+        let game = shell.game_mut().expect("active lot");
+        let world = game.lot().world().clone();
+        game.preview_special_panel(
+            SpecialPanelRequest::OldTownLotPicker { unleashed: false },
+            &world,
+        );
+    }
+    shell.render();
+    assert!(shell.destination_picker_open());
+    let picker = shell
+        .game()
+        .expect("active lot")
+        .destination_picker()
+        .expect("the main map's picker");
+    assert_eq!(picker.kind(), NeighborhoodKind::Classic);
+    // The Goth house is residential (zoning 1), on the map, and no trip
+    // goes to it.
+    assert!(!picker.visitable_lots().contains(&5));
+    let lot_5_pt = picker
+        .hit_point_for_lot([1024, 768], 5)
+        .expect("a point on lot 5");
+    let visitable = picker
+        .visitable_lots()
+        .iter()
+        .find_map(|&lot| Some((lot, picker.hit_point_for_lot([1024, 768], lot)?)))
+        .expect("a community lot on the main map");
+    check_picker_notice(&mut shell, lot_5_pt, ui_text_pair(&root, 260), visitable);
 }

@@ -240,7 +240,9 @@ impl Game {
                 _ => Outcome::default(),
             };
         }
-        if self.active_special_panel.is_some() || self.destination_picker.is_some() {
+        if (self.active_special_panel.is_some() || self.destination_picker.is_some())
+            && !self.picker_notice_open()
+        {
             return Outcome::default();
         }
         if key == DialogKey::Tab {

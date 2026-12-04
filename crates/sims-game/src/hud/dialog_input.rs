@@ -864,7 +864,6 @@ impl Hud {
     }
 
     /// The UI-owned dialog's message, if one is open.
-    #[cfg(test)]
     pub(crate) fn ui_dialog_message(&self) -> Option<&Message> {
         self.ui_dialog.as_ref().map(|(_, message)| message)
     }

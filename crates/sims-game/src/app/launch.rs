@@ -87,6 +87,7 @@ pub(crate) fn run() -> Result<(), String> {
                 saved_optn,
             },
             last_screen: ScreenKind::Lot,
+            last_pointer_layer: None,
             last_lot_generation: (0, 0),
             window: None,
             surface: Rc::new(RefCell::new(None)),
@@ -226,6 +227,7 @@ pub(crate) fn run() -> Result<(), String> {
                 saved_optn,
             },
             last_screen: ScreenKind::Lot,
+            last_pointer_layer: None,
             last_lot_generation: (0, 0),
             window: None,
             surface: Rc::new(RefCell::new(None)),
@@ -339,6 +341,7 @@ pub(crate) fn run() -> Result<(), String> {
     let mut app = App {
         session: Session::Starting(Box::new(startup)),
         last_screen: ScreenKind::Loading,
+        last_pointer_layer: None,
         last_lot_generation: (0, 0),
         window: None,
         surface: Rc::new(RefCell::new(None)),

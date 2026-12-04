@@ -343,6 +343,11 @@ pub struct Hud {
     pub(super) language: u8,
     /// Opacity fade-in state for native modal dialogs (`cTSWinFade`).
     pub(super) dialog_fade: DialogFadeState,
+    /// Whether the game draws an overlay over the panel this frame that
+    /// the dialog goes above (the destination picker, under the notice its
+    /// map opens for a lot the trip cannot go to): the panel's own pass
+    /// then leaves the dialog for [`Hud::draw_dialog_over`].
+    pub(super) dialog_over_overlay: bool,
     /// Last presentation clock timestamp in microseconds (`0` for static/headless frames).
     pub(super) last_clock_us: u64,
     /// A family portrait's tip timer, armed by a press on it.
