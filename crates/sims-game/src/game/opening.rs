@@ -1133,6 +1133,18 @@ impl Game {
         frames: Frames,
     ) -> Result<Self, String> {
         let staged = crate::open_pack::stage_open_pack(pack_dir)?;
+        Self::open_staged_open_pack(staged, answers, play, frames)
+    }
+
+    /// [`Game::open_open_pack`] on a pack already staged
+    /// ([`crate::open_pack::stage_open_pack`]), so a test can add clean-room
+    /// files to the staged install before the lot loads.
+    pub(crate) fn open_staged_open_pack(
+        staged: crate::open_pack::StagedOpenPack,
+        answers: &[u8],
+        play: bool,
+        frames: Frames,
+    ) -> Result<Self, String> {
         let install_root = staged.staging_dir.path();
         let house = &staged.house_path;
         let neighborhood_dir = house

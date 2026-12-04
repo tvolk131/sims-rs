@@ -627,6 +627,21 @@ impl Game {
         }
     }
 
+    /// The catalog the armed object was chosen from, which `0x4878f3`
+    /// classifies it by: a Build Mode list (`0x487ab6`, modes 3 to 9) in
+    /// Build Mode, else the Buy catalog (`0x43ac3a`, mode 2). Changing the
+    /// mode disarms the tool ([`Game::set_mode`]), so the mode the object
+    /// is placed in is the one it was chosen in. An object armed from a
+    /// build list repeats after it is placed (`+0x76`, read at
+    /// `0x486806..0x48684c`) whatever its word 96 says.
+    pub(super) fn catalog_source(&self) -> sims_vm::CatalogSource {
+        if self.hud.controls.mode == Mode::Build {
+            sims_vm::CatalogSource::Build
+        } else {
+            sims_vm::CatalogSource::Buy
+        }
+    }
+
     /// Arms catalog master `guid` on the Buy Mode placement tool (`0x5065c8`).
     /// Does not create the object until the pointer enters the house view
     /// (`0x487d3d`). Plays `UI_error` if the household cannot afford it.
@@ -878,7 +893,12 @@ impl Game {
                 let dir = self
                     .buy_facing
                     .unwrap_or_else(|| sims_vm::default_buy_direction(self.view.camera.rotation));
-                match self.lot.buy_start(guid, self.view.camera.level, dir) {
+                match self.lot.buy_start_from(
+                    guid,
+                    self.view.camera.level,
+                    dir,
+                    self.catalog_source(),
+                ) {
                     Ok(Some(cursor)) => self.buy_cursor = Some(cursor),
                     // `0x486fb6..0x486fc6`: an item the household cannot
                     // afford creates no preview and leaves the tool armed,
@@ -986,9 +1006,11 @@ impl Game {
     }
 
     /// Commits a Buy Mode placement on mouse release (`0x4864d0` → `0x486ada`
-    /// → `0x421a0e`, `0x4929fb`). For repeat-buy items (`cursor.keep_buying`,
-    /// OBJD word 96 == 1 outside tutorial), immediately starts another copy
-    /// with the placed item's facing (`0x4864d0` → `0x486f5a`) if affordable.
+    /// → `0x421a0e`, `0x4929fb`). For repeat-buy items (`cursor.keep_buying`:
+    /// armed from a build list, or OBJD word 96 == 1 outside the tutorial,
+    /// [`Game::catalog_source`]), immediately starts another copy from the
+    /// same catalog with the placed item's facing (`0x4864d0` → `0x486f5a`)
+    /// if affordable.
     pub(super) fn commit_buy(&mut self, point: [i32; 2]) -> Outcome {
         if self.coop.is_active() {
             return self.commit_buy_coop();
@@ -1045,10 +1067,12 @@ impl Game {
                     if cursor.price <= 0 || cursor.price <= funds {
                         self.buy_selected = Some(cursor.guid);
                         self.hud.buy_state.selected = Some(cursor.guid);
-                        match self
-                            .lot
-                            .buy_start(cursor.guid, self.view.camera.level, last_facing)
-                        {
+                        match self.lot.buy_start_from(
+                            cursor.guid,
+                            self.view.camera.level,
+                            last_facing,
+                            self.catalog_source(),
+                        ) {
                             Ok(Some(next)) => {
                                 self.buy_cursor = Some(next);
                                 self.buy_in_house = !self.hud.covers(point);

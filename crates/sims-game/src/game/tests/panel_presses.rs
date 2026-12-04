@@ -316,3 +316,77 @@ fn a_non_modal_dialog_shown_again_with_new_text_is_hit_as_laid_out_before_the_ne
     assert_eq!(shown.rect, drawn.rect);
     assert_eq!(shown.buttons, drawn.buttons);
 }
+
+/// A UI modal closing over a non-modal dialog shows the dialog again laid
+/// out at the view size last drawn, so a press before the next draw hits
+/// its dismiss box rather than the lot. A modal dialog under it waits for
+/// the draw, so it takes no answer before it is seen.
+#[test]
+fn a_non_modal_dialog_under_a_closed_modal_is_hit_before_the_next_draw() {
+    let mut game = open_pack_game();
+    show_non_modal_dialog(&mut game);
+    let shown = game.dialog().cloned().expect("the dialog's layout");
+    let [dismiss] = shown.buttons[..] else {
+        panic!("one dismiss box");
+    };
+    let on_dismiss = [
+        dismiss.x + dismiss.width / 2,
+        dismiss.y + dismiss.height / 2,
+    ];
+
+    game.show_notice("Notice", "Over the dialog");
+    game.render();
+    assert!(game.hud.has_ui_dialog());
+    assert_ne!(game.dialog(), Some(&shown), "the notice is laid out");
+    let _ = game.dialog_submit();
+    assert!(!game.hud.has_ui_dialog());
+    // Before the next draw: laid out as it was drawn, and its dismiss box
+    // takes a right press.
+    assert_eq!(game.dialog(), Some(&shown), "laid out at once");
+    assert!(game.right_press(on_dismiss).is_some());
+    assert!(game.hud.has_non_modal_dialog(), "the dialog stays");
+    game.render();
+    assert_eq!(game.dialog(), Some(&shown), "drawn where it was hit");
+
+    // A modal dialog the notice covered is laid out only when drawn.
+    game.show_notice("Notice", "Over the dialog");
+    game.render();
+    let mut modal = game.hud.active_message().cloned().expect("the dialog");
+    modal.presentation.modal = true;
+    let key = (modal.caller, [0, 0, 2, 0, 0, 1, 0, 0x80]);
+    game.hud.show_message(modal, key);
+    let _ = game.dialog_submit();
+    assert_eq!(game.dialog(), None, "not laid out before it is drawn");
+    game.render();
+    assert!(game.dialog().is_some(), "laid out when drawn");
+}
+
+/// A modal dialog shown in place of a non-modal one laid out since the
+/// last draw (here, uncovered by a closing notice) drops the old layout,
+/// so a press on the old dismiss box does not answer the unseen modal.
+#[test]
+fn a_modal_dialog_replacing_a_laid_out_non_modal_one_takes_no_press_before_it_is_drawn() {
+    let mut game = open_pack_game();
+    show_non_modal_dialog(&mut game);
+    game.show_notice("Notice", "Over the dialog");
+    game.render();
+    let _ = game.dialog_submit();
+    let shown = game.dialog().cloned().expect("laid out at once");
+    let [dismiss] = shown.buttons[..] else {
+        panic!("one dismiss box");
+    };
+    let on_dismiss = [
+        dismiss.x + dismiss.width / 2,
+        dismiss.y + dismiss.height / 2,
+    ];
+    let mut modal = game.hud.active_message().cloned().expect("the dialog");
+    modal.presentation.modal = true;
+    let key = (modal.caller, [0, 0, 2, 0, 0, 1, 0, 0x81]);
+    game.hud.show_message(modal.clone(), key);
+    assert_eq!(game.dialog(), None, "the old layout is dropped");
+    let _ = game.press(on_dismiss);
+    let _ = game.release(on_dismiss);
+    assert_eq!(game.hud.active_message(), Some(&modal), "not answered");
+    game.render();
+    assert!(game.dialog().is_some(), "laid out when drawn");
+}

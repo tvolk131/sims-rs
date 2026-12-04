@@ -142,9 +142,15 @@ impl Game {
     /// buy tool's (`0x485a2e` → `0x486d95`): the object in hand while the
     /// pointer is over the house (`0x485cbd`, cleared as it is put down
     /// at `0x48716c`), or with nothing in hand the object under the
-    /// pointer (`0x485aee..0x485b15`). Its shift-pick (`0x485a8b`, flag
-    /// `0x10`) and a co-op preview are not followed; a person under the
-    /// pointer in Buy mode lights nothing here.
+    /// pointer (`0x485aee..0x485b15`). Neither modifier key changes that:
+    /// the tool's other mark, bit 4 (`0x10`, `0x485ae7` → `0x485b08` →
+    /// `0x486d95`), belongs to the door/window drag, which runs while
+    /// Control (not Shift: the Shift read at `0x485a3f` is discarded) is
+    /// held (`VK_CONTROL` at `0x485a43`) in modes 3 and 4 with `+0x77` set
+    /// (`+0x79`, `0x485a7c`), and lands on the wall object `0x4a68a5`
+    /// finds, not on the object pointed at. That drag is not ported, so
+    /// neither is its mark. A co-op preview is not followed either; a
+    /// person under the pointer in Buy mode lights nothing here.
     pub(in crate::game) fn pointed(&self) -> Option<u16> {
         match self.hud.controls.mode {
             Mode::Live => self.pointed_live(),

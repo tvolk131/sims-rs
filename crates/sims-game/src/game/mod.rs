@@ -388,7 +388,10 @@ pub struct Game {
     /// switches Build Mode Wall/Floor/Wallpaper tools to Room-Box / Room-Fill.
     shift_held: bool,
     /// Whether Ctrl is currently held (`VK_CONTROL`), which switches Build Mode
-    /// Wall/Floor/Wallpaper tools to Demolish / Remove / Strip.
+    /// Wall/Floor/Wallpaper tools to Demolish / Remove / Strip. 1.91's buy
+    /// tool also reads it (`0x485a43`) for the door/window drag and its
+    /// bit 4 hover mark, which are not ported, so the pointed object
+    /// ([`Game::pointed`]) does not depend on it.
     ctrl_held: bool,
     /// Active Build Mode `"Wall Cursor"` (`0x00000439`) when the Wall or
     /// Wallpaper tool is active.
