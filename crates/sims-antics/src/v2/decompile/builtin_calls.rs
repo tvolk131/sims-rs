@@ -3,6 +3,21 @@
 use super::*;
 
 impl Translator<'_> {
+    /// Whether a Relationship node may take `value`, an object's `i16` word, as its value
+    /// (wave 3). Checked before the value is spelled, so a node refused for another reason
+    /// does not mark its tree as using wave 3:
+    /// - its direction is one the chain spells, and the local it names, if any, has a name;
+    /// - outside a `for` loop over the stack object, where a cell spelled through the cursor
+    ///   binding would make lowering restore the incoming `stack_obj` before the node;
+    /// - not a Sim's container word (`sim.container` is an `ObjectId`).
+    fn relationship_widens(&self, value: &Operand, direction: u8, local: u8) -> bool {
+        let names_local = matches!(direction, 2 | 3) || local != 0;
+        direction <= 3
+            && (!names_local || u16::from(local) < self.named_locals)
+            && self.cursor.is_none()
+            && !(self.sim && value.scope == 3 && value.index == 2)
+    }
+
     /// Builtins that are the same primitive as a statement or a condition.
     pub(super) fn builtin(&self, p: &PrimitiveCall) -> Option<String> {
         Some(match p {
@@ -342,7 +357,9 @@ impl Translator<'_> {
                 value,
             } => {
                 // A cell the primitive writes (or, with flag 4, reads): a local, a temp or
-                // a parameter; with flag 4 also a literal.
+                // a parameter; with flag 4 also a literal. Since wave 3, also an `i16` word
+                // of an object (`widened`; see [`Self::relationship_widens`]).
+                let mut widened = false;
                 let value = match value {
                     OperandRef::Direct(Operand { scope: 25, index }) => {
                         self.local_name(u16::try_from(*index).ok()?)?
@@ -354,6 +371,32 @@ impl Translator<'_> {
                         if flags & 4 != 0 && self.wave2() =>
                     {
                         index.to_string()
+                    }
+                    // An attribute, an object data word, a motive or a person word of an
+                    // object; with flag 4 also a value the node only reads: a global (`world.*`
+                    // is `global[N]`, an `i16`), a constant, a job field or a neighborhood
+                    // data word. A slot names an object, not an `i16`, so it stays raw.
+                    OperandRef::Direct(
+                        o @ Operand {
+                            scope: 0 | 1 | 3 | 4 | 14 | 15 | 18 | 19,
+                            ..
+                        },
+                    ) if self.relationship_widens(o, *direction, *local) => {
+                        widened = true;
+                        if flags & 4 != 0 {
+                            self.rvalue(value)?
+                        } else {
+                            self.lvalue(value)?
+                        }
+                    }
+                    OperandRef::Direct(
+                        o @ Operand {
+                            scope: 6 | 26 | 33 | 34,
+                            ..
+                        },
+                    ) if flags & 4 != 0 && self.relationship_widens(o, *direction, *local) => {
+                        widened = true;
+                        self.rvalue(value)?
                     }
                     _ => return None,
                 };
@@ -391,6 +434,9 @@ impl Translator<'_> {
                 let extra_flags = flags & !7;
                 if extra_flags != 0 {
                     chain.push_str(&format!(".flags({extra_flags})"));
+                }
+                if widened && !self.wave3() {
+                    return None;
                 }
                 let write = flags & 4 != 0;
                 let fail = flags & 1 != 0;

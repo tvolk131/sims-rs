@@ -285,7 +285,8 @@ pub(super) fn builtin_local(s: &Stmt, wave2: bool, wave3: bool) -> Option<u16> {
         ..
     } = prim
         && flags & 0x20 != 0
-        && matches!(s, Stmt::If { .. } | Stmt::While { .. })
+        // A statement's step names its local only since wave 3.
+        && (wave3 || matches!(s, Stmt::If { .. } | Stmt::While { .. }))
     {
         return Some(u16::from(*i));
     }
