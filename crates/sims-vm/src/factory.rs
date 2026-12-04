@@ -487,6 +487,8 @@ impl<'a> Machine<'a, '_> {
         }
         self.world.person_ticks.remove(&id);
         self.world.animators.remove(&id);
+        // A new body node starts at the identity (0x5a0646).
+        self.world.reset_body_scale(id);
         self.world.person_outfits.remove(&id);
         self.world.scratch_ptrs.clear_id(id);
         self.world.base_layers.remove(&id);

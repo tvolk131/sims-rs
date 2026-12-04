@@ -668,6 +668,7 @@ impl Interpreter<'_> {
             world.translated_bones.remove(&id);
             world.held_poses.remove(&id);
             world.stops_asked.remove(&id);
+            world.reset_body_scale(id);
             world.routing.routes.remove(&id);
             world.person_ticks.remove(&id);
             world
@@ -1060,6 +1061,7 @@ impl Interpreter<'_> {
             world.translated_bones.remove(&victim);
             world.held_poses.remove(&victim);
             world.stops_asked.remove(&victim);
+            world.reset_body_scale(victim);
             world.routing.routes.remove(&victim);
             world.person_ticks.remove(&victim);
             world

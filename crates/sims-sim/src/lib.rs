@@ -23,6 +23,7 @@
 pub mod album_store;
 pub mod animator;
 pub mod autosave;
+pub mod body_scale;
 pub mod characters;
 mod cow;
 mod error;
@@ -37,6 +38,7 @@ pub mod neighborhood_store;
 pub mod neighbors;
 pub mod patch_import;
 pub mod pose;
+pub mod resize;
 pub mod rooms;
 pub mod route;
 mod snapshot;

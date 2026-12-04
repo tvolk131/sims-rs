@@ -23,9 +23,12 @@ impl World {
     /// encoding ([`World::encode`]), then the pending indicator refreshes
     /// ([`World::indicator_queues`]), then non-zero stored animator placement
     /// offsets (`+0x8c..+0x94`, [`crate::animator::Animator::offset`]), both
-    /// omitted from the canonical encoding. The canonical encoding comes first
+    /// omitted from the canonical encoding, and, only when some person's body
+    /// node holds a scale other than the identity, the body scales
+    /// ([`World::body_scales`]). The canonical encoding comes first
     /// and unchanged, so [`World::decode`], which reads it and stops, still
-    /// reads the payload, as an older build does.
+    /// reads the payload, as an older build does. A world with every body at
+    /// the identity encodes as it did before the scales were kept.
     pub fn encode_snapshot(&self) -> Vec<u8> {
         let mut bytes = self.encode();
         let queues =
@@ -39,6 +42,11 @@ impl World {
             .collect();
         let offsets = postcard::to_allocvec(&offsets).expect("encoding to memory cannot fail");
         bytes.extend_from_slice(&offsets);
+        if !self.body_scales.is_empty() {
+            let scales =
+                postcard::to_allocvec(&self.body_scales).expect("encoding to memory cannot fail");
+            bytes.extend_from_slice(&scales);
+        }
         bytes
     }
 
@@ -54,7 +62,8 @@ impl World {
     }
 
     /// [`World::decode_snapshot`]'s parts: the world (with any decoded
-    /// animator placement offsets already applied to matching animators, and
+    /// animator placement offsets already applied to matching animators, any
+    /// body scales ([`World::body_scales`]) of its people, and
     /// no pending indicator refreshes), the payload's own refreshes and star
     /// pools (`None` for a payload saved before they were kept), and the
     /// payload's stored animator offsets (`None` for an older payload saved
@@ -82,10 +91,18 @@ impl World {
                     postcard::take_from_bytes::<BTreeMap<u16, [sims_core::F32; 3]>>(rest)
                         .map_err(|e| Error::Snapshot(format!("animator offsets: {e}")))?;
                 if !rest.is_empty() {
-                    return Err(Error::Snapshot(format!(
-                        "{} bytes after the animator offsets",
-                        rest.len()
-                    )));
+                    let (scales, rest) = crate::body_scale::take_body_scales(rest)
+                        .map_err(|e| Error::Snapshot(format!("body scales: {e}")))?;
+                    if !rest.is_empty() {
+                        return Err(Error::Snapshot(format!(
+                            "{} bytes after the body scales",
+                            rest.len()
+                        )));
+                    }
+                    world
+                        .check_body_scales(&scales)
+                        .map_err(|e| Error::Snapshot(format!("body scales: {e}")))?;
+                    world.body_scales = scales;
                 }
                 offsets.retain(|id, &mut offset| {
                     if offset != [sims_core::F32::ZERO; 3]

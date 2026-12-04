@@ -578,6 +578,7 @@ pub(super) fn strip_person_for_travel_deferred(
     world.translated_bones.remove(&id);
     world.held_poses.remove(&id);
     world.stops_asked.remove(&id);
+    world.reset_body_scale(id);
     world.person_ticks.remove(&id);
     world.person_outfits.remove(&id);
     world.routing.routes.remove(&id);

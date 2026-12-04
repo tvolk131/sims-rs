@@ -75,13 +75,13 @@
 //! not placed since the load, it is the placement the load made.
 //!
 //! An anchor is placed by the skin's matrix, not the model's: the body's
-//! scale (person data word 85, [`body_scale`]) times the model matrix
-//! ([`skin_matrix`]). For a body at its natural size the two are the same,
-//! bit for bit. For a scaled one, the top of the head and the point in
-//! front of it move with the scale, so the heading the head turns to, and
-//! when it stops following, can change. The scale is read from
-//! the word as it is now, where 1.91 keeps the scale it last sampled
-//! ([`node_scale`]).
+//! scale times the model matrix ([`skin_matrix`]). For a body at its
+//! natural size the two are the same, bit for bit. For a scaled one, the
+//! top of the head and the point in front of it move with the scale, so
+//! the heading the head turns to, and when it stops following, can change.
+//! The scale is the one the person's tick last sampled from person data
+//! word 85 and the body node keeps ([`World::body_scale`],
+//! [`sims_sim::body_scale`]).
 
 use crate::fault::Trap;
 use crate::interpreter::Interpreter;
@@ -97,8 +97,6 @@ const TARGET: usize = 41;
 const HEAD_MODE: usize = 42;
 const AT_LIMIT: usize = 44;
 const HEAD_COUNTDOWN: usize = 45;
-/// The body's scale, in hundredths (`+0x636`; [`body_scale`]).
-const BODY_SCALE: usize = 85;
 /// The bone the turn moves: entry 31 of the skin's list of bones
 /// (0x5908d4, 0x59910a). That list follows the game's table of bone names
 /// (0x6d1aa0), whose entry 31 is "HEAD", not the skeleton file's order
@@ -314,7 +312,7 @@ impl Interpreter<'_> {
     }
 
     /// Person `id`'s skin matrix (skin `+0x1c`, [`skin_matrix`]): its body
-    /// scale ([`node_scale`]) times its model matrix
+    /// node's scale ([`World::body_scale`]) times its model matrix
     /// ([`Interpreter::model`]). An anchor is placed by it (0x59638f reads
     /// the skin's `+0x1c` at `0x5963c2..0x5963cb`). So are the head's
     /// measurement (`0x590615`, `0x590642`) and the top of another
@@ -326,12 +324,7 @@ impl Interpreter<'_> {
     /// reads the scale the person's tick left.
     fn skin(&self, world: &World, id: u16, a: &Animator) -> Result<Matrix, Trap> {
         let model = self.model(world, id, a)?;
-        let scale = world
-            .objects
-            .get(&id)
-            .and_then(|o| o.person.as_ref())
-            .and_then(|p| node_scale(&p.data));
-        Ok(skin_matrix(&model, scale))
+        Ok(skin_matrix(&model, world.body_scale(id)))
     }
 
     /// Person `id`'s head anchors (0x5924a4): +0x144, the body strings'
@@ -796,55 +789,6 @@ struct Rig {
     front: Option<Bound>,
 }
 
-/// The scale 1.91's person tick takes from body-scale word `word` (person
-/// data word 85, `+0x636`), or `None` when the tick leaves the body's
-/// scale as it was (0x45ccbd..0x45cd0b).
-///
-/// The tick multiplies the word by the float 0.01 (`[0x667420]`, which is
-/// 0.0099999998). It applies the product only when it is above the double
-/// 0.4 (`[0x667418]`) and below the double 10.0 (`[0x667410]`). The
-/// product is compared as it is in the register (`0x45ccde`) and stored
-/// as a float (`0x45ccd6`). The port assumes the single-precision control
-/// the simulation's tick is taken to run with ([`Ext::single`]); that
-/// control was observed in the room update, not measured at the person
-/// tick. Under it, words 41 to 999 apply, and 0, negative words, 40 and
-/// below, and 1000 and above do not. At a wider precision word 1000's
-/// product (about 9.9999998) would pass and store 10.0.
-/// `sims_people::person::body_scale`, which the draw uses, is the same
-/// sample.
-pub(crate) fn body_scale(word: i16) -> Option<F32> {
-    let hundredth = F32::from_bits(0x3c23_d70a);
-    let product = (Ext::from_i32(word.into()) * hundredth.ext()).single();
-    let above = Ext::from_f64_bits(0x3fd9_9999_9999_999a); // 0.4
-    let below = Ext::from_f64_bits(0x4024_0000_0000_0000); // 10.0
-    (product > above && product < below).then(|| product.to_f32())
-}
-
-/// The scale person data `data` puts the body node's matrix at (node
-/// `+0x68`), as the port keeps it: `None` for the identity.
-///
-/// 0x5a0932 copies the identity (flag `+0x40` set, `[0x6fe760]`) when
-/// all three scales are within 1e-6 (`[0x67343c]`) of 1.0 (`[0x666748]`).
-/// Otherwise it builds the diagonal matrix of the three, with 1 and `+0`
-/// elsewhere (`0x5a09ae..0x5a0a14`, rows by 0x462d24). The tick passes one
-/// float three times, so the scale is uniform.
-///
-/// 1.91 samples the word only every tenth tick, while object word 34
-/// (`+0x8e`) is 0. It keeps the last scale it applied when a later word is
-/// skipped. A new node starts at the identity (0x5a0646 → 0x5a0932 at
-/// `0x5a06bf`). Keeping that scale needs state the saves do not hold, so
-/// this reads the word as it is now, as the draw does
-/// (`sims_people::person::drawn_body_scale`). See
-/// `docs/decisions/20261203-sims-vm-resize-frame-strings-and-body-scale.md`.
-fn node_scale(data: &[i16]) -> Option<F32> {
-    let one = F32::from_bits(0x3f80_0000);
-    let epsilon = F32::from_bits(0x3586_37bd); // 1e-6
-    data.get(BODY_SCALE)
-        .copied()
-        .and_then(body_scale)
-        .filter(|s| (s.ext() - one.ext()).single().abs() > epsilon.ext())
-}
-
 /// The skin's matrix (skin `+0x1c`): the body node's scale (node `+0x68`)
 /// times the model matrix (0x5a0e32 and 0x5a0ef5 call 0x49b87c, scale
 /// first, then 0x5a0eac stores the product).
@@ -899,57 +843,7 @@ fn world_point(position: [i32; 3]) -> [F32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn with_scale_word(word: i16) -> Vec<i16> {
-        let mut data = vec![0; 256];
-        data[BODY_SCALE] = word;
-        data
-    }
-
-    #[test]
-    fn a_body_scale_word_applies_from_41_to_999_with_the_bits_1_91_stores() {
-        for word in [i16::MIN, -100, -1, 0, 1, 40, 1000, 1001, i16::MAX] {
-            assert_eq!(body_scale(word), None, "word {word}");
-        }
-        for (word, bits) in [
-            (41, 0x3ed1_eb85),
-            (99, 0x3f7d_70a3),
-            (100, 0x3f80_0000),
-            (200, 0x4000_0000),
-            (999, 0x411f_d70a),
-        ] {
-            assert_eq!(
-                body_scale(word).map(F32::to_bits),
-                Some(bits),
-                "word {word}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_node_holds_the_identity_unless_the_word_applies_a_scale_other_than_one() {
-        // Word 100 stores exactly 1.0, within 1e-6 of 1: 0x5a0932 copies
-        // the identity. Skipped words, and data too short for word 85,
-        // leave the identity the node starts with.
-        for data in [
-            with_scale_word(100),
-            with_scale_word(0),
-            with_scale_word(40),
-            with_scale_word(1000),
-            with_scale_word(-50),
-            vec![200; BODY_SCALE],
-        ] {
-            assert_eq!(node_scale(&data), None);
-        }
-        assert_eq!(
-            node_scale(&with_scale_word(41)).map(F32::to_bits),
-            Some(0x3ed1_eb85)
-        );
-        assert_eq!(
-            node_scale(&with_scale_word(101)).map(F32::to_bits),
-            body_scale(101).map(F32::to_bits)
-        );
-    }
+    use sims_sim::body_scale::body_scale;
 
     #[test]
     fn the_skin_matrix_scales_the_models_first_three_rows_and_keeps_its_last() {

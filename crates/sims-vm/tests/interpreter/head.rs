@@ -479,6 +479,13 @@ fn off_the_lot_the_model_stands_at_height_0() {
 /// Person data word 85: the body's scale, in hundredths (`+0x636`).
 const BODY_SCALE: usize = 85;
 
+/// Puts person `id`'s body-scale word on its body node, as its tick does
+/// on a tenth tick with object word 34 clear (0x45cca8..0x45cd0b).
+fn sample(fx: &mut Fixture, id: u16) {
+    fx.world.objects.get_mut(&id).unwrap().data[34] = 0;
+    fx.world.sample_body_scale(id, 0);
+}
+
 /// The head's target after one frame draw of [`anchored`], with the person
 /// looking at `looked_at` (itself, or a copy of itself as person 77, which
 /// stands where it does), the looked-at person's top anchor at `point`, and
@@ -496,6 +503,7 @@ fn top_of(looked_at: u16, point: Option<&str>, word: i16) -> [F32; 3] {
         fx.sim_mut().person.as_mut().unwrap().data[BODY_SCALE] = word;
     }
     fx.sim_mut().person.as_mut().unwrap().data[41] = looked_at as i16;
+    sample(&mut fx, looked_at);
     let vm = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     vm.draw_frame(&mut fx.world, 1).unwrap();
     fx.world.animators[&SIM].head.target.unwrap()
@@ -505,7 +513,8 @@ fn top_of(looked_at: u16, point: Option<&str>, word: i16) -> [F32; 3] {
 fn a_scaled_body_moves_the_head_anchors_with_its_scale() {
     // An anchor is placed by the skin's matrix (0x59638f, skin +0x1c):
     // the body node's scale times the model matrix (0x5a0e32, 0x49b87c).
-    // Person word 85 sets that scale (0x45cca8..0x45cd0b). The head looks
+    // The person's tick sets that scale from person word 85
+    // (0x45cca8..0x45cd0b). The head looks
     // at its own top (0x59293d with 1), or at another person's.
     for looked_at in [SIM, 77] {
         let bits = |p: [F32; 3]| p.map(F32::to_bits);
@@ -548,6 +557,7 @@ fn a_scaled_body_moves_the_head_anchors_with_its_scale() {
 fn scaled_heading(word: i16) -> (F32, F32) {
     let mut fx = anchored(Some("Top"));
     fx.sim_mut().person.as_mut().unwrap().data[BODY_SCALE] = word;
+    sample(&mut fx, SIM);
     let vm = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     vm.draw_frame(&mut fx.world, 1).unwrap();
     let head = &fx.world.animators[&SIM].head;

@@ -75,8 +75,11 @@ impl Interpreter<'_> {
 
     /// A person's tick (0x45cc8c):
     ///
-    /// 1. The object's tick ([`Interpreter::tick_object`]). If it returns
-    ///    false, so does this.
+    /// 1. The object's tick ([`Interpreter::tick_object`]), then, whatever
+    ///    it returned, the body's scale is sampled on every tenth tick
+    ///    while object data word 34 is 0 ([`World::sample_body_scale`],
+    ///    0x45cca8..0x45cd0b). If the object's tick returned false, so does
+    ///    this.
     /// 2. Once 60 ticks have passed since the last decay (person field
     ///    0x810, 0 when the person is made), the decay tick is noted and,
     ///    if person data word 29 and data word 34 are 0, the motives decay
@@ -199,6 +202,9 @@ impl Interpreter<'_> {
             ..*self
         }
         .object_tick_with_player(world, id, catch, inline_err)?;
+        // The body's scale is sampled whatever the object's tick returned
+        // (0x45cca8..0x45cd0b, before the test at 0x45cd14).
+        world.sample_body_scale(id, tick);
         if inline_err.is_some() {
             return Ok(true);
         }

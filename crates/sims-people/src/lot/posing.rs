@@ -183,9 +183,10 @@ impl People {
                 .unwrap_or(0.0);
             root.translation.y = ground;
             let ground_bits = ground.to_bits();
-            // The body's scale from person data word 85 (0x45cd0b,
-            // 0x5a0932): only the drawn parts take it.
-            let scale = crate::person::drawn_body_scale(&person.data);
+            // The scale the body node holds, which the person's tick
+            // samples from person data word 85 (0x45cd0b, 0x5a0932): only
+            // the drawn parts take it.
+            let scale = crate::person::drawn_body_scale(world, id);
             let scale_bits = scale.to_bits();
             let base_layer = world.base_layers.get(&id);
             // Only a filled slot the simulation keeps no playback for

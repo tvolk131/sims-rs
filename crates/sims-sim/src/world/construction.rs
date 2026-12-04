@@ -85,6 +85,7 @@ impl World {
             indicator_queues: IndicatorQueues::default(),
             highest_freed: 0,
             neighborhood_requests: Vec::new(),
+            body_scales: BTreeMap::new(),
             changed_types: BTreeSet::new(),
             next_parts: BTreeMap::new().into(),
             skeleton_files: BTreeSet::new(),

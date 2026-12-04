@@ -353,6 +353,118 @@ fn shrinking_a_bare_lot_creates_the_controllers() {
 }
 
 #[test]
+fn growing_a_bare_lot_creates_the_controllers() {
+    // 0x4778fc keeps the arrays when the size grows within their 64 tiles
+    // (0x477f6d); a bare lot holds none, and has no indoor room.
+    let mut fx = lot();
+    fx.world.size = 40;
+    fx.world.globals[23] = 52;
+    fx.world.globals[27] = 204;
+    assert_eq!(resize(&mut fx), Ok(vec![1, 2]));
+    assert_eq!(fx.world.size, 52);
+    assert_eq!(fx.world.globals[27], 0);
+    assert!(fx.world.arrays.is_empty());
+}
+
+/// Gives the lot every array a house gives it, 64 by 64 and bare: zeros,
+/// but 0xff in arrays 9 and 10.
+fn with_arrays(fx: &mut Fixture) {
+    for (id, stride, fill) in [
+        (0u16, 4usize, 0u8),
+        (1, 2, 0),
+        (2, 14, 0),
+        (3, 2, 0),
+        (4, 1, 0),
+        (6, 1, 0),
+        (7, 1, 0),
+        (8, 1, 0),
+        (9, 1, 0xff),
+        (10, 1, 0xff),
+        (101, 2, 0),
+        (102, 14, 0),
+        (103, 2, 0),
+        (108, 1, 0),
+    ] {
+        let array = Array {
+            width: 64,
+            height: 64,
+            stride,
+            encoding: 0,
+            data: vec![fill; 64 * 64 * stride],
+        };
+        fx.world.arrays.insert(id, array);
+    }
+}
+
+/// Cell (`x`, `y`) of the lot's array `id`.
+fn cell(fx: &Fixture, id: u16, [x, y]: [usize; 2]) -> Vec<u8> {
+    let array = &fx.world.arrays[&id];
+    let at = (x * 64 + y) * array.stride;
+    array.data[at..at + array.stride].to_vec()
+}
+
+#[test]
+fn a_lot_with_arrays_is_resized_and_its_rooms_rebuilt() {
+    // The lawn 0x4778fc generates from seed 0 (0x477f70).
+    let lawn = {
+        let mut fx = lot();
+        with_arrays(&mut fx);
+        fx.world.generate_grass(0).unwrap();
+        fx.world.arrays[&6].data.clone()
+    };
+    for (from, to, pending) in [(64, 52, 3), (40, 52, 0), (52, 4, 1)] {
+        let mut fx = lot();
+        with_arrays(&mut fx);
+        fx.world.size = from;
+        fx.world.globals[23] = to;
+        fx.world.globals[27] = 204;
+        // A cell on the new far edge, on each level, and one inside.
+        let edge = usize::try_from(to - 1).unwrap();
+        let marked = [[edge, 1], [1, edge], [0, 0]];
+        for at in marked {
+            let index = (at[0] * 64 + at[1]) * 2;
+            for id in [3, 103] {
+                fx.world.arrays.get_mut(&id).unwrap().data[index..index + 2]
+                    .copy_from_slice(&[7, 7]);
+            }
+            let flag = fx.world.arrays.get_mut(&9).unwrap();
+            flag.data[at[0] * 64 + at[1]] = 0;
+        }
+        fx.world.rooms = Default::default();
+        fx.world.rooms.pending = pending;
+        assert_eq!(resize(&mut fx), Ok(vec![1, 2]), "{from} to {to}");
+        assert_eq!(fx.world.size, to);
+        let shrunk = to < from;
+        for at in marked {
+            // A shrink clears the far edges (0x477940..0x477c03), on both
+            // levels, and sets the flags there to 0xff; a grow keeps them.
+            let cleared = shrunk && at != [0, 0];
+            for id in [3, 103] {
+                let expected = if cleared { [0, 0] } else { [7, 7] };
+                assert_eq!(
+                    cell(&fx, id, at),
+                    expected,
+                    "{from} to {to}: Arry {id} {at:?}"
+                );
+            }
+            let expected = if cleared { 0xff } else { 0 };
+            assert_eq!(cell(&fx, 9, at), [expected], "{from} to {to}: {at:?}");
+        }
+        // Any change generates the lawn again, full grown.
+        assert_eq!(fx.world.arrays[&6].data, lawn);
+        assert_eq!(fx.world.arrays[&7].data, lawn);
+        // The rooms are worked out from the arrays (0x479d9a). The levels
+        // that waited before are counted (0x467094), which writes the
+        // indoor area, none on a lot with no walls; with no level waiting,
+        // global 27 keeps its value.
+        assert!(!fx.world.rooms.rooms.is_empty(), "{from} to {to}");
+        let indoor = if pending == 0 { 204 } else { 0 };
+        assert_eq!(fx.world.globals[27], indoor, "{from} to {to}");
+        assert_eq!(fx.world.rooms.pending, 0, "{from} to {to}");
+    }
+}
+
+#[test]
 fn a_lot_that_keeps_its_size_gets_no_controllers() {
     // Global 23 at zero asks for the full 64 tiles, which the lot has.
     for requested in [0, 64, 3, -1] {
@@ -380,7 +492,9 @@ fn resizes_that_are_not_ported_fail_and_change_nothing() {
         assert_eq!(fx.world.hash(), before);
         fault.to_string()
     };
-    assert!(unsupported(|fx| fx.world.size = 40).contains("growing"));
+    // A size past the arrays' 64 tiles: the architecture would make every
+    // array again (0x477c08).
+    assert!(unsupported(|fx| fx.world.globals[23] = 65).contains("0x477c08"));
     let text = unsupported(|fx| {
         let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
         let id = interpreter.create(&mut fx.world, WIDGET).unwrap();
@@ -419,7 +533,16 @@ fn resizes_that_are_not_ported_fail_and_change_nothing() {
         };
         fx.world.arrays.insert(1, array);
     });
-    assert!(text.contains("arrays"), "{text}");
+    // A lot with arrays must hold each one the resize writes: first the
+    // grass.
+    assert!(text.contains("Arry 6"), "{text}");
+    // A room rebuild that fails puts the resize back: the tile flags of the
+    // upper level are missing.
+    let text = unsupported(|fx| {
+        with_arrays(fx);
+        fx.world.arrays.remove(&108);
+    });
+    assert!(text.contains("0x479d9a"), "{text}");
     // Saved globals the context was never applied to.
     assert!(unsupported(|fx| fx.world.globals.truncate(32)).contains("context"));
 }
@@ -597,4 +720,24 @@ fn two_saved_types_for_one_definition_keep_the_later_id() {
         world.types,
         std::collections::BTreeMap::from([(44, WIDGET)]).into()
     );
+}
+
+#[test]
+fn a_resize_whose_controller_fails_leaves_the_lot_as_it_was() {
+    // A controller whose first turn cannot run (its Main is missing) fails
+    // the reconciliation the resize ends with; the lot goes back to before
+    // the resize, so asking again does it again rather than finding the
+    // size already set.
+    let mut fx = lot();
+    let file = fx.add_type(0xA4, 7, 0, 4097);
+    fx.words(file)[42] = 1;
+    with_arrays(&mut fx);
+    fx.world.globals[23] = 52;
+    let before = fx.world.encode_snapshot();
+    assert!(resize(&mut fx).is_err());
+    assert_eq!(fx.world.encode_snapshot(), before);
+    assert_eq!(fx.world.size, 64);
+    assert!(fx.world.objects.is_empty());
+    assert!(resize(&mut fx).is_err());
+    assert_eq!(fx.world.encode_snapshot(), before);
 }

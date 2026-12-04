@@ -786,3 +786,99 @@ fn the_skins_update_notes_the_bones_its_layers_move() {
     tick(&mut fx).unwrap();
     assert!(!fx.world.translated_bones.contains_key(&SIM));
 }
+
+/// The scale person `SIM`'s body node holds, as bits; `None` for the
+/// identity.
+fn body_scale_bits(fx: &Fixture) -> Option<u32> {
+    fx.world.body_scale(SIM).map(F32::to_bits)
+}
+
+/// Sets person `SIM`'s body-scale word (word 85, in hundredths).
+fn set_body_word(fx: &mut Fixture, word: i16) {
+    fx.sim_mut().person.as_mut().unwrap().data[85] = word;
+}
+
+#[test]
+fn the_person_tick_samples_the_body_scale_on_every_tenth_tick() {
+    // 0x45ccb1..0x45ccbb: the tick divides its count by 10 and samples
+    // word 85 only with no remainder.
+    let mut fx = standing();
+    set_body_word(&mut fx, 200);
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), Some(0x4000_0000));
+    set_body_word(&mut fx, 150);
+    for _ in 1..10 {
+        tick(&mut fx).unwrap();
+        assert_eq!(
+            body_scale_bits(&fx),
+            Some(0x4000_0000),
+            "{}",
+            fx.world.ticks
+        );
+    }
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), Some(0x3fc0_0000));
+    // Word 100 is 1.0, which 0x5a0932 makes the identity.
+    set_body_word(&mut fx, 100);
+    fx.world.ticks = 20;
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), None);
+    // A negative tick with no remainder samples too (a signed `idiv`).
+    set_body_word(&mut fx, 300);
+    fx.world.ticks = (-30i32).cast_unsigned();
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), Some(0x4040_0000));
+}
+
+#[test]
+fn object_word_34_holds_the_body_scale() {
+    // 0x45cca8: with object data word 34 set, the tick does not sample.
+    let mut fx = standing();
+    set_body_word(&mut fx, 200);
+    fx.sim_mut().data[34] = 1;
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), None);
+    // Once it is clear again, the next tenth tick samples.
+    fx.sim_mut().data[34] = 0;
+    fx.world.ticks = 10;
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), Some(0x4000_0000));
+}
+
+#[test]
+fn a_body_scale_out_of_range_keeps_the_last_sample() {
+    // 0x45ccbd..0x45cce7: a product not above 0.4 and below 10 leaves the
+    // node's scale as the last sample left it, whatever it is.
+    let mut fx = standing();
+    set_body_word(&mut fx, 41);
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), Some(0x3ed1_eb85));
+    for (ticks, word) in [(10, 0), (20, 40), (30, 1000), (40, -100), (50, i16::MAX)] {
+        set_body_word(&mut fx, word);
+        fx.world.ticks = ticks;
+        tick(&mut fx).unwrap();
+        assert_eq!(body_scale_bits(&fx), Some(0x3ed1_eb85), "word {word}");
+    }
+    // A person who never had a sample in range stays at the identity.
+    let mut fx = standing();
+    set_body_word(&mut fx, 0);
+    tick(&mut fx).unwrap();
+    assert_eq!(body_scale_bits(&fx), None);
+}
+
+#[test]
+fn the_body_scale_travels_with_a_copy_and_a_snapshot_of_the_lot() {
+    let mut fx = standing();
+    set_body_word(&mut fx, 250);
+    tick(&mut fx).unwrap();
+    let scale = body_scale_bits(&fx);
+    assert_eq!(scale, Some(0x4020_0000));
+    // An in-process copy (rollback, capture) and the snapshot both carry
+    // the sampled scale, which word 85 alone would not give back until the
+    // next tenth tick.
+    let copy = fx.world.clone();
+    assert_eq!(copy.body_scale(SIM).map(F32::to_bits), scale);
+    let decoded = sims_sim::World::decode_snapshot(&fx.world.encode_snapshot()).unwrap();
+    assert_eq!(decoded.body_scale(SIM).map(F32::to_bits), scale);
+    assert_eq!(decoded.body_scales, fx.world.body_scales);
+}

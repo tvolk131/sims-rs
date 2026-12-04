@@ -218,7 +218,12 @@ mod tests {
         assert_eq!(view_bounds(40, 1), [24, 63, 0, 39]);
         assert_eq!(view_bounds(40, 2), [24, 63, 24, 63]);
         assert_eq!(view_bounds(40, 3), [0, 39, 24, 63]);
-        for size in [64, 40, 3] {
+        // A resize sets them from the new size (0x477f88..0x478114): a lot
+        // shrunk to 52 tiles and seen at rotation 1 keeps x 12 to 63 and
+        // y 0 to 51, and grown back to 64 the whole grid.
+        assert_eq!(view_bounds(52, 1), [12, 63, 0, 51]);
+        assert_eq!(view_bounds(52, 3), [0, 51, 12, 63]);
+        for size in [64, 52, 40, 4, 3] {
             for rotation in 0..4 {
                 let [min_x, max_x, min_y, max_y] = view_bounds(size, rotation);
                 for x in -1..=64 {

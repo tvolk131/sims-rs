@@ -92,6 +92,66 @@ fn a_world_snapshot_payload_keeps_its_pending_refreshes() {
 }
 
 #[test]
+fn a_snapshot_carries_the_body_scales_and_a_world_without_them_encodes_as_before() {
+    let mut world = crate::speed::tests::one_person();
+    world.animators.insert(5, crate::animator::LOADED);
+    let unscaled = world.encode_snapshot();
+    let scale = crate::body_scale::body_scale(41).unwrap();
+    world.body_scales.insert(5, scale);
+    // Runtime state: neither the canonical encoding nor the hash holds it.
+    let mut plain = world.clone();
+    plain.body_scales.clear();
+    assert_eq!(world.encode(), plain.encode());
+    assert_eq!(world.hash(), plain.hash());
+    // A snapshot of a world with no scaled body has no part for them.
+    assert_eq!(plain.encode_snapshot(), unscaled);
+    let payload = world.encode_snapshot();
+    assert!(payload.starts_with(&unscaled));
+    assert!(payload.len() > unscaled.len());
+    let back = World::decode_snapshot(&payload).unwrap();
+    assert_eq!(back.body_scales, world.body_scales);
+    assert_eq!(
+        back.body_scale(5).map(sims_core::F32::to_bits),
+        Some(scale.to_bits())
+    );
+    assert_eq!(back.encode_snapshot(), payload);
+    // A clone (the tick's rollback, a captured lot) carries it too.
+    assert_eq!(world.clone().body_scales, world.body_scales);
+    // A load reads the canonical encoding: every body at the identity.
+    assert!(World::decode(&payload).unwrap().body_scales.is_empty());
+    // An empty part, an identity scale, one no sample stores (0, 0.4,
+    // 10) and one for an object that is not a person on the lot are never
+    // written, so they are refused, and so are bytes after the scales.
+    let f = sims_core::F32::from_f32;
+    for scales in [
+        BTreeMap::new(),
+        BTreeMap::from([(5u16, f(1.0))]),
+        BTreeMap::from([(5u16, f(0.0))]),
+        BTreeMap::from([(5u16, f(0.4))]),
+        BTreeMap::from([(5u16, f(10.0))]),
+        BTreeMap::from([(5u16, f(-2.0))]),
+        BTreeMap::from([(5u16, scale), (6, scale)]),
+    ] {
+        let mut bad = unscaled.clone();
+        bad.extend(postcard::to_allocvec(&scales).unwrap());
+        assert!(World::decode_snapshot(&bad).is_err(), "{scales:?}");
+    }
+    // A repeated ID is refused, not read as its last scale: the map's
+    // own bytes with person 5 written twice, the first time at 0.
+    let mut repeated = unscaled.clone();
+    repeated.extend(postcard::to_allocvec(&vec![(5u16, f(0.0)), (5u16, scale)]).unwrap());
+    assert!(World::decode_snapshot(&repeated).is_err());
+    // A repeated ID is refused, not read as its last scale: the map's
+    // own bytes with person 5 written twice, the first time at 0.
+    let mut repeated = unscaled.clone();
+    repeated.extend(postcard::to_allocvec(&vec![(5u16, f(0.0)), (5u16, scale)]).unwrap());
+    assert!(World::decode_snapshot(&repeated).is_err());
+    let mut longer = payload.clone();
+    longer.push(0);
+    assert!(World::decode_snapshot(&longer).is_err());
+}
+
+#[test]
 fn scratch_ptrs_serialize_bit_matches_btreeset_postcard_bytes() {
     let mut ptrs = ScratchPtrs::new();
     let mut s_set = BTreeSet::new();

@@ -5,13 +5,6 @@ use super::*;
 /// The bits of the unscaled body's drawn scale, 1.0.
 const ONE: u32 = 0x3f80_0000;
 
-/// Person data whose body-scale word (85) is `word`.
-fn body_scale_data(word: i16) -> Vec<i16> {
-    let mut data = vec![0; 256];
-    data[crate::person::BODY_SCALE] = word;
-    data
-}
-
 #[test]
 fn body_cache_key_invalidates_on_authoritative_outfit_changes_and_fallback_transitions() {
     let slot = |suit: &str, texture: &str, has_head: Option<bool>| sims_sim::BoundSlot {
@@ -149,9 +142,11 @@ fn pose_cache_key_and_terrain_height_follow_animator_offset() {
     let key =
         PoseCacheKey::from_state(&animator, placed_zero, ground_zero.to_bits(), ONE, None, "");
     assert!(key.matches(&animator, placed_zero, ground_zero.to_bits(), ONE, None, ""));
-    // A body scale (person data word 85) the parts are skinned at is part
-    // of the key: a new one skins them again.
-    let half = crate::person::drawn_body_scale(&body_scale_data(50)).to_bits();
+    // A body scale (the one the person's tick takes from word 85) the
+    // parts are skinned at is part of the key: a new one skins them again.
+    let half = crate::person::body_scale(50)
+        .expect("word 50 applies")
+        .to_bits();
     assert!(!key.matches(
         &animator,
         placed_zero,

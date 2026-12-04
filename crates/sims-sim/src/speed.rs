@@ -194,7 +194,7 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -222,7 +222,8 @@ mod tests {
 
     /// A world whose registry lists one person, object 5, who holds the
     /// speed, with the speed at normal and global 18 at -1.
-    fn one_person() -> World {
+    /// A lot with one person, object 5, and the speed at normal.
+    pub(crate) fn one_person() -> World {
         use sims_formats::saved_objects::{Interaction, Person};
         let idle = Interaction {
             join: 0,
