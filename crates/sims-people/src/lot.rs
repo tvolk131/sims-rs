@@ -161,6 +161,7 @@ mod cast;
 mod drawing;
 mod keys;
 mod parts;
+mod portrait;
 mod posing;
 mod room_lamps;
 #[cfg(test)]
@@ -173,6 +174,7 @@ use keys::{CachedPose, Key, PoseCacheKey};
 use parts::{
     censored, draw_person_part, hidden, person_attach, person_shown, project_lot_vertex, tile_shown,
 };
+pub use portrait::{REL_ICON_FACE, relationship_sitter};
 use posing::placed_in_lot_bounds;
 use room_lamps::LitLamps;
 pub use room_lamps::{lamp_strength, lamps};
