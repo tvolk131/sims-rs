@@ -25,6 +25,9 @@ pub(super) const POLISH_RANGE_LOOP_BUILDS: usize = 16;
 /// Builds [`Model::final_else_ifs`] may spend halving each of its passes when the
 /// `else if`s it writes do not all build the same.
 pub(super) const POLISH_ELSE_IF_BUILDS: usize = 16;
+/// Builds [`Model::final_gated_fixes`] may spend halving each of its passes when the fixes
+/// it writes do not all build the same.
+pub(super) const POLISH_FINAL_GATED_BUILDS: usize = 16;
 
 /// The most builds [`Model::polish`] may take to find the cells and flag operations it can
 /// write by name with the same bytes.

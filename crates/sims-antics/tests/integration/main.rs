@@ -46,6 +46,7 @@ mod v2_23_ergonomics;
 mod v2_24_value_random;
 mod v2_25_for_loop_inversion;
 mod v2_26_lint_cleanup_and_slots;
+mod v2_27_pack_bcon_by_number;
 mod v2_2_bitflags_and_return_error;
 mod v2_2_lift_polish;
 mod v2_2_lint_polish;

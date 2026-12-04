@@ -258,6 +258,10 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let text = model.final_gated_fixes(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let text = model.unread_bcon_entries(text, &recompiled);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));

@@ -192,6 +192,76 @@ impl Model {
         )
     }
 
+    /// The final `text` with the gated findings the lift's own spellers leave to the passes
+    /// after them written as the lint asks, kept where the object builds `recompiled`'s bytes:
+    /// - `collapsible_guard_chain` and `prefer_if_let`, whose shapes a pass after
+    ///   [`Model::polish`] may make (a range loop, a flipped negation), as the lint proves them
+    ///   ([`crate::v2::lint::lint_v2_late_gated`]);
+    /// - `separate_let_init`, whose fix the lint calls maybe-incorrect where it cannot tell the
+    ///   value builds the same either way: the build here tells;
+    /// - `collapsible_if_chain`, which has no fix of its own: [`match_spellings`] writes the
+    ///   chain as the `match` the lint asks for.
+    ///
+    /// It runs after every pass that changes statements, so the lint finds none of them left
+    /// that a build here proved within its budget.
+    pub(super) fn final_gated_fixes(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::{
+            Applicability, COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, SEPARATE_LET_INIT,
+        };
+        let mut text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_late_gated(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        [COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, SEPARATE_LET_INIT]
+                            .contains(&d.rule)
+                    })
+                    .map(|mut d| {
+                        // The build below decides what the lint could not.
+                        if d.rule == SEPARATE_LET_INIT
+                            && let Some(fix) = d.fix.as_mut()
+                        {
+                            fix.applicability = Applicability::MachineApplicable;
+                        }
+                        d
+                    })
+                    .collect()
+            },
+            2,
+            POLISH_FINAL_GATED_BUILDS,
+        );
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
+        // `match_spellings` reads the canonical layout, which the passes before it (an
+        // `else { if .. }` written `else if`) do not keep; the lift's output gets it anyway.
+        if let Ok(formatted) = format_v2_source(&text) {
+            text = formatted;
+        }
+        let mut refused = BTreeSet::new();
+        for _ in 0..MATCH_SPELLING_PASSES {
+            let chains = match_spellings(&text, &refused);
+            if chains.is_empty() || crate::v2::trial_exhausted() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |c: &[Rewrite]| same(&apply_rewrites(&base, c));
+            // Only a chain that failed on its own is refused: one the budget left untried
+            // is tried again on the next pass.
+            let (kept, rejected) = keep_joint_tracked(&chains, &ok, POLISH_FINAL_GATED_BUILDS);
+            let mut added_refused = false;
+            for c in &rejected {
+                added_refused |= refused.insert(text[c.range.clone()].to_owned());
+            }
+            if kept.is_empty() && !added_refused {
+                break;
+            }
+            text = apply_rewrites(&text, &kept);
+        }
+        text
+    }
+
     /// The final `text` with each BCON entry no tree of the file reads, among those the lift
     /// named itself (`eN` for entry `N`, which has no usable TRCN or STR# label:
     /// [`bcon_entries`]), named `_eN`: the slot is
