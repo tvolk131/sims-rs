@@ -7,6 +7,8 @@ use sims_audio::player::{BLOCK, NoSources, Player, RATE};
 use sims_audio::{Pcm, SoundEvent};
 use std::collections::BTreeMap;
 
+use crate::common::{constant, handle_play};
+
 /// A module with no routine to speak of and the events the ambience
 /// needs.
 fn module() -> Module {
@@ -78,14 +80,7 @@ fn header(rows: i64, cols: i64, min: i64, max: i64, half: i64) -> [i64; 14] {
 fn samples() -> BTreeMap<String, Pcm> {
     let mut map = BTreeMap::new();
     for (name, value) in [("amb\\a.xa", 1000), ("amb\\b.xa", 100)] {
-        map.insert(
-            name.to_owned(),
-            Pcm {
-                rate: RATE,
-                channels: 1,
-                samples: vec![value; 1000],
-            },
-        );
+        map.insert(name.to_owned(), constant(value, 1000));
     }
     map
 }
@@ -99,13 +94,7 @@ fn player(scores: &[(u32, Score)]) -> Player<BTreeMap<String, Pcm>> {
 }
 
 fn event(player: &mut Player<BTreeMap<String, Pcm>>, name: &str) {
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: name.into(),
-        },
-        &NoSources,
-    );
+    handle_play(player, 0, name, &NoSources);
 }
 
 /// The frames (stereo pairs) from `from` on where either channel is not

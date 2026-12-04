@@ -2,12 +2,12 @@
 //! header, 0x475f57 from version 6 and 0x47603d before it.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use sims_formats::behavior::{Interaction, InteractionTable};
-use sims_formats::far;
 use sims_formats::iff::Iff;
+
+use crate::common::walk_install;
 
 /// Bytes in the little-endian order the tables use.
 #[derive(Default)]
@@ -320,42 +320,13 @@ fn install_tables(root: &Path) -> Vec<(String, Vec<u8>)> {
             out.push((format!("{label} #{}", chunk.id), iff.data(chunk).to_vec()));
         }
     }
-    // The listing is sorted before use.
-    #[allow(clippy::disallowed_methods)]
-    fn walk(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                walk(&path, out);
-                continue;
-            }
-            let name = path.to_string_lossy().to_lowercase();
-            if name.ends_with(".iff") {
-                chunks(&name, fs::read(&path).unwrap(), out);
-            } else if name.ends_with(".far") {
-                let bytes = fs::read(&path).unwrap();
-                let len = bytes.len() as u64;
-                let Ok(offset) = far::manifest_offset(&bytes, len) else {
-                    continue;
-                };
-                let directory = far::directory(&bytes[offset as usize..], len).unwrap();
-                for entry in directory {
-                    if !entry.within_payload(offset) {
-                        continue;
-                    }
-                    let start = entry.offset as usize;
-                    let member = bytes[start..start + entry.stored_size as usize].to_vec();
-                    chunks(&format!("{name}:{}", entry.name), member, out);
-                }
-            }
-        }
-    }
     let mut out = Vec::new();
-    walk(root, &mut out);
+    walk_install(
+        root,
+        &|name| name.ends_with(".iff"),
+        &|_| true,
+        &mut |label, bytes| chunks(label, bytes, &mut out),
+    );
     out
 }
 

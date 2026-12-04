@@ -183,37 +183,7 @@ impl UiGraphics {
     /// matching [`crate::install::resolve`], caching each visited directory's
     /// sorted listing on demand.
     fn resolve_cached(&self, relative: &str) -> Result<Option<PathBuf>> {
-        let mut path = self.ui_root.clone();
-        for component in relative.split('/').filter(|c| !c.is_empty()) {
-            if component == "." || component == ".." {
-                path.push(component);
-                path.symlink_metadata().map_err(|e| Error::io(&path, e))?;
-                continue;
-            }
-            if !crate::install::is_directory(&path)? {
-                return Ok(None);
-            }
-            let entries = self.cached_entries(&path)?;
-            let name = |p: &PathBuf| {
-                p.file_name()
-                    .unwrap_or_default()
-                    .as_encoded_bytes()
-                    .to_vec()
-            };
-            let found = entries
-                .iter()
-                .find(|p| name(p) == component.as_bytes())
-                .or_else(|| {
-                    entries
-                        .iter()
-                        .find(|p| name(p).eq_ignore_ascii_case(component.as_bytes()))
-                });
-            match found {
-                Some(next) => path = next.clone(),
-                None => return Ok(None),
-            }
-        }
-        Ok(Some(path))
+        crate::install::resolve_with(&self.ui_root, relative, |dir| self.cached_entries(dir))
     }
 
     /// Reads a file by its path below `UIGraphics`.

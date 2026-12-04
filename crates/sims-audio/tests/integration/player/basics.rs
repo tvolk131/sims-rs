@@ -41,14 +41,7 @@ fn samples_play_at_the_pitch_rate_whatever_their_own() {
 #[test]
 fn notes_sum_and_clamp() {
     let mut map = samples();
-    map.insert(
-        "one.xa".into(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![30000; 4],
-        },
-    );
+    map.insert("one.xa".into(), constant(30000, 4));
     // Two tracks: a second play of one track that runs starts nothing.
     let generic: &[u8] = &[2, 5, WAIT_SAMP, END];
     let mut player = Player::new(vec![module(&[generic, generic], 1)], map, 1);

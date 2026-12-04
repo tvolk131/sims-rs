@@ -218,13 +218,7 @@ fn end_after_note_off_kills_immediately_and_end_at_eof_faults() {
     play(&mut player, "e0");
     player.render(TIMER_FRAMES, &probe);
     assert!(player.is_idle());
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "e2".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 8, "e2", &probe);
     player.render(TIMER_FRAMES, &probe);
     assert_eq!(*probe.asked.borrow(), [(8, 0)]);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
@@ -286,13 +280,7 @@ fn pause_and_stop_object_leave_idle_kind_53_voice_playing() {
     play_on(&mut player, 9, &lot);
     player.render(TIMER_FRAMES, &lot);
     assert!(player.is_idle());
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "seq".into(),
-        },
-        &lot,
-    );
+    handle_play(&mut player, 9, "seq", &lot);
     assert_eq!(player.render(2, &lot), [10_000, 10_000]);
     player.handle(&SoundEvent::StopObject { object: 9 }, &lot);
     assert_eq!(player.render(2, &lot), [10_000, 10_000]);
@@ -341,31 +329,13 @@ fn muted_play_trk_writes_source_through_the_started_track_s_target() {
         lot: on_lot(&[(8, 400)]),
         asked: Default::default(),
     };
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "e1".into(),
-        },
-        &probe,
-    );
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "e0".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 8, "e1", &probe);
+    handle_play(&mut player, 8, "e0", &probe);
     player.render(TIMER_FRAMES, &probe);
     // Mute group 1 so track 10's start returns early at 0x57d9a5 keeping
     // target = 11, then track 12 runs `play_trk 10` with SOURCE = 77.
     player.set_group_volume(1, 0);
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "e2".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 8, "e2", &probe);
     player.render(20 * TIMER_FRAMES, &probe);
     assert_eq!(*probe.asked.borrow(), [(8, 77)]);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
@@ -435,13 +405,7 @@ fn routed_volume_write_to_idle_kind_53_voice_updates_level_immediately() {
     let lot = on_lot(&[(9, 400)]);
     play_on(&mut player, 9, &lot);
     player.render(TIMER_FRAMES, &lot);
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "seq".into(),
-        },
-        &lot,
-    );
+    handle_play(&mut player, 9, "seq", &lot);
     assert_eq!(player.render(TIMER_FRAMES, &lot)[0], 10_000);
 
     // Track 11 silences the idle voice on block 0 of its run.
@@ -492,22 +456,10 @@ fn muted_play_trk_writes_source_to_stopped_track_and_spares_idle_voice() {
     };
     // Start an idle kind-53 voice on stopped track 10 while group 1 is unmuted,
     // then mute group 1 before track 11 runs `play_trk 10`.
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "seq".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 8, "seq", &probe);
     assert_eq!(player.render(TIMER_FRAMES, &probe)[0], 10_000);
     player.set_group_volume(1, 0);
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "e1".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 8, "e1", &probe);
     let out = player.render(2 * TIMER_FRAMES, &probe);
     assert_eq!(out[out.len() - 1], 10_000);
     // Both `arg1` (0) and `SOURCE` (77) are read through `target = 10`.
@@ -600,13 +552,7 @@ fn kill_paths_preserve_locals_clear_patch_and_kind_53_persists_patch() {
     play_on(&mut pa, 9, &probe_a.lot);
     pa.render(TIMER_FRAMES, &probe_a);
     pa.handle(&SoundEvent::StopObject { object: 9 }, &probe_a);
-    pa.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "e2".into(),
-        },
-        &probe_a,
-    );
+    handle_play(&mut pa, 9, "e2", &probe_a);
     pa.render(2 * TIMER_FRAMES, &probe_a);
     assert_eq!(*probe_a.asked.borrow(), [(9, 77), (9, 0)]);
     assert!(pa.faults.is_empty(), "{:?}", pa.faults);
@@ -619,21 +565,9 @@ fn kill_paths_preserve_locals_clear_patch_and_kind_53_persists_patch() {
     let mut pb = make_player();
     play_on(&mut pb, 9, &probe_b.lot);
     pb.render(TIMER_FRAMES, &probe_b);
-    pb.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "e1".into(),
-        },
-        &probe_b,
-    );
+    handle_play(&mut pb, 9, "e1", &probe_b);
     pb.render(TIMER_FRAMES, &probe_b);
-    pb.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "e2".into(),
-        },
-        &probe_b,
-    );
+    handle_play(&mut pb, 9, "e2", &probe_b);
     pb.render(2 * TIMER_FRAMES, &probe_b);
     assert_eq!(*probe_b.asked.borrow(), [(9, 77), (9, 0)]);
     assert!(pb.faults.is_empty(), "{:?}", pb.faults);
@@ -648,34 +582,16 @@ fn kill_paths_preserve_locals_clear_patch_and_kind_53_persists_patch() {
     pc.render(TIMER_FRAMES, &probe_c);
     pc.handle(&SoundEvent::StopAll, &probe_c);
     pc.handle(&SoundEvent::StopAll, &probe_c); // second StopAll keeps saved bank
-    pc.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "e2".into(),
-        },
-        &probe_c,
-    );
+    handle_play(&mut pc, 9, "e2", &probe_c);
     pc.render(2 * TIMER_FRAMES, &probe_c);
     assert_eq!(*probe_c.asked.borrow(), [(9, 77), (9, 0)]);
 
     // Case D: kind 53 writes PATCH=2 to the stopped bank and keeps it after playback ends
-    pc.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "seq".into(),
-        },
-        &probe_c,
-    );
+    handle_play(&mut pc, 9, "seq", &probe_c);
     pc.render_until_idle(RATE as usize, &probe_c);
     assert!(pc.is_idle());
     probe_c.asked.borrow_mut().clear();
-    pc.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "e2".into(),
-        },
-        &probe_c,
-    );
+    handle_play(&mut pc, 9, "e2", &probe_c);
     pc.render(2 * TIMER_FRAMES, &probe_c);
     assert_eq!(*probe_c.asked.borrow(), [(9, 77), (9, 2)]);
     assert!(pc.faults.is_empty(), "{:?}", pc.faults);
@@ -719,13 +635,7 @@ fn patch_write_stops_idle_kind_53_voice_and_is3d_does_not_refresh_muted_idle_voi
     let module = Module::parse("test", &hit, b"v1 5\n", hot.as_bytes()).unwrap();
     let mut player = Player::new(vec![module], long_sample("two.xa"), 1);
     let lot = on_lot(&[(9, 400)]);
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "seq".into(),
-        },
-        &lot,
-    );
+    handle_play(&mut player, 9, "seq", &lot);
     assert_eq!(player.render(TIMER_FRAMES, &lot)[0], 10_000);
     player.set_group_volume(1, 0);
     // Writing Is3d (26) leaves the idle voice audible.
@@ -785,13 +695,7 @@ fn camera_places_silent_instance_and_killed_hold_does_not_gate_idle_voice() {
     player.render(TIMER_FRAMES, &center);
     assert!(player.is_idle());
     player.camera_moved(0, u32::MAX, &right);
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "seq10".into(),
-        },
-        &right,
-    );
+    handle_play(&mut player, 9, "seq10", &right);
     let stereo = player.render_stereo(TIMER_FRAMES, &right);
     let [left_s, right_s] = [stereo[0], stereo[1]];
     assert!(
@@ -829,13 +733,7 @@ fn camera_places_silent_instance_and_killed_hold_does_not_gate_idle_voice() {
     p2.handle(&SoundEvent::Pause, &NoSources);
     play(&mut p2, "e1"); // kill_trk 11 while track 11 is held
     p2.render(TIMER_FRAMES, &NoSources);
-    p2.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "seq11".into(),
-        },
-        &center,
-    );
+    handle_play(&mut p2, 9, "seq11", &center);
     assert_eq!(p2.render(TIMER_FRAMES, &center)[0], 10_000);
     assert!(p2.faults.is_empty(), "{:?}", p2.faults);
 }
@@ -855,13 +753,7 @@ fn routed_main_duckpri_on_stopped_track_updates_global() {
     let mut player = Player::new(vec![module(&[&writer, &[END], reader], 1)], samples(), 1);
     play_on(&mut player, 8, &probe.lot);
     player.render(TIMER_FRAMES, &probe);
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "e2".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 8, "e2", &probe);
     player.render(TIMER_FRAMES, &probe);
     assert_eq!(*probe.asked.borrow(), [(8, 100)]);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
@@ -887,13 +779,7 @@ fn patch_write_on_running_track_tears_down_note_so_end_kills_without_run_on() {
     let out = player.render(TIMER_FRAMES, &probe);
     assert!(out.iter().all(|&s| s == 0), "{out:?}");
     assert!(player.is_idle());
-    player.handle(
-        &SoundEvent::Play {
-            object: 8,
-            name: "e1".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 8, "e1", &probe);
     player.render(TIMER_FRAMES, &probe);
     assert_eq!(*probe.asked.borrow(), [(8, 0)]);
     assert!(player.faults.is_empty(), "{:?}", player.faults);

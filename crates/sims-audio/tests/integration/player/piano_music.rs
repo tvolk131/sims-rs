@@ -23,13 +23,7 @@ fn the_piano_plays_where_its_object_is_and_sets_the_skill() {
     // Object 9 is placed with the piano's `Spl` (20): 464 at 527. The
     // skill (its field 5, asked at once) starts the skill track, whose
     // levels are its (0) second and third arguments.
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "piano".into(),
-        },
-        &room,
-    );
+    handle_play(&mut player, 9, "piano", &room);
     assert_eq!(asked(), [(9, 5)]);
     player.render(TIMER_FRAMES, &room);
     assert_eq!(asked(), [(9, 464), (9, 527), (42, 0), (42, 0)]);
@@ -37,13 +31,7 @@ fn the_piano_plays_where_its_object_is_and_sets_the_skill() {
     // starts no second piano: its arguments become 8 and the event's
     // levels, but its `extvol` and `pan` stay. The skill track ended, so
     // it starts anew.
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "unplaced".into(),
-        },
-        &room,
-    );
+    handle_play(&mut player, 0, "unplaced", &room);
     assert_eq!(asked(), [(8, 5)]);
     player.render(TIMER_FRAMES, &room);
     assert_eq!(asked(), [(8, 464), (8, 527), (42, 0), (42, 0)]);
@@ -74,13 +62,7 @@ fn a_piano_whose_number_is_a_patch_still_starts_the_skill_track() {
         asked.sort();
         asked
     };
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "piano".into(),
-        },
-        &room,
-    );
+    handle_play(&mut player, 9, "piano", &room);
     assert_eq!(asked(), [(9, 5)]);
     player.render(TIMER_FRAMES, &room);
     assert_eq!(asked(), [(42, 0), (42, 0)]);
@@ -175,13 +157,7 @@ fn the_piano_asks_the_skill_even_with_no_skill_track() {
     let module = module_of_tracks(&[(PIANO, &[END])], "piano=43,0\n");
     let mut player = Player::new(vec![module], samples(), 1);
     let room = PianoRoom::default();
-    player.handle(
-        &SoundEvent::Play {
-            object: 9,
-            name: "piano".into(),
-        },
-        &room,
-    );
+    handle_play(&mut player, 9, "piano", &room);
     assert_eq!(room.0.take(), [(9, 5)]);
     assert!(player.faults.is_empty(), "{:?}", player.faults);
 }

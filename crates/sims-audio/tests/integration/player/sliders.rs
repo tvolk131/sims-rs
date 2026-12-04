@@ -48,22 +48,8 @@ fn kinds_37_38_39_map_slider_steps_to_groups_and_ambience() {
     )
     .unwrap();
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
-    map.insert(
-        "dir\\amb.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
+    map.insert("dir\\amb.xa".to_owned(), constant(4000, RATE as usize));
     let mut player = Player::new(vec![module], map, 1);
     assert!(player.add_score(0, &score, "dir"));
 
@@ -206,14 +192,7 @@ fn kind_37_reruns_day_night_loop_and_restarts_after_mute() {
     );
     let module = Module::parse("test", &hit, b"v1 5\n", hot.as_bytes()).unwrap();
     let mut map = BTreeMap::new();
-    map.insert(
-        "one.xa".to_owned(),
-        Pcm {
-            rate: RATE,
-            channels: 1,
-            samples: vec![4000; RATE as usize],
-        },
-    );
+    map.insert("one.xa".to_owned(), constant(4000, RATE as usize));
     let mut player = Player::new(vec![module], map, 1);
 
     let snap = |hour: i32| {
@@ -229,13 +208,7 @@ fn kind_37_reruns_day_night_loop_and_restarts_after_mute() {
     // NITE_LOOP, `start` returns early on group 1 volume 0, and
     // `0x574a1e..0x574a5e` still writes the stopped fade setup (FADE_ON=0).
     for name in ["fx0", "m3", "m0"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &night,
-        );
+        handle_play(&mut player, 0, name, &night);
     }
     // `m3`/`m0` report missing music tracks (517, 2957, 519) in this
     // minimal module; clear those so later assertions catch any new faults.
@@ -250,13 +223,7 @@ fn kind_37_reruns_day_night_loop_and_restarts_after_mute() {
         lot: on_lot(&[(8, 400)]),
         asked: Default::default(),
     };
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "inspect".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 0, "inspect", &probe);
     player.render(TIMER_FRAMES, &probe);
     assert_eq!(
         *probe.asked.borrow(),
@@ -265,13 +232,7 @@ fn kind_37_reruns_day_night_loop_and_restarts_after_mute() {
 
     // Kinds 38 and 39 do NOT run 0x574978.
     for name in ["mus5", "vox5"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &night,
-        );
+        handle_play(&mut player, 0, name, &night);
     }
     assert!(
         player
@@ -283,13 +244,7 @@ fn kind_37_reruns_day_night_loop_and_restarts_after_mute() {
     // Raising the effects slider via kind 37 (step 5 -> 690) with NO
     // `camera_moved` runs 0x574978, starts `nite_loop`, and fades `extvol`
     // up to 690 (at group 1 volume 690).
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "fx5".into(),
-        },
-        &night,
-    );
+    handle_play(&mut player, 0, "fx5", &night);
     let out = player.render_stereo(TIMER_FRAMES * 4, &night);
     let expected = levels(&Inputs {
         vol: 1024,
@@ -308,13 +263,7 @@ fn kind_37_reruns_day_night_loop_and_restarts_after_mute() {
 
     // When the hour is daytime, kind 37 runs 0x574978 and fades `nite_loop`
     // out even without a camera move.
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "fx8".into(),
-        },
-        &day,
-    );
+    handle_play(&mut player, 0, "fx8", &day);
     let _ = player.render_stereo(TIMER_FRAMES * 16, &day);
     assert!(
         player
@@ -327,13 +276,7 @@ fn kind_37_reruns_day_night_loop_and_restarts_after_mute() {
     // Inactive sound: kind 37 still updates slider step / group volume, and
     // 0x574978 takes the stop branch instead of starting `nite_loop`.
     player.set_active(false, &night);
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "fx5".into(),
-        },
-        &night,
-    );
+    handle_play(&mut player, 0, "fx5", &night);
     assert_eq!(player.fx_volume_step(), 5);
     assert!(
         player
@@ -383,25 +326,13 @@ fn day_night_fade_target_reads_fx_slider_step_not_raw_group_volume() {
     // track still receives FADE_DEST = 1024.
     player.set_group_volume(1, 0);
     for name in ["m3", "m0"] {
-        player.handle(
-            &SoundEvent::Play {
-                object: 0,
-                name: name.into(),
-            },
-            &night,
-        );
+        handle_play(&mut player, 0, name, &night);
     }
     let probe = Probe {
         lot: on_lot(&[(8, 400)]),
         asked: Default::default(),
     };
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "inspect".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 0, "inspect", &probe);
     player.render(TIMER_FRAMES, &probe);
     assert_eq!(*probe.asked.borrow(), [(0, 1024)]);
 
@@ -409,13 +340,7 @@ fn day_night_fade_target_reads_fx_slider_step_not_raw_group_volume() {
     player.set_group_volume(1, 512);
     player.camera_moved(0, 22, &night);
     probe.asked.borrow_mut().clear();
-    player.handle(
-        &SoundEvent::Play {
-            object: 0,
-            name: "inspect".into(),
-        },
-        &probe,
-    );
+    handle_play(&mut player, 0, "inspect", &probe);
     player.render(TIMER_FRAMES, &probe);
     assert_eq!(*probe.asked.borrow(), [(0, 1024)]);
 }
