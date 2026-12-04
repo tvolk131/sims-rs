@@ -105,6 +105,13 @@ fn wallpaper_face_room_id(world: &World, walls_data: &[u8], face: WallFace, leve
 /// Collects every wall face bordering `room_id` on `level` for Shift room-fill
 /// wallpaper (`0x48a933`, `0x48ab9c..0x48ac42`).
 pub fn room_wallpaper_faces(world: &World, room_id: i16, level: u8) -> Vec<WallFace> {
+    room_faces(world, room_id, level, false)
+}
+
+/// [`room_wallpaper_faces`] with the placement bypass `bypass`, under which
+/// a locked tile's faces are filled too (Shift fill's validator `0x4936d2`
+/// calls `0x4887a4` at `0x49374d`).
+pub(super) fn room_faces(world: &World, room_id: i16, level: u8, bypass: bool) -> Vec<WallFace> {
     if !(1..=2).contains(&level) {
         return Vec::new();
     }
@@ -126,7 +133,7 @@ pub fn room_wallpaper_faces(world: &World, room_id: i16, level: u8) -> Vec<WallF
         }
         let x = usize::from(tx);
         let y = usize::from(ty);
-        if !is_buildable_tile(world, x, y, level) {
+        if !buildable_tile(world, x, y, level, bypass) {
             continue;
         }
         let cell = ExpandedWall::get(&walls.data, active, x, y);
@@ -194,6 +201,22 @@ pub fn plan_wallpaper_edit(
     mode: WallpaperDragMode,
     prices: &BuildPrices,
 ) -> WallpaperPlan {
+    plan_wallpaper(world, faces, level, pattern_id, mode, prices, false)
+}
+
+/// [`plan_wallpaper_edit`] with the placement bypass `bypass`
+/// (`move_objects`, `0x6e4ad4`): the face lock of the Wallpaper tool's
+/// validator (`0x4936d2` → `0x4887a4` at `0x49374d`) passes under it; the
+/// face, pattern and style checks still run (`0x49377c..0x4937fb`).
+pub(super) fn plan_wallpaper(
+    world: &World,
+    faces: &[WallFace],
+    level: u8,
+    pattern_id: u16,
+    mode: WallpaperDragMode,
+    prices: &BuildPrices,
+    bypass: bool,
+) -> WallpaperPlan {
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = WallpaperPlan {
         level,
@@ -223,7 +246,7 @@ pub fn plan_wallpaper_edit(
             // walks every tile of the clicked face's room—including outdoor
             // room `0`—so Shift-clicking an exterior wall paints/strips all
             // exterior house faces on `level` (skipping fences and locked tiles).
-            room_wallpaper_faces(world, room_id, level)
+            room_faces(world, room_id, level, bypass)
         }
     } else {
         faces.to_vec()
@@ -241,7 +264,7 @@ pub fn plan_wallpaper_edit(
     for face in resolved {
         let x = usize::from(face.tile[0]);
         let y = usize::from(face.tile[1]);
-        if !is_buildable_tile(world, x, y, level) {
+        if !buildable_tile(world, x, y, level, bypass) {
             continue;
         }
         let Some(pidx) = face_pattern_index(face) else {

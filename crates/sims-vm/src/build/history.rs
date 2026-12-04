@@ -215,7 +215,12 @@ impl Interpreter<'_> {
                 net_cost,
             } => {
                 if !terrain_diffs_match_for_history(world, height_changes, grass_changes, false)
-                    || !terrain_changes_allowed(world, height_changes, grass_changes)
+                    || !terrain_changes_allowed(
+                        world,
+                        height_changes,
+                        grass_changes,
+                        self.move_objects,
+                    )
                 {
                     return Ok(false);
                 }
@@ -253,8 +258,13 @@ impl Interpreter<'_> {
                     height_changes,
                     grass_changes,
                     false,
-                ) || !water_changes_allowed(world, water_changes, height_changes, false)
-                {
+                ) || !water_changes_allowed(
+                    world,
+                    water_changes,
+                    height_changes,
+                    false,
+                    self.land_checks(),
+                ) {
                     return Ok(false);
                 }
                 let mut staged = world.clone();
@@ -291,7 +301,7 @@ impl Interpreter<'_> {
                     pool_changes,
                     *created_pool_array,
                     false,
-                ) || !pool_changes_allowed(world, pool_changes, false)
+                ) || !pool_changes_allowed(world, pool_changes, false, self.land_checks())
                 {
                     return Ok(false);
                 }
@@ -441,7 +451,12 @@ impl Interpreter<'_> {
                 net_cost,
             } => {
                 if !terrain_diffs_match_for_history(world, height_changes, grass_changes, true)
-                    || !terrain_changes_allowed(world, height_changes, grass_changes)
+                    || !terrain_changes_allowed(
+                        world,
+                        height_changes,
+                        grass_changes,
+                        self.move_objects,
+                    )
                 {
                     return Ok(false);
                 }
@@ -475,7 +490,13 @@ impl Interpreter<'_> {
                     *created_water_array,
                     true,
                 ) || !terrain_diffs_match_for_history(world, height_changes, grass_changes, true)
-                    || !water_changes_allowed(world, water_changes, height_changes, true)
+                    || !water_changes_allowed(
+                        world,
+                        water_changes,
+                        height_changes,
+                        true,
+                        self.land_checks(),
+                    )
                 {
                     return Ok(false);
                 }
@@ -513,7 +534,7 @@ impl Interpreter<'_> {
                     pool_changes,
                     *created_pool_array,
                     true,
-                ) || !pool_changes_allowed(world, pool_changes, true)
+                ) || !pool_changes_allowed(world, pool_changes, true, self.land_checks())
                 {
                     return Ok(false);
                 }

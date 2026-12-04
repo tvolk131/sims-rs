@@ -3,6 +3,15 @@
 use super::*;
 
 impl Interpreter<'_> {
+    /// The Pool and Water checks this interpreter's commits and Undo/Redo
+    /// run with: its placement bypass and its definitions.
+    pub(super) fn land_checks(&self) -> LandChecks<'_> {
+        LandChecks {
+            bypass: self.move_objects,
+            definitions: Some((self.catalog, self.program)),
+        }
+    }
+
     /// Commits a planned Terrain or Grass edit to `world`, rebuilding tile
     /// flags when terrain heights changed and charging Architecture category `7`.
     /// Staged transactionally so any fault leaves `world` untouched.
@@ -15,7 +24,12 @@ impl Interpreter<'_> {
             || !plan.affordable
             || (plan.net_cost > 0 && plan.net_cost > available_funds(world))
             || !terrain_diffs_match(world, &plan.height_changes, &plan.grass_changes, true)
-            || !terrain_changes_allowed(world, &plan.height_changes, &plan.grass_changes)
+            || !terrain_changes_allowed(
+                world,
+                &plan.height_changes,
+                &plan.grass_changes,
+                self.move_objects,
+            )
         {
             return Ok(None);
         }
@@ -59,7 +73,13 @@ impl Interpreter<'_> {
                 true,
             )
             || !terrain_diffs_match(world, &plan.height_changes, &plan.grass_changes, true)
-            || !water_changes_allowed(world, &plan.water_changes, &plan.height_changes, true)
+            || !water_changes_allowed(
+                world,
+                &plan.water_changes,
+                &plan.height_changes,
+                true,
+                self.land_checks(),
+            )
         {
             return Ok(None);
         }
@@ -112,7 +132,7 @@ impl Interpreter<'_> {
                 plan.created_pool_array,
                 true,
             )
-            || !pool_changes_allowed(world, &plan.pool_changes, true)
+            || !pool_changes_allowed(world, &plan.pool_changes, true, self.land_checks())
         {
             return Ok(None);
         }
@@ -177,6 +197,7 @@ where
         sounds: Some(&sounds),
         view_rotation: lot.view_rotation,
         view_centre: lot.view_centre,
+        move_objects: lot.placement_bypass(),
         ..Interpreter::new(&lot.program, &lot.catalog, Stream::Global)
     };
     let mut world = lot.world.clone();

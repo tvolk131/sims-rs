@@ -15,6 +15,34 @@ pub fn plan_floor_edit(
     prices: &BuildPrices,
     split_half: Option<u8>,
 ) -> FloorPlan {
+    plan_floor(
+        world,
+        [start_tile, end_tile],
+        level,
+        floor_id,
+        mode,
+        prices,
+        split_half,
+        false,
+    )
+}
+
+/// [`plan_floor_edit`] with the placement bypass `bypass` (`move_objects`,
+/// `0x6e4ad4`): every lock the Floor tool tests passes under it (the hover's
+/// `0x4886ed` and the tile worker's `0x488d4e` call `0x4887a4`, and
+/// `0x48918d` gates `CanLayFloor`'s own at `0x4891a1..0x4891ad`); the pool,
+/// flatness, support and object-flag checks still run.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_floor(
+    world: &World,
+    [start_tile, end_tile]: [[i32; 2]; 2],
+    level: u8,
+    floor_id: u16,
+    mode: FloorDragMode,
+    prices: &BuildPrices,
+    split_half: Option<u8>,
+    bypass: bool,
+) -> FloorPlan {
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = FloorPlan {
         level,
@@ -50,7 +78,7 @@ pub fn plan_floor_edit(
         let (Some(sx), Some(sy)) = (sx, sy) else {
             return empty;
         };
-        if !is_buildable_tile(world, sx, sy, level) {
+        if !buildable_tile(world, sx, sy, level, bypass) {
             return empty;
         }
         let clicked_idx = cell_index(sx, sy);
@@ -89,7 +117,7 @@ pub fn plan_floor_edit(
                 }
                 let x = usize::from(tx);
                 let y = usize::from(ty);
-                if !is_buildable_tile(world, x, y, level) {
+                if !buildable_tile(world, x, y, level, bypass) {
                     continue;
                 }
                 let segs = orig_walls.data[cell_index(x, y) * WALL_CELL];
@@ -125,7 +153,7 @@ pub fn plan_floor_edit(
             for y in min_y..=max_y {
                 let ux = x as usize;
                 let uy = y as usize;
-                if !is_buildable_tile(world, ux, uy, level) {
+                if !buildable_tile(world, ux, uy, level, bypass) {
                     continue;
                 }
                 let segs = walls_buf[cell_index(ux, uy) * WALL_CELL];
@@ -161,7 +189,7 @@ pub fn plan_floor_edit(
         // `CanRemoveFloor`) vs whole-tile (`0x488f93`, where removal ALSO calls
         // `CanRemoveFloor` at `0x489007`: `data[42] & 0x0002`, plus `0x0200` on
         // level 2).
-        if !tile_supports_build(world, x, y, level)
+        if !tile_supports_build(world, x, y, level, bypass)
             || !tile_objects_allow_floor_lay(world, x, y, level)
         {
             continue;

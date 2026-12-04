@@ -597,6 +597,16 @@ impl Lot {
         self.move_objects
     }
 
+    /// The `move_objects` bypass the Buy and Build checks actually run with:
+    /// off while a co-op session is attached, since the lockstep peers never
+    /// share one player's cheat flag (as [`Self::can_delete`],
+    /// [`Self::buy_sell`] and [`Self::wall_press`] already did).
+    /// The Build planners on [`Lot`] (`Lot::plan_wall_drag` and the rest)
+    /// take it; [`Self::move_objects`] is the flag itself.
+    pub fn placement_bypass(&self) -> bool {
+        self.coop.is_none() && self.move_objects
+    }
+
     /// Sets the Options panel's live picture-in-picture check box (options
     /// +4, `0x4cfe18`) this lot's scripts read (Special Effect, `0x44ab49`).
     /// It changes how long a Special Effect waits, so a co-op lot ignores it

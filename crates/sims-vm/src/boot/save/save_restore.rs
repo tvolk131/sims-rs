@@ -155,7 +155,7 @@ impl Lot {
                         sounds: Some(&sounds),
                         view_rotation: self.view_rotation,
                         view_centre: self.view_centre,
-                        move_objects: self.move_objects,
+                        move_objects: self.placement_bypass(),
                         ..crate::interpreter::Interpreter::new(
                             &self.program,
                             &self.catalog,

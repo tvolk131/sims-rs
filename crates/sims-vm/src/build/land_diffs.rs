@@ -105,10 +105,11 @@ pub(super) fn terrain_changes_allowed(
     world: &World,
     height_changes: &[(usize, [u8; 4], [u8; 4])],
     grass_changes: &[(usize, i8, i8)],
+    bypass: bool,
 ) -> bool {
     if !height_changes.is_empty() {
         for (vx, vy) in touched_height_vertices(height_changes) {
-            if !is_terrain_vertex_editable(world, vx, vy) {
+            if !is_terrain_vertex_editable_inner(world, vx, vy, false, bypass) {
                 return false;
             }
         }
@@ -129,6 +130,7 @@ pub(super) fn water_changes_allowed(
     water_changes: &[(usize, u8, u8)],
     height_changes: &[(usize, [u8; 4], [u8; 4])],
     forward: bool,
+    checks: LandChecks<'_>,
 ) -> bool {
     for &(idx, before, after) in water_changes {
         let (src, dst) = if forward {
@@ -138,16 +140,16 @@ pub(super) fn water_changes_allowed(
         };
         let tx = idx / FULL_SIZE;
         let ty = idx % FULL_SIZE;
-        if src >= 16 && dst < 16 && !tile_supports_water_paint(world, tx, ty) {
+        if src >= 16 && dst < 16 && !tile_supports_water_paint(world, tx, ty, checks) {
             return false;
         }
-        if src < 16 && dst >= 16 && !tile_supports_water_remove(world, tx, ty) {
+        if src < 16 && dst >= 16 && !tile_supports_water_remove(world, tx, ty, checks) {
             return false;
         }
     }
     if !height_changes.is_empty() {
         for (vx, vy) in touched_height_vertices(height_changes) {
-            if !is_terrain_vertex_editable_inner(world, vx, vy, true) {
+            if !is_terrain_vertex_editable_inner(world, vx, vy, true, false) {
                 return false;
             }
         }
@@ -159,6 +161,7 @@ pub(super) fn pool_changes_allowed(
     world: &World,
     pool_changes: &[(usize, u8, u8)],
     forward: bool,
+    checks: LandChecks<'_>,
 ) -> bool {
     let active = usize::try_from(world.size).unwrap_or(0);
     let mut becoming_dry = BTreeSet::new();
@@ -172,12 +175,19 @@ pub(super) fn pool_changes_allowed(
         let tx = idx / FULL_SIZE;
         let ty = idx % FULL_SIZE;
         if src < 16 && dst >= 16 {
-            if !tile_supports_pool_demolish(world, tx, ty) {
+            if !tile_supports_pool_demolish(world, tx, ty, checks) {
                 return false;
             }
             becoming_dry.insert((tx, ty));
         } else if src >= 16 && dst < 16 {
-            if !tile_supports_pool_dig(world, tx, ty) {
+            // A dig (or its Redo) refuses objects; the Undo of a removal
+            // restores the pool under the objects the removal left.
+            let open = if forward {
+                tile_supports_pool_dig(world, tx, ty, checks)
+            } else {
+                pool_restore_open(world, tx, ty, checks)
+            };
+            if !open {
                 return false;
             }
             let Some(elev) = tile_flat_elevation(world, tx, ty) else {

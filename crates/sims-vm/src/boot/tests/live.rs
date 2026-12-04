@@ -85,6 +85,70 @@ fn synthetic_cheats_add_funds_set_hour_and_move_objects_flag() {
     assert!(matches!(lot.set_hour(10), Err(OrderError::Halted)));
 }
 
+/// The bypass the Buy and Build checks see is the local flag only while no
+/// co-op session is attached; the getter still reports the flag itself.
+#[test]
+fn the_placement_bypass_is_masked_under_coop() {
+    let mut lot = lot(World::empty(), true, Frames::default());
+    lot.set_move_objects(true);
+    assert!(lot.placement_bypass());
+    lot.coop = Some(crate::coop::CoopVmContext::new(
+        sims_net::SessionState::new("Host", None, sims_net::SessionConfig::default()),
+    ));
+    assert!(lot.move_objects());
+    assert!(!lot.placement_bypass());
+    lot.coop = None;
+    lot.set_move_objects(false);
+    assert!(!lot.placement_bypass());
+}
+
+/// The lot's Build planners and commits take the masked bypass: a locked
+/// tile opens to them offline under `move_objects` and closes again while
+/// a co-op session is attached.
+#[test]
+fn the_lot_build_tools_take_the_masked_bypass() {
+    use crate::{BuildPrices, FloorDragMode, PoolMode, ToolPrices, WallDragMode, WallStyle};
+    let mut world = crate::test_support::build_world(20, 5000);
+    world.arrays.get_mut(&8).unwrap().data[7 * 64 + 7] |= crate::FLAG_LOCKED;
+    let mut lot = lot(world, true, Frames::default());
+    let mut prices = BuildPrices::default();
+    prices.floors.insert(1, 10);
+    let tools = ToolPrices::default();
+    let plans = |lot: &Lot| {
+        [
+            lot.plan_floor_edit([7, 7], [7, 7], 1, 1, FloorDragMode::Lay, &prices, None)
+                .valid,
+            lot.plan_wall_drag(
+                [[7, 7], [8, 7]],
+                1,
+                WallStyle::Standard,
+                WallDragMode::Build,
+                &prices,
+            )
+            .valid,
+            lot.plan_pool_edit([7, 7], [7, 7], PoolMode::Dig, &tools)
+                .valid,
+        ]
+    };
+    assert_eq!(plans(&lot), [false; 3]);
+    lot.set_move_objects(true);
+    assert_eq!(plans(&lot), [true; 3]);
+    let floor = lot.plan_floor_edit([7, 7], [7, 7], 1, 1, FloorDragMode::Lay, &prices, None);
+    let attach = |lot: &mut Lot| {
+        lot.coop = Some(crate::coop::CoopVmContext::new(
+            sims_net::SessionState::new("Host", None, sims_net::SessionConfig::default()),
+        ));
+    };
+    attach(&mut lot);
+    assert_eq!(plans(&lot), [false; 3]);
+    assert!(
+        !lot.build_commit_floor(&floor).unwrap(),
+        "an offline plan does not commit under co-op"
+    );
+    lot.coop = None;
+    assert!(lot.build_commit_floor(&floor).unwrap());
+}
+
 /// The live panel's write of a person's sign (`0x51cd44`) goes into
 /// person data 70 only where it is 0, and only for a person.
 #[test]

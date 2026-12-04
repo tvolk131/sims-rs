@@ -100,8 +100,16 @@ pub(super) fn tile_has_non_cursor_object(
 
 /// Checks whether a single ground tile `(x, y)` allows terrain elevation
 /// changes (bounds, off-road, unlocked, no walls/floors/pool/water/objects).
-fn tile_allows_terrain_elevation(world: &World, x: usize, y: usize, allow_water: bool) -> bool {
-    if !is_buildable_tile(world, x, y, 1) || is_locked_tile(world, x, y) {
+/// The lock passes under the placement bypass `bypass` (`0x491642` calls
+/// `0x4887a4` at `0x4918d5` and `0x4918fb`).
+fn tile_allows_terrain_elevation(
+    world: &World,
+    x: usize,
+    y: usize,
+    allow_water: bool,
+    bypass: bool,
+) -> bool {
+    if !buildable_tile(world, x, y, 1, bypass) {
         return false;
     }
     if is_pool_tile(world, x, y) || (!allow_water && is_water_tile(world, x, y)) {
@@ -164,21 +172,24 @@ pub(super) fn write_vertex_height(heights: &mut [u8], vx: usize, vy: usize, valu
 /// incident tiles are editable buildable land without roads, locks, walls,
 /// floors, pools, water, or objects).
 pub fn is_terrain_vertex_editable(world: &World, vx: usize, vy: usize) -> bool {
-    is_terrain_vertex_editable_inner(world, vx, vy, false)
+    is_terrain_vertex_editable_inner(world, vx, vy, false, false)
 }
 
+/// [`is_terrain_vertex_editable`], allowing pond water on the incident
+/// tiles when `allow_water`, with the placement bypass `bypass`.
 pub(super) fn is_terrain_vertex_editable_inner(
     world: &World,
     vx: usize,
     vy: usize,
     allow_water: bool,
+    bypass: bool,
 ) -> bool {
     let active = usize::try_from(world.size).unwrap_or(0);
     if active < 4 || vx < 2 || vy < 2 || vx + 1 >= active || vy + 1 >= active {
         return false;
     }
     for (tx, ty) in [(vx - 1, vy - 1), (vx, vy - 1), (vx - 1, vy), (vx, vy)] {
-        if !tile_allows_terrain_elevation(world, tx, ty, allow_water) {
+        if !tile_allows_terrain_elevation(world, tx, ty, allow_water, bypass) {
             return false;
         }
     }
@@ -186,9 +197,13 @@ pub(super) fn is_terrain_vertex_editable_inner(
 }
 
 /// Whether tile `(x, y)` can be painted with Grass or stripped to soil.
+///
+/// 1.91's grass paint (`0x4848ef`) tests only the view's inner bounds
+/// (`0x484908` → `0x484a6e`) before it writes (`0x484981`, `0x48499c`): no
+/// lock, so a locked tile takes grass with or without the placement
+/// bypass. The road, pool, water and floor tests are the port's.
 pub fn is_grass_tile_editable(world: &World, x: usize, y: usize) -> bool {
-    is_buildable_tile(world, x, y, 1)
-        && !is_locked_tile(world, x, y)
+    buildable_tile(world, x, y, 1, true)
         && !is_pool_or_water_tile(world, x, y)
         && !tile_has_any_floor(world, x, y, 0)
 }
@@ -233,6 +248,20 @@ pub fn plan_terrain_edit(
     end: [i32; 2],
     mode: TerrainMode,
     prices: &ToolPrices,
+) -> TerrainPlan {
+    plan_terrain(world, [start, end], mode, prices, false)
+}
+
+/// [`plan_terrain_edit`] with the placement bypass `bypass`
+/// (`move_objects`, `0x6e4ad4`): the vertex tiles' lock passes under it
+/// (`0x4918d5`, `0x4918fb`); the terrain and object guards still run
+/// (`0x4917a6..0x491887`, `0x49161b`).
+pub(super) fn plan_terrain(
+    world: &World,
+    [start, end]: [[i32; 2]; 2],
+    mode: TerrainMode,
+    prices: &ToolPrices,
+    bypass: bool,
 ) -> TerrainPlan {
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = TerrainPlan {
@@ -344,7 +373,7 @@ pub fn plan_terrain_edit(
                 for vy in min_y..=max_y {
                     let uvx = vx as usize;
                     let uvy = vy as usize;
-                    if is_terrain_vertex_editable(world, uvx, uvy) {
+                    if is_terrain_vertex_editable_inner(world, uvx, uvy, false, bypass) {
                         editable.push((uvx, uvy));
                     }
                 }

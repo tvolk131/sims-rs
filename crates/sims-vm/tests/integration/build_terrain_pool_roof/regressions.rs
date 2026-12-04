@@ -262,6 +262,8 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
     let mut world = synthetic_world(20, 1000, 3);
 
     // 1. Pool demolish -> Sim moves onto dry tile -> Undo MUST refuse without changing world/funds!
+    //    (An ordinary object may stay: the removal leaves it on the pool,
+    //    and Undo puts the pool back under it, `build::tests`.)
     let dig = plan_pool_edit(&world, [6, 6], [7, 7], PoolMode::Dig, &prices);
     let mut dig_hist = interp.build_commit_pool(&mut world, &dig).unwrap().unwrap();
     let demo = plan_pool_edit(&world, [6, 6], [7, 7], PoolMode::Demolish, &prices);
@@ -271,6 +273,7 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
         .unwrap();
     let funds_after_demo = world.budget.funds;
     place_dummy_object(&mut world, 50, [6, 6], 1);
+    world.objects.get_mut(&50).unwrap().person = Some(Box::new(crate::common::blank_person()));
     let snapshot_with_sim = world.clone();
     assert!(
         !interp.build_undo_entry(&mut world, &mut demo_hist).unwrap(),
