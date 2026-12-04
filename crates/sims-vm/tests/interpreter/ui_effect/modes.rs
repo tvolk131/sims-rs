@@ -33,15 +33,10 @@ fn mode_1_reads_any_variable_scope_and_skips_missing_or_non_person_neighbors() {
     // -> no-op, true.
     for non_person_guid in [0xDEAD_BEEF, LAMP_GUID] {
         let (mut fx, _, _) = visitors();
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: non_person_guid,
-            id: 50,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(non_person_guid, 50)));
         let non_person_record = fx.world.neighbors.slots.len() as i16;
         let mut expected = fx.world.clone();
         expected.objects.get_mut(&LAMP).unwrap().last_result = true;
@@ -69,15 +64,7 @@ fn mode_1_handles_on_lot_household_and_runtime_made_characters_without_trapping(
     // temporary person is constructed and the portrait is cached.
     let (mut fx, _, _) = visitors();
     fx.words(SIM_FILE)[102] = 0; // clear synthetic Fixture dummy flags
-    fx.world.neighbors.slots.push(Some(Neighbor {
-        guid: SIM_GUID,
-        id: 2,
-        data: vec![0; 88],
-        relationships: Vec::new(),
-        friends: 0,
-        revision: 0,
-        stale: false,
-    }));
+    fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
     let sim_record = fx.world.neighbors.slots.len() as i16;
     assert!(fx.world.people.contains(&SIM));
     assert_eq!(
@@ -123,15 +110,7 @@ fn mode_1_handles_on_lot_household_and_runtime_made_characters_without_trapping(
         .get_mut(&file)
         .unwrap()
         .has_portrait_bitmap = true;
-    fx.world.neighbors.slots.push(Some(Neighbor {
-        guid: made_guid,
-        id: 51,
-        data: vec![0; 88],
-        relationships: Vec::new(),
-        friends: 0,
-        revision: 0,
-        stale: false,
-    }));
+    fx.world.neighbors.slots.push(Some(neighbor(made_guid, 51)));
     let made_record = fx.world.neighbors.slots.len() as i16;
     assert_eq!(
         run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, made_record, 1),

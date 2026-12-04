@@ -326,11 +326,7 @@ fn coop_interpreter_ignores_local_nonzero_low_pointer_checks() {
     let batch = sims_net::TickBatch {
         epoch: session_a.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let applied_a = session_a.apply_batch(&batch).unwrap();
     let applied_b = session_b.apply_batch(&batch).unwrap();
@@ -519,24 +515,11 @@ fn v15_save_reconstructs_seated_container_slot_offsets_on_lot_restore() {
             }],
         );
         let program = Program {
-            global: 0,
-            semi_globals: BTreeMap::new(),
             libraries: BTreeMap::from([(1, lib)]),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
-            zoning: BTreeMap::new(),
-            animations: Default::default(),
-            people: Default::default(),
             icon_frames: Default::default(),
-            wardrobe: None,
-            ordered_wardrobe: None,
-            characters: Default::default(),
-            character_files: Default::default(),
-            expansions: 0,
+            ..crate::test_support::empty_program()
         };
         let catalog = Catalog {
-            global: 0,
             objects: vec![sims_content::Object {
                 guid: 0x5555,
                 resource: 1,
@@ -545,38 +528,17 @@ fn v15_save_reconstructs_seated_container_slot_offsets_on_lot_restore() {
                 master: 0,
             }],
             by_guid: BTreeMap::from([(0x5555, 0)]),
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         };
-        let empty_interaction = sims_formats::saved_objects::Interaction {
-            join: 0,
-            uid: 0,
-            caller: 0,
-            target: 0,
-            icon: 0,
-            table_index: 0,
-            args: [0; 4],
-            priority: 0,
-            action: 0,
-            attenuation: 0.0,
-            flags: 0,
-        };
+        let empty_interaction = crate::test_support::blank_interaction();
         let mut world = World::empty();
         world.size = 64;
         let mut container = sims_sim::Object {
             id: 1,
             guid: 0x5555,
-            footprint: [0; 4],
             position: [160, 240, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
-            temps: [0; 8].into(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
             relationship_flag: -1,
-            relationships: Vec::new(),
             slots: vec![
                 sims_formats::saved_objects::Slot {
                     object: 0,
@@ -587,14 +549,7 @@ fn v15_save_reconstructs_seated_container_slot_offsets_on_lot_restore() {
                     unknown: 0,
                 },
             ],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         };
         container.data[1] = facing;
         let mut person_obj = container.clone();
@@ -605,22 +560,11 @@ fn v15_save_reconstructs_seated_container_slot_offsets_on_lot_restore() {
         person_obj.data[2] = 1; // container 1
         person_obj.data[3] = 0; // slot 0
         person_obj.person = Some(Box::new(sims_formats::saved_objects::Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
             routing_state: 3,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
             data: vec![0; 88],
-            routing_frames: 0,
             active: empty_interaction.clone(),
             last: empty_interaction,
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::test_support::blank_person()
         }));
         world.objects.insert(1, container);
         world.objects.insert(2, person_obj);

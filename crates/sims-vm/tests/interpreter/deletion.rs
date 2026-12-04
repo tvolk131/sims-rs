@@ -341,14 +341,7 @@ fn people_let_go_of_a_deleted_object_and_others_are_left_alone() {
     let (mut fx, _) = lot(2, true);
     fx.add_sim(9);
     // The person's actions name the other widget and nothing.
-    let person = fx
-        .world
-        .objects
-        .get_mut(&9)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(9);
     person.active.target = 2;
     person.last.icon = 2;
     let sim = fx.world.objects[&9].clone();
@@ -418,14 +411,7 @@ fn a_person_lets_go_of_queued_actions_on_a_deleted_object_telling_each_target() 
         ]),
     );
     fx.add_sim(9);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&9)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(9);
     let action = |target: i16, icon: i16, uid: i32| {
         let mut action = person.last.clone();
         (action.target, action.icon, action.uid) = (target, icon, uid);
@@ -466,14 +452,7 @@ fn only_the_lots_people_are_told() {
     let (mut fx, _) = lot(1, false);
     fx.add_sim(9);
     fx.world.people.clear();
-    let person = fx
-        .world
-        .objects
-        .get_mut(&9)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(9);
     person.last.target = 1;
     let interpreter = fx.interpreter();
     let mut world = fx.world.clone();
@@ -515,14 +494,7 @@ fn a_failed_cancel_keeps_its_place_and_the_queue_its_ring() {
     nodes.push(ins(0x1fff, RETURN_TRUE, RETURN_TRUE, [0; 8]));
     fx.add(file, 4301, tree(nodes));
     fx.add_sim(9);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&9)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(9);
     person.data[32] = 0;
     let action = |target: i16, uid: i32| {
         let mut action = person.last.clone();
@@ -747,14 +719,7 @@ fn deleting_a_person_handles_head_slot_indicator_without_leaving_stale_indicator
 fn deleting_an_object_skips_stale_missing_targets_in_person_queues() {
     let (mut fx, _) = lot(2, false);
     fx.add_sim(9);
-    let person = fx
-        .world
-        .objects
-        .get_mut(&9)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let person = fx.person_mut(9);
     let mut stale_icon_match = person.last.clone();
     // Queued action whose icon is widget 2 (about to be deleted), while its
     // target 383 is already absent from `world.objects`.
@@ -789,14 +754,7 @@ fn deleting_an_object_skips_stale_missing_targets_in_person_queues() {
     let (mut fx2, _) = crate::visits::lot();
     let person_id = 50u16;
     place_test_person(&mut fx2, person_id);
-    let p2 = fx2
-        .world
-        .objects
-        .get_mut(&person_id)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap();
+    let p2 = fx2.person_mut(person_id);
     let mut stale = p2.last.clone();
     stale.target = 383;
     stale.icon = 383;
@@ -833,14 +791,7 @@ fn a_deleted_person_leaves_every_indicator_queue_entry() {
     for _ in 0..2 {
         assert_eq!(fx.run_with(person_id, 4097, 0, &[], 100), Ok(true));
     }
-    fx.world
-        .objects
-        .get_mut(&person_id)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[77] = 5;
+    fx.person_mut(person_id).data[77] = 5;
     fx.world.indicator_queues.queue_date(person_id, 5);
     assert_eq!(fx.world.indicator_queues.stars, [person_id, person_id]);
     assert_eq!(fx.world.indicator_queues.dates, [person_id]);

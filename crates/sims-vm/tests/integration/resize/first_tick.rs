@@ -221,8 +221,7 @@ fn the_goth_house_first_tick_matches_the_original() {
             .map(|frame| frame.tree)
             .collect()
     };
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     let root = std::path::Path::new(&root);

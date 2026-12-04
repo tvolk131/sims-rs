@@ -976,7 +976,6 @@ mod tests {
             expansions: 0,
         };
         let catalog = sims_content::Catalog {
-            global: 0,
             objects: vec![sims_content::Object {
                 guid: 0x5555,
                 resource: 1,
@@ -985,8 +984,7 @@ mod tests {
                 master: 0,
             }],
             by_guid: BTreeMap::from([(0x5555, 0)]),
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
+            ..crate::test_support::empty_catalog()
         };
         let mut world = World::empty();
         world.size = 64;

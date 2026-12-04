@@ -870,36 +870,12 @@ fn build_parity_floor_object_flags_split_removal_exterior_wallpaper_and_pool_swi
 
     place_dummy_object(&mut world, 300, [12, 12], 1);
     let swimmer = world.objects.get_mut(&300).unwrap();
-    let empty_interaction = sims_formats::saved_objects::Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    };
+    let empty_interaction = crate::common::blank_interaction();
     swimmer.person = Some(Box::new(sims_formats::saved_objects::Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
-        previous_motives: [0.0; 16],
-        motives: [0.0; 16],
         data: vec![0; 90],
-        routing_frames: 0,
         active: empty_interaction.clone(),
         last: empty_interaction,
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
+        ..crate::common::blank_person()
     }));
     swimmer.data[29] = pool_room_id;
     world.people.push(300);

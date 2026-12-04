@@ -915,60 +915,24 @@ fn single_player_goth_house_tick_33_bit_for_bit_unchanged() {
 
 fn synthetic_person(id: u16, guid: u32, pos: [i32; 3]) -> Object {
     let idle = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
         table_index: -1,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
+        ..crate::common::blank_interaction()
     };
     let mut data = vec![0; 128];
     data[11] = id as i16;
     Object {
         id,
         guid,
-        footprint: [0; 4],
         position: pos,
-        unknown_short: 0,
         attributes: vec![0; 8],
-        temps: [0; 8].into(),
         data,
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
-        relationship_flag: 0,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
         person: Some(Box::new(Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
             data: vec![0; sims_sim::neighbors::PERSON_WORDS],
-            routing_frames: 0,
             active: idle.clone(),
             last: idle,
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::common::blank_person()
         })),
-        registry_word: None,
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..crate::common::blank_object()
     }
 }
 
@@ -1002,21 +966,8 @@ fn coop_camera_rotation_affects_look_towards_and_gsc_12_per_player() {
         }),
     );
     let program = Program {
-        global: 0,
         libraries,
-        semi_globals: BTreeMap::new(),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..crate::common::empty_program()
     };
     let objects_catalog = vec![
         sims_content::Object {
@@ -1040,11 +991,9 @@ fn coop_camera_rotation_affects_look_towards_and_gsc_12_per_player() {
         .map(|(i, o)| (o.guid, i))
         .collect();
     let catalog = Catalog {
-        global: 0,
         objects: objects_catalog,
         by_guid,
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
+        ..crate::common::empty_catalog()
     };
 
     let mut world = World::empty();
@@ -1193,10 +1142,9 @@ fn coop_refuses_a_peer_pick_on_an_object_parked_off_the_lot() {
                     command,
                 })
                 .collect(),
-            pacing_hint_ms: 0,
-            host_fingerprint: None,
             stamped_command_seqs: std::collections::BTreeMap::new(),
             stamped_focus_acquire_seqs: std::collections::BTreeMap::new(),
+            ..crate::common::empty_batch()
         }
     };
     let pick = menu_entry_to_pick_command(&entry);
@@ -1266,11 +1214,7 @@ fn live_pip_is_a_single_player_input_and_on_in_coop() {
             let batch = sims_net::TickBatch {
                 epoch: session.epoch,
                 tick: session.current_tick.next(),
-                commands: Vec::new(),
-                stamped_command_seqs: Default::default(),
-                stamped_focus_acquire_seqs: Default::default(),
-                pacing_hint_ms: 0,
-                host_fingerprint: None,
+                ..crate::common::empty_batch()
             };
             let report = lot.apply_coop_tick_batch(&batch).expect("the tick runs");
             effects += report

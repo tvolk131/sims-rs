@@ -7,7 +7,7 @@ use super::*;
 /// portrait dirty and saved sets ([`sims_sim::World::dirty_portraits`],
 /// [`sims_sim::World::saved_portraits`]) that format 32 added at the end.
 /// The older formats' encodings start from this one.
-fn format_31_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_31_bytes(world: &World) -> Vec<u8> {
     let mut bytes = world.encode();
     let saved = postcard::to_allocvec(&world.saved_portraits).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - saved.len()), saved);
@@ -20,7 +20,7 @@ fn format_31_bytes(world: &World) -> Vec<u8> {
 /// person types whose portrait the interface has built
 /// ([`sims_sim::World::portraits`]) that format 31 added at the end. The
 /// older formats' encodings start from this one.
-fn format_30_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_30_bytes(world: &World) -> Vec<u8> {
     let mut bytes = format_31_bytes(world);
     let built = postcard::to_allocvec(&world.portraits).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - built.len()), built);
@@ -31,7 +31,7 @@ fn format_30_bytes(world: &World) -> Vec<u8> {
 /// person types made while the game runs ([`sims_sim::World::characters`])
 /// that format 30 added at the end. The older formats' encodings start
 /// from this one.
-fn format_29_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_29_bytes(world: &World) -> Vec<u8> {
     let mut bytes = format_30_bytes(world);
     let made = postcard::to_allocvec(&world.characters).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - made.len()), made);
@@ -42,7 +42,7 @@ fn format_29_bytes(world: &World) -> Vec<u8> {
 /// whose animator was asked to stop its route ([`World::stops_asked`])
 /// that format 29 added at the end either. It starts from
 /// [`format_29_bytes`], and the older formats' encodings from this one.
-fn format_28_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_28_bytes(world: &World) -> Vec<u8> {
     let mut bytes = format_29_bytes(world);
     let asked = postcard::to_allocvec(&world.stops_asked).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - asked.len()), asked);
@@ -52,7 +52,7 @@ fn format_28_bytes(world: &World) -> Vec<u8> {
 /// The encoding of `world` as snapshot format 27 wrote it: without the
 /// poses the load left in the skins ([`World::held_poses`]) that format 28
 /// added at the end either. It starts from [`format_28_bytes`].
-fn format_27_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_27_bytes(world: &World) -> Vec<u8> {
     let mut bytes = format_28_bytes(world);
     let held = postcard::to_allocvec(&world.held_poses).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - held.len()), held);
@@ -62,7 +62,7 @@ fn format_27_bytes(world: &World) -> Vec<u8> {
 /// A lot's encoding as snapshot format 26 wrote it: without the
 /// neighborhood's data words ([`World::neighborhood_data`]) that format 27
 /// added at the end either. It starts from [`format_27_bytes`].
-fn format_26_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_26_bytes(world: &World) -> Vec<u8> {
     let mut bytes = format_27_bytes(world);
     let data = postcard::to_allocvec(&world.neighborhood_data).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - data.len()), data);
@@ -72,7 +72,7 @@ fn format_26_bytes(world: &World) -> Vec<u8> {
 /// A lot's encoding as snapshot format 25 wrote it: without the record of
 /// the bones the skins moved ([`World::translated_bones`]) that format 26
 /// added at the end either. It starts from [`format_26_bytes`].
-fn format_25_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_25_bytes(world: &World) -> Vec<u8> {
     let mut bytes = format_26_bytes(world);
     let moved = postcard::to_allocvec(&world.translated_bones).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - moved.len()), moved);
@@ -84,7 +84,7 @@ fn format_25_bytes(world: &World) -> Vec<u8> {
 /// so a state pinned under format 24 can be shown to be the same state
 /// but for those layers. It starts from [`format_25_bytes`], and the older
 /// formats' encodings from this one.
-fn format_24_bytes(world: &World) -> Vec<u8> {
+pub(crate) fn format_24_bytes(world: &World) -> Vec<u8> {
     let mut bytes = format_25_bytes(world);
     let layers = postcard::to_allocvec(&world.base_layers).unwrap();
     assert_eq!(bytes.split_off(bytes.len() - layers.len()), layers);
@@ -418,7 +418,7 @@ fn animator_13_bytes(animator: &sims_sim::animator::Animator) -> Vec<u8> {
 /// and an animator then equal to [`sims_sim::animator::LOADED`] is dropped,
 /// as the load did not keep one. A state pinned before that change can be
 /// shown to be the same state but for those targets.
-pub(super) fn without_saved_targets(world: &World, loaded: &World) -> World {
+pub(crate) fn without_saved_targets(world: &World, loaded: &World) -> World {
     let mut old = world.clone();
     for (id, animator) in old.animators.iter_mut() {
         let saved = loaded.animators.get(id).and_then(|a| a.head.target);
@@ -620,7 +620,7 @@ pub(super) fn with_zeroed_outer_walls(world: &World) -> World {
 }
 
 /// The SHA-256 of `bytes`, as lowercase hex.
-pub(super) fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes)
         .iter()

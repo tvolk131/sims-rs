@@ -59,17 +59,8 @@ fn make_person_obj(
     fame: i16,
 ) -> sims_sim::Object {
     let idle = Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
         table_index: -1,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
+        ..crate::test_support::blank_interaction()
     };
     let mut data = vec![0i16; PERSON_WORDS];
     data[PERSON_NEIGHBOR] = neighbor;
@@ -79,43 +70,16 @@ fn make_person_obj(
     sims_sim::Object {
         id,
         guid,
-        footprint: [0; 4],
-        position: [0; 3],
-        unknown_short: 0,
-        attributes: Vec::new(),
-        temps: [0; 8].into(),
         data: vec![0; 128],
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
-        relationship_flag: 0,
-        relationships: Vec::new(),
-        slots: Vec::new(),
-        dynamic_sprites: Vec::new(),
-        multipart: None,
-        portal: None,
         person: Some(Box::new(Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
             previous_motives: [50.0; 16],
             motives: [50.0; 16],
             data,
-            routing_frames: 0,
             active: idle.clone(),
             last: idle,
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::test_support::blank_person()
         })),
-        registry_word: None,
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..crate::test_support::blank_object()
     }
 }
 

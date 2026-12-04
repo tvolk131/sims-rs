@@ -160,11 +160,7 @@ fn tutorial_lot_refused_and_duplicate_batch_rejected() {
     let batch1 = TickBatch {
         epoch: s.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let applied1 = s.apply_batch(&batch1).expect("apply batch 1");
     let _ = lot2.apply_coop_batch(&applied1, &mut s).expect("tick 1");
@@ -198,10 +194,6 @@ fn sequential_batch_selection_and_mode_gating() {
     let b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![
             StampedCommand {
                 tick: Tick(1),
@@ -234,6 +226,7 @@ fn sequential_batch_selection_and_mode_gating() {
                 }),
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a1 = session.apply_batch(&b1).unwrap();
     let r1 = lot.apply_coop_batch(&a1, &mut session).unwrap();
@@ -297,16 +290,13 @@ fn command_callback_error_preserves_batch_tick_continuity() {
     let b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![StampedCommand {
             tick: Tick(1),
             sequence: 0,
             issuer: PlayerId(1),
             command: Command::SelectPerson { sim_id: Some(20) },
         }],
+        ..crate::test_support::empty_batch()
     };
     let a1 = session.apply_batch(&b1).unwrap();
     let r1 = lot
@@ -326,11 +316,7 @@ fn command_callback_error_preserves_batch_tick_continuity() {
     let b2 = TickBatch {
         epoch: session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a2 = session.apply_batch(&b2).unwrap();
     let r2 = lot
@@ -372,11 +358,7 @@ fn failover_reconciliation_drops_unreachable_candidates_and_rejects_unbacked_epo
     let bad_batch = TickBatch {
         epoch: sims_net::Epoch(99),
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let bad_applied = tampered_session.apply_batch(&bad_batch).unwrap();
     assert!(matches!(
@@ -392,11 +374,7 @@ fn failover_reconciliation_drops_unreachable_candidates_and_rejects_unbacked_epo
     let b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a1 = session.apply_batch(&b1).unwrap();
     let r1 = lot.apply_coop_batch(&a1, &mut session).unwrap();
@@ -437,10 +415,6 @@ fn player_joined_canonicalizes_invite_ticket_transport_addr() {
     let b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![StampedCommand {
             tick: Tick(1),
             sequence: 0,
@@ -454,6 +428,7 @@ fn player_joined_canonicalizes_invite_ticket_transport_addr() {
                 transport_addr: None,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let mut ref_session = session.clone();
     let _ = ref_session.apply_batch(&b1).unwrap();
@@ -533,18 +508,15 @@ fn coop_trigger_event_owner_icon_is_lockstep_deterministic() {
     .expect("peer attach");
 
     let batch = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: host_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(1),
             sequence: 0,
             issuer: PlayerId(2),
             command: Command::TriggerEventOwnerIcon,
         }],
+        ..crate::test_support::empty_batch()
     };
     let a_host = host_session.apply_batch(&batch).expect("host batch");
     let a_peer = peer_session.apply_batch(&batch).expect("peer batch");
@@ -574,12 +546,8 @@ fn coop_trigger_event_owner_icon_is_lockstep_deterministic() {
         .expect("peer prompt ID for informing callback dialog");
     assert_eq!(prompt_h, prompt_p);
     let batch2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: host_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(2),
             sequence: 0,
@@ -595,6 +563,7 @@ fn coop_trigger_event_owner_icon_is_lockstep_deterministic() {
                 },
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let a2_h = host_session.apply_batch(&batch2).expect("host batch 2");
     let a2_p = peer_session.apply_batch(&batch2).expect("peer batch 2");
@@ -700,13 +669,9 @@ fn reconcile_coop_failover_preserves_snapshot_fingerprint_and_activity_owners_pa
 
     // Step next epoch-2 tick on both P2 and P3: hashes must remain bit-exact!
     let next_batch = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: session_p2.epoch,
         tick: session_p2.current_tick.next(),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a2 = session_p2.apply_batch(&next_batch).expect("p2 apply");
     let a3 = session_p3.apply_batch(&next_batch).expect("p3 apply");

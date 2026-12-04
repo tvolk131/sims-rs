@@ -22,10 +22,6 @@ fn coop_buy_build_enforces_catalog_prices_wall_styles_and_committed_placement() 
     let b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![
             StampedCommand {
                 tick: Tick(1),
@@ -75,6 +71,7 @@ fn coop_buy_build_enforces_catalog_prices_wall_styles_and_committed_placement() 
                 }),
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a1 = session.apply_batch(&b1).unwrap();
     let r1 = lot.apply_coop_batch(&a1, &mut session).unwrap();
@@ -129,12 +126,8 @@ fn coop_refuses_buy_and_build_mode_during_active_fire() {
     .expect("attach");
 
     let batch = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(1),
@@ -167,6 +160,7 @@ fn coop_refuses_buy_and_build_mode_during_active_fire() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let applied = session.apply_batch(&batch).expect("apply batch");
     let report = lot
@@ -192,12 +186,8 @@ fn coop_refuses_buy_and_build_mode_during_active_fire() {
     // Once fires clear, entering Buy mode succeeds immediately.
     lot.world.fires.clear();
     let batch2 = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![StampedCommand {
             tick: Tick(2),
             sequence: 0,
@@ -206,6 +196,7 @@ fn coop_refuses_buy_and_build_mode_during_active_fire() {
                 mode: PlayerMode::Buy,
             },
         }],
+        ..crate::test_support::empty_batch()
     };
     let applied2 = session.apply_batch(&batch2).expect("apply batch 2");
     let report2 = lot
@@ -346,11 +337,7 @@ fn coop_emergency_clears_stale_build_pause_on_attach_restore_and_public_lot_api(
     let empty_b1 = TickBatch {
         epoch: session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a1 = session.apply_batch(&empty_b1).expect("apply empty batch 1");
     let r1 = lot
@@ -406,11 +393,7 @@ fn coop_emergency_clears_stale_build_pause_on_attach_restore_and_public_lot_api(
     let empty_b2 = TickBatch {
         epoch: host_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a2_h = host_session
         .apply_batch(&empty_b2)
@@ -475,12 +458,8 @@ fn out_of_bounds_buy_build_edits_are_refused_deterministically() {
     .expect("peer attach");
 
     let batch = TickBatch {
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         epoch: host_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         commands: vec![
             StampedCommand {
                 tick: Tick(1),
@@ -538,6 +517,7 @@ fn out_of_bounds_buy_build_edits_are_refused_deterministically() {
                 }),
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a_h = host_session.apply_batch(&batch).expect("host batch");
     let a_p = peer_session.apply_batch(&batch).expect("peer batch");

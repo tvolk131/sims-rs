@@ -123,21 +123,9 @@ fn slot(kind: u16) -> Slot {
 /// A program of one library (resource 1) holding `library`.
 fn program_of(library: LibraryData) -> Program {
     Program {
-        global: 0,
-        semi_globals: BTreeMap::new(),
         libraries: BTreeMap::from([(1, Library::from(library))]),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
         icon_frames: Default::default(),
-        wardrobe: None,
-        ordered_wardrobe: None,
-        characters: Default::default(),
-        character_files: Default::default(),
-        expansions: 0,
+        ..crate::test_support::empty_program()
     }
 }
 

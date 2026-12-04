@@ -31,6 +31,20 @@ mod rounds_22_23;
 mod rounds_24_26;
 mod rounds_27_29;
 
+/// A neighbor record for `guid` with neighbor ID `id`: 88 zero data words,
+/// no relationships or friends, revision 0, not stale.
+fn neighbor(guid: u32, id: i16) -> Neighbor {
+    Neighbor {
+        guid,
+        id,
+        data: vec![0; 88],
+        relationships: Vec::new(),
+        friends: 0,
+        revision: 0,
+        stale: false,
+    }
+}
+
 /// UI Effect (opcode 34).
 const UI_EFFECT: u16 = 34;
 

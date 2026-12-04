@@ -93,13 +93,9 @@ pub(super) const GOTH_VIEW_CENTRE: [i8; 2] = [32, 32];
 
 #[test]
 fn the_goth_house_steps_to_tick_33() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     assert!(lot.load_report().stopped.is_none());
     assert!(lot.load_report().finished.is_some());
     // The house saved camera direction 0, and the comparison harness saw
@@ -156,13 +152,9 @@ fn the_goths_footsteps_sound_of_what_they_walk_on() {
     // A clip's "footstep" events play a sound picked from the surface
     // under the walker (0x5915e1, `footsteps.rs`), and noting them leaves
     // the lot where TICK_33 has it.
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let mut steps = std::collections::BTreeMap::<String, usize>::new();
     for tick in 1..=400 {
         let update = lot.step().unwrap();

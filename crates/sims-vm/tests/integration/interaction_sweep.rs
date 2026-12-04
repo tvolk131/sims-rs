@@ -15,11 +15,6 @@ use sims_vm::{
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
-
-fn sims_install() -> Option<PathBuf> {
-    std::env::var_os("SIMS_INSTALL").map(PathBuf::from)
-}
 
 /// Player used during headless interaction sweeps: accepts ordinary dialogs
 /// with their first offered button (supplying `"Sim"` for kind-3 text prompts)
@@ -581,7 +576,7 @@ fn sweep_one_lot(
 
 #[test]
 fn goth_magic_hole_opens_kind13_special_panel_cleanly() {
-    let Some(root) = sims_install() else {
+    let Some(root) = crate::common::install_root() else {
         return;
     };
     let house = root.join("UserData/Houses/House05.iff");
@@ -848,7 +843,7 @@ fn goth_magic_hole_opens_kind13_special_panel_cleanly() {
 
 #[test]
 fn core_interactive_objects_on_goth_and_newbies_avoid_unsupported() {
-    let Some(root) = sims_install() else {
+    let Some(root) = crate::common::install_root() else {
         return;
     };
 
@@ -951,7 +946,7 @@ fn core_interactive_objects_on_goth_and_newbies_avoid_unsupported() {
 
 #[test]
 fn studio_town_house81_celebrity_pooled_stars_and_downtown_house21_bar_avoid_unsupported() {
-    let Some(root) = sims_install() else {
+    let Some(root) = crate::common::install_root() else {
         return;
     };
 
@@ -1362,7 +1357,7 @@ fn run_sweep_suite(
 #[test]
 #[ignore = "full 9-lot Complete Collection sweep; run explicitly with --ignored --nocapture"]
 fn complete_collection_interactive_object_sweep() {
-    let Some(root) = sims_install() else {
+    let Some(root) = crate::common::install_root() else {
         eprintln!("SIMS_INSTALL not set; skipping Complete Collection interactive object sweep");
         return;
     };
@@ -1436,7 +1431,7 @@ fn complete_collection_interactive_object_sweep() {
 #[test]
 #[ignore = "deep 600-tick Complete Collection expansion sweep; run explicitly with --ignored --nocapture"]
 fn deep_expansion_600_tick_sweep() {
-    let Some(root) = sims_install() else {
+    let Some(root) = crate::common::install_root() else {
         eprintln!("SIMS_INSTALL not set; skipping 600-tick deep expansion sweep");
         return;
     };

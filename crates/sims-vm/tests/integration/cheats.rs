@@ -8,10 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn install() -> Option<PathBuf> {
-    std::env::var_os("SIMS_INSTALL").map(PathBuf::from)
-}
-
 struct TempDb(PathBuf);
 
 impl TempDb {
@@ -32,7 +28,7 @@ impl Drop for TempDb {
 }
 
 fn load_goth_lot(tag: &str) -> Option<(PathBuf, TempDb, NeighborhoodStore, Lot)> {
-    let root = install()?;
+    let root = crate::common::install_root()?;
     let db = TempDb::new(tag);
     let store = NeighborhoodStore::open(&db.0).unwrap();
     store

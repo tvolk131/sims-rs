@@ -95,13 +95,7 @@ fn round_27_held_object_callback_and_grouped_type2() {
                 name: "test-carry".into(),
                 skill: "test-carry-skill".into(),
                 duration: 100.0f32.to_bits(),
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
-                tracks: Vec::new(),
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         fx.program.animations.insert_samples("test-carry-skill");
@@ -227,15 +221,10 @@ fn round_27_held_object_callback_and_grouped_type2() {
             ]),
         );
         let rec_id = fx.world.neighbors.slots.len() as i16 + 1;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: MASTER_GUID,
-            id: rec_id,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(MASTER_GUID, rec_id)));
         let ran = if use_dialog {
             fx.add(
                 LAMP_FILE,
@@ -553,24 +542,12 @@ fn round_29_ui_effect_events_catalog_bones_and_three_passes() {
     for load_a_first in [false, true] {
         let (mut fx, _, widget_rec) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 0;
+        fx.person_mut(SIM).data[8] = 0;
         let sim_rec = fx.world.neighbors.slots.len() as i16 + 1;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: sim_rec,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(SIM_GUID, sim_rec)));
         let bones = vec![bone("PELVIS", None), bone("HEAD", Some(0))];
         let scales = vec![0i32; bones.len()];
         fx.program.people.skeletons.insert(
@@ -660,24 +637,12 @@ fn round_29_ui_effect_events_catalog_bones_and_three_passes() {
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 0;
+        fx.person_mut(SIM).data[8] = 0;
         let sim_rec = fx.world.neighbors.slots.len() as i16 + 1;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: sim_rec,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(SIM_GUID, sim_rec)));
         fx.program
             .people
             .indexed_suits

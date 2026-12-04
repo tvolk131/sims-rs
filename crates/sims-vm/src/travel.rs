@@ -69,7 +69,9 @@ use crate::boot::{Finished, Frames, LoadReport, Lot, NeighborhoodOrigin, opening
 use crate::daily::value as object_value;
 use crate::factory::word;
 use crate::interpreter::{Interpreter, Stream};
-use crate::lifecycle::{LotPrices, VmInstallCache, architecture_value_and_built, outfit_rows};
+use crate::lifecycle::{
+    LotPrices, VmInstallCache, architecture_value_and_built, neighborhood_registry, outfit_rows,
+};
 use crate::people;
 use crate::placement::{Place, Rules};
 use crate::play::Play;
@@ -86,7 +88,7 @@ use sims_sim::neighborhood_store::{
     CheckedCommitError, DEFAULT_ARCH_VALUE_MULTIPLIER, NeighborhoodStore, StoredNeighborhood,
     lot_total_value,
 };
-use sims_sim::neighbors::{Inventory, Item, registry};
+use sims_sim::neighbors::{Inventory, Item};
 use sims_sim::{FULL_SIZE, PersonOutfit, World};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -151,10 +153,7 @@ pub use recovery::{
     resume_active_trip, resume_active_trip_with_cache,
 };
 pub(crate) use store::ordered_wardrobe;
-use store::{
-    Base, NeighborhoodTuning, StoreRuntime, neighborhood_registry, read_destination_lot_info,
-    update_lot_values,
-};
+use store::{Base, NeighborhoodTuning, StoreRuntime, read_destination_lot_info, update_lot_values};
 use tokens::{
     COMPANION_TOKEN_KIND, clear_arrival_clock_tokens, clear_saved_state_tokens,
     clear_stored_inventory_token, clear_stored_saved_state_tokens, write_companion_token,

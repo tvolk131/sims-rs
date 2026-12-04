@@ -227,17 +227,7 @@ fn without_a_first_entry_one_draw_picks_among_the_best() {
 fn a_check_tree_rules_an_entry_out() {
     // Menu 5's check tree returns false, so only menu 3 is a candidate.
     let mut fx = lot(0x100);
-    fx.program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .interactions[1]
-        .test = CHECK;
+    table_mut(&mut fx).interactions[1].test = CHECK;
     let rng = fx.world.lot_rng;
     assert_eq!(turn(&mut fx), Status::Yielded);
     assert_eq!(fx.sim().data[20], 3);
@@ -245,16 +235,7 @@ fn a_check_tree_rules_an_entry_out() {
     assert_ne!(fx.world.lot_rng, rng);
     // A check tree the file lacks rules its entry out too.
     let mut fx = lot(0x100);
-    let table = fx
-        .program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap();
+    let table = table_mut(&mut fx);
     table.interactions[1].test = 4999;
     assert_eq!(turn(&mut fx), Status::Yielded);
     assert_eq!(fx.sim().data[20], 3);
@@ -264,16 +245,7 @@ fn a_check_tree_rules_an_entry_out() {
 fn no_candidate_is_the_false_branch() {
     // Both entries improve the score less than the threshold.
     let mut fx = lot(0x100);
-    let table = fx
-        .program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap();
+    let table = table_mut(&mut fx);
     for entry in &mut table.interactions {
         entry.motives[5].delta = 1000;
     }
@@ -369,16 +341,7 @@ fn a_check_tree_may_change_its_entry_s_advertisements() {
             assign(12, 5, scope::LITERAL, 30000, RETURN_TRUE),
         ]),
     );
-    let table = fx
-        .program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap();
+    let table = table_mut(&mut fx);
     table.interactions[0].test = CHECK;
     table.interactions[0].flags = 0x100;
     let rng = fx.world.lot_rng;
@@ -392,17 +355,7 @@ fn a_check_tree_may_change_its_entry_s_advertisements() {
         CHECK,
         tree(vec![assign(12, 16, scope::LITERAL, 1, RETURN_TRUE)]),
     );
-    fx.program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .interactions[0]
-        .test = CHECK;
+    table_mut(&mut fx).interactions[0].test = CHECK;
     let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     let fault = interpreter.turn(&mut fx.world, SIM, 100).unwrap_err();
     assert!(fault.to_string().contains("check tree 0x1069"), "{fault}");
@@ -446,16 +399,7 @@ fn a_named_tree_a_check_tree_runs_may_change_its_advertisements() {
             [47, 1, 0, 0, 1, 0, 0, 0],
         )]),
     );
-    let table = fx
-        .program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap();
+    let table = table_mut(&mut fx);
     table.interactions[0].test = CHECK;
     table.interactions[0].flags = 0x100;
     assert_eq!(turn(&mut fx), Status::Yielded);
@@ -488,16 +432,7 @@ fn the_advertisement_scopes_find_the_games_start_before_the_first_copy() {
 #[test]
 fn an_entry_with_fewer_advertisements_keeps_the_rest_of_the_last_copy() {
     let shorten = |fx: &mut Fixture, index: usize| {
-        let table = fx
-            .program
-            .libraries
-            .get_mut(&LAMP_FILE)
-            .unwrap()
-            .interactions
-            .get_mut(&TABLE)
-            .unwrap()
-            .as_mut()
-            .unwrap();
+        let table = table_mut(fx);
         table.interactions[index].motives.truncate(4);
     };
     // Menu 5 is copied first and menu 3, with four, over it: menu 5's
@@ -537,16 +472,7 @@ fn the_room_adjustment_reads_the_rooms_the_check_left() {
             RETURN_FALSE,
         )]),
     );
-    let table = fx
-        .program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap();
+    let table = table_mut(&mut fx);
     table.interactions[0].test = CHECK;
     table.interactions[0].motives[13].minimum = 123;
     table.interactions[0].motives[13].delta = 456;
@@ -651,16 +577,7 @@ fn autonomy_allows_a_visitor_join_on_category_4_only_with_the_hotel_key() {
         // Lamp is category 4; menu 3 is joinable into menu 5, and neither
         // has flag 1 (VISITORS).
         fx.lamp_mut().data[59] = 4;
-        let table = fx
-            .program
-            .libraries
-            .get_mut(&LAMP_FILE)
-            .unwrap()
-            .interactions
-            .get_mut(&TABLE)
-            .unwrap()
-            .as_mut()
-            .unwrap();
+        let table = table_mut(&mut fx);
         table.interactions[0].flags = 2; // JOINABLE
         table.interactions[0].joining_index = 5;
         table.interactions[1].flags = 0x100; // FIRST, no VISITORS
@@ -864,17 +781,7 @@ fn vacation_island_hotel_filter_skips_indoor_categories_5_to_7_for_non_family() 
                 count: 1,
             }],
         });
-    fx.program
-        .libraries
-        .get_mut(&LAMP_FILE)
-        .unwrap()
-        .interactions
-        .get_mut(&TABLE)
-        .unwrap()
-        .as_mut()
-        .unwrap()
-        .interactions[1]
-        .flags |= 0x80; // NOT_AUTONOMOUS: bypassed by 0x45891b..0x4589e4
+    table_mut(&mut fx).interactions[1].flags |= 0x80; // NOT_AUTONOMOUS: bypassed by 0x45891b..0x4589e4
     assert_eq!(turn(&mut fx), Status::Yielded);
     assert_eq!(fx.sim().data[20], 5);
 
@@ -1027,6 +934,7 @@ fn set_check(fx: &mut Fixture, test: u16) {
     table_mut(fx).interactions[1].test = test;
 }
 
+#[track_caller]
 fn table_mut(fx: &mut Fixture) -> &mut InteractionTable {
     fx.program
         .libraries
@@ -1109,17 +1017,7 @@ fn a_check_tree_id_below_0x100_rules_its_entry_out_as_a_missing_tree() {
     // mark is written and the entry is ruled out.
     let with_test = |test: u16| {
         let mut fx = lot(0x100);
-        fx.program
-            .libraries
-            .get_mut(&LAMP_FILE)
-            .unwrap()
-            .interactions
-            .get_mut(&TABLE)
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .interactions[1]
-            .test = test;
+        table_mut(&mut fx).interactions[1].test = test;
         assert_eq!(turn(&mut fx), Status::Yielded);
         fx
     };
@@ -1143,17 +1041,7 @@ fn an_empty_check_tree_rules_its_entry_out_as_a_missing_tree() {
     let with_test = |test: u16| {
         let mut fx = lot(0x100);
         fx.add(LAMP_FILE, 0x1234, tree(Vec::new()));
-        fx.program
-            .libraries
-            .get_mut(&LAMP_FILE)
-            .unwrap()
-            .interactions
-            .get_mut(&TABLE)
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .interactions[1]
-            .test = test;
+        table_mut(&mut fx).interactions[1].test = test;
         assert_eq!(turn(&mut fx), Status::Yielded);
         fx
     };
@@ -1179,17 +1067,7 @@ fn the_pie_menu_s_check_of_a_tree_id_below_0x100_fails_as_a_missing_tree() {
     // the file lacks, and the mark is written the same way.
     let list = |test: u16| {
         let mut fx = lot(0x100);
-        fx.program
-            .libraries
-            .get_mut(&LAMP_FILE)
-            .unwrap()
-            .interactions
-            .get_mut(&TABLE)
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .interactions[1]
-            .test = test;
+        table_mut(&mut fx).interactions[1].test = test;
         let listed = Interpreter::new(&fx.program, &fx.catalog, fx.stream)
             .pie_menu(&mut fx.world, SIM, LAMP)
             .unwrap_or_else(|f| panic!("{f}"));
@@ -1274,17 +1152,7 @@ fn an_object_a_check_tree_makes_is_scanned_only_in_a_free_slot_ahead() {
                 expression(scope::LITERAL, 1, op::EQUAL, scope::LITERAL, 2),
             ]),
         );
-        fx.program
-            .libraries
-            .get_mut(&LAMP_FILE)
-            .unwrap()
-            .interactions
-            .get_mut(&TABLE)
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .interactions[1]
-            .test = MAKE;
+        table_mut(&mut fx).interactions[1].test = MAKE;
         if let Some(id) = filler {
             // An object that offers nothing, so the registry's table is
             // `id` long and slot 3 is free.

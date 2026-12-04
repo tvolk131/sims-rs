@@ -10,15 +10,7 @@ fn round_22_clothing_commit_pet_fallback_placed_callback_and_global_34() {
     let add_template = |fx: &mut Fixture, guid: u32, skel: &str| {
         let tpl_file = fx.add_type(guid, 2, 4096, 4097);
         let id = fx.world.neighbors.slots.len() as i16 + 1;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid,
-            id,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(guid, id)));
         fx.add(
             tpl_file,
             4096,
@@ -415,15 +407,7 @@ fn round_22_clothing_commit_pet_fallback_placed_callback_and_global_34() {
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.suit_table.insert_name("mwork_s".into());
         fx.program.people.eager_suits.insert("mwork_s".into());
@@ -456,14 +440,7 @@ fn round_22_clothing_commit_pet_fallback_placed_callback_and_global_34() {
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 0;
             p.data[58] = 27;
             p.data[56] = 1;
@@ -652,15 +629,10 @@ fn round_23_dialog_placed_large_lot_strcmp_and_set_to_next_expression() {
         const TEMPLATE_PERSON: u32 = 0x7FD9_6B54;
         let tpl_file = fx.add_type(TEMPLATE_PERSON, 2, 4096, 4097);
         let id = fx.world.neighbors.slots.len() as i16 + 1;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: TEMPLATE_PERSON,
-            id,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(TEMPLATE_PERSON, id)));
         fx.add(
             tpl_file,
             4096,

@@ -289,10 +289,9 @@ fn batch(lot: &mut Lot, commands: &[Command]) -> Result<Observation, String> {
                 command: command.clone(),
             })
             .collect(),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
         stamped_command_seqs: std::collections::BTreeMap::new(),
         stamped_focus_acquire_seqs: std::collections::BTreeMap::new(),
+        ..crate::common::empty_batch()
     };
     let report = lot
         .apply_coop_tick_batch(&batch)

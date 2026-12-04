@@ -81,11 +81,7 @@ fn coop_special_panel_freezes_resyncs_and_answers_in_lockstep() {
     let b1 = TickBatch {
         epoch: host_session.epoch,
         tick: Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a1_h = host_session.apply_batch(&b1).unwrap();
     let r1_h = host.apply_coop_batch(&a1_h, &mut host_session).unwrap();
@@ -111,10 +107,6 @@ fn coop_special_panel_freezes_resyncs_and_answers_in_lockstep() {
     let b2 = TickBatch {
         epoch: host_session.epoch,
         tick: Tick(2),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![
             StampedCommand {
                 tick: Tick(2),
@@ -135,6 +127,7 @@ fn coop_special_panel_freezes_resyncs_and_answers_in_lockstep() {
                 },
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a2_h = host_session.apply_batch(&b2).unwrap();
     let r2_h = host.apply_coop_batch(&a2_h, &mut host_session).unwrap();
@@ -182,10 +175,6 @@ fn coop_special_panel_freezes_resyncs_and_answers_in_lockstep() {
     let b3 = TickBatch {
         epoch: host_session.epoch,
         tick: Tick(3),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
         commands: vec![
             StampedCommand {
                 tick: Tick(3),
@@ -203,6 +192,7 @@ fn coop_special_panel_freezes_resyncs_and_answers_in_lockstep() {
                 ),
             },
         ],
+        ..crate::test_support::empty_batch()
     };
     let a3_h = host_session.apply_batch(&b3).unwrap();
     let r3_h = host.apply_coop_batch(&a3_h, &mut host_session).unwrap();
@@ -236,11 +226,7 @@ fn coop_special_panel_freezes_resyncs_and_answers_in_lockstep() {
     let b4 = TickBatch {
         epoch: host_session.epoch,
         tick: Tick(4),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let a4_h = host_session.apply_batch(&b4).unwrap();
     let r4_h = host.apply_coop_batch(&a4_h, &mut host_session).unwrap();
@@ -571,11 +557,7 @@ fn detach_coop_during_blocking_dialog_defers_manual_pause_mode_and_survives_fail
         let b1 = TickBatch {
             epoch: session.epoch,
             tick: Tick(1),
-            pacing_hint_ms: 0,
-            host_fingerprint: None,
-            stamped_command_seqs: BTreeMap::new(),
-            stamped_focus_acquire_seqs: BTreeMap::new(),
-            commands: Vec::new(),
+            ..crate::test_support::empty_batch()
         };
         let a1 = session.apply_batch(&b1).unwrap();
         let r1 = lot.apply_coop_batch(&a1, &mut session).unwrap();
@@ -630,11 +612,8 @@ fn detach_coop_during_blocking_dialog_defers_manual_pause_mode_and_survives_fail
         let b2 = TickBatch {
             epoch: session.epoch,
             tick: Tick(2),
-            pacing_hint_ms: 0,
-            host_fingerprint: None,
-            stamped_command_seqs: BTreeMap::new(),
-            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: cmds,
+            ..crate::test_support::empty_batch()
         };
         let a2 = session.apply_batch(&b2).unwrap();
         let _ = lot.apply_coop_batch(&a2, &mut session).unwrap();

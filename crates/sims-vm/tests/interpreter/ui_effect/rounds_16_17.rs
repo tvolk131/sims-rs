@@ -28,24 +28,9 @@ fn round_16_unified_bcf_lazy_loads_dress_time_accessories_pet_reset_formal_extra
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[65] = 0;
+        fx.person_mut(SIM).data[65] = 0;
 
         // Mixed catalog `mixed.bcf` defines skeleton `shared_rig` (scale 7) AND
         // appearance `shared_acc` (HEAD=true) AND `sib_body` (HEAD=true).
@@ -187,14 +172,7 @@ fn round_16_unified_bcf_lazy_loads_dress_time_accessories_pet_reset_formal_extra
                 ..Default::default()
             },
         );
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 0;
+        fx.person_mut(SIM).data[8] = 0;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -212,15 +190,7 @@ fn round_16_unified_bcf_lazy_loads_dress_time_accessories_pet_reset_formal_extra
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.skeletons.insert(
             SIM_GUID,
@@ -238,14 +208,7 @@ fn round_16_unified_bcf_lazy_loads_dress_time_accessories_pet_reset_formal_extra
                 }],
             ),
         );
-        let person = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let person = fx.person_mut(SIM);
         person.data[65] = 2; // dogmale
         person.data[8] = 4;
         assert_eq!(
@@ -261,14 +224,7 @@ fn round_16_unified_bcf_lazy_loads_dress_time_accessories_pet_reset_formal_extra
 
         // With def_flags & 8 set and negative suit: bypasses 0x58a2e5.
         fx.words(SIM_FILE)[102] = 8;
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = -2;
+        fx.person_mut(SIM).data[8] = -2;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -285,15 +241,7 @@ fn round_16_unified_bcf_lazy_loads_dress_time_accessories_pet_reset_formal_extra
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.head_suits.insert("extra28_head".into());
         fx.program.people.profiles.insert(
@@ -310,14 +258,7 @@ fn round_16_unified_bcf_lazy_loads_dress_time_accessories_pet_reset_formal_extra
                 ..Default::default()
             },
         );
-        let person = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let person = fx.person_mut(SIM);
         person.data[65] = 0;
         person.data[8] = 4;
         assert_eq!(
@@ -583,15 +524,7 @@ fn round_17_appearance_bcf_rng_missing_outfit_retention_hand_extras_dirty_clear_
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program
             .people
@@ -614,14 +547,7 @@ fn round_17_appearance_bcf_rng_missing_outfit_retention_hand_extras_dirty_clear_
         // bound in `person_outfits`, then switch to `missing_swim_suit` (suit 2):
         // 0x583576 miss must keep `everyday_head_body` attached.
         {
-            let person = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let person = fx.person_mut(SIM);
             person.data[65] = 0;
             person.data[8] = 0;
         }
@@ -631,14 +557,7 @@ fn round_17_appearance_bcf_rng_missing_outfit_retention_hand_extras_dirty_clear_
         );
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 2; // swim suit -> missing_swim_suit misses at 0x583576
+        fx.person_mut(SIM).data[8] = 2; // swim suit -> missing_swim_suit misses at 0x583576
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -668,14 +587,7 @@ fn round_17_appearance_bcf_rng_missing_outfit_retention_hand_extras_dirty_clear_
                 ..Default::default()
             },
         );
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 0;
+        fx.person_mut(SIM).data[8] = 0;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -692,15 +604,7 @@ fn round_17_appearance_bcf_rng_missing_outfit_retention_hand_extras_dirty_clear_
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         fx.program.people.head_suits.insert("hand_left_head".into());
         fx.program.people.profiles.insert(
@@ -715,14 +619,7 @@ fn round_17_appearance_bcf_rng_missing_outfit_retention_hand_extras_dirty_clear_
                 ..Default::default()
             },
         );
-        let person = fx
-            .world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap();
+        let person = fx.person_mut(SIM);
         person.data[65] = 0;
         person.data[8] = 0;
         person.data[22] = 1; // row 19
@@ -750,14 +647,7 @@ fn round_17_appearance_bcf_rng_missing_outfit_retention_hand_extras_dirty_clear_
             .insert("hand_left_head".into());
         fx.program.people.profiles.get_mut(&SIM_GUID).unwrap().head =
             Some("hand_left_head,HEAD-HEAD=h".into());
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 3;
+        fx.person_mut(SIM).data[8] = 3;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)

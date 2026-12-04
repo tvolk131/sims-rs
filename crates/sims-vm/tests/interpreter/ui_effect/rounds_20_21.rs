@@ -176,15 +176,10 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
         const TEMPLATE_PERSON: u32 = 0x7fd9_6b54;
         let (mut fx, _, _) = visitors();
         let tpl_file = fx.add_type(TEMPLATE_PERSON, 2, 4096, 4097);
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: TEMPLATE_PERSON,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(TEMPLATE_PERSON, 2)));
         fx.add(
             tpl_file,
             4096,
@@ -275,15 +270,7 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         let mut table = SuitTable::default();
         table.insert_name(b"suit-filtered".to_vec());
@@ -299,14 +286,7 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 1;
             p.data[58] = 27;
             p.data[8] = 39;
@@ -354,15 +334,7 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         let mut table = SuitTable::default();
         for name in ["uwork", "tuwork", "f100mafit_\u{20ac}", "f100mafit_ab"] {
@@ -418,14 +390,7 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 0;
             p.data[58] = 27;
             p.data[56] = 1;
@@ -457,14 +422,7 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
             fx.world.made_outfits[&SIM_GUID].get(&30)
         );
 
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[57] = 1;
+        fx.person_mut(SIM).data[57] = 1;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -478,14 +436,7 @@ fn round_20_global34_grown_saved_shared_scan_empty_retry_mnc_init_leading_g_work
         fx.program.people.eager_suits.insert("plain".into());
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 1;
+        fx.person_mut(SIM).data[8] = 1;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)
@@ -534,15 +485,10 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
         const TEMPLATE_PERSON: u32 = 0x7fd9_6b54;
         let (mut fx, _, _) = visitors();
         let tpl_file = fx.add_type(TEMPLATE_PERSON, 2, 4096, 4097);
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: TEMPLATE_PERSON,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(TEMPLATE_PERSON, 2)));
         fx.add(
             tpl_file,
             4096,
@@ -658,15 +604,7 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         let mut table = SuitTable::default();
         table.insert_name(b"existing_suit".to_vec());
@@ -699,14 +637,7 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 0;
             p.data[58] = 27;
             p.data[56] = 1;
@@ -733,15 +664,10 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
         fx.world.rooms.rooms.get_mut(&1).unwrap().occupied = true;
         fx.program.expansions = 0x20;
         let pet_file = fx.add_type(TEMPLATE_DOG, 2, 4096, 4097);
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: TEMPLATE_DOG,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(TEMPLATE_DOG, 2)));
         fx.add(
             pet_file,
             4096,
@@ -809,15 +735,7 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
     {
         let (mut fx, _, _) = visitors();
         fx.words(SIM_FILE)[102] = 0;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: SIM_GUID,
-            id: 2,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world.neighbors.slots.push(Some(neighbor(SIM_GUID, 2)));
         let sim_record = fx.world.neighbors.slots.len() as i16;
         let long_sec = format!("{}_tail", "s".repeat(63));
         let sec_63 = "s".repeat(63);
@@ -883,14 +801,7 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
             },
         );
         {
-            let p = fx
-                .world
-                .objects
-                .get_mut(&SIM)
-                .unwrap()
-                .person
-                .as_mut()
-                .unwrap();
+            let p = fx.person_mut(SIM);
             p.data[65] = 0;
             p.data[58] = 27;
             p.data[56] = 1;
@@ -928,14 +839,7 @@ fn round_21_old_rel_mnc_commit_empty_suit_freeze_pet_0x1f_and_p3_limits() {
         // Suit 57 (Donkey Head) -> head texture keeps full 73-byte `HEAD-HEAD=` + 63-byte stem (`0x58c7c9`).
         fx.world.portraits.remove(&SIM_GUID);
         fx.world.generated_portrait_2002.clear();
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[8] = 57;
+        fx.person_mut(SIM).data[8] = 57;
         assert_eq!(
             run_ui_effect(&mut fx, LAMP, LAMP_FILE, 1, scope::LITERAL, sim_record, 1),
             Ok(true)

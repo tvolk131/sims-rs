@@ -1858,27 +1858,11 @@ mod tests {
             5,
             sims_sim::Object {
                 id: 5,
-                guid: 0,
-                footprint: [0; 4],
                 position: [32, 48, 1],
-                unknown_short: 0,
-                attributes: Vec::new(),
                 temps: Default::default(),
                 data,
-                obsolete_word: 0,
-                stack_capacity_bytes: 0,
-                stack: Vec::new(),
                 relationship_flag: -1,
-                relationships: Vec::new(),
-                slots: Vec::new(),
-                dynamic_sprites: Vec::new(),
-                multipart: None,
-                portal: None,
-                person: None,
-                registry_word: None,
-                last_result: false,
-                removal_skips_resets: false,
-                selected: false,
+                ..crate::test_support::blank_object()
             },
         );
         assert_eq!(closed_directions(&world, [2, 3, 1], 0), Ok(0x45));

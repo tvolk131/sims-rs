@@ -4,6 +4,7 @@
 //! semi-global file, 3 the Sim's file (no semi-global). The lot holds lamp
 //! object 1 (type 7) and Sim object 2 (type 8).
 
+pub use crate::blank::*;
 use sims_content::Catalog;
 use sims_core::GameRng;
 use sims_formats::behavior::{Behavior, Instruction};
@@ -129,17 +130,9 @@ pub fn object(id: u16, guid: u32) -> Object {
     Object {
         id,
         guid,
-        footprint: [0; 4],
-        position: [0; 3],
-        unknown_short: 0,
         attributes: vec![10, 11, 12],
-        temps: [0; 8].into(),
         data: (0..72).map(|n| n * 2).collect(),
-        obsolete_word: 0,
-        stack_capacity_bytes: 0,
-        stack: Vec::new(),
         relationship_flag: -1,
-        relationships: Vec::new(),
         // Slot 0 is the tile chain; script slots 0 and 1 follow.
         slots: vec![
             Slot {
@@ -156,30 +149,12 @@ pub fn object(id: u16, guid: u32) -> Object {
             },
         ],
         dynamic_sprites: vec![5, 6],
-        multipart: None,
-        portal: None,
-        person: None,
-        registry_word: None,
-        last_result: false,
-        removal_skips_resets: false,
-        selected: false,
+        ..blank_object()
     }
 }
 
 fn interaction() -> Interaction {
-    Interaction {
-        join: 0,
-        uid: 0,
-        caller: 0,
-        target: 0,
-        icon: 0,
-        table_index: 0,
-        args: [0; 4],
-        priority: 0,
-        action: 0,
-        attenuation: 0.0,
-        flags: 0,
-    }
+    blank_interaction()
 }
 
 pub fn person() -> Person {
@@ -188,22 +163,11 @@ pub fn person() -> Person {
         *m = n as f32 * 10.0 - 50.0;
     }
     Person {
-        animation_events: 0,
-        engaged: 0,
-        appearance: Default::default(),
-        accessories: Vec::new(),
-        animations: Default::default(),
-        routing_state: 0,
-        floats: [0.0; 9],
-        previous_motives: [0.0; 16],
         motives,
         data: (0..256).map(|n| n * 3).collect(),
-        routing_frames: 0,
         active: interaction(),
         last: interaction(),
-        queue: Vec::new(),
-        object_uses: Vec::new(),
-        motive_deltas: Vec::new(),
+        ..blank_person()
     }
 }
 
@@ -294,18 +258,9 @@ fn program() -> Program {
             (SIM_FILE, library(vec![], vec![])),
         ]),
         semi_globals: BTreeMap::from([(LAMP_FILE, Some(SEMI_FILE)), (SIM_FILE, None)]),
-        careers: None,
         career_texts_end: true,
         labels_hold_no_token: true,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..empty_program()
     };
     for (resource, guid, kind) in [(LAMP_FILE, LAMP_GUID, 4), (SIM_FILE, SIM_GUID, 2)] {
         let library = program.libraries.get_mut(&resource).unwrap();
@@ -340,6 +295,18 @@ impl Fixture {
             world: world(),
             stream: Stream::Lot,
         }
+    }
+
+    /// Object `id`'s person record.
+    #[track_caller]
+    pub fn person_mut(&mut self, id: u16) -> &mut Person {
+        self.world
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
     }
 
     pub fn add(&mut self, resource: usize, id: u16, behavior: Behavior) -> &mut Self {

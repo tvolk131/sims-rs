@@ -99,14 +99,7 @@ fn the_house_view_refreshes_the_indicators_before_the_registry_makes_them() {
     // (0x407577, 0x40760d): a date refresh queued at the load finds no
     // indicators and does nothing, and the queue is emptied.
     let mut fx = lot_with_person();
-    fx.world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[77] = -51;
+    fx.person_mut(PERSON).data[77] = -51;
     fx.world.indicator_queues.queue_date(PERSON, -51);
     let (made, calls) = asking(&mut fx, |i, world| i.announce_house(world).unwrap());
     let [first, second] = made.unwrap();
@@ -180,14 +173,7 @@ fn the_indicator_goes_into_slot_1_only_when_the_constructor_flagged_it() {
     let select = |chunk_id: u16, containers: &[i32]| {
         let mut fx = lot_with_person();
         sims_with_containers(&mut fx, chunk_id, containers);
-        fx.world
-            .objects
-            .get_mut(&PERSON)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .data[77] = -999;
+        fx.person_mut(PERSON).data[77] = -999;
         asking(&mut fx, |i, world| i.announce_house(world).unwrap());
         let [first, second] = fx.world.indicators;
         let ((), calls) = asking(&mut fx, |i, world| i.select(world, Some(PERSON)).unwrap());
@@ -281,14 +267,7 @@ fn a_famous_sim_deselected_takes_and_releases_a_star_marker() {
     // 81 >= 10 leaves no star marker in the head slot (0x446bf4).
     let mut fx = two_residents();
     register_star(&mut fx);
-    fx.world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[81] = 10;
+    fx.person_mut(PERSON).data[81] = 10;
     let (result, _) = asking(&mut fx, |i, world| i.select(world, Some(PERSON + 1)));
     assert!(result.is_ok());
     assert_eq!(fx.world.objects[&PERSON].slots[2].object, 0);
@@ -300,14 +279,7 @@ fn a_famous_sim_deselected_takes_and_releases_a_star_marker() {
     let mut fx = two_residents();
     fx.program.expansions = 0x40;
     register_star(&mut fx);
-    fx.world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[81] = 10;
+    fx.person_mut(PERSON).data[81] = 10;
     let (result, _) = asking(&mut fx, |i, world| i.select(world, Some(PERSON + 1)));
     assert!(result.is_ok());
     let star_id = fx.world.objects[&PERSON].slots[2].object as u16;
@@ -352,14 +324,7 @@ fn a_famous_sim_deselected_takes_and_releases_a_star_marker() {
     let mut fx = two_residents();
     fx.program.expansions = 0x40;
     register_star(&mut fx);
-    fx.world
-        .objects
-        .get_mut(&PERSON)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[81] = 10;
+    fx.person_mut(PERSON).data[81] = 10;
     asking(&mut fx, |i, world| {
         i.select(world, Some(PERSON + 1)).unwrap()
     });

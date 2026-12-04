@@ -290,15 +290,7 @@ fn generic_call_4_and_32_resolve_known_family_0_and_clear_source_family_bit_3() 
     let live_widget = Interpreter::new(&fx_held.program, &fx_held.catalog, fx_held.stream)
         .create_person(&mut fx_held.world, widget)
         .unwrap();
-    fx_held
-        .world
-        .objects
-        .get_mut(&live_widget)
-        .unwrap()
-        .person
-        .as_mut()
-        .unwrap()
-        .data[32] = 1;
+    fx_held.person_mut(live_widget).data[32] = 1;
     fx_held.add(
         SIM_FILE,
         4096,

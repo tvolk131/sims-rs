@@ -4,6 +4,7 @@
 mod action_string;
 mod animate;
 mod autonomy;
+mod blank;
 mod budget;
 mod burn;
 mod calls;

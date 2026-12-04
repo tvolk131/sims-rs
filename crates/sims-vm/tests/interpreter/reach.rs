@@ -77,15 +77,8 @@ fn lot(operands: [u8; 8]) -> (Fixture, u16) {
             "test.far",
             Clip {
                 name: (*name).into(),
-                skill: SKILL.into(),
                 duration: 0x42c8_0000,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
-                tracks: Vec::new(),
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
     }

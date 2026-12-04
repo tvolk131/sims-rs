@@ -734,61 +734,25 @@ mod tests {
 
     fn test_person(id: u16, guid: u32, family: i16, selected: bool) -> sims_sim::Object {
         let idle = Interaction {
-            join: 0,
-            uid: 0,
-            caller: 0,
-            target: 0,
-            icon: 0,
             table_index: -1,
-            args: [0; 4],
-            priority: 0,
-            action: 0,
-            attenuation: 0.0,
-            flags: 0,
+            ..crate::test_support::blank_interaction()
         };
         let mut data = vec![0; sims_sim::neighbors::PERSON_WORDS];
         data[person::FAMILY] = family;
         let person = Person {
-            animation_events: 0,
-            engaged: 0,
-            appearance: Default::default(),
-            accessories: Vec::new(),
-            animations: Default::default(),
-            routing_state: 0,
-            floats: [0.0; 9],
-            previous_motives: [0.0; 16],
-            motives: [0.0; 16],
             data,
-            routing_frames: 0,
             active: idle.clone(),
             last: idle,
-            queue: Vec::new(),
-            object_uses: Vec::new(),
-            motive_deltas: Vec::new(),
+            ..crate::test_support::blank_person()
         };
         sims_sim::Object {
             id,
             guid,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
             temps: Default::default(),
             data: vec![0; 128],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
             person: Some(Box::new(person)),
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
             selected,
+            ..crate::test_support::blank_object()
         }
     }
 
@@ -819,32 +783,12 @@ mod tests {
 
     #[test]
     fn refresh_family_panel_updates_selected_sims_family_cache_on_community_lots() {
-        use sims_content::Catalog;
         use std::collections::BTreeMap;
         let program = Program {
-            global: 0,
-            libraries: BTreeMap::new(),
-            semi_globals: BTreeMap::new(),
-            careers: None,
-            career_texts_end: false,
-            labels_hold_no_token: false,
             zoning: BTreeMap::from([(5, 1), (7, 2)]),
-            animations: Default::default(),
-            people: Default::default(),
-            icon_frames: None,
-            wardrobe: None,
-            ordered_wardrobe: None,
-            character_files: Default::default(),
-            expansions: 0,
-            characters: Default::default(),
+            ..crate::test_support::empty_program()
         };
-        let catalog = Catalog {
-            global: 0,
-            objects: Vec::new(),
-            by_guid: BTreeMap::new(),
-            semi_globals: BTreeMap::new(),
-            diagnostics: Vec::new(),
-        };
+        let catalog = crate::test_support::empty_catalog();
         let mut world = World::empty();
         world.globals.resize(16, 0);
         world.globals[FAMILY] = 1;

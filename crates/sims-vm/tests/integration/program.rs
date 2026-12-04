@@ -412,8 +412,7 @@ fn careers_come_from_work_iff_in_resource_order() {
 fn the_catalog_lists_controllers_in_the_originals_order() {
     use sha2::{Digest, Sha256};
     const CAPTURED: &str = "3b30c2e6279467a816d49e377f02bc9da2ed6bf5875eed09dcde094cde298a78";
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     let base = crate::common::base(std::path::Path::new(&root));

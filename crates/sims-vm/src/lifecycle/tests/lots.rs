@@ -30,7 +30,6 @@ fn vacant_zoned_load_sets_the_clock_and_edit_budget_and_cleans_up() {
         characters: Default::default(),
     };
     let catalog = Catalog {
-        global: 0,
         objects: vec![sims_content::Object {
             guid: 1,
             resource: 0,
@@ -39,8 +38,7 @@ fn vacant_zoned_load_sets_the_clock_and_edit_budget_and_cleans_up() {
             master: 0,
         }],
         by_guid: BTreeMap::from([(1, 0)]),
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
+        ..crate::test_support::empty_catalog()
     };
     let interpreter = Interpreter::new(&program, &catalog, Stream::Global);
     let mut world = World::empty();
@@ -57,26 +55,10 @@ fn vacant_zoned_load_sets_the_clock_and_edit_budget_and_cleans_up() {
         sims_sim::Object {
             id: 1,
             guid: 1,
-            footprint: [0; 4],
             position: [-16, -16, 1],
-            unknown_short: 0,
-            attributes: Vec::new(),
             temps: Default::default(),
             data: vec![0; 72],
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
 

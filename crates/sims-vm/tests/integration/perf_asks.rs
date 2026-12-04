@@ -5,21 +5,11 @@
 
 use sims_vm::boot::{Frames, Lot, StepError};
 use sims_vm::{SpecialPanelRequest, SpecialPanelResponse};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 /// The view centre the lot 5 boots use (see `boot.rs`).
 const LOT5_VIEW_CENTRE: [i8; 2] = [32, 32];
-
-fn install() -> Option<PathBuf> {
-    match std::env::var_os("SIMS_INSTALL") {
-        Some(root) => Some(PathBuf::from(root)),
-        None => {
-            eprintln!("SIMS_INSTALL not set; skipping");
-            None
-        }
-    }
-}
 
 /// Answers whatever the lot waits on the way the multi-day stability test
 /// does: a dialog's last offered answer, and a refusal or dismissal for a
@@ -114,7 +104,7 @@ fn run(
 #[allow(clippy::disallowed_methods)] // A benchmark times itself.
 #[ignore = "benchmark; run with --ignored --nocapture"]
 fn bench_interactive_vs_headless_play_ticks() {
-    let Some(root) = install() else {
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     const TICKS: u32 = 3000;
@@ -165,7 +155,7 @@ fn bench_layout_sizes_and_world_clone() {
         std::mem::size_of::<Person>(),
         std::mem::size_of::<World>(),
     );
-    let Some(root) = install() else {
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     for (label, file, view) in [
@@ -293,7 +283,7 @@ fn bench_layout_sizes_and_world_clone() {
 #[ignore = "benchmark; run with --ignored --nocapture"]
 fn bench_cached_enter_lot() {
     use sims_sim::neighborhood_store::NeighborhoodStore;
-    let Some(root) = install() else {
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
     let db = std::env::temp_dir().join(format!(

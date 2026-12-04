@@ -117,14 +117,7 @@ fn round_24_search_callback_invariance_expr_g34_redirect_and_formal_skip() {
     {
         let (mut fx, _, _) = visitors();
         fx.world.globals[34] = 37;
-        fx.world
-            .objects
-            .get_mut(&SIM)
-            .unwrap()
-            .person
-            .as_mut()
-            .unwrap()
-            .motives[1] = -40.0;
+        fx.person_mut(SIM).motives[1] = -40.0;
         // Node 0: Expression `temp[0] = 0` (sets `[edi + 0x128] = &[ebp - 0x04]`).
         // Node 1: Expression `My Motive[1] = Global[34]` (redirects write to Global[34]!).
         fx.add(
@@ -152,15 +145,10 @@ fn round_24_search_callback_invariance_expr_g34_redirect_and_formal_skip() {
         const TEMPLATE_PERSON: u32 = 0x7FD9_6B54;
         let tpl_file = fx.add_type(TEMPLATE_PERSON, 2, 4096, 4097);
         let id = fx.world.neighbors.slots.len() as i16 + 1;
-        fx.world.neighbors.slots.push(Some(Neighbor {
-            guid: TEMPLATE_PERSON,
-            id,
-            data: vec![0; 88],
-            relationships: Vec::new(),
-            friends: 0,
-            revision: 0,
-            stale: false,
-        }));
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(neighbor(TEMPLATE_PERSON, id)));
         fx.add(
             tpl_file,
             4096,

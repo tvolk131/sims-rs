@@ -64,12 +64,6 @@ fn root_clip(fx: &mut Fixture, selection: usize, root: [f32; 3]) {
         Clip {
             name: name.clone(),
             skill: skill.clone(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
-            tracks: Vec::new(),
             channels: vec![Channel {
                 bone: "ROOT".into(),
                 frames: 4,
@@ -78,6 +72,7 @@ fn root_clip(fx: &mut Fixture, selection: usize, root: [f32; 3]) {
                 rotation: None,
             }],
             samples: [4, 0],
+            ..crate::animate::test_clip()
         },
     );
     fx.program.animations.insert_sample_file(&skill, bytes);

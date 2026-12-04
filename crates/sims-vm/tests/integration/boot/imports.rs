@@ -7,11 +7,9 @@ fn an_old_town_home_loads_through_its_guid_table_and_steps() {
     // House 69 of the first neighborhood was saved under its family's
     // exported GUIDs; its GUID table (0x43a6fb) names the imported types.
     // Track 2 recorded it for 1,000 updates (`house69-ud1-ticks-20261120`).
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let house = root.join("UserData/Houses/House69.iff");
     let frames = Frames::parse(UD1_RECORDED_FRAMES).unwrap();
     let bits = UD1_FRAME_TREE_BITS.into_iter().collect();
@@ -150,11 +148,9 @@ fn an_imported_home_loads_from_the_originals_files_and_steps() {
     // House 69 of the second neighborhood, after the original's first open
     // imported its Patch families and filled its pools (2000, 3000 to 3009,
     // 5000, 5500 and 6000). Every dialog answers 2, as in track 2's recordings.
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let Some(directory) = imported_userdata2(&root) else {
         eprintln!("SIMS_UD2_AFTER not set; skipping");
         return;
@@ -285,11 +281,9 @@ fn recorded_pools(original: &sims_content::Neighborhood, files: &[(u32, PathBuf)
 fn an_opened_neighborhood_matches_the_originals_import() {
     // Our open of the install's UserData2, from house 0 through Patch
     // and the five pools, against track 2's second run (SIMS_UD2_AFTER).
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(root) = crate::common::install_or_skip() else {
         return;
     };
-    let root = PathBuf::from(root);
     let Some(after) = std::env::var_os("SIMS_UD2_AFTER") else {
         eprintln!("SIMS_UD2_AFTER not set; skipping");
         return;

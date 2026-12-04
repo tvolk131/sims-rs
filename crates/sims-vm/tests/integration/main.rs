@@ -12,6 +12,10 @@
 //! counter, so the suites run side by side in one process.
 
 mod common;
+// The interpreter suite's blank fixtures, which `common` and the
+// interpreter support `generic_routines` borrows both re-export.
+#[path = "../interpreter/blank.rs"]
+mod blank;
 
 mod boot;
 mod build_terrain_pool_roof;

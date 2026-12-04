@@ -28,6 +28,25 @@ pub(crate) use routes::{facing_along, name_clip, routed};
 pub(crate) const CLIP: &str = "test-clip";
 pub(crate) const SKILL: &str = "test-skill";
 pub(crate) const HUNDRED: u32 = 0x42c8_0000;
+
+/// [`CLIP`] as the tests make it, for one to override with struct update
+/// syntax: [`SKILL`], 100 ms over 4 frames, one motion, no events,
+/// channels or samples.
+pub(crate) fn test_clip() -> Clip {
+    Clip {
+        name: CLIP.into(),
+        skill: SKILL.into(),
+        duration: HUNDRED,
+        distance: 0,
+        moving: false,
+        frames: 4,
+        motions: 1,
+        tracks: Vec::new(),
+        channels: Vec::new(),
+        samples: [0, 0],
+    }
+}
+
 /// The lot tick count the tests start at: the animator's clock reads
 /// 50 per tick.
 const TICKS: u32 = 10;
@@ -63,21 +82,9 @@ fn sim_animates(operands: [u8; 8]) -> Fixture {
         .unwrap()
         .strings
         .insert(156, vec![String::new(), CLIP.into(), String::new()]);
-    fx.program.animations.insert(
-        "test.far",
-        Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
-            tracks: Vec::new(),
-            channels: Vec::new(),
-            samples: [0, 0],
-        },
-    );
+    fx.program
+        .animations
+        .insert("test.far", crate::animate::test_clip());
     fx.program.animations.insert_samples(SKILL);
     fx.world.types.insert(8, SIM_GUID);
     // The animator the load leaves is to read the person's appearance
@@ -113,16 +120,8 @@ fn playing_an_event(fx: &mut Fixture, key: &str, value: &str) {
     fx.program.animations.insert(
         "test.far",
         Clip {
-            name: CLIP.into(),
-            skill: SKILL.into(),
-            duration: HUNDRED,
-            distance: 0,
-            moving: false,
-            frames: 4,
-            motions: 1,
             tracks: vec![track(&[(0, &[(key, value)])])],
-            channels: Vec::new(),
-            samples: [0, 0],
+            ..crate::animate::test_clip()
         },
     );
     let mut foreground = Layer::start(CLIP, F32::from_bits(HUNDRED), 4, true, 1, false, 500);

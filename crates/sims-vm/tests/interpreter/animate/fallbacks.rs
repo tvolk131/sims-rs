@@ -85,14 +85,7 @@ fn missing_clip_or_bad_source_runs_missing_animation_tree_and_falls_back() {
             Clip {
                 name: STAND_IN.into(),
                 skill: STAND_IN_SKILL.into(),
-                duration: HUNDRED,
-                distance: 0,
-                moving: false,
-                frames: 4,
-                motions: 1,
-                tracks: Vec::new(),
-                channels: Vec::new(),
-                samples: [0, 0],
+                ..crate::animate::test_clip()
             },
         );
         fx.program.animations.insert_samples(STAND_IN_SKILL);

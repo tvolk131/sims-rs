@@ -12,7 +12,7 @@ use sims_vm::{Interpreter, Stream};
 
 mod first_tick;
 mod formats;
-mod formats_later;
+pub(crate) mod formats_later;
 mod load;
 mod visits;
 

@@ -6,11 +6,7 @@ use sims_vm::boot::{Frames, Lot, OrderError, StepError};
 use std::path::PathBuf;
 
 fn goth_house() -> Option<(PathBuf, PathBuf)> {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
-        return None;
-    };
-    let root = PathBuf::from(root);
+    let root = crate::common::install_or_skip()?;
     let house = root.join("UserData/Houses/House05.iff");
     Some((root, house))
 }

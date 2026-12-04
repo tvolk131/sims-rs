@@ -400,26 +400,8 @@ fn decode_rejects_reserved_u16_max_object_id() {
         sims_sim::Object {
             id: u16::MAX,
             guid: 0x1234_5678,
-            footprint: [0; 4],
-            position: [0; 3],
-            unknown_short: 0,
-            attributes: Vec::new(),
             temps: Default::default(),
-            data: Vec::new(),
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
-            slots: Vec::new(),
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::test_support::blank_object()
         },
     );
     let bad = bare_saved(world);

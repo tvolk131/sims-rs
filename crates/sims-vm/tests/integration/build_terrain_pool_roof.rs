@@ -86,26 +86,11 @@ fn place_dummy_object(world: &mut World, id: u16, tile: [i32; 2], level: i32) {
         sims_sim::Object {
             id,
             guid: 0x1234_5678,
-            footprint: [0; 4],
             position: [tile[0] * 16 + 8, tile[1] * 16 + 8, level],
-            unknown_short: 0,
-            attributes: Vec::new(),
             temps: Default::default(),
             data,
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
             slots,
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::common::blank_object()
         },
     );
     if prev_head != 0
@@ -137,29 +122,14 @@ fn place_slot_child_object(
         sims_sim::Object {
             id,
             guid: 0x1234_5678,
-            footprint: [0; 4],
             position: [position_tile[0] * 16 + 8, position_tile[1] * 16 + 8, level],
-            unknown_short: 0,
-            attributes: Vec::new(),
             temps: Default::default(),
             data,
-            obsolete_word: 0,
-            stack_capacity_bytes: 0,
-            stack: Vec::new(),
-            relationship_flag: 0,
-            relationships: Vec::new(),
             slots: vec![sims_formats::saved_objects::Slot {
                 unknown: 0,
                 object: 0,
             }],
-            dynamic_sprites: Vec::new(),
-            multipart: None,
-            portal: None,
-            person: None,
-            registry_word: None,
-            last_result: false,
-            removal_skips_resets: false,
-            selected: false,
+            ..crate::common::blank_object()
         },
     );
     let parent = world.objects.get_mut(&parent_id).unwrap();
@@ -228,21 +198,10 @@ fn interpreter_with(
     let mut libraries = BTreeMap::new();
     libraries.insert(1, sims_vm::Library::from(lib));
     let program = sims_vm::Program {
-        global: 0,
         libraries,
-        semi_globals: BTreeMap::new(),
-        careers: None,
         career_texts_end: true,
         labels_hold_no_token: true,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..crate::common::empty_program()
     };
     let objects = vec![
         sims_content::Object {
@@ -264,11 +223,9 @@ fn interpreter_with(
     by_guid.insert(0x1234_5678, 0);
     by_guid.insert(0x1234_5679, 1);
     let catalog = sims_content::Catalog {
-        global: 0,
         objects,
         by_guid,
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
+        ..crate::common::empty_catalog()
     };
     (program, catalog)
 }

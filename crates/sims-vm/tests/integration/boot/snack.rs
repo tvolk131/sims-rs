@@ -4,13 +4,9 @@ use super::*;
 
 #[test]
 fn the_snack_order_pays_for_the_snack() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let sim = lot.load_report().finished.unwrap().sim.unwrap();
     assert_eq!(sim, 21);
     // The save's first day is today's entry (0x46d1e4).
@@ -188,13 +184,9 @@ fn assert_gone(lot: &Lot, id: u16) {
 
 #[test]
 fn strict_mode_takes_the_salesman_off_the_lot_at_tick_1104() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     for _ in 1..1104 {
         lot.step().unwrap();
     }
@@ -216,13 +208,9 @@ fn strict_mode_takes_the_salesman_off_the_lot_at_tick_1104() {
 
 #[test]
 fn the_player_selects_another_goth() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
-        eprintln!("SIMS_INSTALL not set; skipping");
+    let Some(mut lot) = goth_lot(&[3]) else {
         return;
     };
-    let root = PathBuf::from(root);
-    let house = root.join("UserData/Houses/House05.iff");
-    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     for _ in 0..10 {
         lot.step().unwrap();
     }

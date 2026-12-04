@@ -181,21 +181,8 @@ fn frozen_tail_calls_routine_32_recognizes_direct_post_departure_tail() {
         }),
     );
     let program = Program {
-        global: 0,
         libraries,
-        semi_globals: BTreeMap::new(),
-        careers: None,
-        career_texts_end: false,
-        labels_hold_no_token: false,
-        zoning: BTreeMap::new(),
-        animations: Default::default(),
-        people: Default::default(),
-        icon_frames: None,
-        wardrobe: None,
-        ordered_wardrobe: None,
-        character_files: Default::default(),
-        expansions: 0,
-        characters: Default::default(),
+        ..crate::test_support::empty_program()
     };
     let owner_guid = 0x5555_0001u32;
     let sim_guid = 0x5555_0002u32;
@@ -212,11 +199,9 @@ fn frozen_tail_calls_routine_32_recognizes_direct_post_departure_tail() {
         .map(|(i, o)| (o.guid, i))
         .collect();
     let catalog = Catalog {
-        global: 0,
         objects,
         by_guid,
-        semi_globals: BTreeMap::new(),
-        diagnostics: Vec::new(),
+        ..crate::test_support::empty_catalog()
     };
 
     let make_world = |stack: Vec<Frame>| {
@@ -520,11 +505,7 @@ fn homebound_return_recovers_joiner_if_shuttle_tail_exits_early() {
     let batch = sims_net::TickBatch {
         epoch: host_session.epoch,
         tick: sims_net::Tick(1),
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-        commands: Vec::new(),
+        ..crate::test_support::empty_batch()
     };
     let host_applied = host_session.apply_batch(&batch).unwrap();
     let peer_applied = peer_session.apply_batch(&batch).unwrap();
