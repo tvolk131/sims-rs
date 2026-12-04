@@ -2,14 +2,14 @@
 //! corrupt-save recovery, shared-DB `NeighborhoodStore::autosaves()`, and
 //! background worker thread commits.
 
-use crate::common::TempDb;
+use crate::common::{TempDb, blank_neighborhood};
 use redb::{ReadableDatabase, ReadableTable};
 use sims_sim::{
     AUTOSAVE_FORMAT, AutosavePolicy, AutosaveStore, DEFAULT_MAX_AUTOSAVES, NeighborhoodStore,
     SaveError, SaveJob, SavePayload, SavePayloadKind, SaveSlot, SaveSlotEntry, StoredNeighborhood,
     World,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::mpsc;
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -17,22 +17,9 @@ fn assert_send<T: Send>() {}
 
 fn sample_neighborhood(name: &str) -> StoredNeighborhood {
     StoredNeighborhood {
-        name: name.to_owned(),
-        families: BTreeMap::new(),
-        family_surnames: BTreeMap::new(),
-        neighbors: Vec::new(),
-        inventories: Vec::new(),
-        data: [0; 16],
-        options: None,
-        type_attributes: None,
         zoning: BTreeMap::from([(5, 1)]),
         lot_rows: vec![5],
-        made_characters: Default::default(),
-        deleted_characters: BTreeSet::new(),
-        deletion_epoch: 0,
-        deleted_at_epoch: BTreeMap::new(),
-        instance_id: 1,
-        revision: 0,
+        ..blank_neighborhood(name)
     }
 }
 

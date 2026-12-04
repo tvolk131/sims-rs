@@ -79,7 +79,7 @@ pub use thumbnail::{
 use thumbnail::{decode_lot_thumbnail, encode_lot_thumbnail};
 use txn::{
     SaveInputsChange, character_files_in, purge_lot_thumbnails_in_txn,
-    purge_removed_family_albums_in_txn, save_inputs_in, update_save_inputs_in_txn,
+    purge_removed_family_albums_in_txn, read_expected, save_inputs_in, update_save_inputs_in_txn,
 };
 
 /// Key inside [`NEIGHBORHOOD_META`] holding this REDB store's persistent

@@ -147,7 +147,7 @@ impl AutosaveStore {
         let payload_len = payload_bytes.len();
 
         match job.target {
-            SaveTarget::Manual => self.commit_manual_encoded(
+            SaveTarget::Manual | SaveTarget::ManualForceReplace => self.commit_manual_encoded(
                 job.neighborhood_id,
                 job.lot_id,
                 job.expected_instance_id,
@@ -158,21 +158,7 @@ impl AutosaveStore {
                 payload_sha256,
                 payload_len,
                 payload_bytes,
-                false,
-                &payload_validator,
-            ),
-            SaveTarget::ManualForceReplace => self.commit_manual_encoded(
-                job.neighborhood_id,
-                job.lot_id,
-                job.expected_instance_id,
-                job.sim_tick,
-                job.saved_at_unix_secs,
-                job.label,
-                payload_kind,
-                payload_sha256,
-                payload_len,
-                payload_bytes,
-                true,
+                job.target == SaveTarget::ManualForceReplace,
                 &payload_validator,
             ),
             SaveTarget::Autosave => self.commit_autosave_encoded(
@@ -201,11 +187,8 @@ impl AutosaveStore {
         label: &str,
         payload: SavePayload,
     ) -> std::result::Result<SaveMetadata, SaveError> {
-        let mut job = SaveJob::manual(neighborhood_id, lot_id, sim_tick, payload).with_label(label);
-        if let Some(ts) = saved_at_unix_secs {
-            job = job.with_saved_at_unix_secs(ts);
-        }
-        self.commit_job(job)
+        let job = SaveJob::manual(neighborhood_id, lot_id, sim_tick, payload);
+        self.commit_labelled(job, label, saved_at_unix_secs)
     }
 
     /// Convenience wrapper that commits a [`SaveTarget::ManualForceReplace`] job.
@@ -218,12 +201,8 @@ impl AutosaveStore {
         label: &str,
         payload: SavePayload,
     ) -> std::result::Result<SaveMetadata, SaveError> {
-        let mut job = SaveJob::manual_force_replace(neighborhood_id, lot_id, sim_tick, payload)
-            .with_label(label);
-        if let Some(ts) = saved_at_unix_secs {
-            job = job.with_saved_at_unix_secs(ts);
-        }
-        self.commit_job(job)
+        let job = SaveJob::manual_force_replace(neighborhood_id, lot_id, sim_tick, payload);
+        self.commit_labelled(job, label, saved_at_unix_secs)
     }
 
     /// Convenience wrapper that commits a [`SaveTarget::Autosave`] job.
@@ -236,8 +215,18 @@ impl AutosaveStore {
         label: &str,
         payload: SavePayload,
     ) -> std::result::Result<SaveMetadata, SaveError> {
-        let mut job =
-            SaveJob::autosave(neighborhood_id, lot_id, sim_tick, payload).with_label(label);
+        let job = SaveJob::autosave(neighborhood_id, lot_id, sim_tick, payload);
+        self.commit_labelled(job, label, saved_at_unix_secs)
+    }
+
+    /// Commits `job` with `label`, and with `saved_at_unix_secs` when given.
+    fn commit_labelled(
+        &self,
+        job: SaveJob,
+        label: &str,
+        saved_at_unix_secs: Option<u64>,
+    ) -> std::result::Result<SaveMetadata, SaveError> {
+        let mut job = job.with_label(label);
         if let Some(ts) = saved_at_unix_secs {
             job = job.with_saved_at_unix_secs(ts);
         }
