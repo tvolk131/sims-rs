@@ -20,6 +20,7 @@ mod bobs_and_highlights;
 mod lot_view;
 mod outfits_and_offsets;
 mod poses_and_light;
+mod rel_portrait;
 
 fn install() -> Option<PathBuf> {
     match std::env::var_os("SIMS_INSTALL") {

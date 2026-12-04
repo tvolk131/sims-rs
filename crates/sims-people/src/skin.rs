@@ -23,6 +23,35 @@
 //!      multiplied by `1 / length`), each operation rounded as the FPU's
 //!      precision control has it.
 //!
+//! **The precision.** The blend in `0x59a4e9` loads no x87 control word,
+//! so it runs under the word the game keeps installed. The game sets it in
+//! the constructor `0x4eeb9a` (`0x4eedc7`–`0x4eedf5`; the object's
+//! teardown puts the old word back at `0x4ef072`), in `0x4f1ae9` (21
+//! callers in the interface) through `0x4fad5c`, and at `0x4f7550`
+//! through `0x4fad5c`. Each of those places checks the precision bits
+//! (`ch & 3`), the six exception masks (`cl & 0x3f`) and the rounding bits
+//! (`ch & 0xc`). If any is not the wanted value, it loads `((old & !0x300)
+//! | 0x3f) & !0xc00`: single precision (24-bit significands), round to
+//! nearest, every exception masked. From the Windows default `0x027f`
+//! that is `0x007f`. The C runtime's math routines (`cos` at `0x637154`
+//! and their kind) load `0x027f` for their own work and put the caller's
+//! word back. The transform (`0x5a8260`) calls a kernel from its table at
+//! `0x6d2048`, chosen by mode and by the processor's features. Its x87
+//! kernels, in a separate code section, set their own word through
+//! `0x665000` (`(old & !0x300) | 0x3f` at `0x665020`: single precision,
+//! every exception masked, the rounding kept). The x87 kernels of modes 2
+//! and 6, the two skinning uses, restore the caller's word at `0x6655ac`. So the transform and the blend both round each operation to
+//! a 24-bit significand at round to nearest, and plain `f32` arithmetic
+//! is that FPU here. (The x87 keeps its wider exponent under single
+//! precision, which differs only for results beyond `f32`'s range, and no
+//! mesh coordinate comes near that.) The test
+//! `the_originals_blend_formula_is_plain_f32_at_single_precision` checks
+//! the word arithmetic, and the blend formula on sampled inputs. The
+//! legacy prototype's default of `0x037f` (64-bit significands,
+//! `legacy/crates/sims-content/src/character_geometry.rs:252`) is not
+//! what 1.91 runs (decision
+//! `20261203-sims-people-rel-portrait-fpu-and-render-zoom`).
+//!
 //! The port keeps that order and those three cases: it transforms a
 //! blend vertex inside the blend loop, but a blend reads only its own
 //! transform and its target's, and the mesh readers refuse two blends on
@@ -36,7 +65,10 @@
 //! under single precision draws other pixels on four screenshot-ratchet
 //! scenes (two of them with fewer people pixels matching), so it is not
 //! adopted without a capture that tells them apart (decision
-//! `20261203-sims-people-materials-wiggle-and-skinning`).
+//! `20261203-sims-people-materials-wiggle-and-skinning`). Since the
+//! precision is single, the difference lies elsewhere: in the transform
+//! kernels' order of operations (`0x5a8260`), or in what the port draws
+//! after skinning.
 
 use crate::appearance::Part;
 use crate::math::{Transform, Vec3};
@@ -284,5 +316,67 @@ mod tests {
             }
         }
         assert!(unlike > 0);
+    }
+
+    /// The word `0x4fad5c` (and `0x4eedc7` inline) installs over `old`:
+    /// unchanged when it is already single precision, round to nearest,
+    /// with every exception masked; else `((old & !0x300) | 0x3f) &
+    /// !0xc00`.
+    fn installed_control_word(old: u16) -> u16 {
+        let [low, high] = old.to_le_bytes();
+        if high & 3 == 0 && low & 0x3f == 0x3f && high & 0xc == 0 {
+            old
+        } else {
+            ((old & 0xfcff) | 0x3f) & 0xf3ff
+        }
+    }
+
+    /// The game installs single precision over the Windows default
+    /// (`0x027f` → `0x007f`) and over the legacy prototype's extended word
+    /// (`0x037f`). A word already single, nearest and masked stays, the
+    /// legacy prototype's other choice (`0x003f`) among them.
+    ///
+    /// At that precision, 1.91's interior blend formula (`0x59a59f`–
+    /// `0x59a617`, each result rounded to 24 bits as `oracle_coordinate`
+    /// models it) gives the same bits as the formula in plain `f32`, on
+    /// these 567 samples. Their coordinates are from `3e-5` to `124` in
+    /// size, so no intermediate is subnormal or near `f32`'s exponent
+    /// limits.
+    /// The test models the word; it does not observe the FPU's live word,
+    /// and it compares the formula, not the port's `skin`, which blends
+    /// another way (see the module documentation).
+    #[test]
+    fn the_originals_blend_formula_is_plain_f32_at_single_precision() {
+        assert_eq!(installed_control_word(0x027f), 0x007f);
+        assert_eq!(installed_control_word(0x037f), 0x007f);
+        assert_eq!(installed_control_word(0x0c7f), 0x007f);
+        assert_eq!(installed_control_word(0x007b), 0x007f);
+        assert_eq!(installed_control_word(0x003f), 0x003f);
+        assert_eq!(installed_control_word(0x007f), 0x007f);
+        // The precision bits (8–9) are 0, single, in every installed word.
+        for old in [0x027f, 0x037f, 0x0c7f, 0x137f, 0x0000] {
+            assert_eq!(installed_control_word(old) & 0x0f00, 0, "{old:#06x}");
+        }
+
+        let coordinates = [
+            0.1f32,
+            -0.7,
+            0.333_333_34,
+            1.234_567,
+            -2.5e-3,
+            17.25,
+            0.9999,
+            -123.456,
+            3.0e-5,
+        ];
+        for w in [1, 7, 4096, 12345, 16384, 20000, 32767] {
+            for &target in &coordinates {
+                for &blend in &coordinates {
+                    let plain = ((32768 - w) as f32 * target + w as f32 * blend) * (1.0 / 32768.0);
+                    let x87 = oracle_coordinate(target, blend, w);
+                    assert_eq!(plain.to_bits(), x87.to_bits(), "{target} {blend} {w}");
+                }
+            }
+        }
     }
 }
