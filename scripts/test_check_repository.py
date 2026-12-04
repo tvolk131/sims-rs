@@ -1,5 +1,6 @@
 import json
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -9,12 +10,24 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().with_name("check_repository.py")
-RETIRED_SIMS_APP_PRIVATE_PATHS = [
+# Private test inputs of the legacy crates removed so far. Their ignored copies
+# can outlive the crate in an older checkout, under legacy/ or anywhere else.
+RETIRED_PRIVATE_PATHS = [
+    "crates/sims-render/tests/clown_household_continuation.rs",
+    "crates/sims-render/tests/fresh_household_replay.rs",
     "crates/sims-app/src/original_viewer_continuation_tests.rs",
     "crates/sims-app/src/tutorial_presentation_tests.rs",
     "crates/sims-app/src/original_viewer/exploration/startup_play/host_journey/"
     "tutorial_camera/go_here/walking/tests.rs",
+    "crates/sims-content/src/autonomy_resources/expected-final-process.json",
 ]
+
+
+def load_checker():
+    spec = importlib.util.spec_from_file_location("check_repository", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class RepositoryHygieneTests(unittest.TestCase):
@@ -283,30 +296,32 @@ class RepositoryHygieneTests(unittest.TestCase):
                 path.unlink()
 
     def test_private_paths_stay_private_under_any_parent(self):
-        name = "crates/sims-render/tests/fresh_household_replay.rs"
-        for prefix in ["", "legacy/", "archive/old/"]:
-            with self.subTest(prefix=prefix):
-                path = self.write(prefix + name, "small")
-                self.assert_fails("private source-level reference evidence")
-                path.unlink()
-
-    def test_retired_sims_app_private_paths_stay_private_under_any_parent(self):
-        # Legacy sims-app was removed; an older checkout can still hold
-        # ignored private copies under legacy/ (or anywhere else).
-        for name in RETIRED_SIMS_APP_PRIVATE_PATHS:
+        for name in RETIRED_PRIVATE_PATHS:
             for prefix in ["", "legacy/", "archive/old/"]:
                 with self.subTest(name=name, prefix=prefix):
                     path = self.write(prefix + name, "small")
                     self.assert_fails("private source-level reference evidence")
                     path.unlink()
 
-    def test_the_real_gitignore_ignores_retired_private_paths_under_any_parent(self):
-        real = (SCRIPT.parent.parent / ".gitignore").read_text(encoding="utf-8")
-        self.write(".gitignore", real)
-        for name in RETIRED_SIMS_APP_PRIVATE_PATHS:
+    def test_retired_private_paths_are_still_listed(self):
+        listed = load_checker().PRIVATE_PATHS
+        for name in RETIRED_PRIVATE_PATHS:
+            with self.subTest(name=name):
+                self.assertIn(name, listed)
+
+    def test_the_ignore_rules_hide_retired_private_paths_under_any_parent(self):
+        # An older checkout keeps an ignored private copy after the crate's
+        # git rm; the repository's own rules must keep ignoring it.
+        self.policy["max_blob_bytes"] = 1024 * 1024
+        self.save_policy()
+        self.write(".gitignore", (SCRIPT.parent.parent / ".gitignore").read_text(encoding="utf-8"))
+        for name in RETIRED_PRIVATE_PATHS:
             for prefix in ["", "legacy/", "archive/old/"]:
                 with self.subTest(name=name, prefix=prefix):
-                    self.git("check-ignore", "--quiet", "--no-index", prefix + name)
+                    self.write(prefix + name, "small")
+                    self.git("check-ignore", "--quiet", prefix + name)
+        self.git("add", ".")
+        self.assert_passes("--staged")
 
     def test_a_private_name_inside_another_name_is_not_private(self):
         self.write("crates/sims-render/tests/fresh_household_replay.rs.md", "small")

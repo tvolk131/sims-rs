@@ -178,7 +178,7 @@ pub(super) fn load_library_with_pool(
     }
     // The native resource order (the rsmp map when there is one), as the
     // catalog registers definitions. The old prototype kept physical
-    // file order instead (legacy/crates/sims-content/src/vm.rs:187).
+    // file order instead (legacy-final:crates/sims-content/src/vm.rs:187).
     let definitions = iff
         .resource_order(b"OBJD")
         .map_err(|e| sims_content::Error::format(&location, e))?;
@@ -193,7 +193,7 @@ pub(super) fn load_library_with_pool(
                     .entries
             }
             // The fallback reads the normalized record
-            // (legacy/crates/sims-content/src/vm.rs:351-370).
+            // (legacy-final:crates/sims-content/src/vm.rs:351-370).
             None => DEFINITION_CALLBACKS
                 .iter()
                 .map(|&offset| ObjectFunction {

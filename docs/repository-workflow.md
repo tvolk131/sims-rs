@@ -382,6 +382,10 @@ captures. It did not run gameplay or establish native-window acceptance.
 
 ## Retained saved-array sources
 
+This section describes the retired legacy `sims-content` crate (removed
+2026-12-04), not the current one of that name. Its sources and tests are read
+at the `legacy-final` tag, under `legacy-final:crates/sims-content/`.
+
 `sims_content::house_startup::saved_arrays::File` retains an already opened
 native `Iff` and its actual stream without replaying Open or constructing an
 empty source. `File::from_returned` requires the supplied source operation to
@@ -407,20 +411,21 @@ surface-map, Gtab/objt or incoming-world bootstrap pipeline. In particular it
 does not qualify the historical `Incoming::prepare_read` suffix or initialize
 the missing native active-map owner.
 
-```sh
-cargo test --locked -p sims-content --lib house_startup::saved_arrays
-SIMS_SAVED_ARRAY_TEST_HOUSE=/absolute/path/to/House.iff \
-  cargo test --locked -p sims-content --lib \
-  house_startup::saved_arrays::tests::installed_house_array_sources_match_direct_native_iff \
-  -- --ignored --exact
-```
+Its tests are in
+`legacy-final:crates/sims-content/src/house_startup/saved_arrays/tests.rs`.
 
-The ignored installed-input test compares direct native IFF queries with the
+The ignored installed-input test there,
+`installed_house_array_sources_match_direct_native_iff`, took its house from
+`SIMS_SAVED_ARRAY_TEST_HOUSE`. It compared direct native IFF queries with the
 adapter, including complete resident payloads, missing/read statuses and all
-IFF state after query/release. It verifies unchanged source-file bytes, not
+IFF state after query/release. It verified unchanged source-file bytes, not
 gameplay, fresh constructor provenance or native-window acceptance.
 
 ## Surface name lookup
+
+This section describes the retired legacy `sims-content` crate (removed
+2026-12-04), not the current one of that name. Its sources and tests are read
+at the `legacy-final` tag, under `legacy-final:crates/sims-content/`.
 
 Floor and wall material loaders build one borrowed filename index per operation
 instead of repeatedly splitting every indexed basename. Each lookup still reads
@@ -428,11 +433,14 @@ and compares every matching provider through the ordinary selector, including
 its original ambiguity and first-error behavior. No decoded material, source
 bytes or missing-file decision is cached by this index.
 
-```sh
-cargo test --locked -p sims-content --lib surfaces::resource_names_tests
-```
+Its tests are in
+`legacy-final:crates/sims-content/src/surfaces/resource_names_tests.rs`.
 
 ## Definition scan buffers
+
+This section describes the retired legacy `sims-content` crate (removed
+2026-12-04), not the current one of that name. Its sources and tests are read
+at the `legacy-final` tag, under `legacy-final:crates/sims-content/`.
 
 Object-definition discovery reuses one scan-local byte buffer. Every resource
 still receives a complete current read with the ordinary storage, pathname,
@@ -440,21 +448,24 @@ bounds and seek checks, followed by whole-IFF validation. No file bytes,
 definitions, absence decisions or errors are cached. The allocation ends with
 the query. Observed startup-input reads retain their existing owner path.
 
-```sh
-cargo test --locked -p sims-content --lib resource_scan
-```
+Its tests are in `legacy-final:crates/sims-content/src/resource_scan/`.
 
-The ignored `definition_buffer_tests` differential mounts each checkpoint's
-owned schema1 neighborhood over installed assets, compares complete definitions,
-read order, errors and Program values against the former allocating parser,
-and verifies unchanged checkpoint values. It requires
+The ignored differential in
+`legacy-final:crates/sims-content/src/resource_scan/definition_buffer_tests.rs`
+mounted each checkpoint's owned schema1 neighborhood over installed assets,
+compared complete definitions, read order, errors and Program values against
+the former allocating parser, and verified unchanged checkpoint values. It required
 `SIMS_DEFINITION_TEST_ASSET_ROOT`, `SIMS_DEFINITION_TEST_BEFORE_SAVE` and
 `SIMS_DEFINITION_TEST_AFTER_SAVE`. Ordered timings are diagnostics, not native
 responsiveness evidence.
 
 ## Animation catalog parsing
 
-The live asset host retains a bounded, in-memory memo of successful BCF parses.
+This section describes the retired legacy `sims-content` crate (removed
+2026-12-04), not the current one of that name. Its sources and tests are read
+at the `legacy-final` tag, under `legacy-final:crates/sims-content/`.
+
+The legacy asset host retained a bounded, in-memory memo of successful BCF parses.
 Managed restore seeds it while performing its existing animation linking; it is
 not serialized gameplay state. Every call still reads every catalog in index
 order and validates its complete current bytes and parser mode before reuse.
@@ -464,13 +475,13 @@ original paths. A changed input invalidates its old parse before decoding.
 Independent hosts own their memos; trusted forks share only immutable payloads.
 The 64 MiB input-byte / 16,384-entry limits fall back to ordinary parsing.
 
-```sh
-cargo test --locked -p sims-content --lib assets::named_animation_tests
-cargo test --locked -p sims-content --lib assets::animation_catalogs
-```
+Its tests are in
+`legacy-final:crates/sims-content/src/assets/named_animation_tests.rs` and
+`legacy-final:crates/sims-content/src/assets/animation_catalogs/tests.rs`.
 
-Cold and warm differentials use the frozen loader reference, including ordered
-read failures and parser modes. These checks do not qualify native latency.
+Their cold and warm differentials used the frozen loader reference, including
+ordered read failures and parser modes. These checks did not qualify native
+latency.
 
 ## Avatar-codec test selectors
 

@@ -26,14 +26,14 @@
 
 Everything here was read from the 1.91 image (`sims-image-00400000.bin`,
 base `0x400000`), from the disassembly only, and from
-`legacy-final:crates/sims-render` and `legacy/crates/sims-content`. No new live
+`legacy-final:crates/sims-render` and `legacy-final:crates/sims-content`. No new live
 captures. The ratchet is unchanged: nothing the game draws today changes.
 
 ## 1. The x87 control word during skinning
 
 ### What the legacy prototype did
 
-`legacy/crates/sims-content/src/character_geometry.rs:252-262`:
+`legacy-final:crates/sims-content/src/character_geometry.rs:252-262`:
 `update_loaded_vertices` called `update_loaded_vertices_with_control`
 with `0x037f` (64-bit significands, round to nearest, all exceptions
 masked), and that function accepted only `0x037f` or `0x003f` (24-bit

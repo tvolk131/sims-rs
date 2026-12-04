@@ -20,10 +20,10 @@
 //!   the draws are what is left of them.
 //!
 //! Ported from the old prototype's `import_saved_storage_inner`
-//! (legacy/crates/sims-content/src/save_storage.rs), `Object::construct`
+//! (legacy-final:crates/sims-content/src/save_storage.rs), `Object::construct`
 //! and `Object::construct_person` (legacy/crates/sims-vm/src/construction.rs),
 //! `initialize_with_constants`
-//! (legacy/crates/sims-content/src/character_loading.rs), `WiggleState::new`
+//! (legacy-final:crates/sims-content/src/character_loading.rs), `WiggleState::new`
 //! (legacy/crates/sims-sim/src/pose/skeleton.rs), and `default_traits`,
 //! `attach_person_neighbor` and `persistent_person_fields`
 //! (legacy/crates/sims-vm/src/person_factory.rs and loading.rs).

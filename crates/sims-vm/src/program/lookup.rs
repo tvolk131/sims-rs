@@ -208,7 +208,7 @@ impl Program {
     /// multi-tile object whose word 7 is -1 uses its group's catalog
     /// definition's table (0x45726a, 0x43ae0a). Ok(None) is no table.
     ///
-    /// Ported from the old prototype (legacy/crates/sims-content/src/vm.rs:448-490).
+    /// Ported from the old prototype (legacy-final:crates/sims-content/src/vm.rs:448-490).
     pub fn interactions(
         &self,
         resource: usize,
@@ -346,7 +346,7 @@ impl Program {
     /// Every catalog definition must be linked.
     ///
     /// Ported from the old prototype (`resource_storage` in
-    /// legacy/crates/sims-content/src/object_catalog/household.rs). A definition
+    /// legacy-final:crates/sims-content/src/object_catalog/household.rs). A definition
     /// whose word 91 has bit 1 set wants its words cleared for each lot.
     /// When the original does that is not known, so one is an error; the
     /// Complete Collection has none.

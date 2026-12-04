@@ -40,7 +40,6 @@ PRIVATE_PATHS = {
     "crates/sims-sim/src/pose/transform/retained-goth.json",
     "legacy/crates/sims-sim/src/pose/transform/retained-goth.json",
     "crates/sims-content/src/autonomy_resources/expected-final-process.json",
-    "legacy/crates/sims-content/src/autonomy_resources/expected-final-process.json",
 }
 FORBIDDEN_SUFFIXES = {
     ".7z", ".app", ".bcf", ".bin", ".bmf", ".bmp", ".cfp", ".cmx",

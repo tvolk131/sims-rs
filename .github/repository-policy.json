@@ -29,13 +29,13 @@
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."
     },
     {
-      "path": "legacy/crates/sims-content/src/autonomy_resources/initial-input.json",
+      "path": "crates/sims-content/src/autonomy_resources/initial-input.json",
       "bytes": 954,
       "sha256": "3d898ef159716cfcc854b8081a0acf5d3f2e77779d05d0717abbd7d5d8baf8d1",
       "provenance": "Reviewed scalar initial configuration and source fingerprints; no executable instructions, game prose or resource payload."
     },
     {
-      "path": "legacy/crates/sims-content/src/graphic_retirement/observed/authored.json",
+      "path": "crates/sims-content/src/graphic_retirement/observed/authored.json",
       "bytes": 3761,
       "sha256": "99d36ee7474971854ed4a395515e38c470b45c989b03102d64f38d2afc2f231d",
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."

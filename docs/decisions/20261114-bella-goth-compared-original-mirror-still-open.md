@@ -38,4 +38,4 @@ so it was not compared. Looking for it showed that an appearance's own
 name does not always match its file's name (`B629MAFitlgt_labtech` is in
 `b629ma_labtech.cmx`). So appearances are now also found by their own
 names across every catalog, as the old prototype did
-(legacy/crates/sims-content/src/avatar.rs).
+(legacy-final:crates/sims-content/src/avatar.rs).

@@ -33,7 +33,6 @@ backlog of what is still to mine.
 
 | Crate | State |
 | --- | --- |
-| sims-content | stays (still to mine) |
 | sims-sim | stays (still to mine) |
 | sims-vm | stays (still to mine) |
 | sims-fixtures | removed 2026-11-23; at `legacy-final` |
@@ -43,6 +42,7 @@ backlog of what is still to mine.
 | sims-runtime | removed 2026-11-25; at `legacy-final` |
 | sims-render | removed 2026-12-03; at `legacy-final` |
 | sims-app | removed 2026-12-04; at `legacy-final` |
+| sims-content | removed 2026-12-04; at `legacy-final` |
 
 The remaining crates' `Cargo.toml` files still name the removed crates as
 dependencies. That doesn't matter, because nothing here is built.
