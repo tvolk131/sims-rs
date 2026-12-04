@@ -104,6 +104,10 @@ struct Resources {
     /// The flags the resource map lists for a resource, by index into
     /// [`Iff::chunks`]; see [`Iff::resource_flags`].
     map_flags: BTreeMap<usize, u16>,
+    /// Where in [`Iff::bytes`] the label the resource map lists for a
+    /// resource is, by index into [`Iff::chunks`]; see
+    /// [`Iff::resource_label_bytes`].
+    map_labels: BTreeMap<usize, Range<usize>>,
     /// Why the resource map could not be used. The table is then the
     /// chunks read as if there were no map, so lookups still work, but
     /// [`Iff::resource_order`] fails.
@@ -127,6 +131,10 @@ struct RawRsmpEntry {
     offset: u32,
     id: u16,
     flags: u16,
+    /// Where the entry's label (without its NUL) starts and ends within the
+    /// map's payload. The streaming scanner, which keeps no labels, leaves
+    /// it empty.
+    label: (usize, usize),
 }
 
 struct RawRsmp {
@@ -140,6 +148,37 @@ struct RawRsmp {
 ///
 /// Returns `Ok(None)` when the map lists an `rsmp` entry with ID 0 and high
 /// flag byte 0 (causing the map to be ignored).
+/// The most label bytes the original keeps: it reads a resource's label
+/// into a 64-byte buffer (`0x41c14f`, `0x41c582`), and the copy
+/// (`0x46f748`) stops one short to keep the NUL.
+const RESOURCE_LABEL_MAX: usize = 63;
+/// How 0x464c3e reads a resource-map label starting at `start` of `data`:
+/// the length it keeps and where it moves on to, before aligning. It keeps
+/// the bytes before the NUL, at most 63 (0x46f748), and moves on by those
+/// and one (0x464ccb). Only those 63 bytes are looked at: a label with no
+/// NUL among them is cut there, whatever follows (1.91 measures on to the
+/// NUL, past the map when there is none, but keeps no more). `None` when
+/// the map ends first.
+fn map_label(data: &[u8], start: usize) -> Option<(usize, usize)> {
+    let rest = data.get(start..)?;
+    match rest.iter().take(RESOURCE_LABEL_MAX).position(|&b| b == 0) {
+        Some(len) => Some((len, start + len + 1)),
+        None if rest.len() > RESOURCE_LABEL_MAX => {
+            Some((RESOURCE_LABEL_MAX, start + RESOURCE_LABEL_MAX + 1))
+        }
+        None => None,
+    }
+}
+/// Whether the map's bytes from `pos` on, after its last entry, are the
+/// unread end of that entry's label cut at 63 bytes: the rest of it, its
+/// NUL and the pad to an even offset. 1.91 stops after the last entry and
+/// never reads them; any other leftover bytes are still refused.
+fn is_cut_label_tail(data: &[u8], pos: usize) -> bool {
+    data[pos..].iter().position(|&b| b == 0).is_some_and(|nul| {
+        let end = pos + nul + 1;
+        end + (end & 1) == data.len()
+    })
+}
 fn parse_rsmp_raw(data: &[u8]) -> Result<Option<RawRsmp>> {
     let mut r = Reader::new(data);
     if r.take(8)? != [0; 8] || r.take(4)? != b"pmsr" {
@@ -154,21 +193,39 @@ fn parse_rsmp_raw(data: &[u8]) -> Result<Option<RawRsmp>> {
     let mut types: Vec<([u8; 4], Range<usize>)> = Vec::with_capacity(count);
     let mut seen_tags: Option<BTreeSet<[u8; 4]>> = (count > 32).then(BTreeSet::new);
     let mut entries: Vec<RawRsmpEntry> = Vec::new();
+    // The kept length of the last label read, while it is the last thing
+    // read.
+    let mut last_label = 0;
     for _ in 0..count {
         let tag = r.u32()?.to_be_bytes();
         let n = r.u32()? as usize;
         r.count(n, 10)?;
+        last_label = 0;
         let start = entries.len();
         entries.reserve(n);
         for _ in 0..n {
             let offset = r.u32()?;
             let id = r.u16()?;
             let flags = r.u16()?;
-            let _label = r.cstr()?;
+            // 0x464c3e copies at most 63 of the label's bytes and moves on
+            // by the bytes it copied and one for the NUL (0x464ccb), so a
+            // longer label's next entry starts inside it.
+            let start = r.pos;
+            let Some((len, next)) = map_label(data, start) else {
+                return r.fail("unterminated string");
+            };
+            r.pos = next;
+            last_label = len;
+            let label = (start, start + len);
             if r.pos & 1 != 0 {
                 r.skip(1)?;
             }
-            entries.push(RawRsmpEntry { offset, id, flags });
+            entries.push(RawRsmpEntry {
+                offset,
+                id,
+                flags,
+                label,
+            });
         }
         let duplicate = match &mut seen_tags {
             Some(set) => !set.insert(tag),
@@ -179,7 +236,7 @@ fn parse_rsmp_raw(data: &[u8]) -> Result<Option<RawRsmp>> {
         }
         types.push((tag, start..entries.len()));
     }
-    if r.remaining() != 0 {
+    if r.remaining() != 0 && !(last_label == RESOURCE_LABEL_MAX && is_cut_label_tail(data, r.pos)) {
         return r.fail("unconsumed resource-map bytes");
     }
     // Sort by tag to match `ResourceMap`'s `BTreeMap<[u8; 4], _>` iteration order.
@@ -320,6 +377,10 @@ impl Resources {
                     .0;
                 resources.add_stub(tag, entry.id, chunks[index].flags, index, true);
                 resources.map_flags.insert(index, entry.flags);
+                let (start, end) = entry.label;
+                resources
+                    .map_labels
+                    .insert(index, map.payload.start + start..map.payload.start + end);
             }
         }
         Ok(Some(resources))
@@ -450,8 +511,42 @@ impl Iff {
     pub fn data(&self, chunk: &Chunk) -> &[u8] {
         &self.bytes[chunk.payload.clone()]
     }
+    /// The label the original reads for the resource `chunk` (0x41cbe8, the
+    /// table entry's +0x10), as raw Windows-1252 bytes without the NUL.
+    ///
+    /// When the file's resource map is used, that is the label the map lists
+    /// for the resource: the map reader reads each entry's label into the
+    /// entry (0x41b7cb, by 0x464c3e), and the chunk's own header label is
+    /// never read. Without a map (or when the map is ignored or unusable),
+    /// the open copies the label from the chunk header (0x41c57f..0x41c5db),
+    /// so this is [`Iff::label_bytes`].
+    ///
+    /// Either way it is at most 63 bytes: both copy into a 64-byte buffer
+    /// (`0x41c14f`, `0x41c582`), and the copy (`0x46f748`) keeps room for
+    /// the NUL. A longer map label also moves where the map's next entry
+    /// is read from: 0x464c3e moves on by the bytes it copied
+    /// (`0x464ccb`), not by the label's length, and this reader does the
+    /// same.
+    ///
+    /// `chunk` should be a resource ([`Iff::get`], [`Iff::all`]). For a
+    /// chunk the map does not list, which the original cannot look up, this
+    /// gives its header's label.
+    pub fn resource_label_bytes(&self, chunk: &Chunk) -> &[u8] {
+        let label = self
+            .chunks
+            .binary_search_by_key(&chunk.offset, |c| c.offset)
+            .ok()
+            .and_then(|index| self.resources.map_labels.get(&index))
+            .map_or_else(
+                || self.label_bytes(chunk),
+                |range| &self.bytes[range.clone()],
+            );
+        &label[..label.len().min(RESOURCE_LABEL_MAX)]
+    }
     /// Raw NUL-terminated Windows-1252 label bytes of `chunk` sliced directly
-    /// from [`Iff::bytes`] without allocating.
+    /// from [`Iff::bytes`] without allocating. This is the chunk header's
+    /// label; the original reads a resource's from the resource map when
+    /// there is one ([`Iff::resource_label_bytes`]).
     pub fn label_bytes(&self, chunk: &Chunk) -> &[u8] {
         let raw = &self.bytes[chunk.offset + 12..chunk.offset + CHUNK_HEADER_SIZE];
         let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
@@ -877,6 +972,8 @@ impl Iff {
                                 let mut group_head = [0u8; 8];
                                 let mut entry_head = [0u8; 8];
                                 let mut scan_buf = [0u8; 64];
+                                // As in `parse_rsmp_raw`.
+                                let mut last_label = 0;
                                 for _ in 0..count {
                                     if rsmp_len - pos < 8 {
                                         return Ok(Err(crate::Error::new(
@@ -895,6 +992,7 @@ impl Iff {
                                             .to_be_bytes();
                                     let n = u32::from_le_bytes(group_head[4..8].try_into().unwrap())
                                         as usize;
+                                    last_label = 0;
                                     let rem = rsmp_len - pos;
                                     if n.checked_mul(10).is_none_or(|need| need > rem) {
                                         return Ok(Err(crate::Error::new(
@@ -929,31 +1027,24 @@ impl Iff {
                                         let flags = u16::from_le_bytes(
                                             entry_head[6..8].try_into().unwrap(),
                                         );
-                                        // Scan NUL-terminated label in stack chunks.
+                                        // The label as `map_label` reads
+                                        // it, from at most 64 bytes.
                                         let label_start = pos;
-                                        let mut found_nul = false;
-                                        while pos < rsmp_len {
-                                            let step = scan_buf.len().min(rsmp_len - pos);
-                                            reader.read_exact(
-                                                stub.payload_start + pos,
-                                                &mut scan_buf[..step],
-                                                true,
-                                            )?;
-                                            if let Some(nul) =
-                                                scan_buf[..step].iter().position(|&b| b == 0)
-                                            {
-                                                pos += nul + 1;
-                                                found_nul = true;
-                                                break;
-                                            }
-                                            pos += step;
-                                        }
-                                        if !found_nul {
+                                        let step = scan_buf.len().min(rsmp_len - pos);
+                                        reader.read_exact(
+                                            stub.payload_start + pos,
+                                            &mut scan_buf[..step],
+                                            true,
+                                        )?;
+                                        let Some((len, next)) = map_label(&scan_buf[..step], 0)
+                                        else {
                                             return Ok(Err(crate::Error::new(
                                                 label_start,
                                                 "unterminated C string",
                                             )));
-                                        }
+                                        };
+                                        pos = label_start + next;
+                                        last_label = len;
                                         if pos & 1 != 0 {
                                             if pos >= rsmp_len {
                                                 return Ok(Err(crate::Error::new(
@@ -973,7 +1064,12 @@ impl Iff {
                                                 excess_entries = true;
                                                 seen_in_group.clear();
                                             } else {
-                                                entries.push(RawRsmpEntry { offset, id, flags });
+                                                entries.push(RawRsmpEntry {
+                                                    offset,
+                                                    id,
+                                                    flags,
+                                                    label: (0, 0),
+                                                });
                                             }
                                         }
                                     }
@@ -989,7 +1085,29 @@ impl Iff {
                                     }
                                     types.push((tag, start..entries.len()));
                                 }
-                                if pos != rsmp_len {
+                                // As in `parse_rsmp_raw`: the rest of a
+                                // cut final label is left unread.
+                                let mut cut_tail = false;
+                                if pos != rsmp_len && last_label == RESOURCE_LABEL_MAX {
+                                    let mut at = pos;
+                                    while at < rsmp_len {
+                                        let step = scan_buf.len().min(rsmp_len - at);
+                                        reader.read_exact(
+                                            stub.payload_start + at,
+                                            &mut scan_buf[..step],
+                                            true,
+                                        )?;
+                                        if let Some(nul) =
+                                            scan_buf[..step].iter().position(|&b| b == 0)
+                                        {
+                                            let end = at + nul + 1;
+                                            cut_tail = end + (end & 1) == rsmp_len;
+                                            break;
+                                        }
+                                        at += step;
+                                    }
+                                }
+                                if pos != rsmp_len && !cut_tail {
                                     return Ok(Err(crate::Error::new(
                                         pos,
                                         "unconsumed resource-map bytes",
@@ -1169,6 +1287,9 @@ pub struct ResourceMap {
 impl ResourceMap {
     /// Raw version-0 rsmp stream, 0x41be90 and 0x41b7cb. String alignment is
     /// relative to the enclosing payload, including its twelve-byte header.
+    /// A label keeps at most 63 bytes, and the next entry is read after
+    /// those and one more for the NUL (0x464c3e, 0x46f748, 0x464ccb), even
+    /// when that is inside a longer label.
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         if r.take(8)? != [0; 8] || r.take(4)? != b"pmsr" {
@@ -1181,16 +1302,25 @@ impl ResourceMap {
         }
         r.count(count, 8)?;
         let mut types = std::collections::BTreeMap::new();
+        let mut last_label = 0;
         for _ in 0..count {
             let tag = r.u32()?.to_be_bytes();
             let n = r.u32()? as usize;
             r.count(n, 10)?;
+            last_label = 0;
             let mut entries = vec![];
             for _ in 0..n {
                 let offset = r.u32()?;
                 let id = r.u16()?;
                 let flags = r.u16()?;
-                let label = western(r.cstr()?);
+                // As in `parse_rsmp_raw`: at most 63 bytes, and on by those.
+                let start = r.pos;
+                let Some((len, next)) = map_label(data, start) else {
+                    return r.fail("unterminated string");
+                };
+                r.pos = next;
+                last_label = len;
+                let label = western(&data[start..start + len]);
                 if r.pos & 1 != 0 {
                     r.skip(1)?;
                 }
@@ -1205,7 +1335,9 @@ impl ResourceMap {
                 return r.fail("duplicate resource-map type");
             }
         }
-        if r.remaining() != 0 {
+        if r.remaining() != 0
+            && !(last_label == RESOURCE_LABEL_MAX && is_cut_label_tail(data, r.pos))
+        {
             return r.fail("unconsumed resource-map bytes");
         }
         Ok(Self {

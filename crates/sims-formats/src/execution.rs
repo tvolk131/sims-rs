@@ -106,10 +106,19 @@ pub struct Slot {
     pub flags: u32,
     /// Version 4 on; -1 before.
     pub snap_target: i32,
-    /// Proximities remain in the units of the stored SLOT version.
-    /// Version 5 on; `[0; 3]` before (the port's default).
+    /// The three proximities (entry `+0x30`, `+0x34`, `+0x38`,
+    /// `0x46e1e0..0x46e1ff`), as stored. Version 5 on; `[0; 3]` before
+    /// (the port's default; 1.91's constructor starts them at 16).
+    ///
+    /// Version 10 stores them in the units 1.91 routes by. Below version
+    /// 10 each unit is 16 of those: 1.91 shifts each proximity left by 4
+    /// at load (`shl eax, 4` at `0x46e297..0x46e2ac`, the bits shifted out
+    /// lost), stored or default alike, so a stored 1 below version 10 is
+    /// 16 to the router. This field is the stored word, not the shifted one;
+    /// `sims-vm`'s loader applies the shift.
     pub proximity: [i32; 3],
-    /// Version 5 on; 100 before (the port's default).
+    /// Entry `+0x10` (`0x46e204`). Version 5 on; 100 before (the port's
+    /// default; 1.91's constructor starts it at 0).
     pub max_size: i32,
     /// The word after `max_size`, loaded to the entry's `+0x14`
     /// (`0x46e210`). Version 5 on; 0 before. For a container entry
@@ -118,7 +127,9 @@ pub struct Slot {
     /// marks a person's head slot (`0x44678d`, `0x45966d`). See
     /// [`Slot::container_flags`].
     pub unknown: i32,
-    /// Version 7 on; 0.0 before (the port's default).
+    /// Entry `+0x3c` (`0x46e222`). Version 7 on; 0.0 before (the port's
+    /// default; 1.91's constructor starts it at 0.1875). As stored: below
+    /// version 10, 1.91 scales it by 0.0625 at load (`0x46e28e..0x46e2a3`).
     pub gradient: f32,
     /// Version 8 on; 0 before.
     pub height: i32,

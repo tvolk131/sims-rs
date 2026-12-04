@@ -40,6 +40,24 @@ pub struct Animation {
     /// each motion's raw event list and native replacement/ordering semantics.
     pub events: Vec<TimedProperty>,
 }
+/// The first sample indices a motion stores, whatever its channel flags.
+///
+/// The original's binary motion reader (0x596818, from 0x5970b9) reads
+/// both indices straight into the motion (+0x24 at 0x5968d4, +0x28 at
+/// 0x5968e7), next to the flags (+0x1c, +0x20), and the text reader
+/// (0x596467) stores them the same way (0x59657f..0x596585); nothing
+/// clears an index whose flag is 0. A reader of the
+/// position at a frame (0x596b60) adds the index without checking the flag.
+/// [`Motion::translation`] and [`Motion::rotation`] keep an index only when
+/// its flag is 1; these keep it either way. Read them with
+/// [`read_bcf_with_stored_indices`].
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct StoredIndices {
+    /// The index of the first position (motion +0x24), as stored.
+    pub translation: i32,
+    /// The index of the first rotation (motion +0x28), as stored.
+    pub rotation: i32,
+}
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Samples {
     pub translations: Vec<[f32; 3]>,
@@ -103,7 +121,31 @@ pub fn read_bcf(data: &[u8]) -> Result<Vec<Animation>> {
     Ok(animations)
 }
 
+/// Reads an animation-only BCF as [`read_bcf`] does, with each motion's
+/// [`StoredIndices`], in the order of [`Animation::motions`]. It accepts and
+/// refuses exactly what [`read_bcf`] does.
+pub fn read_bcf_with_stored_indices(data: &[u8]) -> Result<Vec<(Animation, Vec<StoredIndices>)>> {
+    let mut r = Reader::new(data);
+    if r.u32()? != 0 || r.u32()? != 0 {
+        return r.fail("only animation-only binary BCF containers are supported");
+    }
+    let mut animations = Vec::new();
+    for _ in 0..count(&mut r, 4096, 26)? {
+        animations.push(read_animation_with_stored_indices(&mut r)?);
+    }
+    if r.remaining() != 0 {
+        return r.fail("trailing bytes in BCF container");
+    }
+    Ok(animations)
+}
+
 pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
+    read_animation_with_stored_indices(r).map(|(animation, _)| animation)
+}
+
+fn read_animation_with_stored_indices(
+    r: &mut Reader<'_>,
+) -> Result<(Animation, Vec<StoredIndices>)> {
     let name = string(r)?;
     let skill = string(r)?;
     if name.is_empty() || skill.is_empty() {
@@ -125,6 +167,7 @@ pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
         return r.fail("animation sample count exceeds limit");
     }
     let mut motions = Vec::new();
+    let mut stored = Vec::new();
     let mut events = Vec::new();
     let mut event_total = 0;
     let mut frames = 0;
@@ -154,6 +197,10 @@ pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
         };
         let translation = channel(ht, first_t, translation_count)?;
         let rotation = channel(hr, first_r, rotation_count)?;
+        stored.push(StoredIndices {
+            translation: first_t,
+            rotation: first_r,
+        });
         let mut properties = Vec::new();
         if r.u32()? != 0 {
             properties.push(pairs(r)?);
@@ -191,7 +238,7 @@ pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
     }
     // Stable ordering retains original motion/list order for simultaneous events.
     events.sort_by_key(|e| e.time_ms);
-    Ok(Animation {
+    let animation = Animation {
         name,
         skill,
         duration_ms,
@@ -202,7 +249,8 @@ pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
         frames,
         motions,
         events,
-    })
+    };
+    Ok((animation, stored))
 }
 
 const fn compute_sample_deltas() -> [f32; 253] {

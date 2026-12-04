@@ -86,8 +86,11 @@ fn skeleton_hierarchy_and_truncations() {
     for end in 0..data.len() {
         assert!(read_bcf(&data[..end]).is_err(), "{end}");
     }
-    assert!(read_bcf(&skeleton("missing")).is_err());
-    assert!(read_bcf(&skeleton("ROOT")).is_err());
+    // The first bone is the root whatever parent it names (0x599086).
+    for parent in ["missing", "ROOT"] {
+        let c = read_bcf(&skeleton(parent)).unwrap();
+        assert_eq!(c.skeletons[0].bones[0].parent, None, "{parent}");
+    }
     let mut tail = data.clone();
     tail.push(0);
     assert!(read_bcf(&tail).is_err());
@@ -135,8 +138,11 @@ fn bone_names_compare_exactly_with_case() {
     assert_eq!(names, ["ROOT", "arm", "ARM", "hand"]);
     let parents: Vec<_> = bones.iter().map(|b| b.parent).collect();
     assert_eq!(parents, [None, Some(0), Some(0), Some(2)]);
-    // A parent named in another case names no bone.
-    assert!(read_bcf(&skeleton_of(&[("ROOT", "NULL"), ("arm", "Root")])).is_err());
+    // A parent named in another case names no bone: the bone starts
+    // another root (0x5990a2..0x5990b1).
+    let c = read_bcf(&skeleton_of(&[("ROOT", "NULL"), ("arm", "Root")])).unwrap();
+    let parents: Vec<_> = c.skeletons[0].bones.iter().map(|b| b.parent).collect();
+    assert_eq!(parents, [None, None]);
     // An exact repeat is still refused: 1.91's later bone would take the
     // name (0x599071), where lookups here find the first.
     assert!(
@@ -378,4 +384,43 @@ fn installed_skns_fail_only_for_an_empty_texture_line() {
     }
     eprintln!("{} SKNs, {failed} with an empty texture line", meshes.len());
     assert!(meshes.len() > 100);
+}
+#[test]
+fn a_bones_parent_is_linked_as_the_bone_is_added() {
+    let parents = |bones: &[(&str, &str)]| -> Option<Vec<Option<usize>>> {
+        let c = read_bcf(&skeleton_of(bones)).ok()?;
+        Some(c.skeletons[0].bones.iter().map(|b| b.parent).collect())
+    };
+    // A later bone links to a bone added before it (0x5990c5).
+    assert_eq!(
+        parents(&[("ROOT", "NULL"), ("arm", "ROOT"), ("hand", "arm")]),
+        Some(vec![None, Some(0), Some(1)])
+    );
+    // One whose parent is not added yet starts another root, even if that
+    // parent comes later in the file; so does one naming `NULL`, or a bone
+    // that does not exist. The first bone is a root whatever it names.
+    assert_eq!(
+        parents(&[
+            ("hand", "arm"),
+            ("arm", "ROOT"),
+            ("ROOT", "NULL"),
+            ("spare", "nothing"),
+            ("finger", "hand"),
+        ]),
+        Some(vec![None, None, None, None, Some(0)])
+    );
+    // A bone called `NULL` is a bone like any other: a later `NULL` parent
+    // names it.
+    assert_eq!(
+        parents(&[("NULL", "NULL"), ("arm", "NULL")]),
+        Some(vec![None, Some(0)])
+    );
+    // A later bone naming itself would be its own parent in 1.91, filed
+    // before its parent is looked up (0x599071, 0x599099): refused. The
+    // first bone naming itself is only the root.
+    assert_eq!(
+        parents(&[("ROOT", "ROOT"), ("arm", "ROOT")]),
+        Some(vec![None, Some(0)])
+    );
+    assert_eq!(parents(&[("ROOT", "NULL"), ("arm", "arm")]), None);
 }
