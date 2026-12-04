@@ -4,7 +4,7 @@
 //!
 //! The positions are the original's at 800 by 600. The old prototype
 //! captured them from the running game's windows
-//! (legacy/crates/sims-app/src/hud_cluster.rs and original_hud.rs); the
+//! (legacy-final:crates/sims-app/src/hud_cluster.rs and original_hud.rs); the
 //! rest were measured on a screenshot of the original (see
 //! `docs/decisions/`). At another size the cluster keeps to the bottom
 //! left, the strip runs from it to the right edge, the needs keep to the

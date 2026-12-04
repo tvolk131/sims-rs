@@ -4,7 +4,7 @@
 //! The metrics follow the original's font setup (0x60b97f), as the old
 //! prototype ported it for the 12-point font and checked against the
 //! glyph table and atlas of the running game
-//! (legacy/crates/sims-app/src/tutorial_font.rs):
+//! (legacy-final:crates/sims-app/src/tutorial_font.rs):
 //!
 //! - a glyph's advance is its width plus its x bearing;
 //! - the line height is the largest glyph height plus y bearing, and when

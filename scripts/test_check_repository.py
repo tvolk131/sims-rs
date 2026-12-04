@@ -9,6 +9,12 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().with_name("check_repository.py")
+RETIRED_SIMS_APP_PRIVATE_PATHS = [
+    "crates/sims-app/src/original_viewer_continuation_tests.rs",
+    "crates/sims-app/src/tutorial_presentation_tests.rs",
+    "crates/sims-app/src/original_viewer/exploration/startup_play/host_journey/"
+    "tutorial_camera/go_here/walking/tests.rs",
+]
 
 
 class RepositoryHygieneTests(unittest.TestCase):
@@ -283,6 +289,24 @@ class RepositoryHygieneTests(unittest.TestCase):
                 path = self.write(prefix + name, "small")
                 self.assert_fails("private source-level reference evidence")
                 path.unlink()
+
+    def test_retired_sims_app_private_paths_stay_private_under_any_parent(self):
+        # Legacy sims-app was removed; an older checkout can still hold
+        # ignored private copies under legacy/ (or anywhere else).
+        for name in RETIRED_SIMS_APP_PRIVATE_PATHS:
+            for prefix in ["", "legacy/", "archive/old/"]:
+                with self.subTest(name=name, prefix=prefix):
+                    path = self.write(prefix + name, "small")
+                    self.assert_fails("private source-level reference evidence")
+                    path.unlink()
+
+    def test_the_real_gitignore_ignores_retired_private_paths_under_any_parent(self):
+        real = (SCRIPT.parent.parent / ".gitignore").read_text(encoding="utf-8")
+        self.write(".gitignore", real)
+        for name in RETIRED_SIMS_APP_PRIVATE_PATHS:
+            for prefix in ["", "legacy/", "archive/old/"]:
+                with self.subTest(name=name, prefix=prefix):
+                    self.git("check-ignore", "--quiet", "--no-index", prefix + name)
 
     def test_a_private_name_inside_another_name_is_not_private(self):
         self.write("crates/sims-render/tests/fresh_household_replay.rs.md", "small")

@@ -5,25 +5,25 @@
   "large_blob_allowlist": [],
   "reviewed_data": [
     {
-      "path": "legacy/crates/sims-app/scenarios/menu-sweep.json",
+      "path": "crates/sims-app/scenarios/menu-sweep.json",
       "bytes": 400,
       "sha256": "74f31e55b8e29cceb5de247b8db64018bf5983222fb0fd847d8a170997249387",
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."
     },
     {
-      "path": "legacy/crates/sims-app/scenarios/milestone-wait.json",
+      "path": "crates/sims-app/scenarios/milestone-wait.json",
       "bytes": 550,
       "sha256": "01fd5dced56edd879ab1f77bc10e31057cf9661da3bcb050abc016caaa52043e",
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."
     },
     {
-      "path": "legacy/crates/sims-app/scenarios/quick-play.json",
+      "path": "crates/sims-app/scenarios/quick-play.json",
       "bytes": 272,
       "sha256": "e591ac57a1f8221f1c0345154a65bc002659e7ee34aaa8e154e9e2c5c4cdc0c6",
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."
     },
     {
-      "path": "legacy/crates/sims-app/scenarios/seeded-endurance.json",
+      "path": "crates/sims-app/scenarios/seeded-endurance.json",
       "bytes": 389,
       "sha256": "6f2ea2bbd205959d55e395518d50fadbb9ece7c845b771f1857e0227f02c1015",
       "provenance": "Project-authored scenario or synthetic test-owner record; no original game resource payload."
