@@ -6,7 +6,7 @@ use crate::common::{Tree, far, iff, objd};
 use sims_content::ui_graphics::{TABLES, US_ENGLISH, UiGraphics};
 use sims_content::{
     Animations, Assets, AvatarRegistry, Catalog, ImportWardrobe, Index, Install, Neighborhood,
-    SurfaceCatalog, SurfaceKind, Surfaces,
+    Search, SurfaceCatalog, SurfaceKind, Surfaces,
 };
 
 fn base_install(tree: &Tree) {
@@ -948,6 +948,85 @@ fn a_registry_clip_and_an_index_clip_of_one_skill_keep_their_own_samples() {
 }
 
 #[test]
+fn a_numbered_registry_file_is_read_as_the_registry_opens_it() {
+    let tree = Tree::new("cc-animations-numbered-bcf");
+    base_install(&tree);
+    // 0x5c11d6 lists `_<id>_name.bcf` under its name and ID; 0x5c1f62
+    // opens the plain twin of its folder first, then `_<decimal id>_name`,
+    // and leaves out a file it cannot open either way.
+    tree.file(
+        "Downloads/A/_5_twin.bcf",
+        &clip_bcf("a2o-numbered-twin", "twin-numbered", 0),
+    )
+    .file("Downloads/A/twin.bcf", &clip_bcf("a2o-twin", "twin", 0))
+    .file("Downloads/B/_7_solo.bcf", &clip_bcf("a2o-solo", "solo", 0))
+    // `_007_` is ID 7, opened as `_7_pad.bcf`, which is not there.
+    .file("Downloads/C/_007_pad.bcf", &clip_bcf("a2o-pad", "pad", 0))
+    .file("Downloads/C/plain.bcf", &clip_bcf("a2o-plain", "plain", 0))
+    // ID -2147483648 drops the prefix from both names 0x5c1f62 tries
+    // (0x5c200d), so with no `least.bcf` nothing is read.
+    .file(
+        "Downloads/D/_-2147483648_least.bcf",
+        &clip_bcf("a2o-least", "least", 0),
+    );
+    for skill in ["twin-numbered", "twin", "solo", "pad", "plain", "least"] {
+        tree.file(&format!("Downloads/{skill}.cfp"), b"");
+    }
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-twin"), "twin");
+    assert_eq!(skill_of(&animations, "a2o-solo"), "solo");
+    assert_eq!(skill_of(&animations, "a2o-plain"), "plain");
+    assert!(animations.clip("a2o-numbered-twin").is_err());
+    assert!(animations.clip("a2o-pad").is_err());
+    assert!(animations.clip("a2o-least").is_err());
+    assert!(
+        animations.diagnostics().is_empty(),
+        "{:?}",
+        animations.diagnostics()
+    );
+}
+
+#[test]
+fn a_numbered_registry_file_listed_first_holds_its_listing_though_it_opens_nothing() {
+    let tree = Tree::new("cc-animations-numbered-order");
+    base_install(&tree);
+    // Both folders are providers (0x43bdc5, in scan order P, Q); the
+    // registry's path takes them in reverse, so it lists Q's `_007_late`
+    // first. That entry opens nothing (`_7_late.bcf` is not in Q), and P's
+    // `_7_late.bcf`, listed alike, is never listed, though the walk meets
+    // it first.
+    tree.file(
+        "Downloads/P/Pa.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00c0))]),
+    )
+    .file(
+        "Downloads/Q/Qa.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00c1))]),
+    )
+    .file(
+        "Downloads/P/_7_late.bcf",
+        &clip_bcf("a2o-late-p", "late", 0),
+    )
+    .file(
+        "Downloads/Q/_007_late.bcf",
+        &clip_bcf("a2o-late-q", "late", 0),
+    )
+    .file("Downloads/late.cfp", b"");
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert!(animations.clip("a2o-late-p").is_err());
+    assert!(animations.clip("a2o-late-q").is_err());
+    assert!(
+        animations.diagnostics().is_empty(),
+        "{:?}",
+        animations.diagnostics()
+    );
+}
+
+#[test]
 fn download_folders_sharing_a_file_name_read_it_from_the_first() {
     let tree = Tree::new("cc-animations-download-dedup");
     base_install(&tree);
@@ -1062,6 +1141,81 @@ fn has_suit(wardrobe: &ImportWardrobe, name: &[u8]) -> bool {
 }
 
 #[test]
+fn a_download_file_the_object_cache_does_not_open_as_itself_adds_no_provider() {
+    // 0x43bdc5 lists the folders of the download files that registered a
+    // definition, and registering goes through the object cache
+    // (0x43b89c → 0x43e44b): a file whose name the cache holds, or cannot
+    // open, registers nothing. `<name>.iff.iff` registers its sibling's.
+    let tree = Tree::new("cc-cached-provider");
+    base_install(&tree);
+    let mut passed_over = objd(0x5555_00b5);
+    passed_over[0x20] = 1;
+    tree.file(
+        "GameData/Objects/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b0))]),
+    )
+    .file(
+        "GameData/Objects/Rug.iff",
+        &iff(&[(b"OBJD", 128, &passed_over)]),
+    )
+    .file(
+        "Downloads/a/chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b1))]),
+    )
+    .file("Downloads/a/b500mafit_cc.cmx", &minimal_cmx("b500mafit_cc"))
+    .file(
+        "Downloads/b/Lamp.v2.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b2))]),
+    )
+    .file("Downloads/b/b501mafit_cc.cmx", &minimal_cmx("b501mafit_cc"))
+    .file(
+        "Downloads/c/Desk.iff.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b3))]),
+    )
+    .file(
+        "Downloads/c/Desk.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b4))]),
+    )
+    .file("Downloads/c/b502mafit_cc.cmx", &minimal_cmx("b502mafit_cc"))
+    .file(
+        "Downloads/d/Sofa.iff.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b6))]),
+    )
+    .file("Downloads/d/b503mafit_cc.cmx", &minimal_cmx("b503mafit_cc"))
+    .file(
+        "Downloads/e/Bed.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b7))]),
+    )
+    .file("Downloads/e/b504mafit_cc.cmx", &minimal_cmx("b504mafit_cc"))
+    .file(
+        "Downloads/f/rug.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b8))]),
+    )
+    .file("Downloads/f/b505mafit_cc.cmx", &minimal_cmx("b505mafit_cc"))
+    // A shadowed file is never opened, so even a strict load does not
+    // read its broken bytes.
+    .file("Downloads/g/CHAIR.iff", b"not an iff")
+    .file("Downloads/g/b506mafit_cc.cmx", &minimal_cmx("b506mafit_cc"));
+    let install = Install::detect(&tree.0).unwrap();
+    for wardrobe in [
+        ImportWardrobe::load(&install).unwrap(),
+        ImportWardrobe::load_lenient(&install).unwrap().0,
+    ] {
+        // Shadowed by the base game's Chair.iff.
+        assert!(!has_suit(&wardrobe, b"b500mafit_cc"));
+        // `lamp.v2` has an extension 0x46aff9 refuses.
+        assert!(!has_suit(&wardrobe, b"b501mafit_cc"));
+        assert!(has_suit(&wardrobe, b"b502mafit_cc"));
+        // `sofa.iff` has no sibling to open.
+        assert!(!has_suit(&wardrobe, b"b503mafit_cc"));
+        assert!(has_suit(&wardrobe, b"b504mafit_cc"));
+        // The base game's Rug.iff registered nothing, so it was let go.
+        assert!(has_suit(&wardrobe, b"b505mafit_cc"));
+        assert!(!has_suit(&wardrobe, b"b506mafit_cc"));
+    }
+}
+
+#[test]
 fn a_semicolon_in_a_download_folder_name_splits_the_avatar_search_path() {
     // 0x5835ed joins the avatar folders with `;` and 0x5c2f41 splits them
     // again: `.\Downloads\x;Extra\` becomes `.\Downloads\x\` and `.\Extra\`
@@ -1076,8 +1230,10 @@ fn a_semicolon_in_a_download_folder_name_splits_the_avatar_search_path() {
         "Downloads/x;Extra/b400mafit_cc.cmx",
         &minimal_cmx("b400mafit_cc"),
     )
+    // A file of its own name: a second `Chair.iff` would add nothing to
+    // the object cache, leaving its folder off the path.
     .file(
-        "Downloads/y; Extra2/Chair.iff",
+        "Downloads/y; Extra2/Sofa.iff",
         &iff(&[(b"OBJD", 128, &objd(0x5555_00a1))]),
     )
     .file(
@@ -1098,6 +1254,61 @@ fn a_semicolon_in_a_download_folder_name_splits_the_avatar_search_path() {
         assert!(has_suit(&wardrobe, b"b403mafit_cc"));
         assert!(!has_suit(&wardrobe, b"b404mafit_cc"));
     }
+}
+
+#[test]
+fn a_semicolon_in_a_download_folder_name_splits_the_person_file_paths() {
+    // `Assets` ranks as the search paths do once 0x5c2f41 (library) and
+    // 0x41505c (textures) split them: `Downloads/x;Extra` is on no path,
+    // and `Extra`, which no source lists, ranks as a download folder.
+    let tree = Tree::new("cc-semicolon-assets");
+    base_install(&tree);
+    tree.file(
+        "Downloads/x;Extra/Chair.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00a4))]),
+    )
+    .file("Downloads/x;Extra/split.cmx", &minimal_cmx("split"))
+    .file("Downloads/x;Extra/split.bmp", &minimal_bmp([1, 2, 3]))
+    .file("Extra/piece.cmx", &minimal_cmx("piece"))
+    .file("Extra/piece.bmp", &minimal_bmp([4, 5, 6]))
+    .file("Unlisted/away.cmx", &minimal_cmx("away"))
+    .file(
+        "Downloads/Plain/Sofa.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00a5))]),
+    )
+    .file("Downloads/Plain/plain.cmx", &minimal_cmx("plain"));
+    let assets = Assets::scan(&tree.0).unwrap();
+    assert!(
+        assets.diagnostics().is_empty(),
+        "{:?}",
+        assets.diagnostics()
+    );
+    let on_path = |name: &str, search: Search| {
+        assets
+            .find_on_path(name, search)
+            .map(|resource| assets.folder(resource))
+    };
+    assert!(assets.contains("split.cmx"));
+    assert_eq!(on_path("split.cmx", Search::Skins), None);
+    assert_eq!(on_path("split.bmp", Search::Textures), None);
+    assert_eq!(
+        on_path("piece.cmx", Search::Skins).as_deref(),
+        Some("extra")
+    );
+    assert_eq!(
+        on_path("piece.bmp", Search::Textures).as_deref(),
+        Some("extra")
+    );
+    assert_eq!(
+        on_path("plain.cmx", Search::Skins).as_deref(),
+        Some("downloads/plain")
+    );
+    assert!(!assets.contains("away.cmx"));
+    assert_eq!(
+        assets.rank(Search::Skins, "extra"),
+        assets.rank(Search::Skins, "downloads/plain")
+    );
+    assert_eq!(assets.path_of("extra"), Search::Skins);
 }
 
 #[test]

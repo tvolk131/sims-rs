@@ -73,7 +73,7 @@ const CACHE_KEY_LEN: usize = 31;
 /// bytes. The original lowercases A–Z only (0x46f8f7) and compares keys
 /// ignoring A–Z case (0x411d04 → 0x46f874), so two names whose lowercase
 /// forms share their first 31 bytes share one entry.
-fn cache_key(name: &str) -> Vec<u8> {
+pub(crate) fn cache_key(name: &str) -> Vec<u8> {
     let name = name.rsplit(['\\', '/']).next().unwrap_or(name);
     cache_key_bytes(far::encode_name(name).unwrap_or_else(|| name.as_bytes().to_vec()))
 }
@@ -107,6 +107,43 @@ fn file_name_bytes(resource: &Resource) -> Vec<u8> {
     }
 }
 
+/// Whether `mount` is `GameData/Global`. The object scan (0x43c609)
+/// never visits it: it scans `GameData/Objects`, the user objects, the
+/// people of the user data, `Downloads` and each pack's folder, so a
+/// definition in a global or semi-global file is not registered.
+fn is_global_mount(index: &Index, mount: usize) -> bool {
+    index
+        .mounts
+        .get(mount)
+        .is_some_and(|m| m.path.eq_ignore_ascii_case("GameData/Global"))
+}
+
+/// What the object cache opens for an object file named `<stem>.iff`, as
+/// 0x43b89c → 0x43e44b → 0x46aff9 open it. 0x412196 splits the file's path
+/// at the last `.` of its name (0x41200b), so the cache is asked for
+/// `<dir>\<stem>`. 0x46aff9 checks only the extension after the last `.`
+/// of that name: none gains `.iff`, `.iff` (any case) is opened as it is,
+/// and any other is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Opens {
+    /// The file itself: `<stem>` has no `.`.
+    Itself,
+    /// The sibling file named `<stem>` in the same folder: `<stem>` ends
+    /// in `.iff`, as `<name>.iff.iff` does.
+    Sibling,
+    /// Nothing: `<stem>` is empty or has another extension.
+    Nothing,
+}
+
+pub(crate) fn opens(stem: &[u8]) -> Opens {
+    match stem.iter().rposition(|&b| b == b'.') {
+        None if stem.is_empty() => Opens::Nothing,
+        None => Opens::Itself,
+        Some(dot) if stem[dot..].eq_ignore_ascii_case(b".iff") => Opens::Sibling,
+        Some(_) => Opens::Nothing,
+    }
+}
+
 /// 1.91's object cache (0x43e44b): every file it holds, by [`cache_key`].
 /// A file is held while something uses it: `Global.iff` from startup
 /// (0x43b59f, under the name `Global`), an object file once it has
@@ -122,8 +159,16 @@ fn file_name_bytes(resource: &Resource) -> Vec<u8> {
 #[derive(Default)]
 struct ObjectCache {
     held: BTreeMap<Vec<u8>, usize>,
+    /// The files whose definitions are registered: asked again through
+    /// another name that keys alike (`x.iff` and a 31-byte `x.iff.iff`),
+    /// the entry's (file, ID) test (0x43b9d6..0x43ba0b) adds nothing.
+    registered: BTreeSet<usize>,
     unreadable: BTreeSet<usize>,
     global_files: BTreeMap<(String, String), usize>,
+    /// The first resource of each `(folder, file name)`, both lowercased,
+    /// for a `<name>.iff.iff` file's sibling ([`Opens::Sibling`]). Built
+    /// only when some file asks for one.
+    siblings: Option<BTreeMap<(String, Vec<u8>), usize>>,
 }
 
 fn scan_loose_iff(
@@ -313,20 +358,30 @@ impl Catalog {
     ///   nothing. So of two object files whose names differ only in case,
     ///   or share their first 31 bytes, in any two directories, the one
     ///   registered first is the only one read while it is held.
-    /// - Otherwise the cache opens the file (0x465949). A name left with
-    ///   an extension after `.iff` is stripped (`a.b.iff` asks for `a.b`)
-    ///   is refused there, its extension not being `.iff` (0x46aff9), and
-    ///   so is an empty name; such a file registers nothing.
+    /// - Otherwise the cache opens the file (0x465949). Only the last
+    ///   `.iff` is stripped (0x412196 → 0x41200b), and 0x46aff9 checks the
+    ///   extension of what is left (`Opens`). A name left with another
+    ///   extension (`a.b.iff` asks for `a.b`) is refused, and so is an
+    ///   empty name; such a file registers nothing. A name left ending in
+    ///   `.iff` (`chair.iff.iff` asks for `chair.iff`) opens the sibling of
+    ///   that name in its folder, under a cache entry of its own: the
+    ///   sibling's definitions and link are registered again, and the
+    ///   file's own are never read. Without a sibling nothing opens.
     /// - A file that registers no definition is let go (0x43ba46), so a
     ///   later file of its name is opened as itself.
     ///
     /// The `(file, ID)` test at 0x43b9d6..0x43ba0b never skips one of a
     /// file's own definitions: a file holds one resource per ID
-    /// ([`Iff::resource_order`]).
+    /// ([`Iff::resource_order`]), and each cache entry is a file of its
+    /// own, so a sibling opened twice is two files to it.
+    ///
+    /// The files under `GameData/Global` are scanned only so that a link
+    /// knows whether they read: the object scan (0x43c609) does not visit
+    /// that folder, so their definitions are not registered.
     ///
     /// The Complete Collection holds no two object or semi-global files that
-    /// share a key and no file name with a second extension, so none of
-    /// this changes what it registers.
+    /// share a key, no file name with a second extension and no definition
+    /// under `GameData/Global`, so none of this changes what it registers.
     pub fn build_with_pool(index: &Index, pool: &ArchivePool) -> Result<Self> {
         let global = index
             .resources
@@ -411,6 +466,7 @@ impl Catalog {
             }
         }
         cache.held.insert(cache_key("Global"), global);
+        let scanned: BTreeMap<usize, ScannedResource> = scanned.into_iter().collect();
         let mut catalog = Self {
             global,
             objects: Vec::new(),
@@ -418,8 +474,10 @@ impl Catalog {
             semi_globals: BTreeMap::new(),
             diagnostics: Vec::new(),
         };
-        for (number, entry) in scanned {
-            catalog.register_scanned(index, &first_by_name, &mut cache, number, entry);
+        for &number in scanned.keys() {
+            if !is_global_mount(index, index.resources[number].mount) {
+                catalog.register_scanned(index, &first_by_name, &mut cache, &scanned, number);
+            }
         }
         Ok(catalog)
     }
@@ -430,27 +488,56 @@ impl Catalog {
         self.by_guid.get(&guid).map(|&n| &self.objects[n])
     }
 
+    /// The sibling a `<stem>.iff` file whose `<stem>` ends in `.iff` opens
+    /// ([`Opens::Sibling`]): the file named `<stem>` in its folder, a loose
+    /// file or an archive's member there, compared ignoring case as the
+    /// file table compares names.
+    fn sibling(
+        &self,
+        index: &Index,
+        cache: &mut ObjectCache,
+        asking: usize,
+        stem: &[u8],
+    ) -> Option<usize> {
+        let siblings = cache.siblings.get_or_insert_with(|| {
+            let mut siblings = BTreeMap::new();
+            for (number, resource) in index.resources.iter().enumerate() {
+                let folder = crate::assets::folder(&index.root, resource);
+                let file = file_name_bytes(resource).to_ascii_lowercase();
+                siblings.entry((folder, file)).or_insert(number);
+            }
+            siblings
+        });
+        let folder = crate::assets::folder(&index.root, &index.resources[asking]);
+        siblings.get(&(folder, stem.to_ascii_lowercase())).copied()
+    }
+
     fn register_scanned(
         &mut self,
         index: &Index,
         first_by_name: &BTreeMap<String, usize>,
         cache: &mut ObjectCache,
-        resource: usize,
-        entry: ScannedResource,
+        scanned: &BTreeMap<usize, ScannedResource>,
+        asking: usize,
     ) {
         // The cache is asked before the file is opened (0x43e44b), so a
         // file it refuses or answers from another file is never read.
         // `iff_indices` holds only names ending in `.iff`.
-        let file = file_name_bytes(&index.resources[resource]);
+        let file = file_name_bytes(&index.resources[asking]);
         let stem = &file[..file.len().saturating_sub(4)];
         let key = cache_key_bytes(stem.to_vec());
         // Looked up first (0x411bbf), then opened (0x465949).
+        let opened = match opens(stem) {
+            Opens::Itself => Some(asking),
+            Opens::Sibling => self.sibling(index, cache, asking, stem),
+            Opens::Nothing => None,
+        };
         let held = match cache.held.get(&key) {
-            Some(&holder) if holder != resource => {
+            Some(&holder) if Some(holder) != opened || cache.registered.contains(&holder) => {
                 self.diagnostics.push(format!(
                     "{}: the object cache already holds {} under this name; this \
                      file adds nothing (0x43e44b)",
-                    index.resources[resource].location(&index.root),
+                    index.resources[asking].location(&index.root),
                     index.resources[holder].location(&index.root),
                 ));
                 return;
@@ -458,16 +545,28 @@ impl Catalog {
             Some(_) => true,
             None => false,
         };
-        if stem.is_empty() || stem.contains(&b'.') {
+        let Some(resource) = opened else {
             self.diagnostics.push(format!(
                 "{}: the object cache cannot open a file of this name (0x46aff9)",
-                index.resources[resource].location(&index.root),
+                index.resources[asking].location(&index.root),
             ));
             return;
-        }
+        };
+        let Some(entry) = scanned.get(&resource) else {
+            return;
+        };
         let (location, definitions, glob) = match entry {
+            ScannedResource::Error(message) if resource != asking => {
+                self.diagnostics.push(format!(
+                    "{}: the object cache opens {} for it (0x46aff9), which does not \
+                     read: {message}",
+                    index.resources[asking].location(&index.root),
+                    index.resources[resource].location(&index.root),
+                ));
+                return;
+            }
             ScannedResource::Error(message) => {
-                self.diagnostics.push(message);
+                self.diagnostics.push(message.clone());
                 return;
             }
             ScannedResource::Parsed {
@@ -482,7 +581,7 @@ impl Catalog {
         let mut registered = false;
         for item in definitions {
             match item {
-                Ok((chunk_id, definition)) => {
+                &Ok((chunk_id, ref definition)) => {
                     registered = true;
                     let number = self.objects.len();
                     self.objects.push(Object {
@@ -507,7 +606,9 @@ impl Catalog {
                     .push(format!("{location} OBJD #{chunk_id}: {error}")),
             }
         }
-        if !registered && !held {
+        if registered {
+            cache.registered.insert(resource);
+        } else if !held {
             cache.held.remove(&key);
         }
         // The original looks the link up once each definition is registered
@@ -515,7 +616,7 @@ impl Catalog {
         // one whose definitions are all passed over ([`Catalog::passes_over`],
         // 0x43badb jumps past it), links nothing. An object file links at
         // most one semi-global file.
-        let Some(glob) = glob.filter(|_| registered) else {
+        let Some(glob) = glob.as_ref().filter(|_| registered) else {
             return;
         };
         match glob {
@@ -534,8 +635,8 @@ impl Catalog {
                 // (0x46aff9), and searches nowhere else. A name
                 // `GameData/Global` lacks is looked for further here, where
                 // the original finds nothing.
-                let key = cache_key(&name);
-                let base = name.rsplit(['\\', '/']).next().unwrap_or(&name);
+                let key = cache_key(name);
+                let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
                 let file = match base.rsplit_once('.') {
                     None if base.is_empty() => None,
                     None => Some(format!("{name}.iff")),
@@ -578,7 +679,7 @@ impl Catalog {
                     }
                     None => self.diagnostics.push(format!(
                         "{location}: semi-global {} not found",
-                        file.unwrap_or(name)
+                        file.unwrap_or_else(|| name.clone())
                     )),
                 }
             }

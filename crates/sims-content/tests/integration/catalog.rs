@@ -601,3 +601,84 @@ fn the_installed_files_each_open_as_themselves() {
         assert!(refused.is_empty(), "{refused:?}");
     }
 }
+
+#[test]
+fn a_name_ending_in_iff_twice_opens_its_sibling() {
+    // 0x412196 strips only the last `.iff`, so the cache is asked for
+    // `chair.iff`, and 0x46aff9 opens `Downloads/Chair.iff` as it is: the
+    // file's own definitions are never read, its sibling's are registered
+    // again under a second cache entry. Without a sibling nothing opens.
+    let tree = Tree::new("cache-iff-iff");
+    base(&tree, &[]);
+    tree.file("Downloads/Chair.iff.iff", &iff(&[(b"OBJD", 128, &objd(9))]))
+        .file("Downloads/Chair.iff", &iff(&[(b"OBJD", 128, &objd(3))]))
+        .file("Downloads/Lamp.iff.iff", &iff(&[(b"OBJD", 128, &objd(5))]));
+    let (index, catalog) = catalog(&tree);
+    assert_eq!(
+        registered(&index, &catalog),
+        [
+            (3, "Downloads/Chair.iff".into()),
+            (3, "Downloads/Chair.iff".into()),
+        ]
+    );
+    assert!(catalog.object(9).is_none());
+    assert!(catalog.object(5).is_none());
+    let refused: Vec<_> = catalog
+        .diagnostics
+        .iter()
+        .filter(|d| d.contains("cannot open a file of this name"))
+        .collect();
+    assert_eq!(refused.len(), 1, "{:?}", catalog.diagnostics);
+    assert!(refused[0].contains("Lamp.iff.iff"), "{refused:?}");
+}
+
+#[test]
+fn a_long_name_and_its_iff_iff_alias_register_once() {
+    // The key keeps 31 bytes (0x41211a), so `<31>.iff` and `<31>.iff.iff`
+    // key alike; the alias opens the same file, whose definitions the
+    // entry's (file, ID) test (0x43b9d6..0x43ba0b) has already taken.
+    let tree = Tree::new("cache-iff-iff-long");
+    base(&tree, &[]);
+    let stem = "a".repeat(31);
+    tree.file(
+        &format!("Downloads/{stem}.iff"),
+        &iff(&[(b"OBJD", 128, &objd(4))]),
+    )
+    .file(
+        &format!("Downloads/{stem}.iff.iff"),
+        &iff(&[(b"OBJD", 128, &objd(6))]),
+    );
+    let (index, catalog) = catalog(&tree);
+    assert_eq!(
+        registered(&index, &catalog),
+        [(4, format!("Downloads/{stem}.iff"))]
+    );
+    assert!(catalog.object(6).is_none());
+}
+
+#[test]
+fn definitions_in_the_global_folder_are_not_registered() {
+    // The object scan (0x43c609) never visits GameData/Global: a global or
+    // semi-global file's definitions stand for no object, though a link
+    // still finds the file.
+    let tree = Tree::new("cache-global-folder");
+    let globals = iff(&[(b"OBJD", 128, &objd(7))]);
+    base(&tree, &[("SofaGlobals.iff", &globals)]);
+    tree.file(
+        "GameData/Global/Loose.iff",
+        &iff(&[(b"OBJD", 128, &objd(8))]),
+    )
+    .file(
+        "Downloads/Sofa.iff",
+        &iff(&[(b"OBJD", 128, &objd(1)), (b"GLOB", 128, b"\x0bsofaglobals")]),
+    );
+    let (index, catalog) = catalog(&tree);
+    assert_eq!(
+        registered(&index, &catalog),
+        [(1, "Downloads/Sofa.iff".into())]
+    );
+    let (sofa, _) = index.named("Sofa.iff").next().unwrap();
+    let target = catalog.semi_globals[&sofa].unwrap();
+    assert_eq!(name(&index, target), "SofaGlobals.iff");
+    assert!(catalog.diagnostics.is_empty(), "{:?}", catalog.diagnostics);
+}

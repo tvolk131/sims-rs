@@ -84,8 +84,8 @@ pub(crate) fn mount_avatar_paths(
     files.register(root, "Downloads", true, strict_archives)?;
     let mut provider_diagnostics = BTreeMap::new();
     let providers = download_providers(
+        install,
         &files,
-        root,
         pool,
         strict_archives,
         &mut provider_diagnostics,
@@ -626,20 +626,58 @@ fn catalog_error(
 /// directory when category & 3 is 2. Only Downloads has that category
 /// (0x43c609). A resource contributes once if any OBJD survived the +0x20
 /// filter at registration, so its directory first appears in file walk order.
+///
+/// Registration goes through the object cache (0x43b89c → 0x43e44b), which
+/// keys a file by its name alone ([`crate::Catalog::build`]). A download
+/// file whose key the cache holds adds nothing, a name the cache cannot
+/// open adds nothing, and `<name>.iff.iff` registers its sibling's
+/// definitions. When any download file's key matches another file's that
+/// the scan meets before it (`GameData/Global`, `GameData/Objects`, the user
+/// objects or an earlier download), or its name does not open as itself
+/// ([`crate::catalog::opens`]), the catalog is replayed (`cached_providers`)
+/// and only the folders of the download files that register a definition
+/// there are providers. The people of the user data, which 0x43c609 scans
+/// before `Downloads`, are not replayed.
 fn download_providers(
+    install: &Install,
     files: &MountedFiles,
-    root: &Path,
     pool: &ArchivePool,
     strict: bool,
     diagnostics: &mut BTreeMap<String, String>,
 ) -> Result<Vec<MountedDir>> {
+    let root = &install.root;
     let mut providers = Vec::new();
     let mut seen = BTreeSet::new();
-    for (dir_key, source) in files.objects_with_dir_keys("Downloads")? {
+    let downloads = files.objects_with_dir_keys("Downloads")?;
+    let mut keys: BTreeSet<Vec<u8>> = BTreeSet::from([crate::catalog::cache_key("Global")]);
+    for directory in ["GameData/Global", "GameData/Objects", Install::USER_OBJECTS] {
+        for (_, source) in files.objects_with_dir_keys(directory)? {
+            if let Some(stem) = iff_stem(&source) {
+                keys.insert(crate::catalog::cache_key(&stem));
+            }
+        }
+    }
+    // The files the cache does not open as themselves: a name it opens
+    // otherwise or not at all, or a key it already holds. They are not
+    // read here (0x43e44b never reads them), and the cache is replayed.
+    let mut passed_over = BTreeSet::new();
+    for (_, source) in &downloads {
+        if let Some(stem) = iff_stem(source)
+            && (crate::catalog::opens(stem.as_bytes()) != crate::catalog::Opens::Itself
+                || !keys.insert(crate::catalog::cache_key(&stem)))
+        {
+            passed_over.insert(source.location(root));
+        }
+    }
+    let cached = !passed_over.is_empty();
+    for (dir_key, source) in downloads.iter().cloned() {
         if !source.file_name().to_ascii_lowercase().ends_with(".iff") {
             continue;
         }
         let location = source.location(root);
+        if passed_over.contains(&location) {
+            continue;
+        }
         let fail = |error| Error::format(&format!("0x43b89c {location}"), error);
         let bytes = match source.read_with(pool) {
             Ok(bytes) => bytes,
@@ -700,6 +738,52 @@ fn download_providers(
         }
         if seen.insert(dir_key.clone()) {
             providers.push(MountedDir::from_raw_key(dir_key));
+        }
+    }
+    if cached {
+        match cached_providers(install, &downloads, pool) {
+            Ok(replayed) => providers = replayed,
+            Err(error) => {
+                diagnostics
+                    .entry("Downloads".to_owned())
+                    .or_insert_with(|| format!("the object cache cannot be replayed: {error}"));
+            }
+        }
+    }
+    Ok(providers)
+}
+
+/// The name of `source` without its last `.iff`, compared ignoring case,
+/// as 0x43b89c asks the cache for it; None for a file not ending in `.iff`.
+fn iff_stem(source: &Resource) -> Option<String> {
+    let name = source.file_name();
+    let cut = name.len().checked_sub(4)?;
+    (name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(".iff"))
+        .then(|| name[..cut].to_owned())
+}
+
+/// [`download_providers`] through the catalog's object cache: the folders
+/// of the download files that register a definition, in the order they
+/// register their first.
+fn cached_providers(
+    install: &Install,
+    downloads: &[(Vec<u8>, Resource)],
+    pool: &ArchivePool,
+) -> Result<Vec<MountedDir>> {
+    let index = crate::Index::build(install)?;
+    let catalog = crate::Catalog::build_with_pool(&index, pool)?;
+    let dir_keys: BTreeMap<String, &Vec<u8>> = downloads
+        .iter()
+        .map(|(dir_key, source)| (source.canonical_location(&install.root), dir_key))
+        .collect();
+    let mut providers = Vec::new();
+    let mut seen = BTreeSet::new();
+    for object in &catalog.objects {
+        let location = index.resources[object.resource].canonical_location(&index.root);
+        if let Some(&dir_key) = dir_keys.get(&location)
+            && seen.insert(dir_key.clone())
+        {
+            providers.push(MountedDir::from_raw_key(dir_key.clone()));
         }
     }
     Ok(providers)
@@ -908,6 +992,34 @@ fn folder_path(files: &MountedFiles, key: &[u8]) -> Result<String> {
         })
 }
 
+/// How a lenient [`listing`] lists a file's stem (its name without the
+/// extension): a numbered entry `_<id>_name` (an ID of at most 11 bytes
+/// that is a signed decimal number) as `name` and the ID, anything else as
+/// itself and `0x8000_0000`; and whether it is numbered (an ID of
+/// `-2147483648` is listed as `0x8000_0000` too, but still numbered).
+pub(crate) fn listed_as(stem: &[u8]) -> (&[u8], u32, bool) {
+    if let Some(prefix) = stem.strip_prefix(b"_")
+        && let Some(end) = prefix
+            .iter()
+            .position(|&byte| byte == b'_')
+            .filter(|&end| end <= 11)
+        && is_numeric_id_prefix(&prefix[..end])
+    {
+        return (&prefix[end + 1..], atoi(&prefix[..end]) as u32, true);
+    }
+    (stem, 0x8000_0000, false)
+}
+
+/// The stems [`numbered_source`] tries, in order, for an entry listed as
+/// `name` and `identity`: the plain twin, then the ID in decimal.
+pub(crate) fn numbered_stems(name: &[u8], identity: u32) -> [Vec<u8>; 2] {
+    let prefix = match identity {
+        0x8000_0000 => String::new(),
+        identity => format!("_{}_", identity as i32),
+    };
+    [name.to_vec(), [prefix.as_bytes(), name].concat()]
+}
+
 fn is_numeric_id_prefix(text: &[u8]) -> bool {
     let digits = match text.first() {
         Some(b'-' | b'+') => &text[1..],
@@ -933,6 +1045,19 @@ struct Listed {
 /// 0x5c1a7d walks the file map of each path in precedence order. Within
 /// each type the first occurrence of the same counted name and ID wins
 /// (0x5c11d6); the extension remains part of equality across types.
+/// The files [`listing`] lists, each the first of its `(name, ID)`, in
+/// its order, whether or not 0x5c1f62 can open them.
+pub(crate) fn listed_files(
+    files: &MountedFiles,
+    paths: &[MountedDir],
+    extension: &[u8],
+) -> Result<Vec<Resource>> {
+    Ok(listing(files, paths, extension)?
+        .into_iter()
+        .map(|listed| listed.source)
+        .collect())
+}
+
 fn listing(files: &MountedFiles, paths: &[MountedDir], extension: &[u8]) -> Result<Vec<Listed>> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
@@ -1034,14 +1159,9 @@ pub(crate) fn resources_with_dir(
 /// leaves the prefix out of its second name too (`0x5c1fff..0x5c200d`).
 fn numbered_source(files: &MountedFiles, listed: &Listed, extension: &[u8]) -> Option<Resource> {
     let Listed { dir, name, .. } = listed;
-    let prefix = match listed.identity {
-        0x8000_0000 => String::new(),
-        identity => format!("_{}_", identity as i32),
-    };
-    let canonical = [prefix.as_bytes(), name, extension].concat();
-    [[name, extension].concat(), canonical]
+    numbered_stems(name, listed.identity)
         .iter()
-        .filter_map(|relative| files.lookup_by_key(&dir.key, relative))
+        .filter_map(|stem| files.lookup_by_key(&dir.key, &[stem, extension].concat()))
         .find(|candidate| *candidate == listed.source || candidate.read().is_ok())
 }
 

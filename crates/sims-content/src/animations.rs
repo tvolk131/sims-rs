@@ -12,8 +12,13 @@
 //! samples are missing is still refused, since how the original copes
 //! with that is not ported.
 
-use crate::assets::{self, SKIN_FOLDERS, SOURCES, is_download, names_index};
-use crate::import_wardrobe::{AvatarPaths, mount_avatar_paths, resources_with_dir};
+use crate::assets::{
+    self, SKIN_FOLDERS, SOURCES, holds_semicolon, is_download, library_folder_rank, names_index,
+    path_pieces,
+};
+use crate::import_wardrobe::{
+    AvatarPaths, listed_as, listed_files, mount_avatar_paths, numbered_stems,
+};
 use crate::index::{all_far_members, sorted_entries};
 use crate::install::{is_directory, is_regular_file, resolve};
 use crate::people::{Bone, Skeleton};
@@ -34,28 +39,6 @@ const LAST_READ: usize = SKIN_FOLDERS.len() + 2;
 /// folder ranked after it is on the index's path or on neither.
 const LAST_REGISTRY: usize = SKIN_FOLDERS.len();
 
-/// [`Search::rank_indexed`] of `folder` ([`crate::Assets::folder`]) for
-/// the library, on `path`. 0x5835ed joins the download folders into the
-/// registry's and the index's path lists with `;` and splits them again
-/// (0x5842f1, 0x5844a2 → 0x5c2f41), so a download folder whose name holds
-/// a `;` is on neither path; the folders its name splits into (`pieces`,
-/// each with whether it is on the index's path) are, where the download
-/// folder would be, so they rank as a download folder does.
-fn library_folder_rank(
-    path: Search,
-    folder: &str,
-    indexed: &BTreeSet<String>,
-    pieces: &BTreeMap<String, bool>,
-) -> usize {
-    if let Some(&on_index) = pieces.get(folder) {
-        path.rank_indexed("downloads", on_index)
-    } else if is_download(folder) && folder.contains(';') {
-        path.rank_indexed("", false)
-    } else {
-        path.rank_indexed(folder, indexed.contains(folder))
-    }
-}
-
 /// The registry's `.bcf` files in the order 0x59f844 reads them: its
 /// path's folders in order, each folder's files in the order its file map
 /// lists them (0x5c1a7d), as `sims-people`'s library reads them. Each
@@ -71,8 +54,8 @@ fn registry_read_order(
         None => paths.insert(mount_avatar_paths(install, false, pool)?),
     };
     let mut order = BTreeMap::new();
-    let listed = resources_with_dir(&avatar.files, &avatar.appearance, b".bcf")?;
-    for (at, (_, _, source)) in listed.into_iter().enumerate() {
+    let listed = listed_files(&avatar.files, &avatar.appearance, b".bcf")?;
+    for (at, source) in listed.into_iter().enumerate() {
         order.entry(source.location(&install.root)).or_insert(at);
     }
     Ok(order)
@@ -507,10 +490,6 @@ impl Animations {
         resources.extend(index.resources.iter().filter(|r| wanted(r)).cloned());
         // A download folder whose name holds a `;` puts the folders it
         // splits into on the paths instead ([`library_folder_rank`]).
-        let holds_semicolon = |r: &Resource| {
-            r.path.as_os_str().as_encoded_bytes().contains(&b';')
-                || r.member.as_ref().is_some_and(|m| m.name.contains(';'))
-        };
         let split = index
             .resources
             .iter()
@@ -528,24 +507,11 @@ impl Animations {
                         .iter()
                         .map(|r| r.location(&install.root))
                         .collect();
-                    for (list, on_index) in [(&avatar.appearance, false), (&avatar.indexed, true)] {
-                        for dir in list {
-                            for (_, resource) in avatar.files.files_by_key(&dir.key) {
-                                let folder = assets::folder(&install.root, &resource);
-                                if !is_download(&folder) && Search::Skins.rank(&folder) <= LAST_READ
-                                {
-                                    continue;
-                                }
-                                // A download folder takes the first list
-                                // that holds it, as a piece of a split
-                                // name or as itself.
-                                pieces.entry(folder).or_insert(on_index);
-                                if wanted(&resource)
-                                    && known.insert(resource.location(&install.root))
-                                {
-                                    resources.push(resource);
-                                }
-                            }
+                    let found;
+                    (pieces, found) = path_pieces(&install.root, &avatar);
+                    for resource in found {
+                        if wanted(&resource) && known.insert(resource.location(&install.root)) {
+                            resources.push(resource);
                         }
                     }
                     paths = Some(avatar);
@@ -566,8 +532,8 @@ impl Animations {
             .map(|(_, folder)| folder.clone())
             .collect();
         let rank = |folder: &str| library_folder_rank(Search::Skins, folder, &indexed, &pieces);
-        // 0x5c11d6: of a file name several registry folders hold, only the
-        // first folder's file is read.
+        // 0x5c11d6: of the files several registry folders list alike, only
+        // the first folder's is read.
         // Download folders share a rank here. Of two files that share a
         // name and a rank, the one the registry reads first is read
         // (`registry_read_order`). Of files the registry does not list,
@@ -586,17 +552,27 @@ impl Animations {
                 })
                 .collect()
         };
+        // Each registry `.bcf` with the name and ID 0x5c11d6 lists it under
+        // (its listing): a numbered file (`_<id>_name.bcf`) under its name
+        // and ID, any other under its own name.
+        type Listing = (Vec<u8>, u32);
+        let registry: Vec<(usize, Listing, bool)> = resources
+            .iter()
+            .zip(&folders)
+            .enumerate()
+            .filter_map(|(at, (resource, folder))| {
+                let file = resource.file_name().to_ascii_lowercase();
+                let stem = file.strip_suffix(".bcf")?;
+                let (name, identity, numbered) = listed_as(stem.as_bytes());
+                (rank(folder) <= LAST_REGISTRY).then(|| (at, (name.to_vec(), identity), numbered))
+            })
+            .collect();
         // The registry's reading order need not agree with the walk, so it
-        // is replayed when two files of a name share a rank.
-        let mut ranked: BTreeSet<(String, usize)> = BTreeSet::new();
-        let mut shared_rank = false;
-        for (resource, folder) in resources.iter().zip(&folders) {
-            let name = resource.file_name().to_ascii_lowercase();
-            let rank = rank(folder);
-            if name.ends_with(".bcf") && rank <= LAST_REGISTRY {
-                shared_rank |= !ranked.insert((name, rank));
-            }
-        }
+        // is replayed when two files listed alike share a rank.
+        let mut ranked = BTreeSet::new();
+        let shared_rank = registry
+            .iter()
+            .any(|(at, listed, _)| !ranked.insert((listed, rank(&folders[*at]))));
         let mut read_order = BTreeMap::new();
         if shared_rank {
             match registry_read_order(install, &mut paths, pool) {
@@ -606,27 +582,55 @@ impl Animations {
                 )),
             }
         }
-        let mut first_registry: BTreeMap<String, ((usize, usize, WalkKey), usize)> =
-            BTreeMap::new();
-        for (at, (resource, folder)) in resources.iter().zip(&folders).enumerate() {
-            let name = resource.file_name().to_ascii_lowercase();
-            let rank = rank(folder);
-            if name.ends_with(".bcf") && rank <= LAST_REGISTRY {
+        // Each file's place (rank, registry order, walk), index and listing.
+        type Place = (usize, usize, WalkKey);
+        let mut order: Vec<(Place, usize, &Listing, bool)> = registry
+            .iter()
+            .map(|(at, listed, numbered)| {
+                let resource = &resources[*at];
                 let read = read_order
                     .get(&resource.location(&install.root))
                     .copied()
                     .unwrap_or(usize::MAX);
-                let candidate = ((rank, read, walk(resource)), at);
-                match first_registry.get_mut(&name) {
-                    Some(best) if candidate < *best => *best = candidate,
-                    Some(_) => {}
-                    None => {
-                        first_registry.insert(name, candidate);
-                    }
-                }
-            }
+                (
+                    (rank(&folders[*at]), read, walk(resource)),
+                    *at,
+                    listed,
+                    *numbered,
+                )
+            })
+            .collect();
+        order.sort();
+        // A folder's `.bcf` files by name, the first read of a name first.
+        let mut in_folder: BTreeMap<(&str, String), usize> = BTreeMap::new();
+        for &(_, at, _, _) in &order {
+            let file = resources[at].file_name().to_ascii_lowercase();
+            in_folder.entry((&folders[at], file)).or_insert(at);
         }
-        let read_first: BTreeSet<usize> = first_registry.into_values().map(|(_, at)| at).collect();
+        // Only the first of the files listed alike is read (0x5c11d6). A
+        // numbered one is opened through 0x5c1f62, from its own folder:
+        // its plain twin when that reads, else `_<decimal id>_name.bcf`,
+        // else nothing.
+        let mut listed = BTreeSet::new();
+        let mut read_first = BTreeSet::new();
+        for &(_, at, entry, numbered) in &order {
+            if !listed.insert(entry) {
+                continue;
+            }
+            let (name, identity) = entry;
+            if !numbered {
+                read_first.insert(at);
+                continue;
+            }
+            let opened = numbered_stems(name, *identity)
+                .into_iter()
+                .find_map(|stem| {
+                    let file = format!("{}.bcf", String::from_utf8_lossy(&stem));
+                    let &candidate = in_folder.get(&(folders[at].as_str(), file))?;
+                    (candidate == at || resources[candidate].read().is_ok()).then_some(candidate)
+                });
+            read_first.extend(opened);
+        }
         let mut items = Vec::new();
         let mut located = BTreeMap::new();
         for (at, (resource, folder)) in resources.into_iter().zip(folders).enumerate() {
