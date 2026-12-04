@@ -145,9 +145,9 @@ fn phone_book_eligibility_is_family_kind_and_caller_only() {
     );
 }
 
-/// `0x5de13f`, `0x5dab61` and `0x4d14b2`: one marker, moved by each
-/// highlight, hidden by any clear, by a modal dialog (shown again after,
-/// from its first cell) and by Escape.
+/// `0x5de13f`, `0x5e9a83`, `0x5dab61` and `0x4d14b2`: one marker, moved by
+/// each highlight with its animation going on, hidden by any clear, by a
+/// modal dialog (shown again after, from its first cell) and by Escape.
 #[test]
 fn the_tutorial_marker_follows_highlights_and_hides_for_clears_modals_and_escape() {
     use sims_ui::tutorial::{FRAME_US, cell_at};
@@ -216,14 +216,32 @@ fn the_tutorial_marker_follows_highlights_and_hides_for_clears_modals_and_escape
     game.render();
     assert_eq!(game.marker_cell_drawn, Some(cell_at(FRAME_US)));
 
-    // The same highlight again goes on animating; another control moves it
-    // and starts it over.
+    // The same highlight again goes on animating, and so does one that
+    // moves the visible marker to another control: `0x5e9a83` resets the
+    // cell and the timer only while the marker is hidden.
     game.keep_ui_effects(vec![button(zoom_in, true)]);
     assert_eq!(shown_us(&game), Some(start));
+    let pause = MarkerTarget::Button(sims_ui::hud::id::PAUSE as i16);
+    let pause_rect = marker_target_rect(game.hud.items(), pause).expect("Pause laid out");
+    game.keep_ui_effects(vec![button(pause, true)]);
+    assert_eq!(game.tutorial_marker(), Some(pause));
+    assert_eq!(shown_us(&game), Some(start), "the phase is kept");
+    assert!(game.blink_due(), "the move asks for a frame");
+    game.advance_while(FRAME_US, 0, |_| true);
+    game.render();
+    let elapsed = game.clock_us - start;
+    assert_eq!(game.marker_cell_drawn, Some(cell_at(elapsed)));
+    assert_ne!(cell_at(elapsed), 0, "not started over");
+    let [px, py] = sims_ui::tutorial::origin(pause_rect, [50, 50]);
+    assert_eq!(
+        game.canvas.pixel_rgb(px as usize, py as usize),
+        [cell_at(elapsed) as u8, 1, 2],
+        "the kept cell over Pause"
+    );
     let portrait = MarkerTarget::Portrait(0x1234_5678);
     game.keep_ui_effects(vec![button(portrait, true)]);
     assert_eq!(game.tutorial_marker(), Some(portrait));
-    assert_eq!(shown_us(&game), Some(game.clock_us));
+    assert_eq!(shown_us(&game), Some(start));
     // A clear hides it whatever it was over (`0x5de1d1`).
     game.keep_ui_effects(vec![button(zoom_in, false)]);
     assert_eq!(game.tutorial_marker(), None);

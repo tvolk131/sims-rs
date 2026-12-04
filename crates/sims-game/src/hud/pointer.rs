@@ -201,7 +201,7 @@ impl Hud {
     pub fn will_show_dialog(&self, size: [i32; 2]) -> bool {
         self.active_message()
             .filter(|m| self.ui_dialog.is_some() || m.presentation.modal)
-            .and_then(|m| dialog::layout(size, m, &self.art))
+            .and_then(|m| self.lay_out_dialog(size, m))
             .is_some()
     }
 

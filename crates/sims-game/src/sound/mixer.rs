@@ -247,10 +247,18 @@ fn streamed_players(files: &Arc<SoundFiles>) -> StreamedPlayers {
 }
 
 impl Mixer {
-    /// Reads the install's sound files at `root`.
+    /// Reads the install's sound files at `root`. The download modules
+    /// read are those in the folders of the downloaded objects, in their
+    /// order (`0x43bdc5`, `sound/downloads.rs`); the install is
+    /// indexed for them while its sound files are listed.
     pub fn open(root: &Path) -> Result<Self, String> {
-        let files = Arc::new(SoundFiles::scan(root).map_err(|e| format!("sound files: {e}"))?);
-        let modules = Module::load_all(&files).map_err(|e| format!("sound modules: {e}"))?;
+        let (files, folders) = std::thread::scope(|scope| {
+            let folders = scope.spawn(|| downloads::install_download_folders(root));
+            let files = SoundFiles::scan(root);
+            (files, folders.join().unwrap_or_default())
+        });
+        let files = Arc::new(files.map_err(|e| format!("sound files: {e}"))?);
+        let modules = downloads::load_modules(&files, &folders)?;
         let lists = StationLists::build(&files);
         let (music, radio, ambience, voices) = streamed_players(&files);
         let mut player = Player::new(modules, Arc::clone(&files), SEED);

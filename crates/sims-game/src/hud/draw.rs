@@ -500,7 +500,7 @@ impl Hud {
         self.dialog_view_size = Some(view.size);
         self.dialog = self
             .active_message()
-            .and_then(|m| dialog::layout(view.size, m, &self.art));
+            .and_then(|m| self.lay_out_dialog(view.size, m));
         // A modal dialog takes every press until it is answered, so a menu
         // open under it is closed rather than left to be chosen from after.
         // A non-modal one leaves the game to be played around it.

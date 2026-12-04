@@ -254,6 +254,25 @@ pub struct Hud {
     /// between draws is laid out at once and its rect and buttons are the
     /// new widget's, not the one it replaced (`0x437058`).
     pub(super) dialog_view_size: Option<[i32; 2]>,
+    /// The event owner's icon's remembered rect (`+0x10c`, read by
+    /// `0x4ff7fa`): where the last anchored dialog stood when it was
+    /// closed (`0x437058` → `0x4ff7d7`) or answered (`0x4370be` →
+    /// `0x4ffa53`). None is the constructor's −1 rect (`0x4ff6fe`), so an
+    /// anchored dialog is put by the icon's home. `0x4ffd1d` empties it
+    /// on a new event owner (signal 0x107) and a house load (0xf6).
+    pub(crate) dialog_anchor: Option<sims_ui::frame::Rect>,
+    /// The event owner as the last dialog read found it, so a change of
+    /// owner (signal 0x107) empties [`Hud::dialog_anchor`].
+    pub(super) anchor_owner: u16,
+    /// The dialogs (caller and operands) of an event owner given up.
+    /// `0x444bc8` closes them before the new owner's reset, so they keep
+    /// no rect after it; the VM leaves their records, and when they go
+    /// they leave [`Hud::dialog_anchor`] as it is.
+    pub(super) closed_by_owner_change: Vec<(u16, [u8; 8])>,
+    /// Where the anchored simulation dialog stood when a UI dialog opened
+    /// over it. It stays there under the cover, so that rect is the one
+    /// remembered if it goes while covered.
+    pub(super) covered_dialog_rect: Option<sims_ui::frame::Rect>,
     /// Active Sound volume slider being dragged (`0x5f6245..0x5f6336`).
     pub(super) dragging_slider: Option<VolumeChannel>,
     /// Options action button (`Save` / `Neighborhood` / `Quit` / `Reset Tutorial`)

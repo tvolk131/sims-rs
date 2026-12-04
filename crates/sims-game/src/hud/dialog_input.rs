@@ -77,8 +77,9 @@ impl Hud {
             }
         };
         self.dialog_state = DialogState::for_message(&message);
+        self.cover_anchored_dialog();
         self.dialog_view_size = Some(view_size);
-        self.dialog = dialog::layout(view_size, &message, &self.art);
+        self.dialog = self.lay_out_dialog(view_size, &message);
         self.ui_dialog = Some((kind, message));
         self.start_dialog_fade();
         self.menu = None;
@@ -97,8 +98,9 @@ impl Hud {
         let ok = self.labels.get(1).to_owned();
         let message = Message::notice(title, body, ok).with_frame(dialog::FrameStyle::Generic);
         self.dialog_state = DialogState::for_message(&message);
+        self.cover_anchored_dialog();
         self.dialog_view_size = Some(view_size);
-        self.dialog = dialog::layout(view_size, &message, &self.art);
+        self.dialog = self.lay_out_dialog(view_size, &message);
         self.ui_dialog = Some((OptionsDialog::Notice, message));
         self.start_dialog_fade();
         self.menu = None;
@@ -117,8 +119,9 @@ impl Hud {
         let ok = self.labels.get(1).to_owned();
         let message = Message::notice(title, body, ok).with_frame(dialog::FrameStyle::Popup);
         self.dialog_state = DialogState::for_message(&message);
+        self.cover_anchored_dialog();
         self.dialog_view_size = Some(view_size);
-        self.dialog = dialog::layout(view_size, &message, &self.art);
+        self.dialog = self.lay_out_dialog(view_size, &message);
         self.ui_dialog = Some((OptionsDialog::SpecialBook, message));
         self.start_dialog_fade();
         self.menu = None;
@@ -153,7 +156,7 @@ impl Hud {
             None
         } else {
             self.dialog_view_size
-                .and_then(|size| dialog::layout(size, message, &self.art))
+                .and_then(|size| self.lay_out_dialog(size, message))
         };
         self.start_dialog_fade();
     }
@@ -510,7 +513,7 @@ impl Hud {
         self.dialog_view_size = Some(size);
         self.dialog = self
             .active_message()
-            .and_then(|m| dialog::layout(size, m, &self.art));
+            .and_then(|m| self.lay_out_dialog(size, m));
     }
 
     /// Releases a held Options action button (`0x514170..0x514176`,
@@ -719,6 +722,111 @@ impl Hud {
         self.message
             .as_ref()
             .is_some_and(|(message, _)| message.presentation.anchored)
+    }
+
+    /// Lays out `message` in a view of `size`. An anchored one is put by
+    /// the event owner's icon's remembered rect while that is not empty,
+    /// and by the icon's home otherwise (`0x436cea..0x436d5e`: `0x4ff7fa`,
+    /// else the icon's own rect, which the port never moves off its home).
+    pub(super) fn lay_out_dialog(
+        &self,
+        size: [i32; 2],
+        message: &dialog::Message,
+    ) -> Option<dialog::Layout> {
+        dialog::layout_with_anchor(size, message, &self.art, self.dialog_anchor)
+    }
+
+    /// Keeps where the anchored simulation dialog shown stands as the
+    /// icon's remembered rect, as it goes: closed (`0x437058` →
+    /// `0x4ff7d7`) or answered (`0x4370be` → `0x4ffa53`, which also starts
+    /// the icon's zoom home, not drawn by the port). A dialog not laid out
+    /// yet was never on screen, and leaves the rect as it was.
+    ///
+    /// While a UI dialog covers it, `dialog` is the UI dialog's layout, so
+    /// the rect kept is the one it had when the cover opened
+    /// ([`Hud::cover_anchored_dialog`]). A dialog of an owner given up was
+    /// closed before the owner's reset (`0x444bc8`), so it keeps nothing.
+    pub(super) fn remember_anchored_dialog(&mut self) {
+        let Some((_, key)) = self
+            .message
+            .as_ref()
+            .filter(|(m, _)| m.presentation.anchored)
+        else {
+            return;
+        };
+        if self.closed_by_owner_change.contains(key) {
+            return;
+        }
+        let rect = if self.ui_dialog.is_none() {
+            self.dialog.as_ref().map(|layout| layout.rect)
+        } else {
+            self.covered_dialog_rect
+        };
+        if let Some(rect) = rect {
+            self.dialog_anchor = Some(rect);
+        }
+    }
+
+    /// Before a UI dialog opens: where the simulation dialog it covers
+    /// stands, if one is laid out and not already covered.
+    fn cover_anchored_dialog(&mut self) {
+        if self.ui_dialog.is_none() {
+            self.covered_dialog_rect = self
+                .message
+                .as_ref()
+                .and(self.dialog.as_ref())
+                .map(|layout| layout.rect);
+        }
+    }
+
+    /// Before a dialog read of `world`: a change of event owner empties the
+    /// icon's remembered rect. `0x444bc8` closes the old owner's dialogs
+    /// (`0x437058`, which keeps their rect) before it sets the new owner
+    /// and signals 0x107, whose `0x4ffd1d` empties the rect. So the rect
+    /// ends empty, and the old owner's dialogs, which the VM leaves, keep
+    /// no rect when they go ([`Hud::closed_by_owner_change`]). The owner is
+    /// read from the world the dialogs are read from, before they are, so
+    /// a dialog shown by a new owner is put by the icon's home.
+    pub(super) fn sync_anchor_owner(&mut self, world: &World) {
+        let shown: Vec<(u16, [u8; 8])> = self
+            .message
+            .iter()
+            .map(|(_, key)| *key)
+            .chain(self.non_modal_read.iter().map(|entry| entry.key))
+            .collect();
+        // One neither in the VM nor shown is gone: a new record of the
+        // same key is a new dialog.
+        self.closed_by_owner_change.retain(|key| {
+            shown.contains(key)
+                || world
+                    .dialogs
+                    .records
+                    .iter()
+                    .any(|r| (r.caller, r.operands) == *key)
+        });
+        if world.event_owner == self.anchor_owner {
+            return;
+        }
+        let old = std::mem::replace(&mut self.anchor_owner, world.event_owner);
+        self.dialog_anchor = None;
+        for key in shown.into_iter().filter(|key| key.0 == old) {
+            if !self.closed_by_owner_change.contains(&key) {
+                self.closed_by_owner_change.push(key);
+            }
+        }
+    }
+
+    /// Empties the icon's remembered rect, as `0x4ffd1d` does on a house
+    /// load (signal 0xf6).
+    pub(crate) fn forget_dialog_anchor(&mut self) {
+        self.dialog_anchor = None;
+        self.closed_by_owner_change.clear();
+        self.covered_dialog_rect = None;
+    }
+
+    /// The icon's remembered rect, while it is not empty.
+    pub fn dialog_anchor(&self) -> Option<sims_ui::frame::Rect> {
+        self.dialog_anchor
     }
 
     /// Whether a modal simulation dialog is currently cached in [`Hud::message`].

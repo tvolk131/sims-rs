@@ -16,7 +16,7 @@ struct FrameSnapshot {
 /// caller's stack depth and top frame at capture time so a later context-name
 /// refresh only re-reads when the caller is still in that exact same frame.
 pub(super) struct CapturedNonModal {
-    key: (u16, [u8; 8]),
+    pub(super) key: (u16, [u8; 8]),
     message: Message,
     rev: u64,
     frame_snapshot: Option<FrameSnapshot>,
@@ -156,6 +156,8 @@ impl Hud {
     /// consecutive identical prompt (`(caller, operands)`) initializes fresh
     /// text state (`0x523825..0x523887`).
     pub fn clear_vm_dialog(&mut self) {
+        self.remember_anchored_dialog();
+        self.covered_dialog_rect = None;
         self.message = None;
         self.disarm_auto_answer();
         if self.ui_dialog.is_none() {
@@ -192,6 +194,7 @@ impl Hud {
     /// or can be read now, so one whose caller's frame is gone does not
     /// hide the others.
     pub fn read_dialog(&mut self, world: &World, assets: &Assets) {
+        self.sync_anchor_owner(world);
         self.read_dialog_inner(world, assets, true, None);
     }
 
@@ -204,6 +207,7 @@ impl Hud {
         assets: &Assets,
         character_names: &std::collections::BTreeMap<u32, String>,
     ) {
+        self.sync_anchor_owner(world);
         self.read_dialog_inner(world, assets, true, Some(character_names));
     }
 
@@ -212,6 +216,7 @@ impl Hud {
     /// so an un-promoted `status == 0` (`NEW`) record created mid-command while
     /// paused is never displayed as an un-answerable dialog.
     pub fn read_shown_dialogs(&mut self, world: &World, assets: &Assets) {
+        self.sync_anchor_owner(world);
         self.read_dialog_inner(world, assets, false, None);
     }
 
@@ -249,6 +254,7 @@ impl Hud {
         };
         if candidates.is_empty() {
             self.disarm_auto_answer();
+            self.remember_anchored_dialog();
             if self.message.take().is_some() && self.ui_dialog.is_none() {
                 self.dialog = None;
                 self.dialog_fade = DialogFadeState::hidden();
@@ -346,6 +352,7 @@ impl Hud {
             }
         }
         self.disarm_auto_answer();
+        self.remember_anchored_dialog();
         if self.message.take().is_some() && self.ui_dialog.is_none() {
             self.dialog = None;
             self.dialog_fade = DialogFadeState::hidden();
@@ -394,13 +401,18 @@ impl Hud {
     /// of the one it replaced is dropped, so no press reaches a modal one
     /// before it is seen.
     pub(crate) fn show_message(&mut self, m: Message, key: (u16, [u8; 8])) {
+        // The dialog this one replaces is gone (`0x437058`).
+        self.remember_anchored_dialog();
+        // Under a UI dialog, the new one is not laid out until the cover
+        // goes, so it has stood nowhere yet.
+        self.covered_dialog_rect = None;
         if self.ui_dialog.is_none() {
             self.dialog_state = DialogState::for_message(&m);
             // Any layout left is the replaced dialog's: a press on it must
             // not answer a modal that has not been seen.
             self.dialog = if !m.presentation.modal && self.dialog.is_some() {
                 self.dialog_view_size
-                    .and_then(|size| dialog::layout(size, &m, &self.art))
+                    .and_then(|size| self.lay_out_dialog(size, &m))
             } else {
                 None
             };
