@@ -363,6 +363,9 @@ pub(super) fn run_ladder(
                 || plan.drop_variants(model, &generated, None, &message) => {}
             Err(Failure::V2 { line, message }) => {
                 let tree = line.and_then(|l| generated.tree_at_line(l.saturating_sub(1)));
+                let text = line
+                    .and_then(|l| generated.text.lines().nth(l.saturating_sub(1)))
+                    .unwrap_or("");
                 // An extra idiom is turned off before anything is lowered: it may be what
                 // clashes with the rest of the tree.
                 let unblamed = tree.is_none()
@@ -372,12 +375,16 @@ pub(super) fn run_ladder(
                         || plan.unname_all_locals(&generated)
                         || plan.number_all_raw_bcons(&generated));
                 if !unblamed
+                    // A local declared `ObjectId` for a type test that the failing line
+                    // uses as a number goes back to `i16` first.
+                    && !tree.is_some_and(|id| plan.keep_i16_locals(id, &generated, Some(text)))
                     && !tree.is_some_and(|id| plan.drop_pin(id, &generated))
                     && !tree.is_some_and(|id| plan.drop_layout(id, &generated))
                     && !tree.is_some_and(|id| plan.add_frame(model, id))
                     && !tree.is_some_and(|id| plan.unname_lifecycle_locals(model, id, &generated))
                     && !tree.is_some_and(|id| plan.keep_temps_raw(id, &generated))
                     && !tree.is_some_and(|id| plan.unmerge(id, &generated))
+                    && !tree.is_some_and(|id| plan.keep_i16_locals(id, &generated, None))
                     && !tree.is_some_and(|id| plan.drop_wave3(id, &generated))
                     && !tree.is_some_and(|id| plan.drop_wave2(id, &generated))
                     && !tree.is_some_and(|id| plan.name_builtin_locals_only(id, &generated))
@@ -455,7 +462,8 @@ pub(super) fn run_ladder(
                             || plan.unname_lifecycle_locals(model, id, &generated)
                             || plan.keep_temps_raw(id, &generated)
                             || plan.fix_locals(id)
-                            || plan.unmerge(id, &generated);
+                            || plan.unmerge(id, &generated)
+                            || plan.keep_i16_locals(id, &generated, None);
                         if took {
                             changed = true;
                             stepped.insert(id);

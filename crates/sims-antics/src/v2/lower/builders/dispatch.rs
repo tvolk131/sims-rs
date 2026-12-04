@@ -158,6 +158,9 @@ impl<'a> TreeLowerer<'a> {
         {
             return Ok(None);
         }
+        if chain.noun == "UiEffect" {
+            return Err(ui_effect_is_a_statement(&chain));
+        }
         self.format_builder_prim_inner(&chain)
     }
 
@@ -241,6 +244,7 @@ impl<'a> TreeLowerer<'a> {
             "FindLocation" => Ok(Some(self.format_find_location_builder(chain)?)),
             "Reach" => Ok(Some(self.format_reach_builder(chain)?)),
             "Breakpoint" => Ok(Some(self.format_breakpoint_builder(chain)?)),
+            "UiEffect" => Ok(Some(self.format_ui_effect_builder(chain)?)),
             _ => Ok(None),
         }
     }
@@ -263,6 +267,7 @@ impl<'a> TreeLowerer<'a> {
             ("Rel", "get") if chain.terminal_args.is_empty() => {
                 Ok(Some(self.lower_rel_value_builder(&chain)?))
             }
+            ("UiEffect", _) => Err(ui_effect_is_a_statement(&chain)),
             ("PlaySound", "play") => {
                 let (prim, on_self) = self.format_play_sound_builder(&chain)?;
                 Ok(Some((
@@ -289,4 +294,13 @@ impl<'a> TreeLowerer<'a> {
             }
         }
     }
+}
+
+/// `UiEffect` has no `bool` value: the UI Effect node always takes its true exit, so the
+/// builder is a statement only.
+fn ui_effect_is_a_statement(chain: &BuilderChain<'_>) -> Error {
+    Error::at(
+        chain.terminal_span,
+        "UiEffect::run() is a statement: the UI Effect node always succeeds, so it has no bool value",
+    )
 }

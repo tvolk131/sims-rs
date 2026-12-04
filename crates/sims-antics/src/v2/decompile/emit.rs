@@ -71,6 +71,8 @@ pub(super) struct Generated {
     pub(super) saves_dropped: BTreeSet<u16>,
     /// Trees that wrote a comparison of two literals (see [`Plan::keep_literal_compares`]).
     pub(super) literal_compares: BTreeSet<u16>,
+    /// Tree ID -> the locals it declared `ObjectId` (see [`Plan::keep_i16_locals`]).
+    pub(super) object_locals: BTreeMap<u16, BTreeSet<i16>>,
     /// 0-based lines holding the `variant` members.
     pub(super) variant_lines: std::ops::Range<usize>,
     /// 0-based lines holding the `strings` members.

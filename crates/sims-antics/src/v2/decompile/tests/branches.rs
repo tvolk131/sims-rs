@@ -716,3 +716,27 @@ fn finish_finalize_lift_rejects_uncompilable_final_source() {
         err.message
     );
 }
+
+#[test]
+fn a_tree_without_its_extras_spells_the_padded_idle_notice() {
+    // `notify_out_of_idle()` builds `notify_idle() pad 0xff` on its own, so a tree whose
+    // extras are off spells the padded node too, and builds the original's bytes (v2.30,
+    // Sol review round 1).
+    let iff = compile_source(
+        "object \"V2.30 Padded Idle\" {\n    guid: 0x7E30_0010;\n    #[bhav(id = 4200)] fn t(&mut self) {\n        raw {\n            notify_idle() pad 0xff;\n        }\n        temp[0] = 3;\n    }\n}",
+    );
+    let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+    let mut plan = Plan::initial(&model);
+    plan.plain.insert(4200);
+    assert_ne!(plan.tree_drops(4200) & DROP_EXTRAS, 0);
+    let generated = model.generate(&plan);
+    let text = tree_text(&generated);
+    assert!(text.contains("notify_out_of_idle();"), "{text}");
+    assert!(!text.contains("pad 0xff"), "{text}");
+    let rebuilt = compile_source(&generated.text);
+    let bytes = |iff: &Iff| {
+        iff.data(iff.get(b"BHAV", 4200).expect("BHAV 4200"))
+            .to_vec()
+    };
+    assert_eq!(bytes(&rebuilt), bytes(&iff), "{text}");
+}

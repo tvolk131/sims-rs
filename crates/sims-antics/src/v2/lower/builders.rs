@@ -1,6 +1,7 @@
 //! Compile-time noun builders (`Anim`, `Route`, `Snap`, `GoToRelative`, `Rel`, `Dialog`,
 //! `CreateObject`, `PlaySound`, `SetToNext`, `PushInteraction`, `RunTreeByName`, `Inventory`,
-//! `Headline`, `SpecialEffect`, `ChangeSuit`, `FindLocation`, `Reach`, `Breakpoint`, `Distance`).
+//! `Headline`, `SpecialEffect`, `ChangeSuit`, `FindLocation`, `Reach`, `Breakpoint`, `Distance`,
+//! `UiEffect`).
 //!
 //! Each builder parses as ordinary Rust method-chain syntax (`Noun::ctor(...).opt(...).verb(...)`)
 //! and lowers directly to its exact single `.air` primitive with zero runtime overhead and zero
@@ -39,6 +40,7 @@ pub(crate) const BUILDER_NOUNS: &[&str] = &[
     "Reach",
     "Breakpoint",
     "Distance",
+    "UiEffect",
 ];
 
 #[must_use]

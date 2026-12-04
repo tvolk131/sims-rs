@@ -385,6 +385,70 @@ pub(super) fn stmt_operands(s: &Stmt) -> Vec<&OperandRef> {
     out
 }
 
+/// The locals primitive `p` names by number in its own fields rather than in an operand: the
+/// `local:` fields its mode reads, and the numbers its flags make a local (Special Effect's
+/// duration, Push Interaction's icon and object). v2 builds each from an `i16` local, and
+/// Relationship's and Set To Next's `local:` and Push Interaction's from a handle too.
+fn prim_local_indices(p: &PrimitiveCall, out: &mut Vec<i16>) {
+    let mut local = |r: &LocalRef| {
+        if let LocalRef::Index(i) = r {
+            out.push(i16::from(*i));
+        }
+    };
+    match p {
+        PrimitiveCall::PushInteraction {
+            icon_local,
+            object_slot,
+            flags,
+            ..
+        } => {
+            if flags & 1 != 0 {
+                local(icon_local);
+            }
+            if flags & 2 != 0 {
+                out.push(i16::from(*object_slot));
+            }
+        }
+        // A `local:` field the mode does not read parses as local 0, which is where a
+        // hoisted save usually lives: each is gated as the verifier's
+        // `primitive_frame_uses` (and `lower.rs`'s usage scan) gates it.
+        PrimitiveCall::FindLocation {
+            local: l, flags, ..
+        } if flags & 1 != 0 => local(l),
+        PrimitiveCall::Relationship {
+            local: l,
+            direction: 2 | 3,
+            ..
+        } => local(l),
+        PrimitiveCall::SetToNext { local: l, mode, .. } if mode & 0x7F == 9 => local(l),
+        PrimitiveCall::SetHeadline {
+            local: l,
+            kind: 7,
+            index: 2,
+            ..
+        } => local(l),
+        PrimitiveCall::CreateObject {
+            local: l,
+            mode: 8 | 9,
+            ..
+        } => local(l),
+        PrimitiveCall::Animate {
+            local_index: l,
+            flags,
+            ..
+        } if flags & 0x20 != 0 => local(l),
+        PrimitiveCall::MakeNewCharacter { skin, age, sex, .. } => {
+            local(skin);
+            local(age);
+            local(sex);
+        }
+        PrimitiveCall::SpecialEffect {
+            duration, flags, ..
+        } if flags & 0x20 != 0 => out.push(*duration),
+        _ => {}
+    }
+}
+
 /// The locals statement `s` itself may read or write, beyond the operands
 /// [`stmt_operands`] lists: every operand field of its primitive, the `local:` fields, and
 /// the numbers a primitive's flags make a local (Special Effect's duration, Push
@@ -396,6 +460,7 @@ fn stmt_frame_locals(s: &Stmt) -> Option<Vec<i16>> {
         let mut operand = |r: &OperandRef| out.extend(direct_local(r));
         match p {
             PrimitiveCall::Dialog { .. } | PrimitiveCall::ActionString { .. } => return None,
+            PrimitiveCall::Padded { call, .. } => return prim(call, out),
             PrimitiveCall::GetDistanceTo { from, .. }
             | PrimitiveCall::FindBestObject { origin: from, .. }
             | PrimitiveCall::UiEffect { target: from, .. }
@@ -416,64 +481,7 @@ fn stmt_frame_locals(s: &Stmt) -> Option<Vec<i16>> {
             }
             _ => {}
         }
-        let mut local = |r: &LocalRef| {
-            if let LocalRef::Index(i) = r {
-                out.push(i16::from(*i));
-            }
-        };
-        match p {
-            PrimitiveCall::PushInteraction {
-                icon_local,
-                object_slot,
-                flags,
-                ..
-            } => {
-                if flags & 1 != 0 {
-                    local(icon_local);
-                }
-                if flags & 2 != 0 {
-                    out.push(i16::from(*object_slot));
-                }
-            }
-            // A `local:` field the mode does not read parses as local 0, which is where a
-            // hoisted save usually lives: each is gated as the verifier's
-            // `primitive_frame_uses` (and `lower.rs`'s usage scan) gates it.
-            PrimitiveCall::FindLocation {
-                local: l, flags, ..
-            } if flags & 1 != 0 => local(l),
-            PrimitiveCall::Relationship {
-                local: l,
-                direction: 2 | 3,
-                ..
-            } => local(l),
-            PrimitiveCall::SetToNext { local: l, mode, .. } if mode & 0x7F == 9 => local(l),
-            PrimitiveCall::SetHeadline {
-                local: l,
-                kind: 7,
-                index: 2,
-                ..
-            } => local(l),
-            PrimitiveCall::CreateObject {
-                local: l,
-                mode: 8 | 9,
-                ..
-            } => local(l),
-            PrimitiveCall::Animate {
-                local_index: l,
-                flags,
-                ..
-            } if flags & 0x20 != 0 => local(l),
-            PrimitiveCall::MakeNewCharacter { skin, age, sex, .. } => {
-                local(skin);
-                local(age);
-                local(sex);
-            }
-            PrimitiveCall::SpecialEffect {
-                duration, flags, ..
-            } if flags & 0x20 != 0 => out.push(*duration),
-            PrimitiveCall::Padded { call, .. } => prim(call, out)?,
-            _ => {}
-        }
+        prim_local_indices(p, out);
         Some(())
     }
     fn cond(c: &Condition, out: &mut Vec<i16>) -> Option<()> {
@@ -565,5 +573,79 @@ pub(super) fn interaction_comments(tables: Vec<(Vec<u16>, Vec<String>)>) -> Vec<
         }
         out.extend(lines);
     }
+    out
+}
+
+/// The frame words `0..named` a type test reads as its object, anywhere in `body`: the
+/// locals [`Translator::type_test_object`] may spell as `slot_N.is_type(..)`, which v2 builds
+/// only on an `ObjectId` local. A word anywhere in `body` that arithmetic or a flag reads or
+/// writes, written or padded, or that a primitive names by number in a field only an `i16`
+/// fills ([`prim_local_indices`]), is a number, not a handle, and stays `i16`.
+pub(super) fn type_test_locals(body: &[Stmt], named: u16) -> BTreeSet<i16> {
+    fn local(o: &OperandRef) -> Option<i16> {
+        match o {
+            OperandRef::Direct(Operand { scope: 25, index }) => Some(*index),
+            _ => None,
+        }
+    }
+    fn prim(p: &PrimitiveCall, named: u16, out: &mut BTreeSet<i16>, numbers: &mut BTreeSet<i16>) {
+        let p = unpadded(p);
+        match p {
+            PrimitiveCall::TestObjectType { object, .. } => {
+                if let Some(index) = local(object)
+                    && u16::try_from(index).is_ok_and(|i| i < named)
+                {
+                    out.insert(index);
+                }
+            }
+            // A raw expression: only `=` (5) and the plain compares (`>`, `<`, `==`, `>=`,
+            // `<=`, `!=`) leave a handle a handle.
+            PrimitiveCall::ExprRaw { lhs, operator, rhs } if !matches!(operator, 0..=2 | 5 | 14..=16) =>
+            {
+                numbers.extend(local(lhs).into_iter().chain(local(rhs)));
+            }
+            _ => {}
+        }
+        // Relationship's and Set To Next's `local:` and Push Interaction's icon and object
+        // also take a handle; every other local a primitive names by number is an `i16`.
+        if !matches!(
+            p,
+            PrimitiveCall::Relationship { .. }
+                | PrimitiveCall::SetToNext { .. }
+                | PrimitiveCall::PushInteraction { .. }
+        ) {
+            let mut indices = Vec::new();
+            prim_local_indices(p, &mut indices);
+            numbers.extend(indices);
+        }
+    }
+    fn cond(c: &Condition, named: u16, out: &mut BTreeSet<i16>, numbers: &mut BTreeSet<i16>) {
+        match c {
+            Condition::Primitive { prim: p, .. } => prim(p, named, out, numbers),
+            Condition::Compare {
+                lhs,
+                op: CompareOp::FlagTest | CompareOp::IncLt | CompareOp::DecGt,
+                rhs,
+                ..
+            } => {
+                numbers.extend(local(lhs).into_iter().chain(local(rhs)));
+            }
+            Condition::Not(inner) => cond(inner, named, out, numbers),
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    let mut numbers = BTreeSet::new();
+    walk_stmts(body, &mut |s| match s {
+        Stmt::Primitive { prim: p, .. } => prim(p, named, &mut out, &mut numbers),
+        Stmt::Assign { lhs, op, rhs, .. } if *op != AssignOp::Set => {
+            numbers.extend(local(lhs).into_iter().chain(local(rhs)));
+        }
+        Stmt::If { cond: c, .. } | Stmt::While { cond: c, .. } => {
+            cond(c, named, &mut out, &mut numbers);
+        }
+        _ => {}
+    });
+    out.retain(|i| !numbers.contains(i));
     out
 }

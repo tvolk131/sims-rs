@@ -224,15 +224,61 @@ impl Translator<'_> {
             .unwrap_or_else(|| hex_u32(g))
     }
 
+    /// Whether a type test's object is one `.is_type` takes: v2 builds the method only on an
+    /// object handle, never on an `i16`. By operand, not by the spelled text:
+    /// - the stack object, or the loop binding that stands for it;
+    /// - the running object's id word (`self.id`, `sim.id`, `me.id`);
+    /// - a Sim's container word (`sim.container`, or `me.container` in an inherit tree);
+    /// - an object slot, outside a `for` loop over the stack object (lowering reads it
+    ///   through a copy of the cursor, with extra nodes);
+    /// - a named local the tree declares `ObjectId` ([`Translator::object_locals`]).
+    ///
+    /// Not a temp, a parameter, an attribute or any other data word, nor an unnamed
+    /// `local[N]`: all `i16`.
+    pub(super) fn type_test_object(&self, object: &OperandRef) -> bool {
+        let OperandRef::Direct(Operand { scope, index }) = object else {
+            return false;
+        };
+        match (scope, index) {
+            (10, 0) | (3, 11) => true,
+            (16 | 20, 0..=255) => self.cursor.is_none(),
+            (3, 2) => self.sim || self.inherit,
+            (25, i) => {
+                self.object_locals.contains(i)
+                    && u16::try_from(*i).is_ok_and(|i| self.local_name(i).is_some())
+            }
+            _ => false,
+        }
+    }
+
+    /// A UI Effect node's target as the builder's argument: a cell v2 reads as one operand,
+    /// so the node keeps reading it itself. A literal, a temp, a parameter or local word, an
+    /// attribute or data word of the running or the stack object (scopes 0, 1, 3, 4), or the
+    /// stack object itself; not inside a `for` loop over the stack object, where lowering
+    /// reads such a cell through a copy of the cursor.
+    pub(super) fn ui_effect_target(&self, target: &OperandRef) -> Option<String> {
+        let OperandRef::Direct(Operand { scope, index }) = target else {
+            return None;
+        };
+        let direct = match scope {
+            0 | 1 | 3 | 4 | 7 | 8 | 9 | 25 => true,
+            10 => *index == 0,
+            _ => false,
+        };
+        if !direct || self.cursor.is_some() {
+            return None;
+        }
+        self.rvalue(target)
+    }
+
     /// A primitive usable as a condition.
     pub(super) fn prim_cond(&self, p: &PrimitiveCall) -> Option<String> {
         match p {
             PrimitiveCall::TestObjectType { guid, object } => {
-                let obj = self.rvalue(object)?;
-                // `local[N]` and a type attribute (scope 37) are plain words, never handles.
-                if obj.starts_with("local[") || obj.contains(".type_attr[") {
+                if !self.type_test_object(object) {
                     return None;
                 }
+                let obj = self.rvalue(object)?;
                 let receiver = if self.sim && obj == "stack_obj" && !self.stack_moves {
                     "self".to_owned()
                 } else if let Some(base) = obj.strip_suffix(".data[11]").filter(|b| {
@@ -243,7 +289,7 @@ impl Translator<'_> {
                     format!("{base}.id")
                 } else if let Some(base) = obj
                     .strip_suffix(".data[2]")
-                    .filter(|b| self.sim && *b == "sim")
+                    .filter(|b| (self.sim && *b == "sim") || (self.inherit && *b == "me"))
                 {
                     format!("{base}.container")
                 } else {
@@ -432,6 +478,26 @@ impl Translator<'_> {
                     .builtin(p)
                     .or_else(|| self.extra().then(|| self.prim_stmt(call)).flatten()),
             },
+            // A UI Effect node: the button (mode 0), portrait (1) or relationship (2) its
+            // target names, with bit 0 of its flags the highlight. The VM reads no other
+            // flag bit, and a mode past 2 does nothing; those stay raw. The target is the
+            // node's own operand, an `i16` or a handle, so the node still reads it itself
+            // (twice in mode 0, as the original does).
+            PrimitiveCall::UiEffect {
+                mode: mode @ 0..=2,
+                target: Some(target),
+                flags: flags @ (0 | 1),
+            } => {
+                // A tree without wave 3 refuses the node before its target marks a group.
+                if self.dropped(DROP_WAVE3) {
+                    return None;
+                }
+                let ctor = ["button", "portrait", "relationship"][usize::from(*mode)];
+                let target = self.ui_effect_target(target)?;
+                let highlight = if *flags == 1 { ".highlight()" } else { "" };
+                self.wave3()
+                    .then(|| format!("UiEffect::{ctor}({target}){highlight}.run()"))
+            }
             PrimitiveCall::StopAllSounds { use_stack_object } => {
                 let target = self.sound_target(*use_stack_object);
                 if !self.sim && *use_stack_object && !self.extra() {

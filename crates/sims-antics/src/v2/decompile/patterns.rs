@@ -589,25 +589,12 @@ impl Translator<'_> {
                 Some(format!("if !{call} {{ return false; }}"))
             }
             // A type test both of whose exits go on: its result is discarded. Its object must
-            // be a handle: the stack object, the running object's id, a Sim's container, or a
-            // slot (`.is_type` on a temp or an attribute, an `i16`, does not build). Not a slot
-            // in a `for` loop over the stack object: lowering reads it through a copy of the
-            // cursor, with extra nodes.
+            // be a handle ([`Translator::type_test_object`]).
             Stmt::Primitive {
-                prim:
-                    prim @ PrimitiveCall::TestObjectType {
-                        object: OperandRef::Direct(Operand { scope, index }),
-                        ..
-                    },
+                prim: prim @ PrimitiveCall::TestObjectType { object, .. },
                 branches: None,
                 ..
-            } if match (scope, index) {
-                (10, 0) | (3, 11) => true,
-                (16 | 20, 0..=255) => self.cursor.is_none(),
-                (3, 2) => self.sim,
-                _ => false,
-            } =>
-            {
+            } if self.type_test_object(object) => {
                 let test = self.prim_cond(prim)?;
                 self.wave3().then(|| format!("let _ = {test};"))
             }

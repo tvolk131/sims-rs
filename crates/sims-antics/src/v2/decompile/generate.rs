@@ -60,6 +60,7 @@ impl Model {
         let mut named_plain = BTreeSet::new();
         let mut saves_dropped = BTreeSet::new();
         let mut literal_compares = BTreeSet::new();
+        let mut object_locals = BTreeMap::new();
         let mut refused = BTreeMap::new();
         let mut pads_omitted = BTreeMap::new();
         out.line("// Decompiled by `sims-antics lift --v2`.");
@@ -484,6 +485,11 @@ impl Model {
                         sims_loop: None,
                         cursor: None,
                         named_locals,
+                        object_locals: if plan.i16_locals.contains(&t.id) {
+                            BTreeSet::new()
+                        } else {
+                            type_test_locals(body, named_locals)
+                        },
                         plain_names,
                         extras: std::cell::Cell::new(false),
                         merged: false,
@@ -501,7 +507,15 @@ impl Model {
                         // `#[slot]` pins each word the builtins address by number; the
                         // build keeps a pinned word in the frame even when nothing names it.
                         for i in 0..named_locals {
-                            out.line(format!("#[slot({i})] let slot_{i}: i16;"));
+                            let ty = if tr.object_locals.contains(&(i as i16)) {
+                                "ObjectId"
+                            } else {
+                                "i16"
+                            };
+                            out.line(format!("#[slot({i})] let slot_{i}: {ty};"));
+                        }
+                        if !tr.object_locals.is_empty() {
+                            object_locals.insert(t.id, tr.object_locals.clone());
                         }
                     }
                     let body = match (tr.hoisted_save, body.split_first()) {
@@ -1000,6 +1014,7 @@ impl Model {
             named_plain,
             saves_dropped,
             literal_compares,
+            object_locals,
             variant_lines,
             strings_lines,
             refused,

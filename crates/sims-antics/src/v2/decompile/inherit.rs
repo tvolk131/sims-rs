@@ -43,6 +43,7 @@ fn caller_degraded(
         || plan.builtin_locals_only.contains(&t.id)
         || plan.unnamed_locals.contains(&t.id)
         || plan.literal_compares_raw.contains(&t.id)
+        || plan.i16_locals.contains(&t.id)
         || plan.unmerged.contains(&t.id)
         || plan.raw_stmts.get(&t.id).is_some_and(|s| !s.is_empty())
         || plan.swapped.contains_key(&t.id)

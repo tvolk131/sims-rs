@@ -157,7 +157,7 @@ use translate::{CLEAR_MOTIVE_CHANGES, FAME, Translator, pad_bytes};
 use walk::{
     assigned_to, assigns_stack_obj, count_stmts, direct_local, escaped_labels, for_each_core,
     for_each_parts, hoisted_self_save, interaction_comments, is_operand, stmt_call, stmt_guids,
-    stmt_operands, stmt_span_line, value_builtin_shape, walk_stmts,
+    stmt_operands, stmt_span_line, type_test_locals, value_builtin_shape, walk_stmts,
 };
 
 /// Private BHAV IDs a decompiled object declares as its own trees.
