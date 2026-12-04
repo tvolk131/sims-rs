@@ -84,6 +84,27 @@ pub fn read_bcf(data: &[u8]) -> Result<Catalog> {
 /// name's slot (0x599071), so a lookup by name finds the later one, while
 /// [`Bone`] lookups here (`rig::bone` in sims-people) find the first. No
 /// skeleton of the Complete Collection repeats a name, in any case.
+///
+/// Each bone's parent is linked as 1.91 links it, when the bone is added.
+/// The readers add the bones in file order, one per bone read (the loop at
+/// 0x598b6d..0x598bb1, and at 0x598918 and 0x598ed7). 0x599028 then:
+///
+/// - makes the first bone the root, whatever parent it names: with no root
+///   yet (`+0x60` zero, 0x599086), it looks nothing up;
+/// - links a later bone to the bone its parent names, among the bones
+///   added so far (0x599099 → 0x5990e0, 0x5990c5);
+/// - makes a later bone whose parent names no bone added so far another
+///   root (0x5990a2..0x5990b1). The readers ignore that result, so the
+///   skeleton loads. A parent named `NULL` is such a name, unless a bone
+///   is called that; a parent in another case, or one that comes later in
+///   the file, is too.
+///
+/// So every parent comes before its child, and a skeleton has no cycle.
+/// One case stays refused: a later bone that names itself. 0x599071 files
+/// the bone before 0x599099 looks its parent up, so in 1.91 it is its own
+/// parent; here the bone poses (`rig::Pose::world` in sims-people) would
+/// recurse forever. No skeleton of the Complete Collection has one, nor a
+/// second root, nor a parent after its child.
 pub(crate) fn read_skeleton(r: &mut Reader<'_>) -> Result<Skeleton> {
     let name = string(r)?;
     let n = r.u32()? as usize;
@@ -127,30 +148,13 @@ pub(crate) fn read_skeleton(r: &mut Reader<'_>) -> Result<Skeleton> {
             wiggle,
         });
     }
-    let mut roots = 0;
-    for i in 0..n {
-        if parents[i] == "NULL" {
-            roots += 1;
-        } else {
-            bones[i].parent = Some(
-                bones
-                    .iter()
-                    .position(|b| b.name == parents[i])
-                    .ok_or_else(|| crate::Error::new(r.pos, "unknown parent bone"))?,
-            );
-        }
-    }
-    if roots != 1 {
-        return r.fail("skeleton must have one root");
-    }
-    for i in 0..n {
-        let mut visited = BTreeSet::new();
-        let mut next = Some(i);
-        while let Some(j) = next {
-            if !visited.insert(j) {
-                return r.fail("cycle in skeleton");
-            }
-            next = bones[j].parent;
+    // The first bone is the root whatever it names; each later one links to
+    // a bone added before it, or to itself, or starts another root.
+    for i in 1..n {
+        match bones[..=i].iter().position(|b| b.name == parents[i]) {
+            Some(j) if j == i => return r.fail("bone names itself as its parent"),
+            Some(j) => bones[i].parent = Some(j),
+            None => {}
         }
     }
     Ok(Skeleton { name, bones })

@@ -2,7 +2,7 @@ use sims_formats::{
     behavior::{Behavior, InteractionTable, branch},
     execution::{Slots, constants, global_link},
     far,
-    iff::Iff,
+    iff::{Iff, ResourceMap},
     sprite::{DrawGroup, DrawSprite, DrawView, Frame, Palette, SpriteSet, render},
     strings::StringTable,
 };
@@ -444,6 +444,17 @@ fn add_flagged(b: &mut Vec<u8>, tag: &[u8; 4], id: u16, flags: u16, data: &[u8])
 /// Appends a version-0 resource map listing `entries` as (tag, offset,
 /// id, flags), each with an empty name, and points the header at it.
 fn add_map(b: &mut Vec<u8>, entries: &[(&[u8; 4], u32, u16, u16)]) {
+    let named: Vec<_> = entries
+        .iter()
+        .map(|&(tag, offset, id, flags)| (tag, offset, id, flags, &b""[..]))
+        .collect();
+    add_named_map(b, &named);
+}
+/// One resource-map entry: tag, offset, id, flags and name.
+type MapEntry<'a> = (&'a [u8; 4], u32, u16, u16, &'a [u8]);
+/// Appends a version-0 resource map listing `entries`, and points the
+/// header at it.
+fn add_named_map(b: &mut Vec<u8>, entries: &[MapEntry<'_>]) {
     let mut types: Vec<&[u8; 4]> = entries.iter().map(|e| e.0).collect();
     types.dedup();
     let mut map = vec![0; 8];
@@ -454,16 +465,27 @@ fn add_map(b: &mut Vec<u8>, entries: &[(&[u8; 4], u32, u16, u16)]) {
         let listed: Vec<_> = entries.iter().filter(|e| e.0 == tag).collect();
         map.extend(u32::from_be_bytes(*tag).to_le_bytes());
         map.extend((listed.len() as u32).to_le_bytes());
-        for (_, offset, id, flags) in listed {
+        for (_, offset, id, flags, name) in listed {
             map.extend(offset.to_le_bytes());
             map.extend(id.to_le_bytes());
             map.extend(flags.to_le_bytes());
-            // An empty name, padded to an even length.
-            map.extend([0, 0]);
+            // The name and its NUL, padded to an even length.
+            map.extend(*name);
+            map.push(0);
+            if !map.len().is_multiple_of(2) {
+                map.push(0);
+            }
         }
     }
     let at = add_flagged(b, b"rsmp", 0, 0, &map);
     b[60..64].copy_from_slice(&at.to_be_bytes());
+}
+/// Appends a chunk whose header label is `label`, returning its offset.
+fn add_labelled(b: &mut Vec<u8>, tag: &[u8; 4], id: u16, label: &[u8], data: &[u8]) -> u32 {
+    let at = add_flagged(b, tag, id, 0, data);
+    let start = at as usize + 12;
+    b[start..start + label.len()].copy_from_slice(label);
+    at
 }
 fn payloads<'a>(iff: &'a Iff, tag: &'a [u8; 4]) -> Vec<&'a [u8]> {
     let all: Vec<_> = iff.all(tag).map(|c| iff.data(c)).collect();
@@ -613,4 +635,273 @@ fn far_members_must_lie_between_the_header_and_the_directory() {
     // Into the directory.
     assert!(!entry(16, 11).within_payload(26));
     assert!(!entry(u32::MAX, u32::MAX).within_payload(u32::MAX));
+}
+#[test]
+fn a_resources_label_is_the_maps_when_the_map_is_used() {
+    let resource_label = |iff: &Iff, id| {
+        let chunk = iff.get(b"SPR2", id).unwrap();
+        (
+            iff.label_bytes(chunk).to_vec(),
+            iff.resource_label_bytes(chunk).to_vec(),
+        )
+    };
+    let long = [b'L'; 63];
+    let chunks = |b: &mut Vec<u8>| {
+        [
+            add_labelled(b, b"SPR2", 1, b"Header one", b"one"),
+            add_labelled(b, b"SPR2", 2, b"Header two", b"two"),
+            add_labelled(b, b"SPR2", 3, b"Header three", b"three"),
+            add_labelled(b, b"SPR2", 4, b"Header four", b"four"),
+        ]
+    };
+    // The map lists its own labels (0x41b7cb reads them into the entry,
+    // and 0x41cbe8 hands them out): odd and even lengths, an empty one and
+    // one of 63 bytes, the most the entry's buffer keeps.
+    let mut b = header();
+    let [one, two, three, four] = chunks(&mut b);
+    add_named_map(
+        &mut b,
+        &[
+            (b"SPR2", one, 1, 0, b"M"),
+            (b"SPR2", two, 2, 0, b"Map two"),
+            (b"SPR2", two, 2, 0, b"Dropped repeat"),
+            (b"SPR2", three, 3, 0, b""),
+            (b"SPR2", four, 4, 0, &long),
+        ],
+    );
+    let iff = Iff::parse(b).unwrap();
+    assert!(iff.map_error().is_none());
+    let expected: [(&[u8], &[u8]); 4] = [
+        (b"Header one", b"M"),
+        (b"Header two", b"Map two"),
+        (b"Header three", b""),
+        (b"Header four", &long),
+    ];
+    for (id, (header, map)) in (1..).zip(expected) {
+        assert_eq!(resource_label(&iff, id), (header.to_vec(), map.to_vec()));
+    }
+    // A longer label keeps 63 bytes (0x46f748), and the next entry is read
+    // 64 bytes after the label starts (0x464ccb), inside the label: here
+    // the label's own bytes from there on are entry 2. When entry 2's own
+    // label is cut too, the rest of it is left unread (1.91 stops after
+    // the last entry). A 70,000-byte label takes the scanners' streaming
+    // path, for maps over 64 KiB.
+    for inside in [&b"Inside"[..], &[b'T'; 64], &[b'T'; 70_000]] {
+        let mut b = header();
+        let [one, two, ..] = chunks(&mut b);
+        let mut label = vec![b'L'; 64];
+        label.extend(two.to_le_bytes());
+        label.extend(2u16.to_le_bytes());
+        label.extend(0u16.to_le_bytes());
+        label.extend(inside);
+        add_named_map(&mut b, &[(b"SPR2", one, 1, 0, &label)]);
+        // The map's one type lists two entries.
+        let map = u32::from_be_bytes(b[60..64].try_into().unwrap()) as usize + 76;
+        b[map + 24..map + 28].copy_from_slice(&2u32.to_le_bytes());
+        let kept = &inside[..inside.len().min(63)];
+        let iff = Iff::parse(b.clone()).unwrap();
+        assert!(iff.map_error().is_none(), "{}", inside.len());
+        let mapped: Vec<_> = iff
+            .resource_order(b"SPR2")
+            .unwrap()
+            .iter()
+            .map(|c| (c.id, c.offset))
+            .collect();
+        assert_eq!(mapped, [(1, one as usize), (2, two as usize)]);
+        assert_eq!(resource_label(&iff, 1).1, [b'L'; 63]);
+        assert_eq!(resource_label(&iff, 2).1, kept);
+        // Both scanners read the map the same way.
+        let scanned = Iff::scan_types(&b, &[*b"SPR2"]).unwrap();
+        for scan in [scanned, stream(&b, &mut 0)] {
+            assert!(scan.map_error().is_none(), "{}", inside.len());
+            let ids: Vec<_> = scan
+                .resource_order(b"SPR2")
+                .unwrap()
+                .iter()
+                .map(|c| (c.id, c.offset))
+                .collect();
+            assert_eq!(ids, mapped);
+        }
+        let raw = ResourceMap::parse(&b[map..]).unwrap();
+        let labels: Vec<_> = raw.types[b"SPR2"]
+            .iter()
+            .map(|e| (e.id, e.label.clone().into_bytes()))
+            .collect();
+        assert_eq!(labels, [(1, vec![b'L'; 63]), (2, kept.to_vec())]);
+        // Other bytes after the last entry are still refused.
+        let mut extra = b.clone();
+        extra.extend([0, 0]);
+        let at = map - 76 + 4;
+        let size = u32::from_be_bytes(extra[at..at + 4].try_into().unwrap()) + 2;
+        extra[at..at + 4].copy_from_slice(&size.to_be_bytes());
+        assert!(Iff::parse(extra.clone()).unwrap().map_error().is_some());
+        assert!(stream(&extra, &mut 0).map_error().is_some());
+        assert!(ResourceMap::parse(&extra[map..]).is_err());
+    }
+
+    // Without a map, with a map listing a map (ignored), or with a map that
+    // cannot be used, the table's labels are the chunk headers'.
+    let mut unmapped = header();
+    chunks(&mut unmapped);
+    let mut ignored = header();
+    let [one, ..] = chunks(&mut ignored);
+    add_named_map(
+        &mut ignored,
+        &[(b"SPR2", one, 1, 0, b"Map one"), (b"rsmp", 0, 0, 0, b"")],
+    );
+    let mut broken = header();
+    chunks(&mut broken);
+    add_named_map(&mut broken, &[(b"SPR2", 9999, 1, 0, b"Map one")]);
+    for b in [unmapped, ignored, broken] {
+        let iff = Iff::parse(b).unwrap();
+        for id in 1..=4 {
+            let (header, resource) = resource_label(&iff, id);
+            assert_eq!(header, resource);
+        }
+        assert_eq!(resource_label(&iff, 1).1, b"Header one");
+    }
+    // A chunk the map does not list is no resource; asked anyway, its
+    // label is its header's.
+    let mut b = header();
+    let [one, ..] = chunks(&mut b);
+    add_named_map(&mut b, &[(b"SPR2", one, 1, 0, b"Map one")]);
+    let iff = Iff::parse(b).unwrap();
+    assert!(iff.get(b"SPR2", 2).is_none());
+    let unlisted = iff.chunks.iter().find(|c| c.id == 2).unwrap();
+    assert_eq!(iff.resource_label_bytes(unlisted), b"Header two");
+    assert_eq!(resource_label(&iff, 1).1, b"Map one");
+    // A header label is kept to 63 bytes as well (0x41c582, 0x46f748).
+    let mut b = header();
+    add_labelled(&mut b, b"SPR2", 1, &[b'H'; 64], b"one");
+    let iff = Iff::parse(b).unwrap();
+    let (header, resource) = resource_label(&iff, 1);
+    assert_eq!((header.len(), resource), (64, vec![b'H'; 63]));
+}
+
+/// `Iff::scan_types_from_reader` over `b` for `SPR2`, adding the bytes it
+/// reads to `read`.
+fn stream(b: &[u8], read: &mut usize) -> sims_formats::iff::ScannedIff {
+    Iff::scan_types_from_reader(
+        b.len(),
+        |at, dst: &mut [u8]| -> Result<(), ()> {
+            *read += dst.len();
+            dst.fill(0);
+            let end = (at + dst.len()).min(b.len());
+            if at < end {
+                dst[..end - at].copy_from_slice(&b[at..end]);
+            }
+            Ok(())
+        },
+        &[*b"SPR2"],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_map_of_long_labels_is_read_in_one_pass() {
+    // One label of 80,000 bytes with no NUL until its end, and a count
+    // that has every entry read from inside it: each entry takes 8 bytes
+    // and a cut label of 64. Each label is looked at only as far as 0x46f748
+    // keeps it, so the map is read once, not once per entry.
+    let mut b = header();
+    let one = add_labelled(&mut b, b"SPR2", 1, b"one", b"one");
+    add_named_map(&mut b, &[(b"SPR2", one, 1, 0, &[b'L'; 80_000])]);
+    let map = u32::from_be_bytes(b[60..64].try_into().unwrap()) as usize + 76;
+    let entries = 80_000 / 72;
+    b[map + 24..map + 28].copy_from_slice(&(entries as u32).to_le_bytes());
+    let raw = ResourceMap::parse(&b[map..]).unwrap();
+    assert_eq!(raw.types[b"SPR2"].len(), entries);
+    assert!(raw.types[b"SPR2"].iter().all(|e| e.label == "L".repeat(63)));
+    // The entries name no chunk, so the map cannot be used; reading it
+    // still takes one pass.
+    let mut read = 0;
+    let scan = stream(&b, &mut read);
+    assert!(scan.map_error().is_some());
+    assert!(read < 4 * b.len(), "{read} bytes read for {}", b.len());
+    assert!(Iff::parse(b).unwrap().map_error().is_some());
+}
+
+/// Needs the game: set `SIMS_INSTALL` to the install folder.
+///
+/// Every floor pattern file of the install (the base game's `floors.iff`
+/// and the `.flr` files, loose or in archives) has a resource map that the
+/// open uses, and each sprite's map label is its header label. The first
+/// byte is what a floor's footstep category is read from (0x49fd95).
+#[test]
+fn the_installs_floor_sprites_map_labels_are_their_header_labels() {
+    use std::path::{Path, PathBuf};
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        eprintln!("skipping: set SIMS_INSTALL to read the install's floor files");
+        return;
+    };
+    #[derive(Default)]
+    struct Count {
+        files: usize,
+        sprites: usize,
+    }
+    fn check(label: &str, bytes: Vec<u8>, count: &mut Count) {
+        let iff = Iff::parse(bytes).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(iff.map_error().is_none(), "{label}");
+        assert!(iff.bytes[60..64] != [0; 4], "{label}: no resource map");
+        // The map is used: it does not list a map with ID 0 and flags'
+        // high byte 0, which would make the open ignore it (0x41c4c2).
+        // The map the header points at, the one the open reads.
+        let at = u32::from_be_bytes(iff.bytes[60..64].try_into().unwrap()) as usize;
+        let map = iff.chunks.iter().find(|c| c.offset == at).unwrap();
+        assert_eq!(map.tag, *b"rsmp", "{label}");
+        let map = ResourceMap::parse(iff.data(map)).unwrap();
+        let ignored = map
+            .types
+            .get(b"rsmp")
+            .is_some_and(|entries| entries.iter().any(|e| e.id == 0 && e.flags >> 8 == 0));
+        assert!(!ignored, "{label}: ignored map");
+        count.files += 1;
+        for chunk in iff.all(b"SPR2") {
+            let (header, map) = (iff.label_bytes(chunk), iff.resource_label_bytes(chunk));
+            assert_eq!(header, map, "{label} #{}", chunk.id);
+            count.sprites += 1;
+        }
+    }
+    // The listing is sorted before use.
+    #[allow(clippy::disallowed_methods)]
+    fn walk(dir: &Path, count: &mut Count) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, count);
+                continue;
+            }
+            let name = path.to_string_lossy().to_lowercase();
+            if name.ends_with(".flr") || name.ends_with("/floors.iff") {
+                check(&name, std::fs::read(&path).unwrap(), count);
+            } else if name.ends_with(".far") {
+                let bytes = std::fs::read(&path).unwrap();
+                let len = bytes.len() as u64;
+                let Ok(offset) = far::manifest_offset(&bytes, len) else {
+                    continue;
+                };
+                let directory = far::directory(&bytes[offset as usize..], len).unwrap();
+                for entry in directory {
+                    if !entry.within_payload(offset) || !entry.name.to_lowercase().ends_with(".flr")
+                    {
+                        continue;
+                    }
+                    let start = entry.offset as usize;
+                    let member = bytes[start..start + entry.stored_size as usize].to_vec();
+                    check(&format!("{name}:{}", entry.name), member, count);
+                }
+            }
+        }
+    }
+    let mut count = Count::default();
+    walk(&root, &mut count);
+    eprintln!("{} floor files, {} sprites", count.files, count.sprites);
+    // The Complete Collection: 209 files (11 loose, 198 archived) and 796
+    // sprites. Extra copies only raise the counts.
+    assert!(count.files >= 209, "{}", count.files);
+    assert!(count.sprites >= 796, "{}", count.sprites);
 }

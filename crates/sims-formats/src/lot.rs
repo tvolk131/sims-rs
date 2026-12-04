@@ -168,7 +168,18 @@ pub struct ObjectType {
 /// A house's type table (`objt`), read as 1.91's reader 0x43a516 reads it.
 ///
 /// The chunk reader 0x464ec1 passes the header's version, read as a
-/// signed little-endian word, and the data after the 12-byte header. The
+/// signed little-endian word, and the data after the 12-byte header. It
+/// takes the payload's first byte, sign-extended, as the byte order: when it
+/// is not zero, every number the entries hold is read byte-swapped (the
+/// readers 0x464970 and 0x464885 swap while that word is set, 0x464936),
+/// but the version is not (0x464f19, 0x464f21 pass the raw word). So a
+/// table whose first byte is not zero is read here with big-endian GUIDs,
+/// signatures, IDs, kinds and extra words, and its layout is still that of
+/// its little-endian version: one written whole big-endian, version 2,
+/// reads as version 0x02000000, with version 3's layout. (That is the
+/// table as `0x464ec1` sees it. A big-endian resource, one without flag
+/// 0x10, has its header swapped before that; read it with
+/// [`ObjectTypes::parse_chunk`].) The names are bytes either way. The
 /// reader then takes one entry after another for as long as the GUID it
 /// reads is not zero (0x43a67e, 0x43a7f7). Each entry is:
 ///
@@ -191,7 +202,7 @@ pub struct ObjectType {
 /// that repeats an earlier one's GUID and type ID changes nothing there,
 /// and is kept.
 ///
-/// **Kept boundaries.** This parser refuses four tables the original reads:
+/// **Kept boundaries.** This parser refuses three tables the original reads:
 ///
 /// - Entries that repeat a GUID with another type ID, or a type ID with
 ///   another GUID. Which definition an ID names then depends on the
@@ -204,11 +215,11 @@ pub struct ObjectType {
 /// - A version of 0 or below (signed). Such a table has no signatures, and
 ///   the original then flags a type changed by its definition alone
 ///   (0x4575d2: word +0x12 is 2). The loader's change test compares the
-///   saved signatures, and there is no field to say a table has none.
-/// - A payload whose first byte is not zero. 0x464ec1 takes that byte as
-///   the byte order, and 0x464970/0x464885 then swap every number, but not
-///   the version. Every number here is read little-endian.
-/// - A header tag other than `tjbo`. The original does not check it.
+///   saved signatures, and there is no field to say a table has none. A
+///   header written big-endian whose version's low byte is 128 or more
+///   reads as negative, and is refused the same way.
+/// - A header tag other than `tjbo` as `0x464ec1` sees it (so `objt` as
+///   stored in a big-endian resource). The original does not check it.
 ///
 /// No table of the Complete Collection reaches any of these: its 849
 /// `objt` chunks (798 in houses, 51 in family files) have byte order 0,
@@ -220,13 +231,36 @@ pub struct ObjectTypes {
     pub entries: Vec<ObjectType>,
 }
 impl ObjectTypes {
-    /// Reads a type table; see [`ObjectTypes`].
+    /// Reads a type table resource as the house loader does (`0x43de04` →
+    /// `0x464e6d`), given its flags ([`crate::iff::Iff::resource_flags`]).
+    ///
+    /// With flag 0x10 set, as on every type table of the Complete
+    /// Collection, this is [`ObjectTypes::parse`]. Without it the resource
+    /// is big-endian: before `0x464ec1` reads it, the load (`0x41d3a7`)
+    /// calls `0x464f49`, which sets its first byte to 1 and byte-swaps its
+    /// version and its tag (`0x472fbf`). So such a table is read with its
+    /// version, tag and every entry number big-endian: version 2 written
+    /// big-endian is version 2, with the tag stored as `objt`.
+    pub fn parse_chunk(bytes: &[u8], flags: u16) -> Result<Self> {
+        if flags & 0x10 != 0 || bytes.len() < 12 {
+            return Self::parse(bytes);
+        }
+        let mut normal = bytes.to_vec();
+        normal[0] = 1;
+        normal[4..8].reverse();
+        normal[8..12].reverse();
+        Self::parse(&normal)
+    }
+    /// Reads a type table as `0x464ec1` is handed it; see [`ObjectTypes`]
+    /// and, for a resource's flags, [`ObjectTypes::parse_chunk`].
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
-        if bytes.first().is_some_and(|&order| order != 0) {
-            return r.fail("byte-swapped objt tables are not supported");
-        }
+        // 0x464ec1: the first byte is the byte order, and the version is
+        // the raw little-endian word whatever it says.
+        let swapped = bytes.first().is_some_and(|&order| order != 0);
         let version = header(&mut r, b"tjbo")?;
+        let word = |r: &mut Reader<'_>| if swapped { r.be32() } else { r.u32() };
+        let half = |r: &mut Reader<'_>| if swapped { r.be16() } else { r.u16() };
         // 0x43a516 compares the version as a signed word.
         let layout = version as i32;
         if layout < 1 {
@@ -235,16 +269,20 @@ impl ObjectTypes {
         let mut entries = Vec::new();
         let (mut id_of, mut guid_of) = (BTreeMap::new(), BTreeMap::new());
         while r.remaining() != 0 {
-            let guid = r.u32()?;
+            let guid = word(&mut r)?;
             if guid == 0 {
                 break;
             }
-            let init_signature = r.u32()?;
-            let main_signature = r.u32()?;
-            let id = r.u16()?;
-            let kind = if layout >= 2 { r.u16()? } else { u16::MAX };
+            let init_signature = word(&mut r)?;
+            let main_signature = word(&mut r)?;
+            let id = half(&mut r)?;
+            let kind = if layout >= 2 { half(&mut r)? } else { u16::MAX };
             let name = padded_string(&mut r)?;
-            let extra = if layout >= 3 { Some(r.u32()?) } else { None };
+            let extra = if layout >= 3 {
+                Some(word(&mut r)?)
+            } else {
+                None
+            };
             // An entry may repeat an earlier one only in both GUID and ID.
             if *id_of.entry(guid).or_insert(id) != id || *guid_of.entry(id).or_insert(guid) != guid
             {
@@ -384,6 +422,118 @@ mod object_type_tests {
         assert_eq!(entry(i32::MAX as u32), (4, Some(9)));
     }
 
+    /// A type table whose first byte is not zero: `version` as the raw
+    /// little-endian word, then each entry with big-endian numbers, laid
+    /// out by that word.
+    fn swapped_table(entries: &[(u32, u16, &str)], version: u32) -> Vec<u8> {
+        let mut bytes = vec![1, 0, 0, 0];
+        bytes.extend(version.to_le_bytes());
+        bytes.extend(b"tjbo");
+        let layout = version as i32;
+        for &(guid, id, name) in entries {
+            bytes.extend(guid.to_be_bytes());
+            bytes.extend(0x0101_0102u32.to_be_bytes());
+            bytes.extend(0x0202_0203u32.to_be_bytes());
+            bytes.extend(id.to_be_bytes());
+            if layout >= 2 {
+                bytes.extend(4u16.to_be_bytes());
+            }
+            bytes.extend(name.as_bytes());
+            bytes.push(0);
+            if !bytes.len().is_multiple_of(2) {
+                bytes.push(0);
+            }
+            if layout >= 3 {
+                bytes.extend(9u32.to_be_bytes());
+            }
+        }
+        bytes.extend([0; 4]);
+        bytes
+    }
+
+    #[test]
+    fn a_nonzero_first_byte_swaps_every_number_but_the_version() {
+        let entries = [
+            (0x1234_5678, 0x0102, "one"),
+            (0x0a0b_0c0d, 0x0304, "second"),
+        ];
+        for version in [1, 2, 3, 0x0200_0000] {
+            let types = ObjectTypes::parse(&swapped_table(&entries, version)).unwrap();
+            assert_eq!(types.version, version);
+            assert_eq!(ids(&types), [(0x1234_5678, 0x0102), (0x0a0b_0c0d, 0x0304)]);
+            let first = &types.entries[0];
+            assert_eq!(
+                (first.init_signature, first.main_signature),
+                (0x0101_0102, 0x0202_0203)
+            );
+            assert_eq!(first.name, "one");
+            assert_eq!(types.entries[1].name, "second");
+            let layout = version as i32;
+            assert_eq!(first.kind, if layout >= 2 { 4 } else { u16::MAX });
+            assert_eq!(first.extra, (layout >= 3).then_some(9));
+        }
+        // Any nonzero byte, a negative one included, is the swapped order.
+        let mut negative = swapped_table(&entries, 2);
+        negative[0] = 0xff;
+        assert_eq!(
+            ids(&ObjectTypes::parse(&negative).unwrap()),
+            [(0x1234_5678, 0x0102), (0x0a0b_0c0d, 0x0304)]
+        );
+        // A header written big-endian, version 2, has the raw version
+        // 0x02000000: version 3's layout, with its extra word.
+        let mut big = swapped_table(&entries, 3);
+        big[4..8].copy_from_slice(&2u32.to_be_bytes());
+        let types = ObjectTypes::parse(&big).unwrap();
+        assert_eq!(types.version, 0x0200_0000);
+        assert_eq!(types.entries[1].extra, Some(9));
+        // The repeat check reads the swapped numbers.
+        let repeat = swapped_table(&[(7, 1, "a"), (7, 2, "b")], 2);
+        assert!(ObjectTypes::parse(&repeat).is_err());
+        // Read little-endian, the same bytes are other numbers.
+        let mut little = swapped_table(&entries, 2);
+        little[0] = 0;
+        assert_ne!(
+            ObjectTypes::parse(&little).map(|t| ids(&t)).ok(),
+            Some(vec![(0x1234_5678, 0x0102), (0x0a0b_0c0d, 0x0304)])
+        );
+    }
+
+    #[test]
+    fn a_resource_without_flag_0x10_is_read_big_endian() {
+        let entries = [
+            (0x1234_5678, 0x0102, "one"),
+            (0x0a0b_0c0d, 0x0304, "second"),
+        ];
+        // Written whole big-endian: order byte 0, version 2 and the tag
+        // byte-swapped, entries big-endian in version 2's layout.
+        let mut big = swapped_table(&entries, 2);
+        big[0] = 0;
+        big[4..8].copy_from_slice(&2u32.to_be_bytes());
+        big[8..12].copy_from_slice(b"objt");
+        let types = ObjectTypes::parse_chunk(&big, 0).unwrap();
+        assert_eq!(types.version, 2);
+        assert_eq!(ids(&types), [(0x1234_5678, 0x0102), (0x0a0b_0c0d, 0x0304)]);
+        assert_eq!(types.entries[1].kind, 4);
+        assert_eq!(types.entries[1].extra, None);
+        // Any other flag bits change nothing; flag 0x10 reads it as is.
+        assert_eq!(
+            ids(&ObjectTypes::parse_chunk(&big, 0xffef).unwrap()),
+            ids(&types)
+        );
+        assert!(ObjectTypes::parse_chunk(&big, 0x10).is_err());
+        // With flag 0x10 it is `parse`.
+        let little = table(2, &[(7, 1, "a")], &[0; 4]);
+        assert_eq!(
+            ids(&ObjectTypes::parse_chunk(&little, 0x10).unwrap()),
+            ids(&ObjectTypes::parse(&little).unwrap())
+        );
+        // A little-endian table without the flag is swapped all the same,
+        // and its tag no longer reads as the tag.
+        assert!(ObjectTypes::parse_chunk(&little, 0).is_err());
+        // Too short for a header, it is refused as `parse` refuses it.
+        assert!(ObjectTypes::parse_chunk(&big[..11], 0).is_err());
+    }
+
     #[test]
     fn kept_boundaries_are_refused() {
         // Versions 0 and below have no signatures (0x43a68f is signed).
@@ -394,11 +544,15 @@ mod object_type_tests {
                 "{error:?}"
             );
         }
-        // A nonzero first byte asks for swapped numbers (0x464ec1).
-        let mut swapped = table(2, &[], &[0; 4]);
-        swapped[0] = 1;
-        let error = ObjectTypes::parse(&swapped).unwrap_err();
-        assert!(error.message.contains("byte-swapped"), "{error:?}");
+        // So is a big-endian header whose version's low byte is 128 or
+        // more: its raw word is negative.
+        let mut big = swapped_table(&[], 0);
+        big[4..8].copy_from_slice(&128u32.to_be_bytes());
+        let error = ObjectTypes::parse(&big).unwrap_err();
+        assert!(
+            error.message.contains("unsupported objt version"),
+            "{error:?}"
+        );
         // The tag is checked.
         let mut tag = table(2, &[], &[0; 4]);
         tag[8] = b'x';
