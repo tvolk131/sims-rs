@@ -6,7 +6,7 @@ use sims_formats::{
     far,
     iff::{Iff, ScanError, ScannedIff},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(unix))]
 use std::io::{Read, Seek, SeekFrom};
 #[cfg(unix)]
@@ -33,13 +33,16 @@ pub struct Catalog {
     /// The resource holding the global behaviors (`Global.iff`).
     pub global: usize,
     /// Definitions in registration order: the index's order of files, then
-    /// each file's OBJD resource order.
+    /// each file's OBJD resource order. A file the object cache does not
+    /// open as itself registers nothing ([`Catalog::build_with_pool`]).
     pub objects: Vec<Object>,
     /// The definition each GUID resolves to. Later registrations win, as in
     /// the original's lookup, so a download can replace a built-in object.
     pub by_guid: BTreeMap<u32, usize>,
     /// For each IFF resource with a GLOB link, the semi-global resource it
-    /// names, or None when the link is empty.
+    /// names, or None when the link is empty. The name is looked up in the
+    /// object cache first, so it can give an object file of that name
+    /// ([`Catalog::build_with_pool`]).
     pub semi_globals: BTreeMap<usize, Option<usize>>,
     /// Problems that do not stop the catalog: unreadable files, bad
     /// definitions, GUIDs registered more than once, broken links.
@@ -58,6 +61,70 @@ enum ScannedResource {
 }
 
 const CATALOG_TAGS: [[u8; 4]; 2] = [*b"OBJD", *b"GLOB"];
+
+/// The longest key the object cache holds: 0x411b1b builds it into a
+/// 32-byte string (capacity 0x20), and 0x46f748 truncates what does not
+/// fit, keeping room for the terminator.
+const CACHE_KEY_LEN: usize = 31;
+
+/// The key 1.91's object cache files a file under (0x411b1b): the name
+/// after its last `\` or `/` (0x41211a), in the Windows-1252 bytes the
+/// original holds, ASCII-lowercased and truncated to [`CACHE_KEY_LEN`]
+/// bytes. The original lowercases A–Z only (0x46f8f7) and compares keys
+/// ignoring A–Z case (0x411d04 → 0x46f874), so two names whose lowercase
+/// forms share their first 31 bytes share one entry.
+fn cache_key(name: &str) -> Vec<u8> {
+    let name = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    cache_key_bytes(far::encode_name(name).unwrap_or_else(|| name.as_bytes().to_vec()))
+}
+
+/// [`cache_key`] of a name already in the bytes the original holds.
+fn cache_key_bytes(mut key: Vec<u8>) -> Vec<u8> {
+    key.make_ascii_lowercase();
+    key.truncate(CACHE_KEY_LEN);
+    key
+}
+
+/// The bytes of `resource`'s file name as 1.91 holds them: a loose file's
+/// as its directory listing gives them (`index::disk_name`), an archive
+/// member's in Windows-1252, as the archive stores them. A name outside
+/// Windows-1252 keeps its own bytes.
+fn file_name_bytes(resource: &Resource) -> Vec<u8> {
+    match &resource.member {
+        Some(member) => {
+            let name = member
+                .name
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(&member.name);
+            far::encode_name(name).unwrap_or_else(|| name.as_bytes().to_vec())
+        }
+        None => resource
+            .path
+            .file_name()
+            .map(crate::index::disk_name)
+            .unwrap_or_default(),
+    }
+}
+
+/// 1.91's object cache (0x43e44b): every file it holds, by [`cache_key`].
+/// A file is held while something uses it: `Global.iff` from startup
+/// (0x43b59f, under the name `Global`), an object file once it has
+/// registered a definition, and a semi-global file once a registered
+/// definition links it (0x43bc68). Asked for a key it holds, the cache
+/// gives the held file and opens nothing (0x411bbf), whatever directory
+/// the asking path names.
+///
+/// The files it fails to open (`unreadable`) it never holds.
+/// `global_files` are the files a semi-global link can open: the first
+/// resource of each `(folder, file name)` under `GameData/Global`, both
+/// lowercased.
+#[derive(Default)]
+struct ObjectCache {
+    held: BTreeMap<Vec<u8>, usize>,
+    unreadable: BTreeSet<usize>,
+    global_files: BTreeMap<(String, String), usize>,
+}
 
 fn scan_loose_iff(
     resource: &Resource,
@@ -209,6 +276,31 @@ impl Catalog {
     /// Builds the catalog using a shared [`ArchivePool`] for archive reads and
     /// parallelizing IFF reads/parses across worker threads while registering
     /// every definition and diagnostic in exact [`Index::resources`] order.
+    ///
+    /// Registration goes through 1.91's object cache, which keys a file by
+    /// its name alone (`ObjectCache`). 0x43b89c strips a file's `.iff`
+    /// (compared ignoring case) and asks the cache for the rest, lowercased
+    /// (0x43e44b):
+    /// - A key the cache holds gives the held file, in whatever directory
+    ///   it is: the file asking registers that file's definitions not yet
+    ///   registered (0x43b9d6..0x43ba0b), which are none, so it adds
+    ///   nothing. So of two object files whose names differ only in case,
+    ///   or share their first 31 bytes, in any two directories, the one
+    ///   registered first is the only one read while it is held.
+    /// - Otherwise the cache opens the file (0x465949). A name left with
+    ///   an extension after `.iff` is stripped (`a.b.iff` asks for `a.b`)
+    ///   is refused there, its extension not being `.iff` (0x46aff9), and
+    ///   so is an empty name; such a file registers nothing.
+    /// - A file that registers no definition is let go (0x43ba46), so a
+    ///   later file of its name is opened as itself.
+    ///
+    /// The `(file, ID)` test at 0x43b9d6..0x43ba0b never skips one of a
+    /// file's own definitions: a file holds one resource per ID
+    /// ([`Iff::resource_order`]).
+    ///
+    /// The Complete Collection holds no two object or semi-global files that
+    /// share a key and no file name with a second extension, so none of
+    /// this changes what it registers.
     pub fn build_with_pool(index: &Index, pool: &ArchivePool) -> Result<Self> {
         let global = index
             .resources
@@ -277,6 +369,22 @@ impl Catalog {
             out
         };
         let first_by_name = index.first_iff_by_file_name();
+        let mut cache = ObjectCache {
+            unreadable: scanned
+                .iter()
+                .filter(|(_, entry)| matches!(entry, ScannedResource::Error(_)))
+                .map(|&(number, _)| number)
+                .collect(),
+            ..ObjectCache::default()
+        };
+        for (number, resource) in index.resources.iter().enumerate() {
+            if resource.mount == 0 {
+                let folder = crate::assets::folder(&index.root, resource);
+                let file = resource.file_name_cow().to_ascii_lowercase();
+                cache.global_files.entry((folder, file)).or_insert(number);
+            }
+        }
+        cache.held.insert(cache_key("Global"), global);
         let mut catalog = Self {
             global,
             objects: Vec::new(),
@@ -285,7 +393,7 @@ impl Catalog {
             diagnostics: Vec::new(),
         };
         for (number, entry) in scanned {
-            catalog.register_scanned(index, &first_by_name, number, entry);
+            catalog.register_scanned(index, &first_by_name, &mut cache, number, entry);
         }
         Ok(catalog)
     }
@@ -300,9 +408,37 @@ impl Catalog {
         &mut self,
         index: &Index,
         first_by_name: &BTreeMap<String, usize>,
+        cache: &mut ObjectCache,
         resource: usize,
         entry: ScannedResource,
     ) {
+        // The cache is asked before the file is opened (0x43e44b), so a
+        // file it refuses or answers from another file is never read.
+        // `iff_indices` holds only names ending in `.iff`.
+        let file = file_name_bytes(&index.resources[resource]);
+        let stem = &file[..file.len().saturating_sub(4)];
+        let key = cache_key_bytes(stem.to_vec());
+        // Looked up first (0x411bbf), then opened (0x465949).
+        let held = match cache.held.get(&key) {
+            Some(&holder) if holder != resource => {
+                self.diagnostics.push(format!(
+                    "{}: the object cache already holds {} under this name; this \
+                     file adds nothing (0x43e44b)",
+                    index.resources[resource].location(&index.root),
+                    index.resources[holder].location(&index.root),
+                ));
+                return;
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if stem.is_empty() || stem.contains(&b'.') {
+            self.diagnostics.push(format!(
+                "{}: the object cache cannot open a file of this name (0x46aff9)",
+                index.resources[resource].location(&index.root),
+            ));
+            return;
+        }
         let (location, definitions, glob) = match entry {
             ScannedResource::Error(message) => {
                 self.diagnostics.push(message);
@@ -314,9 +450,14 @@ impl Catalog {
                 glob,
             } => (location, definitions, glob),
         };
+        // Held while it registers (0x43b95c), so a link to its own name
+        // finds it.
+        cache.held.insert(key.clone(), resource);
+        let mut registered = false;
         for item in definitions {
             match item {
                 Ok((chunk_id, definition)) => {
+                    registered = true;
                     let number = self.objects.len();
                     self.objects.push(Object {
                         guid: definition.guid,
@@ -340,6 +481,9 @@ impl Catalog {
                     .push(format!("{location} OBJD #{chunk_id}: {error}")),
             }
         }
+        if !registered && !held {
+            cache.held.remove(&key);
+        }
         // An object file links at most one semi-global file.
         let Some(glob) = glob else {
             return;
@@ -349,28 +493,63 @@ impl Catalog {
                 self.semi_globals.insert(resource, None);
             }
             Ok(Some(name)) => {
-                let file = format!("{name}.iff");
-                // The original opens `GameData/Global/<name>.iff`,
-                // lowercased, and searches nowhere else (0x43bbe4..0x43bc68
+                // The original asks the object cache for
+                // `GameData/Global/<name>`, lowercased (0x43bbe4..0x43bc68
                 // appends the name to the folder 0x415336(0x18) that
-                // 0x43af03 keeps at +0x34; 0x43e44b opens it). The index
-                // mounts `GameData/Global` first, so the first file of that
-                // name in load order is that one whenever it is there (and
-                // no subfolder of `GameData/Global` holds the name before
-                // it). A name `GameData/Global` lacks is looked for further
-                // here, where the original finds nothing.
-                let found = if file.contains(['\\', '/']) {
-                    index.named(&file).next().map(|(target, _)| target)
-                } else {
-                    first_by_name.get(&file.to_ascii_lowercase()).copied()
+                // 0x43af03 keeps at +0x34; 0x43e44b asks the cache). A file
+                // the cache holds under the name's key is the link, even an
+                // object file in another directory. Otherwise the cache
+                // opens the path, adding `.iff` to a name without an
+                // extension and refusing one whose extension is another
+                // (0x46aff9), and searches nowhere else. A name
+                // `GameData/Global` lacks is looked for further here, where
+                // the original finds nothing.
+                let key = cache_key(&name);
+                let base = name.rsplit(['\\', '/']).next().unwrap_or(&name);
+                let file = match base.rsplit_once('.') {
+                    None if base.is_empty() => None,
+                    None => Some(format!("{name}.iff")),
+                    Some((_, extension)) if extension.eq_ignore_ascii_case("iff") => {
+                        Some(name.clone())
+                    }
+                    Some(_) => None,
                 };
+                let opened = file.as_deref().and_then(|file| {
+                    let (folder, base) = match file.rsplit_once(['\\', '/']) {
+                        Some((dir, base)) => {
+                            (format!("gamedata/global/{}", dir.replace('\\', "/")), base)
+                        }
+                        None => ("gamedata/global".to_owned(), file),
+                    };
+                    let place = (folder.to_ascii_lowercase(), base.to_ascii_lowercase());
+                    cache.global_files.get(&place).copied()
+                });
+                let found = cache.held.get(&key).copied().or(opened).or_else(|| {
+                    let file = file.as_deref()?;
+                    if file.contains(['\\', '/']) {
+                        index.named(file).next().map(|(target, _)| target)
+                    } else {
+                        first_by_name.get(&file.to_ascii_lowercase()).copied()
+                    }
+                });
                 match found {
                     Some(target) => {
                         self.semi_globals.insert(resource, Some(target));
+                        // Acquired for each registered definition, and held
+                        // with it, when it is the file the original opens.
+                        // A file found only by the search further, or one
+                        // that does not read, is not held.
+                        if registered
+                            && opened == Some(target)
+                            && !cache.unreadable.contains(&target)
+                        {
+                            cache.held.entry(key).or_insert(target);
+                        }
                     }
-                    None => self
-                        .diagnostics
-                        .push(format!("{location}: semi-global {file} not found")),
+                    None => self.diagnostics.push(format!(
+                        "{location}: semi-global {} not found",
+                        file.unwrap_or(name)
+                    )),
                 }
             }
             Err((link_id, error)) => self

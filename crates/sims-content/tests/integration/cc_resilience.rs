@@ -1205,3 +1205,166 @@ fn a_download_folder_name_ending_in_a_semicolon_is_refused() {
     assert!(error.contains("search path"), "{error}");
     assert!(AvatarRegistry::load(&install).is_err());
 }
+
+/// An animation file of the clips `(name, skill)`, in order.
+fn clips_bcf(clips: &[(&str, &str)]) -> Vec<u8> {
+    let mut bcf = Vec::new();
+    bcf.extend(0u32.to_le_bytes()); // 0 skeletons
+    bcf.extend(0u32.to_le_bytes()); // 0 appearances
+    bcf.extend((clips.len() as u32).to_le_bytes());
+    for (name, skill) in clips {
+        // Each clip of `minimal_anim_bcf`, without its three counts.
+        bcf.extend_from_slice(&minimal_anim_bcf(name, skill)[12..]);
+    }
+    bcf
+}
+
+#[test]
+fn a_clip_one_file_defines_twice_keeps_its_first_definition() {
+    // 0x59ed2c destroys a clip read under a name the library holds.
+    let tree = Tree::new("cc-animations-twice-in-a-file");
+    base_install(&tree);
+    tree.file(
+        "Downloads/Twice/twice.bcf",
+        &clips_bcf(&[("a2o-twice", "from-first"), ("a2o-twice", "from-second")]),
+    );
+    for skill in ["from-first", "from-second"] {
+        tree.file(&format!("Downloads/{skill}.cfp"), b"");
+    }
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-twice"), "from-first");
+}
+
+#[test]
+fn download_folders_defining_a_clip_differently_keep_the_one_read_first() {
+    // Download folders share a rank. The registry pass reads its path's
+    // folders in order, the providers in reverse of the order the
+    // `Downloads` scan meets them (0x5842a5), and each folder's files in
+    // its file map's order (0x5c1a7d), keeping the first definition of a
+    // name (0x59ed2c). The scan meets `e` (bucket 91 of 193) before `f`
+    // (bucket 100), so `F` is read first, though `E` sorts first.
+    let tree = Tree::new("cc-animations-download-tie");
+    base_install(&tree);
+    tree.file(
+        "Downloads/E/ChairE.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b0))]),
+    )
+    .file(
+        "Downloads/F/ChairF.iff",
+        &iff(&[(b"OBJD", 128, &objd(0x5555_00b1))]),
+    )
+    .file("Downloads/E/e.bcf", &clip_bcf("a2o-tie", "from-e", 0))
+    .file("Downloads/F/f.bcf", &clip_bcf("a2o-tie", "from-f", 0))
+    // Two files of one folder: `zulu.bcf` (bucket 74) is listed before
+    // `alpha.bcf` (bucket 109).
+    .file(
+        "Downloads/E/alpha.bcf",
+        &clip_bcf("a2o-pair", "from-alpha", 0),
+    )
+    .file(
+        "Downloads/E/zulu.bcf",
+        &clip_bcf("a2o-pair", "from-zulu", 0),
+    )
+    // A folder with no object is on neither path, so its files are not
+    // read.
+    .file("Downloads/C/c.bcf", &clip_bcf("a2o-off", "from-c", 0))
+    .file("Downloads/E/e2.bcf", &clip_bcf("a2o-off", "from-e", 0))
+    // Of a file name two folders hold, only the first folder's is read
+    // (0x5c11d6): `F`'s `shared.bcf`, so `E`'s defines nothing, and the
+    // clip `F`'s defines ties with `E/other.bcf`, read after it.
+    .file(
+        "Downloads/F/shared.bcf",
+        &clip_bcf("a2o-shared", "from-f", 0),
+    )
+    .file(
+        "Downloads/E/shared.bcf",
+        &clip_bcf("a2o-unread", "from-e", 0),
+    )
+    .file(
+        "Downloads/E/other.bcf",
+        &clip_bcf("a2o-shared", "from-other", 0),
+    );
+    for skill in [
+        "from-e",
+        "from-f",
+        "from-c",
+        "from-alpha",
+        "from-zulu",
+        "from-other",
+    ] {
+        tree.file(&format!("Downloads/{skill}.cfp"), b"");
+    }
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    assert_eq!(skill_of(&animations, "a2o-tie"), "from-f");
+    assert_eq!(skill_of(&animations, "a2o-pair"), "from-zulu");
+    assert_eq!(skill_of(&animations, "a2o-off"), "from-e");
+    assert_eq!(skill_of(&animations, "a2o-shared"), "from-f");
+    assert!(animations.clip("a2o-unread").is_err());
+}
+
+#[test]
+fn a_semicolon_in_a_download_folder_name_splits_the_library_paths() {
+    // 0x5842f1 and 0x5844a2 split the registry's and the index's path
+    // lists at `;` (0x5c2f41): `x;Extra` puts `Downloads/x` and `Extra`
+    // on the registry's path instead of itself, and an indexed `w;Extra3`
+    // puts `Extra3` on the index's path, after `GameData/Animation`.
+    let tree = Tree::new("cc-animations-semicolon");
+    base_install(&tree);
+    let archive = far(&[
+        ("extra.bcf", &clip_bcf("a2o-extra", "from-animation", 0)),
+        ("semi.bcf", &clip_bcf("a2o-semi", "from-animation", 0)),
+        ("index.bcf", &clip_bcf("a2o-index", "from-animation", 0)),
+        ("windex.bcf", &clip_bcf("a2o-windex", "from-animation", 0)),
+    ]);
+    tree.file("GameData/Animation/Animation.far", &archive)
+        .file(
+            "Downloads/x;Extra/ChairX.iff",
+            &iff(&[(b"OBJD", 128, &objd(0x5555_00b2))]),
+        )
+        .file(
+            "Downloads/x;Extra/semi.bcf",
+            &clip_bcf("a2o-semi", "from-semi", 0),
+        )
+        .file("Extra/extra.bcf", &clip_bcf("a2o-extra", "from-extra", 0))
+        .file(
+            "Downloads/w;Extra3/ChairW.iff",
+            &iff(&[(b"OBJD", 128, &objd(0x5555_00b3))]),
+        )
+        .file("Downloads/w;Extra3/w;Extra3.ndx", b"")
+        .file("Extra3/index.bcf", &clip_bcf("a2o-index", "from-extra3", 0))
+        .file("Extra3/only.bcf", &clip_bcf("a2o-only", "from-extra3", 0))
+        // `w;Extra3` also puts `Downloads/w` on the index's path only,
+        // though `w` holds no index of its own.
+        .file("Downloads/w/w.bcf", &clip_bcf("a2o-windex", "from-w", 0));
+    for skill in [
+        "from-animation",
+        "from-semi",
+        "from-extra",
+        "from-extra3",
+        "from-w",
+    ] {
+        tree.file(&format!("Downloads/{skill}.cfp"), b"");
+    }
+    let install = Install::detect(&tree.0).unwrap();
+    let index = Index::build(&install).unwrap();
+    let animations = Animations::load(&install, &index).unwrap();
+    // The registry's piece is read before `GameData/Animation` ...
+    assert_eq!(skill_of(&animations, "a2o-extra"), "from-extra");
+    // ... the index's piece after it, and read.
+    assert_eq!(skill_of(&animations, "a2o-index"), "from-animation");
+    assert_eq!(skill_of(&animations, "a2o-only"), "from-extra3");
+    assert_eq!(skill_of(&animations, "a2o-windex"), "from-animation");
+    // The folder itself is on neither path, so a definition there that
+    // differs from one on a path is refused.
+    let refused = animations.clip("a2o-semi").unwrap_err().to_string();
+    assert!(refused.contains("defined differently"), "{refused}");
+    assert!(
+        animations.diagnostics().is_empty(),
+        "{:?}",
+        animations.diagnostics()
+    );
+}

@@ -53,33 +53,46 @@ fn lift_override_ambiguity_and_bang_directories() {
     );
 }
 
-/// `Objects/link/../Loose.iff` opens the `Loose.iff` beside the link's target, not
-/// `Objects/Loose.iff`: the catalog entry must be the file actually opened, or none.
+/// `Objects/link/../Target.iff` opens the `Target.iff` beside the link's target, not
+/// `Objects/Target.iff`: the catalog entry must be the file actually opened, or none.
 #[cfg(unix)]
 #[test]
 fn lift_symlink_then_dotdot_uses_the_opened_file_not_the_lexical_entry() {
     let install = SyntheticInstall::new();
     let objects = install.root.join("GameData").join("Objects");
 
-    // Target inside the install: the opened file is indexed and has its own GLOB link,
-    // while the lexical entry (Objects/Loose.iff) has none.
+    // Target inside the install: the opened file is registered and has its own GLOB
+    // link, while the lexical entry (Objects/Target.iff) is an unregistered IFF with
+    // none. The object cache keys files by base name (0x43e44b), and a file with no
+    // OBJD holds no key (0x43ba46), so both files can sit in one install. A registered
+    // lexical file would take the key and keep `actual/Target.iff` out of the catalog.
+    std::fs::write(
+        objects.join("Target.iff"),
+        object_iff(&[two_call_bhav(4096, 300, 8192)], false, None),
+    )
+    .expect("write Target.iff");
     std::fs::create_dir_all(objects.join("actual").join("sub")).expect("mkdir actual/sub");
     std::fs::write(
-        objects.join("actual").join("Loose.iff"),
+        objects.join("actual").join("Target.iff"),
         synthetic_object_iff(Some(b"TestGlobals")),
     )
-    .expect("write actual/Loose.iff");
+    .expect("write actual/Target.iff");
     std::os::unix::fs::symlink(objects.join("actual").join("sub"), objects.join("link"))
         .expect("symlink link");
-    let via = objects.join("link").join("..").join("Loose.iff");
+    let via = objects.join("link").join("..").join("Target.iff");
     let (ok, stdout, stderr) = run_lift(&[via.as_os_str(), OsStr::new("--list")]);
     assert!(ok, "stderr: {stderr}");
     assert!(
         stdout.contains(
             "semi-global 8192+: 1 from GameData/Global/TestGlobals.iff (install catalog)"
         ),
-        "must resolve through the opened actual/Loose.iff:\n{stdout}"
+        "must resolve through the opened actual/Target.iff:\n{stdout}"
     );
+    // The lexical entry alone resolves no semi-global.
+    let (ok, stdout, stderr) =
+        run_lift(&[objects.join("Target.iff").as_os_str(), OsStr::new("--list")]);
+    assert!(ok, "stderr: {stderr}");
+    assert!(!stdout.contains("TestGlobals"), "{stdout}");
 
     // Target outside the install: no inferred role, and the header says why.
     let outside = CleanupDir::new("dotdot-outside");

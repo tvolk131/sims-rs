@@ -1214,7 +1214,7 @@ fn mount_archive(
 /// file and a member of one name are then one entry. A name that is not
 /// valid UTF-8, or has a character the code page lacks, keeps the file
 /// system's bytes. The install holds no name outside ASCII.
-fn disk_name(name: &std::ffi::OsStr) -> Vec<u8> {
+pub(crate) fn disk_name(name: &std::ffi::OsStr) -> Vec<u8> {
     name.to_str()
         .and_then(far::encode_name)
         .unwrap_or_else(|| name.as_encoded_bytes().to_vec())
