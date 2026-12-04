@@ -236,19 +236,56 @@ fn sprite(
     moving: &MovingDepth,
     point: [i32; 2],
 ) -> Option<u16> {
+    let at = pick_point(shape, camera, canvas, lot_depth, moving, point)?;
+    lot.sprite_pick(
+        at.depth,
+        at.ground,
+        at.level,
+        at.rotation,
+        at.point,
+        drawn_rect(canvas, camera),
+    )
+}
+
+/// The point the sprite pick (`0x4aa713`) takes for canvas pixel `point`
+/// of the frame last drawn: where the working buffer's depth puts it, the
+/// ground under it on the level `camera` shows, and the view's rotation.
+/// None off the canvas.
+pub(crate) fn pick_point(
+    shape: &sims_render::Lot,
+    camera: &Camera,
+    canvas: &Canvas,
+    lot_depth: &[u16],
+    moving: &MovingDepth,
+    point: [i32; 2],
+) -> Option<sims_vm::PickPoint> {
     let [x, y] = point;
     let column = usize::try_from(x).ok().filter(|&x| x < canvas.width)?;
     let row = usize::try_from(y).ok().filter(|&y| y < canvas.height)?;
     let under = *lot_depth.get(row * canvas.width + column)?;
     let depth = i32::from(moving.get(canvas.width, column, row).unwrap_or(under));
-    let origin_x = camera.origin[0].saturating_add(ORIGIN_COLUMN);
     let projected = [x.saturating_sub(ORIGIN_COLUMN), y];
     let depth = (depth != EMPTY).then(|| place(shape, camera, projected, depth));
     let ground = ground(shape, camera, point);
     let level = i8::try_from(camera.level).ok()?;
-    lot.sprite_pick(depth, ground, level, camera.rotation, point, |id| {
-        canvas.drawn(id).map(|rect| widen(rect, origin_x))
+    Some(sims_vm::PickPoint {
+        depth,
+        ground,
+        level,
+        rotation: camera.rotation,
+        point,
     })
+}
+
+/// Each object's screen rectangle in `canvas`, the frame drawn through
+/// `camera`, as the sprite pick tests it: widened to whole groups of four
+/// columns (`0x438f71`).
+pub(crate) fn drawn_rect<'a>(
+    canvas: &'a Canvas,
+    camera: &Camera,
+) -> impl Fn(u16) -> Option<[i32; 4]> + 'a {
+    let origin_x = camera.origin[0].saturating_add(ORIGIN_COLUMN);
+    move |id| canvas.drawn(id).map(|rect| widen(rect, origin_x))
 }
 
 /// The ground point under canvas pixel `point` on the level `camera`

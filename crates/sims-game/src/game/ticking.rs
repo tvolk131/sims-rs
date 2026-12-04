@@ -1335,6 +1335,21 @@ impl Game {
         self.blink_dirty = true;
     }
 
+    /// Whether each person's skin keeps its bones from drawn frame to drawn
+    /// frame, as 1.91's does (`0x597c4c`: a drawn skin samples its layers
+    /// onto the bones it holds). The window's loop turns it on, as it draws
+    /// the lot on every frame it shows. Off by default, so a replay that
+    /// draws only some ticks (the ratchet) poses from rest as before.
+    /// Changing it starts every skin again.
+    pub fn set_hold_bones(&mut self, on: bool) {
+        self.people.set_hold_bones(on);
+    }
+
+    /// Whether skins keep their bones ([`Self::set_hold_bones`]).
+    pub fn hold_bones(&self) -> bool {
+        self.people.hold_bones()
+    }
+
     /// Tells the game whether a shell window (Save Manager, Photo Album,
     /// travel dialog) is drawn over it, so the next frame hides the tutorial
     /// marker as the original's modal loop does (`0x5dab61`), and shows it

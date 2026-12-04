@@ -54,7 +54,7 @@ use sims_ui::coop::{CoopCommand, CoopLobbyDialog, CoopSnapshot, LobbyTab};
 use sims_ui::dialog::{self, DialogFadeState, DialogState, FrameStyle, Labels, Message};
 use sims_ui::family_bin::{
     FamilyBin, FamilyBinCommand, FamilyBinMode, FamilyBinStrings, FamilyBinView, FamilyEntry,
-    FamilyMemberPortrait,
+    FamilyMemberPortrait, member_cell,
 };
 use sims_ui::frame::{Frame, Rect};
 use sims_ui::household::Faces;
@@ -796,6 +796,10 @@ pub struct NeighborhoodShell {
     // Family Bin screen interactive state.
     family_bin: FamilyBin,
     family_bin_entries: Vec<FamilyEntry>,
+    /// The member whose entry shows the hover cell (2) now, so
+    /// [`Self::sync_family_bin_portraits`] patches only what changed.
+    /// None after every rebuild of the entries (all at cell 0).
+    family_bin_portrait_hover: Option<(usize, usize)>,
 
     // Modal confirmation / notice dialog over Neighborhood or Family Bin.
     dialog: Option<ShellDialog>,
@@ -1842,10 +1846,15 @@ fn apply_custom_thumb(lot: &mut MapLot, thumb: &CustomThumb) {
     }
 }
 
+/// The Family Bin's rows. Each member shows cell 0 of the portrait atlas
+/// (`0x5435ab`: the atlas from `0x4e92a8`), or the bare face when `art` has
+/// no portrait template. [`NeighborhoodShell::sync_family_bin_portraits`]
+/// swaps the hovered member to cell 2.
 fn build_family_bin_entries(
     stored: &StoredNeighborhood,
     family_names: &BTreeMap<u16, String>,
     faces: &Faces,
+    art: &Art,
 ) -> Vec<FamilyEntry> {
     stored
         .family_bin()
@@ -1860,7 +1869,7 @@ fn build_family_bin_entries(
                 .iter()
                 .map(|&guid| FamilyMemberPortrait {
                     name: faces.name(guid).unwrap_or("").to_owned(),
-                    portrait: faces.face(guid).cloned(),
+                    portrait: family_bin_portrait(faces, art, guid, member_cell::NORMAL),
                 })
                 .collect();
             let magic_coins = lifecycle::family_magic_coins(stored, fam_id);
@@ -1874,6 +1883,14 @@ fn build_family_bin_entries(
             }
         })
         .collect()
+}
+
+/// Cell `cell` of person `guid`'s portrait atlas, or the bare face without
+/// the template.
+fn family_bin_portrait(faces: &Faces, art: &Art, guid: u32, cell: u32) -> Option<Image> {
+    faces
+        .portrait(art, guid, cell)
+        .or_else(|| faces.face(guid).cloned())
 }
 
 /// Captures updated neighborhood map thumbnail cells (`normal` + optional

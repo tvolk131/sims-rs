@@ -870,6 +870,11 @@ impl Game {
         if self.stopped.is_some() {
             return false;
         }
+        // `0x485a43..0x485b0d`: with Control held and a door or window in
+        // hand, the move only marks the wall object under the pointer.
+        if self.hover_wall_sale(point) {
+            return true;
+        }
         if self.coop.is_active() {
             return self.hover_buy_coop(point);
         }

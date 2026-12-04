@@ -71,6 +71,14 @@ impl Hud {
         self.faces.face(guid)
     }
 
+    /// Cell `cell` (0 to 3) of the 45×45 portrait atlas of people of type
+    /// `guid` (`0x4e92a8` → `0x4e7082`): the portrait template (4600, in
+    /// the interface's art with the dialogs') with the face in it. None
+    /// without the template or the face.
+    pub fn portrait(&self, guid: u32, cell: u32) -> Option<sims_formats::bitmap::Image> {
+        self.faces.portrait(&self.art, guid, cell)
+    }
+
     /// Where the dialog drawn last is, and its buttons.
     pub fn dialog(&self) -> Option<&dialog::Layout> {
         self.dialog.as_ref()

@@ -1200,6 +1200,118 @@ fn a_press_on_an_already_dug_tile_is_silent() {
     }
 }
 
+/// The Wall press refuses a tile outside the lot's inner edge (`0x484a6e`)
+/// or a locked one (`0x4887a4`, `Arry 8` bit `0x20`) before it snaps to a
+/// corner: message 1, the tool's limited `UI_error` (`0x48b210..0x48b228`)
+/// and no drag, demolishing or not.
+#[test]
+fn the_wall_press_refuses_the_lot_edge_and_a_locked_tile() {
+    use crate::hud::BLD_DRAG_DOWN;
+    let mut game = open_pack();
+    let v = raisable(&game);
+    let inside = build_at(&mut game, BuildTool::Wall, v.map(|n| n * 16 + 8));
+    let edge = screen(&game, [8, v[1] * 16 + 8]);
+    later(&mut game, 1_000);
+    let press = |game: &mut Game, at, ctrl: bool| {
+        game.ctrl_held = ctrl;
+        let _ = game.press_build(at);
+        game.ctrl_held = false;
+        let dragging = game.build_drag.take().is_some();
+        (heard(game), dragging)
+    };
+    assert_eq!(
+        press(&mut game, inside, false),
+        (names(&[BLD_DRAG_DOWN]), true)
+    );
+    assert_eq!(
+        press(&mut game, edge, false),
+        (names(&[ERROR]), false),
+        "the edge"
+    );
+    assert_eq!(press(&mut game, edge, true), (vec![], false), "limited");
+    later(&mut game, 401);
+    assert_eq!(
+        press(&mut game, edge, true),
+        (names(&[ERROR]), false),
+        "demolishing"
+    );
+
+    // Lock the inside tile: the same press is refused.
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    let flags = world.arrays.get_mut(&8).expect("Arry 8");
+    let [x, y] = v.map(|n| n as usize);
+    flags.data[x * sims_render::lot::FULL + y] |= sims_vm::FLAG_LOCKED;
+    game.restore(saved.with_world(world)).expect("restore");
+    let inside = build_at(&mut game, BuildTool::Wall, v.map(|n| n * 16 + 8));
+    later(&mut game, 401);
+    assert_eq!(
+        press(&mut game, inside, false),
+        (names(&[ERROR]), false),
+        "locked"
+    );
+
+    // The placement bypass skips the lock (`0x4887bc`), not the bounds.
+    game.lot.set_move_objects(true);
+    later(&mut game, 401);
+    assert_eq!(
+        press(&mut game, inside, false),
+        (names(&[BLD_DRAG_DOWN]), true),
+        "bypassed"
+    );
+    let edge = screen(&game, [8, v[1] * 16 + 8]);
+    assert_eq!(
+        press(&mut game, edge, false),
+        (names(&[ERROR]), false),
+        "bypassed edge"
+    );
+}
+
+/// A Pool or Water press that is off the lot's inner edge, or that its
+/// build check refuses, returns before the drag starts (`0x48f286`,
+/// `0x48f17a`; Water `0x4979ff`, `0x4978f3`): the release commits
+/// nothing, even on a tile the tool could dig. A press that gets through
+/// drags.
+#[test]
+fn a_refused_or_off_lot_pool_or_water_press_starts_no_drag() {
+    for sub in [WaterSubtool::Pool, WaterSubtool::Water] {
+        let mut game = open_pack();
+        let v = raisable(&game);
+        let inside = build_at(&mut game, BuildTool::Water, v.map(|n| n * 16 + 8));
+        game.hud.build_state.water_subtool = sub;
+        let edge = i32::from(game.lot.world().size) - 2;
+        let outside = screen(&game, [edge * 16 + 8, v[1] * 16 + 8]);
+        let funds = game.lot.world().budget.funds;
+
+        // Off the inner edge: no drag, and a release on a diggable tile
+        // digs nothing.
+        let _ = game.press_build(outside);
+        assert!(game.build_drag.is_none(), "{sub:?} off the lot");
+        let _ = game.release_build(inside);
+        assert_eq!(game.lot.world().budget.funds, funds, "{sub:?} dug nothing");
+
+        // Refused (the household cannot pay): no drag either.
+        let saved = game.save().expect("save");
+        let mut world = saved.world().clone();
+        world.budget.funds = 0;
+        game.restore(saved.with_world(world)).expect("restore");
+        game.select_build_tool(BuildTool::Water);
+        game.hud.build_state.water_subtool = sub;
+        let _ = game.press_build(inside);
+        assert!(game.build_drag.is_none(), "{sub:?} refused");
+
+        // Affordable again: the same press drags.
+        let saved = game.save().expect("save");
+        let mut world = saved.world().clone();
+        world.budget.funds = funds;
+        game.restore(saved.with_world(world)).expect("restore");
+        game.select_build_tool(BuildTool::Water);
+        game.hud.build_state.water_subtool = sub;
+        let _ = game.press_build(inside);
+        assert!(game.build_drag.is_some(), "{sub:?} digs");
+    }
+}
+
 /// Floor (`0x488850..0x48888e`, `0x488a8a..0x488aed`): laying sounds the
 /// drag tool at the press and the release; removing is silent at the
 /// press and plays the limited `UI_archtool_delete` at the release,

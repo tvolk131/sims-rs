@@ -247,6 +247,11 @@ impl Game {
                 || self.buy_cursor.is_some()
                 || self.coop_buy_preview.is_some()
             {
+                // `0x486055..0x4862d5`: with Control held and a door or
+                // window in hand, the press only takes it off the lot.
+                if self.press_wall_sale(point) {
+                    return Outcome::redraw();
+                }
                 self.pointer = Some(point);
                 self.hover_buy(point);
                 self.buy_dragging = Some(point);
@@ -323,6 +328,11 @@ impl Game {
                 || self.buy_cursor.is_some()
                 || self.coop_buy_preview.is_some()
             {
+                // `0x486055..0x4862d5`: with Control held and a door or
+                // window in hand, the press only takes it off the lot.
+                if self.press_wall_sale(point) {
+                    return Outcome::redraw();
+                }
                 self.pointer = Some(point);
                 self.hover_buy(point);
                 self.buy_dragging = Some(point);

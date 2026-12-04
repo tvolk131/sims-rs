@@ -214,7 +214,8 @@ impl NeighborhoodShell {
             &neighborhood_id,
             &custom_thumbs,
         );
-        let family_bin_entries = build_family_bin_entries(&stored, &family_names, &faces);
+        let family_bin_entries =
+            build_family_bin_entries(&stored, &family_names, &faces, &dialog_art);
 
         let nbhd_state = NeighborhoodState {
             neighborhood_number: slot,
@@ -324,6 +325,7 @@ impl NeighborhoodShell {
             loading_presenter: None,
             family_bin: FamilyBin::new(),
             family_bin_entries,
+            family_bin_portrait_hover: None,
             dialog: None,
             dialog_fade: DialogFadeState::hidden(),
             dialog_fade_was_animating: false,

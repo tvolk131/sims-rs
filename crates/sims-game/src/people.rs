@@ -488,6 +488,18 @@ impl People {
             .filter_map(move |(&person, _)| sims_people::bob::in_head_slot(world, person))
     }
 
+    /// Whether each skin keeps its bones from drawn frame to drawn frame,
+    /// as 1.91's does (`0x597c4c`, [`sims_people::People::set_hold_bones`]).
+    /// Only for a caller that poses people on every frame it draws.
+    pub fn set_hold_bones(&mut self, on: bool) {
+        self.people.set_hold_bones(on);
+    }
+
+    /// Whether skins keep their bones ([`Self::set_hold_bones`]).
+    pub fn hold_bones(&self) -> bool {
+        self.people.hold_bones()
+    }
+
     /// Sets the clock, in milliseconds, that spins the plumb bob
     /// ([`sims_people::People::set_clock`]).
     pub fn set_clock(&mut self, milliseconds: u32) {
@@ -749,7 +761,9 @@ impl People {
                 Vec::new(),
             ));
         }
-        let (posed, problems) = self.people.posed(world, i32::MAX);
+        // A portrait apart from the lot's draw: it must not move the bones
+        // the house view holds (someone on another level, for one).
+        let (posed, problems) = self.people.posed_leaving_held_bones(world, i32::MAX);
         let body = posed
             .iter()
             .find(|p| p.id == person)
@@ -795,7 +809,7 @@ impl People {
             .find(|o| o.person.is_some() && o.guid == guid)
             .map(|o| o.id)?;
         self.refresh(world);
-        let (posed, problems) = self.people.posed(world, 2);
+        let (posed, problems) = self.people.posed_leaving_held_bones(world, 2);
         let rendered = posed
             .iter()
             .find(|p| p.id == target_id)
@@ -841,6 +855,77 @@ pub fn mesh_detail(level: sims_ui::command::DetailLevel) -> sims_people::tint::M
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every person's bones, by ID, as the lot's draw poses `world` now.
+    fn lot_bones(
+        people: &mut People,
+        world: &World,
+    ) -> BTreeMap<u16, Vec<sims_people::math::Transform>> {
+        people.refresh(world);
+        let (posed, problems) = people.people.posed(world, i32::MAX);
+        assert!(problems.is_empty(), "{problems:?}");
+        posed.into_iter().map(|p| (p.id, p.bones)).collect()
+    }
+
+    /// With the skins holding their bones (as the window's loop has them),
+    /// the pie menu's head and a headline portrait pose over copies: a
+    /// lot that draws every 15th tick and takes a portrait of everyone on
+    /// every tick between holds the bones of one that takes none. (The
+    /// Goths' stock clips write every bone they moved, so this run cannot
+    /// tell sampled bones from rest; `sims-people`'s
+    /// `a_query_leaving_held_bones_samples_nothing` checks the held state
+    /// itself.)
+    #[test]
+    fn portraits_leave_the_held_bones_alone() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let house = root.join("UserData/Houses/House05.iff");
+        let mut lot =
+            sims_vm::boot::Lot::load(&root, &house, &[3], sims_vm::boot::Frames::default())
+                .expect("load House05");
+        for _ in 0..60 {
+            lot.step().unwrap();
+        }
+        let open = || {
+            let mut people = People::open(&root, &house).expect("open People");
+            assert!(!people.hold_bones(), "off to start with");
+            people.set_hold_bones(true);
+            assert!(people.hold_bones());
+            people
+        };
+        let (mut portraits, mut quiet) = (open(), open());
+        let world = lot.world().clone();
+        let first = lot_bones(&mut quiet, &world);
+        assert!(!first.is_empty());
+        assert_eq!(lot_bones(&mut portraits, &world), first);
+        let ids: Vec<u16> = first.keys().copied().collect();
+        for round in 0..20 {
+            for _ in 0..15 {
+                lot.step().unwrap();
+                let world = lot.world();
+                portraits.refresh(world);
+                for &id in &ids {
+                    let pose = HeadPose::steady(Look::neutral());
+                    portraits
+                        .head_in_viewport_pose(
+                            world,
+                            id,
+                            (800, 600),
+                            [400, 300],
+                            sims_render::Zoom::Near,
+                            pose,
+                        )
+                        .expect("the pie head");
+                    let guid = world.objects[&id].guid;
+                    let _ = portraits.render_speech_portrait(world, guid, sims_render::Zoom::Near);
+                }
+            }
+            let world = lot.world().clone();
+            let held = lot_bones(&mut quiet, &world);
+            assert_eq!(lot_bones(&mut portraits, &world), held, "round {round}");
+        }
+    }
 
     #[test]
     fn shade_pie_face_desaturates_inner_disk_fades_outer_ring_and_clips_to_viewport() {
