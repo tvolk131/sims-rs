@@ -16,6 +16,7 @@ mod piano_music;
 mod placement;
 mod registration;
 mod sliders;
+mod smart;
 mod timing;
 
 /// Assembles a program from routines placed one after another; returns

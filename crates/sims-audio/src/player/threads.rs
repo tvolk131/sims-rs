@@ -62,13 +62,20 @@ impl<S: Samples> Player<S> {
         if !self.registered(track) {
             return;
         }
-        let Some(list) = self.hit_lists.get(&hit_list).cloned() else {
+        let Some(list) = self.hit_lists.get_mut(&hit_list) else {
             self.report(format!("no hit list {hit_list}"));
             return;
         };
-        let patch = match list.len() {
-            0 => 0,
-            n => list[self.random(n as u32) as usize],
+        // *(code)* 0x573f1b..0x573f24: the list's own choice (slot 0, see
+        // `SmartList::choose`), so a list a track's `smart_choose` also
+        // reads does not repeat across the two. The original checks
+        // neither that the list exists nor that it holds an item (an
+        // emptied shared list reads past its end); here either is
+        // reported and nothing is written or started.
+        let random = &mut self.random;
+        let Some(patch) = list.choose(|n| xorshift(random, n)) else {
+            self.report(format!("hit list {hit_list}: the list is empty"));
+            return;
         };
         // A patch object of the number still picks from the list. **Not
         // ported:** its slot (0x573f2b, 0x57fcd2) can then stop the
@@ -116,7 +123,7 @@ impl<S: Samples> Player<S> {
                         stack: Vec::new(),
                         loop_point: place,
                         kept: 0,
-                        hit_list: Vec::new(),
+                        list: ListRef::Own,
                         last_note: 0,
                         wake: 0,
                         group,
@@ -140,7 +147,7 @@ impl<S: Samples> Player<S> {
     /// empty (0x57ff8a), whether or not its file opens; a patch whose
     /// samples do not load is queued all the same, and the note ends
     /// where it would have gone on to it.
-    fn chain(&mut self, note: usize, patch: u32) {
+    pub(super) fn chain(&mut self, note: usize, patch: u32) {
         let loaded = self.load_patch(patch);
         let named = self.patches.get(&patch).is_some_and(|p| !p.path.is_empty());
         if loaded || named {
@@ -275,12 +282,13 @@ impl<S: Samples> Player<S> {
             }
             (thread.module, thread.pc) = place;
             thread.loop_point = place;
-            thread.hit_list.clear();
+            thread.list = ListRef::Own;
             thread.last_note = 0;
             thread.wake = now;
             thread.registers[usize::from(ISPLAYING)] = 1;
             thread.kept = 1;
         }
+        self.clear_own_list(track);
         self.forget_ended();
         true
     }
@@ -406,6 +414,7 @@ impl<S: Samples> Player<S> {
             }
         }
         let id = self.id();
+        self.clear_own_list(track);
         let mut thread = Thread {
             id,
             module: place.0,
@@ -415,7 +424,7 @@ impl<S: Samples> Player<S> {
             stack: Vec::new(),
             loop_point: place,
             kept: 0,
-            hit_list: Vec::new(),
+            list: ListRef::Own,
             last_note: 0,
             wake: self.hit_clock,
             group,
@@ -502,6 +511,11 @@ impl<S: Samples> Player<S> {
         registers[usize::from(TARGET)] = 0;
         registers[usize::from(PATCH)] = 0;
         self.stopped.insert(thread.track, registers);
+        // Its own smart list can no longer be read: no smart op runs
+        // without the track, kind 53 reads only the sound tables' lists,
+        // and the next start empties it (0x57db85..0x57dba7). Emptying it
+        // now lets go of its memory; its `crit` stays.
+        self.clear_own_list(thread.track);
         self.held.remove(&thread.track);
         self.duck.remove(&thread.track);
         self.update_main_duckpri(true);
@@ -613,6 +627,15 @@ impl<S: Samples> Player<S> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         id
+    }
+
+    /// *(code)* A fresh start empties the track's own smart list, keeping
+    /// its `crit` (0x57db85..0x57dba7); so does a stop, which the original
+    /// leaves until the next start to no visible difference.
+    fn clear_own_list(&mut self, track: u32) {
+        if let Some(own) = self.own_lists.get_mut(&track) {
+            own.clear();
+        }
     }
 
     /// A random number below `below`, from the player's own generator.

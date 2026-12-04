@@ -43,10 +43,11 @@ pub(super) fn registration_order(modules: &[Module]) -> Vec<usize> {
 /// there (0x573295). The modules load in [`registration_order`], each
 /// with its `.hot` file read through (0x572470 → 0x571278).
 ///
-/// **Kept:** downloads of one rank go by name, where 1.91 takes the
-/// content list's order (0x43bdc5, 0x41446c..0x41447c; see
-/// [`Registry::rank`]), so two downloads that name one event could win
-/// the other way round.
+/// Downloads of one rank go in the order the modules come in: 1.91's
+/// content list order when the caller loaded them with
+/// [`Module::load_with_downloads`] (0x43bdc5, 0x41446c..0x41447c; see
+/// [`Registry::rank`]), otherwise by directory and name, where two
+/// downloads that name one event could win the other way round.
 pub(super) fn event_owners(modules: &[Module], order: &[usize]) -> BTreeMap<String, usize> {
     let mut events = BTreeMap::new();
     for &m in order {
@@ -177,11 +178,12 @@ pub(super) fn entry_points(modules: &[Module]) -> BTreeMap<u32, Place> {
 /// stations add to the lists there are when they are built (0x574c9e to
 /// 0x574cb7, 0x574e74), after the base game's tables and before the
 /// expansions', so an expansion's list of the same ID replaces what they
-/// added.
+/// added. Each is a smart list of its items, added one by one
+/// ([`SmartList::from_items`]).
 pub(super) fn hit_lists(
     modules: &[Module],
     stations: &BTreeMap<u32, Vec<u32>>,
-) -> BTreeMap<u32, Vec<u32>> {
+) -> BTreeMap<u32, SmartList> {
     let mut lists: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut pending = Some(stations);
     for m in registration_order(modules) {
@@ -198,6 +200,9 @@ pub(super) fn hit_lists(
         add_station_lists(&mut lists, stations);
     }
     lists
+        .into_iter()
+        .map(|(id, items)| (id, SmartList::from_items(&items)))
+        .collect()
 }
 
 pub(super) fn add_station_lists(

@@ -498,6 +498,18 @@ impl<S: Samples> Player<S> {
         matches!(self.cache.get(&patch), Some(Some(_)))
     }
 
+    /// The smart list a thread's `smart_*` instructions work on (its
+    /// track object's +0x1c0, see [`ListRef`]).
+    fn current_list(&mut self, thread: &Thread) -> Result<&mut SmartList, String> {
+        match thread.list {
+            ListRef::Own => Ok(self.own_lists.entry(thread.track).or_default()),
+            ListRef::Hit(id) => self
+                .hit_lists
+                .get_mut(&id)
+                .ok_or_else(|| format!("no hit list {id}")),
+        }
+    }
+
     pub(super) fn note_on(&mut self, thread: &mut Thread) -> u32 {
         let patch = thread.registers[usize::from(PATCH)] as u32;
         if !self.load_patch(patch) {
@@ -740,21 +752,103 @@ impl<S: Samples> Player<S> {
                 Flow::Next
             }
             "loop" => Flow::Jump(thread.loop_point),
-            "smart_setlist" => {
-                let id = self.read(thread, arg(0)) as u32;
-                match self.hit_lists.get(&id) {
-                    Some(list) => thread.hit_list = list.clone(),
-                    None => return Err(format!("no hit list {id}")),
+            "smart_add" | "smart_remove" | "smart_setcrit" | "smart_choose" | "smart_setlist"
+                if !(1..=127).contains(&arg(0)) =>
+            {
+                // *(code)* Each reads its register byte first and stops
+                // the track when it is 0 or past 127 (0x57f0b1, 0x57f0e7,
+                // 0x57f138, 0x57f171, 0x57eea7).
+                return Err(format!("{}: bad register", instruction.name()));
+            }
+            "smart_add" | "smart_remove" => {
+                // *(code)* 0x57f0a8, 0x57f0de: the register's value, read
+                // through `target` (vtable +0x88), goes into or out of
+                // the track's current list (+0x1c0).
+                let item = self.read(thread, arg(0)) as u32;
+                let list = self.current_list(thread)?;
+                if instruction.name() == "smart_remove" {
+                    list.remove(item);
+                } else if !list.add(item) {
+                    return Err(format!("smart_add: more than {} items", smart::MAX_ITEMS));
                 }
                 Flow::Next
             }
-            "smart_choose" => {
-                let value = match thread.hit_list.len() {
-                    0 => 0,
-                    n => thread.hit_list[self.random(n as u32) as usize] as i32,
-                };
-                self.write(thread, arg(0), value);
+            "smart_removeall" => {
+                // *(code)* 0x57f114: no operand; empties the current list.
+                self.current_list(thread)?.clear();
                 Flow::Next
+            }
+            "smart_setcrit" => {
+                // *(code)* 0x57f12f..0x57f153.
+                let crit = self.read(thread, arg(0));
+                self.current_list(thread)?.set_crit(crit);
+                Flow::Next
+            }
+            "smart_setlist" => {
+                // *(code)* 0x57ee9e..0x57eed9: 0 points the track back at
+                // its own list; any other value at the sound tables' list
+                // of that ID (0x57d1eb), shared, not copied. No such list
+                // stops the track (0x57eedf).
+                thread.list = match self.read(thread, arg(0)) as u32 {
+                    0 => ListRef::Own,
+                    id if self.hit_lists.contains_key(&id) => ListRef::Hit(id),
+                    id => return Err(format!("no hit list {id}")),
+                };
+                Flow::Next
+            }
+            "smart_choose" => {
+                // *(code)* 0x57f166..0x57f1bc: an empty list stops the
+                // track (0x57f198); otherwise the list chooses (its slot
+                // 0, `SmartList::choose`) and the choice is written
+                // through `target` (vtable +0x84).
+                let Self {
+                    own_lists,
+                    hit_lists,
+                    random,
+                    ..
+                } = self;
+                let list = match thread.list {
+                    ListRef::Own => own_lists.entry(thread.track).or_default(),
+                    ListRef::Hit(id) => hit_lists
+                        .get_mut(&id)
+                        .ok_or_else(|| format!("no hit list {id}"))?,
+                };
+                let Some(value) = list.choose(|n| xorshift(random, n)) else {
+                    return Err("smart_choose: the list is empty".into());
+                };
+                self.write(thread, arg(0), value as i32);
+                Flow::Next
+            }
+            "chain_patch" => {
+                // *(code)* 0x57e116..0x57e140: reads its register through
+                // `target` (with no zero check), then chains as kind 53
+                // does (vtable +0xa8, 0x57e088): a note of this track's
+                // still playing gets the patch queued after it; otherwise
+                // the patch is written to `patch` through `target` and, if
+                // that write takes, this track's note starts. A write that
+                // does not take (no patch or track of that ID, 0x57f69a)
+                // or a note that does not start stops the track (0x57e13b).
+                if !(0..=127).contains(&arg(0)) {
+                    return Err("chain_patch: bad register".into());
+                }
+                let patch = self.read(thread, arg(0));
+                let last = thread.last_note;
+                if let Some(note) = self.notes.iter().position(|n| n.id == last && last != 0) {
+                    self.chain(note, patch as u32);
+                    Flow::Next
+                } else {
+                    let id = patch as u32;
+                    let takes = patch == 0
+                        || self.patches.contains_key(&id)
+                        || self.tracks.contains_key(&id);
+                    self.write(thread, i64::from(PATCH), patch);
+                    let started = if takes { self.note_on(thread) } else { 0 };
+                    if started == 0 {
+                        return Err(format!("chain_patch: patch {patch} did not start"));
+                    }
+                    thread.last_note = started;
+                    Flow::Next
+                }
             }
             "play_trk" => {
                 // *(code)* 0x57f1f2: the track starts (and is let go,

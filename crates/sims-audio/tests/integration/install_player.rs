@@ -134,17 +134,20 @@ fn a_sim_takes_a_soft_footstep() {
         ));
     }
     // Each seed picks one of the five samples and plays it unchanged.
+    // (The draw indexes the list's not-yet-chosen items, which the sound
+    // table's line adds last first, 0x57bab9 -> 0x5803e4; the samples
+    // themselves are unchanged.)
     assert_eq!(
         chosen,
         [
-            "1: footstep_soft4.xa 53dd5d667cb85cf1",
-            "2: footstep_soft1.xa d9a75108a8460c25",
-            "3: footstep_soft1.xa d9a75108a8460c25",
-            "4: footstep_soft1.xa d9a75108a8460c25",
+            "1: footstep_soft2.xa 14da9114f01d5246",
+            "2: footstep_soft5.xa 68cfec99f5a2f3f1",
+            "3: footstep_soft5.xa 68cfec99f5a2f3f1",
+            "4: footstep_soft5.xa 68cfec99f5a2f3f1",
             "5: footstep_soft3.xa 5752330daf0ac851",
             "6: footstep_soft3.xa 5752330daf0ac851",
-            "7: footstep_soft1.xa d9a75108a8460c25",
-            "8: footstep_soft4.xa 53dd5d667cb85cf1",
+            "7: footstep_soft5.xa 68cfec99f5a2f3f1",
+            "8: footstep_soft2.xa 14da9114f01d5246",
         ]
     );
 
@@ -218,6 +221,7 @@ fn every_event_definition_runs_without_a_bad_instruction() {
                 ("entry point not found", "track entry point not found"),
                 ("no track", "event names no track"),
                 ("no hit list", "hit list not found"),
+                ("the list is empty", "smart list empty"),
                 ("no patch", "patch not found"),
             ]
             .iter()
@@ -243,6 +247,10 @@ fn every_event_definition_runs_without_a_bad_instruction() {
     // for ever; the 60 that turn on a television or radio play their
     // station for ever; and 118 more loop (fires, appliances, voices
     // that loop).
+    // `trainset_play_large_toot` (track 3027) runs the generic hit list
+    // routine (`smart_setlist v1; smart_choose v1; ...`) with v1 0, which
+    // points it at its own list (0x57eecb); that is empty, and
+    // `smart_choose` stops the track (0x57f198).
     // (`shoo_tub_inside_vox` waits a random time, which the station
     // scripts' draws finish within 20 ticks here; one hot tub voice waits
     // 15 to 95 ticks, which the draws before it leave unfinished. `ltub_running` starts
@@ -257,7 +265,7 @@ fn every_event_definition_runs_without_a_bad_instruction() {
     assert_eq!(
         format!("{faults:?}"),
         "{\"event names no track\": 14, \"event of a kind not ported\": 2, \
-         \"hit list not found\": 1, \"patch not found\": 3, \
+         \"patch not found\": 3, \"smart list empty\": 1, \
          \"track 3928 (sounddata\\\\simsgeneratedhitsource) at 0x29: ran too long without waiting\": 1}"
     );
 }
@@ -356,7 +364,7 @@ fn a_television_plays_its_station() {
     assert!(out.iter().any(|&s| s != 0));
     assert_eq!(
         digest(&out),
-        "44bc2712b59c086426d86000d071bfe548237f10bbe71a3578c6a4758357e194"
+        "a2f75c946299d452918f4fa5688a5bba5d7dfdea21bf476f6b396ebfe5d0e344"
     );
     // The set going off ends it.
     player.handle(&SoundEvent::StopObject { object: 5 }, &NoSources);

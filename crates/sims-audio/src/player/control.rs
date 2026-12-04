@@ -24,6 +24,7 @@ impl<S: Samples> Player<S> {
             track_data,
             events,
             hit_lists,
+            own_lists: BTreeMap::new(),
             station_lists: BTreeMap::new(),
             registry,
             station_patches: Vec::new(),

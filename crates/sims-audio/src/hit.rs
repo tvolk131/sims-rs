@@ -19,7 +19,8 @@
 //!   (0x57edc8); `assert` (28) reads its register and does the same.
 //! - `add_to_group`, `remove_from_group` (29, 30) and `seqgroup_wait`
 //!   (70) do nothing and have no operands (0x57f408).
-//! - `smart_add` (35) has one register (0x57f0a8).
+//! - `smart_add` (35) has one register (0x57f0a8); `smart_removeall`
+//!   (37) has none (0x57f114).
 //! - `max` (45) and `min` (46) take a register and a 4-byte number, and
 //!   compute the other way round: 45 writes the smaller (its error text
 //!   names `Min`, 0x57ed67), 46 the larger (0x57ed21).

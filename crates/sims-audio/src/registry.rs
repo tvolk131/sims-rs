@@ -19,13 +19,18 @@
 //! [`Registry::rank`] gives a module's place in that order. *(code)*
 //! Within a directory the original takes the `*.hit` files in the order
 //! `FindFirstFile`/`FindNextFile` list them, unsorted (0x572470). NTFS
-//! lists names in upper-case order, which for the install's names (two
-//! in `SoundData`, two in `ExpansionPack`, four in
-//! `ExpansionShared\Sound`) is the lower-case name order used here.
-//! The downloads' directories come in the order the game's
-//! content list names them (0x43bdc5, each once, 0x46f874; the loop at
-//! 0x41446c); that list belongs to the content scan and is not ported
-//! here, so the downloads go by name.
+//! lists names in upper-case order, which
+//! [`Module::load_all`](crate::module::Module::load_all) keeps
+//! ([`listing_key`](crate::module::listing_key)); for the install's
+//! names (two in `SoundData`, two in `ExpansionPack`, four in
+//! `ExpansionShared\Sound`) it is the lower-case order too. The
+//! downloads' directories come in the order the game's content list
+//! names them (0x43bdc5, each once, 0x46f874; the loop at 0x41446c),
+//! each listed alone and never split at `;`. That list belongs to the
+//! content scan, which this crate does not see:
+//! [`Module::load_with_downloads`](crate::module::Module::load_with_downloads)
+//! takes it from the caller, and without it the downloads go by
+//! directory, then name.
 //!
 //! The map is the SGI `hash_map` the original was built with:
 //! - It starts with 193 buckets (0x57c3ff, 0x580a08).
@@ -119,8 +124,10 @@ impl Registry {
     /// registration: 0 for the base game's, which come before the
     /// stations; then 1 to 9 for [`EXPANSION_DIRECTORIES`]; then 10 for
     /// any other (the downloads). A module counts as in a directory when
-    /// its file is directly in it.
+    /// its file is directly in it; the name is compared in
+    /// [`crate::files::key`] form, however it is spelled.
     pub fn rank(module: &str) -> usize {
+        let module = crate::files::key(module);
         let directly_in = |directory: &str| {
             module
                 .strip_prefix(directory)
@@ -282,6 +289,9 @@ mod tests {
         // Only files directly in a directory belong to it.
         assert_eq!(Registry::rank("expansionpack\\sound\\deeper"), 10);
         assert_eq!(Registry::rank("test"), 10);
+        assert_eq!(Registry::rank("SoundData/SimsSound"), 0);
+        assert_eq!(Registry::rank(".\\ExpansionPack\\XPack"), 1);
+        assert_eq!(Registry::rank("/Deluxe/Sound/Any"), 5);
     }
 
     #[test]
