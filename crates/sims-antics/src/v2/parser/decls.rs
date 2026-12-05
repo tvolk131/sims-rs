@@ -91,10 +91,16 @@ impl Parser {
                         ),
                     ));
                 }
-                if ctx.get(cp.cap).is_some() {
+                if ctx.get(cp.cap).is_some() || !seen_names.insert(n.to_owned()) {
                     return Err(Error::at(
                         cp.span,
                         format!("duplicate context parameter '{n}'"),
+                    ));
+                }
+                if cp.cap == Capability::Actor && !ctx.contexts.is_empty() {
+                    return Err(Error::at(
+                        cp.span,
+                        format!("'me: &{ty}' must be the first parameter of {what}"),
                     ));
                 }
                 if cp.cap == Capability::Actor

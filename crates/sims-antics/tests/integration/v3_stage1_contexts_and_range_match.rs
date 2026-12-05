@@ -572,3 +572,111 @@ fn inline_self_helpers_raw_scopes_removals_and_searches_are_uses() {
     ));
     assert!(err.contains("add 'lot: &Lot'"), "{err}");
 }
+
+/// `act` (4300) taking `sig` after `&mut self`, holding `body` then `true`, after `items`.
+fn act_with(sig: &str, items: &str, body: &str) -> String {
+    object(&format!(
+        "{items}    #[bhav(id = 4300)]\n    fn act(&mut self, {sig}) -> bool {{\n{body}        true\n    }}\n"
+    ))
+}
+
+#[test]
+fn raw_blocks_are_read_from_their_tokens() {
+    for (code, want) in [
+        ("global [0] := 1;", "world: &mut World"),
+        ("scope(0x06, 0) := 1;", "world: &mut World"),
+        (
+            "op 0x0002(0x00, 0x00, 0x01, 0x00, 0x00, 0x05, 0x06, 0x07);",
+            "world: &mut World",
+        ),
+        ("remove_object (stack_obj);", "declare 'lot: &mut Lot'"),
+    ] {
+        let src = act_with(
+            "lot: &Lot",
+            "",
+            &format!("        raw {{\n            {code}\n        }}\n"),
+        );
+        let err = compile_err(&src);
+        assert!(err.contains(want), "{code}: {err}");
+    }
+    // A comment names nothing.
+    compile_bytes(&act_with(
+        "lot: &Lot",
+        "",
+        "        raw {\n            temp[0] := 1; // scope(6, 0)\n        }\n",
+    ));
+}
+
+#[test]
+fn a_raw_call_of_an_object_tree_needs_what_the_tree_declares() {
+    let bump = "    #[bhav(id = 4301)]\n    fn bump(&mut self, world: &mut World) {\n        world.hour = 1;\n    }\n\n";
+    let err = compile_err(&act_with(
+        "lot: &Lot",
+        bump,
+        "        raw {\n            if call 4301(temps) {\n                temp[0] := 1;\n            }\n        }\n",
+    ));
+    assert!(err.contains("world: &mut World"), "{err}");
+}
+
+#[test]
+fn inline_helpers_see_their_own_scope_and_defaults() {
+    let read = "    fn read(&mut self) -> i16 {\n        neighborhood.data[1]\n    }\n\n";
+    let err = compile_err(&act_with(
+        "lot: &Lot",
+        read,
+        "        let neighborhood: i16 = 0;\n        temp[0] = neighborhood;\n        temp[1] = self.read();\n",
+    ));
+    assert!(err.contains("add 'neighborhood: &Neighborhood'"), "{err}");
+    let get = "    fn get(h: i16 = world.hour) -> i16 {\n        h\n    }\n\n";
+    let err = compile_err(&act_with("lot: &Lot", get, "        temp[0] = get();\n"));
+    assert!(err.contains("add 'world: &World'"), "{err}");
+}
+
+#[test]
+fn a_name_lowering_may_read_two_ways_counts_both_ways() {
+    let random = "    fn random() -> i16 {\n        world.hour\n    }\n\n";
+    let err = compile_err(&act_with(
+        "lot: &Lot",
+        random,
+        "        temp[0] = random();\n",
+    ));
+    assert!(err.contains("add 'world: &World'"), "{err}");
+    let remove = "    #[bhav(id = 4301, context = inherit)]\n    fn remove() {}\n\n";
+    let err = compile_err(&act_with(
+        "lot: &Lot",
+        remove,
+        "        stack_obj.remove();\n",
+    ));
+    assert!(err.contains("declare 'lot: &mut Lot'"), "{err}");
+    let err = compile_err(&act_with(
+        "world: &World",
+        "",
+        "        let lot: i16 = 0;\n        temp[0] = lot;\n        if lot.objects().any(|p| p.attr[0] != 0) {\n            temp[1] = 1;\n        }\n",
+    ));
+    assert!(err.contains("add 'lot: &Lot'"), "{err}");
+}
+
+#[test]
+fn a_sim_that_escapes_counts_as_written() {
+    let sim_act = |body: &str| {
+        object(&format!(
+            "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &Sim) -> bool {{\n{body}        true\n    }}\n"
+        ))
+    };
+    let err = compile_err(&sim_act(
+        "        let id: ObjectId = sim;\n        id.attr[0] = 1;\n",
+    ));
+    assert!(err.contains("declare 'sim: &mut Sim'"), "{err}");
+    // `set_graphic` writes the object, not the Sim.
+    compile_bytes(&sim_act("        set_graphic(0);\n"));
+}
+
+#[test]
+fn context_parameters_are_validated_like_the_others() {
+    let err = compile_err(&object(
+        "    #[bhav(id = 4300)]\n    fn act(lot: &Lot, me: &Actor) -> bool {\n        true\n    }\n",
+    ));
+    assert!(err.contains("must be the first parameter"), "{err}");
+    let err = compile_err(&act_with("lot: &Lot, lot: i16", "", ""));
+    assert!(err.contains("duplicate parameter name 'lot'"), "{err}");
+}

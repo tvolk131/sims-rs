@@ -16,16 +16,26 @@
 //!   advertisement is `advert.delta[m]` / `.personality[m]` / `.minimum[m]`. A write to one
 //!   needs the `&mut` form.
 //! - the lot is read by `lot.sims()` / `lot.objects()`, object iterators, `SetToNext` and
-//!   `find_best_object`, and written by `CreateObject`, `remove_object` and
-//!   `make_new_character`.
+//!   `find_best_object`, and written by `CreateObject`, `remove_object`, `obj.remove()`,
+//!   `destroy_self()` and `make_new_character`.
 //! - the runner (`me`, `my`, a tree's or handler's Sim) is read through its cells and written by
-//!   a store to one, by `&mut` of one, and by any primitive, library tree or other object's
-//!   method: the engine runs those on the runner, so only pure tests (`has_bit`, `is_type`,
-//!   `random`, ..) keep it read-only.
-//! - a `raw { .. }` block writes the runner and every context its text names.
+//!   a store to one, by `&mut` of one, by any primitive, library tree or other object's
+//!   method (the engine runs those on the runner, so only pure tests (`has_bit`, `is_type`,
+//!   `random`, ..) keep it read-only), and by letting it escape as a value (`let h = sim;`, a
+//!   store, a return, an argument other than the runner place of a tree call): the copy may be
+//!   written through.
+//! - a `raw { .. }` block writes the runner, and reads its `.air` tokens (so spacing, comments
+//!   and the base of a number do not matter): `global[N]` and `scope(N, ..)` operands, the
+//!   owner bytes of an `op 2` (Expression) node, the lot primitives by name or opcode, and a
+//!   call of one of the object's trees by number (`call N`, `op N`). An operand of a context
+//!   counts as a write.
 //! - a call to one of the object's trees needs what that tree declares, or for a context it
 //!   does not declare, what it needs itself (to a fixed point over the object's call graph).
-//!   An inline `fn` is walked in place.
+//!   An inline `fn` is walked in place, in its own scope, with the defaults of the arguments a
+//!   call leaves out.
+//! - where lowering may resolve a name either as a built-in or as a tree, helper or shadowed
+//!   local (`random()`, `objects_by_guid(..)`, `stack_obj.remove()`, `lot.objects()`), both
+//!   meanings count.
 //!
 //! [`ExpandedV2Object::context_needs`]: super::ExpandedV2Object
 
@@ -155,6 +165,10 @@ struct Walker<'a, 'e> {
     inline_stack: Vec<String>,
     /// The unit is an inherit tree: its bare `f(..)` may name a tree that takes `&self`.
     inherit: bool,
+    /// The unit runs on a Sim, so `stack_obj` (`self`) is the object, not the runner.
+    sim_unit: bool,
+    /// The object's trees by number, for a raw `call N`.
+    tree_ids: &'a BTreeMap<u16, &'e str>,
 }
 
 impl<'a> Walker<'a, '_> {
@@ -179,6 +193,7 @@ impl<'a> Walker<'a, '_> {
         match s {
             V2Stmt::Let { name, init, .. } => {
                 self.expr(init);
+                self.escape(init);
                 self.bound.insert(name.clone());
             }
             V2Stmt::LetSome {
@@ -208,6 +223,7 @@ impl<'a> Walker<'a, '_> {
             V2Stmt::Assign { target, value, .. } => {
                 self.place(target, true);
                 self.expr(value);
+                self.escape(value);
             }
             V2Stmt::WithLock {
                 lock_expr, body, ..
@@ -258,9 +274,14 @@ impl<'a> Walker<'a, '_> {
             V2Stmt::Return { value, .. } => {
                 if let Some(v) = value {
                     self.expr(v);
+                    self.escape(v);
                 }
             }
-            V2Stmt::Expr { expr, .. } => self.expr(expr),
+            V2Stmt::Expr { expr, .. } => {
+                self.expr(expr);
+                // A bare value as a statement is a function's tail value.
+                self.escape(expr);
+            }
             V2Stmt::RawAir { span, code } => self.raw(code, *span),
             V2Stmt::LetUninit { name, .. } => {
                 self.bound.insert(name.clone());
@@ -289,45 +310,113 @@ impl<'a> Walker<'a, '_> {
         self.out.needs.note(Capability::Actor, true, span);
     }
 
-    /// A `raw { .. }` block: it may write the runner and whatever its text names.
+    /// A `raw { .. }` block: it may write the runner and whatever its `.air` names (see the
+    /// module docs). An operand of a context counts as a write.
     fn raw(&mut self, code: &str, span: Span) {
-        let n = &mut self.out.needs;
-        n.note(Capability::Actor, true, span);
-        if code.contains("global[") {
-            n.note(Capability::World, true, span);
+        use crate::lexer::{TokenKind as K, tokenize};
+        self.runner_write(span);
+        let Ok(tokens) = tokenize(code) else {
+            // The `.air` compiler refuses it; until then it may reach anything.
+            for cap in Capability::ALL {
+                self.out.needs.note(cap, true, span);
+            }
+            return;
+        };
+        let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+        let int = |i: usize| match kind(i) {
+            Some(K::Int(v)) => Some(*v),
+            _ => None,
+        };
+        for i in 0..tokens.len() {
+            let Some(K::Ident(w)) = kind(i) else {
+                continue;
+            };
+            let call = kind(i + 1) == Some(&K::LParen);
+            match w.as_str() {
+                "global" if kind(i + 1) == Some(&K::LBracket) => self.raw_scope(Some(6), span),
+                "scope" if call => self.raw_scope(int(i + 2), span),
+                "create_object" | "remove_object" | "make_new_character" if call => {
+                    self.out.needs.note(Capability::Lot, true, span);
+                }
+                "set_to_next" | "find_best_object" if call => {
+                    self.out.needs.note(Capability::Lot, false, span);
+                }
+                "op" if kind(i + 2) == Some(&K::LParen) => {
+                    let Some(opcode) = int(i + 1) else {
+                        continue;
+                    };
+                    let bytes: Vec<i64> = tokens[i + 3..]
+                        .iter()
+                        .map(|t| &t.kind)
+                        .take_while(|k| **k != K::RParen)
+                        .filter_map(|k| match k {
+                            K::Int(v) => Some(*v),
+                            _ => None,
+                        })
+                        .collect();
+                    match opcode {
+                        // Expression: bytes 6 and 7 are its operands' owners.
+                        2 => {
+                            for &owner in bytes.iter().skip(6).take(2) {
+                                self.raw_scope(Some(owner), span);
+                            }
+                        }
+                        // Remove Object, Make New Character, Create Object.
+                        18 | 19 | 42 => self.out.needs.note(Capability::Lot, true, span),
+                        // Find Best Object, Set to Next.
+                        14 | 31 => self.out.needs.note(Capability::Lot, false, span),
+                        _ => self.raw_call(opcode, span),
+                    }
+                }
+                "call" => {
+                    if let Some(id) = int(i + 1) {
+                        self.raw_call(id, span);
+                    }
+                }
+                _ => {}
+            }
         }
-        // `scope(N, ..)` operands, whatever the spacing.
-        let scopes: Vec<u16> = code
-            .match_indices("scope")
-            .filter_map(|(at, w)| {
-                let rest = code[at + w.len()..].trim_start().strip_prefix('(')?;
-                let rest = rest.trim_start();
-                let digits =
-                    rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-                let n: u16 = rest[..digits].parse().ok()?;
-                rest[digits..].trim_start().starts_with(',').then_some(n)
-            })
-            .collect();
-        let scope = |s: &str| s.parse::<u16>().is_ok_and(|n| scopes.contains(&n));
-        if scope("6") {
-            n.note(Capability::World, true, span);
+    }
+
+    /// A raw operand of scope `scope` (`None`: one spelled by a name, which may be any).
+    fn raw_scope(&mut self, scope: Option<i64>, span: Span) {
+        let caps: &[Capability] = match scope {
+            Some(6) => &[Capability::World],
+            Some(34) => &[Capability::Neighborhood],
+            Some(12 | 28 | 29) => &[Capability::Advert],
+            Some(_) => &[],
+            None => &[
+                Capability::World,
+                Capability::Neighborhood,
+                Capability::Advert,
+            ],
+        };
+        for &cap in caps {
+            self.out.needs.note(cap, true, span);
         }
-        if scope("34") {
-            n.note(Capability::Neighborhood, true, span);
+    }
+
+    /// A raw call of tree number `id`: one of the object's trees is a call like any other.
+    fn raw_call(&mut self, id: i64, span: Span) {
+        if let Some(name) = u16::try_from(id).ok().and_then(|id| self.tree_ids.get(&id)) {
+            self.out.calls.push(((*name).to_owned(), span));
         }
-        if scope("12") || scope("28") || scope("29") {
-            n.note(Capability::Advert, true, span);
+    }
+
+    /// Whether `e` is the runner itself as a value (`sim`, `me`, `sim.id`).
+    fn is_runner_value(&self, e: &V2Expr) -> bool {
+        match e {
+            V2Expr::Ident(_, n) => self.free(n) && self.runner.contains(&n.as_str()),
+            V2Expr::Field { base, field, .. } => field == "id" && self.is_runner_value(base),
+            _ => false,
         }
-        if ["create_object", "remove_object", "make_new_character"]
-            .iter()
-            .any(|p| code.contains(&format!("{p}(")))
-        {
-            n.note(Capability::Lot, true, span);
-        } else if ["set_to_next", "find_best_object"]
-            .iter()
-            .any(|p| code.contains(&format!("{p}(")))
-        {
-            n.note(Capability::Lot, false, span);
+    }
+
+    /// `e` escapes (a `let` value, a store, a return, an argument): the runner as a value
+    /// may be written through its copy, so it counts as a write.
+    fn escape(&mut self, e: &V2Expr) {
+        if self.is_runner_value(e) {
+            self.runner_write(e.span());
         }
     }
 
@@ -476,53 +565,83 @@ impl<'a> Walker<'a, '_> {
 
     fn call(&mut self, span: Span, callee: &V2Expr, args: &[CallArg]) {
         self.args(args);
+        let ident = match callee {
+            V2Expr::Ident(_, n) => Some(n.as_str()),
+            _ => None,
+        };
+        // A built-in's effect. Lowering may pick it over a tree or helper of the same name (or
+        // the other way round), so both count.
+        let builtin = match ident {
+            Some("random") => true,
+            Some("remove_object" | "make_new_character" | "destroy_self") => {
+                self.out.needs.note(Capability::Lot, true, span);
+                self.runner_write(span);
+                true
+            }
+            // The object iterators: a search over the lot.
+            Some("objects_by_guid" | "objects_of") => {
+                self.out.needs.note(Capability::Lot, false, span);
+                true
+            }
+            Some("find_best_object") => {
+                self.out.needs.note(Capability::Lot, false, span);
+                self.runner_write(span);
+                true
+            }
+            // In a Sim's tree it writes the object's graphic (`stack.data[0]`), which the
+            // receiver governs.
+            Some("set_graphic") if self.sim_unit => true,
+            _ => false,
+        };
         if let Some(name) = self.tree_callee(callee) {
+            self.tree_args(&name, args);
             self.out.calls.push((name, span));
             return;
         }
-        let name = match callee {
-            V2Expr::Ident(_, n) => n.as_str(),
-            _ => {
-                // A library tree (`globals::f(..)`) or another path: it runs on the runner.
-                self.runner_write(span);
-                return;
-            }
+        let Some(name) = ident else {
+            // A library tree (`globals::f(..)`) or another path: it runs on the runner.
+            self.runner_write(span);
+            return;
         };
-        match name {
-            "random" => {}
-            "remove_object" | "make_new_character" | "destroy_self" => {
-                self.out.needs.note(Capability::Lot, true, span);
-                self.runner_write(span);
-            }
-            // The object iterators: a search over the lot.
-            "objects_by_guid" | "objects_of" => {
-                self.out.needs.note(Capability::Lot, false, span);
-            }
-            "find_best_object" => {
-                self.out.needs.note(Capability::Lot, false, span);
-                self.runner_write(span);
-            }
-            _ => {
-                if !self.inline(name, span) {
-                    self.runner_write(span);
-                }
-            }
+        if !self.inline(name, span, args) && !builtin {
+            self.runner_write(span);
+        }
+    }
+
+    /// The arguments of a call of tree `name`: the runner may stand only in the callee's
+    /// runner place (a Sim tree's `sim`, or `me`), first; anywhere else it escapes.
+    fn tree_args(&mut self, name: &str, args: &[CallArg]) {
+        let runner_first = self.env.trees.get(name).is_some_and(|sig| {
+            sig.context == CallContext::SimOnObject || sig.ctx.get(Capability::Actor).is_some()
+        });
+        for a in args.iter().skip(usize::from(runner_first)) {
+            self.escape(&a.value);
         }
     }
 
     /// Walks the inline `fn` `name` in place, as lowering expands it; `false` when there is
-    /// none. A recursive (or too deep) expansion counts as a runner write.
-    fn inline(&mut self, name: &str, span: Span) -> bool {
+    /// none. It sees its own parameters, not the caller's locals, and the defaults of the
+    /// parameters `args` leaves out. A recursive (or too deep) expansion counts as a runner
+    /// write.
+    fn inline(&mut self, name: &str, span: Span, args: &[CallArg]) -> bool {
+        let Some((_, decl, _)) = self.env.lookup_fn(self.module, name, true) else {
+            return false;
+        };
         if self.inline_stack.iter().any(|n| n == name) || self.inline_stack.len() > 16 {
             self.runner_write(span);
             return true;
         }
-        let Some((_, decl, _)) = self.env.lookup_fn(self.module, name, true) else {
-            return false;
-        };
+        for a in args {
+            self.escape(&a.value);
+        }
         self.inline_stack.push(name.to_owned());
-        let saved = self.bound.clone();
-        // An inline body sees its own parameters, not the caller's locals.
+        let saved = std::mem::take(&mut self.bound);
+        for p in decl.params.iter().skip(args.len()) {
+            if let Some(d) = &p.default {
+                self.expr(d);
+                self.escape(d);
+            }
+        }
         for p in &decl.params {
             self.bound.insert(p.name.clone());
         }
@@ -556,16 +675,30 @@ impl<'a> Walker<'a, '_> {
             return;
         }
         self.args(args);
+        // `obj.remove()` removes the object from the lot, whatever else the name means.
+        if method == "remove" {
+            self.out.needs.note(Capability::Lot, true, span);
+            self.runner_write(span);
+        }
+        // `lot.objects()` / `lot.sims()` search the lot even where a local is named `lot`:
+        // the iterators read the spelling.
+        if matches!(method, "objects" | "sims")
+            && matches!(receiver, V2Expr::Ident(_, r) if r == "lot")
+        {
+            self.out.needs.note(Capability::Lot, false, span);
+        }
         // `stack_obj.f(sim, ..)` runs the object's own tree on another object of its kind:
         // what that tree reaches, the caller reaches.
         if matches!(receiver, V2Expr::Ident(_, r) if r == "stack_obj" && self.free(r))
             && self.env.trees.contains_key(method)
         {
+            self.tree_args(method, args);
             self.out.calls.push((method.to_owned(), span));
             return;
         }
         if matches!(receiver, V2Expr::Ident(_, r) if r == "self" && self.free(r)) {
             if self.env.trees.contains_key(method) {
+                self.tree_args(method, args);
                 self.out.calls.push((method.to_owned(), span));
                 return;
             }
@@ -574,17 +707,12 @@ impl<'a> Walker<'a, '_> {
                 return;
             }
             // `self.helper(..)`: an inline `fn` taking `self`, expanded in place.
-            if !super::is_self_builtin_method(method) && self.inline(method, span) {
+            if !super::is_self_builtin_method(method) && self.inline(method, span, args) {
                 return;
             }
         }
         match method {
-            // `obj.remove()` removes the object from the lot.
-            "remove" => {
-                self.expr(receiver);
-                self.out.needs.note(Capability::Lot, true, span);
-                self.runner_write(span);
-            }
+            "remove" => self.expr(receiver),
             "set" | "clear" | "set_all" | "clear_all" | "set_bit" | "clear_bit" => {
                 self.place(receiver, true);
             }
@@ -727,6 +855,11 @@ pub(super) fn check_object(
     hooks: &[(&'static str, &OwnedStmtBlock)],
 ) -> Result<Vec<ContextNeed>> {
     let units = units(trees, interactions, functionals, hooks);
+    let tree_ids: BTreeMap<u16, &str> = env
+        .trees
+        .iter()
+        .map(|(name, sig)| (sig.id, name.as_str()))
+        .collect();
     let direct: Vec<Direct> = units
         .iter()
         .map(|u| {
@@ -745,6 +878,8 @@ pub(super) fn check_object(
                 },
                 inline_stack: Vec::new(),
                 inherit: matches!(u.runner, Runner::Inherit(_)),
+                sim_unit: matches!(u.runner, Runner::Sim(..)),
+                tree_ids: &tree_ids,
             };
             match u.body {
                 UnitBody::Stmts(b) => w.stmts(b),

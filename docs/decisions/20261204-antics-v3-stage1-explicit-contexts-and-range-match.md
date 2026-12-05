@@ -90,16 +90,23 @@ fn tally(&mut self, sim: &mut Sim, lot: &Lot, world: &World) -> bool {
     `objects_of::<T>()` (also under `.any` / `.find` / `.take`), `SetToNext` and
     `find_best_object`, and written by `CreateObject`, `remove_object`, `obj.remove()`,
     `destroy_self()` and `make_new_character`.
-  - a `raw { }` block writes the runner, and every context its text names: `global[N]` or
-    `scope(6, N)` (any spacing) for the world, `scope(34, ..)` for the neighborhood, the
-    advertisement's scopes, and the lot primitives by name.
+  - a `raw { }` block writes the runner, and is read from its `.air` tokens, so spacing,
+    comments and a number's base do not matter. A `global[N]` or `scope(6, N)` operand, or an
+    owner byte 6 of an `op 2` (Expression) node, writes the world; scope 34 the
+    neighborhood; the advertisement's scopes the advertisement; a scope spelled by a name
+    all three. The lot primitives count by name or opcode, and `call N` / `op N` of one of
+    the object's trees is a call of that tree.
   - a call to one of the object's trees (`f(..)`, `self.f(..)`, `Self::f(..)`, and
     `stack_obj.f(..)`) needs what that tree declares, or, for what it leaves ambient, what it
     needs itself, to a fixed point over the object's call graph. A bare `f(..)` resolves as
     lowering resolves it: outside an inherit tree, a `std::prelude` verb shadows a tree of
     that name that takes `&self`.
   - an inline `fn` (`helper(..)` or `self.helper(..)`) is walked in place, as lowering
-    expands it.
+    expands it: in its own scope (the caller's locals do not hide names in it), with the
+    defaults of the arguments the call leaves out.
+  - where lowering may read a name either as a built-in or as a tree, helper or shadowed
+    local (`random()`, `objects_by_guid(..)`, `stack_obj.remove()`, `lot.objects()`), both
+    readings count.
   - a binding (`let`, a `for` or closure binding, `if let Some`) hides a context's name only
     in its own block.
 - **The check is opt-in per kind.** Declaring any of `lot`, `world`, `neighborhood` or
@@ -131,6 +138,10 @@ fn chime(me: &mut Actor) -> bool { .. }
   of one, and any primitive, library tree or other object's tree. The engine runs those on
   the runner, so only the pure tests (`has_bit`, `is_type`, `random`, ..) stay read-only. This
   is deliberately conservative: a call is taken to write unless it is known not to.
+- **The runner as a value escapes:** `let h = sim;`, a store or return of it (or of its
+  `.id`), or an argument anywhere but a tree call's runner place counts as a write, since
+  the copy can be written through. In a Sim's tree, `set_graphic(..)` writes the object (its
+  receiver governs it), not the Sim.
 
 **`sim: &mut Sim` / `sim: &Sim`** are the Sim parameter with its mutability stated. They build
 what `sim: Sim` builds; `&Sim` refuses the writes `&Actor` refuses. A guard and a `run`
@@ -268,9 +279,9 @@ and the ladder as ranges.
 | Mode | Identical | Equivalent | Inconclusive | Omitted | Different | `raw {` blocks | Lift (wall) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Behavioral, v64 | 1,153 | 6,393 | 18,659 | 1 | 0 | 1,343 | 3:19 |
-| Behavioral, v65 | 1,153 | 6,393 | 18,659 | 1 | 0 | 1,343 | 4:15 |
+| Behavioral, v65 | 1,153 | 6,393 | 18,659 | 1 | 0 | 1,343 | 3:39 |
 | Strict, v64 | 4,814 | 2,732 | 18,659 | 1 | 0 | 11,304 | 3:54 |
-| Strict, v65 | 4,814 | 2,732 | 18,659 | 1 | 0 | 11,304 | 5:01 |
+| Strict, v65 | 4,814 | 2,732 | 18,659 | 1 | 0 | 11,304 | 4:12 |
 
 - **Verdicts.** Unchanged per object in both modes: no object's counts move, and no tree is
   different.
@@ -278,21 +289,20 @@ and the ladder as ranges.
   either mode.
 - **Lints.** Both lifts pass `fmt --check` and `check` on 1,191/1,191 files. Each has 0 gated
   findings, 0 lint errors and 0 `lint --fix --dry-run` fixes left.
-- Wall times come from a shared 12-job machine (the v65 lifts ran beside a test build), so
-  they are indicative only. Part of the extra time is the final per-object context rewrite
-  and its build.
+- Wall times come from a shared 12-job machine, so they are indicative only. The extra time
+  is the final per-object context rewrite and its build.
 
 **Census** (v64 → v65):
 
 | Count | Behavioral v64 | Behavioral v65 | Strict v64 | Strict v65 |
 | --- | ---: | ---: | ---: | ---: |
 | `context = inherit` | 5,529 | **0** | 5,080 | **0** |
-| `me: &mut Actor` / `me: &Actor` | 0 | 4,911 / 618 | 0 | 4,469 / 611 |
+| `me: &mut Actor` / `me: &Actor` | 0 | 4,934 / 595 | 0 | 4,492 / 588 |
 | `sim: Sim` | 9,152 | **0** | 8,393 | **0** |
-| `sim: &mut Sim` / `sim: &Sim` | 0 | 8,010 / 1,142 | 0 | 7,248 / 1,145 |
-| `lot: &Lot` / `lot: &mut Lot` | 0 | 7,583 / 3,595 | 0 | 6,965 / 3,302 |
-| `world: &World` / `world: &mut World` | 0 | 3,585 / 65 | 0 | 2,965 / 371 |
-| `neighborhood: &Neighborhood` / `&mut` | 0 | 101 / 3 | 0 | 86 / 3 |
+| `sim: &mut Sim` / `sim: &Sim` | 0 | 8,041 / 1,111 | 0 | 7,279 / 1,114 |
+| `lot: &Lot` / `lot: &mut Lot` | 0 | 7,608 / 3,624 | 0 | 7,606 / 3,629 |
+| `world: &World` / `world: &mut World` | 0 | 3,601 / 77 | 0 | 3,226 / 453 |
+| `neighborhood: &Neighborhood` / `&mut` | 0 | 103 / 3 | 0 | 103 / 3 |
 | `advert: &Advert` / `advert: &mut Advert` | 0 | 3 / 127 | 0 | 3 / 127 |
 | `match`es on ranges / range arms | 0 / 0 | 159 / 629 | 0 / 0 | 89 / 327 |
 | `else { if !(..) .. }` | 246 | 245 | 655 | 643 |
@@ -302,14 +312,16 @@ and the ladder as ranges.
   `context = inherit` or `sim: Sim` is left in either mode. The `me` and `sim` counts equal
   the v2 counts they replace (5,529 inherit trees became 5,529 `me` parameters in the
   behavioral lift, 9,152 `sim: Sim` became 9,152 references).
-- **Mutability.** About 12–13% of runners are read-only (`me: &Actor`, `sim: &Sim`). The rule
+- **Mutability.** About 12% of runners are read-only (`me: &Actor`, `sim: &Sim`). The rule
   is conservative (§2), so most trees that call any primitive keep `&mut`.
-- **The lot** is declared by 11,178 behavioral trees, 3,595 of them `&mut`. Removing an
+- **The lot** is declared by 11,232 behavioral trees, 3,624 of them `&mut`. Removing an
   object (`destroy_self()`, `obj.remove()`) writes the lot, and so does every tree that
   calls one that does (§7).
-- **Strict writes more `&mut World`** (371 against 65): its `raw { }` blocks name the globals
-  they touch, and a raw block counts as a write (§1). 288 of the strict lift's 370
-  `&mut World` trees hold a raw block.
+- **Strict writes more `&mut World`** (453 against 77): its `raw { }` blocks name the globals
+  they touch, and a raw operand counts as a write (§1). 354 of the strict lift's 453
+  `&mut World` trees hold a raw block. Raw calls of the object's trees (§1) carry their
+  callees' contexts to the strict lift's callers, so both lifts declare about as many
+  `lot` and `neighborhood` parameters.
 - **Ranges.** 159 ladders became range `match`es in the behavioral lift and 89 in the strict
   one, where the tree's layout pins more of them as written.
 - **`else` guards.** The polarity-aware collapse takes 12 more strict guards into `else if`
@@ -355,6 +367,25 @@ The first review round found these. Each is fixed and has a test:
 - **ADR.** Mixed `<` / `<=` ladders collapse (§5), and v2 source does get the two new
   warnings (§6).
 
+The second round found more uses the walk missed, or read wrongly. Each is fixed and has a
+test:
+
+- **Raw text.** `global [0]`, `scope(0x06, 0)` and `remove_object (stack_obj)` escaped the
+  text scan, and a comment naming `scope(6, 0)` asked for `&mut World`. Raw code is now read
+  from its tokens, with `op 2` owner bytes and raw calls of the object's trees by number
+  (which also closes the gap the first version listed as later work).
+- **Inline helpers** saw the caller's locals (a local `neighborhood` hid the helper's use),
+  and the defaults of omitted arguments were not walked.
+- **Two readings of one name:** a helper named `random`, a tree named `remove` or
+  `objects_by_guid`, and a local named `lot` before `lot.objects()` each hid what lowering
+  emits. Both readings now count.
+- **The runner as a value:** `let id: ObjectId = sim; id.attr[0] = 1;` wrote the Sim under
+  `sim: &Sim`. An escape now counts as a write (§2).
+- **A false error:** `set_graphic(0)` under `sim: &Sim` asked for `&mut Sim`, though it writes
+  the object.
+- **Signatures:** `fn f(lot: &Lot, me: &Actor)` and `fn f(&mut self, lot: &Lot, lot: i16)`
+  were accepted. `me` must come first, and a context's name counts for duplicates.
+
 ## 8. Stages 2 and 3
 
 - **Stage 2 (non-breaking):**
@@ -383,7 +414,10 @@ The first review round found these. Each is fixed and has a test:
 - **Ranges past a gap.** A range after arms that leave values below it uncovered tests both
   ends (§5). A ladder that skips values is not collapsed, so none is lost; a `match` with
   explicit gap arms could cover it.
-- **Raw calls.** A `call N(..)` inside `raw { }` names no tree, so the check does not follow
-  it: a strict-lift caller may leave out a context its raw callee declares. Contexts are
-  zero-slot, so the bytes are the same either way. Stage 2's `raw {}` quarantine can map
-  `N` to its tree and take on that tree's needs.
+- **Raw operand bytes.** A raw node is read for its named operands, an `op 2` node's owner
+  bytes, the lot primitives and tree calls. The bytes of another `op N` (one whose operands
+  may name an owner) are not decoded. Stage 2's `raw {}` quarantine can give each such
+  opcode its operand table.
+- **A source model of lowering.** The check walks the source the way lowering resolves it;
+  where a name could resolve two ways it takes both (§1). Reading the lowered tree instead
+  would make it exact by construction.
