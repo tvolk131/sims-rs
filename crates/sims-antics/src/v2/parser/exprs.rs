@@ -423,7 +423,9 @@ impl Parser {
                 self.leave_nesting();
                 arr
             } else if self.eat(&TokenKind::Pipe) {
-                (|| -> Result<V2Expr> {
+                // The closure's parameter is bound in its body only.
+                let vars_in_scope = self.bound_vars.clone();
+                let closure = (|| -> Result<V2Expr> {
                     let (param, _) = self.expect_binding_ident("closure parameter name")?;
                     self.expect(&TokenKind::Pipe, "'|'")?;
                     // `|p| test`: an iterator combinator's test, the closure's one expression.
@@ -439,7 +441,9 @@ impl Parser {
                         param,
                         body,
                     })
-                })()
+                })();
+                self.bound_vars = vars_in_scope;
+                closure
             } else {
                 self.parse_expr()
             };

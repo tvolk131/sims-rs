@@ -392,8 +392,20 @@ impl Parser {
             return Err(Error::at(self.span(), "expected 'in' in 'for' loop"));
         }
         let ispan = self.span();
-        if self.is_ident("Anim") && self.peek_at(1).kind == TokenKind::ColonColon {
+        let anim_at = self.pos;
+        let anim = if self.is_ident("Anim") && self.peek_at(1).kind == TokenKind::ColonColon {
             let chain = self.parse_expr()?;
+            // `Anim::X as i16..10` is a range over a user `Anim` enum's value.
+            if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                self.pos = anim_at;
+                None
+            } else {
+                Some(chain)
+            }
+        } else {
+            None
+        };
+        if let Some(chain) = anim {
             if self.is_ident("cancel_on_abort") {
                 return Err(Error::at(
                     self.span(),

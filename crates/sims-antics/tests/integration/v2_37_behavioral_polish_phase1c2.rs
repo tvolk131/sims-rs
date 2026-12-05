@@ -122,7 +122,10 @@ fn an_anim_for_loop_without_events_names_where_they_go() {
     let err = compile_err(&act(
         "        for event in Anim::new(4).events(event) {\n            temp[0] = event;\n        }\n        true\n",
     ));
-    assert!(err.contains("name its own event 'event'"), "{err}");
+    assert!(
+        err.contains("name its own event 'event', which is not a local"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -167,18 +170,142 @@ fn manual_anim_loop_leaves_a_local_the_loop_writes_or_shares() {
 
 #[test]
 fn take_bounds_a_for_loop_with_a_counter() {
+    // A literal count is its own limit; the loop counts each pass after its body and leaves
+    // at the limit, before the iterator steps again.
     assert_eq!(
         compile(&act(
             "        for part in self.parts().take(3) {\n            part.attr[2] = 1;\n        }\n        true\n"
         )),
         compile(&act(
-            "        let mut k: i16 = 0;\n        for part in self.parts() {\n            if k >= 3 {\n                break;\n            }\n            k += 1;\n            part.attr[2] = 1;\n        }\n        true\n"
+            "        let mut k: i16 = 0;\n        for part in self.parts() {\n            part.attr[2] = 1;\n            k += 1;\n            if k >= 3 {\n                break;\n            }\n        }\n        true\n"
         )),
     );
     let err = compile_err(&act(
         "        for part in self.parts().take(3) {\n            part.attr[2] = 1;\n        } else {\n            temp[0] = 1;\n        }\n        true\n",
     ));
     assert!(err.contains("'.take(n)'"), "{err}");
+}
+
+#[test]
+fn take_reads_its_count_once_before_the_loop() {
+    // `take(n)` reads `n` once: neither the binding (which may share its name) nor a body
+    // write changes the bound, and a count of 0 or less never steps the iterator.
+    let read_once = act(
+        "        let n: i16 = temp[5];\n        for n in lot.objects().take(n) {\n            n.attr[1] = 2;\n        }\n        true\n",
+    );
+    let manual = act(
+        "        let n: i16 = temp[5];\n        let mut k: i16 = 0;\n        let limit: i16 = n;\n        if limit > 0 {\n            for n in lot.objects() {\n                n.attr[1] = 2;\n                k += 1;\n                if k >= limit {\n                    break;\n                }\n            }\n        }\n        true\n",
+    );
+    assert_eq!(compile(&read_once), compile(&manual));
+    let written = act(
+        "        let mut n: i16 = 2;\n        for o in lot.objects().take(n) {\n            n += 1;\n            o.attr[1] = n;\n        }\n        true\n",
+    );
+    let manual = act(
+        "        let mut n: i16 = 2;\n        let mut k: i16 = 0;\n        let limit: i16 = n;\n        if limit > 0 {\n            for o in lot.objects() {\n                n += 1;\n                o.attr[1] = n;\n                k += 1;\n                if k >= limit {\n                    break;\n                }\n            }\n        }\n        true\n",
+    );
+    assert_eq!(compile(&written), compile(&manual));
+    let err = compile_err(&act(
+        "        for o in lot.objects().take(0) {\n            o.attr[1] = 2;\n        }\n        true\n",
+    ));
+    assert!(err.contains("never runs the loop"), "{err}");
+}
+
+#[test]
+fn a_take_loop_counts_a_continued_pass() {
+    // `continue` ends the pass, which still counts: the loop never takes a fourth object.
+    assert_eq!(
+        compile(&act(
+            "        for o in lot.objects().take(3) {\n            if o.attr[0] == 1 {\n                continue;\n            }\n            o.attr[1] = 2;\n        }\n        true\n"
+        )),
+        compile(&act(
+            "        let mut k: i16 = 0;\n        for o in lot.objects() {\n            'pass: {\n                if o.attr[0] == 1 {\n                    break 'pass;\n                }\n                o.attr[1] = 2;\n            }\n            k += 1;\n            if k >= 3 {\n                break;\n            }\n        }\n        true\n"
+        )),
+    );
+}
+
+#[test]
+fn a_take_loop_breaks_out_of_its_pass_block() {
+    // With a `continue`, the body's `break` leaves the loop through its (hidden) label.
+    assert_eq!(
+        compile(&act(
+            "        for o in lot.objects().take(3) {\n            if o.attr[0] == 1 {\n                continue;\n            }\n            if o.attr[0] == 2 {\n                break;\n            }\n            o.attr[1] = 2;\n        }\n        true\n"
+        )),
+        compile(&act(
+            "        let mut k: i16 = 0;\n        'all: for o in lot.objects() {\n            'pass: {\n                if o.attr[0] == 1 {\n                    break 'pass;\n                }\n                if o.attr[0] == 2 {\n                    break 'all;\n                }\n                o.attr[1] = 2;\n            }\n            k += 1;\n            if k >= 3 {\n                break;\n            }\n        }\n        true\n"
+        )),
+    );
+}
+
+#[test]
+fn combinator_locals_never_capture_a_source_name() {
+    // A user local spelled like an old generated name stays the user's own.
+    for name in ["__iter_hit_4_9", "__iter_take_4_9", "iter_hit"] {
+        let any = act(&format!(
+            "        let {name}: i16 = 7;\n        if lot.objects().any(|o| o.attr[0] == {name}) {{\n            temp[1] = {name};\n        }}\n        true\n"
+        ));
+        let manual = act(&format!(
+            "        let {name}: i16 = 7;\n        let mut hit = false;\n        for o in lot.objects() {{\n            if o.attr[0] == {name} {{\n                hit = true;\n                break;\n            }}\n        }}\n        if hit {{\n            temp[1] = {name};\n        }}\n        true\n"
+        ));
+        assert_eq!(compile(&any), compile(&manual), "{name}");
+    }
+}
+
+#[test]
+fn a_search_in_a_sim_tree_keeps_self() {
+    // The search moves the object cursor, so the tree saves `self` as its `for` loop does.
+    let sim_tree = |body: &str| {
+        object(&format!(
+            "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) -> bool {{\n{body}    }}\n"
+        ))
+    };
+    let any = sim_tree(
+        "        if lot.objects().any(|o| o.attr[0] == 1) {\n            self.lit = 1;\n        }\n        true\n",
+    );
+    let manual = sim_tree(
+        "        let mut hit = false;\n        for o in lot.objects() {\n            if o.attr[0] == 1 {\n                hit = true;\n                break;\n            }\n        }\n        if hit {\n            self.lit = 1;\n        }\n        true\n",
+    );
+    assert_eq!(compile(&any), compile(&manual));
+    let find = sim_tree(
+        "        if let Some(o) = lot.objects().find(|o| o.attr[0] == 1) {\n            o.attr[2] = 3;\n            self.lit = 1;\n        }\n        true\n",
+    );
+    compile(&find);
+}
+
+#[test]
+fn an_anim_range_and_a_closure_parameter_stay_their_own() {
+    // `Anim::..` that is a range's start is no animation; a closure's parameter is no local
+    // after the closure.
+    compile(&format!(
+        "enum Anim {{ Start = 2, Stop = 4 }}\n{}",
+        act(
+            "        for v in Anim::Start as i16..10 {\n            temp[0] += v;\n        }\n        true\n"
+        )
+    ));
+    compile(&act(
+        "        if lot.sims().any(|LIMIT| LIMIT.attr[0] == 1) {\n            temp[1] = 1;\n        }\n        true\n",
+    ));
+}
+
+#[test]
+fn an_anim_loop_reads_an_outer_event_and_may_shadow_its_own() {
+    // The chain reads the `event` around the loop; the body may declare its own.
+    let helper = object(
+        "    fn ring(event: i16) {\n        for event in Anim::new(9).events(event) {\n            temp[0] = event;\n        }\n    }\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        ring(5);\n        true\n    }\n",
+    );
+    let direct = act(
+        "        for event in Anim::new(9).events(5) {\n            temp[0] = event;\n        }\n        true\n",
+    );
+    compile(&direct);
+    // The outer `event` is a helper's parameter: no compile-time count, but no capture either.
+    let err = compile_err(&helper);
+    assert!(err.contains("must be a compile-time constant"), "{err}");
+    compile(&act(
+        "        for event in Anim::new(9) {\n            temp[0] = event;\n            let event = 5;\n            temp[1] = event;\n        }\n        true\n",
+    ));
+    let err = compile_err(&act(
+        "        for event in Anim::new(9) {\n            event = 5;\n            temp[1] = event;\n        }\n        true\n",
+    ));
+    assert!(err.contains("read-only"), "{err}");
 }
 
 #[test]

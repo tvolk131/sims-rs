@@ -45,6 +45,21 @@ impl<'a> TreeLowerer<'a> {
         body: &[V2Stmt],
         label: Option<&String>,
     ) -> Result<()> {
+        // The chain is the loop's iterator: its arguments are read in the scope around the
+        // loop, so an argument naming an outer `binding` reads it through a hidden alias (the
+        // step loop's own `binding` shadows it from its declaration on).
+        let aliased;
+        let chain = if binding != "_"
+            && crate::v2::lower::trees::expr_mentions_ident(chain, binding)
+            && let Some(outer) = self.lookup_var(binding).cloned()
+        {
+            let alias = format!("0anim_{binding}_{}_{}", span.line, span.column);
+            self.bind_var(alias.clone(), outer);
+            aliased = crate::v2::specialize::subst_ident(chain, binding, &alias);
+            &aliased
+        } else {
+            chain
+        };
         let cond = anim_step_cond(chain, binding, span);
         let V2Expr::Unary { inner: step, .. } = &cond else {
             unreachable!()
@@ -66,13 +81,11 @@ impl<'a> TreeLowerer<'a> {
                 "an animation's events are 'for event in Anim::new(clip)[.table(t)][.flags(f)][.events(n)] { .. }': the loop steps it",
             ));
         }
-        // The chain is the loop's iterator: its arguments are read where the loop starts, not
-        // in its binding's scope.
         if binding != "_" && crate::v2::lower::trees::expr_mentions_ident(chain, binding) {
             return Err(Error::at(
                 chain.span(),
                 format!(
-                    "the animation's arguments name its own event '{binding}': bind the events by another name"
+                    "the animation's arguments name its own event '{binding}', which is not a local around the loop"
                 ),
             ));
         }
@@ -100,7 +113,7 @@ impl<'a> TreeLowerer<'a> {
                     ),
                 ));
             }
-            if self.stmts_write_ident(body, binding)? {
+            if self.stmts_write_ident_unshadowed(body, binding)? {
                 return Err(Error::at(
                     span,
                     format!("the animation event '{binding}' is read-only"),

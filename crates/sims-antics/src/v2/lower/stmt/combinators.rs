@@ -112,16 +112,118 @@ pub(super) fn iter_combinator<'e>(
     Some((iter, param.as_str(), test))
 }
 
-/// The hidden local `what` of the statement at `span` (its `.air` local is named from it).
+/// Whether `e` is an object search `ITER.any(..)` / `ITER.find(..)` (well formed or not): it
+/// lowers to the iterator's loop, which steps the cursor.
+pub(in crate::v2::lower) fn is_object_search(e: &V2Expr) -> bool {
+    matches!(
+        e,
+        V2Expr::MethodCall { receiver, method, .. }
+            if matches!(method.as_str(), "any" | "find") && object_iter_of(receiver).is_some()
+    )
+}
+
+/// The hidden local (or label) `what` of the statement at `span`. The name starts with a
+/// digit, so no source identifier can name it (or be captured by it); its `.air` name is a
+/// fresh one built from it.
 fn hidden(what: &str, span: Span) -> String {
-    format!("__iter_{what}_{}_{}", span.line, span.column)
+    format!("0iter_{what}_{}_{}", span.line, span.column)
+}
+
+/// What [`retarget_jumps`] did to a loop body.
+#[derive(Default)]
+struct Retargeted {
+    /// A `continue` of the loop became `break 'pass`.
+    continued: bool,
+    /// A `continue` or `break` of the loop in a value block or closure, left as written.
+    nested_jump: Option<Span>,
+}
+
+/// `body` with each `continue` of the loop it is the body of (unlabelled outside nested
+/// loops, or naming `label`) as `break 'pass` (the pass block's end, where the loop's own
+/// step runs), and each unlabelled `break` of it as `break 'lp` (an unlabelled `break` cannot
+/// leave the pass block).
+fn retarget_jumps(
+    body: &mut [V2Stmt],
+    (label, pass, lp): (Option<&str>, &str, &str),
+    nested: bool,
+    out: &mut Retargeted,
+) {
+    let names = (label, pass, lp);
+    for s in body.iter_mut() {
+        match s {
+            V2Stmt::Continue { span, label: l }
+                if (l.is_none() && !nested) || (l.is_some() && l.as_deref() == label) =>
+            {
+                *s = V2Stmt::Break {
+                    span: *span,
+                    label: Some(pass.to_owned()),
+                };
+                out.continued = true;
+            }
+            V2Stmt::Break { span, label: None } if !nested => {
+                *s = V2Stmt::Break {
+                    span: *span,
+                    label: Some(lp.to_owned()),
+                };
+            }
+            V2Stmt::While { body, .. } => retarget_jumps(body, names, true, out),
+            V2Stmt::ForEach {
+                body, else_body, ..
+            } => {
+                retarget_jumps(body, names, true, out);
+                if let Some(e) = else_body {
+                    // A `for ... else` body runs outside its loop.
+                    retarget_jumps(e, names, nested, out);
+                }
+            }
+            V2Stmt::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | V2Stmt::IfLetSome {
+                then_body,
+                else_body,
+                ..
+            } => {
+                retarget_jumps(then_body, names, nested, out);
+                retarget_jumps(else_body, names, nested, out);
+            }
+            V2Stmt::LetSome { else_body, .. } => retarget_jumps(else_body, names, nested, out),
+            V2Stmt::WithLock { body, .. }
+            | V2Stmt::Defer { body, .. }
+            | V2Stmt::Block { body, .. } => retarget_jumps(body, names, nested, out),
+            V2Stmt::Match { arms, .. } => {
+                for a in arms.iter_mut() {
+                    retarget_jumps(&mut a.body, names, nested, out);
+                }
+            }
+            other => {
+                // A value block (`let x = if c { v } else { continue; };`) or a closure.
+                let jumps = crate::v2::specialize::stmt_bodies(other)
+                    .into_iter()
+                    .any(|b| {
+                        crate::v2::specialize::stmts_any(b, &|x| {
+                            matches!(x, V2Stmt::Continue { .. } | V2Stmt::Break { .. })
+                        })
+                    });
+                if jumps && out.nested_jump.is_none() {
+                    out.nested_jump = Some(crate::v2::specialize::stmt_span(other));
+                }
+            }
+        }
+    }
 }
 
 impl<'a> TreeLowerer<'a> {
-    /// `for binding in inner.take(count) { body }`: `inner`'s loop with a counter of its own,
-    /// tested before each pass's body (`if k >= count { break; } k += 1;`), so a `continue`
-    /// counts its pass too. `count` is read on each pass, so it must not change in the loop:
-    /// a literal, a constant, or a binding the body does not write.
+    /// `for binding in inner.take(count) { body }`: `count` is read once, before the loop
+    /// (as Rust's `take(n)` reads its argument), into a hidden limit; the loop runs only when
+    /// it is positive, and counts each pass after its body (a `continue` of the loop ends the
+    /// pass block, so it counts too), leaving at the limit before the iterator steps again:
+    /// `{ let k = 0; let n = count; if n > 0 { for b in inner { body k += 1;
+    /// if k >= n { break; } } } }`, with the body in a `'pass: { .. }` block when a `continue`
+    /// of the loop ends it. A literal count is its own limit, and `take(0)` (or less)
+    /// is an error: the loop would never run.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::v2::lower) fn lower_take_for(
         &mut self,
@@ -139,57 +241,111 @@ impl<'a> TreeLowerer<'a> {
                 "'for ... else' does not take '.take(n)': the loop may stop before the iterator ends",
             ));
         }
-        let steady = match count {
-            V2Expr::Int(..) | V2Expr::Path(..) => true,
-            V2Expr::Ident(_, n) => !self.stmts_write_ident(body, n)?,
-            _ => false,
-        };
-        if !steady {
-            return Err(Error::at(
-                count.span(),
-                "'.take(n)' counts to a literal, a constant, or a binding the loop does not write",
-            ));
-        }
         let counter = hidden("take", span);
+        // A `continue` of the loop ends a pass block, so the pass still counts; the loop then
+        // needs a label for the `break`s the block holds.
+        let pass = hidden("pass", span);
+        let lp = label.cloned().unwrap_or_else(|| hidden("loop", span));
+        let mut pass_body = body.to_vec();
+        let mut done = Retargeted::default();
+        retarget_jumps(
+            &mut pass_body,
+            (label.map(String::as_str), &pass, &lp),
+            false,
+            &mut done,
+        );
+        let (pass_body, loop_label) = if done.continued {
+            if let Some(at) = done.nested_jump {
+                return Err(Error::at(
+                    at,
+                    "a '.take(n)' loop's 'continue' or 'break' must be a statement, not inside a value block",
+                ));
+            }
+            (
+                vec![V2Stmt::Block {
+                    span,
+                    label: pass,
+                    body: pass_body,
+                }],
+                Some(lp),
+            )
+        } else {
+            (body.to_vec(), label.cloned())
+        };
+        let mut block = vec![V2Stmt::Let {
+            span,
+            name: counter.clone(),
+            ty: Some(V2Type::I16),
+            init: V2Expr::Int(span, 0),
+            slot: None,
+        }];
+        let (limit, guarded) = match count {
+            V2Expr::Int(_, n) if *n <= 0 => {
+                return Err(Error::at(
+                    count.span(),
+                    "'.take(n)' with a count of 0 or less never runs the loop",
+                ));
+            }
+            V2Expr::Int(..) => (count.clone(), false),
+            _ => {
+                let n = hidden("limit", span);
+                block.push(V2Stmt::Let {
+                    span,
+                    name: n.clone(),
+                    ty: Some(V2Type::I16),
+                    init: count.clone(),
+                    slot: None,
+                });
+                (V2Expr::Ident(span, n), true)
+            }
+        };
         let k = || V2Expr::Ident(span, counter.clone());
-        let mut looped = Vec::with_capacity(body.len() + 2);
-        looped.push(V2Stmt::If {
+        let mut looped = pass_body;
+        looped.extend([
+            V2Stmt::Assign {
+                span,
+                target: k(),
+                op: V2AssignOp::Add,
+                value: V2Expr::Int(span, 1),
+                pad4: None,
+            },
+            V2Stmt::If {
+                span,
+                cond: V2Expr::Binary {
+                    span,
+                    lhs: Box::new(k()),
+                    op: V2BinOp::Ge,
+                    rhs: Box::new(limit.clone()),
+                },
+                then_body: vec![V2Stmt::Break { span, label: None }],
+                else_body: Vec::new(),
+            },
+        ]);
+        let lp = V2Stmt::ForEach {
             span,
-            cond: V2Expr::Binary {
+            binding: binding.to_owned(),
+            iter: inner.clone(),
+            cancel_on_abort: false,
+            body: looped,
+            else_body: None,
+            label: loop_label,
+        };
+        block.push(if guarded {
+            V2Stmt::If {
                 span,
-                lhs: Box::new(k()),
-                op: V2BinOp::Ge,
-                rhs: Box::new(count.clone()),
-            },
-            then_body: vec![V2Stmt::Break { span, label: None }],
-            else_body: Vec::new(),
+                cond: V2Expr::Binary {
+                    span,
+                    lhs: Box::new(limit),
+                    op: V2BinOp::Gt,
+                    rhs: Box::new(V2Expr::Int(span, 0)),
+                },
+                then_body: vec![lp],
+                else_body: Vec::new(),
+            }
+        } else {
+            lp
         });
-        looped.push(V2Stmt::Assign {
-            span,
-            target: k(),
-            op: V2AssignOp::Add,
-            value: V2Expr::Int(span, 1),
-            pad4: None,
-        });
-        looped.extend(body.iter().cloned());
-        self.lower_block(&[
-            V2Stmt::Let {
-                span,
-                name: counter.clone(),
-                ty: Some(V2Type::I16),
-                init: V2Expr::Int(span, 0),
-                slot: None,
-            },
-            V2Stmt::ForEach {
-                span,
-                binding: binding.to_owned(),
-                iter: inner.clone(),
-                cancel_on_abort: false,
-                body: looped,
-                else_body: None,
-                label: label.cloned(),
-            },
-        ])
+        self.lower_block(&block)
     }
 
     /// The loop of `ITER.any(|param| test)` / `ITER.find(..)` at `span`: `hit` (a hidden

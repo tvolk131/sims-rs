@@ -160,6 +160,70 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
     })
 }
 
+/// [`stmts_mutate_or_borrow_ident_in`], shadow-aware: a `let` (or `let Some`) of `name` ends
+/// the search after its initializer, and a `for` / `if let` binding of `name` hides it in the
+/// body it binds; inner blocks end their own shadowing.
+pub(super) fn stmts_write_unshadowed(stmts: &[V2Stmt], name: &str, w: &[&str]) -> bool {
+    let reads = |e: &V2Expr| expr_borrows_ident_in(e, name, w);
+    let inner = |b: &[V2Stmt]| stmts_write_unshadowed(b, name, w);
+    for s in stmts {
+        let writes = match s {
+            V2Stmt::Let { name: n, init, .. } if n == name => return reads(init),
+            V2Stmt::LetUninit { name: n, .. } if n == name => return false,
+            V2Stmt::LetSome {
+                name: n,
+                init,
+                else_body,
+                ..
+            } if n == name => return reads(init) || inner(else_body),
+            V2Stmt::LetSome {
+                init, else_body, ..
+            } => reads(init) || inner(else_body),
+            V2Stmt::IfLetSome {
+                name: n,
+                init,
+                then_body,
+                else_body,
+                ..
+            } => reads(init) || (n != name && inner(then_body)) || inner(else_body),
+            V2Stmt::ForEach {
+                binding,
+                iter,
+                body,
+                else_body,
+                ..
+            } => {
+                iter.exprs().into_iter().any(reads)
+                    || (binding != name && inner(body))
+                    || else_body.as_deref().is_some_and(inner)
+            }
+            V2Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => reads(cond) || inner(then_body) || inner(else_body),
+            V2Stmt::While { cond, body, .. } => reads(cond) || inner(body),
+            V2Stmt::WithLock {
+                lock_expr, body, ..
+            } => {
+                matches!(lock_expr, V2Expr::Ident(_, n) if n == name)
+                    || reads(lock_expr)
+                    || inner(body)
+            }
+            V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => inner(body),
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => reads(scrutinee) || arms.iter().any(|a| inner(&a.body)),
+            other => stmts_mutate_or_borrow_ident_in(std::slice::from_ref(other), name, w),
+        };
+        if writes {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether a call to a builtin names `target_name` as a local it may write without `&mut`.
 /// (Now always `false`: all mutable out-parameters use `&mut var`, and builder local-slot
 /// modifiers are handled in `expr_borrows_ident_in`.)
@@ -1094,6 +1158,11 @@ pub(super) fn expr_may_clobber_stack_obj(
                 method.as_str(),
                 "run_functional" | "run_functional_with_icon"
             ) {
+                return true;
+            }
+            // `ITER.any(..)` / `ITER.find(..)` lower to the object loop, which moves the cursor
+            // as a `for` over the iterator does.
+            if super::stmt::is_object_search(expr) {
                 return true;
             }
             if let Some(chain) = extract_builder_chain(expr)

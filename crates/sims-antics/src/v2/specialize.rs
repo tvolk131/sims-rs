@@ -737,6 +737,15 @@ fn not_a_pattern(span: Span, name: &str) -> Error {
     )
 }
 
+/// `e` with each `from` it reads as `to` (an identifier substitution, as specialization does).
+pub(super) fn subst_ident(e: &V2Expr, from: &str, to: &str) -> V2Expr {
+    let mut out = e.clone();
+    let pairs = [(from.to_owned(), V2Expr::Ident(e.span(), to.to_owned()))];
+    // An identifier always substitutes: only a match pattern bound to a non-pattern errs.
+    let _ = subst_expr(&mut out, &pairs);
+    out
+}
+
 fn subst_expr(e: &mut V2Expr, pairs: &[(String, V2Expr)]) -> Result<()> {
     if let V2Expr::Ident(_, n) = e
         && let Some((_, v)) = pairs.iter().find(|(k, _)| k == n)

@@ -13,7 +13,7 @@ mod option;
 mod random_value;
 
 use combinators::iter_combinator;
-pub(in crate::v2::lower) use combinators::iter_combinator_misuse;
+pub(in crate::v2::lower) use combinators::{is_object_search, iter_combinator_misuse};
 
 impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_stmts(&mut self, stmts: &[V2Stmt]) -> Result<()> {
