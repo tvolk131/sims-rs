@@ -59,12 +59,7 @@ pub(super) fn cmd_migrate(args: &[OsString]) -> Result<(), CliError> {
     for path in &paths {
         let shown = sanitize_path_display(path);
         if path.is_dir() {
-            if !path.join("pack.toml").is_file() {
-                return Err(format!(
-                    "{shown}: a directory to migrate is a pack (it has no pack.toml)"
-                )
-                .into());
-            }
+            // `migrate_dir` refuses a symlinked pack and a directory with no pack.toml.
             let files = match sims_antics::v2::cutover::migrate_dir(path, dry_run) {
                 Ok(files) => files,
                 Err(e) => return Err(cannot_migrate(&shown, &e.to_string())),
@@ -83,12 +78,15 @@ pub(super) fn cmd_migrate(args: &[OsString]) -> Result<(), CliError> {
             continue;
         }
         // A symlink is not followed (as `fmt` does not).
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|e| format!("failed to inspect {shown}: {e}"))?;
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) => return Err(cannot_migrate(&shown, &format!("failed to inspect: {e}"))),
+        };
         if !meta.file_type().is_file() {
-            return Err(
-                format!("{shown}: not a regular file (migrate does not follow a symlink)").into(),
-            );
+            return Err(cannot_migrate(
+                &shown,
+                "not a regular file (migrate does not follow a symlink)",
+            ));
         }
         let source =
             std::fs::read_to_string(path).map_err(|e| format!("failed to read {shown}: {e}"))?;

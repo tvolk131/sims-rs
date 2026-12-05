@@ -201,13 +201,15 @@ sims-antics migrate --text < fragment.antics
   1. The Stage 3A item migration (`migrate_v3_sources`, the `v3_items` rewrite) on the
      pack's sources, which see each other's items.
   2. `cutover_texts` on the pack's files together. It rewrites by-value Sims to
-     references: a guard that only reads its Sim's fields and makes no call gets `&Sim`,
-     any other guard or tree `&mut Sim`. An inherit tree gets `me: &mut Actor` first, in
+     references: a guard that only reads its Sim's fields (no store, no `&mut`, no call)
+     gets `&Sim`, any other guard or tree `&mut Sim`. An inherit tree gets `me: &mut Actor` first, in
      place of its receiver, and loses its `context = inherit`; `#[bhav(context =
      inherit)]` becomes `#[bhav]`. Each call of such a tree passes the caller's Sim, or
      `me`, in any file of the pack. A call is rewritten only in the type that declares the
-     tree, or, for a trait's tree, in the trait or a type that implements it. A
-     `play_events` handler that is a whole statement becomes the `for` loop.
+     tree, or, for a trait's tree, in the trait or a type that implements it (through a
+     `use .. as` alias too). A `play_events` handler that is a whole statement becomes the
+     `for` loop: in parentheses, with a trailing comma, as a block's last expression, and
+     a handler nested in another (on the next pass).
 - **A pack** (a directory with `pack.toml`) is built as it is, then built again from
   memory in its v3.0 form, as a user build reads it. The loader reads the rewritten texts
   in place of the files (`SourceOverlay`, carried to the deep-stack thread). Unless every
@@ -215,11 +217,15 @@ sims-antics migrate --text < fragment.antics
   the error says why.
   - **A file the build does not read** (the overlay records what it read) is rewritten
     only when, built alone under the pack's resolver, it builds objects with the same
-    bytes. Otherwise it is left as it is, and `MigratedFile::kept_back` (a CLI note)
-    says why.
+    bytes, against the rewrites that are kept. A file left out can strand one checked
+    against it, so the check runs again until none is left out. A file left out stays as
+    it is, and `MigratedFile::kept_back` (a CLI note) says why. Every rewrite is built
+    outside the legacy scope, even when the caller holds one.
   - **Writing.** Before the first write, every target is re-read (it must still be the
-    text read) and opened for writing. A write that fails after that puts back every
-    file written.
+    text read) and opened for writing. Each file is replaced whole: its text is written
+    beside it and renamed over it. A write that fails puts back every file written.
+  - **A symlinked pack** is refused, `pack/` as `pack`. When no file would change,
+    nothing is built (`check` reports a pack that does not build).
 - **A lone file** is kept only when it builds the same bytes. A symlink is not followed.
 - **`--dry-run`** runs the same checks, lists the files it would change, and exits 1 if
   there are any. A pack or file that cannot be migrated exits 2.
@@ -467,13 +473,13 @@ impl SynthRelay {
 - `cargo clippy --release --workspace --all-targets -- -D warnings`;
 - `sims-antics` `--no-default-features` check and clippy;
 - the five CI rustdoc builds with `RUSTDOCFLAGS="-D warnings"`;
-- `cargo test --release -p sims-antics`: 240 lib, 7 bin and 2,023 integration tests, all
+- `cargo test --release -p sims-antics`: 240 lib, 7 bin and 2,030 integration tests, all
   passing;
 - `scripts/check_repository.py --history HEAD`: 0 violations.
 
 ## 11. Review fixes
 
-Round 1 was run by Claude Opus 5.5 at high effort, the brief's fallback. The GPT-6.2 Sol
+**Round 1** was run by Claude Opus 5.5 at high effort, the brief's fallback. The GPT-6.2 Sol
 run stopped on a false-positive content filter after two leads, both of which round 1
 confirmed (findings 3 and 7). The language changes held up: every byte-equivalence and
 context probe built the right bytes or the right error. Each finding below has a
@@ -493,6 +499,19 @@ regression test in `v3_stage3b_cutover.rs`, except 11, whose test is in
 | 9 | `migrate <file>` wrote through a symlink | a symlink is refused, as `fmt` refuses one | `the_cli_migrate_refuses_symlinks_and_exits_2_when_it_cannot_migrate` |
 | 10 | `play_events` inside a match arm or before `?` was mangled | only a statement that is the call is rewritten; `--text` fails when a whole file's rewrite does not parse | `play_events_inside_another_expression_keeps_its_spelling` |
 | 11 | `menu_id = 65535` failed with no location | refused at its key: a menu ID is at most 65534 | `menu_ids_place_labels_and_are_all_or_none` |
+
+**Round 2** was run by GPT-6.2 Sol at high effort on `94a75f735`. It found 7 issues,
+all fixed with tests in `v3_stage3b_cutover.rs`:
+
+| # | Finding | Fix | Test |
+| --- | --- | --- | --- |
+| 1 | a write that failed partway (a size limit) truncated the failing file, though the error said every file was put back | each file is replaced whole: written beside it, then renamed over it | `a_failed_write_leaves_every_file_whole` |
+| 2 | an unread file was checked against a dependency rewrite that was then kept back; a caller in the legacy scope let the check read retired forms | the unread-file check runs until no file is kept back; every candidate builds outside the legacy scope | `an_unread_file_is_checked_against_the_rewrites_kept` |
+| 3 | `migrate pack-link/` followed a symlinked pack | `migrate_dir` drops a trailing separator and refuses a symlink or a directory with no `pack.toml` | `a_symlinked_pack_is_refused_with_or_without_a_trailing_slash` |
+| 4 | inherit calls were matched by spelling: a `use .. as` alias missed, same-named traits and an overridden default matched | aliases resolve; the other two are refused (exit 2, §12) | `an_aliased_traits_inherit_tree_is_called_with_its_runner` |
+| 5 | a guard that stores to its Sim got `&Sim` | a store, a compound store or `&mut` makes it `&mut Sim` | `a_guard_that_stores_to_its_sim_takes_mut` |
+| 6 | parenthesized, trailing-comma, nested and end-of-fragment handlers were left | each is rewritten | `every_whole_statement_handler_becomes_a_loop` |
+| 7 | a file symlink and a directory with no `pack.toml` exited 1 (the dry run's "would change"); an unchanged broken pack exited 0 | both exit 2; the unchanged case is documented (nothing to verify; `check` reports it) | `the_cli_migrate_exits_2_for_what_it_cannot_migrate` |
 
 None of the fixes touch the lift: it uses neither `cutover` nor the CLI fixer, and its
 output has no `play_events`. The v69 relift numbers in §10 stand. A per-file `check` of
@@ -515,6 +534,11 @@ still builds its 65 files byte for byte and passes all 7 gates and 156/156 tests
   unknown raw op asks for every context.
 - **`can_afford` guards** need `&mut Sim`: the primitive they call runs on the Sim.
   `migrate` writes `&mut Sim` for any guard that makes a call.
+- **`migrate`'s call scoping is by name.** Two traits with the same name in different
+  modules are one to it. A trait's default method that calls a tree, where an
+  implementing type overrides that tree with an ordinary method, has no one rewrite.
+  The rewrite does not build in either case, so `migrate` refuses it (exit 2) and
+  writes nothing.
 - **`migrate` and the v2 open pack.** Migrating the v2 open pack (`c2f009bed`) now gets
   past its guards, and stops at the first missing context (a `run` handler that reads the
   lot). The v3.0 open pack in this change was migrated by hand.

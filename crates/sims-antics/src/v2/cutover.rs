@@ -44,11 +44,27 @@ pub fn migrate_v3_cutover(sources: &[&str]) -> Result<Vec<String>> {
 /// written. A file the pack's build does not read is rewritten only when, built on its own
 /// (under the pack's resolver), it builds objects and the same bytes; otherwise it is left as
 /// it is ([`MigratedFile::kept_back`]). With `dry_run` the same checks run and no file is
-/// written.
+/// written. When no file would change, nothing is built (`check` reports a pack that does not
+/// build).
 pub fn migrate_dir(dir: &Path, dry_run: bool) -> Result<Vec<MigratedFile>> {
     use super::loader::{SourceOverlay, SourceOverlayGuard};
     use std::sync::{Arc, Mutex, PoisonError};
 
+    // `pack/` names what `pack` names: a symlink is refused either way.
+    let dir: PathBuf = dir.components().collect();
+    let dir = dir.as_path();
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| Error::new(format!("failed to access {}: {e}", dir.display())))?;
+    if !meta.file_type().is_dir() {
+        return Err(Error::new(
+            "not a pack directory (a symlink is not followed)",
+        ));
+    }
+    if !dir.join("pack.toml").is_file() {
+        return Err(Error::new(
+            "a directory to migrate is a pack (it has no pack.toml)",
+        ));
+    }
     let files = super::fmt::collect_antics_files(&[dir.to_path_buf()])?;
     let mut canon = Vec::with_capacity(files.len());
     let mut originals = Vec::with_capacity(files.len());
@@ -87,7 +103,8 @@ pub fn migrate_dir(dir: &Path, dry_run: bool) -> Result<Vec<MigratedFile>> {
     let before = {
         let _legacy = LegacySyntaxGuard::set(true);
         let _overlay = SourceOverlayGuard::set(Some(as_is.clone()));
-        compile_v2_pack_dir(dir)?
+        compile_v2_pack_dir(dir)
+            .map_err(|e| Error::new(format!("the pack does not build as it is: {e}")))?
     };
     let read = std::mem::take(&mut as_is.lock().unwrap_or_else(PoisonError::into_inner).read);
     let mut texts: BTreeMap<PathBuf, String> = out
@@ -96,40 +113,57 @@ pub fn migrate_dir(dir: &Path, dry_run: bool) -> Result<Vec<MigratedFile>> {
         .filter(|(m, _)| m.changed)
         .map(|(_, (&i, after))| (canon[i].clone(), after.clone()))
         .collect();
-    // A file the build does not read: kept when it builds on its own to the same bytes.
+    // A file the build does not read: kept when it builds on its own to the same bytes,
+    // against the rewrites that are kept; a file kept back can strand one checked against
+    // it, so the check runs again until no file is kept back.
     let config = super::PackResolverConfig::from_pack_dir(dir)?;
-    for (m, (&i, after)) in out.iter_mut().zip(v2.iter().zip(&migrated)) {
-        if !m.changed || read.contains(&canon[i]) {
-            continue;
+    let unread: Vec<usize> = (0..out.len())
+        .filter(|&n| out[n].changed && !read.contains(&canon[v2[n]]))
+        .collect();
+    let mut alone_before: BTreeMap<usize, Result<Vec<crate::compile::CompiledObject>>> =
+        BTreeMap::new();
+    loop {
+        let mut kept_back_any = false;
+        for &n in &unread {
+            if !out[n].changed {
+                continue;
+            }
+            let i = v2[n];
+            let name = files[i].display().to_string();
+            let before = alone_before.entry(n).or_insert_with(|| {
+                let _legacy = LegacySyntaxGuard::set(true);
+                let _overlay = SourceOverlayGuard::set(None);
+                build_file_with(&name, &originals[i], &config)
+            });
+            let after = {
+                let _legacy = LegacySyntaxGuard::set(false);
+                let _overlay = SourceOverlayGuard::set(Some(overlay(texts.clone())));
+                build_file_with(&name, &migrated[n], &config)
+            };
+            let why = match (&*before, after) {
+                (Ok(a), Ok(b)) if a.is_empty() && b.is_empty() => {
+                    Some("the pack's build does not read it, and it builds no object of its own")
+                }
+                (Ok(a), Ok(b)) if same_objects(a, &b) => None,
+                (Ok(_), Ok(_)) => Some(
+                    "the pack's build does not read it, and on its own its v3.0 form builds other bytes",
+                ),
+                (Err(_), _) => {
+                    Some("the pack's build does not read it, and it does not build on its own")
+                }
+                (Ok(_), Err(_)) => Some(
+                    "the pack's build does not read it, and on its own its v3.0 form does not build",
+                ),
+            };
+            if let Some(why) = why {
+                out[n].changed = false;
+                out[n].kept_back = Some(why.to_owned());
+                texts.remove(&canon[i]);
+                kept_back_any = true;
+            }
         }
-        let name = files[i].display().to_string();
-        let alone_before = {
-            let _legacy = LegacySyntaxGuard::set(true);
-            build_file_with(&name, &originals[i], &config)
-        };
-        let alone_after = {
-            let _overlay = SourceOverlayGuard::set(Some(overlay(texts.clone())));
-            build_file_with(&name, after, &config)
-        };
-        let why = match (alone_before, alone_after) {
-            (Ok(a), Ok(b)) if a.is_empty() && b.is_empty() => {
-                Some("the pack's build does not read it, and it builds no object of its own")
-            }
-            (Ok(a), Ok(b)) if same_objects(&a, &b) => None,
-            (Ok(_), Ok(_)) => Some(
-                "the pack's build does not read it, and on its own its v3.0 form builds other bytes",
-            ),
-            (Err(_), _) => {
-                Some("the pack's build does not read it, and it does not build on its own")
-            }
-            (Ok(_), Err(_)) => Some(
-                "the pack's build does not read it, and on its own its v3.0 form does not build",
-            ),
-        };
-        if let Some(why) = why {
-            m.changed = false;
-            m.kept_back = Some(why.to_owned());
-            texts.remove(&canon[i]);
+        if !kept_back_any {
+            break;
         }
     }
     // The rewrite, built from memory as a user build reads it.
@@ -168,11 +202,10 @@ pub fn migrate_dir(dir: &Path, dry_run: bool) -> Result<Vec<MigratedFile>> {
     }
     let mut written: Vec<usize> = Vec::new();
     for (m, &i) in out.iter().zip(&v2).filter(|(m, _)| m.changed) {
-        let text = &texts[&canon[i]];
-        if let Err(e) = std::fs::write(&m.path, text) {
+        if let Err(e) = replace_file(&m.path, &texts[&canon[i]]) {
             let mut why = format!("failed to write {}: {e}", m.path.display());
             for &w in &written {
-                if let Err(e) = std::fs::write(&files[w], &originals[w]) {
+                if let Err(e) = replace_file(&files[w], &originals[w]) {
                     why.push_str(&format!(
                         "; putting {} back failed: {e}",
                         files[w].display()
@@ -186,6 +219,25 @@ pub fn migrate_dir(dir: &Path, dry_run: bool) -> Result<Vec<MigratedFile>> {
         written.push(i);
     }
     Ok(out)
+}
+
+/// Replaces the file at `path` with `text` whole or not at all: the text is written to a
+/// file beside it, which is then renamed over it (the file keeps its permissions).
+fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name"))?
+        .to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.migrate-{}", std::process::id()));
+    let permissions = std::fs::metadata(path)?.permissions();
+    let written = std::fs::write(&temp, text)
+        .and_then(|()| std::fs::set_permissions(&temp, permissions))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        // The temporary file, if any (the file at `path` is untouched).
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 /// The text of the regular file at `path` (not a symlink).
@@ -385,11 +437,53 @@ impl<'s> Toks<'s> {
         best
     }
 
+    /// Whether token `j` (a name) starts a read of one of its fields: `name.a.b` or
+    /// `name.a[i]`, not borrowed `&mut`, not called, not assigned.
+    fn field_read(&self, j: usize) -> bool {
+        if self.text(j.wrapping_sub(1)) == "mut" {
+            return false;
+        }
+        let mut k = j;
+        while self.text(k + 1) == "." && self.toks.get(k + 2).is_some_and(|x| x.ident) {
+            k += 2;
+            while self.text(k + 1) == "[" {
+                let Some(close) = self.partner[k + 1] else {
+                    return false;
+                };
+                k = close;
+            }
+        }
+        k > j
+            && !matches!(
+                self.text(k + 1),
+                "(" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "|=" | "&=" | "^=" | "<<=" | ">>="
+            )
+    }
+
     /// The body of the `fn` named by token `name`: its `{` and `}`.
     fn fn_body(&self, name: usize) -> Option<(usize, usize)> {
         let close_paren = self.partner[name + 1]?;
         let open = (close_paren..self.toks.len()).find(|&j| matches!(self.text(j), "{" | ";"))?;
         (self.text(open) == "{").then(|| self.partner[open].map(|c| (open, c)))?
+    }
+
+    /// The names a `use .. as Alias;` gives: alias -> the name it stands for.
+    fn use_aliases(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for u in 0..self.toks.len() {
+            if self.text(u) != "use" {
+                continue;
+            }
+            let end = (u..self.toks.len())
+                .find(|&j| self.text(j) == ";")
+                .unwrap_or(self.toks.len());
+            for j in u + 2..end {
+                if self.text(j) == "as" && self.toks[j - 1].ident && self.toks[j + 1].ident {
+                    out.insert(self.text(j + 1).to_owned(), self.text(j - 1).to_owned());
+                }
+            }
+        }
+        out
     }
 
     /// The `impl` and `trait` blocks: their braces and what `self` is in them.
@@ -541,13 +635,15 @@ pub fn cutover_texts(sources: &[&str]) -> Result<Vec<String>> {
     for text in &by_ref {
         let t = Toks::new(text)?;
         let blocks = t.blocks();
+        // `impl Alias for X`, with `use ..::T as Alias;`, implements `T`.
+        let aliases = t.use_aliases();
         for b in &blocks {
             if let Some((x, tr)) = &b.implements {
                 trees
                     .implements
                     .entry(x.clone())
                     .or_default()
-                    .insert(tr.clone());
+                    .insert(aliases.get(tr).unwrap_or(tr).clone());
             }
         }
         let (edits, names) = inherit_decls(&t);
@@ -566,7 +662,15 @@ pub fn cutover_texts(sources: &[&str]) -> Result<Vec<String>> {
         .zip(sources)
         .map(|((text, edits), source)| {
             let text = inherit_calls(text, edits, &trees)?;
-            let text = play_events_loops(&text)?;
+            // A handler inside a handler is rewritten on the next pass.
+            let mut text = text;
+            for _ in 0..64 {
+                let next = play_events_loops(&text)?;
+                if next == text {
+                    break;
+                }
+                text = next;
+            }
             if text == *source {
                 return Ok(text);
             }
@@ -610,10 +714,7 @@ fn sims_by_reference(source: &str) -> Result<String> {
             .is_some_and(|(open, close)| {
                 (open..close).all(|j| {
                     let call = t.toks[j].ident && t.text(j + 1) == "(";
-                    let field_read = t.text(j + 1) == "."
-                        && t.toks.get(j + 2).is_some_and(|x| x.ident)
-                        && t.text(j + 3) != "(";
-                    !call && (t.text(j) != name || field_read)
+                    !call && (t.text(j) != name || t.field_read(j))
                 })
             });
         edits.push(Edit {
@@ -760,8 +861,14 @@ fn play_events_loops(source: &str) -> Result<String> {
         {
             continue;
         }
-        let Some(close) = t.partner[k + 5] else {
+        let Some(brace) = t.partner[k + 5] else {
             continue;
+        };
+        // `|e| { .. })`, or with a trailing comma `|e| { .. },)`: `close` is then the `,`.
+        let close = if t.text(brace + 1) == "," && t.text(brace + 2) == ")" {
+            brace + 1
+        } else {
+            brace
         };
         if t.text(close + 1) != ")" {
             continue;
@@ -779,11 +886,17 @@ fn play_events_loops(source: &str) -> Result<String> {
             }
             s -= 1;
         }
-        let chain = if t.text(s) == "let" && t.text(s + 1) == "_" && t.text(s + 2) == "=" {
+        let mut chain = if t.text(s) == "let" && t.text(s + 1) == "_" && t.text(s + 2) == "=" {
             s + 3
         } else {
             s
         };
+        // The call's last token, past any parentheses around the whole call.
+        let mut last = close + 1;
+        while t.text(chain) == "(" && t.partner[chain] == Some(last + 1) {
+            chain += 1;
+            last += 1;
+        }
         // Only a statement that is the call (`X.play_events(..);`, `let _ = ..;`, or a
         // block's last expression): a call inside another expression has no loop spelling.
         let mut j = chain;
@@ -811,16 +924,16 @@ fn play_events_loops(source: &str) -> Result<String> {
                 || matches!(w, "::" | "." | "<" | ">");
             j += 1;
         }
-        if !plain || !matches!(t.text(close + 2), ";" | "}") {
+        if !plain || !matches!(t.text(last + 1), ";" | "}" | "") {
             continue;
         }
-        let end = if t.text(close + 2) == ";" {
-            t.end(close + 2)
+        let end = if t.text(last + 1) == ";" {
+            t.end(last + 1)
         } else {
-            t.end(close + 1)
+            t.end(last)
         };
         let receiver = &t.src[t.start(chain)..t.start(k - 1)];
-        let body = &t.src[t.start(k + 5)..t.end(close)];
+        let body = &t.src[t.start(k + 5)..t.end(brace)];
         edits.push(Edit {
             start: t.start(s),
             end,
