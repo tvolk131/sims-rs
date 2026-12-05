@@ -152,7 +152,10 @@ fn an_inherit_tree_calling_an_object_tree_is_lifted_again_in_its_callers_context
     let report = lift(&object("", INHERIT_CALLER), true);
     proven(
         &report,
-        &["fn tally(&mut self) -> bool", "self.wipe()"],
+        &[
+            "fn tally(&mut self, lot: &mut Lot) -> bool",
+            "self.wipe(lot)",
+        ],
         &["raw {", "call 4302", "(me: &"],
     );
 }
@@ -180,8 +183,8 @@ fn strict_mode_keeps_a_second_lift_with_fewer_raw_calls() {
     proven(
         &report,
         &[
-            "fn tidy(&mut self) -> bool",
-            "self.wipe()",
+            "fn tidy(&mut self, lot: &mut Lot) -> bool",
+            "self.wipe(lot)",
             "call 4301(temps)",
         ],
         &["call 4302", "(me: &"],

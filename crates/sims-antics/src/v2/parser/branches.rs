@@ -486,7 +486,7 @@ impl Parser {
             // `..hi` / `..=hi`: every value below (or up to) `hi`.
             TokenKind::DotDot | TokenKind::DotDotEq => {
                 let inclusive = self.bump().kind == TokenKind::DotDotEq;
-                self.range_pattern_end(span, i16::MIN, inclusive)
+                self.range_pattern_end(span, i16::MIN, inclusive, true)
             }
             TokenKind::Int(_) | TokenKind::Minus | TokenKind::Plus => {
                 let val = self.expect_i16("match integer pattern")?;
@@ -494,7 +494,7 @@ impl Parser {
                 if !inclusive && !self.eat(&TokenKind::DotDot) {
                     return Ok(MatchPattern::Int(span, val));
                 }
-                self.range_pattern_end(span, val, inclusive)
+                self.range_pattern_end(span, val, inclusive, false)
             }
             other => Err(Error::at(
                 span,
@@ -505,7 +505,13 @@ impl Parser {
 
     /// The end of a range pattern starting at `lo` (`i16::MIN` for `..hi`), after its `..` or
     /// `..=`: the pattern, stored inclusive.
-    fn range_pattern_end(&mut self, span: Span, lo: i16, inclusive: bool) -> Result<MatchPattern> {
+    fn range_pattern_end(
+        &mut self,
+        span: Span,
+        lo: i16,
+        inclusive: bool,
+        open_start: bool,
+    ) -> Result<MatchPattern> {
         let (hi, hspan) = self.parse_signed_int("range pattern end")?;
         let (hi, end) = if inclusive {
             (hi, RangeEnd::Inclusive)
@@ -517,6 +523,6 @@ impl Parser {
         if hi < lo {
             return Err(Error::at(span, "empty range pattern"));
         }
-        Ok(MatchPattern::Range(span, lo, hi, end))
+        Ok(MatchPattern::Range(span, lo, hi, end, open_start))
     }
 }

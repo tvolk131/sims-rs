@@ -32,7 +32,7 @@
   - `docs/roadmap.md`;
   - `open-pack/`.
 
-v3.0 ships in three stages, one PR each (§7). This is Stage 1. It only adds spellings: all
+v3.0 ships in three stages, one PR each (§8). This is Stage 1. It only adds spellings: all
 v2.37 source, including the ambient contexts, `context = inherit` and `sim: Sim`, still builds
 the same bytes. Stage 3 retires the v2 forms in one cutover.
 
@@ -82,24 +82,34 @@ fn tally(&mut self, sim: &mut Sim, lot: &Lot, world: &World) -> bool {
   in a Sim tree.
 - **What counts as a use** is read off the source by one walk that lowering, the check and
   the lifter share (`src/v2/lower/capabilities.rs`):
-  - the world is `global[N]` and its named fields; the neighborhood is `neighborhood.data[N]`;
-    the advertisement is `advert.delta[m]`, `.personality[m]` and `.minimum[m]`. A store needs
-    the `&mut` form.
-  - the lot is read by `lot.sims()`, `lot.objects()`, the object iterators, `SetToNext` and
-    `find_best_object`, and written by `CreateObject`, `remove_object` and
-    `make_new_character`.
-  - a `raw { }` block uses, and writes, every context its text names.
+  - the world is `global[N]` and its named fields (also where a local is named `global`:
+    lowering still reads the engine global); the neighborhood is `neighborhood.data[N]`; the
+    advertisement is `advert.delta[m]`, `.personality[m]` and `.minimum[m]`. A store needs the
+    `&mut` form.
+  - the lot is read by `lot.sims()`, `lot.objects()`, `objects_by_guid(..)`,
+    `objects_of::<T>()` (also under `.any` / `.find` / `.take`), `SetToNext` and
+    `find_best_object`, and written by `CreateObject`, `remove_object`, `obj.remove()`,
+    `destroy_self()` and `make_new_character`.
+  - a `raw { }` block writes the runner, and every context its text names: `global[N]` or
+    `scope(6, N)` (any spacing) for the world, `scope(34, ..)` for the neighborhood, the
+    advertisement's scopes, and the lot primitives by name.
   - a call to one of the object's trees (`f(..)`, `self.f(..)`, `Self::f(..)`, and
     `stack_obj.f(..)`) needs what that tree declares, or, for what it leaves ambient, what it
-    needs itself, to a fixed point over the object's call graph. An inline `fn` is walked in
-    place.
+    needs itself, to a fixed point over the object's call graph. A bare `f(..)` resolves as
+    lowering resolves it: outside an inherit tree, a `std::prelude` verb shadows a tree of
+    that name that takes `&self`.
+  - an inline `fn` (`helper(..)` or `self.helper(..)`) is walked in place, as lowering
+    expands it.
+  - a binding (`let`, a `for` or closure binding, `if let Some`) hides a context's name only
+    in its own block.
 - **The check is opt-in per kind.** Declaring any of `lot`, `world`, `neighborhood` or
   `advert` checks all four: a use of one not declared is an error naming the parameter to add
   (`add 'lot: &Lot'`), and a store through a `&` one asks for `&mut`. A signature that
   declares none keeps the v2 ambient access, unchecked, until Stage 3.
 - **Hooks.** A hook (`impl Object { fn run(&mut self, world: &World) }`) may declare ambient
   contexts. The engine runs it, so a `self.run()` call passes none: the hook is checked
-  against its own declaration, and its caller takes on what the hook needs.
+  against its own declaration, and its caller takes on what the hook needs. A hook with
+  several bodies (a template's and the object's own) needs what each body needs.
 
 ## 2. `me` and `sim` references
 
@@ -215,9 +225,12 @@ literals.
 | `..=5 =>`, `6..=10 =>` | `if x <= 5`, `else if x <= 10` |
 | `5..10 =>` with nothing covering the values below 5 | `x >= 5 && x <= 9`, as before |
 
-- An open start is `i16::MIN`. A range whose every lower value an earlier arm already covers
-  tests only its end, as written (`< hi` or `<= hi`): that is the `<` / `<=` ladder it stands
-  for, so a ladder and its `match` build the same bytes.
+- An open start is `i16::MIN`. In a `match` with an open-start arm, a range whose every lower
+  value an earlier arm already covers tests only its end, as written (`< hi` or `<= hi`):
+  that is the `<` / `<=` ladder it stands for, so a ladder and its `match` build the same
+  bytes. `..32768` tests `<= 32767`.
+- A `match` with no open-start arm is v2 source, and every range in it keeps the v2 test
+  (`-32768..5` is `<= 4`).
 - Overlapping arms, an empty range and an end outside `i16` are errors, as for the other
   patterns.
 
@@ -227,8 +240,9 @@ literals.
 `_` arm (`_ => {}` when it has none).
 - A last `else` that starts with a guard on the next rung (`if !(x < c) { return false; }`) is
   that rung, with the guard's exit as the `_` arm.
-- Left alone: falling bounds (a rung that can never match), a ladder mixing places or
-  operators, and two-rung ladders (an `if` / `else if` reads as well).
+- Rungs may mix `<` and `<=`, as long as each covers more than the one before it.
+- Left alone: falling bounds (a rung that can never match), a ladder mixing places, and
+  two-rung ladders (an `if` / `else if` reads as well).
 - The fix is kept only where the file builds the same bytes.
 
 **Litmus.** A tree that picks a dream by `temp[0]` lifts as
@@ -254,9 +268,9 @@ and the ladder as ranges.
 | Mode | Identical | Equivalent | Inconclusive | Omitted | Different | `raw {` blocks | Lift (wall) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Behavioral, v64 | 1,153 | 6,393 | 18,659 | 1 | 0 | 1,343 | 3:19 |
-| Behavioral, v65 | 1,153 | 6,393 | 18,659 | 1 | 0 | 1,343 | 3:40 |
+| Behavioral, v65 | 1,153 | 6,393 | 18,659 | 1 | 0 | 1,343 | 4:15 |
 | Strict, v64 | 4,814 | 2,732 | 18,659 | 1 | 0 | 11,304 | 3:54 |
-| Strict, v65 | 4,814 | 2,732 | 18,659 | 1 | 0 | 11,304 | 4:19 |
+| Strict, v65 | 4,814 | 2,732 | 18,659 | 1 | 0 | 11,304 | 5:01 |
 
 - **Verdicts.** Unchanged per object in both modes: no object's counts move, and no tree is
   different.
@@ -264,18 +278,19 @@ and the ladder as ranges.
   either mode.
 - **Lints.** Both lifts pass `fmt --check` and `check` on 1,191/1,191 files. Each has 0 gated
   findings, 0 lint errors and 0 `lint --fix --dry-run` fixes left.
-- Wall times come from a shared 12-job machine, so they are indicative only. The extra time
-  is the final per-object context rewrite and its build.
+- Wall times come from a shared 12-job machine (the v65 lifts ran beside a test build), so
+  they are indicative only. Part of the extra time is the final per-object context rewrite
+  and its build.
 
 **Census** (v64 → v65):
 
 | Count | Behavioral v64 | Behavioral v65 | Strict v64 | Strict v65 |
 | --- | ---: | ---: | ---: | ---: |
 | `context = inherit` | 5,529 | **0** | 5,080 | **0** |
-| `me: &mut Actor` / `me: &Actor` | 0 | 4,913 / 616 | 0 | 4,471 / 609 |
+| `me: &mut Actor` / `me: &Actor` | 0 | 4,911 / 618 | 0 | 4,469 / 611 |
 | `sim: Sim` | 9,152 | **0** | 8,393 | **0** |
-| `sim: &mut Sim` / `sim: &Sim` | 0 | 8,016 / 1,136 | 0 | 7,254 / 1,139 |
-| `lot: &Lot` / `lot: &mut Lot` | 0 | 8,106 / 1,988 | 0 | 7,360 / 1,817 |
+| `sim: &mut Sim` / `sim: &Sim` | 0 | 8,010 / 1,142 | 0 | 7,248 / 1,145 |
+| `lot: &Lot` / `lot: &mut Lot` | 0 | 7,583 / 3,595 | 0 | 6,965 / 3,302 |
 | `world: &World` / `world: &mut World` | 0 | 3,585 / 65 | 0 | 2,965 / 371 |
 | `neighborhood: &Neighborhood` / `&mut` | 0 | 101 / 3 | 0 | 86 / 3 |
 | `advert: &Advert` / `advert: &mut Advert` | 0 | 3 / 127 | 0 | 3 / 127 |
@@ -287,8 +302,11 @@ and the ladder as ranges.
   `context = inherit` or `sim: Sim` is left in either mode. The `me` and `sim` counts equal
   the v2 counts they replace (5,529 inherit trees became 5,529 `me` parameters in the
   behavioral lift, 9,152 `sim: Sim` became 9,152 references).
-- **Mutability.** About 11–12% of runners are read-only (`me: &Actor`, `sim: &Sim`). The rule
+- **Mutability.** About 12–13% of runners are read-only (`me: &Actor`, `sim: &Sim`). The rule
   is conservative (§2), so most trees that call any primitive keep `&mut`.
+- **The lot** is declared by 11,178 behavioral trees, 3,595 of them `&mut`. Removing an
+  object (`destroy_self()`, `obj.remove()`) writes the lot, and so does every tree that
+  calls one that does (§7).
 - **Strict writes more `&mut World`** (371 against 65): its `raw { }` blocks name the globals
   they touch, and a raw block counts as a write (§1). 288 of the strict lift's 370
   `&mut World` trees hold a raw block.
@@ -301,16 +319,43 @@ and the ladder as ranges.
 - **Bytes.** The open pack builds 65/65 files SHA-identical to v58
   (`cache/track8/v58/pack_g.sha`). Its `check`, `fmt --check`, `lint --deny-warnings`,
   `lint --fix --dry-run` and `verify` gates are clean, and its tests pass 156/156.
-- **Language.** Every change adds a spelling. All v2.37 source builds the same bytes, and
-  `lint` reports nothing new on it.
+- **Language.** Every change adds a spelling. All v2.37 source builds the same bytes. `lint`
+  reports no new errors on it; its new warnings are `hoist_common_tail` and the ladder form of
+  `collapsible_if_chain`, each with a byte-checked fix. `explicit_contexts` is not reported.
+- **Names.** `&mut Lot` (or `World`, ..) as the type of a parameter not named `lot` is still a
+  reference to a user type of that name, as in v2.
 - **Invariants.** `Saved::FORMAT` (18), `PROTOCOL_VERSION` (12) and `ALBUM_FORMAT` (2) are
   unchanged, and `crates/sims-game/tests/ratchet.txt` is untouched.
 - **Tests.** The lift tests that quoted v2 signatures now quote the v3 ones
-  (`fn g(me: &mut Actor)`, `sim: &mut Sim`, `lot: &Lot`, ..). No assertion was dropped.
+  (`fn g(me: &mut Actor)`, `sim: &mut Sim`, `lot: &Lot`, ..), and those whose fixtures
+  remove an object quote `lot: &mut Lot`. No assertion was dropped.
 
-{{REVIEW}}
+## 7. Review fixes
 
-## 7. Stages 2 and 3
+The first review round found these. Each is fixed and has a test:
+
+- **`hoist_common_tail` crashed** on a `match` with only a `_` arm that ends the file. Such a
+  `match` is no longer a chain, and the line scan stops at the end of the text.
+- **v2 range patterns changed bytes.** Every covered range tested only its end, so
+  `-32768..5` became `< 5` (from `<= 4`), and `-32768..32768` built `< 32768`, which `.air`
+  rejects. Only a `match` with an open-start arm does that now, and an exclusive end at the
+  top of `i16` is written `<= 32767` (§5).
+- **A user type named `Lot`** could no longer be taken by `&mut` (`fn f(x: &mut Lot)`). Only
+  `&Lot`, which v2 never accepted, is now read as a misnamed context.
+- **Context check holes**, each a use the walk missed:
+  - a branch's `let me` hid the runner after the branch, and a local named `global` hid
+    `world.hour`;
+  - an inline `self.helper()`, a raw `scope(6, N)`, `obj.remove()`, `destroy_self()` and
+    the `objects_by_guid` / `objects_of` searches;
+  - a call of a hook with several bodies took only the last body's needs;
+  - a bare call that lowering runs as a `std::prelude` verb counted as the tree of that name,
+    and the lift's rewrite would have passed contexts to it.
+- **Incremental fallback.** Context declarations are found on the tokens, so any spacing or a
+  comment inside `&mut /* .. */ Lot` still falls back to the full, checked build.
+- **ADR.** Mixed `<` / `<=` ladders collapse (§5), and v2 source does get the two new
+  warnings (§6).
+
+## 8. Stages 2 and 3
 
 - **Stage 2 (non-breaking):**
   - frame allocators: typed locals placed by the compiler where the layout allows;
@@ -328,7 +373,7 @@ and the ladder as ranges.
     `lint` reports;
   - the open pack's 65 files migrate to the v3 source, building the same bytes.
 
-## 8. Later
+## 9. Later
 
 - **Read-only runner calls.** `&Actor` takes every primitive and foreign call to write the
   runner (§2). A table of the primitives that never write it would let more lifted trees take
@@ -338,3 +383,7 @@ and the ladder as ranges.
 - **Ranges past a gap.** A range after arms that leave values below it uncovered tests both
   ends (§5). A ladder that skips values is not collapsed, so none is lost; a `match` with
   explicit gap arms could cover it.
+- **Raw calls.** A `call N(..)` inside `raw { }` names no tree, so the check does not follow
+  it: a strict-lift caller may leave out a context its raw callee declares. Contexts are
+  zero-slot, so the bytes are the same either way. Stage 2's `raw {}` quarantine can map
+  `N` to its tree and take on that tree's needs.

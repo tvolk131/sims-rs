@@ -487,3 +487,88 @@ fn the_lift_declares_each_units_contexts_and_passes_them_at_its_calls() {
 fn lint_never_reports_the_lifts_explicit_contexts() {
     assert!(of(&ambient_object(), EXPLICIT_CONTEXTS).is_empty());
 }
+
+// --- review fixes -------------------------------------------------------------------------------
+
+#[test]
+fn a_wildcard_only_match_at_the_end_of_the_file_is_not_a_chain() {
+    let src = act(
+        "        match temp[0] {\n            _ => {\n                return true;\n            }\n        }\n",
+    );
+    let src = src.trim_end().to_owned();
+    assert!(of(&src, HOIST_COMMON_TAIL).is_empty());
+}
+
+#[test]
+fn v2_range_patterns_keep_their_tests() {
+    // A `match` with no open-start arm lowers as v2 did.
+    let m = act(
+        "        match temp[0] {\n            -32768..5 => {\n                temp[1] = 1;\n            }\n            _ => {}\n        }\n        true\n",
+    );
+    let a = air(&m);
+    assert!(a.contains("<= 4"), "{a}");
+    let full = act(
+        "        match temp[0] {\n            -32768..32768 => {\n                temp[1] = 1;\n            }\n            _ => {}\n        }\n        true\n",
+    );
+    compile_bytes(&full);
+    // An open-start arm to the top of `i16` is `<= 32767`.
+    let top = act(
+        "        match temp[0] {\n            ..32768 => {\n                temp[1] = 1;\n            }\n            _ => {}\n        }\n        true\n",
+    );
+    let a = air(&top);
+    assert!(a.contains("<= 32767"), "{a}");
+}
+
+#[test]
+fn a_user_type_named_like_a_context_keeps_its_mut_references() {
+    let src = object(
+        "    bitflags Lot {\n        First = 1,\n    }\n\n    fn change(x: &mut Lot) {\n        x.set(Lot::First);\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        true\n    }\n",
+    );
+    compile_bytes(&src);
+}
+
+#[test]
+fn a_branch_local_binding_ends_with_its_branch() {
+    let src = pair(
+        "",
+        "        let _ = g(me);\n        true\n",
+        "#[bhav(id = 4301)]",
+        "(me: &Actor) -> bool {\n        if temp[0] == 0 {\n            let me: i16 = 1;\n            temp[1] = me;\n        }\n        me.attr[0] = 1;\n        true\n",
+    );
+    let err = compile_err(&src);
+    assert!(err.contains("declare 'me: &mut Actor'"), "{err}");
+}
+
+#[test]
+fn a_local_named_global_does_not_hide_the_world() {
+    let src = act("        let global: i16 = 0;\n        temp[0] = global;\n        world.hour = 1;\n        true\n")
+        .replace("(&mut self)", "(&mut self, lot: &Lot)");
+    let err = compile_err(&src);
+    assert!(err.contains("world: &mut World"), "{err}");
+}
+
+#[test]
+fn inline_self_helpers_raw_scopes_removals_and_searches_are_uses() {
+    let with = |sig: &str, items: &str, body: &str| {
+        object(&format!(
+            "{items}    #[bhav(id = 4300)]\n    fn act(&mut self, {sig}) -> bool {{\n{body}        true\n    }}\n"
+        ))
+    };
+    let helper = "    fn bump_hour(&mut self) {\n        world.hour = 1;\n    }\n\n";
+    let err = compile_err(&with("lot: &Lot", helper, "        self.bump_hour();\n"));
+    assert!(err.contains("world: &mut World"), "{err}");
+    let err = compile_err(&with(
+        "lot: &Lot",
+        "",
+        "        raw {\n            scope( 6 , 0) := 1;\n        }\n",
+    ));
+    assert!(err.contains("world: &mut World"), "{err}");
+    let err = compile_err(&with("lot: &Lot", "", "        stack_obj.remove();\n"));
+    assert!(err.contains("declare 'lot: &mut Lot'"), "{err}");
+    let err = compile_err(&with(
+        "world: &World",
+        "",
+        "        if objects_by_guid(0x7E38_0001).any(|p| p.attr[0] != 0) {\n            temp[0] = 1;\n        }\n",
+    ));
+    assert!(err.contains("add 'lot: &Lot'"), "{err}");
+}

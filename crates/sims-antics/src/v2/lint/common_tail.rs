@@ -19,6 +19,10 @@ impl FileLinter<'_> {
         let Some(bodies) = chain_branches(s) else {
             return;
         };
+        // A `match` with only a `_` arm is not a chain.
+        if bodies.len() < 2 {
+            return;
+        }
         let is_match = matches!(s, V2Stmt::Match { .. });
         // Each branch's last line, which every branch shares.
         let mut tail: Option<String> = None;
@@ -50,9 +54,10 @@ impl FileLinter<'_> {
                 return;
             }
             // The branch's `}` (`} else {` in a chain) closes on the next line.
-            if !self.source[to + 1..]
-                .lines()
-                .next()
+            if !self
+                .source
+                .get(to + 1..)
+                .and_then(|rest| rest.lines().next())
                 .is_some_and(|l| l.trim_start().starts_with('}'))
             {
                 return;

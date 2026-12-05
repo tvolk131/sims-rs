@@ -153,6 +153,8 @@ struct Walker<'a, 'e> {
     bound: BTreeSet<String>,
     out: Direct,
     inline_stack: Vec<String>,
+    /// The unit is an inherit tree: its bare `f(..)` may name a tree that takes `&self`.
+    inherit: bool,
 }
 
 impl<'a> Walker<'a, '_> {
@@ -164,6 +166,13 @@ impl<'a> Walker<'a, '_> {
         for s in list {
             self.stmt(s);
         }
+    }
+
+    /// `list` as a block of its own: what it binds goes out of scope after it.
+    fn block(&mut self, list: &[V2Stmt]) {
+        let saved = self.bound.clone();
+        self.stmts(list);
+        self.bound = saved;
     }
 
     fn stmt(&mut self, s: &V2Stmt) {
@@ -179,7 +188,7 @@ impl<'a> Walker<'a, '_> {
                 ..
             } => {
                 self.expr(init);
-                self.stmts(else_body);
+                self.block(else_body);
                 self.bound.insert(name.clone());
             }
             V2Stmt::IfLetSome {
@@ -190,9 +199,11 @@ impl<'a> Walker<'a, '_> {
                 ..
             } => {
                 self.expr(init);
+                let saved = self.bound.clone();
                 self.bound.insert(name.clone());
                 self.stmts(then_body);
-                self.stmts(else_body);
+                self.bound = saved;
+                self.block(else_body);
             }
             V2Stmt::Assign { target, value, .. } => {
                 self.place(target, true);
@@ -202,12 +213,12 @@ impl<'a> Walker<'a, '_> {
                 lock_expr, body, ..
             } => {
                 self.expr(lock_expr);
-                self.stmts(body);
+                self.block(body);
             }
-            V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => self.stmts(body),
+            V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => self.block(body),
             V2Stmt::While { cond, body, .. } => {
                 self.expr(cond);
-                self.stmts(body);
+                self.block(body);
             }
             V2Stmt::ForEach {
                 span,
@@ -218,10 +229,12 @@ impl<'a> Walker<'a, '_> {
                 ..
             } => {
                 self.iter(iter, *span);
+                let saved = self.bound.clone();
                 self.bound.insert(binding.clone());
                 self.stmts(body);
+                self.bound = saved;
                 if let Some(e) = else_body {
-                    self.stmts(e);
+                    self.block(e);
                 }
             }
             V2Stmt::If {
@@ -231,15 +244,15 @@ impl<'a> Walker<'a, '_> {
                 ..
             } => {
                 self.expr(cond);
-                self.stmts(then_body);
-                self.stmts(else_body);
+                self.block(then_body);
+                self.block(else_body);
             }
             V2Stmt::Match {
                 scrutinee, arms, ..
             } => {
                 self.expr(scrutinee);
                 for a in arms {
-                    self.stmts(&a.body);
+                    self.block(&a.body);
                 }
             }
             V2Stmt::Return { value, .. } => {
@@ -283,9 +296,22 @@ impl<'a> Walker<'a, '_> {
         if code.contains("global[") {
             n.note(Capability::World, true, span);
         }
-        let scope = |s: &str| {
-            code.contains(&format!("scope({s},")) || code.contains(&format!("scope({s} ,"))
-        };
+        // `scope(N, ..)` operands, whatever the spacing.
+        let scopes: Vec<u16> = code
+            .match_indices("scope")
+            .filter_map(|(at, w)| {
+                let rest = code[at + w.len()..].trim_start().strip_prefix('(')?;
+                let rest = rest.trim_start();
+                let digits =
+                    rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                let n: u16 = rest[..digits].parse().ok()?;
+                rest[digits..].trim_start().starts_with(',').then_some(n)
+            })
+            .collect();
+        let scope = |s: &str| s.parse::<u16>().is_ok_and(|n| scopes.contains(&n));
+        if scope("6") {
+            n.note(Capability::World, true, span);
+        }
         if scope("34") {
             n.note(Capability::Neighborhood, true, span);
         }
@@ -313,9 +339,9 @@ impl<'a> Walker<'a, '_> {
                 index: _,
                 span,
             } => match base.as_ref() {
-                V2Expr::Ident(_, n) if n == "global" && self.free(n) => {
-                    Some((Capability::World, *span))
-                }
+                // Lowering reads an engine global here even where a local is named
+                // `global` (`world.hour` is `global[N]`).
+                V2Expr::Ident(_, n) if n == "global" => Some((Capability::World, *span)),
                 other => self.root_cap(other),
             },
             V2Expr::Field { base, .. } => self.root_cap(base),
@@ -369,7 +395,22 @@ impl<'a> Walker<'a, '_> {
             V2Expr::Path(_, p) if p.len() == 2 && p[0] == "Self" => p[1].as_str(),
             _ => return None,
         };
-        self.env.trees.contains_key(name).then(|| name.to_owned())
+        let sig = self.env.trees.get(name)?;
+        // As lowering resolves it: outside an inherit tree, a bare call of a name that is
+        // both a tree taking `&self` and a `std::prelude` verb runs the verb.
+        if matches!(callee, V2Expr::Ident(..))
+            && !self.inherit
+            && sig.receiver != SelfReceiver::None
+            && self
+                .env
+                .lookup_fn(self.module, name, true)
+                .is_some_and(|(m, decl, local)| {
+                    !local && m == "std::prelude" && decl.receiver == SelfReceiver::None
+                })
+        {
+            return None;
+        }
+        Some(name.to_owned())
     }
 
     fn expr(&mut self, e: &V2Expr) {
@@ -413,10 +454,12 @@ impl<'a> Walker<'a, '_> {
                     self.expr(&a.value);
                 }
             }
-            V2Expr::Block { body, .. } => self.stmts(body),
+            V2Expr::Block { body, .. } => self.block(body),
             V2Expr::Closure { param, body, .. } => {
+                let saved = self.bound.clone();
                 self.bound.insert(param.clone());
                 self.stmts(body);
+                self.bound = saved;
             }
             V2Expr::Call {
                 span, callee, args, ..
@@ -447,35 +490,47 @@ impl<'a> Walker<'a, '_> {
         };
         match name {
             "random" => {}
-            "remove_object" | "make_new_character" => {
+            "remove_object" | "make_new_character" | "destroy_self" => {
                 self.out.needs.note(Capability::Lot, true, span);
                 self.runner_write(span);
+            }
+            // The object iterators: a search over the lot.
+            "objects_by_guid" | "objects_of" => {
+                self.out.needs.note(Capability::Lot, false, span);
             }
             "find_best_object" => {
                 self.out.needs.note(Capability::Lot, false, span);
                 self.runner_write(span);
             }
             _ => {
-                if self.inline_stack.iter().any(|n| n == name) || self.inline_stack.len() > 16 {
+                if !self.inline(name, span) {
                     self.runner_write(span);
-                    return;
-                }
-                match self.env.lookup_fn(self.module, name, true) {
-                    Some((_, decl, _)) => {
-                        self.inline_stack.push(name.to_owned());
-                        let saved = self.bound.clone();
-                        for p in &decl.params {
-                            self.bound.insert(p.name.clone());
-                        }
-                        let body = decl.body;
-                        self.stmts(&body);
-                        self.bound = saved;
-                        self.inline_stack.pop();
-                    }
-                    None => self.runner_write(span),
                 }
             }
         }
+    }
+
+    /// Walks the inline `fn` `name` in place, as lowering expands it; `false` when there is
+    /// none. A recursive (or too deep) expansion counts as a runner write.
+    fn inline(&mut self, name: &str, span: Span) -> bool {
+        if self.inline_stack.iter().any(|n| n == name) || self.inline_stack.len() > 16 {
+            self.runner_write(span);
+            return true;
+        }
+        let Some((_, decl, _)) = self.env.lookup_fn(self.module, name, true) else {
+            return false;
+        };
+        self.inline_stack.push(name.to_owned());
+        let saved = self.bound.clone();
+        // An inline body sees its own parameters, not the caller's locals.
+        for p in &decl.params {
+            self.bound.insert(p.name.clone());
+        }
+        let body = decl.body;
+        self.stmts(&body);
+        self.bound = saved;
+        self.inline_stack.pop();
+        true
     }
 
     fn method_call(
@@ -518,8 +573,18 @@ impl<'a> Walker<'a, '_> {
                 self.out.calls.push((format!("hook:{method}"), span));
                 return;
             }
+            // `self.helper(..)`: an inline `fn` taking `self`, expanded in place.
+            if !super::is_self_builtin_method(method) && self.inline(method, span) {
+                return;
+            }
         }
         match method {
+            // `obj.remove()` removes the object from the lot.
+            "remove" => {
+                self.expr(receiver);
+                self.out.needs.note(Capability::Lot, true, span);
+                self.runner_write(span);
+            }
             "set" | "clear" | "set_all" | "clear_all" | "set_bit" | "clear_bit" => {
                 self.place(receiver, true);
             }
@@ -539,10 +604,21 @@ impl<'a> Walker<'a, '_> {
 /// Whether `text` declares a context parameter (`lot: &Lot`, `me: &mut Actor`, `sim: &Sim`,
 /// ..): an incremental trial build, which does not run [`check_object`], then builds the
 /// whole object instead.
+/// It reads the tokens (any spacing, comments skipped); text that does not lex counts as
+/// declaring them.
 pub(crate) fn declares_contexts(text: &str) -> bool {
-    ["Actor", "Sim", "Lot", "World", "Neighborhood", "Advert"]
-        .iter()
-        .any(|ty| text.contains(&format!(": &{ty}")) || text.contains(&format!(": &mut {ty}")))
+    use crate::v2::lexer::{TokenKind as K, tokenize};
+    let Ok(tokens) = tokenize(text) else {
+        return true;
+    };
+    let ty = |k: Option<&K>| matches!(k, Some(K::Ident(t)) if t == "Sim" || Capability::from_type_name(t).is_some());
+    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+    (0..tokens.len()).any(|i| {
+        kind(i) == Some(&K::Colon)
+            && kind(i + 1) == Some(&K::Amp)
+            && (ty(kind(i + 2))
+                || (matches!(kind(i + 2), Some(K::Ident(m)) if m == "mut") && ty(kind(i + 3))))
+    })
 }
 
 /// The units of one object.
@@ -668,6 +744,7 @@ pub(super) fn check_object(
                     calls: Vec::new(),
                 },
                 inline_stack: Vec::new(),
+                inherit: matches!(u.runner, Runner::Inherit(_)),
             };
             match u.body {
                 UnitBody::Stmts(b) => w.stmts(b),
@@ -677,11 +754,14 @@ pub(super) fn check_object(
         })
         .collect();
     // Callable units by name, and a hook's signature (it has no `trees` entry).
-    let by_name: BTreeMap<&str, usize> = units
-        .iter()
-        .enumerate()
-        .filter_map(|(i, u)| u.name.as_deref().map(|n| (n, i)))
-        .collect();
+    // A hook may have several bodies (a template's and the object's own), and a call runs
+    // every one.
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, u) in units.iter().enumerate() {
+        if let Some(n) = u.name.as_deref() {
+            by_name.entry(n).or_default().push(i);
+        }
+    }
     let hook_sig = |u: &Unit<'_>| CallableSig {
         display: u.display.clone(),
         id: 0,
@@ -692,11 +772,16 @@ pub(super) fn check_object(
         frame_args: None,
         ctx: u.ctx.clone(),
     };
-    let sig_of = |name: &str| -> Option<CallableSig> {
+    // Each body a call of `name` runs: its signature and unit.
+    let callees_of = |name: &str| -> Vec<(CallableSig, Option<usize>)> {
+        let units_of = by_name.get(name).map(Vec::as_slice).unwrap_or_default();
         if let Some(s) = env.trees.get(name) {
-            return Some(s.clone());
+            return vec![(s.clone(), units_of.first().copied())];
         }
-        by_name.get(name).map(|&i| hook_sig(&units[i]))
+        units_of
+            .iter()
+            .map(|&i| (hook_sig(&units[i]), Some(i)))
+            .collect()
     };
     // To a fixed point: each unit's needs are its direct uses and its callees'.
     let mut needs: Vec<Needs> = direct.iter().map(|d| d.needs.clone()).collect();
@@ -705,11 +790,10 @@ pub(super) fn check_object(
         for (i, d) in direct.iter().enumerate() {
             let mut n = needs[i].clone();
             for (callee, span) in &d.calls {
-                let Some(sig) = sig_of(callee) else {
-                    continue;
-                };
-                let computed = by_name.get(callee.as_str()).map(|&j| &needs[j]);
-                n.absorb(&callee_needs(&sig, computed), *span);
+                for (sig, unit) in callees_of(callee) {
+                    let computed = unit.map(|j| &needs[j]);
+                    n.absorb(&callee_needs(&sig, computed), *span);
+                }
             }
             if n.read != needs[i].read || n.write != needs[i].write {
                 needs[i] = n;

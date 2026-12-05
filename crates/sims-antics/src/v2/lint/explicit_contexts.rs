@@ -15,6 +15,9 @@ struct Callee {
     sim: bool,
     /// The contexts its calls pass, in order (`Actor` passes the caller's runner).
     caps: Vec<Capability>,
+    /// It takes `&self` / `&mut self`: a bare `f(..)` names it only in an inherit tree (any
+    /// other tree's bare call is a `std::prelude` verb of that name, or an error).
+    receiver: bool,
 }
 
 /// The ambient contexts, in signature order.
@@ -51,8 +54,9 @@ impl FileLinter<'_> {
             .collect();
         let mut edits: Vec<TextEdit> = Vec::new();
         let mut callees: BTreeMap<&str, Callee> = BTreeMap::new();
-        // Each tree's or hook's token range, with the name its calls pass for the runner.
-        let mut bodies: Vec<(usize, usize, String)> = Vec::new();
+        // Each tree's or hook's token range, with the name its calls pass for the runner and
+        // whether it is an inherit tree.
+        let mut bodies: Vec<(usize, usize, String, bool)> = Vec::new();
         // A token among the object's members (a tree's `fn`, an `impl Object`'s `impl`).
         let mut anchor: Option<usize> = None;
         let mut changed = 0usize;
@@ -70,6 +74,7 @@ impl FileLinter<'_> {
                         rewrite.fn_at,
                         rewrite.end,
                         t.sim_binding.clone().unwrap_or_else(|| "me".to_owned()),
+                        t.inherit_context,
                     ));
                     if !rewrite.edits.is_empty() {
                         changed += 1;
@@ -81,6 +86,7 @@ impl FileLinter<'_> {
                             Callee {
                                 sim: t.sim_binding.is_some(),
                                 caps: rewrite.caps,
+                                receiver: t.receiver != crate::v2::ast::SelfReceiver::None,
                             },
                         );
                     }
@@ -97,7 +103,7 @@ impl FileLinter<'_> {
                         let Some(rewrite) = self.hook_contexts(b, read, write) else {
                             return;
                         };
-                        bodies.push((rewrite.fn_at, rewrite.end, "me".to_owned()));
+                        bodies.push((rewrite.fn_at, rewrite.end, "me".to_owned(), false));
                         if !rewrite.edits.is_empty() {
                             changed += 1;
                         }
@@ -127,6 +133,7 @@ impl FileLinter<'_> {
             if self.tokens.get(k + 1).map(|t| &t.kind) != Some(&K::LParen) {
                 continue;
             }
+            let body = bodies.iter().find(|(a, b, ..)| (*a..=*b).contains(&k));
             let prev = &self.tokens[k - 1].kind;
             let receiver_ok = match prev {
                 K::Ident(w) if w == "fn" => false,
@@ -134,15 +141,12 @@ impl FileLinter<'_> {
                     matches!(&self.tokens[k - 2].kind, K::Ident(w) if w == "self" || w == "stack_obj")
                 }
                 K::ColonColon => matches!(&self.tokens[k - 2].kind, K::Ident(w) if w == "Self"),
-                _ => true,
+                _ => !callee.receiver || body.is_some_and(|(.., inherit)| *inherit),
             };
             if !receiver_ok {
                 continue;
             }
-            let runner = bodies
-                .iter()
-                .find(|(a, b, _)| (*a..=*b).contains(&k))
-                .map_or("me", |(_, _, r)| r.as_str());
+            let runner = body.map_or("me", |(_, _, r, _)| r.as_str());
             let names: Vec<&str> = callee
                 .caps
                 .iter()

@@ -466,7 +466,11 @@ impl Parser {
                     "'&Sim' / '&mut Sim' is only the type of a tree's Sim parameter ('sim: &Sim')",
                 ));
             }
-            if let Some(cap) = Capability::from_type_name(ty) {
+            // `&mut Lot` stays a reference to a user type of that name, as in v2; `&Lot` (no
+            // `mut`, which v2 never took) can only be a misnamed context.
+            if after_amp == 0
+                && let Some(cap) = Capability::from_type_name(ty)
+            {
                 let (n, t) = (cap.param_name(), cap.type_name());
                 return Err(Error::at(
                     span,

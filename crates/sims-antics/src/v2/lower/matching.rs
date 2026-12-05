@@ -29,9 +29,10 @@ pub(super) fn pattern_alternatives(p: &MatchPattern) -> &[MatchPattern] {
 }
 
 /// The test of an alternative `lo..=hi` on `scrut` after the arms `prior`, when one compare
-/// suffices: a range pattern whose start is open (`..hi`), or whose values below are every one
-/// an earlier arm's (`5..10` after `..5`), tests its end as written (`< 10` / `<= 9`), which is
-/// the `if` ladder's test, and other alternatives as [`single_range_test`] does. A BCON entry's
+/// suffices. In a `match` with an open-start arm (`end` is then given), a range pattern whose
+/// start is open (`..hi`), or whose values below are every one an earlier arm's (`5..10`
+/// after `..5`), tests its end as written (`< 10` / `<= 9`), which is the `if` ladder's test;
+/// other alternatives, and every one of a v2 `match`, as [`single_range_test`] does. A BCON entry's
 /// arm reads its word at run time, so it covers nothing here.
 pub(super) fn range_test(
     scrut: &str,
@@ -44,8 +45,9 @@ pub(super) fn range_test(
         && (lo == i16::MIN || covers_below(prior, lo))
     {
         return Some(match end {
-            RangeEnd::Exclusive => format!("{scrut} < {}", i32::from(hi) + 1),
-            RangeEnd::Inclusive => format!("{scrut} <= {hi}"),
+            // `..32768` cannot be written `< 32768` (out of `i16`): it is `<= 32767`.
+            RangeEnd::Exclusive if hi < i16::MAX => format!("{scrut} < {}", i32::from(hi) + 1),
+            RangeEnd::Exclusive | RangeEnd::Inclusive => format!("{scrut} <= {hi}"),
         });
     }
     single_range_test(scrut, lo, hi)

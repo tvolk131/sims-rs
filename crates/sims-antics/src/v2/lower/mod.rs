@@ -1308,9 +1308,10 @@ struct MatchCase<'a> {
     /// itself: a BCON entry pattern (`Table::entry`) reads the table's word (`bcon[N]`), as
     /// `x == Table::entry` does.
     operands: Vec<Option<String>>,
-    /// Per alternative, a range pattern's end as written (`..hi` / `..=hi`): where the arms
-    /// before it cover every value below it, its test is that one compare (`< hi` / `<= hi`),
-    /// as the `if` ladder it stands for tests.
+    /// Per alternative, a range pattern's end as written (`..hi` / `..=hi`), in a `match` with
+    /// an open-start range arm (`None` in a v2 `match`): where the arms before it cover every
+    /// value below it, its test is that one compare (`< hi` / `<= hi`), as the `if` ladder it
+    /// stands for tests.
     ends: Vec<Option<RangeEnd>>,
     body: ArmBody<'a>,
 }

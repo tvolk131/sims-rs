@@ -1077,9 +1077,11 @@ pub enum MatchPattern {
     Int(Span, i16),
     Path(Span, Vec<String>),
     /// `lo..hi` / `lo..=hi` / `..hi` / `..=hi` on an `i16` scrutinee, stored inclusive
-    /// (`lo..=hi`; an open start is `i16::MIN`), with the end as written: `..hi` tests
-    /// `< hi` and `..=hi` tests `<= hi`, as the `if` ladder it stands for does.
-    Range(Span, i16, i16, RangeEnd),
+    /// (`lo..=hi`; an open start is `i16::MIN`), with the end as written and whether the
+    /// start is open (`..hi`, v3). In a `match` with an open-start arm, a range whose lower
+    /// values the arms before it cover tests only its end (`< hi` / `<= hi`), as the `if`
+    /// ladder it stands for does; a v2 `match` (no open start) keeps its tests.
+    Range(Span, i16, i16, RangeEnd, bool),
     /// `A | B | ..`: matches when any alternative does. Flat (no nested `Or`), at least two
     /// alternatives, none of them `_`.
     Or(Span, Vec<MatchPattern>),

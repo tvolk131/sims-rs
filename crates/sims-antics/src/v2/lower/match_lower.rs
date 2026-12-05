@@ -309,6 +309,12 @@ impl<'a> TreeLowerer<'a> {
         let mut alts_scratch: Vec<(i16, i16)> = Vec::new();
         let mut operands_scratch: Vec<Option<String>> = Vec::new();
         let mut ends_scratch: Vec<Option<RangeEnd>> = Vec::new();
+        // Only a v3 `match` (one with an open-start range arm) tests a range by its end alone.
+        let ladder = arms.iter().any(|&(_, p, _)| {
+            pattern_alternatives(p)
+                .iter()
+                .any(|a| matches!(a, MatchPattern::Range(.., true)))
+        });
 
         for &(arm_span, pattern, body) in arms {
             if wildcard.is_some() {
@@ -330,7 +336,7 @@ impl<'a> TreeLowerer<'a> {
                 alts_scratch.push(range);
                 operands_scratch.push(operand);
                 ends_scratch.push(match alt {
-                    MatchPattern::Range(.., end) => Some(*end),
+                    MatchPattern::Range(.., end, _) if ladder => Some(*end),
                     _ => None,
                 });
             }
@@ -540,7 +546,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok((*v, *v))
             }
-            MatchPattern::Range(pspan, lo, hi, _) => {
+            MatchPattern::Range(pspan, lo, hi, ..) => {
                 if *val_ty != ValueType::I16 {
                     return Err(Error::at(
                         *pspan,

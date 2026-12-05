@@ -81,8 +81,8 @@ fn a_tree_only_object_trees_call_is_an_object_tree() {
         &object(OBJECT_CALLER),
         &[true],
         &[
-            "fn tally(&mut self) -> bool",
-            "self.tally()",
+            "fn tally(&mut self, lot: &mut Lot) -> bool",
+            "self.tally(lot)",
             "destroy_self();",
         ],
         &["(me: &", "sim: &"],
@@ -98,7 +98,10 @@ fn a_dead_call_does_not_count_as_a_caller() {
     lifts_in(
         &object(&format!("{OBJECT_CALLER}{dead}")),
         &[true],
-        &["fn tally(&mut self) -> bool", "self.tally()"],
+        &[
+            "fn tally(&mut self, lot: &mut Lot) -> bool",
+            "self.tally(lot)",
+        ],
         &["(me: &", "fn tally(&mut self, sim: &"],
     );
 }
@@ -121,7 +124,7 @@ fn an_indexed_trees_unreached_call_counts_as_a_caller() {
         report.trees
     );
     assert!(
-        lifted.contains("fn tally(&mut self, sim: &mut Sim) -> bool"),
+        lifted.contains("fn tally(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool"),
         "{lifted}"
     );
 }
@@ -134,8 +137,8 @@ fn a_tree_only_sim_trees_call_is_a_sim_tree() {
         &object(SIM_CALLER),
         &[true],
         &[
-            "fn mark(&self, sim: &mut Sim) -> bool",
-            "self.mark(sim)",
+            "fn mark(&self, sim: &mut Sim, lot: &mut Lot) -> bool",
+            "self.mark(sim, lot)",
             "sim.remove();",
         ],
         &["(me: &"],
@@ -150,13 +153,13 @@ fn strict_mode_writes_the_callee_in_its_operands_context() {
     for (src, callee, not) in [
         (
             OBJECT_CALLER,
-            "fn tally(&mut self, sim: &mut Sim) -> bool",
-            "fn tally(&mut self) -> bool",
+            "fn tally(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool",
+            "fn tally(&mut self, lot: &mut Lot) -> bool",
         ),
         (
             SIM_CALLER,
-            "fn mark(&mut self) -> bool",
-            "fn mark(&self, sim: &mut Sim) -> bool",
+            "fn mark(&mut self, lot: &mut Lot) -> bool",
+            "fn mark(&self, sim: &mut Sim, lot: &mut Lot) -> bool",
         ),
     ] {
         let report = lift(&object(src), false);
@@ -211,7 +214,10 @@ fn a_mixed_call_cycle_and_its_callee_keep_their_operands_contexts() {
         "{:?}\n{lifted}",
         report.trees
     );
-    assert!(lifted.contains("fn leaf(&mut self) -> bool"), "{lifted}");
+    assert!(
+        lifted.contains("fn leaf(&mut self, lot: &mut Lot) -> bool"),
+        "{lifted}"
+    );
     assert!(!lifted.contains("fn leaf(&mut self, sim: &"), "{lifted}");
 }
 
