@@ -65,22 +65,41 @@ pub(super) fn cmd_migrate(args: &[OsString]) -> Result<(), CliError> {
                 )
                 .into());
             }
-            let files = sims_antics::v2::cutover::migrate_dir(path, dry_run)
-                .map_err(|e| format!("{shown}: {e}"))?;
-            for f in files.iter().filter(|f| f.changed) {
-                changed += 1;
-                out.writeln_str(&sanitize_path_display(&f.path))?;
+            let files = match sims_antics::v2::cutover::migrate_dir(path, dry_run) {
+                Ok(files) => files,
+                Err(e) => return Err(cannot_migrate(&shown, &e.to_string())),
+            };
+            for f in &files {
+                if f.changed {
+                    changed += 1;
+                    out.writeln_str(&sanitize_path_display(&f.path))?;
+                } else if let Some(why) = &f.kept_back {
+                    eprintln!(
+                        "note: {} is left as it is: {why}",
+                        sanitize_path_display(&f.path)
+                    );
+                }
             }
             continue;
+        }
+        // A symlink is not followed (as `fmt` does not).
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| format!("failed to inspect {shown}: {e}"))?;
+        if !meta.file_type().is_file() {
+            return Err(
+                format!("{shown}: not a regular file (migrate does not follow a symlink)").into(),
+            );
         }
         let source =
             std::fs::read_to_string(path).map_err(|e| format!("failed to read {shown}: {e}"))?;
         let name = path
             .file_name()
             .map_or_else(|| shown.clone(), |n| n.to_string_lossy().into_owned());
-        if let Some(after) = sims_antics::v2::cutover::migrate_file(&name, &source)
-            .map_err(|e| format!("{shown}: {e}"))?
-        {
+        let migrated = match sims_antics::v2::cutover::migrate_file(&name, &source) {
+            Ok(m) => m,
+            Err(e) => return Err(cannot_migrate(&shown, &e.to_string())),
+        };
+        if let Some(after) = migrated {
             changed += 1;
             out.writeln_str(&shown)?;
             if !dry_run {
@@ -92,6 +111,13 @@ pub(super) fn cmd_migrate(args: &[OsString]) -> Result<(), CliError> {
         return Err(CliError::Exit(1));
     }
     Ok(())
+}
+
+/// `migrate`'s refusal: a pack or file it cannot migrate exits 2 (a dry run's 1 is "it would
+/// change files").
+fn cannot_migrate(shown: &str, why: &str) -> CliError {
+    eprintln!("error: {shown}: {why}");
+    CliError::Exit(2)
 }
 
 pub(super) fn cmd_fmt(args: &[OsString]) -> Result<(), CliError> {

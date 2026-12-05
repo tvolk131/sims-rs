@@ -1435,6 +1435,9 @@ impl AnimContinueCursor {
         ),
         "reading x after Anim::play(&mut x) must warn"
     );
+    // The two-argument handler has no v3.0 spelling; the lift's lints read it in the legacy
+    // scope.
+    let legacy = sims_antics::v2::legacy_syntax_scope();
     assert!(
         lint_has_uninit(
             "",
@@ -1442,6 +1445,7 @@ impl AnimContinueCursor {
         ),
         "reading x after Anim::play_events(&mut x, ..) must warn"
     );
+    drop(legacy);
 }
 
 #[test]

@@ -2613,6 +2613,16 @@ fn check_menu_ids(entries: &[MenuIdEntry<'_>]) -> Result<()> {
                 ),
             ));
         };
+        // The labels' string table holds `id + 1` strings, and counts them in a u16.
+        if id == u16::MAX {
+            return Err(Error::at(
+                mspan,
+                format!(
+                    "'menu_id = {id}' is out of range: a menu ID is at most {}",
+                    u16::MAX - 1
+                ),
+            ));
+        }
         if let Some(other) = labels.insert(id, label)
             && other != *label
         {

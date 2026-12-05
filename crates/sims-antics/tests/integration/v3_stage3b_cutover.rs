@@ -549,9 +549,13 @@ fn migrate_dir_rewrites_a_pack_to_the_same_bytes_or_puts_it_back() {
     let err = migrate_dir(&dir, false).expect_err("no lot context");
     assert!(
         err.to_string().contains("the migrated pack does not build")
-            && err.to_string().contains("every file was put back"),
+            && err.to_string().contains("no file was written"),
         "{err}"
     );
+    assert_eq!(relay(&dir), lot);
+    // A dry run builds the rewrite too, and refuses it the same way.
+    let err = migrate_dir(&dir, true).expect_err("dry run, no lot context");
+    assert!(err.to_string().contains("add 'lot: &Lot'"), "{err}");
     assert_eq!(relay(&dir), lot);
 }
 
@@ -654,4 +658,273 @@ fn the_lift_joins_the_guards_a_quarantined_guard_leaves() {
         let read = lift_source(&src, behavioral);
         assert!(read.contains(" || "), "{read}");
     }
+}
+
+// --- review fixes ----------------------------------------------------------------------------
+
+/// A scratch pack whose build reads the object `relay`, holding `files` (path, text).
+fn scratch_pack_files(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = scratch_pack(name, "");
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    dir
+}
+
+fn read(dir: &std::path::Path, path: &str) -> String {
+    std::fs::read_to_string(dir.join(path)).expect("read")
+}
+
+/// Two objects in one file, each with a tree `ready`: `SynthA`'s is an inherit tree,
+/// `SynthB`'s an ordinary method its own tree calls.
+const TWO_READIES: &str = "#[derive(Default)]\nstruct SynthA {\n    n: i16,\n}\n\nimpl Object for SynthA {\n    const NAME: &str = \"Synth A\";\n    const GUID: u32 = 0x7E38_0400;\n}\n\nimpl SynthA {\n    #[bhav(id = 4096, context = inherit)]\n    fn ready() -> bool {\n        true\n    }\n\n    #[bhav(id = 4097)]\n    fn main(&mut self, sim: &mut Sim) {\n        let _ = ready();\n    }\n}\n\n#[derive(Default)]\nstruct SynthB {\n    n: i16,\n}\n\nimpl Object for SynthB {\n    const NAME: &str = \"Synth B\";\n    const GUID: u32 = 0x7E38_0401;\n}\n\nimpl SynthB {\n    #[bhav(id = 4096)]\n    fn ready(&mut self) -> bool {\n        self.n = 1;\n        true\n    }\n\n    #[bhav(id = 4097)]\n    fn main(&mut self) {\n        let _ = self.ready();\n    }\n}\n";
+
+/// An inherit tree's calls are rewritten only where they call it: in the type that declares
+/// it (or, for a trait's, a type that implements the trait), not a same-named method of
+/// another type.
+#[test]
+fn an_inherit_trees_calls_are_rewritten_only_in_its_own_type() {
+    use sims_antics::v2::cutover::{migrate_file, migrate_text};
+    let out = migrate_text(TWO_READIES).expect("migrate");
+    assert!(out.contains("fn ready(me: &mut Actor) -> bool"), "{out}");
+    assert!(out.contains("let _ = ready(sim);"), "{out}");
+    assert!(out.contains("let _ = self.ready();"), "{out}");
+    assert!(!out.contains("ready(me)"), "{out}");
+    let kept = migrate_file("two.antics", TWO_READIES)
+        .expect("builds the same bytes")
+        .expect("changed");
+    assert_eq!(kept, out);
+}
+
+/// An inherit tree a template declares in one file is called with its runner from an object
+/// in another.
+#[test]
+fn migrate_dir_passes_the_runner_to_an_inherit_tree_of_another_file() {
+    use sims_antics::v2::cutover::migrate_dir;
+    let relay = "use crate::templates::t::SynthT;\n\nobject \"Synth Relay\" from SynthT {\n    guid: 0x7E36_0031;\n    price: 10;\n    state mood: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {\n        let _ = ready();\n        self.mood = 1;\n    }\n}\n";
+    let template = "pub template SynthT {\n    #[bhav(id = 4400, context = inherit)]\n    fn ready() -> bool {\n        true\n    }\n}\n";
+    let dir = scratch_pack_files(
+        "cross-file",
+        &[
+            ("objects/relay.antics", relay),
+            ("templates/t.antics", template),
+        ],
+    );
+    let before = {
+        let _legacy = legacy_syntax_scope();
+        sims_antics::compile_pack_dir(&dir)
+            .expect("legacy pack")
+            .far_bytes
+    };
+    let done = migrate_dir(&dir, false).expect("migrate");
+    assert_eq!(done.iter().filter(|f| f.changed).count(), 2);
+    assert!(read(&dir, "objects/relay.antics").contains("let _ = ready(sim);"));
+    assert!(read(&dir, "templates/t.antics").contains("fn ready(me: &mut Actor) -> bool"));
+    assert!(
+        sims_antics::compile_pack_dir(&dir)
+            .expect("v3 pack")
+            .far_bytes
+            == before,
+        "archive bytes differ"
+    );
+}
+
+/// A file the pack's build does not read is rewritten only when it builds on its own to the
+/// same bytes; otherwise it is left as it is, and says why.
+#[test]
+fn migrate_dir_keeps_back_a_file_the_build_does_not_read() {
+    use sims_antics::v2::cutover::migrate_dir;
+    // Its v3.0 form needs a context `migrate` does not add.
+    let stranded = LEGACY_RELAY.replace(
+        "        let _ = ready();\n",
+        "        let _ = SetToNext::part().step(&mut stack_obj);\n",
+    );
+    let dir = scratch_pack_files(
+        "unread",
+        &[
+            ("objects/relay.antics", LEGACY_RELAY),
+            ("extras/two.antics", TWO_READIES),
+            ("extras/stranded.antics", &stranded),
+        ],
+    );
+    let done = migrate_dir(&dir, false).expect("migrate");
+    let file = |name: &str| {
+        done.iter()
+            .find(|f| f.path.ends_with(name))
+            .expect("listed")
+            .clone()
+    };
+    assert!(file("relay.antics").changed);
+    assert!(file("two.antics").changed);
+    let stranded_file = file("stranded.antics");
+    assert!(!stranded_file.changed);
+    assert!(
+        stranded_file
+            .kept_back
+            .as_deref()
+            .is_some_and(|w| w.contains("does not read it")),
+        "{stranded_file:?}"
+    );
+    assert_eq!(read(&dir, "extras/stranded.antics"), stranded);
+    assert!(read(&dir, "extras/two.antics").contains("let _ = self.ready();"));
+}
+
+/// No file is written unless every file can be: a target that cannot be written stops the
+/// migration before the first write.
+#[cfg(unix)]
+#[test]
+fn migrate_dir_writes_nothing_when_a_file_cannot_be_written() {
+    use sims_antics::v2::cutover::migrate_dir;
+    use std::os::unix::fs::PermissionsExt;
+    let template = "pub template SynthT {\n    #[bhav(id = 4400, context = inherit)]\n    fn ready() -> bool {\n        true\n    }\n}\n";
+    let relay = "use crate::templates::t::SynthT;\n\nobject \"Synth Relay\" from SynthT {\n    guid: 0x7E36_0031;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {\n        let _ = ready();\n    }\n}\n";
+    let dir = scratch_pack_files(
+        "readonly",
+        &[
+            ("objects/relay.antics", relay),
+            ("templates/t.antics", template),
+        ],
+    );
+    let locked = dir.join("templates/t.antics");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+    let err = migrate_dir(&dir, false).expect_err("read-only file");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert!(err.to_string().contains("no file was written"), "{err}");
+    assert_eq!(read(&dir, "objects/relay.antics"), relay);
+    assert_eq!(read(&dir, "templates/t.antics"), template);
+}
+
+/// A guard's Sim is `&Sim` only when the guard reads its fields and makes no call; a guard
+/// that passes it on, or calls anything (`can_afford(..)` runs on it), takes `&mut Sim`.
+#[test]
+fn a_guards_sim_is_mut_when_the_guard_may_change_it() {
+    use sims_antics::v2::cutover::migrate_file;
+    let guard = |test: &str| {
+        format!(
+            "object \"Synth Relay\" {{\n    guid: 0x7E36_0031;\n    price: 10;\n    state mood: i16 = 0;\n\n    fn hungry(&self, sim: Sim) -> bool {{\n        sim.motive.hunger < 50\n    }}\n\n    interaction \"Eat\" {{\n        autonomy: 30,\n        guard(&self, sim) => {test},\n        run(&mut self, sim) {{\n            self.mood = 1;\n        }}\n    }}\n}}\n"
+        )
+    };
+    for (test, want) in [
+        ("sim.motive.hunger < 50", "sim: &Sim"),
+        ("self.hungry(sim)", "sim: &mut Sim"),
+        ("sim.motive.hunger < 50 && can_afford(5)", "sim: &mut Sim"),
+    ] {
+        let out = migrate_file("g.antics", &guard(test))
+            .expect("builds the same bytes")
+            .expect("changed");
+        let at = out.find("fn can_eat").expect("the guard");
+        assert!(out[at..].contains(want), "{test}: {out}");
+    }
+}
+
+/// `.play_events(|event| ..)` is refused where it is read: `fmt`, and a `check` of a helper
+/// no tree inlines or a trait no type implements.
+#[test]
+fn play_events_is_refused_where_it_is_parsed() {
+    let helper = "#[derive(Default)]\nstruct SynthProbe {\n    n: i16,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0322;\n}\n\nimpl SynthProbe {\n    fn helper(&mut self) {\n        Anim::new(3).play_events(|event| {\n            self.n += event;\n        });\n    }\n\n    #[bhav(id = 4096)]\n    fn main(&mut self) {\n        self.n = 1;\n    }\n}\n";
+    expect_err(helper, "v3.0 retired 'Anim::...play_events");
+    let err = sims_antics::v2::format_v2_source(helper).expect_err("fmt");
+    assert!(
+        err.to_string()
+            .contains("v3.0 retired 'Anim::...play_events"),
+        "{err}"
+    );
+    let in_trait = "trait SynthT: Object {\n    #[bhav(id = 4200)]\n    fn tick(&mut self) {\n        Anim::new(3).play_events(|event| {\n            self.n += event;\n        });\n    }\n}\n\n#[derive(Default)]\nstruct SynthProbe {\n    n: i16,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0322;\n}\n\nimpl SynthProbe {\n    #[bhav(id = 4096)]\n    fn main(&mut self) {\n        self.n = 1;\n    }\n}\n";
+    expect_err(in_trait, "v3.0 retired 'Anim::...play_events");
+    // An iterator combinator's closure is not a handler.
+    let _legacy = legacy_syntax_scope();
+    assert!(sims_antics::v2::format_v2_source(helper).is_ok());
+}
+
+/// Only a statement that is the `play_events` call becomes a loop: one inside a match arm or
+/// before a `?` keeps its spelling (and the file still parses).
+#[test]
+fn play_events_inside_another_expression_keeps_its_spelling() {
+    use sims_antics::v2::cutover::migrate_text;
+    let arm = "object \"S\" {\n    guid: 0x7E36_0031;\n    state n: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        match self.n {\n            1 => Anim::new(6).play_events(|e| {\n                self.n = e;\n            }),\n            _ => {}\n        }\n        true\n    }\n}\n";
+    let out = migrate_text(arm).expect("migrate");
+    assert!(out.contains("1 => Anim::new(6).play_events(|e| {"), "{out}");
+    assert!(!out.contains("for e in"), "{out}");
+    let _legacy = legacy_syntax_scope();
+    assert!(sims_antics::v2::format_v2_source(&out).is_ok(), "{out}");
+}
+
+/// `lint --fix --v3` builds its rewrite as a user build reads it: a file whose v3.0 item
+/// form keeps a retired form, or needs a context, is left as it is.
+#[test]
+fn lint_fix_v3_writes_only_a_file_a_v3_build_accepts() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("stage3b-lint-v3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let body = |stmt: &str| {
+        format!(
+            "object \"Synth Relay\" {{\n    guid: 0x7E36_0031;\n    price: 10;\n    state mood: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        {stmt}\n    }}\n}}\n"
+        )
+    };
+    for (name, src) in [
+        (
+            "handler.antics",
+            body(
+                "Anim::new(3).play_events(|event| {\n            self.mood += event;\n        });",
+            ),
+        ),
+        (
+            "lot.antics",
+            body("let _ = SetToNext::part().step(&mut stack_obj);\n        self.mood = 1;"),
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, &src).expect("write");
+        let run = cli(
+            &[
+                "lint",
+                "--fix",
+                "--v3",
+                "--allow-raw-registers",
+                path.to_str().expect("utf-8"),
+            ],
+            None,
+        );
+        assert!(run.status.success(), "{name}: {run:?}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), src, "{name}");
+        assert!(
+            String::from_utf8_lossy(&run.stdout).contains("is not written in its v3.0 form")
+                || String::from_utf8_lossy(&run.stderr).contains("is not written in its v3.0 form"),
+            "{name}: {run:?}"
+        );
+    }
+}
+
+/// `migrate` does not follow a symlink to a file, and a pack or file it cannot migrate exits
+/// 2 (a dry run's 1 means it would change files).
+#[cfg(unix)]
+#[test]
+fn the_cli_migrate_refuses_symlinks_and_exits_2_when_it_cannot_migrate() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("stage3b-symlink-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("work")).expect("mkdir");
+    let real = dir.join("real.antics");
+    std::fs::write(&real, LEGACY_RELAY).expect("write");
+    let link = dir.join("work/link.antics");
+    if std::fs::symlink_metadata(&link).is_err() {
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+    }
+    let run = cli(&["migrate", link.to_str().expect("utf-8")], None);
+    assert!(!run.status.success(), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("does not follow a symlink"));
+    assert_eq!(std::fs::read_to_string(&real).expect("read"), LEGACY_RELAY);
+    let lot = LEGACY_RELAY.replace(
+        "        let _ = ready();\n",
+        "        let _ = SetToNext::part().step(&mut stack_obj);\n",
+    );
+    let stranded = scratch_pack("cli-exit", &lot);
+    for args in [vec!["migrate", "--dry-run"], vec!["migrate"]] {
+        let mut args = args;
+        args.push(stranded.to_str().expect("utf-8"));
+        let run = cli(&args, None);
+        assert_eq!(run.status.code(), Some(2), "{args:?}: {run:?}");
+    }
+    assert_eq!(read(&stranded, "objects/relay.antics"), lot);
 }

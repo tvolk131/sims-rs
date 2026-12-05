@@ -1100,6 +1100,12 @@ fn menu_ids_place_labels_and_are_all_or_none() {
         &src(", menu_id = 2", ", menu_id = 2"),
         "names the label 'Push' already",
     );
+    // The labels' table counts `id + 1` strings in a u16: the last ID is refused at its key.
+    expect_err(
+        &src(", menu_id = 65535", ", menu_id = 1"),
+        "'menu_id = 65535' is out of range: a menu ID is at most 65534",
+    );
+    assert!(!compile_bytes(&src(", menu_id = 65534", ", menu_id = 1")).is_empty());
 }
 
 /// A raw block's names are the raw block's: a const of the file is not renamed onto a name a

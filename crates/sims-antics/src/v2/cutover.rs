@@ -12,93 +12,202 @@ use crate::v2::fmt::{RangeTok, scan_ranges};
 use crate::v2::{
     LegacySyntaxGuard, compile_expanded_v2_object, compile_v2_pack_dir, expand_v2_source_to_objects,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// What [`migrate_dir`] did to one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigratedFile {
     pub path: PathBuf,
-    /// Whether its text changed.
+    /// Whether its text changed (or, in a dry run, would change).
     pub changed: bool,
+    /// Why a file whose v3.0 spelling differs was left as it is: the pack's build does not
+    /// read it, and on its own it builds no object or other bytes.
+    pub kept_back: Option<String>,
 }
 
 /// The v3.0 spelling of a set of files that see each other's items (a pack's sources): the
-/// v2 items' migration, then [`cutover_text`] on each file. The caller checks the bytes.
+/// v2 items' migration, then [`cutover_text`] on each file, with the inherit trees of every
+/// file in view. The caller checks the bytes.
 pub fn migrate_v3_cutover(sources: &[&str]) -> Result<Vec<String>> {
     // The sources are read in the forms v3.0 retired.
     let _legacy = LegacySyntaxGuard::set(true);
     let items = super::migrate::migrate_v3_sources(sources, sources.len() == 1)?;
-    items.iter().map(|s| cutover_text(s)).collect()
+    let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+    cutover_texts(&refs)
 }
 
-/// Migrates the pack at `dir` (a directory with a `pack.toml`) in place: every `.antics` file
-/// under it is rewritten in its v3.0 form, and the pack is built before and after; when any
-/// object, the archive or the sound bank comes out different, every file is put back and the
-/// migration fails. With `dry_run` no file is written (the check builds the rewrite from a
-/// copy of the sources in memory only as far as each file can be built on its own).
+/// Migrates the pack at `dir` (a directory with a `pack.toml`): every `.antics` file under it
+/// is rewritten in its v3.0 form. The rewrite is built from memory and compared with the
+/// pack's build before any file is written: when any object, the archive or the sound bank
+/// comes out different, or the rewrite does not build, the migration fails and no file is
+/// written. A file the pack's build does not read is rewritten only when, built on its own
+/// (under the pack's resolver), it builds objects and the same bytes; otherwise it is left as
+/// it is ([`MigratedFile::kept_back`]). With `dry_run` the same checks run and no file is
+/// written.
 pub fn migrate_dir(dir: &Path, dry_run: bool) -> Result<Vec<MigratedFile>> {
+    use super::loader::{SourceOverlay, SourceOverlayGuard};
+    use std::sync::{Arc, Mutex, PoisonError};
+
     let files = super::fmt::collect_antics_files(&[dir.to_path_buf()])?;
+    let mut canon = Vec::with_capacity(files.len());
     let mut originals = Vec::with_capacity(files.len());
     for f in &files {
-        let text = std::fs::read_to_string(f)
-            .map_err(|e| Error::new(format!("failed to read {}: {e}", f.display())))?;
-        originals.push(text);
+        canon.push(
+            std::fs::canonicalize(f)
+                .map_err(|e| Error::new(format!("failed to resolve {}: {e}", f.display())))?,
+        );
+        originals.push(read_regular_text(f)?);
     }
     let v2: Vec<usize> = (0..files.len())
         .filter(|&i| super::is_v2_source(&originals[i]))
         .collect();
     let sources: Vec<&str> = v2.iter().map(|&i| originals[i].as_str()).collect();
     let migrated = migrate_v3_cutover(&sources)?;
-    let out: Vec<MigratedFile> = v2
+    let mut out: Vec<MigratedFile> = v2
         .iter()
         .zip(&migrated)
         .map(|(&i, after)| MigratedFile {
             path: files[i].clone(),
             changed: *after != originals[i],
+            kept_back: None,
         })
         .collect();
-    if dry_run || out.iter().all(|m| !m.changed) {
+    if out.iter().all(|m| !m.changed) {
         return Ok(out);
     }
+    let overlay = |texts: BTreeMap<PathBuf, String>| {
+        Arc::new(Mutex::new(SourceOverlay {
+            texts,
+            read: Default::default(),
+        }))
+    };
+    // The pack as it is (and the files its build reads).
+    let as_is = overlay(BTreeMap::new());
     let before = {
         let _legacy = LegacySyntaxGuard::set(true);
+        let _overlay = SourceOverlayGuard::set(Some(as_is.clone()));
         compile_v2_pack_dir(dir)?
     };
-    let write_all = |texts: &mut dyn Iterator<Item = (&PathBuf, &str)>| -> Result<()> {
-        for (path, text) in texts {
-            std::fs::write(path, text)
-                .map_err(|e| Error::new(format!("failed to write {}: {e}", path.display())))?;
+    let read = std::mem::take(&mut as_is.lock().unwrap_or_else(PoisonError::into_inner).read);
+    let mut texts: BTreeMap<PathBuf, String> = out
+        .iter()
+        .zip(v2.iter().zip(&migrated))
+        .filter(|(m, _)| m.changed)
+        .map(|(_, (&i, after))| (canon[i].clone(), after.clone()))
+        .collect();
+    // A file the build does not read: kept when it builds on its own to the same bytes.
+    let config = super::PackResolverConfig::from_pack_dir(dir)?;
+    for (m, (&i, after)) in out.iter_mut().zip(v2.iter().zip(&migrated)) {
+        if !m.changed || read.contains(&canon[i]) {
+            continue;
         }
-        Ok(())
-    };
-    write_all(
-        &mut out
-            .iter()
-            .zip(&migrated)
-            .filter(|(m, _)| m.changed)
-            .map(|(m, t)| (&m.path, t.as_str())),
-    )?;
-    let restore = |why: String| -> Error {
-        let back = write_all(
-            &mut out
-                .iter()
-                .zip(&v2)
-                .filter(|(m, _)| m.changed)
-                .map(|(m, &i)| (&m.path, originals[i].as_str())),
-        );
-        match back {
-            Ok(()) => Error::new(format!("{why}; every file was put back")),
-            Err(e) => Error::new(format!("{why}; putting the files back failed: {e}")),
+        let name = files[i].display().to_string();
+        let alone_before = {
+            let _legacy = LegacySyntaxGuard::set(true);
+            build_file_with(&name, &originals[i], &config)
+        };
+        let alone_after = {
+            let _overlay = SourceOverlayGuard::set(Some(overlay(texts.clone())));
+            build_file_with(&name, after, &config)
+        };
+        let why = match (alone_before, alone_after) {
+            (Ok(a), Ok(b)) if a.is_empty() && b.is_empty() => {
+                Some("the pack's build does not read it, and it builds no object of its own")
+            }
+            (Ok(a), Ok(b)) if same_objects(&a, &b) => None,
+            (Ok(_), Ok(_)) => Some(
+                "the pack's build does not read it, and on its own its v3.0 form builds other bytes",
+            ),
+            (Err(_), _) => {
+                Some("the pack's build does not read it, and it does not build on its own")
+            }
+            (Ok(_), Err(_)) => Some(
+                "the pack's build does not read it, and on its own its v3.0 form does not build",
+            ),
+        };
+        if let Some(why) = why {
+            m.changed = false;
+            m.kept_back = Some(why.to_owned());
+            texts.remove(&canon[i]);
         }
-    };
-    let after = match compile_v2_pack_dir(dir) {
-        Ok(p) => p,
-        Err(e) => return Err(restore(format!("the migrated pack does not build: {e}"))),
+    }
+    // The rewrite, built from memory as a user build reads it.
+    let after = {
+        let _legacy = LegacySyntaxGuard::set(false);
+        let _overlay = SourceOverlayGuard::set(Some(overlay(texts.clone())));
+        compile_v2_pack_dir(dir).map_err(|e| {
+            Error::new(format!(
+                "the migrated pack does not build: {e}; no file was written"
+            ))
+        })?
     };
     if let Some(why) = pack_difference(&before, &after) {
-        return Err(restore(why));
+        return Err(Error::new(format!("{why}; no file was written")));
+    }
+    if dry_run {
+        return Ok(out);
+    }
+    // Every target is still the text read, and writable, before the first write.
+    for (m, &i) in out.iter().zip(&v2).filter(|(m, _)| m.changed) {
+        if read_regular_text(&m.path)? != originals[i] {
+            return Err(Error::new(format!(
+                "{} changed while it was migrated; no file was written",
+                m.path.display()
+            )));
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&m.path)
+            .map_err(|e| {
+                Error::new(format!(
+                    "cannot write {}: {e}; no file was written",
+                    m.path.display()
+                ))
+            })?;
+    }
+    let mut written: Vec<usize> = Vec::new();
+    for (m, &i) in out.iter().zip(&v2).filter(|(m, _)| m.changed) {
+        let text = &texts[&canon[i]];
+        if let Err(e) = std::fs::write(&m.path, text) {
+            let mut why = format!("failed to write {}: {e}", m.path.display());
+            for &w in &written {
+                if let Err(e) = std::fs::write(&files[w], &originals[w]) {
+                    why.push_str(&format!(
+                        "; putting {} back failed: {e}",
+                        files[w].display()
+                    ));
+                    return Err(Error::new(why));
+                }
+            }
+            why.push_str("; every file written was put back");
+            return Err(Error::new(why));
+        }
+        written.push(i);
     }
     Ok(out)
+}
+
+/// The text of the regular file at `path` (not a symlink).
+fn read_regular_text(path: &Path) -> Result<String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| Error::new(format!("failed to stat {}: {e}", path.display())))?;
+    if !meta.file_type().is_file() {
+        return Err(Error::new(format!(
+            "{} is not a regular file (a symlink is not followed)",
+            path.display()
+        )));
+    }
+    std::fs::read_to_string(path)
+        .map_err(|e| Error::new(format!("failed to read {}: {e}", path.display())))
+}
+
+/// Whether two builds of a file are the same objects, byte for byte.
+fn same_objects(
+    a: &[crate::compile::CompiledObject],
+    b: &[crate::compile::CompiledObject],
+) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.iff_bytes == y.iff_bytes)
 }
 
 /// Why two builds of one pack differ, or `None` when they are the same bytes.
@@ -139,12 +248,7 @@ pub fn migrate_file(name: &str, source: &str) -> Result<Option<String>> {
     };
     let now = build_file(name, &after)
         .map_err(|e| Error::new(format!("its v3.0 form does not build: {e}")))?;
-    let same = before.len() == now.len()
-        && before
-            .iter()
-            .zip(&now)
-            .all(|(a, b)| a.iff_bytes == b.iff_bytes);
-    if !same {
+    if !same_objects(&before, &now) {
         return Err(Error::new("its v3.0 form builds other bytes"));
     }
     Ok(Some(after))
@@ -152,7 +256,16 @@ pub fn migrate_file(name: &str, source: &str) -> Result<Option<String>> {
 
 /// Every object `source` builds, on its own.
 fn build_file(name: &str, source: &str) -> Result<Vec<crate::compile::CompiledObject>> {
-    expand_v2_source_to_objects(name, source, &super::PackResolverConfig::default())?
+    build_file_with(name, source, &super::PackResolverConfig::default())
+}
+
+/// Every object `source` builds, on its own, under `config`.
+fn build_file_with(
+    name: &str,
+    source: &str,
+    config: &super::PackResolverConfig,
+) -> Result<Vec<crate::compile::CompiledObject>> {
+    expand_v2_source_to_objects(name, source, config)?
         .into_iter()
         .map(compile_expanded_v2_object)
         .collect()
@@ -169,7 +282,16 @@ pub fn migrate_text(source: &str) -> Result<String> {
         Err(_) if super::migrate::first_v2_item(source).is_none() => source.to_owned(),
         Err(e) => return Err(e),
     };
-    cutover_text(&items)
+    let out = cutover_text(&items)?;
+    // A whole file comes out a whole file (a fragment parses as neither).
+    if super::format_v2_source(source).is_ok()
+        && let Err(e) = super::format_v2_source(&out)
+    {
+        return Err(Error::new(format!(
+            "its v3.0 spelling does not parse ({e}); the form at fault has no v3.0 spelling the migration writes"
+        )));
+    }
+    Ok(out)
 }
 
 /// A text edit: the byte range `start..end` replaced by `text`.
@@ -263,6 +385,62 @@ impl<'s> Toks<'s> {
         best
     }
 
+    /// The body of the `fn` named by token `name`: its `{` and `}`.
+    fn fn_body(&self, name: usize) -> Option<(usize, usize)> {
+        let close_paren = self.partner[name + 1]?;
+        let open = (close_paren..self.toks.len()).find(|&j| matches!(self.text(j), "{" | ";"))?;
+        (self.text(open) == "{").then(|| self.partner[open].map(|c| (open, c)))?
+    }
+
+    /// The `impl` and `trait` blocks: their braces and what `self` is in them.
+    fn blocks(&self) -> Vec<Block> {
+        let mut out = Vec::new();
+        for i in 0..self.toks.len() {
+            let kw = self.text(i);
+            if !matches!(kw, "impl" | "trait")
+                || !matches!(self.text(i.wrapping_sub(1)), "" | "}" | ";" | "]" | "pub")
+            {
+                continue;
+            }
+            let Some(open) = (i + 1..self.toks.len()).find(|&j| matches!(self.text(j), "{" | ";"))
+            else {
+                continue;
+            };
+            let Some(close) = (self.text(open) == "{")
+                .then(|| self.partner[open])
+                .flatten()
+            else {
+                continue;
+            };
+            let idents: Vec<&str> = (i + 1..open)
+                .filter(|&j| self.toks[j].ident)
+                .map(|j| self.text(j))
+                .collect();
+            let owner = if kw == "trait" {
+                idents.first().map(|t| Owner::Trait((*t).to_owned()))
+            } else if let Some(at) = idents.iter().position(|w| *w == "for") {
+                idents.get(at + 1).map(|x| Owner::Type((*x).to_owned()))
+            } else {
+                idents.first().map(|x| Owner::Type((*x).to_owned()))
+            };
+            let implements = (kw == "impl")
+                .then(|| idents.iter().position(|w| *w == "for"))
+                .flatten()
+                .and_then(|at| {
+                    Some((idents.get(at + 1)?.to_string(), idents.first()?.to_string()))
+                });
+            if let Some(owner) = owner {
+                out.push(Block {
+                    open,
+                    close,
+                    owner,
+                    implements,
+                });
+            }
+        }
+        out
+    }
+
     /// The name of the Sim parameter of the `fn` named by token `name`, if it has one.
     fn sim_param(&self, name: usize) -> Option<String> {
         let open = name + 1;
@@ -282,26 +460,123 @@ impl<'s> Toks<'s> {
     }
 }
 
-/// The contexts of `source` written out in full, each form v3.0 retired in its v3.0
-/// spelling (text only; the caller checks the bytes):
-///
-/// - a by-value Sim (`sim: Sim`) becomes `sim: &Sim` in a guard (a method an `#[interaction]`
-///   names by `guard = Self::..`) and `sim: &mut Sim` everywhere else;
-/// - a `context = inherit` tree takes `me: &mut Actor` as its first parameter, and each call
-///   of it passes the caller's runner (`me`, or a Sim tree's Sim) first;
-/// - an animation's `X.play_events(|event| { .. })` becomes
-///   `for event in X.event_param() { .. }`.
-pub fn cutover_text(source: &str) -> Result<String> {
-    let text = sims_by_reference(source)?;
-    let text = inherit_trees(&text)?;
-    let text = play_events_loops(&text)?;
-    if text == source {
-        return Ok(text);
-    }
-    Ok(super::format_v2_source(&text).unwrap_or(text))
+/// The type or trait an `impl` or `trait` block is about.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Owner {
+    /// `impl X { .. }` / `impl T for X { .. }`: `X`.
+    Type(String),
+    /// `trait T { .. }`.
+    Trait(String),
 }
 
-/// Each `sim: Sim` parameter as `sim: &Sim` (a guard's) or `sim: &mut Sim`.
+/// An `impl` or `trait` block.
+struct Block {
+    open: usize,
+    close: usize,
+    owner: Owner,
+    /// `impl T for X`: `(X, T)`.
+    implements: Option<(String, String)>,
+}
+
+/// The block of `blocks` that holds token `k`.
+fn block_of(blocks: &[Block], k: usize) -> Option<&Owner> {
+    blocks
+        .iter()
+        .find(|b| b.open < k && k < b.close)
+        .map(|b| &b.owner)
+}
+
+/// The `context = inherit` trees of a set of files, and which types implement which traits.
+#[derive(Default)]
+struct InheritTrees {
+    /// Tree name -> the blocks that declare one by that name (`None`: no block, a fragment).
+    trees: BTreeMap<String, Vec<Option<Owner>>>,
+    /// Type -> the traits it implements.
+    implements: BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+
+impl InheritTrees {
+    /// Whether a call of `name` made in `site` calls one of the trees.
+    fn calls(&self, name: &str, site: Option<&Owner>) -> bool {
+        let Some(owners) = self.trees.get(name) else {
+            return false;
+        };
+        owners.iter().any(|owner| match (owner, site) {
+            (None, _) | (_, None) => true,
+            (Some(o), Some(s)) if o == s => true,
+            (Some(Owner::Trait(t)), Some(Owner::Type(x))) => {
+                self.implements.get(x).is_some_and(|ts| ts.contains(t))
+            }
+            _ => false,
+        })
+    }
+}
+
+/// The contexts of `source` written out in full, each form v3.0 retired in its v3.0
+/// spelling (text only; the caller checks the bytes). [`cutover_texts`] for one file.
+pub fn cutover_text(source: &str) -> Result<String> {
+    cutover_texts(&[source])?
+        .pop()
+        .ok_or_else(|| Error::new("no file"))
+}
+
+/// The contexts of a set of files that see each other's items written out in full, each
+/// form v3.0 retired in its v3.0 spelling (text only; the caller checks the bytes):
+///
+/// - a by-value Sim (`sim: Sim`) becomes `sim: &Sim` in a guard (a method an `#[interaction]`
+///   names by `guard = Self::..`) that only reads the Sim's fields, and `sim: &mut Sim`
+///   everywhere else;
+/// - a `context = inherit` tree takes `me: &mut Actor` as its first parameter, and each call
+///   of it (in any of the files, from the type or trait that declares it or a type that
+///   implements that trait) passes the caller's runner (`me`, or a Sim tree's Sim) first;
+/// - an animation's `X.play_events(|event| { .. });` statement becomes
+///   `for event in X.event_param() { .. }`.
+pub fn cutover_texts(sources: &[&str]) -> Result<Vec<String>> {
+    let by_ref: Vec<String> = sources
+        .iter()
+        .map(|s| sims_by_reference(s))
+        .collect::<Result<_>>()?;
+    let mut trees = InheritTrees::default();
+    let mut decls = Vec::with_capacity(by_ref.len());
+    for text in &by_ref {
+        let t = Toks::new(text)?;
+        let blocks = t.blocks();
+        for b in &blocks {
+            if let Some((x, tr)) = &b.implements {
+                trees
+                    .implements
+                    .entry(x.clone())
+                    .or_default()
+                    .insert(tr.clone());
+            }
+        }
+        let (edits, names) = inherit_decls(&t);
+        for (name, at) in names {
+            trees
+                .trees
+                .entry(name)
+                .or_default()
+                .push(block_of(&blocks, at).cloned());
+        }
+        decls.push(edits);
+    }
+    by_ref
+        .iter()
+        .zip(decls)
+        .zip(sources)
+        .map(|((text, edits), source)| {
+            let text = inherit_calls(text, edits, &trees)?;
+            let text = play_events_loops(&text)?;
+            if text == *source {
+                return Ok(text);
+            }
+            Ok(super::format_v2_source(&text).unwrap_or(text))
+        })
+        .collect()
+}
+
+/// Each `sim: Sim` parameter as `sim: &Sim` (a guard's that only reads its fields) or
+/// `sim: &mut Sim`.
 fn sims_by_reference(source: &str) -> Result<String> {
     let t = Toks::new(source)?;
     let mut guards = std::collections::BTreeSet::new();
@@ -324,25 +599,38 @@ fn sims_by_reference(source: &str) -> Result<String> {
         {
             continue;
         }
-        let guard = t
+        let name = t.text(k - 2);
+        // A guard that makes any call (which may run on its Sim: `can_afford(..)`, or a
+        // method it passes the Sim to) or names its Sim other than to read a field may change
+        // it; `&mut Sim` builds the same bytes.
+        let reads_only = t
             .enclosing_fn(k)
-            .is_some_and(|f| guards.contains(t.text(f)));
+            .filter(|&f| guards.contains(t.text(f)))
+            .and_then(|f| t.fn_body(f))
+            .is_some_and(|(open, close)| {
+                (open..close).all(|j| {
+                    let call = t.toks[j].ident && t.text(j + 1) == "(";
+                    let field_read = t.text(j + 1) == "."
+                        && t.toks.get(j + 2).is_some_and(|x| x.ident)
+                        && t.text(j + 3) != "(";
+                    !call && (t.text(j) != name || field_read)
+                })
+            });
         edits.push(Edit {
             start: t.start(k),
             end: t.end(k),
-            text: if guard { "&Sim" } else { "&mut Sim" }.to_owned(),
+            text: if reads_only { "&Sim" } else { "&mut Sim" }.to_owned(),
         });
     }
     Ok(apply(source, edits))
 }
 
-/// Each `context = inherit` tree with `me: &mut Actor` first, and each call of one passing
-/// the caller's runner.
-fn inherit_trees(source: &str) -> Result<String> {
-    let t = Toks::new(source)?;
+/// Each `context = inherit` tree with `me: &mut Actor` first: the edits, and each tree's
+/// name with the index of its name token.
+fn inherit_decls(t: &Toks<'_>) -> (Vec<Edit>, Vec<(String, usize)>) {
     let n = t.toks.len();
     let mut edits = Vec::new();
-    let mut trees = std::collections::BTreeSet::new();
+    let mut trees = Vec::new();
     for a in 0..n {
         if t.text(a) != "#[" {
             continue;
@@ -394,7 +682,7 @@ fn inherit_trees(source: &str) -> Result<String> {
         if t.text(open + 1) == "me" && t.text(open + 2) == ":" {
             continue;
         }
-        trees.insert(t.text(f + 1).to_owned());
+        trees.push((t.text(f + 1).to_owned(), f + 1));
         // A receiver (`&self`, `&mut self`, `self`) stood in the runner's place.
         match (open + 1..cp).find(|&j| t.text(j) == "self") {
             Some(r) => edits.push(Edit {
@@ -409,11 +697,23 @@ fn inherit_trees(source: &str) -> Result<String> {
             }),
         }
     }
-    if trees.is_empty() {
+    (edits, trees)
+}
+
+/// `source` with `edits` (its trees' declarations) and each call of one of `trees` made where
+/// it calls that tree passing the caller's runner.
+fn inherit_calls(source: &str, mut edits: Vec<Edit>, trees: &InheritTrees) -> Result<String> {
+    if trees.trees.is_empty() {
         return Ok(apply(source, edits));
     }
+    let t = Toks::new(source)?;
+    let blocks = t.blocks();
+    let n = t.toks.len();
     for k in 2..n {
-        if !trees.contains(t.text(k)) || t.text(k + 1) != "(" || t.text(k - 1) == "fn" {
+        if !trees.trees.contains_key(t.text(k)) || t.text(k + 1) != "(" || t.text(k - 1) == "fn" {
+            continue;
+        }
+        if !trees.calls(t.text(k), block_of(&blocks, k)) {
             continue;
         }
         // `self.t(..)` / `Self::t(..)`: the tree takes no receiver.
@@ -484,6 +784,36 @@ fn play_events_loops(source: &str) -> Result<String> {
         } else {
             s
         };
+        // Only a statement that is the call (`X.play_events(..);`, `let _ = ..;`, or a
+        // block's last expression): a call inside another expression has no loop spelling.
+        let mut j = chain;
+        let mut plain = j < k - 1;
+        while plain && j < k - 1 {
+            let w = t.text(j);
+            if matches!(w, "(" | "[") {
+                j = t.partner[j].map_or(k, |c| c + 1);
+                continue;
+            }
+            plain = (t.toks[j].ident
+                && !matches!(
+                    w,
+                    "let"
+                        | "return"
+                        | "if"
+                        | "else"
+                        | "match"
+                        | "while"
+                        | "for"
+                        | "loop"
+                        | "break"
+                        | "in"
+                ))
+                || matches!(w, "::" | "." | "<" | ">");
+            j += 1;
+        }
+        if !plain || !matches!(t.text(close + 2), ";" | "}") {
+            continue;
+        }
         let end = if t.text(close + 2) == ";" {
             t.end(close + 2)
         } else {

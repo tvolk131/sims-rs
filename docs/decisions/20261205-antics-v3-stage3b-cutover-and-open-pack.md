@@ -200,20 +200,34 @@ sims-antics migrate --text < fragment.antics
 - **Two steps.**
   1. The Stage 3A item migration (`migrate_v3_sources`, the `v3_items` rewrite) on the
      pack's sources, which see each other's items.
-  2. `cutover_text` on each file. It rewrites by-value Sims to references (a guard's
-     `&Sim`, else `&mut Sim`). An inherit tree gets `me: &mut Actor` first, in place of
-     its receiver, and loses its `context = inherit`; `#[bhav(context = inherit)]`
-     becomes `#[bhav]`. Each call of such a tree passes the caller's Sim, or `me`. A
-     one-closure `play_events` handler becomes the `for` loop.
-- **A pack** (a directory with `pack.toml`) is built before and after. Unless every
-  object's IFF, the FAR and the sound bank are the same bytes, every file is put back
-  and the error says why.
-- **A lone file** is kept only when it builds the same bytes.
-- **`--dry-run`** lists the files it would change and exits 1 if there are any.
-- **`--text`** rewrites stdin without checking it. A fragment with no item of its own
-  (members, statements) is still rewritten.
+  2. `cutover_texts` on the pack's files together. It rewrites by-value Sims to
+     references: a guard that only reads its Sim's fields and makes no call gets `&Sim`,
+     any other guard or tree `&mut Sim`. An inherit tree gets `me: &mut Actor` first, in
+     place of its receiver, and loses its `context = inherit`; `#[bhav(context =
+     inherit)]` becomes `#[bhav]`. Each call of such a tree passes the caller's Sim, or
+     `me`, in any file of the pack. A call is rewritten only in the type that declares the
+     tree, or, for a trait's tree, in the trait or a type that implements it. A
+     `play_events` handler that is a whole statement becomes the `for` loop.
+- **A pack** (a directory with `pack.toml`) is built as it is, then built again from
+  memory in its v3.0 form, as a user build reads it. The loader reads the rewritten texts
+  in place of the files (`SourceOverlay`, carried to the deep-stack thread). Unless every
+  object's IFF, the FAR and the sound bank are the same bytes, no file is written and
+  the error says why.
+  - **A file the build does not read** (the overlay records what it read) is rewritten
+    only when, built alone under the pack's resolver, it builds objects with the same
+    bytes. Otherwise it is left as it is, and `MigratedFile::kept_back` (a CLI note)
+    says why.
+  - **Writing.** Before the first write, every target is re-read (it must still be the
+    text read) and opened for writing. A write that fails after that puts back every
+    file written.
+- **A lone file** is kept only when it builds the same bytes. A symlink is not followed.
+- **`--dry-run`** runs the same checks, lists the files it would change, and exits 1 if
+  there are any. A pack or file that cannot be migrated exits 2.
+- **`--text`** rewrites stdin without checking its bytes. A fragment with no item of its
+  own (members, statements) is still rewritten. A whole file whose rewrite does not
+  parse is an error.
 - **Library API:** `sims_antics::v2::cutover::{migrate_dir, migrate_file, migrate_text,
-  cutover_text, migrate_v3_cutover, MigratedFile}`.
+  cutover_text, cutover_texts, migrate_v3_cutover, MigratedFile}`.
 
 `migrate` is textual, and it does not do the following (§11):
 - add contexts;
@@ -259,7 +273,8 @@ the result fail to build, the byte check puts the files back.
   - `migrate_dir` covers dry run, same archive bytes, idempotence, and putting a pack
     back whose v3.0 form does not build;
   - the CLI: `migrate --text`, a pack, `--dry-run`, and a directory with no
-    `pack.toml`.
+    `pack.toml`;
+  - the review fixes (§11), each with its own test.
 - **The lint default.** A CLI test checks that a raw register is an error by default and
   a warning with `--allow-raw-registers`.
 - **The lift.** A test checks that the lift writes handlers as `event_param` loops in
@@ -452,12 +467,38 @@ impl SynthRelay {
 - `cargo clippy --release --workspace --all-targets -- -D warnings`;
 - `sims-antics` `--no-default-features` check and clippy;
 - the five CI rustdoc builds with `RUSTDOCFLAGS="-D warnings"`;
-- `cargo test --release -p sims-antics`: every test passes;
+- `cargo test --release -p sims-antics`: 240 lib, 7 bin and 2,023 integration tests, all
+  passing;
 - `scripts/check_repository.py --history HEAD`: 0 violations.
 
 ## 11. Review fixes
 
-(Filled in after the review rounds.)
+Round 1 was run by Claude Opus 5.5 at high effort, the brief's fallback. The GPT-6.2 Sol
+run stopped on a false-positive content filter after two leads, both of which round 1
+confirmed (findings 3 and 7). The language changes held up: every byte-equivalence and
+context probe built the right bytes or the right error. Each finding below has a
+regression test in `v3_stage3b_cutover.rs`, except 11, whose test is in
+`v3_stage3a_struct_trait_impl.rs`.
+
+| # | Finding | Fix | Test |
+| --- | --- | --- | --- |
+| 1 | `lint --fix --v3` held the legacy scope for its byte check, so it wrote v3.0 files that kept `play_events` or lacked a context, and `check` refused them | the `v3_items` rewrite's candidate is built outside the legacy scope (`FixVerifyMode::SameBytesOutOfLegacy`); a refused file says that `migrate` rewrites the other forms | `lint_fix_v3_writes_only_a_file_a_v3_build_accepts` |
+| 2 | `migrate_dir` rewrote `.antics` files the pack build never reads, unchecked | such a file is kept only when it builds alone to the same bytes, otherwise left as it is with a reason (`kept_back`) | `migrate_dir_keeps_back_a_file_the_build_does_not_read` |
+| 3 | a failed write, or a panic in the after-build, left a pack half-migrated | the rewrite is built from memory before any write; targets are checked writable first; a failed write puts back every file written | `migrate_dir_writes_nothing_when_a_file_cannot_be_written` |
+| 4 | inherit-tree calls were matched by bare name across the file | calls are matched only in the declaring type, or the trait and its implementors | `an_inherit_trees_calls_are_rewritten_only_in_its_own_type` |
+| 5 | an inherit tree called from another file was not rewritten | the trees and `impl T for X` pairs are collected across the pack (`cutover_texts`) | `migrate_dir_passes_the_runner_to_an_inherit_tree_of_another_file` |
+| 6 | every guard's Sim became `&Sim`, failing guards that pass it on or call `can_afford` | `&Sim` only for a guard that reads fields and makes no call | `a_guards_sim_is_mut_when_the_guard_may_change_it` |
+| 7 | `.play_events` was refused only in lowering, so `fmt`, `lint`, and `check` of an unlowered helper or trait accepted it | the parser refuses `.play_events(<closure>)` outside the legacy scope | `play_events_is_refused_where_it_is_parsed` |
+| 8 | `migrate --dry-run` on a pack built nothing | the dry run runs the same in-memory checks; "cannot migrate" exits 2 | `migrate_dir_rewrites_a_pack_to_the_same_bytes_or_puts_it_back`, `the_cli_migrate_refuses_symlinks_and_exits_2_when_it_cannot_migrate` |
+| 9 | `migrate <file>` wrote through a symlink | a symlink is refused, as `fmt` refuses one | `the_cli_migrate_refuses_symlinks_and_exits_2_when_it_cannot_migrate` |
+| 10 | `play_events` inside a match arm or before `?` was mangled | only a statement that is the call is rewritten; `--text` fails when a whole file's rewrite does not parse | `play_events_inside_another_expression_keeps_its_spelling` |
+| 11 | `menu_id = 65535` failed with no location | refused at its key: a menu ID is at most 65534 | `menu_ids_place_labels_and_are_all_or_none` |
+
+None of the fixes touch the lift: it uses neither `cutover` nor the CLI fixer, and its
+output has no `play_events`. The v69 relift numbers in §10 stand. A per-file `check` of
+all 2 × 1,191 relifted files with the fixed binary still reports 0 errors. The open pack
+still builds its 65 files byte for byte and passes all 7 gates and 156/156 tests, and
+`migrate --dry-run open-pack` lists nothing.
 
 ## 12. Limits
 
@@ -473,6 +514,10 @@ impl SynthRelay {
 - **Coarse contexts for raw code.** A raw `scope(34)` asks for `&mut Neighborhood`. An
   unknown raw op asks for every context.
 - **`can_afford` guards** need `&mut Sim`: the primitive they call runs on the Sim.
+  `migrate` writes `&mut Sim` for any guard that makes a call.
+- **`migrate` and the v2 open pack.** Migrating the v2 open pack (`c2f009bed`) now gets
+  past its guards, and stops at the first missing context (a `run` handler that reads the
+  lot). The v3.0 open pack in this change was migrated by hand.
 - **`migrate` gaps** (§7): contexts, `#[param]`, template aliases, `guard ..;`,
   `state x: Self` with no init, out-of-slot-order states, and bit-flag-typed states
   with no init. The two-argument `play_events(&mut var, |event| ..)` has no v3.0
