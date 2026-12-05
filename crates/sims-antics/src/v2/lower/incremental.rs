@@ -62,6 +62,8 @@ pub(super) struct Pass1StagingFacts {
 /// Snapshot of the converged object lowering state captured on the final pass of
 /// `lower_object_with` so incremental trials can reconstruct `ObjectEnv` in O(1).
 pub(super) struct CapturedObjectLower {
+    /// The units the capability check reads, for a trial of a file that declares contexts.
+    pub(super) units: CapturedUnits,
     pub(super) name: String,
     pub(super) i16_params: BTreeMap<String, i16>,
     pub(super) i16_param_order: Vec<String>,
@@ -103,6 +105,15 @@ pub(super) struct CapturedObjectLower {
     pub(super) variant_tree_idents: BTreeSet<String>,
     /// Standalone trees in exact declaration order: `(id, ident, owner_module, facts)`.
     pub(super) standalone_trees: Vec<(u16, String, String, TreeEmitFacts)>,
+}
+
+/// The base object's capability-check units ([`super::capabilities::check_object`]): a trial
+/// of a file that declares contexts reruns the check over them with its dirty trees swapped in.
+pub(super) struct CapturedUnits {
+    pub(super) trees: Vec<OwnedTree>,
+    pub(super) interactions: Vec<OwnedInteraction>,
+    pub(super) functionals: Vec<OwnedFunctional>,
+    pub(super) hooks: Vec<(&'static str, OwnedStmtBlock)>,
 }
 
 /// Result of attempting an incremental trial compile against [`IncrementalV2Base`].

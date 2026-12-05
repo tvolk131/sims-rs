@@ -8,10 +8,6 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
-        // The capability check reads the whole object: a file declaring contexts is built whole.
-        if crate::v2::lower::capabilities::declares_contexts(trial_text) {
-            return IncrementalOutcome::Fallback;
-        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };
@@ -293,6 +289,8 @@ impl IncrementalV2Base {
             BTreeMap::new();
         let mut dirty_sibling_calls: Vec<SiblingCall> = Vec::new();
         let mut any_frame_header_changed = false;
+        // Each dirty tree as the trial declares it, by its base name.
+        let mut dirty_owned: BTreeMap<String, OwnedTree> = BTreeMap::new();
 
         for &tree_idx in &dirty_trees {
             let base_t = &self.trees[tree_idx];
@@ -327,6 +325,7 @@ impl IncrementalV2Base {
                 owner_module: base_t.owner_module.clone(),
                 decl,
             };
+            dirty_owned.insert(base_t.ident.clone(), owned.clone());
             // Reset per-tree side-effect collectors and restore the exact dialog-string prefix
             // present immediately before `base_t` during the base lowering pass so an earlier
             // tree cannot silently hit a string interned by a later tree.
@@ -399,6 +398,17 @@ impl IncrementalV2Base {
             };
             dirty_sibling_calls.extend(calls);
             dirty_compiled.insert(tree_idx, (bhav, encoded_bhav, facts));
+        }
+
+        // 4b. The capability check reads the whole object: a file that declares contexts reruns
+        // it over the base's units with the dirty trees swapped in (only standalone trees and
+        // `extern mod`s reach here; any other member change falls back). A refusal falls back
+        // too: a clean unit's span is the base's, which an edit above it may have moved, so the
+        // full build reports the line.
+        if crate::v2::lower::capabilities::declares_contexts(trial_text)
+            && self.check_contexts(&env, &dirty_owned).is_err()
+        {
+            return IncrementalOutcome::Fallback;
         }
 
         // 5. Verify converged object-wide lowering flags still match `base`.
@@ -615,4 +625,21 @@ pub(super) fn slice_mentions_ident(slice: &str, ident: &str) -> bool {
         from = start + 1;
     }
     false
+}
+
+impl IncrementalV2Base {
+    /// [`super::capabilities::check_object`] over the base object's units, each tree of
+    /// `dirty` (keyed by its base name) in place of the base's declaration.
+    fn check_contexts(&self, env: &ObjectEnv<'_>, dirty: &BTreeMap<String, OwnedTree>) -> Result<()> {
+        let units = &self.captured.units;
+        let trees: Vec<OwnedTree> = units
+            .trees
+            .iter()
+            .map(|t| dirty.get(&t.decl.ident).unwrap_or(t).clone())
+            .collect();
+        let hooks: Vec<(&'static str, &OwnedStmtBlock)> =
+            units.hooks.iter().map(|(name, b)| (*name, b)).collect();
+        super::capabilities::check_object(env, &trees, &units.interactions, &units.functionals, &hooks)
+            .map(drop)
+    }
 }

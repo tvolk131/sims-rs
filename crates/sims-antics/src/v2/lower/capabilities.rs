@@ -26,9 +26,10 @@
 //!   written through.
 //! - a `raw { .. }` block writes the runner, and reads its `.air` tokens (so spacing, comments
 //!   and the base of a number do not matter): `global[N]` and `scope(N, ..)` operands, the
-//!   owner bytes of an `op 2` (Expression) node, the lot primitives by name or opcode, and a
-//!   call of one of the object's trees by number (`call N`, `op N`). An operand of a context
-//!   counts as a write.
+//!   owner bytes of an `op 2` (Expression) node, every scoped operand of any other raw
+//!   `op N(..)` primitive (decoded by the verifier's operand table; one it does not model
+//!   reaches every context), the lot primitives by name or opcode, and a call of one of the
+//!   object's trees by number (`call N`, `op N`). An operand of a context counts as a write.
 //! - a call to one of the object's trees needs what that tree declares, or for a context it
 //!   does not declare, what it needs itself (to a fixed point over the object's call graph).
 //!   An inline `fn` is walked in place, in its own scope, with the defaults of the arguments a
@@ -361,11 +362,18 @@ impl<'a> Walker<'a, '_> {
                                 self.raw_scope(Some(owner), span);
                             }
                         }
-                        // Remove Object, Make New Character, Create Object.
-                        18 | 19 | 42 => self.out.needs.note(Capability::Lot, true, span),
-                        // Find Best Object, Set to Next.
-                        14 | 31 => self.out.needs.note(Capability::Lot, false, span),
-                        _ => self.raw_call(opcode, span),
+                        // A call: one of the object's trees is a call like any other.
+                        256.. => self.raw_call(opcode, span),
+                        _ => {
+                            match opcode {
+                                // Remove Object, Make New Character, Create Object.
+                                18 | 19 | 42 => self.out.needs.note(Capability::Lot, true, span),
+                                // Find Best Object, Set to Next.
+                                14 | 31 => self.out.needs.note(Capability::Lot, false, span),
+                                _ => {}
+                            }
+                            self.raw_primitive(opcode, &bytes, span);
+                        }
                     }
                 }
                 "call" => {
@@ -374,6 +382,32 @@ impl<'a> Walker<'a, '_> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// The scoped operands of a raw `op N(..)` primitive node, decoded exactly as the verifier
+    /// decodes them ([`crate::verify::primitive_frame_uses`], one table for both): each
+    /// operand a mode of the primitive reads or writes, at the scope its bytes name. A
+    /// primitive that table does not model, or bytes that are not eight bytes (the `.air`
+    /// compiler refuses them), may reach every context.
+    fn raw_primitive(&mut self, opcode: i64, bytes: &[i64], span: Span) {
+        use crate::verify::FrameUse;
+        let ops: Option<[u8; 8]> = (bytes.len() == 8)
+            .then(|| bytes.iter().map(|&b| u8::try_from(b).ok()).collect::<Option<Vec<u8>>>())
+            .flatten()
+            .and_then(|v| v.try_into().ok());
+        let (Some(ops), Ok(opcode)) = (ops, u16::try_from(opcode)) else {
+            self.raw_scope(None, span);
+            return;
+        };
+        for frame_use in crate::verify::primitive_frame_uses(opcode, &ops) {
+            match frame_use {
+                FrameUse::Read(scope, ..) | FrameUse::Dst(scope, ..) => {
+                    self.raw_scope(Some(i64::from(scope)), span);
+                }
+                FrameUse::AllLocals(_) => {}
+                FrameUse::WholeFrame => self.raw_scope(None, span),
             }
         }
     }
@@ -730,8 +764,8 @@ impl<'a> Walker<'a, '_> {
 }
 
 /// Whether `text` declares a context parameter (`lot: &Lot`, `me: &mut Actor`, `sim: &Sim`,
-/// ..): an incremental trial build, which does not run [`check_object`], then builds the
-/// whole object instead.
+/// ..): an incremental trial build then reruns [`check_object`] over the base's units with
+/// its dirty trees swapped in (a file that declares none cannot fail the check).
 /// It reads the tokens (any spacing, comments skipped); text that does not lex counts as
 /// declaring them.
 pub(crate) fn declares_contexts(text: &str) -> bool {

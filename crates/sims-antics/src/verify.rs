@@ -63,9 +63,8 @@ pub use combined::{
 };
 use equiv::advance_silent;
 pub use equiv::{check_bhav_equivalent, check_bhav_equivalent_with_arities};
-use frames::{
-    FrameCheckErr, FrameUse, check_primitive_frame_reads, format_pc, primitive_frame_uses,
-};
+use frames::{FrameCheckErr, check_primitive_frame_reads, format_pc};
+pub(crate) use frames::{FrameUse, primitive_frame_uses};
 use lock_ops::{
     LockProofFailure, eval_sym_operand, lookup_bcon, verify_object_locks, write_sym_operand,
 };

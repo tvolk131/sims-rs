@@ -241,3 +241,30 @@ fn a_let_reading_a_register_stays_outside_unsafe() {
     assert!(lifted.contains("unsafe {\n            temp[0] = 3;\n        }"), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
+
+// --- exact raw-opcode capability check -----------------------------------------------------------
+
+/// `act` declaring `lot: &Lot` (so the world, neighborhood and advertisement are checked too),
+/// holding a raw block of `air`.
+fn act_with_lot(air: &str) -> String {
+    act(&format!("        raw {{\n            {air}\n        }}\n        true\n"))
+        .replace("(&mut self)", "(&mut self, lot: &Lot)")
+}
+
+#[test]
+fn a_raw_primitive_writing_a_global_needs_the_world() {
+    // Random Number (op 8) into `global[3]` (scope 6), range literal 10.
+    let err = compile_err(&act_with_lot("op 8(3, 0, 6, 0, 10, 0, 7, 0);"));
+    assert!(err.contains("world: &mut World"), "{err}");
+    // The same node into `temp[3]` (scope 8) reaches no context.
+    compile_bytes(&act_with_lot("op 8(3, 0, 8, 0, 10, 0, 7, 0);"));
+    // Spelled by name, the same global write needs the same context.
+    let named = compile_err(&act_with_lot("random(global[3], 10);"));
+    assert!(named.contains("world: &mut World"), "{named}");
+}
+
+#[test]
+fn a_raw_primitive_the_operand_table_does_not_model_reaches_every_context() {
+    let err = compile_err(&act_with_lot("op 255(0, 0, 0, 0, 0, 0, 0, 0);"));
+    assert!(err.contains("World") || err.contains("Neighborhood"), "{err}");
+}
