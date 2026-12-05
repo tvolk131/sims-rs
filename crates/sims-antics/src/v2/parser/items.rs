@@ -41,11 +41,15 @@ impl Parser {
                     attrs.strings.as_ref().unwrap().span,
                     "'#[strings(..)] const' is only allowed inside an 'object' or 'template'",
                 ));
+            } else if self.is_ident("struct") {
+                attrs.only(&["derive"], "a 'struct'")?;
+            } else if self.is_ident("enum") {
+                attrs.only(&["bitflags"], "an 'enum'")?;
             } else {
                 attrs.only(&[], "a top-level item")?;
             }
             let (kw, kw_span) = self.expect_ident(
-                "top-level item ('use', 'const', 'fn', 'template', 'object', 'enum', 'bitflags', 'extern')",
+                "top-level item ('use', 'const', 'fn', 'struct', 'impl', 'trait', 'enum', 'extern')",
             )?;
             match kw.as_str() {
                 "extern" => {
@@ -81,7 +85,20 @@ impl Parser {
                 "const" => items.push(V2Item::Const(self.parse_const(kw_span, is_pub)?)),
                 "fn" => items.push(V2Item::Fn(self.parse_fn(kw_span, is_pub, false)?)),
                 "template" => items.push(V2Item::Template(self.parse_template(kw_span, is_pub)?)),
+                "enum" if attrs.bitflags.is_some() => {
+                    items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?));
+                }
                 "enum" => items.push(V2Item::Enum(self.parse_enum(kw_span, is_pub)?)),
+                "struct" => {
+                    if is_pub {
+                        return Err(Error::at(
+                            span,
+                            "an object's 'struct' is not 'pub' (objects are importable by type name)",
+                        ));
+                    }
+                    self.parse_struct(kw_span, &attrs, items.len())?;
+                }
+                "trait" => items.push(V2Item::Template(self.parse_trait(kw_span, is_pub)?)),
                 "bitflags" => items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?)),
                 "object" => {
                     if is_pub {
@@ -93,17 +110,17 @@ impl Parser {
                     items.push(V2Item::Object(self.parse_object(kw_span)?));
                 }
                 "impl" => {
-                    return Err(Error::at(
-                        kw_span,
-                        "'impl Object { ... }' belongs inside an 'object' or 'template' body, not at file top level",
-                    ));
+                    if is_pub {
+                        return Err(Error::at(span, "an 'impl' block is not 'pub'"));
+                    }
+                    self.parse_impl_block(kw_span)?;
                 }
                 other => {
                     return Err(Error::at(
                         kw_span,
                         format!(
                             "unexpected top-level keyword '{other}' in .antics v2 file \
-                             (expected 'use', 'pub', 'const', 'fn', 'template', 'enum', 'bitflags', 'extern', or 'object')"
+                             (expected 'use', 'pub', 'const', 'fn', 'struct', 'impl', 'trait', 'enum', 'extern', 'template', 'bitflags', or 'object')"
                         ),
                     ));
                 }
@@ -115,6 +132,7 @@ impl Parser {
                 "expected ';' after this expression (one without ';' is a tail expression, allowed only as the last statement of a function that returns a value)",
             ));
         }
+        self.finish_v3(&mut items)?;
         Ok(V2File { uses, items })
     }
 

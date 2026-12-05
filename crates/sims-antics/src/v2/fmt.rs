@@ -153,6 +153,8 @@ enum Class {
 #[derive(Debug, Clone)]
 struct Tok {
     start: usize,
+    /// Byte offset just past the token (for `Raw`: past its closing `}`).
+    end: usize,
     /// Exact source text (for `Raw`: the body between the braces).
     text: String,
     class: Class,
@@ -169,6 +171,30 @@ struct Scanned {
     tokens: Vec<Tok>,
     /// Comments after the last token.
     trailing: Vec<Comment>,
+}
+
+/// A token of a source with its byte range; a `raw { .. }` block is one token.
+#[derive(Debug, Clone)]
+pub(crate) struct RangeTok {
+    pub start: usize,
+    pub end: usize,
+    /// The token's text (for a `raw` block, all of it).
+    pub text: String,
+    pub ident: bool,
+}
+
+/// The tokens of `source` with their byte ranges, comments skipped.
+pub(crate) fn scan_ranges(source: &str) -> Result<Vec<RangeTok>> {
+    Ok(scan(source)?
+        .tokens
+        .into_iter()
+        .map(|t| RangeTok {
+            start: t.start,
+            end: t.end,
+            text: source[t.start..t.end].to_owned(),
+            ident: t.class == Class::Ident,
+        })
+        .collect())
 }
 
 fn scan(source: &str) -> Result<Scanned> {
@@ -206,6 +232,7 @@ fn scan(source: &str) -> Result<Scanned> {
         };
         let mut tok = Tok {
             start,
+            end,
             text: source[start..end].to_owned(),
             class,
             raw_prefix: Vec::new(),
@@ -230,6 +257,7 @@ fn scan(source: &str) -> Result<Scanned> {
                     tok.text = source[brace + 1..body_end].to_owned();
                     tok.raw_lines = source[pos..body_end].matches('\n').count();
                     pos = body_end + 1;
+                    tok.end = pos;
                 }
             }
         }
@@ -851,7 +879,7 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
             && let Some(g) = enclosing[i]
             && is_punct(g, "[")
             && g >= 2
-            && is_punct(g - 1, ":")
+            && (is_punct(g - 1, ":") || is_punct(g - 1, "="))
             && toks[g - 2].class == Class::Ident
             && text(g - 2) == "advertises"
         {

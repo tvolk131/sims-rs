@@ -137,7 +137,7 @@ fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
                 // A builtin's name, and a name the file already uses (the sound), keep theirs.
                 "fn sleep_4304(&self) {",
                 "fn fable_chime_4305(&self) {",
-                "stack_obj.play_sound(fable_chime);",
+                "stack_obj.play_sound(FABLE_CHIME);",
             ],
         );
         lacks(&lifted, &["have_a_meal_4300", "check_for_food_4301"]);
@@ -180,13 +180,13 @@ object "Fable Polish Paths" {
             &lifted,
             &[
                 // v2.2 writes a named motive as a field.
-                "sim.motive.hunger = Tuning::e1;",
+                "sim.motive.hunger = Tuning::E1;",
                 "sim.motive[2] = 1;",
                 "stack_obj.motive.comfort = 3;",
-                "inc_lt(&mut sim.motive.fun, Tuning::e0)",
+                "inc_lt(&mut sim.motive.fun, Tuning::E0)",
             ],
         );
-        lacks(&lifted, &["sim.motive[7]", "Tuning.e1", "use std::flags"]);
+        lacks(&lifted, &["sim.motive[7]", "Tuning.E1", "use std::flags"]);
     }
 }
 

@@ -120,7 +120,7 @@ pub(crate) use entry::{
 };
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_explicit_contexts, lint_v2_paths,
-    lint_v2_quarantine, lint_v2_sources, pack_dir_of,
+    lint_v2_quarantine, lint_v2_sources, lint_v2_v3_items, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -137,7 +137,7 @@ pub(crate) use fixes::find_negated_comparison_edit;
 use fixes::insert_imports_dedup;
 pub use fixes::{
     apply_fix_plan, apply_fix_plan_raw, apply_verified_fixes, fix_v2_cursor_handles, fix_v2_input,
-    fix_v2_inputs, select_non_overlapping_fixes,
+    fix_v2_inputs, fix_v2_v3_items, select_non_overlapping_fixes,
 };
 use flow::{
     addr, draw_sites, ends_list, jumps_out_of_loop, jumps_to, nested_lists, raw_balanced,
@@ -349,6 +349,7 @@ pub const RAW_REGISTER: &str = "raw_register";
 pub const UNUSED_UNSAFE: &str = "unused_unsafe";
 pub const QUARANTINE_RAW_REGISTERS: &str = "quarantine_raw_registers";
 pub const CURSOR_HANDLE: &str = "cursor_handle";
+pub const V3_ITEMS: &str = "v3_items";
 
 /// `std::rel`'s non-creating reads. Each is one `Rel::...try_get(&mut *value)` chain, so a
 /// call that surely names the `std` helper (the definite-init check's `user` callback says it
@@ -672,6 +673,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         CURSOR_HANDLE,
         "the behavioral lift's runs of statements reading the object a `stack_obj = ..;` put in the cursor, written with a cursor handle (`let obj: Object = ..;`); proposed by the lift alone",
+    ),
+    warn(
+        V3_ITEMS,
+        "a v2 `object`, `template`, `bitflags`, `interaction`, `functional` or lowercase `const`, written in its v3.0 form (`struct` + `impl Object for`, `trait`, `#[bitflags] enum`, `#[interaction]` methods, SCREAMING_SNAKE); proposed by `lint --fix --v3` and the lift alone",
     ),
     warn(
         UNUSED_UNSAFE,

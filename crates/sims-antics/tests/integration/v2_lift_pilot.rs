@@ -210,14 +210,14 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "temp[0] = Dial::tuning_speed;",
-        "temp[1] = Dial::e1;",
-        "temp[2] = Dial::e2;",
-        "temp[3] = Range::upper_band;",
-        "const fable_ping: Sound = Sound::fwav(6, \"Fable-Ping\");",
-        "const fable_ping_8: Sound = Sound::fwav(8, \"Fable_Ping\");",
-        "play_sound(fable_ping);",
-        "play_sound(fable_ping_8);",
+        "temp[0] = Dial::TUNING_SPEED;",
+        "temp[1] = Dial::E1;",
+        "temp[2] = Dial::E2;",
+        "temp[3] = Range::UPPER_BAND;",
+        "const FABLE_PING: Sound = Sound::fwav(6, \"Fable-Ping\");",
+        "const FABLE_PING_8: Sound = Sound::fwav(8, \"Fable_Ping\");",
+        "play_sound(FABLE_PING);",
+        "play_sound(FABLE_PING_8);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }
@@ -238,7 +238,7 @@ fn checks_each_definition_and_lists_shared_interactions_once() {
     );
     let source = round_trip(&iff, &DecompileV2Options::default());
     assert_eq!(source.matches("Turn Dial").count(), 1, "{source}");
-    assert!(source.contains("variant \"Fable Dial Plus\""), "{source}");
+    assert!(source.contains("name: \"Fable Dial Plus\""), "{source}");
     let again = compile_iff(&source);
     let objds = |iff: &Iff| -> BTreeMap<u16, Vec<u8>> {
         iff.chunks
@@ -738,7 +738,7 @@ fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for spelling in [
-        "PlaySound::new(fable_trill).on(stack_obj).flags(5).play();",
+        "PlaySound::new(FABLE_TRILL).on(stack_obj).flags(5).play();",
         "PlaySound::new(99).flags(8).play();",
         "stack_obj.stop_all_sounds();",
         "play_sound(6, flags: 255);",

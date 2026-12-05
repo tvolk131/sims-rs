@@ -34,7 +34,7 @@ fn typed_constants_need_no_imports_and_method_forms_replace_target_arguments() {
             &lifted,
             &[
                 "self.flags.set(ObjectFlags::InUse);",
-                "stack_obj.play_sound(fable_chime);",
+                "stack_obj.play_sound(FABLE_CHIME);",
                 "stack_obj.refresh(RefreshMode::RecountRoom);",
             ],
         );
@@ -45,7 +45,7 @@ fn typed_constants_need_no_imports_and_method_forms_replace_target_arguments() {
                 "use std::engine",
                 "use std::flags",
                 "flag_set 6;",
-                "play_sound(fable_chime, stack_obj)",
+                "play_sound(FABLE_CHIME, stack_obj)",
                 "refresh(target:",
                 "raw {",
             ],

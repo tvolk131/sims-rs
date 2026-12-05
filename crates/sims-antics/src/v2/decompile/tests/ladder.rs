@@ -453,11 +453,11 @@ fn raw_lines_name_the_objects_own_bcon_entries() {
     has(
         &lifted,
         &[
-            "scope(21, 3) := Tuning.e1;",
-            "temp[1] = Tuning::e1;",
+            "scope(21, 3) := Tuning.E1;",
+            "temp[1] = Tuning::E1;",
             // Lint `unused_decl` counts a `Table::entry` read (Track 7, Step 2), so the
             // entry only v2 code reads takes the path too, though raw code reads the table.
-            "temp[0] = Tuning::e0;",
+            "temp[0] = Tuning::E0;",
         ],
     );
     assert!(!lifted.contains("bcon["), "{lifted}");

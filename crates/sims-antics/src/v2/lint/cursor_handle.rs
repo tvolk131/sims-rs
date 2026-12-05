@@ -76,7 +76,9 @@ impl FileLinter<'_> {
     /// then each tree's `#[stack_obj]` parameter (or a handle of the cursor naming the object
     /// it is entered with), each kept where the object builds the same bytes.
     pub(super) fn cursor_handles(&mut self, members: &[ObjectMember]) {
-        let params = cursor::params_in_source(self.source);
+        let Some(params) = cursor::params_in_unresolved_source(self.source) else {
+            return;
+        };
         let Some(name) = self.file_handle_name(members) else {
             return;
         };

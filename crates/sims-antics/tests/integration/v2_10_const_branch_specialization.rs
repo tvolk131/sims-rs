@@ -433,7 +433,7 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
 }"#;
     let lifted = lift_with(ret_bool, true);
     assert!(
-        !lifted.contains("const "),
+        !fn_body(&lifted, "impl FableGate {").contains("const "),
         "trivial 1-line return bool must not be turned into const binding:\n{lifted}"
     );
 
@@ -458,7 +458,7 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
 }"#;
     let lifted = lift_with(diff_vars, true);
     assert!(
-        !lifted.contains("const "),
+        !fn_body(&lifted, "impl FableMixer {").contains("const "),
         "branches differing in runtime locals must not be turned into const binding:\n{lifted}"
     );
 }

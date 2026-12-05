@@ -94,6 +94,14 @@ pub(crate) struct ItemAttrs {
     pub pad4: Option<(Span, u8)>,
     /// `#[stack_obj]` on a parameter: the callee is entered with the object in the cursor.
     pub stack_obj: Option<Span>,
+    /// `#[bitflags]` on an `enum`: a bitflags type (v3.0 Stage 3A).
+    pub bitflags: Option<Span>,
+    /// `#[derive(Default)]` on a `struct`: every field starts at zero (v3.0 Stage 3A).
+    pub derive_default: Option<Span>,
+    /// `#[interaction(..)]` on a method, once per attribute (the parser reads the arguments).
+    pub interactions: Vec<Span>,
+    /// `#[functional(..)]` on a method (the parser reads the arguments).
+    pub functional: Option<Span>,
 }
 
 /// Number of shared per-thread SimAntics temporaries (`temp[0..=7]`).
@@ -198,6 +206,28 @@ impl ItemAttrs {
                 }
                 set_once(&mut self.stack_obj, span, span, "#[stack_obj]")?;
             }
+            "bitflags" => {
+                if args.is_some() {
+                    return Err(Error::at(span, "'#[bitflags]' takes no arguments"));
+                }
+                set_once(&mut self.bitflags, span, span, "#[bitflags]")?;
+            }
+            "derive" => {
+                let ok = matches!(
+                    args.as_deref(),
+                    Some([AttrArg { key: None, value: AttrValue::Ident(d), .. }]) if d == "Default"
+                );
+                if !ok {
+                    return Err(Error::at(
+                        span,
+                        "only '#[derive(Default)]' is supported (on an object's 'struct')",
+                    ));
+                }
+                set_once(&mut self.derive_default, span, span, "#[derive(Default)]")?;
+            }
+            // Their arguments are read by the parser (`Parser::parse_attrs`).
+            "interaction" => self.interactions.push(span),
+            "functional" => set_once(&mut self.functional, span, span, "#[functional]")?,
             "id" | "guard_id" => {
                 let args = needs_args(args)?;
                 let arg = single_positional(span, &name, args)?;

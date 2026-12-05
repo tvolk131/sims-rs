@@ -75,6 +75,7 @@ mod restore;
 mod rewrites;
 mod spelling;
 mod strings;
+mod table;
 mod temps;
 #[cfg(test)]
 mod tests;

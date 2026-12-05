@@ -398,6 +398,8 @@ pub struct TreeMemberDecl {
     /// The tree took a `#[stack_obj]` parameter, which the compiler's cursor desugar removed:
     /// it is entered with the object its caller's cursor holds.
     pub cursor_param: bool,
+    /// The `#[interaction(..)]` entries whose action is this tree (v3.0 Stage 3A).
+    pub interactions: Vec<TableEntryDecl>,
 }
 
 /// Explicit BHAV header fields for a standalone `#[bhav] fn` (`#[frame(...)]`).
@@ -557,6 +559,20 @@ pub struct ObjectDecl {
     pub name: String,
     pub from_template: Option<(String, Span)>,
     pub members: Vec<ObjectMember>,
+    /// The type name of an object written as a struct (`struct Name { .. }` with
+    /// `impl Object for Name { const NAME: &str = ".."; }`, v3.0 Stage 3A); `None` for an
+    /// `object ".."` block, whose type name comes from its display name.
+    pub type_name: Option<String>,
+}
+
+impl ObjectDecl {
+    /// The object's type identifier: its struct name, or the PascalCase of its display name.
+    #[must_use]
+    pub fn type_ident(&self) -> String {
+        self.type_name
+            .clone()
+            .unwrap_or_else(|| object_type_ident(&self.name))
+    }
 }
 
 /// Flat top-level member inside a `template` or `object` body.
@@ -906,6 +922,37 @@ pub struct InteractionDecl {
     /// The `run` handler's explicit contexts (`run(&mut self, sim: &mut Sim, lot: &Lot)`).
     pub run_ctx: ContextSig,
     pub run_body: Vec<V2Stmt>,
+    /// The method an `#[interaction(..)]` attribute is written on (v3.0 Stage 3A): the
+    /// interactions of one method share its action tree, which the first of them builds.
+    pub method: Option<String>,
+}
+
+/// One `#[interaction(..)]` attribute on a `#[bhav] fn` (v3.0 Stage 3A): an interaction-table
+/// entry whose action is that tree and whose guard is another tree of the object, a tree
+/// outside it by number, or none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableEntryDecl {
+    pub span: Span,
+    pub label: String,
+    pub guard: Option<TableGuard>,
+    pub autonomy: u32,
+    pub attenuation_code: u32,
+    pub attenuation: f32,
+    pub flags: u32,
+    pub flags2: u32,
+    pub joining_index: i32,
+    pub advertises: Vec<AdvertiseDecl>,
+    /// `index = N`: the entry's place in the table (every entry has one, or none does).
+    pub index: Option<(Span, u16)>,
+}
+
+/// The guard of a [`TableEntryDecl`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableGuard {
+    /// `guard = Self::name`: a `#[bhav] fn` of the object.
+    Tree(Span, String),
+    /// `guard = N`: a tree outside the object's private range, by number.
+    Id(Span, u16),
 }
 
 /// Assignment operators in `.antics` v2.
@@ -1409,6 +1456,46 @@ pub(crate) fn object_type_ident(name: &str) -> String {
         out
     }
 }
+
+/// v3.0 `impl Object for` consts.
+/// The catalog metadata an `impl Object for` block holds, by associated const, with the
+/// type it is written with and the v2 meta field it is.
+pub(crate) const OBJECT_CONSTS: &[(&str, &str, &str)] = &[
+    ("NAME", "&str", ""),
+    ("GUID", "u32", "guid"),
+    ("PRICE", "u16", "price"),
+    ("DESCRIPTION", "&str", "description"),
+    ("CATEGORY", "Category", "category"),
+    ("OBJECT_TYPE", "u16", "object_type"),
+    ("OBJD_ID", "u16", "objd_id"),
+    ("TTAB_ID", "u16", "ttab_id"),
+    ("SLOT_ID", "u16", "slot_id"),
+    ("CTSS_ID", "u16", "ctss_id"),
+    ("DGRP_ID", "u16", "dgrp_id"),
+    ("SPR2_ID", "u16", "spr2_id"),
+    ("PALT_ID", "u16", "palt_id"),
+    ("MASTER_ID", "u16", "master_id"),
+    ("INTERACTION_GROUP", "i16", "interaction_group"),
+    ("DATA_58", "i16", "data_58"),
+    ("ATTRIBUTES", "u16", "attributes"),
+    ("SPRITE", "Sprite", "sprite"),
+    ("GRAPHICS", "&[Sprite]", "graphics"),
+    ("TILES", "&[Tile]", "tiles"),
+    ("SEMI_GLOBAL", "&str", "semi_global"),
+    ("VARIANTS", "&[Variant]", ""),
+];
+
+/// The catalog categories by `Category::` variant.
+pub(crate) const CATEGORIES: &[(&str, u16)] = &[
+    ("Seating", 1),
+    ("Surfaces", 2),
+    ("Appliances", 4),
+    ("Electronics", 8),
+    ("Plumbing", 16),
+    ("Decorative", 32),
+    ("Misc", 64),
+    ("Lighting", 128),
+];
 
 /// The reserved type names `std::flags` declares (the prelude types every module sees).
 #[must_use]

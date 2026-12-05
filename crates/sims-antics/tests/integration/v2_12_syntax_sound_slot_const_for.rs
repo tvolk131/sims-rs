@@ -98,11 +98,11 @@ object "Demo" from Base {
     );
     let lifted = decompile_iff_to_v2(&iff, &DecompileV2Options::default()).expect("decompile demo");
     assert!(
-        lifted.contains("const demo_click: Sound = Sound::fwav(1, \"demo_click\");"),
+        lifted.contains("const DEMO_CLICK: Sound = Sound::fwav(1, \"demo_click\");"),
         "expected Sound::fwav const in lifted source:\n{lifted}"
     );
     assert!(
-        lifted.contains("const base_chime: Sound = Sound::fwav(7, \"base_chime\");"),
+        lifted.contains("const BASE_CHIME: Sound = Sound::fwav(7, \"base_chime\");"),
         "expected Sound::fwav const for chime in lifted source:\n{lifted}"
     );
     assert_eq!(

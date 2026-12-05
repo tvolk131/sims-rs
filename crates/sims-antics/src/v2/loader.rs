@@ -7,9 +7,9 @@ use crate::error::{Error, Result, Span};
 use crate::manifest::{TomlValue, parse_toml};
 use crate::v2::ast::{
     AbiParamSlot, BitflagsDecl, ConstDecl, EnumDecl, ExternBconDecl, ExternFnDecl, ExternModDecl,
-    FnDecl, ObjectDecl, ReturnAbi, TemplateDecl, V2File, V2Item, V2Type, object_type_ident,
+    FnDecl, ObjectDecl, ReturnAbi, TemplateDecl, V2File, V2Item, V2Type,
 };
-use crate::v2::parser::parse_v2_for_lowering;
+use crate::v2::parser::parse_v2_for_loading;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -33,6 +33,9 @@ pub struct ResolvedModule {
     /// Every transitively loaded module's local scope (keyed by module id) so
     /// functions/templates/objects imported from module M resolve their own references inside M's scope.
     pub module_scopes: BTreeMap<String, ModuleScope>,
+    /// The names this module's `use`s bind to inline helpers that may move the cursor (its
+    /// imports' module signatures), which its cursor desugar saw.
+    pub imported_moving_fns: BTreeSet<String>,
 }
 
 /// Exported and visible symbols inside a single loaded `.antics` v2 module.
@@ -273,13 +276,13 @@ pub fn resolve_v2_source(
     source: &str,
     config: &PackResolverConfig,
 ) -> Result<ResolvedModule> {
-    let file = parse_v2_for_lowering(source, false).map_err(|e| e.with_context(root_name))?;
+    let file = parse_v2_for_loading(source, false).map_err(|e| e.with_context(root_name))?;
     let mut loader = ModuleLoader {
         config,
         loaded: BTreeMap::new(),
         loading_stack: Vec::new(),
     };
-    loader.resolve_parsed_module(root_name.to_owned(), &file, true)
+    loader.resolve_module(root_name.to_owned(), file, true)
 }
 
 /// Maximum transitive module import nesting depth.
@@ -507,6 +510,9 @@ struct LoadedModuleData {
     pub_consts: BTreeMap<String, ConstDecl>,
     /// All items declared locally (for private-visibility error diagnostics).
     all_local_names: BTreeSet<String>,
+    /// The module's signature for the cursor desugar: its `pub` inline helpers that may move
+    /// the cursor, which a module that imports one saves a handle around.
+    moving_fns: BTreeSet<String>,
     /// Complete scope visible inside this module.
     scope: ModuleScope,
 }
@@ -777,11 +783,38 @@ struct ModuleLoader<'a> {
 }
 
 impl<'a> ModuleLoader<'a> {
+    /// Resolves a module parsed by [`parse_v2_for_loading`]: loads its imports first, so its
+    /// cursor desugar sees which imported inline helpers may move the cursor (their modules'
+    /// signatures), then resolves the desugared file.
+    fn resolve_module(
+        &mut self,
+        module_id: String,
+        mut file: V2File,
+        is_root: bool,
+    ) -> Result<ResolvedModule> {
+        self.loading_stack.push(module_id.clone());
+        let mut keys = BTreeMap::new();
+        for use_decl in &file.uses {
+            let key = self.load_module_path(&use_decl.module_path, use_decl.span)?;
+            keys.insert(use_decl.module_path.clone(), key);
+        }
+        self.loading_stack.pop();
+        let imported = crate::v2::cursor::moving_imports(&file, |path| {
+            keys.get(path)
+                .and_then(|key| self.loaded.get(key))
+                .map(|module| &module.moving_fns)
+        });
+        let moving = crate::v2::cursor::desugar_file(&mut file, &imported)?;
+        self.resolve_parsed_module(module_id, &file, is_root, imported, moving)
+    }
+
     fn resolve_parsed_module(
         &mut self,
         module_id: String,
         file: &V2File,
         is_root: bool,
+        imported_moving_fns: BTreeSet<String>,
+        moving: BTreeSet<String>,
     ) -> Result<ResolvedModule> {
         self.loading_stack.push(module_id.clone());
 
@@ -892,7 +925,7 @@ impl<'a> ModuleLoader<'a> {
                     extern_bcons.insert(b.name.clone(), (module_id.clone(), b.clone()));
                 }
                 V2Item::Object(obj) => {
-                    let type_name = object_type_ident(&obj.name);
+                    let type_name = obj.type_ident();
                     if crate::v2::ast::is_reserved_type_name(&type_name) {
                         return Err(Error::at(
                             obj.span,
@@ -1163,6 +1196,10 @@ impl<'a> ModuleLoader<'a> {
         };
 
         if !is_root {
+            let moving_fns = moving
+                .into_iter()
+                .filter(|name| pub_functions.contains_key(name))
+                .collect();
             self.loaded.insert(
                 module_id.clone(),
                 LoadedModuleData {
@@ -1175,6 +1212,7 @@ impl<'a> ModuleLoader<'a> {
                     pub_extern_bcons,
                     pub_consts,
                     all_local_names,
+                    moving_fns,
                     scope: scope.clone(),
                 },
             );
@@ -1196,6 +1234,7 @@ impl<'a> ModuleLoader<'a> {
             imported_objects,
             objects,
             module_scopes,
+            imported_moving_fns,
         })
     }
 
@@ -1232,9 +1271,9 @@ impl<'a> ModuleLoader<'a> {
 
         // 1. Check virtual in-memory modules first (for unit tests and virtual packs).
         if let Some(virtual_src) = self.config.virtual_modules.get(&canonical_key) {
-            let parsed = parse_v2_for_lowering(virtual_src, false)
+            let parsed = parse_v2_for_loading(virtual_src, false)
                 .map_err(|e| e.with_context(&canonical_key))?;
-            self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
+            self.resolve_module(canonical_key.clone(), parsed, false)?;
             return Ok(canonical_key);
         }
 
@@ -1250,8 +1289,8 @@ impl<'a> ModuleLoader<'a> {
                 ));
             };
             let parsed =
-                parse_v2_for_lowering(src, true).map_err(|e| e.with_context(&canonical_key))?;
-            self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
+                parse_v2_for_loading(src, true).map_err(|e| e.with_context(&canonical_key))?;
+            self.resolve_module(canonical_key.clone(), parsed, false)?;
             return Ok(canonical_key);
         }
 
@@ -1279,8 +1318,8 @@ impl<'a> ModuleLoader<'a> {
         let file_path = resolve_module_file_in_root(root_canon, mod_segs, span)?;
         let src = read_regular_file_checked(&file_path, root_canon)?;
         let parsed =
-            parse_v2_for_lowering(&src, false).map_err(|e| e.with_context(file_path.display()))?;
-        self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
+            parse_v2_for_loading(&src, false).map_err(|e| e.with_context(file_path.display()))?;
+        self.resolve_module(canonical_key.clone(), parsed, false)?;
         Ok(canonical_key)
     }
 }

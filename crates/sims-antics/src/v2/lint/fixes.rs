@@ -635,6 +635,26 @@ pub fn fix_v2_cursor_handles(
     Ok((outcomes, diags))
 }
 
+/// [`fix_v2_inputs`] with the `v3_items` rule's rewrite alone (each file's v2 items in their
+/// v3.0 form), kept where the file builds the same bytes. The diagnostics returned are those
+/// of a full lint of the fixed files.
+pub fn fix_v2_v3_items(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<LintDiagnostic>)> {
+    let (outcomes, _) = fix_v2_inputs_with(inputs, &super::entry::lint_v2_v3_item_sources)?;
+    let fixed: Vec<LintInput> = inputs
+        .iter()
+        .zip(&outcomes)
+        .map(|(i, o)| LintInput {
+            source: o.fixed_source.clone(),
+            ..i.clone()
+        })
+        .collect();
+    let mut diags = lint_v2_sources(&fixed)?;
+    // What is left: a file the migration cannot write (and why), or whose v3.0 form builds
+    // other bytes.
+    diags.extend(super::entry::lint_v2_v3_item_sources(&fixed)?);
+    Ok((outcomes, diags))
+}
+
 /// [`fix_v2_inputs`] with the findings of `lint`.
 fn fix_v2_inputs_with(
     inputs: &[LintInput],

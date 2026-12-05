@@ -153,8 +153,11 @@ struct FileParams {
     shared: CursorParams,
 }
 
-fn file_params(file: &V2File) -> FileParams {
-    let mut top = CursorParams::default();
+fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
+    let mut top = CursorParams {
+        moving_fns: imported.clone(),
+        ..CursorParams::default()
+    };
     top.note_fns(&file_fns(file));
     for item in &file.items {
         if let V2Item::ExternMod(e) = item {
@@ -200,9 +203,16 @@ fn file_params(file: &V2File) -> FileParams {
     FileParams { scopes, shared }
 }
 
-/// Rewrites every cursor handle of `file` to the cursor (see the module docs).
-pub(crate) fn desugar_file(file: &mut V2File) -> Result<()> {
-    let FileParams { scopes, shared } = file_params(file);
+/// Rewrites every cursor handle of `file` to the cursor (see the module docs). `imported` names
+/// the inline helpers the file imports (by local name) that may move the cursor: the module
+/// signatures of the modules it uses ([`moving_imports`]). Returns the file's own inline
+/// helpers that may (with `imported`), which make up its module's signature.
+pub(crate) fn desugar_file(
+    file: &mut V2File,
+    imported: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let FileParams { scopes, shared } = file_params(file, imported);
+    let moving = shared.moving_fns.clone();
     for (index, item) in file.items.iter_mut().enumerate() {
         let params = scopes.get(&index).unwrap_or(&shared);
         match item {
@@ -217,7 +227,50 @@ pub(crate) fn desugar_file(file: &mut V2File) -> Result<()> {
             _ => {}
         }
     }
-    Ok(())
+    Ok(moving)
+}
+
+/// The names a module's `use`s bind (by local name) to inline helpers that may move the cursor,
+/// given `signature`: each used module's own such helpers (`None` for a module that does not
+/// load, whose `use` binds nothing). A name the file declares itself shadows a glob's.
+pub(crate) fn moving_imports<'a>(
+    file: &V2File,
+    mut signature: impl FnMut(&[String]) -> Option<&'a BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let local: BTreeSet<&str> = file.items.iter().filter_map(item_name).collect();
+    let mut out = BTreeSet::new();
+    for u in &file.uses {
+        let Some(moving) = signature(&u.module_path) else {
+            continue;
+        };
+        for item in &u.items {
+            if item.name == "*" {
+                out.extend(
+                    moving
+                        .iter()
+                        .filter(|n| !local.contains(n.as_str()))
+                        .cloned(),
+                );
+            } else if moving.contains(&item.name) {
+                out.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// The name a top-level item binds.
+fn item_name(item: &V2Item) -> Option<&str> {
+    Some(match item {
+        V2Item::Fn(f) => &f.name,
+        V2Item::Const(c) => &c.name,
+        V2Item::Template(t) => &t.name,
+        V2Item::Enum(e) => &e.name,
+        V2Item::Bitflags(b) => &b.name,
+        V2Item::ExternMod(m) => &m.name,
+        V2Item::ExternBcon(b) => &b.name,
+        _ => return None,
+    })
 }
 
 /// The inline helpers (`fn`) a file declares, at the top level and in its objects and
@@ -245,11 +298,12 @@ fn member_fns(members: &[ObjectMember]) -> impl Iterator<Item = &crate::v2::ast:
 /// What [`desugar_file`] reads off the whole of `source` for its object (its `#[stack_obj]`
 /// signatures and the inline helpers that may move the cursor; every object's merged when
 /// the file has more than one, empty when it does not parse), for [`desugar_members`].
-pub(crate) fn params_in_source(source: &str) -> CursorParams {
+/// `imported` is as for [`desugar_file`].
+pub(crate) fn params_in_source(source: &str, imported: &BTreeSet<String>) -> CursorParams {
     let Ok(file) = crate::v2::parser::parse_v2_file(source) else {
         return CursorParams::default();
     };
-    let FileParams { scopes, shared } = file_params(&file);
+    let FileParams { scopes, shared } = file_params(&file, imported);
     let objects: Vec<usize> = file
         .items
         .iter()
@@ -261,6 +315,28 @@ pub(crate) fn params_in_source(source: &str) -> CursorParams {
         [one] => scopes.get(one).cloned().unwrap_or(shared),
         _ => shared,
     }
+}
+
+/// [`params_in_source`] without the module loader, for a lint that sees one file: every name
+/// the file imports from a module outside `std` is taken as a helper that may move the cursor
+/// (no `std` helper does), `None` when a glob of such a module may bring any name.
+pub(crate) fn params_in_unresolved_source(source: &str) -> Option<CursorParams> {
+    let Ok(file) = crate::v2::parser::parse_v2_file(source) else {
+        return Some(CursorParams::default());
+    };
+    let mut imported = BTreeSet::new();
+    for u in &file.uses {
+        if u.module_path.first().is_some_and(|m| m == "std") {
+            continue;
+        }
+        for item in &u.items {
+            if item.name == "*" {
+                return None;
+            }
+            imported.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+        }
+    }
+    Some(params_in_source(source, &imported))
 }
 
 /// [`desugar_file`] for some of an object's members alone (an incremental build's reparsed
@@ -1055,7 +1131,7 @@ mod tests {
 
     fn desugared(src: &str) -> String {
         let mut file = crate::v2::parser::parse_v2_file(src).expect("parses");
-        desugar_file(&mut file).expect("desugars");
+        desugar_file(&mut file, &BTreeSet::new()).expect("desugars");
         format!("{file:?}")
     }
 
@@ -1082,7 +1158,7 @@ mod tests {
         let src = "object \"A\" { #[bhav(id = 4301)] fn poke(&mut self, n: i16) { self.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(7); } }\n\
                    object \"B\" { #[bhav(id = 4301)] fn poke(&mut self, #[stack_obj] o: Object, n: i16) { o.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(stack_obj, 7); } }";
         let mut file = crate::v2::parser::parse_v2_file(src).expect("parses");
-        desugar_file(&mut file).expect("desugars");
+        desugar_file(&mut file, &BTreeSet::new()).expect("desugars");
         let args = |item: usize| -> usize {
             let V2Item::Object(o) = &file.items[item] else {
                 panic!("an object");

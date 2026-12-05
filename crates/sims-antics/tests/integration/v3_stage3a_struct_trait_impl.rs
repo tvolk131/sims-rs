@@ -1,0 +1,839 @@
+//! v3.0 Stage 3A: objects as `struct` + `impl Object for`, traits for templates,
+//! `#[interaction]` / `#[functional]` methods, `#[bitflags] enum`.
+//!
+//! Each v3 form must compile to the bytes of the v2 form it means.
+
+use crate::v2_helpers::{compile_bytes, compile_each, expect_err, lift_source};
+use sims_antics::v2::format_v2_source;
+use sims_formats::behavior::InteractionTable;
+use sims_formats::iff::Iff;
+
+/// Asserts `v3` compiles to the `.air` and bytes of `v2`.
+#[track_caller]
+fn same(v3: &str, v2: &str) {
+    assert_eq!(crate::v2_helpers::air(v3), crate::v2_helpers::air(v2));
+    assert!(compile_bytes(v3) == compile_bytes(v2), "bytes differ");
+}
+
+/// The interaction table `src` compiles to.
+#[track_caller]
+fn ttab(src: &str) -> InteractionTable {
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
+    let chunk = iff.get(b"TTAB", 128).expect("TTAB 128");
+    InteractionTable::parse(iff.data(chunk)).expect("parse TTAB")
+}
+
+const V2_TEMPLATE: &str = r#"
+pub template Toggle {
+    const initial_power: bool = false;
+    state occupied: bool = false;
+    state power: bool = initial_power;
+
+    fn apply(&mut self, sim: Sim, on: bool) {
+        self.power = on;
+    }
+
+    interaction "Turn On" {
+        autonomy: 30,
+        guard(&self, sim) => !self.power,
+        run(&mut self, sim) {
+            self.apply(sim, true);
+        }
+    }
+
+    interaction "Turn Off" {
+        autonomy: 20,
+        guard(&self, sim) => self.power && !self.occupied,
+        run(&mut self, sim) {
+            self.apply(sim, false);
+        }
+    }
+}
+"#;
+
+const V3_TRAIT: &str = r#"
+pub trait Toggle: Object {
+    const INITIAL_POWER: bool = false;
+
+    fn apply(&mut self, sim: Sim, on: bool) {
+        self.power = on;
+    }
+
+    #[interaction("Turn On", autonomy = 30, guard = Self::can_turn_on)]
+    fn turn_on(&mut self, sim: Sim) {
+        self.apply(sim, true);
+    }
+
+    fn can_turn_on(&self, sim: Sim) -> bool {
+        !self.power
+    }
+
+    #[interaction("Turn Off", autonomy = 20, guard = Self::can_turn_off)]
+    fn turn_off(&mut self, sim: Sim) {
+        self.apply(sim, false);
+    }
+
+    fn can_turn_off(&self, sim: Sim) -> bool {
+        self.power && !self.occupied
+    }
+}
+"#;
+
+fn v2_lamp() -> String {
+    format!(
+        r#"{}
+object "Probe Lamp" from Toggle {{
+    guid: 0x7E38_0301;
+    price: 110;
+    category: lighting;
+    description: "A probe lamp.";
+
+    const initial_power: bool = true;
+    state level: i16;
+
+    impl Object {{
+        fn init(&mut self) {{
+            self.level = 3;
+        }}
+    }}
+
+    interaction "Dim" {{
+        advertises: [room +40],
+        guard(&self, sim) => self.power,
+        run(&mut self, sim) {{
+            self.level = 1;
+        }}
+    }}
+}}
+"#,
+        V2_TEMPLATE
+    )
+    .replace("initial_power", "INITIAL_POWER")
+}
+
+fn v3_lamp() -> String {
+    format!(
+        r#"{V3_TRAIT}
+struct ProbeLamp {{
+    occupied: bool,
+    power: bool,
+    level: i16,
+}}
+
+impl Default for ProbeLamp {{
+    fn default() -> Self {{
+        Self {{ occupied: false, power: Self::INITIAL_POWER, level: 0 }}
+    }}
+}}
+
+impl Object for ProbeLamp {{
+    const NAME: &str = "Probe Lamp";
+    const GUID: u32 = 0x7E38_0301;
+    const PRICE: u16 = 110;
+    const CATEGORY: Category = Category::Lighting;
+    const DESCRIPTION: &str = "A probe lamp.";
+
+    fn init(&mut self) {{
+        self.level = 3;
+    }}
+}}
+
+impl Toggle for ProbeLamp {{
+    const INITIAL_POWER: bool = true;
+
+    #[interaction("Dim", advertises = [room +40], guard = Self::can_dim)]
+    fn dim(&mut self, sim: Sim) {{
+        self.level = 1;
+    }}
+
+    fn can_dim(&self, sim: Sim) -> bool {{
+        self.power
+    }}
+}}
+"#
+    )
+}
+
+#[test]
+fn struct_and_trait_compile_to_the_template_object_bytes() {
+    same(&v3_lamp(), &v2_lamp());
+}
+
+#[test]
+fn v3_items_format_idempotently_and_keep_bytes() {
+    let source = v3_lamp();
+    let formatted = format_v2_source(&source).unwrap();
+    assert_eq!(formatted, format_v2_source(&formatted).unwrap());
+    assert_eq!(compile_bytes(&formatted), compile_bytes(&source));
+    assert!(
+        formatted.contains("impl Object for ProbeLamp {"),
+        "{formatted}"
+    );
+    assert!(
+        formatted
+            .contains("#[interaction(\"Dim\", advertises = [room +40], guard = Self::can_dim)]"),
+        "{formatted}"
+    );
+}
+
+const PLAIN_V2: &str = r#"
+object "Probe Crate" {
+    guid: 0x7E38_0302;
+    price: 40;
+    #[slot(0)] state a: i16;
+    #[slot(2)] state b: bool;
+    fn bump(&mut self) {
+        self.a += 1;
+    }
+    #[bhav(id = 4400)]
+    fn tick(&mut self) -> bool {
+        self.bump();
+        self.b = true;
+        return true;
+    }
+}
+"#;
+
+const PLAIN_V3: &str = r#"
+#[derive(Default)]
+struct ProbeCrate {
+    a: i16,
+    _pad_1: i16,
+    b: bool,
+}
+
+impl Object for ProbeCrate {
+    const NAME: &str = "Probe Crate";
+    const GUID: u32 = 0x7E38_0302;
+    const PRICE: u16 = 40;
+}
+
+impl ProbeCrate {
+    fn bump(&mut self) {
+        self.a += 1;
+    }
+
+    #[bhav(id = 4400)]
+    fn tick(&mut self) -> bool {
+        self.bump();
+        self.b = true;
+        return true;
+    }
+}
+"#;
+
+#[test]
+fn derive_default_and_padding_are_explicit_slots_without_init() {
+    same(PLAIN_V3, PLAIN_V2);
+    same(
+        &PLAIN_V3.replace("_pad_1: i16,", "_pad_1: [i16; 1],"),
+        PLAIN_V2,
+    );
+}
+
+#[test]
+fn several_interactions_on_one_method_share_its_action_tree() {
+    let v3 = r#"
+#[derive(Default)]
+struct ProbeBell { rung: i16 }
+impl Object for ProbeBell {
+    const NAME: &str = "Probe Bell";
+    const GUID: u32 = 0x7E38_0303;
+}
+impl ProbeBell {
+    #[interaction("Ring", id = 4500, guard = Self::can_ring)]
+    #[interaction("Ring Loudly", autonomy = 10, guard = Self::can_ring)]
+    fn ring(&mut self, sim: Sim) {
+        self.rung += 1;
+    }
+    fn can_ring(&self, sim: Sim) -> bool {
+        self.rung < 3
+    }
+}
+"#;
+    let air = crate::v2_helpers::air(v3);
+    assert_eq!(air.matches("interaction 4500 ").count(), 1, "{air}");
+    assert_eq!(air.matches("\"Can_").count(), 1, "{air}");
+    let parsed = ttab(v3);
+    assert_eq!(parsed.interactions.len(), 2);
+    assert_eq!(parsed.interactions[0].action, 4500);
+    assert_eq!(parsed.interactions[1].action, 4500);
+    assert_eq!(parsed.interactions[0].test, parsed.interactions[1].test);
+    assert_eq!(parsed.interactions[1].autonomy, 10);
+}
+
+#[test]
+fn table_entries_on_bhav_fns_follow_their_index() {
+    let v3 = r#"
+#[derive(Default)]
+struct ProbeDesk { used: i16 }
+impl Object for ProbeDesk {
+    const NAME: &str = "Probe Desk";
+    const GUID: u32 = 0x7E38_0304;
+}
+impl ProbeDesk {
+    #[bhav(id = 4600)]
+    #[interaction("Write", guard = Self::can_use, index = 1, flags = 4)]
+    fn write(&mut self, sim: Sim) -> bool {
+        self.used += 1;
+        return true;
+    }
+    #[bhav(id = 4601)]
+    #[interaction("Read", guard = 265, index = 0, advertises = [fun +20])]
+    fn read(&mut self, sim: Sim) -> bool {
+        self.used += 2;
+        return true;
+    }
+    #[bhav(id = 4602)]
+    fn can_use(&self, sim: Sim) -> bool {
+        return self.used < 9;
+    }
+}
+"#;
+    let parsed = ttab(v3);
+    assert_eq!(parsed.interactions.len(), 2);
+    assert_eq!(parsed.interactions[0].action, 4601);
+    assert_eq!(parsed.interactions[0].test, 265);
+    assert_eq!(parsed.interactions[1].action, 4600);
+    assert_eq!(parsed.interactions[1].test, 4602);
+    assert_eq!(parsed.interactions[1].flags, 4);
+    expect_err(&v3.replace(", index = 0", ""), "all indexed or none is");
+    expect_err(&v3.replace("index = 0", "index = 1"), "each once");
+}
+
+#[test]
+fn bitflags_enum_is_the_bitflags_item() {
+    let v2 = r#"
+bitflags Mode { Lit = 1, Warm = 2 }
+object "Probe Flags" { guid: 0x7E38_0305; state mode: Mode = Mode::Lit | Mode::Warm; }
+"#;
+    let v3 = r#"
+#[bitflags]
+enum Mode { Lit = 1, Warm = 2 }
+struct ProbeFlags { mode: Mode }
+impl Default for ProbeFlags {
+    fn default() -> Self { Self { mode: Mode::Lit | Mode::Warm } }
+}
+impl Object for ProbeFlags {
+    const NAME: &str = "Probe Flags";
+    const GUID: u32 = 0x7E38_0305;
+}
+"#;
+    same(v3, &v2.replace("state mode", "#[slot(0)] state mode"));
+}
+
+#[test]
+fn functional_methods_are_functionals() {
+    let v2 = r#"
+object "Probe Oven" {
+    guid: 0x7E38_0306;
+    state heat: i16;
+    functional cook {
+        score: 5,
+        guard(&self, sim) => self.heat > 0,
+        run(&mut self, sim) {
+            self.heat -= 1;
+        }
+    }
+}
+"#;
+    let v3 = r#"
+struct ProbeOven { heat: i16 }
+impl Default for ProbeOven { fn default() -> Self { Self { heat: 0 } } }
+impl Object for ProbeOven {
+    const NAME: &str = "Probe Oven";
+    const GUID: u32 = 0x7E38_0306;
+}
+impl ProbeOven {
+    #[functional(cook, score = 5, guard = Self::can_cook)]
+    fn cook(&mut self, sim: Sim) {
+        self.heat -= 1;
+    }
+    fn can_cook(&self, sim: Sim) -> bool {
+        self.heat > 0
+    }
+}
+"#;
+    same(
+        v3,
+        &v2.replace("state heat: i16;", "#[slot(0)] state heat: i16 = 0;"),
+    );
+}
+
+#[test]
+fn several_objects_keep_their_order() {
+    let two = format!(
+        "{PLAIN_V3}\n{}",
+        PLAIN_V3
+            .replace("ProbeCrate", "ProbeCrateTwo")
+            .replace("0x7E38_0302", "0x7E38_0312")
+            .replace("\"Probe Crate\"", "\"Probe Crate Two\"")
+    );
+    let each = compile_each(&two);
+    assert_eq!(each.len(), 2);
+    assert_eq!(each[0], compile_bytes(PLAIN_V3));
+}
+
+#[test]
+fn misuse_is_refused_with_the_v3_spelling() {
+    let base = PLAIN_V3;
+    for (from, to, needle) in [
+        ("#[derive(Default)]\n", "", "needs its initial values"),
+        (
+            "    const NAME: &str = \"Probe Crate\";\n",
+            "",
+            "needs the catalog name",
+        ),
+        (
+            "const PRICE: u16 = 40;",
+            "const PRICE: i16 = 40;",
+            "'PRICE' has type 'u16'",
+        ),
+        (
+            "const PRICE: u16 = 40;",
+            "const COST: u16 = 40;",
+            "is no 'impl Object' const",
+        ),
+        ("_pad_1: i16,", "_pad_1: bool,", "padding field"),
+        (
+            "impl ProbeCrate {",
+            "impl Missing {",
+            "no struct of this file",
+        ),
+        (
+            "impl ProbeCrate {\n    fn bump",
+            "impl ProbeCrate {\n    state x: i16;\n    fn bump",
+            "struct",
+        ),
+    ] {
+        assert!(base.contains(from), "{from}");
+        expect_err(&base.replacen(from, to, 1), needle);
+    }
+    expect_err(
+        &format!(
+            "{base}\nimpl Default for ProbeCrate {{ fn default() -> Self {{ Self {{ a: 1 }} }} }}"
+        ),
+        "both '#[derive(Default)]' and 'impl Default'",
+    );
+}
+
+/// Every file under `dir` (relative path, bytes), sorted.
+#[allow(clippy::disallowed_methods)] // the listing is sorted before it is returned
+fn tree(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).expect("read dir") {
+            let p = e.expect("dir entry").path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(dir).expect("under dir").to_path_buf();
+                out.push((rel, std::fs::read(&p).expect("read file")));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The legacy item keywords a v3.0 file never starts an item with.
+fn legacy_items(src: &str) -> Vec<String> {
+    src.lines()
+        .map(str::trim_start)
+        .filter(|l| {
+            [
+                "object ",
+                "pub object ",
+                "template ",
+                "pub template ",
+                "bitflags ",
+                "pub bitflags ",
+            ]
+            .iter()
+            .any(|k| l.starts_with(k))
+                || l.starts_with("state ")
+                || l.contains(" from ") && l.ends_with('{') && l.starts_with("object")
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn open_pack_migrates_to_the_same_bytes() {
+    let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../open-pack");
+    let files = tree(&pack);
+    let antics: Vec<(std::path::PathBuf, String)> = files
+        .iter()
+        .filter(|(p, _)| p.extension().is_some_and(|e| e == "antics"))
+        .map(|(p, b)| (p.clone(), String::from_utf8(b.clone()).expect("utf-8")))
+        .collect();
+    let sources: Vec<&str> = antics.iter().map(|(_, s)| s.as_str()).collect();
+    let migrated = sims_antics::v2::migrate_v3_pack(&sources).expect("open pack migrates");
+    assert_eq!(migrated.len(), sources.len());
+
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("v3-open-pack-{}", std::process::id()));
+    for (rel, bytes) in &files {
+        let out = dir.join(rel);
+        std::fs::create_dir_all(out.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&out, bytes).expect("copy");
+    }
+    let mut changed = 0;
+    for ((rel, before), after) in antics.iter().zip(&migrated) {
+        assert_eq!(
+            legacy_items(after),
+            Vec::<String>::new(),
+            "{} keeps v2 items",
+            rel.display()
+        );
+        assert_eq!(
+            &format_v2_source(after).expect("fmt"),
+            after,
+            "{} fmt",
+            rel.display()
+        );
+        changed += usize::from(before != after);
+        std::fs::write(dir.join(rel), after).expect("write migrated");
+    }
+    assert!(changed >= 20, "only {changed} files changed");
+    // A second migration leaves every file as it is.
+    let again: Vec<&str> = migrated.iter().map(String::as_str).collect();
+    assert_eq!(
+        sims_antics::v2::migrate_v3_pack(&again).expect("re-migrate"),
+        migrated
+    );
+
+    let old = sims_antics::v2::compile_v2_pack_dir(&pack).expect("open pack builds");
+    let new = sims_antics::v2::compile_v2_pack_dir(&dir).expect("migrated pack builds");
+    assert_eq!(old.objects.len(), new.objects.len());
+    for (a, b) in old.objects.iter().zip(&new.objects) {
+        assert!(
+            a.object.iff_bytes == b.object.iff_bytes,
+            "{} bytes differ",
+            a.slug
+        );
+    }
+    assert!(old.far_bytes == new.far_bytes, "FAR differs");
+    assert!(old.sounds_wav == new.sounds_wav, "sound bank differs");
+}
+
+/// An `#[interaction]` above a `#[bhav] fn` whose body opens with an attributed statement
+/// still builds its entry: the body's attributes do not replace the method's.
+#[test]
+fn a_body_attribute_keeps_the_methods_interaction() {
+    let v3 = r#"
+#[derive(Default)]
+struct ProbeShelf { used: i16 }
+impl Object for ProbeShelf {
+    const NAME: &str = "Probe Shelf";
+    const GUID: u32 = 0x7E38_0306;
+}
+impl ProbeShelf {
+    #[bhav(id = 4610)]
+    #[interaction("Stack")]
+    fn stack(&mut self, sim: Sim) -> bool {
+        #[slot(0)]
+        let mut count: i16;
+        count = self.used;
+        self.used = count + 1;
+        return true;
+    }
+}
+"#;
+    let parsed = ttab(v3);
+    assert_eq!(parsed.interactions.len(), 1);
+    assert_eq!(parsed.interactions[0].action, 4610);
+}
+
+/// An object holding a handle across `call` (a helper `crate::hops` exports), built against
+/// `hops`.
+fn hop_bytes(hops: &str, uses: &str, call: &str, save: bool) -> Vec<u8> {
+    let body = if save {
+        format!(
+            "        stack_obj = self.id;\n        let saved = stack_obj;\n        {call};\n        stack_obj = saved;\n        stack_obj.attr[1] = 2;\n        true\n"
+        )
+    } else {
+        format!(
+            "        let o: Object = self.id;\n        {call};\n        o.attr[1] = 2;\n        true\n"
+        )
+    };
+    let src = format!(
+        "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n    state glow: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n}}\n"
+    );
+    let mut cfg = sims_antics::v2::PackResolverConfig::default();
+    cfg.virtual_modules
+        .insert("crate::hops".to_owned(), hops.to_owned());
+    match sims_antics::v2::compile_v2_source("hopper.antics", &src, &cfg) {
+        Ok(object) => object.iff_bytes,
+        Err(e) => panic!("{e}\n{src}"),
+    }
+}
+
+/// An inline helper of another module that may move the cursor is part of that module's
+/// signature: a handle held across a call of it is saved around the call, through an alias,
+/// a glob and a helper that moves it through another; a helper that does not is not.
+#[test]
+fn an_imported_inline_helper_that_moves_the_cursor_is_saved_around() {
+    let hops = "fn inner() {\n    stack_obj = 9;\n}\n\npub fn hop() {\n    inner();\n}\n\npub fn calm() {\n    world.hour;\n}\n";
+    let hops = &hops.replace("    world.hour;\n", "");
+    for (uses, call) in [
+        ("use crate::hops::hop;", "hop()"),
+        ("use crate::hops::{hop as skip};", "skip()"),
+        ("use crate::hops::*;", "hop()"),
+    ] {
+        assert_eq!(
+            hop_bytes(hops, uses, call, false),
+            hop_bytes(hops, uses, call, true),
+            "{uses}"
+        );
+    }
+    let uses = "use crate::hops::calm;";
+    let plain = {
+        let mut cfg = sims_antics::v2::PackResolverConfig::default();
+        cfg.virtual_modules
+            .insert("crate::hops".to_owned(), hops.to_owned());
+        let src = format!(
+            "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n    state glow: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        stack_obj = self.id;\n        calm();\n        stack_obj.attr[1] = 2;\n        true\n    }}\n}}\n"
+        );
+        sims_antics::v2::compile_v2_source("hopper.antics", &src, &cfg)
+            .expect("compiles")
+            .iff_bytes
+    };
+    assert_eq!(hop_bytes(hops, uses, "calm()", false), plain);
+}
+
+/// No `std` helper moves the cursor, so a file's `std` imports leave its handles alone (the
+/// lints that see one file at a time rely on it).
+#[test]
+fn no_std_helper_moves_the_cursor() {
+    let uses: String = [
+        "budget", "engine", "flags", "globals", "math", "motives", "prelude", "rel", "rng", "sim",
+        "time",
+    ]
+    .iter()
+    .map(|m| format!("use std::{m}::*;\n"))
+    .collect();
+    let src =
+        format!("{uses}\nobject \"Synth Probe\" {{\n    guid: 0x7E38_0308;\n    price: 10;\n}}\n");
+    let resolved = sims_antics::v2::resolve_v2_source(
+        "probe.antics",
+        &src,
+        &sims_antics::v2::PackResolverConfig::default(),
+    )
+    .expect("resolves");
+    assert!(
+        resolved.imported_moving_fns.is_empty(),
+        "{:?}",
+        resolved.imported_moving_fns
+    );
+}
+
+/// `lint --fix --v3` rewrites a v2 file as its v3.0 spelling in one byte-checked fix, and
+/// names what keeps a file it cannot rewrite.
+#[test]
+fn the_v3_items_lint_rewrites_a_file_and_keeps_its_bytes() {
+    use sims_antics::v2::lint::{LintInput, V3_ITEMS, fix_v2_v3_items, lint_v2_v3_items};
+    let v2 = "object \"Synth Lamp\" {\n    guid: 0x7E38_0309;\n    price: 10;\n    state glow: i16 = 1; // lit\n    state level: i16;\n\n    bitflags Mode {\n        Dim = 1,\n        Warm = 2,\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.level = 2;\n        true\n    }\n}\n";
+    let diags = lint_v2_v3_items(v2, "lamp.antics").expect("lints");
+    assert!(
+        diags.iter().any(|d| d.rule == V3_ITEMS && d.fix.is_some()),
+        "{diags:?}"
+    );
+    let input = LintInput {
+        name: "lamp.antics".to_owned(),
+        source: v2.to_owned(),
+        path: None,
+        pack_dir: None,
+    };
+    let (outcomes, _) = fix_v2_v3_items(std::slice::from_ref(&input)).expect("fixes");
+    let fixed = &outcomes[0].fixed_source;
+    assert!(outcomes[0].changed, "{fixed}");
+    assert!(legacy_items(fixed).is_empty(), "{fixed}");
+    for want in [
+        "struct ",
+        "impl Object for ",
+        "#[bitflags]\n",
+        "glow: i16, // lit\n",
+    ] {
+        assert!(fixed.contains(want), "{want:?}\n{fixed}");
+    }
+    assert_eq!(compile_bytes(fixed), compile_bytes(v2));
+    assert_eq!(&format_v2_source(fixed).expect("formats"), fixed);
+    // A fixed file has nothing left to fix.
+    assert!(
+        lint_v2_v3_items(fixed, "lamp.antics")
+            .expect("lints")
+            .iter()
+            .all(|d| d.rule != V3_ITEMS),
+    );
+    // A `pub template` other files may use is left for the whole pack's migration.
+    let template = "pub template Glow {\n    state glow: i16 = 0;\n}\n";
+    let diags = lint_v2_v3_items(template, "glow.antics").expect("lints");
+    let d = diags
+        .iter()
+        .find(|d| d.rule == V3_ITEMS)
+        .expect("a v3_items diagnostic");
+    assert!(d.fix.is_none(), "{d:?}");
+    assert!(
+        d.message.contains("not written in its v3.0 form"),
+        "{}",
+        d.message
+    );
+}
+
+/// A constant renamed to SCREAMING_SNAKE is renamed inside `raw {}` blocks too (a BCON
+/// table's `Table.name`), and nowhere it names something else (`x.name`, a call).
+#[test]
+fn constants_are_renamed_inside_raw_blocks() {
+    let v2 = "object \"Synth Raw\" {\n    guid: 0x7E38_030A;\n    price: 10;\n    state level: i16;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod Tuning {\n        const e1: i16 = 3;\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        raw {\n            temp[0] := Tuning.e1;\n        }\n        self.level = Tuning::e1;\n        true\n    }\n}\n";
+    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
+    let m = &migrated[0];
+    for want in ["const E1: i16 = 3;", "temp[0] := Tuning.E1;", "Tuning::E1;"] {
+        assert!(m.contains(want), "{want:?}\n{m}");
+    }
+    assert_eq!(compile_bytes(m), compile_bytes(v2));
+}
+
+/// Catalog variants and a `multi_tile` block become `impl Object for` consts (`VARIANTS`,
+/// `MASTER_ID`, `TILES`) and build the same bytes.
+#[test]
+fn variants_and_tiles_migrate_to_object_consts() {
+    let v2 = "object \"Synth Bench\" {\n    guid: 0x7E38_0310;\n    price: 40;\n    multi_tile {\n        master_id: 1,\n        tiles: [\n            tile {\n                name: \"Synth Bench (Left)\",\n                guid: 0x7E38_0311,\n                objd_id: 129,\n                offset: [0, 0],\n                lead: true,\n                interaction_group: -1,\n                dgrp_id: 0,\n            },\n            tile {\n                name: \"Synth Bench (Right)\",\n                guid: 0x7E38_0312,\n                objd_id: 130,\n                offset: [1, 0],\n                lead: false,\n                interaction_group: 1,\n                dgrp_id: 0,\n            },\n        ],\n    }\n    state seat: i16 = 0;\n}\n";
+    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
+    let m = &migrated[0];
+    for want in ["const MASTER_ID: u16 = 1;", "const TILES: &[Tile] = &["] {
+        assert!(m.contains(want), "{want:?}\n{m}");
+    }
+    assert!(legacy_items(m).is_empty(), "{m}");
+    assert!(!m.contains("multi_tile"), "{m}");
+    assert_eq!(compile_each(m), compile_each(v2));
+
+    let v2 = "object \"Synth Lamp\" {\n    guid: 0x7E38_0313;\n    price: 10;\n    state glow: i16 = 0;\n\n    variant \"Synth Lamp Red\" {\n        guid: 0x7E38_0314,\n        price: 12,\n    }\n\n    variant \"Synth Lamp Blue\" {\n        guid: 0x7E38_0315;\n        price: 14;\n        description: \"Blue.\";\n    }\n}\n";
+    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
+    let m = &migrated[0];
+    for want in [
+        "const VARIANTS: &[Variant] = &[",
+        "name: \"Synth Lamp Red\"",
+        "description: \"Blue.\"",
+    ] {
+        assert!(m.contains(want), "{want:?}\n{m}");
+    }
+    assert!(!m.contains("variant \""), "{m}");
+    assert_eq!(compile_each(m), compile_each(v2));
+    assert_eq!(&format_v2_source(m).expect("formats"), m);
+}
+
+/// Every comment survives the migration: one after an object's last member stays at the end
+/// of its body, and a file whose comment the rewrite would drop is not rewritten.
+#[test]
+fn migration_keeps_every_comment_or_refuses() {
+    let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0316;\n    price: 10;\n    state glow: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.glow = 1;\n        true\n    }\n\n    // tree 4400 \"Long\" is not written: too long.\n}\n";
+    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
+    assert!(
+        migrated[0].contains("    // tree 4400 \"Long\" is not written: too long.\n}\n"),
+        "{}",
+        migrated[0]
+    );
+    // A comment inside an interaction block has no place in its attribute.
+    let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0317;\n    price: 10;\n    state glow: i16 = 0;\n\n    interaction \"Glow\" {\n        // the only way to light it\n        autonomy: 30,\n        run(&mut self, sim) {\n            self.glow = 1;\n        }\n    }\n}\n";
+    let err = sims_antics::v2::migrate_v3_pack(&[v2]).expect_err("refuses");
+    assert!(err.to_string().contains("a comment would be lost"), "{err}");
+}
+
+/// The lift writes an interaction table whose actions are the object's trees as
+/// `#[interaction(..)]` attributes on them (a guard of its own by method, any other by ID,
+/// `index` where the file order is not the table's), in both modes, building the same table.
+#[test]
+fn the_lift_writes_table_entries_as_attributes() {
+    let src = r#"
+#[derive(Default)]
+struct ProbeDesk { used: i16 }
+impl Object for ProbeDesk {
+    const NAME: &str = "Probe Desk";
+    const GUID: u32 = 0x7E38_0318;
+}
+impl ProbeDesk {
+    #[bhav(id = 4600)]
+    #[interaction("Write", guard = Self::can_use, index = 1, flags = 4)]
+    fn write(&mut self, sim: Sim) -> bool {
+        self.used += 1;
+        return true;
+    }
+    #[bhav(id = 4601)]
+    #[interaction("Read", guard = 265, index = 0, advertises = [fun +20])]
+    fn read(&mut self, sim: Sim) -> bool {
+        self.used += 2;
+        return true;
+    }
+    #[bhav(id = 4602)]
+    fn can_use(&self, sim: Sim) -> bool {
+        return self.used < 9;
+    }
+}
+"#;
+    for behavioral in [false, true] {
+        let lifted = lift_source(src, behavioral);
+        assert!(!lifted.contains("Interactions (TTAB)"), "{lifted}");
+        for want in [
+            "#[interaction(\"Write\", flags = 0x4, guard = Self::",
+            "index = 1)]",
+            "#[interaction(\"Read\", advertises = [fun +20], guard = 265, index = 0)]",
+        ] {
+            assert!(lifted.contains(want), "{want:?}\n{lifted}");
+        }
+        assert_eq!(ttab(&lifted).interactions.len(), 2);
+        let (a, b) = (ttab(&lifted), ttab(src));
+        for (x, y) in a.interactions.iter().zip(&b.interactions) {
+            assert_eq!((x.action, x.test, x.flags), (y.action, y.test, y.flags));
+        }
+    }
+}
+
+/// `lint --fix --v3` writes a file it can migrate and, where another fix rewrote a file it
+/// cannot, still says why that file keeps its v2 items.
+#[test]
+fn lint_fix_v3_migrates_or_says_why_not() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("v3_stage3a_lint_cli");
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let body = "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.level = 2;\n        true\n    }\n}\n";
+    let good = dir.join("good.antics");
+    let kept = dir.join("kept.antics");
+    std::fs::write(
+        &good,
+        format!(
+            "object \"Synth Good\" {{\n    guid: 0x7E38_0310;\n    state level: i16;\n\n{body}"
+        ),
+    )
+    .expect("write");
+    std::fs::write(
+        &kept,
+        format!(
+            "bitflags Mode {{\n    Dim = 1,\n}}\n\nobject \"Synth Kept\" {{\n    guid: 0x7E38_0311;\n    state level: i16;\n    state mode: Mode;\n\n    #[bhav(id = 4301)]\n    fn run(&mut self) {{\n        self.act();\n    }}\n\n{body}"
+        ),
+    )
+    .expect("write");
+    for path in [&good, &kept] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+            .args(["lint", "--fix", "--v3"])
+            .arg(path)
+            .output()
+            .expect("run lint");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let text = std::fs::read_to_string(path).expect("read");
+        if path == &good {
+            assert!(legacy_items(&text).is_empty(), "{text}");
+            assert!(text.contains("impl Object for SynthGood {"), "{text}");
+        } else {
+            // The always-true tree became void, but the items stay v2: and the lint says why.
+            assert!(!text.contains("-> bool"), "{text}");
+            assert!(text.contains("object \"Synth Kept\""), "{text}");
+            assert!(
+                format!("{stdout}{stderr}")
+                    .contains("state 'mode' of type 'Mode' has no initial value"),
+                "{stdout}{stderr}"
+            );
+        }
+    }
+}

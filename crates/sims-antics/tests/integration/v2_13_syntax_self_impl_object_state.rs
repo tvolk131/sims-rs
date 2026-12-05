@@ -145,7 +145,7 @@ object "Demo Lamp" from Base {
     let reinit_at = air.find("tree 4301 \"Reinit\"").expect("Reinit tree");
     assert!(air[reinit_at..].contains("call 4096(temps)"), "{air}");
 
-    // Lifter emits single `impl Object { ... }` with `fn init(&mut self)` / `fn run(&mut self)`
+    // Lifter emits single `impl Object for DemoLamp { ... }` with `fn init(&mut self)` / `fn run(&mut self)`
     // and accurate `&self` vs `&mut self` receivers.
     let iff = Iff::parse(compiled.iff_bytes).expect("parse iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
@@ -161,7 +161,7 @@ object "Demo Lamp" from Base {
         report.source
     );
     assert_eq!(
-        report.source.matches("impl Object {").count(),
+        report.source.matches("impl Object for DemoLamp {").count(),
         1,
         "{}",
         report.source
@@ -188,7 +188,7 @@ object "Demo Lamp" from Base {
     );
     assert!(report.source.contains("self.init()?;"), "{}", report.source);
     assert!(
-        report.source.contains("                self.bump();\n"),
+        report.source.contains("            self.bump();\n"),
         "{}",
         report.source
     );
@@ -677,16 +677,15 @@ fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean()
         report.source
     );
 
-    // Preserves `attributes: 0;`, emits ONLY used `#[slot(N)] state attr_N: i16;`, and uses `self.attr_N`.
+    // Preserves `ATTRIBUTES: u16 = 0`, emits ONLY used `attr_N: i16` fields at their slots (padding
+    // fills the gaps), and uses `self.attr_N`.
     assert!(
-        report.source.contains("attributes: 0;"),
+        report.source.contains("const ATTRIBUTES: u16 = 0;"),
         "{}",
         report.source
     );
     for used in [
-        "#[slot(0)] state attr_0: i16;",
-        "#[slot(3)] state attr_3: i16;",
-        "#[slot(7)] state attr_7: i16;",
+        "struct ZeroAttrs {\n    attr_0: i16,\n    _pad_1: [i16; 2],\n    attr_3: i16,\n    _pad_4: [i16; 3],\n    attr_7: i16,\n}",
         "self.attr_0 = 1;",
         "self.attr_3 += 2;",
         "temp[1] = self.attr_7;",
