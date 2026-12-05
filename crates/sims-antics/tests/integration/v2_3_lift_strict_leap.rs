@@ -69,10 +69,18 @@ fn idiomatic_and_identical(trees: &[DecompiledTree], id: u16, lifted: &str) {
 fn object(guid: u32, attrs: &str, body: &str) -> String {
     let params = if body.contains("x ==") { "x: i16" } else { "" };
     format!(
-        r#"object "Fable Leap" {{
-    guid: {guid:#010X};
-    state n: i16;
-    state m: i16;
+        r#"#[derive(Default)]
+struct FableLeap {{
+    n: i16,
+    m: i16,
+}}
+
+impl Object for FableLeap {{
+    const NAME: &str = "Fable Leap";
+    const GUID: u32 = {guid:#010X};
+}}
+
+impl FableLeap {{
     #[bhav(id = 4300, label = "Leap"{attrs})]
     fn t(&mut self, {params}) -> bool {{ {body} }}
 }}"#

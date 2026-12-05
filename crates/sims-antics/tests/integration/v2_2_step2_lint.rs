@@ -14,8 +14,22 @@ fn obj(uses: &str, members: &str) -> String {
     )
 }
 
+/// `params` with the contexts `body` needs added: the world where it reads or changes it, the
+/// lot where it walks the lot's objects (v3.0 checks every tree's contexts).
+fn with_contexts(params: &str, body: &str) -> String {
+    let mut all: Vec<&str> = [params].into_iter().filter(|p| !p.is_empty()).collect();
+    if body.contains("world") || body.contains("global") {
+        all.push("world: &mut World");
+    }
+    if body.contains("lot.") {
+        all.push("lot: &Lot");
+    }
+    all.join(", ")
+}
+
 /// A tree running `body`, with `params`.
 fn tree(uses: &str, params: &str, body: &str) -> String {
+    let params = with_contexts(params, body);
     obj(
         uses,
         &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, {params}) {{\n{body}\n    }}"),
@@ -216,12 +230,12 @@ fn flag_methods_point_at_the_receiver_for_every_root() {
             "stack_obj.wall_placement.clear(WallPlacement::NoWallLeft)",
         ),
         (
-            "sim: Sim",
+            "sim: &mut Sim",
             "sim.wall_placement.set_bit(WallPlacement::NoCorner)",
             "sim.wall_placement.set(WallPlacement::NoCorner)",
         ),
         (
-            "sim: Sim",
+            "sim: &mut Sim",
             "me.wall_placement.clear_bit(WallPlacement::NoCorner)",
             "me.wall_placement.clear(WallPlacement::NoCorner)",
         ),
@@ -231,7 +245,7 @@ fn flag_methods_point_at_the_receiver_for_every_root() {
             "world.expansions.set(Expansions::Pets)",
         ),
         (
-            "sim: Sim",
+            "sim: &mut Sim",
             "world.expansions.clear_bit(Expansions::Magic)",
             "world.expansions.clear(Expansions::Magic)",
         ),
@@ -255,10 +269,10 @@ fn flag_methods_point_at_the_receiver_for_every_root() {
 
 #[test]
 fn a_shadowing_type_or_an_unknown_scope_has_no_flag_method() {
-    // The object's own `Expansions` hides `std`'s.
+    // The object's own `Expansions` (v3.0 declares it beside the object) hides `std`'s.
     let source = obj(
-        FLAGS,
-        "    bitflags Expansions {\n        Mine = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        world.expansions.set_bit(Expansions::Mine);\n    }",
+        &format!("{FLAGS}#[bitflags]\nenum Expansions {{\n    Mine = 6,\n}}\n"),
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, world: &mut World) {\n        world.expansions.set_bit(Expansions::Mine);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // A file type `WallPlacement` hides it everywhere.
@@ -270,7 +284,7 @@ fn a_shadowing_type_or_an_unknown_scope_has_no_flag_method() {
     none(&source, "prefer_method_syntax");
     // A template's body: its objects may be in other files.
     let source = format!(
-        "{FLAGS}trait Base: Object {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        world.expansions.set_bit(Expansions::Pets);\n        self.wall_placement.set_bit(WallPlacement::NoCorner);\n    }}\n}}\n"
+        "{FLAGS}trait Base: Object {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self, world: &mut World) {{\n        world.expansions.set_bit(Expansions::Pets);\n        self.wall_placement.set_bit(WallPlacement::NoCorner);\n    }}\n}}\n"
     );
     none(&source, "prefer_method_syntax");
     // `world . expansions` is other text than the rewrite's receiver.
@@ -288,6 +302,7 @@ fn a_shadowing_type_or_an_unknown_scope_has_no_flag_method() {
 /// A tree running `body`, with `params`, beside three `Option` trees: `halve` (`i16`), and
 /// `pick` and `pick_for(sim)` (`ObjectId`, in the object's and a Sim's context).
 fn if_let_tree(params: &str, body: &str) -> String {
+    let params = with_contexts(params, body);
     obj(
         FLAGS,
         &format!(
@@ -477,7 +492,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
     // Inside the `then` block `saved` is the picked object, not the handle saved before
     // the swap: assigning it to `stack_obj` restores nothing.
     let source = if_let_tree(
-        "sim: Sim",
+        "sim: &mut Sim",
         "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(saved) = stack_obj.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n        }",
     );
     compile_bytes(&source);
@@ -489,7 +504,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
     );
     // Under another name the saved handle still restores it.
     let source = if_let_tree(
-        "sim: Sim",
+        "sim: &mut Sim",
         "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(other) = stack_obj.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n            stack_obj = other;\n        }",
     );
     compile_bytes(&source);
@@ -716,7 +731,7 @@ fn a_raw_bcon_index_named_by_a_constant_may_read_any_entry() {
             "{decl}{}",
             tree(
                 "",
-                "",
+                "lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert",
                 &format!("        raw {{\n            {read}\n        }}")
             )
         );
@@ -728,13 +743,12 @@ fn a_raw_bcon_index_named_by_a_constant_may_read_any_entry() {
 #[test]
 fn an_object_from_a_template_of_its_own_file_is_judged() {
     let source = format!(
-        "template Base {{ }}\n{}",
+        "trait Base: Object {{}}\n{}impl Base for SynthProbe {{}}\n",
         tree(
             "",
             "",
             "        self.level = 1;\n    }\n    #[bcon]\nextern mod library_consts {\n        #[addr(16896)] const g260_0: i16;"
         )
-        .replace("object \"Synth Probe\" {", "object \"Synth Probe\" from Base {")
     );
     compile_bytes(&source);
     assert_eq!(
@@ -756,17 +770,15 @@ fn data_word_51_is_named_light() {
         rewrites(&write, "untyped_engine_field", &untyped, &typed);
     }
     // A Sim handle names it too: it is an object word every object has.
-    let source = tree("", "sim: Sim", "        temp[0] = sim.data[51];");
+    let source = tree("", "sim: &mut Sim", "        temp[0] = sim.data[51];");
     rewrites(&source, "untyped_engine_field", "sim.data[51]", "sim.light");
 }
 
 #[test]
 fn a_state_named_light_keeps_data_word_51_unnamed() {
-    let source = tree("", "", "        self.data[51] = 50;").replace(
-        "#[slot(2)] state level: i16;",
-        "#[slot(2)] state level: i16;\n    #[slot(3)] state light: i16;",
-    );
-    assert!(source.contains("state light"), "{source}");
+    let source = tree("", "", "        self.data[51] = 50;")
+        .replace("    level: i16,\n}", "    level: i16,\n    light: i16,\n}");
+    assert!(source.contains("    light: i16,"), "{source}");
     compile_bytes(&source);
     none(&source, "untyped_engine_field");
 }
@@ -782,7 +794,7 @@ fn data_word_16_is_named_light_mode() {
         rewrites(&write, "untyped_engine_field", &untyped, &typed);
     }
     // A Sim handle and a `lot.objects()` handle name it too: every object has the word.
-    let source = tree("", "sim: Sim", "        temp[0] = sim.data[16];");
+    let source = tree("", "sim: &mut Sim", "        temp[0] = sim.data[16];");
     rewrites(
         &source,
         "untyped_engine_field",
@@ -805,17 +817,17 @@ fn data_word_16_is_named_light_mode() {
 #[test]
 fn a_state_named_light_mode_keeps_data_word_16_unnamed() {
     let source = tree("", "", "        self.data[16] = 1;").replace(
-        "#[slot(2)] state level: i16;",
-        "#[slot(2)] state level: i16;\n    #[slot(3)] state light_mode: i16;",
+        "    level: i16,\n}",
+        "    level: i16,\n    light_mode: i16,\n}",
     );
-    assert!(source.contains("state light_mode"), "{source}");
+    assert!(source.contains("    light_mode: i16,"), "{source}");
     compile_bytes(&source);
     none(&source, "untyped_engine_field");
     // `stack_obj` has no states: its `light_mode` is the engine word whatever this object's
     // states are called.
     let source = tree("", "", "        temp[0] = stack_obj.data[16];").replace(
-        "#[slot(2)] state level: i16;",
-        "#[slot(2)] state level: i16;\n    #[slot(3)] state light_mode: i16;",
+        "    level: i16,\n}",
+        "    level: i16,\n    light_mode: i16,\n}",
     );
     rewrites(
         &source,
@@ -831,8 +843,8 @@ fn a_state_named_light_mode_keeps_data_word_16_unnamed() {
         "        if false {\n            temp[0] = h.data[16];\n        }",
     )
     .replace(
-        "#[slot(2)] state level: i16;",
-        "#[slot(2)] state level: i16;\n    #[slot(3)] state light_mode: i16;",
+        "    level: i16,\n}",
+        "    level: i16,\n    light_mode: i16,\n}",
     );
     compile_bytes(&source);
     none(&source, "untyped_engine_field");

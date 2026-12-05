@@ -28,27 +28,57 @@ fn tree_t(air: &str) -> Vec<String> {
 
 const USES: &str = "use std::flags::*;";
 
-/// A synthetic object: `items` as object members, then one object-context tree `t`.
+/// The contexts tree `t` declares for `text`: the world where it reads or changes it, the lot
+/// where it walks the lot's objects or people (v3.0 checks every tree's contexts).
+fn contexts(text: &str) -> String {
+    let mut ctx = String::new();
+    if text.contains("world.") || text.contains("global[") {
+        ctx.push_str(", world: &mut World");
+    }
+    if text.contains("lot.") || text.contains("SetToNext::") {
+        ctx.push_str(", lot: &Lot");
+    }
+    ctx
+}
+
+/// A synthetic object: `items` as members of its `impl`, then one object-context tree `t`.
 fn obj(items: &str, body: &str) -> String {
+    let ctx = contexts(&format!("{items} {body}"));
     format!(
         r#"{USES}
-object "Step Two" {{
-    guid: 0x7F40_02B0;
-    state n: i16;
+#[derive(Default)]
+struct StepTwo {{
+    n: i16,
+}}
+
+impl Object for StepTwo {{
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}}
+
+impl StepTwo {{
     {items}
-    #[bhav] fn t(&mut self) {{ {body} }}
+    #[bhav] fn t(&mut self{ctx}) {{ {body} }}
 }}
 "#
     )
 }
 
-/// The same object with a Sim tree `t(sim: Sim)`.
+/// The same object with a Sim tree `t(sim: &mut Sim)`.
 fn sim_obj(body: &str) -> String {
     format!(
         r#"{USES}
-object "Step Two" {{
-    guid: 0x7F40_02B0;
-    state n: i16;
+#[derive(Default)]
+struct StepTwo {{
+    n: i16,
+}}
+
+impl Object for StepTwo {{
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}}
+
+impl StepTwo {{
     #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
 }}
 "#
@@ -240,12 +270,20 @@ mod expansions {
             "compat.antics",
             &format!(
                 r#"{USES}
-object "Step Two" {{
-    guid: 0x7F40_02B0;
-    state n: i16;
+#[derive(Default)]
+struct StepTwo {{
+    n: i16,
+}}
+
+impl Object for StepTwo {{
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}}
+
+impl StepTwo {{
     #[bhav] #[ret(temp = 0)] fn g(&mut self, v: i16) -> i16 {{ return v; }}
-    #[bhav] #[ret(temp = 0)] fn h(&mut self) -> i16 {{ return world.expansions; }}
-    #[bhav] fn t(&mut self) {{
+    #[bhav] #[ret(temp = 0)] fn h(&mut self, world: &World) -> i16 {{ return world.expansions; }}
+    #[bhav] fn t(&mut self, world: &mut World) {{
         if world.expansions == 0 {{ self.n = 1; }}
         if world.expansions > 3 {{ self.n = 2; }}
         self.n = world.expansions + 1;
@@ -672,10 +710,10 @@ impl Object for StepTwo {
 }
 
 impl StepTwo {
-    const ERROR = 7;
+    const error = 7;
 
     #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 {
-        return ERROR;
+        return error;
     }
 }
 "#,
@@ -716,7 +754,7 @@ impl Object for StepTwo {{
 }}
 
 impl StepTwo {{
-    const __PH0__ = 7;
+    const {name} = 7;
 
     #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 {{
 {}
