@@ -10191,17 +10191,19 @@ through their public interfaces only; the simulation never depends on it.
       #816 closed it offline in Batch 64, with a co-op purchase from the
       Build lists refused).
     - **Refused presses (#796's residuals):** a Pool or Water press off
-      the inner edge or refused by its build check starts no drag; the
-      Wall press refuses the lot's edge and, unless `move_objects` is on,
-      a locked tile, playing its error sound with no drag (the port has
-      no message line, so message 1 is not shown). Not ported: the Pool
-      and Water removal checks (`0x48fe8b`, `0x498127`), so a removal
-      press 1.91 refuses still starts a drag; and the upper floor's
-      support refusals (`0x48b041..0x48b207`), which need `sims-vm` to
-      export its private `has_upper_support` and to port the wall
-      cursor's corner check `0x496cd6`. (#808, Batch 63, ported them in
-      `sims-vm` as `Lot::wall_press`, and Wave 19, #813, Batch 64, wired
-      the `sims-game` hook.)
+      the inner edge or refused by its build check starts no drag; the Wall
+      press refuses the lot's edge and, unless `move_objects` is on, a locked
+      tile, playing its error sound with no drag (the port has no message
+      line, so message 1 is not shown). Not ported: the Pool and Water removal
+      checks (`0x48fe8b`, `0x498127`), so a removal press 1.91 refuses still
+      starts a drag (#821, Batch 65, ported the checks into the planners and
+      #823 plans through them, so the drag's plan is refused; the press itself
+      still starts the drag); and the upper floor's support refusals
+      (`0x48b041..0x48b207`), which need `sims-vm` to export its private
+      `has_upper_support` and to port the wall cursor's corner check
+      `0x496cd6`. (#808, Batch 63, ported them in `sims-vm` as
+      `Lot::wall_press`, and Wave 19, #813, Batch 64, wired the `sims-game`
+      hook.)
     - FORMAT 18, PROTOCOL 12, ALBUM 2; the co-op wire is unchanged and
       the ratchet's 28 scenes are byte-identical.
   - **`.antics` v2.33: calls into argless trees are written argless;
@@ -10417,7 +10419,8 @@ through their public interfaces only; the simulation never depends on it.
       Move's Undo and Redo, a Buy's Redo and the snap-back, which still
       restore a slot tree whole or not at all; and the Build tools'
       bypass (their own `CanDelete` copy, `portal_group_cannot_delete`,
-      and their lock test).
+      and their lock test; closed by #821 in `sims-vm` and wired by
+      Wave 21, #823, Batch 65).
     - **The portal group's constructor (`0x463050`): a boundary** (ported
       by #811 and wired offline by Wave 20, #816, Batch 64). It
       builds the group tile, zeroes the route-cost vector at `+0x1ac` and
@@ -10472,7 +10475,10 @@ through their public interfaces only; the simulation never depends on it.
       strict), 0 gated lints. The open pack is 65/65 SHA-identical and
       passes 156/156. Behavioral lift CPU is about 7% higher.
     - **Later:** Phase 1B (typed builder arguments; landed as v2.35,
-      #817, Batch 64) and Phase 2 (explicit context, v3), which also owns the 2,269 order-blocked declarations;
+      #817, Batch 64) and Phase 2 (explicit context, v3; landed as v3.0
+      Stages 1 to 3B, #827–#832, Batch 65), which also owns the 2,269
+      order-blocked declarations (still open: Stage 2's live-range
+      `packed` allocator, #828, is opt-in and the lifts never write it);
       `else` guards with compound or non-exit bodies (the 268 left); and
       single-shot loops holding comments.
 - **Done (Batch 64 — Roadmap Batch 63, Catalog Doors and Windows and the Wall Corner Rounded in the View, `sims-game` Waves 19 and 20, `.antics` v2.35 Phase 1B, and Test-Harness Consolidation Waves 1, 2, 3 and 5, #810–#818):**
@@ -10522,8 +10528,10 @@ through their public interfaces only; the simulation never depends on it.
       data's 117 door and window groups is mixed, so only custom content
       could differ); the co-op `move_objects` mask, which #808 applied
       only in `buy_sell` (the other Buy entry points still pass the
-      flag); and a co-op purchase from Build Mode (`BuyObject` needs the
-      issuer in Buy Mode: allow it, or add a Build edit).
+      flag; closed by #821, Batch 65: `Lot::placement_bypass()` at every
+      `Lot` Buy and Build entry point); and a co-op purchase from Build
+      Mode (`BuyObject` needs the issuer in Buy Mode: allow it, or add a
+      Build edit).
     - Additive API; FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM
       2, `COOP_SNAPSHOT_VERSION` 3; the ratchet is unchanged (28/28).
   - **`sims-ui` test-harness consolidation, Wave 1 (#812, `4f265a6bc`;
@@ -10673,8 +10681,328 @@ through their public interfaces only; the simulation never depends on it.
   - **Consolidation so far:** Waves 1, 2, 3 and 5 removed 4,877 lines
     with no test or assertion lost; every wave kept FORMAT 18, PROTOCOL
     12, ALBUM 2 and the ratchet (28/28).
+- **Done (Batch 65 — Roadmap Batch 64, the Build Tools under the Masked Bypass and 1.91's Pool and Water Removal, `sims-game` Waves 4 and 21, Consolidation Waves 6 and 7, `.antics` v2.36 and v2.37 Phase 1C, and `.antics` v3.0 Stages 1 to 3B, #819–#829, #831, #832):**
+  - **Roadmap Batch 64 (#820, `8abbc5975`; no ADR):** the Batch 64 entry
+    above.
+  - **`sims-game` test-harness consolidation, Wave 4 (#819, `97a432329`;
+    no ADR):** −955 lines (`src/` production −19, as
+    `destination_picker.rs` drops its byte-identical copy of
+    `community_filter_for_lot_filter`; unit tests −605; integration tests
+    −331), through shared `#[track_caller]` fixtures (`open_pack_drawn`,
+    `splice_world`, `start_coop_pair` and others). The `--list` output
+    is byte-identical (636 tests), and pass counts are unchanged with
+    and without `SIMS_INSTALL` (lib 352, `main.rs` 38, integration 237,
+    `ui_oracle_tour` 5). Assertions fall 9,010 → 9,005 only where
+    duplicate opener copies of the first-tick check became one shared
+    copy; every test that checked its first tick still does. The public
+    API is unchanged; the ratchet is `ok` (28/28).
+  - **`sims-vm`: the Build tools honour `move_objects`, co-op masks it
+    at every entry point, and Pool and Water removal follow 1.91 (#821,
+    `35b2e92b9`,
+    `docs/decisions/20261204-sims-vm-build-bypass-pool-water-coop-mask.md`):**
+    - **The co-op mask (#811's residual):** new
+      `Lot::placement_bypass()` is `coop.is_none() && move_objects`, and
+      every `Interpreter` a `Lot` builds takes it: Buy pickup, move, put,
+      recheck and commit (18 sites), the mode change, restore, the Build
+      commits and Undo/Redo. `Lot::move_objects()` still reports the flag
+      itself, so the cheat survives a detach.
+    - **The Build tools and the bypass (#808's residual):** every Build
+      lock goes through the scene lock test `0x4887a4` (which passes under
+      `0x6e4ad4`) or inlines its gate: the Wall build and room box, Floor,
+      Pool, Water, the terrain vertex and Wallpaper. Wall demolition runs
+      no per-segment lock; its `CanDelete` of a door or window
+      (`0x495128` → `0x43544c`) passes under the bypass, while ordinary
+      objects' required-edge bits still apply. The tile predicates take
+      the bypass, the commit and Undo/Redo re-checks read the
+      interpreter's masked flag, and new `Lot` planners
+      (`plan_wall_drag`, `plan_floor_edit`, `plan_wallpaper_edit`,
+      `room_wallpaper_faces`, `plan_terrain_edit`, `plan_water_edit`,
+      `plan_pool_edit`) plan with the lot's definitions, view rotation
+      (0 under co-op) and bypass. The free `sims_vm::plan_*` keep their
+      signatures and plan without it.
+    - **Pool and Water (`0x48fa7b`, `0x48fe8b`, `0x498310`,
+      `0x498127`):** each validator tests the bounds and the lock on every
+      tile of the drag, dry tiles included, under the bypass, and one
+      refusal refuses the drag (the road-floor rule no longer applies to
+      them). Pool removal refuses only a pool fixture (master OBJD word
+      69 == 7, `0x4900c4`), on any tile, bypass or not; Water removal
+      refuses any ground object on any tile. Grass paints a locked tile
+      (`0x4848ef` tests only the inner bounds). A Pool removal's Undo
+      restores the pool under the ordinary objects it left (`0x48f304`
+      runs no validator), with a port guard against a person on the
+      tile. The free Pool planner has no definitions, so it still refuses
+      any object on a pool tile.
+    - **Left open:** the commit re-checks cover only the Pool and Water
+      tiles a plan turns wet or dry, so a plan made under the bypass can
+      still commit over an unchanged locked tile (reopen: an additive
+      `Lot` plan type carrying the rectangle); terrain, Pool and Water
+      Undo/Redo re-check with the current bypass, so an edit made under it
+      may not undo once it is off (older than this change); the port's
+      per-segment demolition lock; the road floors and the grass
+      exclusions; report items 5–18 (the dig and paint whitelist, the
+      directional wall rule, Water flatness, incremental masks and
+      coping, press timing and sound, the refund rounding, preview
+      eligibility); a reserved-object portal that plans under the bypass
+      and fails at commit (no installed portal has one); and
+      `cTileTool`'s own lock edits.
+    - Additive API; FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM
+      2, `COOP_SNAPSHOT_VERSION` 3; the ratchet is unchanged (28/28).
+      Static trace only, no live replay.
+  - **`sims-sim` consolidation, Wave 6 (#822, `5e7610a21`; no ADR):**
+    −131 lines in `sims-sim` (36,182 → 36,051: production −64 through a
+    shared `read_expected` guard for checked neighborhood writes, the v1
+    autosave body decode, `commit_labelled` and the dense page scan;
+    integration tests −67). `sims-core`, `sims-cli` and `sims-viewer`
+    were audited and skipped (no block worth sharing). The 305 test names
+    across the four crates are byte-identical, the assertion counts are
+    unchanged, and so is the public API.
+  - **`sims-game` Wave 21: the Build tools plan through the lot, with its
+    masked bypass (#823, `1dfd9d6ab`,
+    `docs/decisions/20261204-sims-game-wave21-lot-build-planners-and-bypass.md`):**
+    - **#821's hook:** every Wall, Floor, Wallpaper, Terrain, Water and
+      Pool hover and press in `game/build_mode.rs` plans through the
+      lot's `plan_*` (13 call sites; the Roof tool's planners take no lock
+      and are unchanged). They gain the placement bypass, the lot's
+      definitions (Pool removal refuses only a pool fixture) and its view
+      rotation, 0 while co-op is attached. A joining peer plans as if
+      offline until its lot attaches; its release goes through the strict
+      co-op commit, so the difference never reaches the shared lot.
+    - **The press gates:** the Wall press gate (`wall_press_open`,
+      `0x48af8b..0x48afc4`) takes `Lot::placement_bypass()` in place of
+      the raw flag, closing #821's note that a co-op client with the cheat
+      on could start a drag the strict press refuses. The Pool and Water
+      presses read the plan, so a fresh dig or paint over a locked tile is
+      refused, dug with the bypass, and refused again under co-op.
+    - **Tests** (`game::tests::build_bypass`): a locked tile through each
+      drag strict, with the bypass and under co-op; the Wall tool
+      demolishing an undeletable window only under the bypass (installed);
+      a Pool removal around an ordinary object with Undo and Redo; and a
+      removal refused around a pool fixture (installed). Three of the four
+      fail with the free planners.
+    - **Left open:** #821's residuals; and the removal press (a Pool or
+      Water removal, or a press on a tile already dug, still starts a drag
+      whose plan may be refused, where 1.91 refuses silently at the press,
+      `0x48fe8b`/`0x498127`; #821's items 11–15). A co-op Pool or Water
+      command, or a trace of the press reading the bypass outside its
+      validator, would reopen this.
+    - FORMAT 18, PROTOCOL 12, ALBUM 2; the ratchet's 28 scenes and
+      `ratchet.txt` are unchanged.
+  - **`.antics` v2.36, Phase 1C-1: compile-time block `const`,
+    lowering-proven negations, `if` chains as `match`, positional
+    parameters and VM-verified engine words (#824, `5baef8273`,
+    `docs/decisions/20261204-antics-v2-36-behavioral-polish-phase1c-1.md`):**
+    - **Block `const` is a compile-time constant (the phase's one
+      breaking change):** it takes a literal, constant, enum or BCON
+      path, or tuning field; a run-time `if`/`match` selector or a tuple
+      `const` is an error naming `let`. The translator's `const ARM_N`
+      ladder is retired; `inline_selector_spellings` moves a chain into
+      the one operand its arms differ in, where the bytes match.
+    - **Lints:** `negated_comparison` reads lowering's own liveness notes
+      (`note_negation`), and is withheld under a pending cleanup, for a
+      loud copy in another object, and where a proof trusted an extern
+      BCON read; a flag operation counts as quiet only with a literal bit
+      in 0..=16 (a soundness fix: `sims-vm` traps outside it).
+      `collapsible_if_chain` becomes a byte-checked fix to `match` (BCON
+      entries are now `match` patterns; `match_spellings` is retired).
+      New `prefer_positional_param` turns top-level `#[param(N)] let`s
+      into parameters and spells callers' `f(temps)`.
+    - **Engine words** named only from `sims-vm` code (with `sims-ui`,
+      `sims-formats` and `sims-sim` where noted): object words 3, 9, 21,
+      23, 24, 45–48, 52, 53, 63 and 67, person words 25, 40, 63, 64, 78
+      and 80, ten definition words, and `ObjectFlags2::Window`/`Door`.
+      Left numbered: words no code gives a meaning, the expansion bits
+      (product names only), interest words and word 74's bits (waiting on
+      syntax).
+    - **v63 relift (1,191 objects):** run-time block `const` selectors
+      2,004 → 0 (strict 1,295 → 0) and ladders 1,925 → 0; `#[param(N)] let`
+      2,718 → 504 (strict 3,363 → 258); `match` 1,870 → 2,363 (strict 423 →
+      608); negations rise about 3% where specialized copies are written out
+      per arm. Behavioral verdicts unchanged; strict moves 7 trees to
+      identical and has 372 fewer `raw {` blocks (11,676 → 11,304). 0 gated
+      lints; the open pack is 65/65 SHA-identical to v58 and passes 156/156.
+    - **Later:** fold the translator's `match_chain` into the lint;
+      enum-typed word renames (`data[1]` as `facing`); the remaining
+      `#[param(N)] let`s (closed by Stage 3B, #832); template-inherited
+      callers; resolving an unused block `const`; lowering's own extern
+      BCON fault assumption; CRLF sources.
+  - **`.antics` v2.37, Phase 1C-2: `for event in Anim::..`,
+    object-iterator combinators and void `fn`s (#825, `7597a54c4`,
+    `docs/decisions/20261204-antics-v2-37-behavioral-polish-phase1c-2.md`):**
+    - **Language:** `for event in Anim::..` lowers to the step loop (`for
+      _` needs `.ignore_events()`); `.find`, `.any` and `.take(n)` on
+      the object iterators lower to their `for` loops (`.take(n)` reads
+      `n` once, refuses `take(0)` and jumps that could skip its count).
+      Every change adds a spelling; all v2.36 source builds the same
+      bytes.
+    - **Lints:** new `manual_anim_loop`, `manual_any` and `prefer_void_fn`,
+      each byte-checked and applied by the lifter. `prefer_void_fn`
+      replaces the decompiler's `void_const_helpers` and runs in both
+      modes.
+    - **v64 relift:** `for event in Anim::..` 566 behavioral (221 of them
+      `for _`) and 179 strict; 84 search loops in each mode became
+      `.any` (57 over `lot.sims()`, 13 over `lot.objects()`, 14
+      `SetToNext::guid` loops); `.find`/`.take` have no byte-identical
+      source (0). 11 behavioral trees nothing in their file calls keep
+      `-> bool`. Verdicts and `raw {` blocks unchanged, 0 gated lints;
+      open pack 65/65 and 156/156.
+    - **Later:** `.take(n)` from `inc_lt` loops, `.any` from the `person`
+      and `all` cursor loops, `prefer_void_fn` with the library audit's
+      entry list and per-object scans, and combinators on other
+      iterators.
+  - **`sims-antics` consolidation, Wave 7 (#826, `7eb1533fc`; no ADR):**
+    −1,806 lines (`src/` production −81, from `house.rs` sharing
+    `manifest.rs`'s TOML getters and `v2::lint` sharing `v2::lower`'s
+    `pure_const_bool_lit`; integration tests −1,725 through shared
+    `v2_helpers.rs`, `equiv_helpers.rs` and `open_pack_helpers.rs`). The
+    `--list` output is byte-identical (2,070 tests); assertions fall only
+    by the deleted duplicate helper bodies (every one attributed, no test
+    body touched). No public item changed; the open pack is 65/65 and
+    156/156.
+  - **`.antics` v3.0 Stage 1: explicit capability contexts, `me`/`sim`
+    references, common tails and range patterns (#827, `4f7e1bcd7`,
+    `docs/decisions/20261204-antics-v3-stage1-explicit-contexts-and-range-match.md`):**
+    - **Contexts:** a tree, hook, guard or `run` handler may declare
+      `lot: &Lot`, `world: &World`, `neighborhood: &Neighborhood` or
+      `advert: &mut Advert` (each `&` or `&mut`), and callers pass them
+      by name. They take no frame or argument word, so the bytes are
+      the ambient form's. Declaring any one checks all four, from one
+      needs walk that lowering, the check and the lifter share
+      (including raw blocks read from their tokens).
+    - **`me: &mut Actor`/`&Actor`** replace `context = inherit`, and
+      `sim: &mut Sim`/`&Sim` state the Sim's mutability; `&Actor` and
+      `&Sim` refuse any store, `&mut` borrow, primitive or foreign tree
+      call (deliberately conservative).
+    - **Lints:** the lift's own `explicit_contexts` (all or nothing per
+      object, not reported on hand-written source until Stage 3),
+      `hoist_common_tail` (a shared `return X;` written once after the
+      chain), a polarity-aware `else` guard collapse, and
+      `collapsible_if_chain` on `<`/`<=` ladders, whose fix is a `match`
+      with Rust range patterns (`..hi`, `..=hi`, `lo..hi`, `lo..=hi`).
+    - **v65 relift:** `context = inherit` 5,529 → 0 and `sim: Sim`
+      9,152 → 0 (strict 5,080 and 8,393 → 0), about 12% of runners
+      read-only; 11,232 behavioral trees declare the lot (3,624 `&mut`);
+      159 behavioral and 89 strict ladders became range `match`es.
+      Verdicts and raw counts unchanged per object, 0 gated lints; open
+      pack 65/65 and 156/156.
+  - **`.antics` v3.0 Stage 2: the `unsafe { }` quarantine, pin drops and
+    the `packed` allocator (#828, `19305f80b`,
+    `docs/decisions/20261205-antics-v3-stage2-allocators-temp-promotion-and-raw-quarantine.md`):**
+    - **`unsafe { }`** marks code that names raw registers on purpose: it
+      emits no node, its statements stay checked, and only the purity
+      lints go quiet in it. New `raw_register` and `unused_unsafe`, the
+      lift's `quarantine_raw_registers`, and `lint --deny-raw-registers`
+      (report-only in Stage 2). The behavioral lift wraps 21,919 blocks:
+      `temp[N]` outside quarantine 32,702 → 359.
+    - **Verifier-checked pin drops** (`Model::unpin_slots`): an
+      `Identical` tree stays identical, an `Equivalent` one stays proven,
+      and an `Inconclusive` one is proven against the build before the
+      pins went (the relative proof). `#[slot(N)] let` pins 12,764 →
+      7,290 and `locals = N` headers 7,198 → 5,015.
+    - **Opt-in `#[bhav(packed)]`** (`.air` `packed: true`) packs a tree's
+      named locals by live range (`verify::pack_locals`, rechecked by
+      `renamed`); pins, dirty slots and a Random Number destination keep
+      their words, and it never spills. The lifts never write it, so the
+      2,269 order-blocked declarations of v2.34 are still not freed.
+    - **Stage 1 follow-ups:** incremental trials rerun the context check
+      instead of falling back, and a raw primitive `op N` is decoded with
+      the verifier's operand table (closing an unsoundness: `op 8`
+      writing a global needed no `world`). Temp promotion's relative arm
+      promoted nothing (34,064 temp mentions before and after) and was
+      not shipped.
+    - **v66 relift:** 0 verdict changes, 0 `raw {` regressions; strict
+      output byte-identical to v65; behavioral lift about 16% slower; open
+      pack 65/65 and 156/156.
+  - **`.antics` v3.0 Stage 2B: cursor handles, `#[stack_obj]`
+    parameters, multi-value returns, typed `extern mod` contexts and
+    expression `unsafe` (#829, `963e7572c`,
+    `docs/decisions/20261205-antics-v3-stage2b-cursor-multiret-extern-abi.md`):**
+    - **The compiler-managed cursor:** `let o: Object = E;` handles and
+      `#[stack_obj] o: Object` parameters desugar to the cursor before
+      lowering, with saves where a stretch crosses a move. The lift's
+      `cursor_handle` (also `lint --fix --cursor-handles`) names each
+      stretch and promotes entry reads object-wide. `#[ret(stack_obj)]`
+      is refused: a tree returns an object as `#[ret(temp = N)] ->
+      ObjectId`.
+    - **Multi-value returns** (`#[ret(temp = [a, b])] -> Option<(T,
+      U)>`, bound as tuples), **typed `extern mod` contexts** (inferred
+      for each catalogued global to a fixed point; 2,682 of 3,575 typed)
+      and **expression `unsafe { expr }`**. No lifted tree qualifies for a
+      tuple (0 written).
+    - **v67 relift:** behavioral `stack_obj` outside quarantine 91,853 →
+      40,191 (−56%), with 6,496 `#[stack_obj]` parameters and 13,555
+      handles; `temp[N]` outside 359 → 130, `.data[N]` 54 → 0. 0 verdict
+      changes, strict byte-identical to v66; open pack 65/65 and 156/156.
+      Two review rounds hardened the desugar for hand-written handles
+      (interleaved handles, save-name capture, `defer`, raw jumps and
+      writes, template calls); no lift proposal had changed bytes.
+  - **`.antics` v3.0 Stage 3A: objects as structs, traits, `impl Object
+    for` and interaction attributes (#831, `c2f009bed`,
+    `docs/decisions/20261205-antics-v3-stage3a-struct-trait-impl-object.md`):**
+    - **Item forms** (non-breaking; each desugars to the v2 declaration
+      it means): `struct` fields as states (`_pad_N` padding), `impl
+      Default for` or `#[derive(Default)]` for `init`'s values, `impl
+      Object for` with associated-const catalog metadata and the hooks,
+      `pub trait T: Object` for templates, `#[interaction(..)]` and
+      `#[functional(..)]` on methods or on `#[bhav] fn`s, `#[bitflags]
+      enum`, and `SCREAMING_SNAKE_CASE` consts.
+    - **Migration:** the `v3_items` fix and `lint --fix --v3`, kept only
+      where every file builds the same bytes; it refuses (with a reason)
+      what the struct form cannot spell. The lift writes the interaction
+      table as attributes where it reads back the same, and moving inline
+      helpers now cross module signatures (Stage 2B's carry-in).
+    - **v68 relift:** every file in v3.0 item form (1,191 `struct` +
+      `impl Object for` per mode, 0 `state`s, 45,127 lowercase consts →
+      0); 272 files carry 1,010 `#[interaction]` attributes, 472 keep the
+      TTAB comment. 0 verdict changes; open pack 65/65 and 156/156 on
+      disk in v2, with `open_pack_migrates_to_the_same_bytes` checking
+      its v3 form byte for byte.
+  - **`.antics` v3.0 Stage 3B: the cutover, `sims-antics migrate` and
+    the open pack in v3.0 (#832, `663184dbc`,
+    `docs/decisions/20261205-antics-v3-stage3b-cutover-and-open-pack.md`):**
+    - **Breaking:** `object`/`template`/`bitflags`, `context = inherit`,
+      by-value `sim: Sim`, `.play_events(|event| ..)` (now `for event in
+      Anim::..event_param()`) and `#[param(N)] let` (now positional
+      parameters or `unsafe { param[N] }`) no longer parse outside the
+      lift's internal legacy scope; each error names the v3.0 spelling
+      and `sims-antics migrate`. Contexts are always checked, and `lint`
+      denies a raw register outside `unsafe { }`/`raw { }` by default
+      (`--allow-raw-registers` relaxes it); the lift quarantines the
+      cursor in both modes. New `menu_id` key on `#[interaction]`.
+    - **`sims-antics migrate`** (`--dry-run`, `--text`): the item
+      migration then `cutover_texts` across the pack, built again from
+      memory through a `SourceOverlay`; nothing is written unless every
+      IFF, the FAR and the sound bank match, and each file is replaced
+      whole with every write put back on a failure. Symlinks are refused.
+    - **`std` and the open pack in v3.0:** all 25 sources (20 objects, 5
+      traits, 35 interactions and 2 functionals as attributes), 65/65
+      files SHA-identical to v58, 7 gates clean, 156/156 tests, and
+      `migrate --dry-run open-pack` lists nothing.
+    - **v69 relift:** 0 files with a retired form in either mode;
+      `.play_events` 2,068 → 0 (2,068 `event_param` loops) and
+      `#[param(N)]` 504 → 0 (strict 383 and 258 → 0); 91 files gain
+      `menu_id` (363 files with 2,236 attributes, 381 keep the TTAB
+      comment); no `stack_obj`, `temp`, `local` or `param` word outside
+      quarantine. 1,191/1,191 files per mode pass `check`, `fmt --check`,
+      the default `lint` at 0 errors and `lint --fix --dry-run`; 0
+      verdict changes.
+    - **Left open:** `migrate` adds no contexts, rewrites no
+      `#[param]`, and does not migrate template aliases, `guard ..;`
+      bodies or some state shapes (the v3.0 open pack was migrated by
+      hand); the two-argument `play_events(&mut var, ..)` has no v3.0
+      spelling; the incremental split knows only v2 `object "`, so v3
+      files take the full build; contexts for raw code stay coarse; and
+      the retired forms live on inside the lift until its generator
+      writes v3.0 directly.
+    - FORMAT 18, PROTOCOL 12, ALBUM 2 and `ratchet.txt` are unchanged
+      across v2.36 to Stage 3B (no crate but `sims-antics` changes).
+  - **Consolidation complete:** Waves 1 to 7 (#812, #815, #814, #819,
+    #818, #822, #826) removed 7,769 lines across 14 crates (`sims-net`,
+    `sims-core`, `sims-cli` and `sims-viewer` audited and left as they
+    were). No test was lost, and every assertion that went was a deleted
+    duplicate helper's copy; every wave kept FORMAT 18, PROTOCOL 12,
+    ALBUM 2 and the ratchet (28/28).
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–64):**
+  - **Closed parity waves (Batches 46–65):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -10823,13 +11151,25 @@ through their public interfaces only; the simulation never depends on it.
       Waves 1 (`sims-ui`, #812), 2 (`sims-vm`, #815), 3 (`sims-render`
       and `sims-people`, #814) and 5 (`sims-content`, `sims-formats` and
       `sims-audio`, #818), −4,877 lines in all: all landed.
+    - **Batch 65:** the Build tools under the masked placement bypass,
+      the co-op `move_objects` mask at every `Lot` entry point and 1.91's
+      Pool and Water validators in `sims-vm` (#821), planned through the
+      lot by `sims-game` Wave 21 (#823); `.antics` v2.36 and v2.37
+      (Phase 1C, #824, #825) and v3.0 Stages 1, 2, 2B, 3A and 3B (#827,
+      #828, #829, #831, #832), which retire the v2 forms, deny raw
+      registers by default, add `sims-antics migrate` and put `std` and
+      the open pack in v3.0 (65/65 SHA-identical); and consolidation
+      Waves 4 (`sims-game`, #819), 6 (`sims-sim`, #822) and 7
+      (`sims-antics`, #826), completing the sweep at −7,769 lines: all
+      landed.
   - **Active / queued waves:**
-    - **In flight at Batch 64, not yet landed:** `sims-game` test-harness
-      consolidation Wave 4; in `sims-vm`, the co-op `move_objects` mask
-      across the other Buy entry points, the Build tools following the
-      placement bypass, and the Pool and Water removal checks
-      (`0x48fe8b`/`0x498127`); and `.antics` Phase 1C (v2.36 on), the
-      `sims-antics` consolidation and Phase 2 (v3.0, explicit context).
+    - **In flight at Batch 65, not yet landed:** the CI cache of
+      compiled Rust dependencies (#830, open). Queued from Batch 65's
+      ADRs: Pool and Water commits that re-check the whole drag (#821),
+      the removal press's silent refusal (#823), and `.antics` after
+      v3.0: a lift generator that writes v3.0 directly, `migrate`'s gaps
+      (contexts, `#[param]`, template aliases) and the incremental split
+      for v3 files (#832).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
@@ -10918,11 +11258,13 @@ through their public interfaces only; the simulation never depends on it.
           its slot tree for Undo and Redo. Still open from #808: an Undo
           object registry, Move's whole-or-nothing slot-tree restore, and
           the Build tools' own `CanDelete` copy and lock test under the
-          bypass. Still open from #811 (Batch 64): mixed portal groups
+          bypass (closed by #821 and Wave 21, #823, Batch 65). Still open
+          from #811 (Batch 64): mixed portal groups
           (`is_portal_group` reads the master's type; no installed group
-          is mixed), the co-op `move_objects` mask beyond `buy_sell`,
-          and a co-op purchase from Build Mode (`BuyObject` needs Buy
-          Mode; #816 refuses it on the client).
+          is mixed) and a co-op purchase from Build Mode (`BuyObject`
+          needs Buy Mode; #816 refuses it on the client). The co-op
+          `move_objects` mask beyond `buy_sell` is closed (#821, Batch
+          65).
         - #733's hooks with `sims-sim`: the head's measurement by the
           skin's scaled matrix (`0x5904d2` → `0x59638f`; word 42) is
           closed (Batch 60, #756), and so is the body scale as runtime
@@ -11043,7 +11385,9 @@ through their public interfaces only; the simulation never depends on it.
         or Water press off the inner edge or refused by its build check
         starting a drag (left: the Pool and Water removal checks
         `0x48fe8b`/`0x498127`, so a refused removal press still starts a
-        drag). The upper floor's support refusals are closed: `sims-vm`
+        drag; #821 and #823, Batch 65, refuse its plan, and 1.91's silent
+        refusal at the press is still open). The upper floor's support
+        refusals are closed: `sims-vm`
         answers them as `Lot::wall_press` (Batch 63, #808), and Wave 19
         (#813, Batch 64) asks it from `press_build` and plays the
         Shift+Control press sound (`0x48b1a4`); Wave 20 (#816) rounds the
