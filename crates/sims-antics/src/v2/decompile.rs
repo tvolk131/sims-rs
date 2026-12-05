@@ -79,6 +79,7 @@ mod temps;
 mod tests;
 mod tidy;
 mod translate;
+mod unpin;
 mod walk;
 
 use branch_units::{BranchConstKind, BranchSymbols, BranchUnit, BranchUnitKind, branch_line_units};

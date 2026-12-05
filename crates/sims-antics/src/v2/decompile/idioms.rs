@@ -158,6 +158,23 @@ impl Model {
         fixes: Vec<crate::v2::lint::LintFix>,
         unpin: bool,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        self.behavioral_fixes_in(text, (recompiled, checks), cache, fixes, unpin, false)
+    }
+
+    /// [`Self::behavioral_fixes`], and with `relative` a tree reported `Inconclusive` takes
+    /// its rewrites too where [`Self::rebuild_equivalent`] proves its rebuilt code behaves as
+    /// the build before them did (a relative proof: its verdict against the original cannot
+    /// get worse). With `relative`, a verdict may then improve; none may get worse, and an
+    /// `Inconclusive` tree may report another reason.
+    pub(super) fn behavioral_fixes_in(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+        fixes: Vec<crate::v2::lint::LintFix>,
+        unpin: bool,
+        relative: bool,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
         use crate::v2::lexer::tokenize;
         use crate::v2::lint::{LintFix, apply_fix_plan_raw, lint_v2_source};
         if fixes.is_empty() {
@@ -190,6 +207,8 @@ impl Model {
             }
         }
         let mut todo: BTreeMap<u16, Vec<Vec<LintFix>>> = BTreeMap::new();
+        // Trees proven against the build before the rewrites, not against the original.
+        let mut relative_ids: BTreeSet<u16> = BTreeSet::new();
         // A tree reported `Identical` takes a rewrite only where it stays `Identical` (the
         // helper's frame word lands where the draw's was).
         let identical: BTreeSet<u16> = checks
@@ -208,6 +227,9 @@ impl Model {
                 self.check_tree(t, &recompiled, cache),
                 TreeCheck::Equivalent | TreeCheck::Identical
             ) {
+                todo.insert(id, vec![fixes]);
+            } else if relative && matches!(checks.get(&id), Some(TreeCheck::Inconclusive(_))) {
+                relative_ids.insert(id);
                 todo.insert(id, vec![fixes]);
             }
         }
@@ -287,13 +309,16 @@ impl Model {
                 continue;
             };
             for (id, chunk) in active {
-                let ok = self
-                    .tree(id)
-                    .is_some_and(|t| match self.check_tree(t, &rebuilt, cache) {
+                let ok = self.tree(id).is_some_and(|t| {
+                    if relative_ids.contains(&id) {
+                        return self.rebuild_equivalent(t, &recompiled, &rebuilt);
+                    }
+                    match self.check_tree(t, &rebuilt, cache) {
                         TreeCheck::Identical => true,
                         TreeCheck::Equivalent => !identical.contains(&id),
                         _ => false,
-                    });
+                    }
+                });
                 if ok {
                     kept.entry(id).or_default().extend(chunk);
                 } else {
@@ -323,13 +348,21 @@ impl Model {
         let (new_checks, _) = self.check_all(&rebuilt, cache);
         let codes_proven = kept.keys().all(|&id| {
             self.tree(id).is_some_and(|t| {
+                if relative_ids.contains(&id) {
+                    return self.rebuild_equivalent(t, &recompiled, &rebuilt);
+                }
                 matches!(
                     self.check_tree(t, &rebuilt, cache),
                     TreeCheck::Equivalent | TreeCheck::Identical
                 )
             })
         });
-        if new_checks == checks && codes_proven {
+        let verdicts_kept = if relative {
+            no_verdict_regressed(&checks, &new_checks)
+        } else {
+            new_checks == checks
+        };
+        if verdicts_kept && codes_proven {
             (edited, rebuilt, new_checks)
         } else {
             (text, recompiled, checks)
@@ -606,4 +639,28 @@ impl Model {
             })
             .collect()
     }
+}
+
+/// Whether `after` reports every tree `before` does, none worse: `Identical` stays
+/// `Identical`, `Equivalent` stays proven, and an `Inconclusive` tree may report another
+/// reason or a proof.
+pub(super) fn no_verdict_regressed(
+    before: &BTreeMap<u16, TreeCheck>,
+    after: &BTreeMap<u16, TreeCheck>,
+) -> bool {
+    let rank = |c: &TreeCheck| match c {
+        TreeCheck::Identical => 3,
+        TreeCheck::Equivalent => 2,
+        TreeCheck::Inconclusive(_) => 1,
+        _ => 0,
+    };
+    before.len() == after.len()
+        && before.iter().all(|(id, b)| {
+            after.get(id).is_some_and(|a| match (b, a) {
+                (TreeCheck::Inconclusive(_), _) | (TreeCheck::Identical | TreeCheck::Equivalent, _) => {
+                    rank(a) >= rank(b)
+                }
+                _ => a == b,
+            })
+        })
 }
