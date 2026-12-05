@@ -430,6 +430,7 @@ impl<'a> TreeLowerer<'a> {
     /// constant helper bindings), bool literals, constant helper bools, and `!`/`&&`/`||`. Object
     /// `i16` params are excluded: they are runtime `bcon` reads.
     pub(super) fn try_fold_literal_cond(&self, expr: &V2Expr) -> Option<bool> {
+        let expr = expr.without_unsafe();
         match expr {
             V2Expr::Bool(_, b) => Some(*b),
             V2Expr::Ident(_, name) => match self.lookup_var(name) {
@@ -709,6 +710,7 @@ impl<'a> TreeLowerer<'a> {
         expr: &V2Expr,
         allow_const_binding: bool,
     ) -> Option<bool> {
+        let expr = expr.without_unsafe();
         match expr {
             V2Expr::Bool(_, b) => Some(*b),
             V2Expr::Ident(_, name) => {
@@ -792,6 +794,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     pub(super) fn eval_const_i16(&self, expr: &V2Expr) -> Result<i16> {
+        let expr = expr.without_unsafe();
         match expr {
             V2Expr::Int(span, v) => i16::try_from(*v)
                 .map_err(|_| Error::at(*span, format!("integer {v} out of i16 range"))),

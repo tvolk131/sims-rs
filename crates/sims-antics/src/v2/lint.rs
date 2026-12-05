@@ -857,6 +857,7 @@ struct FileLinter<'a> {
     unwrap_tried: BTreeSet<(usize, usize)>,
     /// The token index of each `}` by the index of its `{`.
     brace_pairs: BTreeMap<usize, usize>,
+    expr_syntax: &'a crate::v2::parser::ExprSyntax,
     /// The byte offset each source line starts at.
     line_starts: Vec<usize>,
     /// The names that are the running Sim in the body being linted: its Sim binding, and

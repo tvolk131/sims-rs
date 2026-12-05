@@ -159,6 +159,7 @@ pub(in crate::v2) fn extern_temp_param_groups_with_cache(
             V2Expr::Deref { inner, .. }
             | V2Expr::MutRef { inner, .. }
             | V2Expr::Unary { inner, .. }
+            | V2Expr::Unsafe { inner, .. }
             | V2Expr::Try { inner, .. } => {
                 walk_expr_calls(inner, private_names, candidates, head_spans, sites);
             }

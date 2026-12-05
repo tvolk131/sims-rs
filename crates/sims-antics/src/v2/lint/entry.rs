@@ -387,18 +387,19 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
 fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<LintDiagnostic>> {
     let mut parsed = Vec::with_capacity(inputs.len());
     for input in inputs {
-        let ast = parse_v2_file(&input.source).map_err(|e| {
-            let at = e
-                .span
-                .map(|s| format!(":{}:{}", s.line, s.column))
-                .unwrap_or_default();
-            Error::new(format!("{}{at}: {}", input.name, e.message))
-        })?;
+        let (ast, expr_syntax) = crate::v2::parser::parse_v2_with_expr_syntax(&input.source)
+            .map_err(|e| {
+                let at = e
+                    .span
+                    .map(|s| format!(":{}:{}", s.line, s.column))
+                    .unwrap_or_default();
+                Error::new(format!("{}{at}: {}", input.name, e.message))
+            })?;
         let tokens = tokenize(&input.source)?;
-        parsed.push((input, ast, tokens));
+        parsed.push((input, ast, tokens, expr_syntax));
     }
     let mut symbols = Symbols::default();
-    for (input, ast, tokens) in &parsed {
+    for (input, ast, tokens, _) in &parsed {
         symbols.add_file(ast, tokens);
         symbols
             .bcon_paths
@@ -406,7 +407,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
     }
 
     let mut out = Vec::new();
-    for (input, ast, tokens) in &parsed {
+    for (input, ast, tokens, expr_syntax) in &parsed {
         if !crate::v2::take_trial_build() {
             return Ok(Vec::new());
         }
@@ -524,6 +525,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let compiles = compiled.is_some();
         let frames = frames.map(|f| verified_frames(f, compiled.as_deref()));
         let mut cx = FileLinter {
+            expr_syntax,
             file: &input.name,
             inline_helpers: file_inline_helpers(ast),
             extern_mods: file_extern_mods(ast),

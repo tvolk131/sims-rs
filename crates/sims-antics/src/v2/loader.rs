@@ -9,7 +9,7 @@ use crate::v2::ast::{
     AbiParamSlot, BitflagsDecl, ConstDecl, EnumDecl, ExternBconDecl, ExternFnDecl, ExternModDecl,
     FnDecl, ObjectDecl, ReturnAbi, TemplateDecl, V2File, V2Item, V2Type, object_type_ident,
 };
-use crate::v2::parser::{parse_v2_file, parse_v2_std_file};
+use crate::v2::parser::parse_v2_for_lowering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -273,8 +273,7 @@ pub fn resolve_v2_source(
     source: &str,
     config: &PackResolverConfig,
 ) -> Result<ResolvedModule> {
-    let mut file = parse_v2_file(source).map_err(|e| e.with_context(root_name))?;
-    crate::v2::cursor::desugar_file(&mut file).map_err(|e| e.with_context(root_name))?;
+    let file = parse_v2_for_lowering(source, false).map_err(|e| e.with_context(root_name))?;
     let mut loader = ModuleLoader {
         config,
         loaded: BTreeMap::new(),
@@ -1211,9 +1210,7 @@ impl<'a> ModuleLoader<'a> {
 
         // 1. Check virtual in-memory modules first (for unit tests and virtual packs).
         if let Some(virtual_src) = self.config.virtual_modules.get(&canonical_key) {
-            let mut parsed =
-                parse_v2_file(virtual_src).map_err(|e| e.with_context(&canonical_key))?;
-            crate::v2::cursor::desugar_file(&mut parsed)
+            let parsed = parse_v2_for_lowering(virtual_src, false)
                 .map_err(|e| e.with_context(&canonical_key))?;
             self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
             return Ok(canonical_key);
@@ -1230,7 +1227,8 @@ impl<'a> ModuleLoader<'a> {
                     ),
                 ));
             };
-            let parsed = parse_v2_std_file(src).map_err(|e| e.with_context(&canonical_key))?;
+            let parsed =
+                parse_v2_for_lowering(src, true).map_err(|e| e.with_context(&canonical_key))?;
             self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
             return Ok(canonical_key);
         }
@@ -1258,9 +1256,8 @@ impl<'a> ModuleLoader<'a> {
 
         let file_path = resolve_module_file_in_root(root_canon, mod_segs, span)?;
         let src = read_regular_file_checked(&file_path, root_canon)?;
-        let mut parsed = parse_v2_file(&src).map_err(|e| e.with_context(file_path.display()))?;
-        crate::v2::cursor::desugar_file(&mut parsed)
-            .map_err(|e| e.with_context(file_path.display()))?;
+        let parsed =
+            parse_v2_for_lowering(&src, false).map_err(|e| e.with_context(file_path.display()))?;
         self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
         Ok(canonical_key)
     }

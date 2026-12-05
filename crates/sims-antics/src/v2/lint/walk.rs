@@ -529,7 +529,10 @@ impl FileLinter<'_> {
                     }
                     for b in stmt_blocks(other) {
                         if !tests.iter().any(|t| std::ptr::eq(*t, b)) {
+                            let quiet = self.unsafe_exprs_enclosing_block(other, b);
+                            self.in_unsafe += quiet;
                             self.lint_list(b, false, after || looped);
+                            self.in_unsafe -= quiet;
                         }
                     }
                     self.restore_scope(before);
@@ -648,11 +651,7 @@ impl FileLinter<'_> {
     fn lint_expr(&mut self, e: &V2Expr) {
         let mut found: Vec<&V2Expr> = Vec::new();
         walk_expr(e, &mut |x| found.push(x));
-        let mut parents: BTreeMap<usize, &V2Expr> = BTreeMap::new();
-        for &x in &found {
-            for c in subexprs(x) {
-                parents.insert(addr(c), x);
-            }
+        for x in found {
             match x {
                 V2Expr::MutRef { inner, .. } => {
                     self.written.insert(addr(inner));
@@ -669,64 +668,74 @@ impl FileLinter<'_> {
                 _ => {}
             }
         }
-        for x in found {
-            let parent = parents.get(&addr(x)).copied();
-            self.untyped_engine_field(x, parent);
-            self.object_tree_me_field(x, parent);
-            self.prefer_prelude_shorthand(x);
-            self.prefer_std_predicate(x, parent);
-            self.prefer_std_rel(x);
-            self.purity_access(x, parent);
-            match x {
-                V2Expr::Binary {
-                    lhs,
-                    op: V2BinOp::FlagTest,
-                    rhs,
-                    ..
-                } => {
-                    self.flag_constant(lhs, rhs);
-                    self.flag_method(lhs, rhs, "has_bit", "contains");
-                }
-                V2Expr::Binary {
-                    lhs,
-                    op: V2BinOp::Eq | V2BinOp::Ne,
-                    rhs,
-                    ..
-                } => {
-                    self.interface_mode_constant(lhs, rhs);
-                    self.route_side_constant(lhs, rhs);
-                }
-                V2Expr::Call { .. } | V2Expr::MethodCall { .. } => {
-                    self.call_constants(x);
-                    self.builder_constants(x);
-                }
-                V2Expr::Int(span, v) if *v > 0xFFFF => {
-                    let text = self.text_at(*span);
-                    if text.starts_with("0x") || text.starts_with("0X") {
-                        self.emit(
-                            MAGIC_GUID_LITERAL,
-                            *span,
-                            format!("inline GUID literal `{}`", hex_guid(*v)),
-                            Some(format!(
-                                "name it: `const SOME_OBJECT = {};` and use the name here",
-                                hex_guid(*v)
-                            )),
-                            None,
-                            None,
-                        );
-                    }
-                }
-                V2Expr::Match { arms, .. } => {
-                    let pats: Vec<&MatchPattern> = arms.iter().map(|a| &a.pattern).collect();
-                    self.enum_wildcard(&pats);
-                }
-                V2Expr::If { else_value, .. } => {
-                    if let V2Expr::If { span, .. } = else_value.as_ref() {
-                        self.collapsible_else_if(*span);
-                    }
-                }
-                _ => {}
-            }
+        self.lint_expr_node(e, None);
+    }
+
+    fn lint_expr_node(&mut self, x: &V2Expr, parent: Option<&V2Expr>) {
+        let unsafe_expr = matches!(x, V2Expr::Unsafe { .. });
+        if let V2Expr::Unsafe { span, inner } = x {
+            self.unused_unsafe_expr(*span, inner, parent);
         }
+        self.untyped_engine_field(x, parent);
+        self.object_tree_me_field(x, parent);
+        self.prefer_prelude_shorthand(x);
+        self.prefer_std_predicate(x, parent);
+        self.prefer_std_rel(x);
+        self.purity_access(x, parent);
+        match x {
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::FlagTest,
+                rhs,
+                ..
+            } => {
+                self.flag_constant(lhs, rhs);
+                self.flag_method(lhs, rhs, "has_bit", "contains");
+            }
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::Eq | V2BinOp::Ne,
+                rhs,
+                ..
+            } => {
+                self.interface_mode_constant(lhs, rhs);
+                self.route_side_constant(lhs, rhs);
+            }
+            V2Expr::Call { .. } | V2Expr::MethodCall { .. } => {
+                self.call_constants(x);
+                self.builder_constants(x);
+            }
+            V2Expr::Int(span, v) if *v > 0xFFFF => {
+                let text = self.text_at(*span);
+                if text.starts_with("0x") || text.starts_with("0X") {
+                    self.emit(
+                        MAGIC_GUID_LITERAL,
+                        *span,
+                        format!("inline GUID literal `{}`", hex_guid(*v)),
+                        Some(format!(
+                            "name it: `const SOME_OBJECT = {};` and use the name here",
+                            hex_guid(*v)
+                        )),
+                        None,
+                        None,
+                    );
+                }
+            }
+            V2Expr::Match { arms, .. } => {
+                let pats: Vec<&MatchPattern> = arms.iter().map(|a| &a.pattern).collect();
+                self.enum_wildcard(&pats);
+            }
+            V2Expr::If { else_value, .. } => {
+                if let V2Expr::If { span, .. } = else_value.as_ref() {
+                    self.collapsible_else_if(*span);
+                }
+            }
+            _ => {}
+        }
+        self.in_unsafe += usize::from(unsafe_expr);
+        for child in subexprs(x) {
+            self.lint_expr_node(child, Some(x));
+        }
+        self.in_unsafe -= usize::from(unsafe_expr);
     }
 }

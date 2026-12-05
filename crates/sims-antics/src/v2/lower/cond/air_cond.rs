@@ -8,6 +8,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         expr: &V2Expr,
     ) -> Result<Option<String>> {
+        let expr = expr.without_unsafe();
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {
@@ -315,6 +316,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         expr: &V2Expr,
     ) -> Result<Option<String>> {
+        let expr = expr.without_unsafe();
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {

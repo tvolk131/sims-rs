@@ -22,7 +22,8 @@ fn stmts_break_to_label(stmts: &[V2Stmt], label: &str) -> bool {
                 expr_breaks_to_label(scrutinee, label)
                     || arms.iter().any(|a| expr_breaks_to_label(&a.value, label))
             }
-            V2Expr::Unary { inner, .. }
+            V2Expr::Unsafe { inner, .. }
+            | V2Expr::Unary { inner, .. }
             | V2Expr::Try { inner, .. }
             | V2Expr::Deref { inner, .. }
             | V2Expr::MutRef { inner, .. } => expr_breaks_to_label(inner, label),

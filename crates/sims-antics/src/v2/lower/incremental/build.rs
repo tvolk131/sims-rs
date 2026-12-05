@@ -226,7 +226,7 @@ impl IncrementalV2Base {
     }
 
     fn resolve_preamble_uncached(&self, preamble: &str) -> Option<CachedPreamble> {
-        let parsed_pre = parse_v2_file(preamble).ok()?;
+        let parsed_pre = parse_v2_for_lowering(preamble, false).ok()?;
         if !parsed_pre
             .uses
             .iter()

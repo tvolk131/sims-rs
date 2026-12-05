@@ -957,6 +957,7 @@ impl<'a> TreeLowerer<'a> {
         else_body: &[V2Stmt],
         terminal: bool,
     ) -> Result<bool> {
+        let cond = cond.without_unsafe();
         // A synthetic loop cannot host caller arms that jump to an enclosing loop.
         // An enclosing inline return also uses a relative break target.
         if self.active_inline_fn.is_some()

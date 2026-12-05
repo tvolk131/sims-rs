@@ -173,7 +173,8 @@ pub(in crate::v2::lower) fn validate_helper_self_usage(
             | V2Expr::Try { inner: base, .. }
             | V2Expr::MutRef { inner: base, .. }
             | V2Expr::Deref { inner: base, .. }
-            | V2Expr::Unary { inner: base, .. } => find_self_in_expr(base, shadowed),
+            | V2Expr::Unary { inner: base, .. }
+            | V2Expr::Unsafe { inner: base, .. } => find_self_in_expr(base, shadowed),
             V2Expr::Index { base, index, .. } => {
                 find_self_in_expr(base, shadowed).or_else(|| find_self_in_expr(index, shadowed))
             }

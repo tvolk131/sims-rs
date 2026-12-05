@@ -403,7 +403,7 @@ pub(super) fn if_cond_is_pure(e: &V2Expr, object_tree: bool) -> bool {
         V2Expr::Index { base, index, .. } => {
             ["temp", "local", "param"].iter().any(|w| is_ident(base, w)) && pure(index)
         }
-        V2Expr::Unary { inner, .. } => pure(inner),
+        V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => pure(inner),
         V2Expr::Binary { op, lhs, rhs, .. } => {
             !matches!(op, V2BinOp::Div | V2BinOp::Mod) && pure(lhs) && pure(rhs)
         }

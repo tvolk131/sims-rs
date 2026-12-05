@@ -653,6 +653,7 @@ pub(super) fn expr_mentions_ident(expr: &V2Expr, name: &str) -> bool {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => expr_mentions_ident(inner, name),
         V2Expr::Binary { lhs, rhs, .. } => {
             expr_mentions_ident(lhs, name) || expr_mentions_ident(rhs, name)

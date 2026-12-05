@@ -4,7 +4,50 @@ use super::*;
 
 impl Parser {
     pub(super) fn parse_expr(&mut self) -> Result<V2Expr> {
-        self.parse_bin_expr(1)
+        let start = self.pos;
+        let expr = self.parse_bin_expr(1)?;
+        if let Some(syntax) = &mut self.syntax {
+            syntax.ranges.push((expr.span(), start, self.pos - 1));
+        }
+        Ok(expr)
+    }
+
+    /// In a header, `unsafe {` may still be a binding followed by the body. If parsing
+    /// it as an expression doesn't leave a body opener, retry with that last name bare.
+    pub(super) fn parse_expr_before_block(&mut self) -> Result<V2Expr> {
+        let saved = (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
+        let syntax = self.syntax_checkpoint();
+        let outer = self.block_boundary.replace((self.depth, None));
+        let parsed = self.parse_expr();
+        let candidate = self.block_boundary.take().and_then(|(_, pos)| pos);
+        self.block_boundary = outer;
+        if let Some(pos) = candidate
+            && (parsed.is_err()
+                || (self.peek().kind != TokenKind::LBrace && !self.is_ident("cancel_on_abort")))
+        {
+            (self.pos, self.depth, _, _) = saved;
+            self.tails.truncate(saved.2);
+            self.arm_tails.truncate(saved.3);
+            self.restore_expr_syntax(syntax);
+            let previous = self.bare_unsafe_at.replace(pos);
+            let result = self.parse_expr();
+            self.bare_unsafe_at = previous;
+            return result;
+        }
+        parsed
+    }
+
+    pub(super) fn syntax_checkpoint(&self) -> Option<(usize, usize)> {
+        self.syntax
+            .as_ref()
+            .map(|s| (s.ranges.len(), s.unsafe_braces.len()))
+    }
+
+    pub(super) fn restore_expr_syntax(&mut self, checkpoint: Option<(usize, usize)>) {
+        if let (Some(syntax), Some((ranges, openers))) = (&mut self.syntax, checkpoint) {
+            syntax.ranges.truncate(ranges);
+            syntax.unsafe_braces.truncate(openers);
+        }
     }
 
     /// Parses binary expressions using precedence climbing so deeply parenthesized expressions
@@ -463,6 +506,7 @@ impl Parser {
     }
 
     fn parse_primary_expr(&mut self) -> Result<V2Expr> {
+        let start = self.pos;
         let tok = self.peek().clone();
         match tok.kind {
             TokenKind::Int(v) => {
@@ -486,6 +530,33 @@ impl Parser {
                         tok.span,
                         "'panic!()' is not a value: it is a statement ('panic!();') or a diverging branch ('else { panic!() }', '_ => panic!(),')",
                     )),
+                    "unsafe"
+                        if self.peek().kind == TokenKind::LBrace
+                            && self.bare_unsafe_at != Some(start) =>
+                    {
+                        if let Some((depth, candidate)) = &mut self.block_boundary
+                            && *depth == self.depth
+                        {
+                            *candidate = Some(start);
+                        }
+                        self.bump();
+                        self.enter_nesting(tok.span)?;
+                        let inner = self.parse_expr();
+                        self.leave_nesting();
+                        let inner = inner?;
+                        self.expect(&TokenKind::RBrace, "'}' after unsafe expression")?;
+                        if let Some(syntax) = &mut self.syntax {
+                            syntax.unsafe_braces.push((start + 1, self.pos - 1));
+                        }
+                        if self.erase_unsafe_exprs {
+                            Ok(inner)
+                        } else {
+                            Ok(V2Expr::Unsafe {
+                                span: tok.span,
+                                inner: Box::new(inner),
+                            })
+                        }
+                    }
                     "match" => self.parse_match_expr(tok.span),
                     "if" => self.parse_if_expr(tok.span),
                     _ => {

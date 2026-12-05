@@ -304,7 +304,9 @@ impl<'a> TreeLowerer<'a> {
                     None => name != "self",
                 }
             }
-            V2Expr::Unary { inner, .. } => self.cursor_expr_ok(inner, cursor),
+            V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+                self.cursor_expr_ok(inner, cursor)
+            }
             V2Expr::Binary { lhs, rhs, .. } => {
                 self.cursor_expr_ok(lhs, cursor) && self.cursor_expr_ok(rhs, cursor)
             }
