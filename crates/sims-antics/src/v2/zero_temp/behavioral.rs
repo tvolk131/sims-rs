@@ -206,7 +206,7 @@ pub(in crate::v2) fn behavioral_temp_edits_with_cache(
         decl_span: Span,
         body: &'a [V2Stmt],
         can_add_local: bool,
-        ret_temp: Option<u8>,
+        return_temps: u8,
     }
 
     // Find every object tree/hook along with its pinned BHAV ID, local-allocation ability,
@@ -226,16 +226,19 @@ pub(in crate::v2) fn behavioral_temp_edits_with_cache(
                                 &t.body,
                                 allow_zero_trees.contains(&id),
                             );
-                            let ret_temp = match t.ret {
-                                ReturnAbi::Value { temp, .. } => Some(temp),
-                                _ => None,
+                            let return_temps = match &t.ret {
+                                ReturnAbi::Value { temp, .. } => 1 << temp,
+                                ReturnAbi::OptionTuple { fields } => {
+                                    fields.iter().fold(0, |mask, (_, temp)| mask | (1 << temp))
+                                }
+                                _ => 0,
                             };
                             tree_bodies.push(BehTreeBody {
                                 id,
                                 decl_span: t.span,
                                 body: &t.body,
                                 can_add_local,
-                                ret_temp,
+                                return_temps,
                             });
                         }
                     }
@@ -255,7 +258,7 @@ pub(in crate::v2) fn behavioral_temp_edits_with_cache(
                                     decl_span: h.span,
                                     body: &h.body,
                                     can_add_local,
-                                    ret_temp: None,
+                                    return_temps: 0,
                                 });
                             }
                         }
@@ -271,7 +274,7 @@ pub(in crate::v2) fn behavioral_temp_edits_with_cache(
         decl_span,
         body,
         can_add_local,
-        ret_temp,
+        return_temps,
     } in tree_bodies
     {
         let exit_live = live_out_temps.get(&tree_id).copied().unwrap_or(0xFF);
@@ -289,7 +292,7 @@ pub(in crate::v2) fn behavioral_temp_edits_with_cache(
         collect_behavioral_block_edits(
             idx,
             body,
-            LiveCtx::for_tree(exit_live, ret_temp),
+            LiveCtx::for_tree(exit_live, return_temps),
             &env,
             &mut used_tmp_names,
             &mut edits,

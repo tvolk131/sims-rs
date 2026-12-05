@@ -16,12 +16,14 @@ impl FileLinter<'_> {
         // leak out (stores to outer bindings do).
         let declared: BTreeSet<String> = list
             .iter()
-            .filter_map(|s| match s {
-                V2Stmt::Let { name, .. }
-                | V2Stmt::LetSome { name, .. }
-                | V2Stmt::LetUninit { name, .. } => Some(name.clone()),
-                _ => None,
+            .filter(|s| {
+                matches!(
+                    s,
+                    V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
+                )
             })
+            .flat_map(V2Stmt::binding_names)
+            .cloned()
             .collect();
         let outer: BTreeSet<String> = declared
             .iter()
@@ -72,10 +74,20 @@ impl FileLinter<'_> {
             // (`let saved = stack_obj;`), and assigning it back restores `self`.
             let handle = |e: &V2Expr| is_ident(e, "stack_obj") || is_ident(e, "self");
             match s {
-                V2Stmt::Let { name, init, .. } => {
+                V2Stmt::Let {
+                    name,
+                    tuple: None,
+                    init,
+                    ..
+                } => {
                     if clobbered.is_none() && handle(init) {
                         self.self_handles.insert(name.clone());
                     } else {
+                        self.self_handles.remove(name);
+                    }
+                }
+                V2Stmt::Let { tuple: Some(_), .. } => {
+                    for name in s.binding_names() {
                         self.self_handles.remove(name);
                     }
                 }
@@ -129,7 +141,6 @@ impl FileLinter<'_> {
             }
             let mut inner_ended = false;
             if let V2Stmt::IfLetSome {
-                name,
                 then_body,
                 else_body,
                 ..
@@ -137,13 +148,15 @@ impl FileLinter<'_> {
             {
                 // `if let Some(x)` binds a new `x` in its `then` block alone: an outer `x`
                 // holding this object's handle is hidden there, and back after it.
-                let held = self.self_handles.remove(name);
+                let held = s
+                    .binding_names()
+                    .filter(|name| self.self_handles.remove(*name))
+                    .collect::<Vec<_>>();
                 inner_ended |= self.clobber_walk(then_body, clobbered).0;
-                if held {
-                    self.self_handles.insert(name.clone());
-                } else {
+                for name in s.binding_names() {
                     self.self_handles.remove(name);
                 }
+                self.self_handles.extend(held.into_iter().cloned());
                 inner_ended |= self.clobber_walk(else_body, clobbered).0;
             } else if let V2Stmt::Block { label, body, .. } = s {
                 // A block's body runs from its start. When control leaves it only by falling
@@ -168,6 +181,11 @@ impl FileLinter<'_> {
             } else {
                 for b in stmt_blocks(s) {
                     inner_ended |= self.clobber_walk(b, clobbered).0;
+                }
+            }
+            if matches!(s, V2Stmt::LetSome { tuple: Some(_), .. }) {
+                for name in s.binding_names() {
+                    self.self_handles.remove(name);
                 }
             }
             if inner_ended {

@@ -890,6 +890,13 @@ impl<'a> TreeLowerer<'a> {
         wrap_self_cursor: bool,
     ) -> Result<()> {
         match (&sig.ret, is_try) {
+            (ResolvedReturnAbi::OptionTuple { .. }, _) => Err(Error::at(
+                span,
+                format!(
+                    "{} returns multiple values and requires tuple destructuring",
+                    sig.display
+                ),
+            )),
             (ResolvedReturnAbi::Result | ResolvedReturnAbi::ResultValue { .. }, false) => {
                 Err(Error::at(
                     span,
@@ -948,6 +955,13 @@ impl<'a> TreeLowerer<'a> {
         wrap_self_cursor: bool,
     ) -> Result<(String, ValueType)> {
         match (&sig.ret, is_try) {
+            (ResolvedReturnAbi::OptionTuple { .. }, _) => Err(Error::at(
+                span,
+                format!(
+                    "{} returns multiple values and requires tuple destructuring",
+                    sig.display
+                ),
+            )),
             (ResolvedReturnAbi::Value { ty, temp }, false) => {
                 let (ty, temp) = (ty.clone(), *temp);
                 let call = self.prepare_callable_call(sig, args, span)?;
@@ -1145,6 +1159,102 @@ impl<'a> TreeLowerer<'a> {
             self.in_object_scope,
             *span,
         )
+    }
+
+    pub(super) fn lower_tuple_return(
+        &mut self,
+        span: Span,
+        value: Option<&V2Expr>,
+        fields: &[(ValueType, u8)],
+    ) -> Result<()> {
+        if matches!(value, Some(V2Expr::Ident(_, name)) if name == "None" && self.lookup_var(name).is_none())
+        {
+            self.emit_all_cleanups()?;
+            self.line("return false;".to_owned());
+            return Ok(());
+        }
+        let values = match value {
+            Some(V2Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            }) if type_args.is_empty()
+                && matches!(callee.as_ref(), V2Expr::Ident(_, name) if name == "Some")
+                && let [
+                    CallArg {
+                        value: V2Expr::Tuple(_, values),
+                        ..
+                    },
+                ] = args.as_slice() =>
+            {
+                values
+            }
+            _ => {
+                return Err(Error::at(
+                    span,
+                    "a multi-return tree requires 'return Some((..));' or 'return None;'",
+                ));
+            }
+        };
+        if values.len() != fields.len() {
+            return Err(Error::at(
+                span,
+                format!(
+                    "return tuple arity {} does not match declared arity {}",
+                    values.len(),
+                    fields.len()
+                ),
+            ));
+        }
+
+        let dests = fields
+            .iter()
+            .map(|(_, temp)| format!("temp[{temp}]"))
+            .collect::<Vec<_>>();
+        let snapshot = self.has_active_cleanups()
+            || values.iter().enumerate().skip(1).any(|(i, value)| {
+                dests[..i]
+                    .iter()
+                    .any(|dest| self.expr_may_read_or_clobber_air(value, dest))
+            });
+        let mut staged = Vec::new();
+        for ((value, (ty, _)), dest) in values.iter().zip(fields).zip(&dests) {
+            let local = snapshot.then(|| self.fresh("fret"));
+            let output = local.as_deref().unwrap_or(dest);
+            let actual = if is_compound_arith_or_neg(value)
+                && (snapshot || self.can_lower_arith_in_place(dest, value, false))
+            {
+                self.lower_arith_into_dest(value, output, snapshot)?
+            } else {
+                let (air, actual) = self.lower_value_expr(value)?;
+                if snapshot {
+                    self.emit_let(output, &air);
+                } else {
+                    self.emit_store(output, ":=", &air);
+                }
+                actual
+            };
+            if !types_compatible_for_assign(ty, &actual) {
+                return Err(Error::at(
+                    value.span(),
+                    format!(
+                        "tuple return value for {dest} has type '{}', expected '{}'",
+                        self.env.display_value_type(&actual),
+                        self.env.display_value_type(ty),
+                    ),
+                ));
+            }
+            staged.extend(local);
+        }
+        if snapshot {
+            self.emit_all_cleanups()?;
+            for (dest, local) in dests.iter().zip(staged) {
+                self.emit_store(dest, ":=", &local);
+            }
+        }
+        self.line("return true;".to_owned());
+        Ok(())
     }
 
     /// Lowers `return [expr];` inside a body that returns its value in `temp[N]`.

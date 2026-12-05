@@ -383,17 +383,53 @@ impl Parser {
         Some(op)
     }
 
+    pub(super) fn parse_some_binding(
+        &mut self,
+    ) -> Result<(String, Option<Vec<String>>, Option<V2Type>)> {
+        if self.peek().kind == TokenKind::LParen {
+            return Ok((String::new(), Some(self.parse_tuple_binding()?), None));
+        }
+        let (name, _) = self.expect_binding_ident("binding name")?;
+        let ty = if self.eat(&TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        Ok((name, None, ty))
+    }
+
+    fn parse_tuple_binding(&mut self) -> Result<Vec<String>> {
+        let span = self.span();
+        self.expect(&TokenKind::LParen, "'('")?;
+        let mut names = Vec::new();
+        while !self.eat(&TokenKind::RParen) {
+            let name = if self.eat_ident("_") {
+                "_".to_owned()
+            } else {
+                let (name, at) = self.expect_binding_ident("tuple binding name")?;
+                if names.contains(&name) {
+                    return Err(Error::at(at, format!("duplicate tuple binding '{name}'")));
+                }
+                name
+            };
+            names.push(name);
+            if !self.eat(&TokenKind::Comma) {
+                self.expect(&TokenKind::RParen, "')'")?;
+                break;
+            }
+        }
+        if !(2..=8).contains(&names.len()) {
+            return Err(Error::at(span, "tuple pattern needs 2 to 8 elements"));
+        }
+        Ok(names)
+    }
+
     pub(super) fn parse_let_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'let'
         // `let Some(name [: Type]) = expr else { ... };`
         if self.eat_ident("Some") {
             self.expect(&TokenKind::LParen, "'('")?;
-            let (name, _) = self.expect_binding_ident("binding name")?;
-            let ty = if self.eat(&TokenKind::Colon) {
-                Some(self.parse_type()?)
-            } else {
-                None
-            };
+            let (name, tuple, ty) = self.parse_some_binding()?;
             self.expect(&TokenKind::RParen, "')'")?;
             self.expect(&TokenKind::Assign, "'='")?;
             let init = self.parse_expr()?;
@@ -408,12 +444,27 @@ impl Parser {
             return Ok(V2Stmt::LetSome {
                 span,
                 name,
+                tuple,
                 ty,
                 init,
                 else_body,
             });
         }
 
+        if self.peek().kind == TokenKind::LParen {
+            let tuple = self.parse_tuple_binding()?;
+            self.expect(&TokenKind::Assign, "'='")?;
+            let init = self.parse_expr()?;
+            self.expect(&TokenKind::Semicolon, "';'")?;
+            return Ok(V2Stmt::Let {
+                span,
+                name: String::new(),
+                tuple: Some(tuple),
+                ty: None,
+                init,
+                slot: None,
+            });
+        }
         let is_mut = self.eat_ident("mut");
         if self.is_ident("_") {
             // `let _ = expr;`: evaluate and discard; `_` binds nothing.
@@ -443,6 +494,7 @@ impl Parser {
             return Ok(V2Stmt::Let {
                 span,
                 name: "_".to_owned(),
+                tuple: None,
                 ty: None,
                 init,
                 slot: None,
@@ -476,6 +528,7 @@ impl Parser {
         Ok(V2Stmt::Let {
             span,
             name,
+            tuple: None,
             ty,
             init,
             slot: None,

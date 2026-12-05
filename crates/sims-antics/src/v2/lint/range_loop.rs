@@ -219,18 +219,7 @@ fn find_all<'a>(
 fn direct_names(list: &[V2Stmt]) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     walk_stmts(list, &mut |s| {
-        match s {
-            V2Stmt::Let { name, .. }
-            | V2Stmt::LetSome { name, .. }
-            | V2Stmt::IfLetSome { name, .. }
-            | V2Stmt::LetUninit { name, .. } => {
-                names.insert(name.clone());
-            }
-            V2Stmt::ForEach { binding, .. } => {
-                names.insert(binding.clone());
-            }
-            _ => {}
-        }
+        names.extend(s.binding_names().cloned());
         for e in stmt_exprs(s) {
             walk_expr(e, &mut |x| {
                 if let V2Expr::Ident(_, n) = x {
@@ -692,17 +681,10 @@ impl FileLinter<'_> {
             }
             // The one binder of `name`: the first loop's own `let`, or `let [mut] name: i16;`.
             let mut binders = Vec::new();
-            walk_stmts(body, &mut |s| match s {
-                V2Stmt::Let { name: n, .. }
-                | V2Stmt::LetSome { name: n, .. }
-                | V2Stmt::IfLetSome { name: n, .. }
-                | V2Stmt::LetUninit { name: n, .. }
-                | V2Stmt::ForEach { binding: n, .. }
-                    if *n == name =>
-                {
+            walk_stmts(body, &mut |s| {
+                if s.binds(&name) {
                     binders.push(s);
                 }
-                _ => {}
             });
             let [binder] = binders.as_slice() else {
                 continue;

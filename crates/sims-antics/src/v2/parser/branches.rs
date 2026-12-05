@@ -21,15 +21,10 @@ impl Parser {
                 ));
             }
             self.expect(&TokenKind::LParen, "'('")?;
-            let (name, _) = self.expect_binding_ident("binding name")?;
-            let ty = if self.eat(&TokenKind::Colon) {
-                Some(self.parse_type()?)
-            } else {
-                None
-            };
+            let (name, tuple, ty) = self.parse_some_binding()?;
             self.expect(&TokenKind::RParen, "')'")?;
             self.expect(&TokenKind::Assign, "'='")?;
-            Some((name, ty))
+            Some((name, tuple, ty))
         } else {
             None
         };
@@ -48,10 +43,11 @@ impl Parser {
         } else {
             Vec::new()
         };
-        if let Some((name, ty)) = let_some {
+        if let Some((name, tuple, ty)) = let_some {
             return Ok(V2Stmt::IfLetSome {
                 span,
                 name,
+                tuple,
                 ty,
                 init: cond,
                 then_body,

@@ -272,6 +272,9 @@ struct ResolvedObjectSchema {
 /// Resolved return ABI of a callable BHAV (`extern mod` fn or standalone `#[bhav] fn`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedReturnAbi {
+    OptionTuple {
+        fields: Vec<(ValueType, u8)>,
+    },
     Void,
     Bool,
     Result,
@@ -1138,6 +1141,7 @@ struct TreeLowerer<'a> {
     /// Non-`None` when lowering a body that returns a value in `temp[N]` (typed
     /// `functional kind(...) -> T` or a standalone `#[bhav] fn .. -> T` with `#[ret(temp = N)]`).
     value_return: Option<ValueReturnAbi>,
+    tuple_return: Option<Vec<(ValueType, u8)>>,
     /// Return-statement contract for the enclosing tree (`Void` / `Bool` / `Flexible`).
     return_mode: TreeReturnMode,
     /// The body being written.

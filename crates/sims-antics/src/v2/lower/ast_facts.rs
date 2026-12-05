@@ -69,27 +69,23 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
     w: &[&str],
 ) -> bool {
     stmts.iter().any(|s| match s {
-        V2Stmt::Let { name, init, .. } => {
-            name == target_name || expr_borrows_ident_in(init, target_name, w)
+        V2Stmt::Let { init, .. } => {
+            s.binds(target_name) || expr_borrows_ident_in(init, target_name, w)
         }
         V2Stmt::LetSome {
-            name,
-            init,
-            else_body,
-            ..
+            init, else_body, ..
         } => {
-            name == target_name
+            s.binds(target_name)
                 || expr_borrows_ident_in(init, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(else_body, target_name, w)
         }
         V2Stmt::IfLetSome {
-            name,
             init,
             then_body,
             else_body,
             ..
         } => {
-            name == target_name
+            s.binds(target_name)
                 || expr_borrows_ident_in(init, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(then_body, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(else_body, target_name, w)
@@ -168,24 +164,20 @@ pub(super) fn stmts_write_unshadowed(stmts: &[V2Stmt], name: &str, w: &[&str]) -
     let inner = |b: &[V2Stmt]| stmts_write_unshadowed(b, name, w);
     for s in stmts {
         let writes = match s {
-            V2Stmt::Let { name: n, init, .. } if n == name => return reads(init),
+            V2Stmt::Let { init, .. } if s.binds(name) => return reads(init),
             V2Stmt::LetUninit { name: n, .. } if n == name => return false,
             V2Stmt::LetSome {
-                name: n,
-                init,
-                else_body,
-                ..
-            } if n == name => return reads(init) || inner(else_body),
+                init, else_body, ..
+            } if s.binds(name) => return reads(init) || inner(else_body),
             V2Stmt::LetSome {
                 init, else_body, ..
             } => reads(init) || inner(else_body),
             V2Stmt::IfLetSome {
-                name: n,
                 init,
                 then_body,
                 else_body,
                 ..
-            } => reads(init) || (n != name && inner(then_body)) || inner(else_body),
+            } => reads(init) || (!s.binds(name) && inner(then_body)) || inner(else_body),
             V2Stmt::ForEach {
                 binding,
                 iter,
@@ -968,10 +960,8 @@ pub(super) fn stmts_may_clobber_stack_obj(
     stmts.iter().any(|s| match s {
         // Rebinding the Sim name makes later `sim.x` reads foreign-object reads (stack_obj swaps)
         // that the field check below would otherwise treat as plain Sim reads.
-        V2Stmt::Let { name, .. }
-        | V2Stmt::LetSome { name, .. }
-        | V2Stmt::IfLetSome { name, .. }
-            if Some(name.as_str()) == sim_name =>
+        V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::IfLetSome { .. }
+            if sim_name.is_some_and(|name| s.binds(name)) =>
         {
             true
         }

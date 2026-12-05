@@ -1292,6 +1292,14 @@ impl<'a> Printer<'a> {
         if p_punct && (self.a.unary[p] || self.a.sign_op[p]) {
             return Sep::None;
         }
+        if n_punct
+            && nt == "("
+            && pt == "let"
+            && self.a.partner[i]
+                .is_some_and(|close| self.toks.get(close + 1).is_some_and(|t| t.text == "="))
+        {
+            return Sep::Space;
+        }
         if n_punct && matches!(nt, "(" | "[") {
             let tight = match self.toks[p].class {
                 Class::Ident => !is_space_keyword(pt),

@@ -290,14 +290,12 @@ impl BranchSymbols {
         ) {
             for s in stmts {
                 match s {
-                    V2Stmt::Let { name, .. }
-                    | V2Stmt::LetSome { name, .. }
-                    | V2Stmt::LetUninit { name, .. }
-                    | V2Stmt::IfLetSome { name, .. } => {
-                        locals.insert(name.clone());
-                    }
-                    V2Stmt::ForEach { binding, .. } => {
-                        locals.insert(binding.clone());
+                    V2Stmt::Let { .. }
+                    | V2Stmt::LetSome { .. }
+                    | V2Stmt::LetUninit { .. }
+                    | V2Stmt::IfLetSome { .. }
+                    | V2Stmt::ForEach { .. } => {
+                        locals.extend(s.binding_names().cloned());
                     }
                     V2Stmt::Expr { expr, .. } => {
                         fn collect_closure_params(

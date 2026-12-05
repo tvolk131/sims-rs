@@ -372,11 +372,16 @@ impl FileLinter<'_> {
         for (span, body) in bodies {
             let mut binds = false;
             walk_stmts(body, &mut |s| {
-                if let V2Stmt::Let { name, .. }
-                | V2Stmt::LetSome { name, .. }
-                | V2Stmt::LetUninit { name, .. } = s
-                {
-                    binds |= matches!(name.as_str(), "temp" | "local" | "param");
+                if matches!(
+                    s,
+                    V2Stmt::Let { .. }
+                        | V2Stmt::LetSome { .. }
+                        | V2Stmt::LetUninit { .. }
+                        | V2Stmt::IfLetSome { tuple: Some(_), .. }
+                ) {
+                    binds |= s
+                        .binding_names()
+                        .any(|name| matches!(name.as_str(), "temp" | "local" | "param"));
                 }
             });
             if binds {

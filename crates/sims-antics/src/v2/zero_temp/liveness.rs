@@ -68,11 +68,22 @@ pub(super) fn match_random_into_temp<'a>(
 }
 
 impl LiveCtx {
-    pub(super) const fn for_tree(exit_live: u8, ret_temp: Option<u8>) -> Self {
+    pub(super) fn overwritten_on_return(self, value: Option<&V2Expr>) -> u8 {
+        if value.is_none()
+            || (self.return_temps.count_ones() > 1
+                && matches!(value, Some(V2Expr::Ident(_, name)) if name == "None"))
+        {
+            0
+        } else {
+            self.return_temps
+        }
+    }
+
+    pub(super) const fn for_tree(exit_live: u8, return_temps: u8) -> Self {
         Self {
             live_out: exit_live,
             exit_live,
-            ret_temp,
+            return_temps,
             break_live: 0xFF,
             cont_live: 0xFF,
             loop_depth: 0,
@@ -397,10 +408,7 @@ pub(super) fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<
             if value.as_ref().is_some_and(expr_may_fault_for_filter) {
                 return 0xFF;
             }
-            let kill = match (value.is_some(), ctx.ret_temp) {
-                (true, Some(k)) if k < 8 => 1u8 << k,
-                _ => 0,
-            };
+            let kill = ctx.overwritten_on_return(value.as_ref());
             (ctx.exit_live & !kill)
                 | value
                     .as_ref()
@@ -451,7 +459,7 @@ pub(super) fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<
                 let bctx = LiveCtx {
                     live_out: loop_in,
                     exit_live: ctx.exit_live,
-                    ret_temp: ctx.ret_temp,
+                    return_temps: ctx.return_temps,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: ctx.loop_depth + 1,
@@ -503,7 +511,7 @@ pub(super) fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<
                 let bctx = LiveCtx {
                     live_out: loop_in,
                     exit_live: ctx.exit_live,
-                    ret_temp: ctx.ret_temp,
+                    return_temps: ctx.return_temps,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: ctx.loop_depth + 1,
@@ -521,7 +529,7 @@ pub(super) fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<
             let bctx = LiveCtx {
                 live_out,
                 exit_live: ctx.exit_live,
-                ret_temp: ctx.ret_temp,
+                return_temps: ctx.return_temps,
                 break_live: live_out | ctx.break_live,
                 cont_live: ctx.cont_live,
                 loop_depth: ctx.loop_depth,

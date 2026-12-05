@@ -137,12 +137,13 @@ pub(super) fn lower_standalone_tree(
             ));
         }
     }
-    let must_return = !frame.empty
-        && !frame.no_trailing_return
-        && matches!(
-            d.ret,
-            ReturnAbi::Bool | ReturnAbi::Value { .. } | ReturnAbi::ResultValue { .. }
-        );
+    let must_return = matches!(d.ret, ReturnAbi::OptionTuple { .. })
+        || (!frame.empty
+            && !frame.no_trailing_return
+            && matches!(
+                d.ret,
+                ReturnAbi::Bool | ReturnAbi::Value { .. } | ReturnAbi::ResultValue { .. }
+            ));
     if must_return && !stmts_always_return(&d.body, env, &t.owner_module, true) {
         return Err(Error::at(
             d.span,
@@ -208,6 +209,7 @@ pub(super) fn lower_standalone_tree(
         usize::from,
     );
     match &sig.ret {
+        ResolvedReturnAbi::OptionTuple { fields } => ctx.tuple_return = Some(fields.clone()),
         ResolvedReturnAbi::Value { ty, temp }
         | ResolvedReturnAbi::ResultValue { ty, temp }
         | ResolvedReturnAbi::OptionValue { ty, temp } => {

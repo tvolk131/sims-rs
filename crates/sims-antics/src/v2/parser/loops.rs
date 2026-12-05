@@ -104,8 +104,10 @@ impl Parser {
                 ty,
                 init,
                 slot: _,
+                tuple: None,
             } => Ok(V2Stmt::Let {
                 span,
+                tuple: None,
                 name,
                 ty,
                 init,

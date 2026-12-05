@@ -528,6 +528,296 @@ fn leading_temp_k_reads_in_tokens(
     out
 }
 
+/// Collect terminal runs of temp stores in execution order. Every true exit must
+/// produce the same tuple; the byte verifier checks the rewritten order and operands.
+fn tuple_return_body(idx: &SourceIndex, body: &[V2Stmt]) -> Option<(Vec<u8>, Vec<TextRewrite>)> {
+    fn stores(
+        idx: &SourceIndex,
+        prefix: &[V2Stmt],
+        end: usize,
+        temps: &mut Vec<u8>,
+    ) -> Option<TextRewrite> {
+        let mut fields = Vec::new();
+        let mut start = end;
+        for s in prefix.iter().rev() {
+            let Some((temp, rhs, range)) = idx.temp_set(s) else {
+                break;
+            };
+            if temp >= 8 || fields.iter().any(|(k, _)| *k == temp) {
+                break;
+            }
+            fields.push((temp, rhs));
+            start = range.start;
+        }
+        if fields.len() < 2 || has_comment(&idx.text[start..end]) {
+            return None;
+        }
+        fields.reverse();
+        let keys = fields.iter().map(|(temp, _)| *temp).collect::<Vec<_>>();
+        if temps.is_empty() {
+            *temps = keys;
+        } else if *temps != keys {
+            return None;
+        }
+        let values = fields
+            .into_iter()
+            .map(|(_, rhs)| rhs)
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(TextRewrite {
+            range: start..end,
+            text: format!("return Some(({values}));"),
+        })
+    }
+
+    fn walk(
+        idx: &SourceIndex,
+        body: &[V2Stmt],
+        temps: &mut Vec<u8>,
+        edits: &mut Vec<TextRewrite>,
+    ) -> Option<()> {
+        for (i, stmt) in body.iter().enumerate() {
+            match stmt {
+                V2Stmt::Return {
+                    value: Some(V2Expr::Bool(_, true)),
+                    ..
+                } => {
+                    edits.push(stores(idx, &body[..i], idx.stmt_range(stmt)?.end, temps)?);
+                }
+                V2Stmt::Return {
+                    value: Some(V2Expr::Bool(_, false)),
+                    ..
+                } => {
+                    let range = idx.stmt_range(stmt)?;
+                    if has_comment(&idx.text[range.clone()]) {
+                        return None;
+                    }
+                    edits.push(TextRewrite {
+                        range,
+                        text: "return None;".to_owned(),
+                    });
+                }
+                V2Stmt::Return { .. } | V2Stmt::Defer { .. } | V2Stmt::RawAir { .. } => {
+                    return None;
+                }
+                _ => {
+                    for nested in crate::v2::specialize::stmt_bodies(stmt) {
+                        walk(idx, nested, temps, edits)?;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    let mut temps = Vec::new();
+    let mut edits = Vec::new();
+    walk(idx, body, &mut temps, &mut edits)?;
+    let last = body.last()?;
+    if !stmt_always_exits(last) {
+        edits.push(stores(idx, body, idx.stmt_range(last)?.end, &mut temps)?);
+    }
+    (!temps.is_empty()).then_some((temps, edits))
+}
+
+/// Checks that the false arm has no explicit or implicit reads of the return temps.
+fn reads_tuple_on_failure(stmts: &[V2Stmt], mask: u8) -> bool {
+    crate::v2::specialize::stmts_any(stmts, &|s| {
+        matches!(s, V2Stmt::RawAir { .. })
+            || crate::v2::specialize::stmt_exprs(s)
+                .into_iter()
+                .any(|e| expr_temp_read_mask(e) & mask != 0)
+    })
+}
+
+fn fold_tuple_call_site(
+    idx: &SourceIndex,
+    list: &[V2Stmt],
+    i: usize,
+    temps: &[u8],
+) -> Option<(u8, Vec<TextRewrite>)> {
+    let stmt = &list[i];
+    let (range, template, start, end, suffix) = match stmt {
+        V2Stmt::If {
+            span,
+            cond,
+            then_body,
+            else_body,
+        } => {
+            let if_tok = idx.tok_at(*span)?;
+            let open = idx.find_depth0_lbrace(if_tok)?;
+            let close = *idx.pairs.get(&open)?;
+            let cond_range = idx.tok_start(if_tok)?..idx.tok_start(open)?;
+            let mask = temps.iter().fold(0, |mask, temp| mask | (1 << temp));
+            match cond {
+                V2Expr::Call { .. } | V2Expr::MethodCall { .. }
+                    if !reads_tuple_on_failure(else_body, mask) =>
+                {
+                    let call = idx.text[cond_range.start + 2..cond_range.end].trim();
+                    (
+                        cond_range,
+                        format!("if let Some((PATTERN)) = {call} "),
+                        open + 1,
+                        close,
+                        None,
+                    )
+                }
+                V2Expr::Unary {
+                    op: V2UnaryOp::Not,
+                    inner,
+                    ..
+                } if matches!(
+                    inner.as_ref(),
+                    V2Expr::Call { .. } | V2Expr::MethodCall { .. }
+                ) && else_body.is_empty()
+                    && then_body.last().is_some_and(stmt_always_exits)
+                    && !reads_tuple_on_failure(then_body, mask) =>
+                {
+                    let call = idx.text[cond_range.start + 2..cond_range.end]
+                        .trim()
+                        .strip_prefix('!')?
+                        .trim();
+                    let close_end = idx.tok_end(close)?;
+                    (
+                        cond_range,
+                        format!("let Some((PATTERN)) = {call} else "),
+                        close + 1,
+                        idx.tokens.len(),
+                        Some(close_end),
+                    )
+                }
+                _ => return None,
+            }
+        }
+        V2Stmt::Expr {
+            expr: V2Expr::Try { inner, .. },
+            ..
+        } if matches!(
+            inner.as_ref(),
+            V2Expr::Call { .. } | V2Expr::MethodCall { .. }
+        ) =>
+        {
+            let range = idx.stmt_range(stmt)?;
+            let call = idx.text[range.clone()].trim();
+            let from = idx.tok_at(stmt_span(list.get(i + 1)?))?;
+            (
+                range,
+                format!("let (PATTERN) = {call}"),
+                from,
+                idx.tokens.len(),
+                None,
+            )
+        }
+        _ => return None,
+    };
+    if has_comment(&idx.text[range.clone()]) {
+        return None;
+    }
+
+    let mut bindings = Vec::new();
+    let mut edits = Vec::new();
+    let mut read = 0;
+    for &temp in temps {
+        let uses = leading_temp_k_reads_in_tokens(idx, start, end, temp);
+        if uses.is_empty() {
+            bindings.push("_".to_owned());
+        } else {
+            read |= 1 << temp;
+            let name = idx.fresh_name(&format!("val_{temp}"), &BTreeSet::new());
+            edits.extend(uses.into_iter().map(|range| TextRewrite {
+                range,
+                text: name.clone(),
+            }));
+            bindings.push(name);
+        }
+    }
+    if read == 0 {
+        return None;
+    }
+    edits.push(TextRewrite {
+        range,
+        text: template.replacen("PATTERN", &bindings.join(", "), 1),
+    });
+    if let Some(at) = suffix {
+        edits.push(TextRewrite {
+            range: at..at,
+            text: ";".to_owned(),
+        });
+    }
+    Some((read, edits))
+}
+
+/// Behavioral lift candidates only. Keep the declaration, exits and all sites in one
+/// byte-verified rewrite group, separate from the single-temp inference fallback.
+pub(in crate::v2) fn tuple_return_groups_with_cache(
+    text: &str,
+    cache: &mut ZeroTempCache,
+) -> Vec<Vec<TextRewrite>> {
+    let Some((file, idx)) = cache.get(text) else {
+        return Vec::new();
+    };
+    let trees = collect_private_trees(file);
+    let private_names = trees.iter().map(|t| t.ident.clone()).collect();
+    let mut groups = Vec::new();
+    for t in trees {
+        if !matches!(t.ret, ReturnAbi::Void | ReturnAbi::Bool)
+            || t.frame
+                .as_ref()
+                .is_some_and(|frame| frame.empty || frame.kind.is_some_and(|k| k != 0))
+        {
+            continue;
+        }
+        let Some((temps, mut group)) = tuple_return_body(idx, &t.body) else {
+            continue;
+        };
+        let key = CallKey::Private(t.ident.clone());
+        let mut read = 0u8;
+        let mut unsupported = false;
+        for_each_stmt_list(file, |list| {
+            for (i, s) in list.iter().enumerate() {
+                if let Some(call) = head_call_expr(s)
+                    && let Some((ck, ..)) = classify_call(call, &private_names)
+                    && ck == key
+                {
+                    if let Some((mask, edits)) = fold_tuple_call_site(idx, list, i, &temps) {
+                        read |= mask;
+                        group.extend(edits);
+                    } else {
+                        unsupported = true;
+                    }
+                }
+            }
+        });
+        if unsupported || read.count_ones() as usize != temps.len() {
+            continue;
+        }
+        if let Some((fn_tok, _, rparen)) = idx.fn_header_tokens(t.span, &t.ident)
+            && let Some(fn_start) = idx.tok_start(fn_tok)
+            && let Some(rp_end) = idx.tok_end(rparen)
+            && let Some(body_open) = idx.find_depth0_lbrace(rparen + 1)
+            && let Some(body_open_start) = idx.tok_start(body_open)
+            && !has_comment(&text[rp_end..body_open_start])
+        {
+            let types = vec!["i16"; temps.len()].join(", ");
+            let slot_list = temps
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            group.push(TextRewrite {
+                range: fn_start..fn_start,
+                text: format!("#[ret(temp = [{slot_list}])] "),
+            });
+            group.push(TextRewrite {
+                range: rp_end..body_open_start,
+                text: format!(" -> Option<({types})> "),
+            });
+            groups.push(non_overlapping(group));
+        }
+    }
+    groups
+}
+
 /// Lifts value-returning `#[ret(temp = k)] -> Option<i16>` / `-> i16` (`k in 0..8`) on private
 /// standalone `#[bhav]` helpers and `extern` functions, folding call sites in the same group.
 pub(in crate::v2) fn value_return_groups_with_cache(

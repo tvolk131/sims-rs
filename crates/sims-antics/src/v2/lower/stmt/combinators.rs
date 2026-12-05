@@ -341,6 +341,7 @@ impl<'a> TreeLowerer<'a> {
             (body.to_vec(), label.cloned())
         };
         let mut block = vec![V2Stmt::Let {
+            tuple: None,
             span,
             name: counter.clone(),
             ty: Some(V2Type::I16),
@@ -368,6 +369,7 @@ impl<'a> TreeLowerer<'a> {
             _ => {
                 let n = hidden("limit", span);
                 block.push(V2Stmt::Let {
+                    tuple: None,
                     span,
                     name: n.clone(),
                     ty: Some(V2Type::I16),
@@ -439,6 +441,7 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<String> {
         let hit = hidden("hit", span);
         self.lower_stmt(&V2Stmt::Let {
+            tuple: None,
             span,
             name: hit.clone(),
             ty: Some(V2Type::Bool),
@@ -569,6 +572,7 @@ impl<'a> TreeLowerer<'a> {
                 let mut then_stmts = Vec::with_capacity(then_body.len() + 1);
                 if name != "_" {
                     then_stmts.push(V2Stmt::Let {
+                        tuple: None,
                         span,
                         name: name.to_owned(),
                         ty: None,

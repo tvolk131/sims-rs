@@ -347,14 +347,7 @@ pub(super) fn fresh_word(word: &str) -> bool {
 pub(super) fn declares(list: &[V2Stmt], name: &str) -> bool {
     let mut found = false;
     walk_stmts(list, &mut |s| {
-        found |= match s {
-            V2Stmt::Let { name: n, .. }
-            | V2Stmt::LetSome { name: n, .. }
-            | V2Stmt::IfLetSome { name: n, .. }
-            | V2Stmt::LetUninit { name: n, .. }
-            | V2Stmt::ForEach { binding: n, .. } => n == name,
-            _ => false,
-        };
+        found |= s.binds(name);
         if !found {
             for e in stmt_exprs(s) {
                 walk_expr(e, &mut |x| {
@@ -441,6 +434,6 @@ pub(super) fn ret_kind(r: &ReturnAbi) -> RetKind {
     match r {
         ReturnAbi::Bool => RetKind::Other,
         ReturnAbi::Result | ReturnAbi::ResultValue { .. } => RetKind::Result,
-        ReturnAbi::Void | ReturnAbi::Value { .. } => RetKind::Other,
+        ReturnAbi::Void | ReturnAbi::Value { .. } | ReturnAbi::OptionTuple { .. } => RetKind::Other,
     }
 }
