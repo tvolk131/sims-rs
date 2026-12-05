@@ -42,6 +42,10 @@ enum LintMode {
     /// last rewrite, each run of statements naming a raw register inside `unsafe { }`. The
     /// only mode that proposes the rule.
     Quarantine,
+    /// [`Self::SpellingsOnly`] for `cursor_handle` alone: the behavioral lift's runs of
+    /// cursor reads written with a handle, before [`Self::Quarantine`]. The only mode that
+    /// proposes the rule.
+    CursorHandles,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -197,6 +201,20 @@ pub fn lint_v2_quarantine(source: &str, filename: &str) -> Result<Vec<LintDiagno
             pack_dir: None,
         }],
         LintMode::Quarantine,
+    )
+}
+
+/// `cursor_handle`'s byte-checked proposals of one file (the behavioral lift's runs of
+/// cursor reads written with a handle), and the other rules' diagnostics.
+pub fn lint_v2_cursor_handles(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::CursorHandles,
     )
 }
 
@@ -552,6 +570,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 Vec::new()
             },
             quarantine: mode == LintMode::Quarantine,
+            cursor_handles: mode == LintMode::CursorHandles,
             object: None,
             object_template: None,
             object_template_params: None,
@@ -706,6 +725,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::IterAnys
                 | LintMode::VoidFns
                 | LintMode::Quarantine
+                | LintMode::CursorHandles
                 | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
@@ -723,6 +743,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::IterAnys => &[MANUAL_ANY],
                         LintMode::VoidFns => &[PREFER_VOID_FN],
                         LintMode::Quarantine => &[QUARANTINE_RAW_REGISTERS],
+                        LintMode::CursorHandles => &[CURSOR_HANDLE],
                         LintMode::LateGated => &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET],
                         // The spelling passes write these rules alone: a proposal of another
                         // rule would only spend builds they need.

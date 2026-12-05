@@ -8,8 +8,11 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
-        // A `#[stack_obj]` parameter changes its callers' arguments: the full build resolves it.
-        if trial_text.contains("#[stack_obj]") || self.base_text.contains("#[stack_obj]") {
+        // A `#[stack_obj]` parameter changes its callers' arguments: a trial that adds or drops
+        // one (or changes a signature or extern block holding one, below) is built in full.
+        if trial_text.matches("#[stack_obj]").count()
+            != self.base_text.matches("#[stack_obj]").count()
+        {
             return IncrementalOutcome::Fallback;
         }
         let Some(split) = split_single_object(trial_text) else {
@@ -56,6 +59,11 @@ impl IncrementalV2Base {
                     };
                     dirty_trees.insert(tree_idx);
                     if &trial_m.slice[..sig_end] != self.trees[tree_idx].sig_slice.as_str() {
+                        if trial_m.slice[..sig_end].contains("#[stack_obj]")
+                            || self.trees[tree_idx].sig_slice.contains("#[stack_obj]")
+                        {
+                            return IncrementalOutcome::Fallback;
+                        }
                         let parsed = match parse_v2_object_members_at(
                             trial_m.slice,
                             trial_m.start_line,
@@ -89,6 +97,10 @@ impl IncrementalV2Base {
                     }
                 }
                 (SplitMemberKind::ExternMod, SplitMemberKind::ExternMod) => {
+                    if trial_m.slice.contains("#[stack_obj]") || base_m.slice.contains("#[stack_obj]")
+                    {
+                        return IncrementalOutcome::Fallback;
+                    }
                     let parsed = match parse_v2_object_members_at(
                         trial_m.slice,
                         trial_m.start_line,
@@ -319,7 +331,7 @@ impl IncrementalV2Base {
             }
             // Cursor handles read as the cursor (`crate::v2::cursor`), as in the full build.
             let mut one = [ObjectMember::Tree(decl)];
-            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &self.cursor_moving_fns) {
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &self.cursor_params) {
                 return IncrementalOutcome::V2Err {
                     line: e.span.map(|s| s.line),
                     message: e.message,

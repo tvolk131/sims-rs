@@ -6,7 +6,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E3B_xxxx`) here is synthetic.
 
-use crate::v2_helpers::{compile_bytes, compile_err};
+use crate::v2_helpers::{compile_bytes, compile_err, lift_source};
 use sims_antics::v2::fmt::is_v2_formatted;
 
 /// An object holding `items`.
@@ -229,4 +229,19 @@ fn a_statement_list_in_a_nested_block_binds_its_own_handle() {
         "        stack_obj = self.id;\n        let saved = stack_obj;\n        if self.glow == 1 {\n            stack_obj = 4;\n            stack_obj.attr[1] = 1;\n        }\n        stack_obj = saved;\n        stack_obj.attr[2] = 2;\n        true\n",
     );
     assert_same_bytes(&handles, &cursor);
+}
+
+#[test]
+fn the_behavioral_lift_writes_cursor_runs_with_handles() {
+    let src = act(
+        "        stack_obj = 6;\n        stack_obj.attr[1] = 2;\n        if stack_obj.attr[2] == 3 {\n            self.glow = stack_obj.attr[4];\n        }\n        stack_obj = stack_obj.attr[5];\n        stack_obj.attr[6] = 1;\n        true\n",
+    );
+    let lifted = lift_source(&src, true);
+    assert!(lifted.contains("let obj: Object = 6;"), "{lifted}");
+    assert!(lifted.contains("let obj: Object = obj.attr[5];"), "{lifted}");
+    assert!(!lifted.contains("stack_obj"), "{lifted}");
+    assert_same_bytes(&lifted, &src);
+    // Strict keeps the cursor spelling.
+    let strict = lift_source(&src, false);
+    assert!(!strict.contains("let obj: Object"), "{strict}");
 }

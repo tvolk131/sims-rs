@@ -239,6 +239,29 @@ impl Model {
         )
     }
 
+    /// In behavioral mode, writes each run of statements reading the object a
+    /// `stack_obj = E;` put in the cursor with a cursor handle (`let obj: Object = E;`,
+    /// `cursor_handle`), kept where the object still builds `recompiled`'s bytes. Strict mode
+    /// keeps the cursor spelling.
+    pub(super) fn cursor_handles(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !self.behavioral || !text.contains("stack_obj =") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_cursor_handles(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::CURSOR_HANDLE)
+                    .collect()
+            },
+            1,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// In behavioral mode, wraps raw register accesses in `unsafe { }` blocks or expressions
     /// where the object still builds `recompiled`'s bytes. Earlier passes see the unwrapped
     /// source. Strict mode keeps the faithful spelling.

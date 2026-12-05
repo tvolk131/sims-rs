@@ -45,6 +45,7 @@ mod builder_args;
 mod collapsible;
 mod common_tail;
 mod consts;
+mod cursor_handle;
 mod control;
 mod decls;
 mod definite_init;
@@ -118,8 +119,8 @@ pub(crate) use entry::{
     lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
 };
 pub use entry::{
-    lint_v2_behavioral_idioms, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
-    lint_v2_sources, pack_dir_of,
+    lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_explicit_contexts, lint_v2_paths,
+    lint_v2_quarantine, lint_v2_sources, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -347,6 +348,7 @@ pub const RAW_STACK_OBJ: &str = "raw_stack_obj";
 pub const RAW_REGISTER: &str = "raw_register";
 pub const UNUSED_UNSAFE: &str = "unused_unsafe";
 pub const QUARANTINE_RAW_REGISTERS: &str = "quarantine_raw_registers";
+pub const CURSOR_HANDLE: &str = "cursor_handle";
 
 /// `std::rel`'s non-creating reads. Each is one `Rel::...try_get(&mut *value)` chain, so a
 /// call that surely names the `std` helper (the definite-init check's `user` callback says it
@@ -668,6 +670,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "the behavioral lift's runs of statements naming a raw register, inside `unsafe { }`; proposed by the lift alone",
     ),
     warn(
+        CURSOR_HANDLE,
+        "the behavioral lift's runs of statements reading the object a `stack_obj = ..;` put in the cursor, written with a cursor handle (`let obj: Object = ..;`); proposed by the lift alone",
+    ),
+    warn(
         UNUSED_UNSAFE,
         "an `unsafe { }` block that names no raw register (or sits inside another one)",
     ),
@@ -788,6 +794,9 @@ struct FileLinter<'a> {
     /// The lift's quarantine mode (`LintMode::Quarantine`): the only one that
     /// proposes `quarantine_raw_registers`.
     quarantine: bool,
+    /// The lift's cursor-handle mode (`LintMode::CursorHandles`): the only one that proposes
+    /// `cursor_handle`.
+    cursor_handles: bool,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
