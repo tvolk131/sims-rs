@@ -18,7 +18,8 @@ pub fn open_pack_dir() -> PathBuf {
         .join("open-pack")
 }
 
-/// A VM [`Library`] of every chunk in `iff`, registering each OBJD in `catalog` as resource
+/// A VM [`Library`] of the BHAV, BCON, OBJf, OBJD, STR#, CTSS, FWAV, TTAB and SLOT chunks in
+/// `iff` (other chunks are skipped), registering each OBJD in `catalog` as resource
 /// `resource_id`.
 #[track_caller]
 pub fn load_iff_into_vm(iff: &Iff, resource_id: usize, catalog: &mut Catalog) -> Library {

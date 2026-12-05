@@ -1,7 +1,8 @@
 //! Compile, lint and assertion helpers shared by the `v2_*` integration test modules.
 //!
-//! Each helper compiles or lints an in-memory source under [`SOURCE_NAME`] with the default
-//! pack resolver and panics with the source on failure. Every helper that asserts or panics on
+//! Each helper compiles or lints an in-memory source with the default pack resolver, under
+//! [`SOURCE_NAME`] unless it takes a `name`, and panics with the source on failure
+//! ([`try_compile`] returns the error's text instead). Every helper that asserts or panics on
 //! behalf of a test is `#[track_caller]` and panics in its own body (not in a closure), so a
 //! failure points at the test's line.
 
@@ -104,13 +105,13 @@ pub fn expect_err_named(name: &str, src: &str, needle: &str) {
 
 // ---- lower ---------------------------------------------------------------------------------
 
-/// The `.air` of the one object `src` declares.
+/// The `.air` of the first object `src` declares.
 #[track_caller]
 pub fn air(src: &str) -> String {
     air_named(SOURCE_NAME, src)
 }
 
-/// The `.air` of the one object `src`, under the file name `name`, declares.
+/// The `.air` of the first object `src`, under the file name `name`, declares.
 #[track_caller]
 pub fn air_named(name: &str, src: &str) -> String {
     let objects = match expand_v2_source_to_objects(name, src, &PackResolverConfig::default()) {
@@ -337,7 +338,7 @@ pub fn lacks(lifted: &str, spellings: &[&str]) {
 }
 
 /// Lifts `source`'s object in strict or behavioral mode: every tree proven, the text compiles
-/// again and lints clean.
+/// again and lints clean of the gated (non-advisory) rules.
 #[track_caller]
 pub fn lift_source(source: &str, behavioral: bool) -> String {
     let options = DecompileV2Options {
@@ -363,7 +364,7 @@ pub fn lift_source(source: &str, behavioral: bool) -> String {
 }
 
 /// Lifts `src` in both modes: every tree is proven identical, the text has no `raw { }` and
-/// holds each of `want`, and it builds and lints clean.
+/// holds each of `want`, and it builds and lints clean of the gated (non-advisory) rules.
 #[track_caller]
 pub fn lifts_to(src: &str, want: &[&str]) {
     let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
