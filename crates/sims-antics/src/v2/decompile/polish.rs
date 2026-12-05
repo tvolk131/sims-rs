@@ -239,12 +239,12 @@ impl Model {
         )
     }
 
-    /// In behavioral mode, writes each run of statements reading the object a
-    /// `stack_obj = E;` put in the cursor with a cursor handle (`let obj: Object = E;`,
-    /// `cursor_handle`), kept where the object still builds `recompiled`'s bytes. Strict mode
-    /// keeps the cursor spelling.
+    /// In behavioral mode, writes the cursor's reads with cursor handles (`cursor_handle`:
+    /// `let obj: Object = E;` for `stack_obj = E;`, a handle of the cursor after a move that
+    /// names nothing, a tree's `#[stack_obj] obj: Object` parameter), kept where the object
+    /// still builds `recompiled`'s bytes. Strict mode keeps the cursor spelling.
     pub(super) fn cursor_handles(&self, text: String, recompiled: &RecompiledFile) -> String {
-        if !self.behavioral || !text.contains("stack_obj =") {
+        if !self.behavioral || !text.contains("stack_obj") {
             return text;
         }
         self.apply_verified_lint_fixes(
@@ -257,7 +257,9 @@ impl Model {
                     .filter(|d| d.rule == crate::v2::lint::CURSOR_HANDLE)
                     .collect()
             },
-            1,
+            // A `stack_obj` a tree's new `#[stack_obj]` parameter has its callers pass is
+            // named in the next pass, once the stretch it is in has its handle.
+            3,
             POLISH_FINAL_GATED_BUILDS,
         )
     }

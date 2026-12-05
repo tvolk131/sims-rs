@@ -218,6 +218,11 @@ pub fn lint_v2_cursor_handles(source: &str, filename: &str) -> Result<Vec<LintDi
     )
 }
 
+/// [`lint_v2_cursor_handles`] for files that may share a pack (`lint --fix --cursor-handles`).
+pub(crate) fn lint_v2_cursor_handle_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(inputs, LintMode::CursorHandles)
+}
+
 /// `manual_anim_loop`'s byte-checked proposals and the other rules' diagnostics of one file,
 /// as [`lint_v2_spellings`] finds them: the lift writes each animation's step loop with a
 /// local of its own as the loop over its events, after the passes that move a `let`.

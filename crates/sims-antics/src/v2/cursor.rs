@@ -371,8 +371,7 @@ fn calls_one_of(e: &V2Expr, fns: &BTreeSet<String>) -> bool {
         V2Expr::MethodCall {
             receiver, method, ..
         } => {
-            matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self")
-                && fns.contains(method)
+            matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self") && fns.contains(method)
         }
         _ => false,
     }

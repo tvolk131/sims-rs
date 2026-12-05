@@ -45,8 +45,8 @@ mod builder_args;
 mod collapsible;
 mod common_tail;
 mod consts;
-mod cursor_handle;
 mod control;
+mod cursor_handle;
 mod decls;
 mod definite_init;
 mod directives;
@@ -136,8 +136,8 @@ use file_scope::{
 pub(crate) use fixes::find_negated_comparison_edit;
 use fixes::insert_imports_dedup;
 pub use fixes::{
-    apply_fix_plan, apply_fix_plan_raw, apply_verified_fixes, fix_v2_input, fix_v2_inputs,
-    select_non_overlapping_fixes,
+    apply_fix_plan, apply_fix_plan_raw, apply_verified_fixes, fix_v2_cursor_handles, fix_v2_input,
+    fix_v2_inputs, select_non_overlapping_fixes,
 };
 use flow::{
     addr, draw_sites, ends_list, jumps_out_of_loop, jumps_to, nested_lists, raw_balanced,

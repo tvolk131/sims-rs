@@ -189,16 +189,19 @@ pub(super) fn cmd_test(args: &[OsString]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `sims-antics lint [--fix [--dry-run]] [--deny-warnings] [--deny-raw-registers] [--json] <path...>`:
+/// `sims-antics lint [--fix [--dry-run] [--cursor-handles]] [--deny-warnings] [--deny-raw-registers] [--json] <path...>`:
 /// `.antics` v2 lints. `--deny-raw-registers` makes the purity findings (a raw register,
 /// frame word or index named outside `unsafe { }` / `raw { }`) errors: the quarantine
-/// check v3.0 Stage 3 makes the default.
+/// check v3.0 Stage 3 makes the default. `--cursor-handles` also writes the cursor's reads
+/// with handles after the other fixes (`cursor_handle`, as the behavioral lift does), each
+/// kept where the files build the same bytes.
 pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     use sims_antics::v2::lint::{
-        LintInput, Severity, diagnostics_to_json, fix_v2_inputs, lint_v2_sources, pack_dir_of,
-        render_diagnostic,
+        LintInput, Severity, diagnostics_to_json, fix_v2_cursor_handles, fix_v2_inputs,
+        lint_v2_sources, pack_dir_of, render_diagnostic,
     };
     let mut deny_warnings = false;
+    let mut cursor_handles = false;
     let mut deny_raw_registers = false;
     let mut json = false;
     let mut fix = false;
@@ -228,6 +231,10 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
                     dry_run = true;
                     continue;
                 }
+                "--cursor-handles" => {
+                    cursor_handles = true;
+                    continue;
+                }
                 "--" => {
                     end_of_flags = true;
                     continue;
@@ -246,6 +253,9 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     }
     if dry_run && !fix {
         return Err("--dry-run requires --fix".to_owned().into());
+    }
+    if cursor_handles && !fix {
+        return Err("--cursor-handles requires --fix".to_owned().into());
     }
     if paths.is_empty() {
         return Err("lint requires at least one <file.antics|dir>"
@@ -292,7 +302,29 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     }
     let mut dry_run_would_modify = 0usize;
     let diagnostics = if fix {
-        let (outcomes, mut post_diags) = fix_v2_inputs(&inputs).map_err(|e| e.to_string())?;
+        let (mut outcomes, mut post_diags) = fix_v2_inputs(&inputs).map_err(|e| e.to_string())?;
+        if cursor_handles {
+            let fixed: Vec<LintInput> = inputs
+                .iter()
+                .zip(&outcomes)
+                .map(|(i, o)| LintInput {
+                    source: o.fixed_source.clone(),
+                    ..i.clone()
+                })
+                .collect();
+            let (handled, diags) = fix_v2_cursor_handles(&fixed).map_err(|e| e.to_string())?;
+            for (o, h) in outcomes.iter_mut().zip(handled) {
+                o.changed |= h.changed;
+                o.fixed_source = h.fixed_source;
+                o.passes += h.passes;
+                o.fixes_applied += h.fixes_applied;
+                o.edits_applied += h.edits_applied;
+                o.imports_added += h.imports_added;
+                o.fixes_skipped += h.fixes_skipped;
+                o.applied_rules.extend(h.applied_rules);
+            }
+            post_diags = diags;
+        }
         let files_changed = outcomes.iter().filter(|o| o.changed).count();
         let mut wrote_any = false;
         if !dry_run {

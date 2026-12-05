@@ -97,7 +97,8 @@ impl IncrementalV2Base {
                     }
                 }
                 (SplitMemberKind::ExternMod, SplitMemberKind::ExternMod) => {
-                    if trial_m.slice.contains("#[stack_obj]") || base_m.slice.contains("#[stack_obj]")
+                    if trial_m.slice.contains("#[stack_obj]")
+                        || base_m.slice.contains("#[stack_obj]")
                     {
                         return IncrementalOutcome::Fallback;
                     }

@@ -98,7 +98,8 @@ fn a_handle_may_shadow_one_in_an_outer_or_the_same_block() {
 #[test]
 fn calls_do_not_move_the_cursor() {
     // A callee's frame has a stack object of its own: no save around the call.
-    let extra = "\n    #[bhav(id = 4302)]\n    fn other(&mut self) {\n        stack_obj = 9;\n    }\n";
+    let extra =
+        "\n    #[bhav(id = 4302)]\n    fn other(&mut self) {\n        stack_obj = 9;\n    }\n";
     let handles = act_with(
         "        let o: Object = self.id;\n        self.other();\n        o.attr[1] = 2;\n        true\n",
         extra,
@@ -143,7 +144,10 @@ fn a_stack_obj_argument_must_be_the_cursor() {
 fn stack_obj_parameter_forms_are_checked() {
     for (params, want) in [
         ("#[stack_obj] o: i16", "is written '#[stack_obj] o: Object'"),
-        ("#[stack_obj] mut o: Object", "is written '#[stack_obj] o: Object'"),
+        (
+            "#[stack_obj] mut o: Object",
+            "is written '#[stack_obj] o: Object'",
+        ),
         (
             "#[stack_obj] a: Object, #[stack_obj] b: Object",
             "at most one '#[stack_obj]' parameter",
@@ -165,7 +169,10 @@ fn a_tree_cannot_return_in_the_cursor() {
         "\n    #[bhav(id = 4301)]\n    #[ret(stack_obj)]\n    fn pick(&mut self) -> ObjectId {\n        stack_obj\n    }\n",
     );
     let err = compile_err(&src);
-    assert!(err.contains("cannot return an object in the cursor"), "{err}");
+    assert!(
+        err.contains("cannot return an object in the cursor"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -238,10 +245,104 @@ fn the_behavioral_lift_writes_cursor_runs_with_handles() {
     );
     let lifted = lift_source(&src, true);
     assert!(lifted.contains("let obj: Object = 6;"), "{lifted}");
-    assert!(lifted.contains("let obj: Object = obj.attr[5];"), "{lifted}");
+    assert!(
+        lifted.contains("let obj: Object = obj.attr[5];"),
+        "{lifted}"
+    );
     assert!(!lifted.contains("stack_obj"), "{lifted}");
     assert_same_bytes(&lifted, &src);
     // Strict keeps the cursor spelling.
     let strict = lift_source(&src, false);
     assert!(!strict.contains("let obj: Object"), "{strict}");
+}
+
+#[test]
+fn the_behavioral_lift_names_an_object_a_step_or_spawn_puts_in_the_cursor() {
+    let src = act(
+        "        stack_obj = 0;\n        while SetToNext::guid(0x7E3B_0002).step(&mut stack_obj) {\n            stack_obj.attr[1] = 2;\n            self.glow = stack_obj.attr[3];\n        }\n        if !CreateObject::new(0x7E3B_0003).spawn_into_stack() {\n            return false;\n        }\n        stack_obj.attr[4] = 1;\n        stack_obj.attr[5] = 1;\n        true\n",
+    );
+    let lifted = lift_source(&src, true);
+    assert!(
+        lifted.contains("step(&mut stack_obj) {\n            let obj: Object = stack_obj;\n            obj.attr[1] = 2;\n"),
+        "{lifted}"
+    );
+    assert!(
+        lifted.contains("        let obj: Object = stack_obj;\n        obj.attr[4] = 1;\n        obj.attr[5] = 1;"),
+        "{lifted}"
+    );
+    assert_same_bytes(&lifted, &src);
+}
+
+/// `peek` (4302) reading the object it is entered with as well as its own state.
+const PEEK_RAW: &str = "\n    #[bhav(id = 4302)]\n    fn peek(&mut self, n: i16) {\n        self.glow = stack_obj.attr[1] + n;\n        stack_obj.attr[2] = self.glow;\n    }\n";
+
+#[test]
+fn the_behavioral_lift_gives_a_tree_the_object_it_is_entered_with() {
+    // `peek` reads the object it is entered with; its caller passes the handle it binds.
+    let src = act_with(
+        "        stack_obj = 6;\n        stack_obj.attr[3] = 1;\n        self.peek(5);\n        true\n",
+        PEEK_RAW,
+    );
+    let lifted = lift_source(&src, true);
+    assert!(lifted.contains("#[stack_obj] obj: Object) {"), "{lifted}");
+    assert!(lifted.contains("let obj: Object = 6;"), "{lifted}");
+    assert!(lifted.contains("5, obj)"), "{lifted}");
+    assert!(
+        !lifted.replace("#[stack_obj]", "").contains("stack_obj"),
+        "{lifted}"
+    );
+    assert_same_bytes(&lifted, &src);
+}
+
+#[test]
+fn callers_with_no_handle_keep_the_callee_on_the_cursor() {
+    // Each call's cursor follows a move that names nothing and nothing else reads it there,
+    // so a parameter would spell `stack_obj` at both calls: `peek` names the object it is
+    // entered with by a handle of the cursor instead.
+    let spawn = "        if !CreateObject::new(0x7E3B_0003).spawn_into_stack() {\n            return false;\n        }\n";
+    let src = act_with(
+        &format!("{spawn}        self.peek(5);\n{spawn}        self.peek(6);\n        true\n"),
+        PEEK_RAW,
+    );
+    let lifted = lift_source(&src, true);
+    assert!(!lifted.contains("#[stack_obj]"), "{lifted}");
+    assert!(
+        lifted.contains("let obj: Object = stack_obj;\n"),
+        "{lifted}"
+    );
+    assert_same_bytes(&lifted, &src);
+    // One such call costs what the handle does: the parameter is written.
+    let one = act_with(
+        &format!("{spawn}        self.peek(5);\n        true\n"),
+        PEEK_RAW,
+    );
+    let lifted = lift_source(&one, true);
+    assert!(lifted.contains("#[stack_obj] obj: Object"), "{lifted}");
+    assert!(lifted.contains("5, stack_obj)"), "{lifted}");
+    assert_same_bytes(&lifted, &one);
+}
+
+#[test]
+fn lint_fix_cursor_handles_writes_what_the_lift_writes() {
+    use sims_antics::v2::lint::{LintInput, fix_v2_cursor_handles};
+    let src = act(
+        "        stack_obj = 6;\n        stack_obj.attr[1] = 2;\n        stack_obj = stack_obj.attr[5];\n        stack_obj.attr[6] = 1;\n        true\n",
+    );
+    let input = LintInput {
+        name: "synth.antics".to_owned(),
+        source: src.clone(),
+        path: None,
+        pack_dir: None,
+    };
+    let (outcomes, _) = fix_v2_cursor_handles(std::slice::from_ref(&input)).expect("fixes");
+    let fixed = &outcomes[0].fixed_source;
+    assert!(outcomes[0].changed, "{fixed}");
+    assert!(
+        fixed.contains(
+            "        let obj: Object = 6;\n        obj.attr[1] = 2;\n        let obj: Object = obj.attr[5];\n        obj.attr[6] = 1;\n"
+        ),
+        "{fixed}"
+    );
+    assert!(is_v2_formatted(fixed).expect("parses"), "{fixed}");
+    assert_same_bytes(fixed, &src);
 }
