@@ -29,8 +29,11 @@
 //!   owner bytes of an `op 2` (Expression) node, every scoped operand of any other raw
 //!   `op N(..)` primitive (decoded by the verifier's operand table; one it does not model
 //!   reaches every context), the lot primitives by name or opcode, and a call of one of the
-//!   object's trees by number or label (`call N`, `op N`, `call label`, `subroutine(label,
-//!   ..)`). An operand of a context counts as a write. A primitive's engine state that no
+//!   object's trees or hooks by number or label (`call N`, `op N`, `call label`,
+//!   `subroutine(label, ..)`). A raw call of any other private tree (one the object
+//!   generates: an interaction's, a functional's, a default hook's) and a raw node whose
+//!   opcode or bytes a name spells (a raw block's `const`) reach every context; a library
+//!   tree runs on the runner. An operand of a context counts as a write. A primitive's engine state that no
 //!   operand names (Alter Budget's household funds, ..) is the runner's, raw or spelled by
 //!   name: the world is only what a `global[N]` names.
 //! - a call to one of the object's trees needs what that tree declares, or for a context it
@@ -171,10 +174,11 @@ struct Walker<'a, 'e> {
     inherit: bool,
     /// The unit runs on a Sim, so `stack_obj` (`self`) is the object, not the runner.
     sim_unit: bool,
-    /// The object's trees by number, for a raw `call N`.
-    tree_ids: &'a BTreeMap<u16, &'e str>,
-    /// The object's trees by `.air` label, for a raw `call label` / `subroutine(label, ..)`.
-    tree_labels: &'a BTreeMap<&'e str, &'e str>,
+    /// The object's trees and lifecycle hooks by number, for a raw `call N`, as callable
+    /// names (a hook's is `hook:init`, ..).
+    tree_ids: &'a BTreeMap<u16, String>,
+    /// The same by `.air` label, for a raw `call label` / `subroutine(label, ..)`.
+    tree_labels: &'a BTreeMap<&'e str, String>,
 }
 
 impl<'a> Walker<'a, '_> {
@@ -348,18 +352,22 @@ impl<'a> Walker<'a, '_> {
                     self.out.needs.note(Capability::Lot, false, span);
                 }
                 "op" if kind(i + 2) == Some(&K::LParen) => {
-                    let Some(opcode) = int(i + 1) else {
-                        continue;
-                    };
-                    let bytes: Vec<i64> = tokens[i + 3..]
+                    // An opcode or byte spelled by a name (a raw block's `const`) is not
+                    // followed here: the node may reach every context.
+                    let bytes: Option<Vec<i64>> = tokens[i + 3..]
                         .iter()
                         .map(|t| &t.kind)
                         .take_while(|k| **k != K::RParen)
-                        .filter_map(|k| match k {
+                        .filter(|k| **k != K::Comma)
+                        .map(|k| match k {
                             K::Int(v) => Some(*v),
                             _ => None,
                         })
                         .collect();
+                    let (Some(opcode), Some(bytes)) = (int(i + 1), bytes) else {
+                        self.reach_everything(span);
+                        continue;
+                    };
                     match opcode {
                         // Expression: bytes 6 and 7 are its operands' owners.
                         2 => {
@@ -449,18 +457,33 @@ impl<'a> Walker<'a, '_> {
         }
     }
 
-    /// A raw call of the tree labelled `label`: one of the object's trees is a call like any
-    /// other; any other label is a call by number of a tree outside this check, as `call N` is.
+    /// A raw call of the tree labelled `label`. A standalone tree or hook is a call like any
+    /// other. The `.air` compiler resolves a label only among the object's own trees, so any
+    /// other label names a tree the object generates (an interaction's, a functional's, a
+    /// guard's) whose unit is not callable by name: it may reach every context.
     fn raw_call_label(&mut self, label: &str, span: Span) {
-        if let Some(name) = self.tree_labels.get(label) {
-            self.out.calls.push(((*name).to_owned(), span));
+        match self.tree_labels.get(label) {
+            Some(name) => self.out.calls.push((name.clone(), span)),
+            None => self.reach_everything(span),
         }
     }
 
-    /// A raw call of tree number `id`: one of the object's trees is a call like any other.
+    /// A raw call of tree number `id`. A standalone tree or hook is a call like any other; a
+    /// library tree (below 4096, or 8192 and up) runs on the runner, as any library call
+    /// does; any other private tree is one the object generates, which may reach every
+    /// context.
     fn raw_call(&mut self, id: i64, span: Span) {
-        if let Some(name) = u16::try_from(id).ok().and_then(|id| self.tree_ids.get(&id)) {
-            self.out.calls.push(((*name).to_owned(), span));
+        match u16::try_from(id).ok().and_then(|id| self.tree_ids.get(&id)) {
+            Some(name) => self.out.calls.push((name.clone(), span)),
+            None if (4096..8192).contains(&id) => self.reach_everything(span),
+            None => {}
+        }
+    }
+
+    /// A use this check cannot follow: a write of every context.
+    fn reach_everything(&mut self, span: Span) {
+        for cap in Capability::ALL {
+            self.out.needs.note(cap, true, span);
         }
     }
 
@@ -916,16 +939,34 @@ pub(super) fn check_object(
     hooks: &[(&'static str, &OwnedStmtBlock)],
 ) -> Result<Vec<ContextNeed>> {
     let units = units(trees, interactions, functionals, hooks);
-    let tree_ids: BTreeMap<u16, &str> = env
+    let mut tree_ids: BTreeMap<u16, String> = env
         .trees
         .iter()
-        .map(|(name, sig)| (sig.id, name.as_str()))
+        .map(|(name, sig)| (sig.id, name.clone()))
         .collect();
-    let tree_labels: BTreeMap<&str, &str> = trees
+    let mut tree_labels: BTreeMap<&str, String> = trees
         .iter()
         .filter(|t| env.trees.contains_key(&t.decl.ident))
-        .map(|t| (t.decl.label.as_str(), t.decl.ident.as_str()))
+        .map(|t| (t.decl.label.as_str(), t.decl.ident.clone()))
         .collect();
+    // The lifecycle hooks, by their trees' numbers and engine labels (`Init`, `Main`, ..).
+    for kind in [
+        LifecycleKind::Init,
+        LifecycleKind::Run,
+        LifecycleKind::Load,
+        LifecycleKind::Reset,
+        LifecycleKind::Cleanup,
+    ] {
+        let name = kind.fn_name();
+        if !hooks.iter().any(|(h, _)| *h == name) {
+            continue;
+        }
+        let callable = format!("hook:{name}");
+        if let Some(Ok(sig)) = env.lifecycle_trees.get(name) {
+            tree_ids.insert(sig.id, callable.clone());
+        }
+        tree_labels.insert(kind.bhav_label(), callable);
+    }
     let direct: Vec<Direct> = units
         .iter()
         .map(|u| {

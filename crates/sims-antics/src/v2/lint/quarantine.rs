@@ -393,6 +393,13 @@ impl FileLinter<'_> {
     fn stmt_text_range(&self, s: &V2Stmt) -> Option<(usize, usize)> {
         let toks = self.tokens;
         let mut first = self.token_at(stmt_span(s))?;
+        // `'scan: while ..`: the label is the loop's.
+        if first > 1
+            && toks[first - 1].kind == TokenKind::Colon
+            && matches!(toks[first - 2].kind, TokenKind::Label(_))
+        {
+            first -= 2;
+        }
         // `#[pad4(N)] x = ..;`: the attribute is the statement's.
         while first > 0 && toks[first - 1].kind == TokenKind::RBracket {
             let open = (0..first - 1)

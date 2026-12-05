@@ -143,6 +143,41 @@ fn packed_checks_a_declared_frame_against_the_packed_locals() {
 }
 
 #[test]
+fn packed_keeps_a_random_number_destination_on_its_word() {
+    // `a` and `c` never meet and share word 0, which frees word 1. The draw's local `b` is
+    // live across both (the draw may leave it as it was), so it may not take word 1 either:
+    // it keeps word 2, since before the draw that word may hold another tree's residue.
+    let body = "        let a: i16 = self.heat + 1;\n        self.heat = a;\n        let c: i16 = self.heat + 2;\n        self.heat = c;\n        let b: i16 = random(10);\n        self.heat = b;\n        true\n";
+    let plain = tree(&act(body));
+    let packed = tree(&act_with(", packed", body));
+    assert_eq!(plain.locals, 3);
+    assert_eq!(packed.locals, 3);
+    let draw = |t: &sims_antics::ir::BhavChunk| {
+        t.instructions
+            .iter()
+            .find(|i| i.opcode == 8)
+            .map(|i| i.operands)
+            .expect("a Random Number node")
+    };
+    assert_eq!(draw(&packed), draw(&plain));
+    assert_behaviorally_equivalent(&plain, &packed);
+}
+
+#[test]
+fn packed_sizes_the_frame_when_nothing_moves() {
+    // `b` is declared and never named: the packed frame is `a`'s one word, so a declared
+    // `locals = 1` holds it although nothing moves.
+    let body = "        let a: i16 = self.heat + 1;\n        let b: i16;\n        self.heat = a;\n        true\n";
+    let plain = tree(&act(body));
+    let packed = tree(&act_with(", packed, locals = 1", body));
+    assert_eq!(packed.locals, 1);
+    assert_eq!(
+        format!("{:?}", packed.instructions),
+        format!("{:?}", plain.instructions)
+    );
+}
+
+#[test]
 fn unpacked_source_builds_the_bytes_it_did() {
     // `packed` is opt-in: without it the allocator numbers each `let` in turn, as before.
     let src = act(SEQUENTIAL);
@@ -283,6 +318,25 @@ fn quarantine_wraps_a_value_block_statement_through_its_semicolon() {
 }
 
 #[test]
+fn quarantine_wraps_a_labelled_loop_with_its_label() {
+    let src = act(
+        "        'scan: while temp[0] > 0 {\n            temp[0] -= 1;\n            break 'scan;\n        }\n        true\n",
+    );
+    let found: Vec<_> = lint_v2_quarantine(&src, "synth.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == QUARANTINE_RAW_REGISTERS)
+        .collect();
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert!(
+        out.contains("unsafe {\n            'scan: while temp[0] > 0 {"),
+        "{out}"
+    );
+    assert_eq!(compile_bytes(&out), compile_bytes(&src));
+}
+
+#[test]
 fn lifted_behavioral_sources_quarantine_their_registers() {
     let src = act(
         "        temp[0] = 3;\n        if temp[0] > self.heat {\n            self.heat = 1;\n        }\n        true\n",
@@ -371,6 +425,40 @@ fn a_raw_call_by_label_needs_what_its_callee_declares() {
     ] {
         let err = compile_err(&src(call));
         assert!(err.contains("world: &mut World"), "{call}: {err}");
+    }
+}
+
+#[test]
+fn a_raw_call_of_a_hook_or_generated_tree_needs_what_it_reaches() {
+    // `init` declares `world: &mut World`; `Main` is generated (no `run` hook), so this check
+    // cannot follow it and it may reach every context.
+    let src = |call: &str| {
+        object(&format!(
+            "    impl Object {{\n        fn init(&mut self, world: &mut World) {{\n            world.hour = 1;\n        }}\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self, lot: &mut Lot) -> bool {{\n        raw {{\n            {call}\n        }}\n        true\n    }}\n"
+        ))
+    };
+    for call in [
+        "call \"Init\"();",
+        "call 4096();",
+        "call \"Main\"();",
+        "call 4097();",
+    ] {
+        let err = compile_err(&src(call));
+        assert!(err.contains("world: &mut World"), "{call}: {err}");
+    }
+    // A library tree runs on the runner, as before.
+    compile_bytes(&src("call 256();"));
+}
+
+#[test]
+fn a_raw_primitive_spelled_by_a_name_reaches_every_context() {
+    // A raw block's `const` resolves in the `.air` compiler; the check does not follow it.
+    for code in [
+        "const R = 8;\n            op R(3, 0, 6, 0, 10, 0, 7, 0);",
+        "const G = 6;\n            op 8(3, 0, G, 0, 10, 0, 7, 0);",
+    ] {
+        let err = compile_err(&act_with_lot(code).replace("lot: &Lot", "lot: &mut Lot"));
+        assert!(err.contains("world: &mut World"), "{code}: {err}");
     }
 }
 

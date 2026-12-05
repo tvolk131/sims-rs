@@ -702,9 +702,13 @@ pub(super) fn candidates(
 /// does not (the engine may store the draw elsewhere and leave it as it was), so the
 /// value before it stays live across it. A slot [`local_use`] keeps fixed (read before
 /// it is written on some path, or named where renaming cannot follow) keeps its number,
-/// as does every slot outside `packable`. The result is [`renamed`] (every frame use
-/// rechecked), so the packed tree reads, at each read, the value the unpacked one wrote
-/// for it: no other slot sharing its number is written while it is live.
+/// as do a Random Number destination and every slot outside `packable`. The result is
+/// [`renamed`] (every frame use rechecked), so the packed tree reads, at each read, the
+/// value the unpacked one wrote for it: no other slot sharing its number is written while
+/// it is live. A word the tree reads before writing it is the frame storage's residue in
+/// either layout (the engine does not clear a new frame), and such a slot keeps its
+/// number; what the packed tree leaves in the words it shares is frame storage, which the
+/// behavioral relation does not observe, as for any local numbering the compiler picks.
 pub(crate) fn pack_locals(
     bhav: &BhavChunk,
     packable: &[usize],
@@ -722,10 +726,15 @@ pub(crate) fn pack_locals(
     // Random Number may leave its destination as it was (the engine stores the draw in the
     // range's cell when the range resolves as a word pointer), so its destination does not
     // end a live range: the value before it may still be read after it.
+    // [`local_use`] counts it as a write, so a slot it is the first to name is not fixed
+    // there; it keeps its number here (the frame word before the draw may be another
+    // tree's residue, or a Create Object seed).
+    let mut random_dst: Vec<usize> = Vec::new();
     for (u, ins) in uses.iter_mut().zip(&bhav.instructions) {
         if ins.opcode == 8 {
             let dst = std::mem::take(&mut u.writes_true);
             u.writes_false.retain(|s| !dst.contains(s));
+            random_dst.extend(&dst);
             u.reads.extend(dst);
         }
     }
@@ -780,7 +789,7 @@ pub(crate) fn pack_locals(
     let movable: Vec<usize> = packable
         .iter()
         .copied()
-        .filter(|&s| s < locals && !usage.fixed[s])
+        .filter(|&s| s < locals && !usage.fixed[s] && !random_dst.contains(&s))
         .collect();
     // A movable slot may take any word no other slot names: its own, another movable one's,
     // or a gap below the fixed words (no node reads or writes it, so the tree sees none of it).
@@ -802,11 +811,6 @@ pub(crate) fn pack_locals(
         map[s] = to;
         placed.push(s);
     }
-    if map.iter().enumerate().all(|(i, &m)| i == m) {
-        return Ok(None);
-    }
-    let mut out =
-        renamed(bhav, &map).ok_or("a primitive names a local the packing cannot follow")?;
     let needed = uses
         .iter()
         .flat_map(|u| u.touches.iter().chain(&u.reads))
@@ -814,6 +818,16 @@ pub(crate) fn pack_locals(
         .max()
         .unwrap_or(0)
         .max(floor);
-    out.locals = u16::try_from(needed).map_err(|_| "too many locals")?;
+    let needed = u16::try_from(needed).map_err(|_| "too many locals")?;
+    if map.iter().enumerate().all(|(i, &m)| i == m) {
+        // Nothing moves; the frame may still shrink to the words a node names.
+        return Ok((needed != bhav.locals).then(|| BhavChunk {
+            locals: needed,
+            ..bhav.clone()
+        }));
+    }
+    let mut out =
+        renamed(bhav, &map).ok_or("a primitive names a local the packing cannot follow")?;
+    out.locals = needed;
     Ok(Some(out))
 }
