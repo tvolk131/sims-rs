@@ -33,9 +33,11 @@
 //!   `subroutine(label, ..)`). A raw call of any other private tree (one the object
 //!   generates: an interaction's, a functional's, a default hook's) and a raw node whose
 //!   opcode or bytes a name spells (a raw block's `const`) reach every context; a library
-//!   tree runs on the runner. An operand of a context counts as a write. A primitive's engine state that no
+//!   tree uses its declared contexts where known. An operand of a context counts as a write. A primitive's engine state that no
 //!   operand names (Alter Budget's household funds, ..) is the runner's, raw or spelled by
 //!   name: the world is only what a `global[N]` names.
+//! - a typed extern call uses the library declaration's context contract. An untyped
+//!   extern call may write its runner.
 //! - a call to one of the object's trees needs what that tree declares, or for a context it
 //!   does not declare, what it needs itself (to a fixed point over the object's call graph).
 //!   An inline `fn` is walked in place, in its own scope, with the defaults of the arguments a
@@ -69,11 +71,64 @@ impl Needs {
         }
     }
 
+    fn note_signature(&mut self, ctx: &ContextSig, span: Span) {
+        for cp in &ctx.contexts {
+            self.note(cp.cap, cp.mutable, span);
+        }
+    }
+
     /// Adds `other`'s contexts, placed at `span` (a call).
     fn absorb(&mut self, other: &Self, span: Span) {
         for cap in other.read.iter() {
             self.note(cap, other.write.has(cap), span);
         }
+    }
+}
+
+/// Ambient requirements of one raw primitive. Scoped operands conservatively count
+/// as writes, matching the source check. An unmodeled opcode has no known bound.
+pub(crate) fn primitive_contexts(opcode: u16, ops: &[u8; 8]) -> Option<(CapSet, CapSet)> {
+    use crate::verify::FrameUse;
+
+    let mut read = CapSet::default();
+    let mut write = CapSet::default();
+    let mut scope = |scope| {
+        if let Some(cap) = scope_context(scope) {
+            write.insert(cap);
+        }
+    };
+    match opcode {
+        // Expression stores its two operand scopes in the final bytes.
+        2 => {
+            scope(ops[6]);
+            scope(ops[7]);
+        }
+        _ => {
+            for frame_use in crate::verify::primitive_frame_uses(opcode, ops) {
+                match frame_use {
+                    FrameUse::Read(owner, ..) | FrameUse::Dst(owner, ..) => scope(owner),
+                    FrameUse::AllLocals(_) => {}
+                    FrameUse::WholeFrame => return None,
+                }
+            }
+        }
+    }
+    match opcode {
+        // Remove Object, Make New Character, Create Object.
+        18 | 19 | 42 => write.insert(Capability::Lot),
+        // Find Best Object, Set to Next.
+        14 | 31 => read.insert(Capability::Lot),
+        _ => {}
+    }
+    Some((read.union(write), write))
+}
+
+fn scope_context(scope: u8) -> Option<Capability> {
+    match scope {
+        6 => Some(Capability::World),
+        34 => Some(Capability::Neighborhood),
+        12 | 28 | 29 => Some(Capability::Advert),
+        _ => None,
     }
 }
 
@@ -128,6 +183,13 @@ struct Direct {
 fn callee_needs(sig: &CallableSig, computed: Option<&Needs>) -> Needs {
     let mut out = Needs::default();
     let span = Span::default();
+    if sig.context == CallContext::Extern {
+        out.note_signature(&sig.ctx, span);
+        if sig.ctx.contexts.is_empty() {
+            out.note(Capability::Actor, true, span);
+        }
+        return out;
+    }
     for cap in Capability::ALL {
         // `Some(Some(mutable))`: declared; `Some(None)`: checked and not declared (so not
         // needed); `None`: unchecked, so whatever the callee needs.
@@ -164,7 +226,9 @@ fn callee_needs(sig: &CallableSig, computed: Option<&Needs>) -> Needs {
 /// Walks one body for its direct uses.
 struct Walker<'a, 'e> {
     env: &'a ObjectEnv<'e>,
-    module: &'a str,
+    module: String,
+    in_object_scope: bool,
+    typed_externs: bool,
     /// Names that are the runner (`me`, `my`, the Sim binding); empty in an object's own tree.
     runner: Vec<&'a str>,
     bound: BTreeSet<String>,
@@ -368,25 +432,10 @@ impl<'a> Walker<'a, '_> {
                         self.reach_everything(span);
                         continue;
                     };
-                    match opcode {
-                        // Expression: bytes 6 and 7 are its operands' owners.
-                        2 => {
-                            for &owner in bytes.iter().skip(6).take(2) {
-                                self.raw_scope(Some(owner), span);
-                            }
-                        }
-                        // A call: one of the object's trees is a call like any other.
-                        256.. => self.raw_call(opcode, span),
-                        _ => {
-                            match opcode {
-                                // Remove Object, Make New Character, Create Object.
-                                18 | 19 | 42 => self.out.needs.note(Capability::Lot, true, span),
-                                // Find Best Object, Set to Next.
-                                14 | 31 => self.out.needs.note(Capability::Lot, false, span),
-                                _ => {}
-                            }
-                            self.raw_primitive(opcode, &bytes, span);
-                        }
+                    if opcode >= 256 {
+                        self.raw_call(opcode, span);
+                    } else {
+                        self.raw_primitive(opcode, &bytes, span);
                     }
                 }
                 // `call N`, `call label`, `call "label"`, `subroutine(N | label, ..)`: the
@@ -414,46 +463,36 @@ impl<'a> Walker<'a, '_> {
     /// primitive that table does not model, or bytes that are not eight bytes (the `.air`
     /// compiler refuses them), may reach every context.
     fn raw_primitive(&mut self, opcode: i64, bytes: &[i64], span: Span) {
-        use crate::verify::FrameUse;
-        let ops: Option<[u8; 8]> = (bytes.len() == 8)
-            .then(|| {
-                bytes
-                    .iter()
-                    .map(|&b| u8::try_from(b).ok())
-                    .collect::<Option<Vec<u8>>>()
-            })
-            .flatten()
+        let ops: Option<[u8; 8]> = bytes
+            .iter()
+            .map(|&b| u8::try_from(b).ok())
+            .collect::<Option<Vec<_>>>()
             .and_then(|v| v.try_into().ok());
-        let (Some(ops), Ok(opcode)) = (ops, u16::try_from(opcode)) else {
-            self.raw_scope(None, span);
-            return;
-        };
-        for frame_use in crate::verify::primitive_frame_uses(opcode, &ops) {
-            match frame_use {
-                FrameUse::Read(scope, ..) | FrameUse::Dst(scope, ..) => {
-                    self.raw_scope(Some(i64::from(scope)), span);
-                }
-                FrameUse::AllLocals(_) => {}
-                FrameUse::WholeFrame => self.raw_scope(None, span),
+        if let (Some(ops), Ok(opcode)) = (ops, u16::try_from(opcode))
+            && let Some((read, write)) = primitive_contexts(opcode, &ops)
+        {
+            for cap in read.iter() {
+                self.out.needs.note(cap, write.has(cap), span);
             }
+        } else {
+            self.raw_scope(None, span);
         }
     }
 
     /// A raw operand of scope `scope` (`None`: one spelled by a name, which may be any).
     fn raw_scope(&mut self, scope: Option<i64>, span: Span) {
-        let caps: &[Capability] = match scope {
-            Some(6) => &[Capability::World],
-            Some(34) => &[Capability::Neighborhood],
-            Some(12 | 28 | 29) => &[Capability::Advert],
-            Some(_) => &[],
-            None => &[
+        if let Some(scope) = scope {
+            if let Some(cap) = u8::try_from(scope).ok().and_then(scope_context) {
+                self.out.needs.note(cap, true, span);
+            }
+        } else {
+            for cap in [
                 Capability::World,
                 Capability::Neighborhood,
                 Capability::Advert,
-            ],
-        };
-        for &cap in caps {
-            self.out.needs.note(cap, true, span);
+            ] {
+                self.out.needs.note(cap, true, span);
+            }
         }
     }
 
@@ -476,6 +515,13 @@ impl<'a> Walker<'a, '_> {
         match u16::try_from(id).ok().and_then(|id| self.tree_ids.get(&id)) {
             Some(name) => self.out.calls.push((name.clone(), span)),
             None if (4096..8192).contains(&id) => self.reach_everything(span),
+            None if self.typed_externs => {
+                if let Ok(id) = u16::try_from(id) {
+                    for (_, _, _, f) in self.env.extern_declarations(id).0 {
+                        self.out.needs.note_signature(&f.ctx, span);
+                    }
+                }
+            }
             None => {}
         }
     }
@@ -563,6 +609,9 @@ impl<'a> Walker<'a, '_> {
 
     /// The object tree a call names (`f(..)`, `Self::f(..)`), if any.
     fn tree_callee(&self, callee: &V2Expr) -> Option<String> {
+        if !self.in_object_scope {
+            return None;
+        }
         let name = match callee {
             V2Expr::Ident(_, n) => n.as_str(),
             V2Expr::Path(_, p) if p.len() == 2 && p[0] == "Self" => p[1].as_str(),
@@ -576,7 +625,7 @@ impl<'a> Walker<'a, '_> {
             && sig.receiver != SelfReceiver::None
             && self
                 .env
-                .lookup_fn(self.module, name, true)
+                .lookup_fn(&self.module, name, self.in_object_scope)
                 .is_some_and(|(m, decl, local)| {
                     !local && m == "std::prelude" && decl.receiver == SelfReceiver::None
                 })
@@ -684,8 +733,18 @@ impl<'a> Walker<'a, '_> {
             self.out.calls.push((name, span));
             return;
         }
+        if self.typed_externs
+            && let V2Expr::Path(_, path) = callee
+            && let [module, name] = path.as_slice()
+            && let Ok(Some(sig)) =
+                self.env
+                    .extern_callable_sig(&self.module, self.in_object_scope, module, name, span)
+        {
+            self.out.needs.absorb(&callee_needs(&sig, None), span);
+            return;
+        }
         let Some(name) = ident else {
-            // A library tree (`globals::f(..)`) or another path: it runs on the runner.
+            // An unresolved qualified call still counts as running on the runner.
             self.runner_write(span);
             return;
         };
@@ -710,18 +769,37 @@ impl<'a> Walker<'a, '_> {
     /// parameters `args` leaves out. A recursive (or too deep) expansion counts as a runner
     /// write.
     fn inline(&mut self, name: &str, span: Span, args: &[CallArg]) -> bool {
-        let Some((_, decl, _)) = self.env.lookup_fn(self.module, name, true) else {
+        let Some((module, decl, local)) =
+            self.env.lookup_fn(&self.module, name, self.in_object_scope)
+        else {
             return false;
         };
-        if self.inline_stack.iter().any(|n| n == name) || self.inline_stack.len() > 16 {
-            self.runner_write(span);
+        let key = if self.typed_externs {
+            format!("{module}::{}", decl.name)
+        } else {
+            name.to_owned()
+        };
+        if self.inline_stack.contains(&key) || self.inline_stack.len() > 16 {
+            if self.typed_externs {
+                self.reach_everything(span);
+            } else {
+                self.runner_write(span);
+            }
             return true;
         }
         for a in args {
             self.escape(&a.value);
         }
-        self.inline_stack.push(name.to_owned());
+        self.inline_stack.push(key);
         let saved = std::mem::take(&mut self.bound);
+        // Keep the legacy walk for objects without typed externs. A typed library
+        // call must resolve in the helper's own scope, like lowering.
+        let saved_scope = self.typed_externs.then(|| {
+            (
+                std::mem::replace(&mut self.module, module),
+                std::mem::replace(&mut self.in_object_scope, local),
+            )
+        });
         for p in decl.params.iter().skip(args.len()) {
             if let Some(d) = &p.default {
                 self.expr(d);
@@ -734,6 +812,10 @@ impl<'a> Walker<'a, '_> {
         let body = decl.body;
         self.stmts(&body);
         self.bound = saved;
+        if let Some((module, local)) = saved_scope {
+            self.module = module;
+            self.in_object_scope = local;
+        }
         self.inline_stack.pop();
         true
     }
@@ -747,6 +829,19 @@ impl<'a> Walker<'a, '_> {
         args: &[CallArg],
     ) {
         if let Some(chain) = extract_builder_chain(whole) {
+            if self.typed_externs
+                && let Ok(Some(sig)) = self.env.extern_callable_sig(
+                    &self.module,
+                    self.in_object_scope,
+                    chain.noun,
+                    chain.ctor,
+                    chain.ctor_span,
+                )
+            {
+                self.out
+                    .needs
+                    .absorb(&callee_needs(&sig, None), chain.ctor_span);
+            }
             match chain.noun {
                 "CreateObject" => self.out.needs.note(Capability::Lot, true, span),
                 "SetToNext" => self.out.needs.note(Capability::Lot, false, span),
@@ -813,26 +908,6 @@ impl<'a> Walker<'a, '_> {
             }
         }
     }
-}
-
-/// Whether `text` declares a context parameter (`lot: &Lot`, `me: &mut Actor`, `sim: &Sim`,
-/// ..): an incremental trial build then reruns [`check_object`] over the base's units with
-/// its dirty trees swapped in (a file that declares none cannot fail the check).
-/// It reads the tokens (any spacing, comments skipped); text that does not lex counts as
-/// declaring them.
-pub(crate) fn declares_contexts(text: &str) -> bool {
-    use crate::v2::lexer::{TokenKind as K, tokenize};
-    let Ok(tokens) = tokenize(text) else {
-        return true;
-    };
-    let ty = |k: Option<&K>| matches!(k, Some(K::Ident(t)) if t == "Sim" || Capability::from_type_name(t).is_some());
-    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
-    (0..tokens.len()).any(|i| {
-        kind(i) == Some(&K::Colon)
-            && kind(i + 1) == Some(&K::Amp)
-            && (ty(kind(i + 2))
-                || (matches!(kind(i + 2), Some(K::Ident(m)) if m == "mut") && ty(kind(i + 3))))
-    })
 }
 
 /// The units of one object.
@@ -969,12 +1044,15 @@ pub(super) fn check_object(
         }
         tree_labels.insert(kind.bhav_label(), callable);
     }
+    let typed_externs = env.has_typed_externs();
     let direct: Vec<Direct> = units
         .iter()
         .map(|u| {
             let mut w = Walker {
                 env,
-                module: u.owner_module,
+                module: u.owner_module.to_owned(),
+                in_object_scope: true,
+                typed_externs,
                 runner: match u.runner {
                     Runner::Object => Vec::new(),
                     Runner::Sim(sim, _) => vec![sim, "me", "my"],

@@ -382,6 +382,7 @@ impl<'a> BatchLiftRuntime<'a> {
             library_arities,
             library_names: lib_info.names.clone(),
             library_temp_effects: lib_info.temp_effects.clone(),
+            library_contexts: lib_info.contexts.clone(),
             library_argless: lib_info.argless.clone(),
             library_private_callers: lib_info.private_callers.clone(),
             behavioral: self.behavioral,

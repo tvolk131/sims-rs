@@ -76,14 +76,6 @@ impl Parser {
             at_start = false;
             if let Some(cp) = self.try_parse_context_param()? {
                 let (n, ty) = (cp.cap.param_name(), cp.cap.type_name());
-                if !allow_sim {
-                    return Err(Error::at(
-                        cp.span,
-                        format!(
-                            "{what} has no body, so it takes no context parameter '{n}: &{ty}'"
-                        ),
-                    ));
-                }
                 if !params.is_empty() {
                     return Err(Error::at(
                         cp.span,
@@ -377,7 +369,7 @@ impl Parser {
                 ));
             }
             let what = format!("extern fn '{name}::{fname}'");
-            let (_, _, _, params) = self.parse_abi_params(&what, false, false)?;
+            let (_, _, ctx, params) = self.parse_abi_params(&what, false, false)?;
             let ret = self.parse_return_abi(&what, attrs.ret_temp)?;
             self.expect(&TokenKind::Semicolon, "';' after extern fn signature")?;
             if let Some((fspan, ExternFrame::Args(n))) = frame {
@@ -398,6 +390,7 @@ impl Parser {
                 span: fspan,
                 id,
                 name: fname,
+                ctx,
                 params,
                 ret,
                 frame: frame.map(|(_, f)| f),

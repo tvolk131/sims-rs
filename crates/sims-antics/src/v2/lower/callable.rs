@@ -221,38 +221,13 @@ impl<'a> TreeLowerer<'a> {
                         format!("'Self' has no '#[bhav] fn {}'", segs[1]),
                     ));
                 }
-                let Some((decl_mod, is_local, decl)) =
-                    self.env
-                        .lookup_extern_mod(&self.owner_module, &segs[0], self.in_object_scope)
-                else {
-                    return Ok(None);
-                };
-                let f = decl.fns.iter().find(|f| f.name == segs[1]).ok_or_else(|| {
-                    Error::at(
-                        span,
-                        format!("extern mod '{}' has no fn '{}'", segs[0], segs[1]),
-                    )
-                })?;
-                self.env.check_extern_library(decl, span)?;
-                self.env
-                    .resolve_callable_sig(
-                        format!("{}::{}", segs[0], segs[1]),
-                        f.id,
-                        CallContext::Extern,
-                        &f.params,
-                        &f.ret,
-                        &decl_mod,
-                        is_local,
-                        f.span,
-                    )
-                    .map(|sig| {
-                        // `#[frame(args = ..)]` gives the callee's frame where the positional
-                        // parameters do not.
-                        Some(CallableSig {
-                            frame_args: f.frame_args(),
-                            ..sig
-                        })
-                    })
+                self.env.extern_callable_sig(
+                    &self.owner_module,
+                    self.in_object_scope,
+                    &segs[0],
+                    &segs[1],
+                    span,
+                )
             }
             _ => Ok(None),
         }
@@ -442,7 +417,10 @@ impl<'a> TreeLowerer<'a> {
             }
             CallContext::Inherit | CallContext::ObjectSelf | CallContext::Extern => {}
         }
-        args = self.strip_context_args(sig, args, span)?;
+        // Externs describe the contexts the engine already supplies to a library call.
+        if sig.context != CallContext::Extern {
+            args = self.strip_context_args(sig, args, span)?;
+        }
 
         // `f(temps)` passes the caller's temps through as the arguments, whatever the callee's
         // parameters: the native `call ID(temps)` with nothing staged and no locals copied. The

@@ -25,7 +25,7 @@ use crate::structure_lift::{
     lift_bhav_structured_in_node_order, lift_bhav_structured_labelled,
     lift_bhav_structured_with_arities,
 };
-use crate::v2::ast::{is_reserved_type_name, object_type_ident};
+use crate::v2::ast::{ContextSig, is_reserved_type_name, object_type_ident};
 use crate::v2::fmt::format_v2_source;
 use crate::v2::parser::snake_case_ident;
 use crate::v2::{
@@ -62,6 +62,7 @@ mod inherit;
 mod inline_selector;
 mod labels;
 mod ladder;
+mod library_contexts;
 mod loops;
 mod model;
 mod nouns;
@@ -81,6 +82,8 @@ mod tidy;
 mod translate;
 mod unpin;
 mod walk;
+
+pub use library_contexts::infer_library_contexts;
 
 use branch_units::{BranchConstKind, BranchSymbols, BranchUnit, BranchUnitKind, branch_line_units};
 use builtins::{
@@ -241,6 +244,8 @@ pub struct DecompileV2Options {
     /// Conservative `(may_read_temps, may_write_temps)` bitmasks for trusted global
     /// (`256..=4095`) and semi-global (`8192+`) library trees (behavioral mode only).
     pub library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Inferred capability requirements of catalogued library trees (behavioral mode only).
+    pub library_contexts: BTreeMap<u16, ContextSig>,
     /// Global and semi-global library trees that read none of a call's operand bytes: no
     /// arguments, not indexed (`library_argless_from_iff`). One counts only when
     /// `library_arities` also gives it 0 arguments. The check then compares calls into
@@ -272,6 +277,7 @@ impl Default for DecompileV2Options {
             library_arities: BTreeMap::new(),
             library_names: BTreeMap::new(),
             library_temp_effects: BTreeMap::new(),
+            library_contexts: BTreeMap::new(),
             library_argless: BTreeSet::new(),
             library_private_callers: LibraryPrivateCallers::default(),
             validate: true,
