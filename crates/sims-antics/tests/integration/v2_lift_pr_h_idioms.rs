@@ -220,7 +220,7 @@ fn a_tree_both_contexts_call_is_written_inherit() {
         &lifted,
         &[
             "label = \"Ring\"",
-            "context = inherit)]\n    fn ring() -> bool {",
+            "context = inherit)]\n    fn ring() {",
             "me.personality.active = 1;",
             "me.motive[2] = 4;",
             "temp[0] = stack_obj.attr[1];",

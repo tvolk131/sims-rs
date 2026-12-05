@@ -392,6 +392,43 @@ impl Parser {
             return Err(Error::at(self.span(), "expected 'in' in 'for' loop"));
         }
         let ispan = self.span();
+        let anim_at = self.pos;
+        let anim = if self.is_ident("Anim") && self.peek_at(1).kind == TokenKind::ColonColon {
+            let chain = self.parse_expr()?;
+            // `Anim::X as i16..10` is a range over a user `Anim` enum's value.
+            if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                self.pos = anim_at;
+                None
+            } else {
+                Some(chain)
+            }
+        } else {
+            None
+        };
+        if let Some(chain) = anim {
+            if self.is_ident("cancel_on_abort") {
+                return Err(Error::at(
+                    self.span(),
+                    "'cancel_on_abort' is only supported on 'while' and range 'for' loops, not an animation's events",
+                ));
+            }
+            let body = self.parse_block()?;
+            if self.is_ident("else") {
+                return Err(Error::at(
+                    self.span(),
+                    "'for ... else' requires an object iterator",
+                ));
+            }
+            return Ok(V2Stmt::ForEach {
+                span,
+                binding,
+                iter: ForEachIter::Anim(chain),
+                cancel_on_abort: false,
+                body,
+                else_body: None,
+                label: None,
+            });
+        }
         if let Some(iter) = self.try_parse_range_iter()? {
             let cancel_on_abort = self.eat_ident("cancel_on_abort");
             let body = self.parse_block()?;
@@ -472,6 +509,22 @@ impl Parser {
                 ));
             }
         };
+        // `.take(n)`: at most `n` of the iterator's objects.
+        let iter = if self.peek().kind == TokenKind::Dot
+            && matches!(&self.peek_at(1).kind, TokenKind::Ident(m) if m == "take")
+        {
+            self.bump();
+            self.bump();
+            self.expect(&TokenKind::LParen, "'(' after 'take'")?;
+            let count = self.parse_expr()?;
+            self.expect(&TokenKind::RParen, "')'")?;
+            ForEachIter::Take {
+                inner: Box::new(iter),
+                count,
+            }
+        } else {
+            iter
+        };
         if self.peek().kind == TokenKind::Dot {
             let dspan = self.span();
             self.bump();
@@ -496,6 +549,12 @@ impl Parser {
         }
         let body = self.parse_block()?;
         let else_body = if self.eat_ident("else") {
+            if matches!(iter, ForEachIter::Take { .. }) {
+                return Err(Error::at(
+                    self.span(),
+                    "'for ... else' does not take '.take(n)': the loop may stop before the iterator ends",
+                ));
+            }
             Some(self.parse_block()?)
         } else {
             None
@@ -707,6 +766,23 @@ impl Parser {
         None
     }
 
+    /// The first unsupported Rust iterator method of the chain `e` (`values.iter().map(..)`
+    /// names `.iter`), if any.
+    fn first_unsupported_iter_method(e: &V2Expr) -> Option<&V2Expr> {
+        let mut found = None;
+        let mut at = e;
+        while let V2Expr::MethodCall {
+            receiver, method, ..
+        } = at
+        {
+            if Self::is_unsupported_for_iter_method(method) {
+                found = Some(at);
+            }
+            at = receiver;
+        }
+        found
+    }
+
     fn parse_range_bounds(&mut self) -> Result<(V2Expr, V2Expr, bool)> {
         let start_pos = self.pos;
         let start = match self.parse_expr() {
@@ -728,28 +804,26 @@ impl Parser {
         } else if self.eat(&TokenKind::DotDot) {
             false
         } else {
-            return Err(match &start {
-                V2Expr::MethodCall { span, method, .. }
-                    if Self::is_unsupported_for_iter_method(method) =>
-                {
-                    Error::at(
+            return Err(
+                match (Self::first_unsupported_iter_method(&start), &start) {
+                    (Some(V2Expr::MethodCall { span, method, .. }), _) => Error::at(
                         *span,
                         format!(
                             "iterator method '.{method}(...)' is not supported in 'for' loops: use an integer range ('a..b', 'a..=b', '(a..b).rev()') or a built-in object iterator ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')"
                         ),
-                    )
-                }
-                V2Expr::Ident(id_span, name) => Error::at(
-                    *id_span,
-                    format!(
-                        "unsupported 'for' iterator '{name}': .antics 'for' loops only iterate integer ranges ('a..b', 'a..=b', '(a..b).rev()') or built-in object iterators ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')"
                     ),
-                ),
-                _ => Error::at(
-                    self.span(),
-                    "expected '..' or '..=' in 'for' range loop (supported iterators: 'a..b', 'a..=b', '(a..b).rev()', 'objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')",
-                ),
-            });
+                    (_, V2Expr::Ident(id_span, name)) => Error::at(
+                        *id_span,
+                        format!(
+                            "unsupported 'for' iterator '{name}': .antics 'for' loops only iterate integer ranges ('a..b', 'a..=b', '(a..b).rev()') or built-in object iterators ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')"
+                        ),
+                    ),
+                    _ => Error::at(
+                        self.span(),
+                        "expected '..' or '..=' in 'for' range loop (supported iterators: 'a..b', 'a..=b', '(a..b).rev()', 'objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')",
+                    ),
+                },
+            );
         };
         if self.peek().kind == TokenKind::LBrace {
             return Err(Error::at(

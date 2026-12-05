@@ -278,12 +278,6 @@ pub(super) struct Model {
     /// Private BHAV IDs registered as `Callback::Main` (slot 1) in the original IFF, or
     /// `None` if an `OBJf` failed to parse (behavioral only).
     pub(super) main_trees: Option<BTreeSet<u16>>,
-    /// Trees something other than this object's own code may run, by ID: TTAB actions and
-    /// guards, `OBJf` conditions and actions, every definition callback, the init and main
-    /// trees (variants' too), trees `STR#` 303 (the object's or `Global.iff`'s) names, and
-    /// private trees an audited library tree calls. `None` where an `OBJf` or a library was
-    /// not read (behavioral only). [`Model::void_const_helpers`] never rewrites one.
-    pub(super) entry_trees: Option<BTreeSet<u16>>,
     /// Cached incremental compilation base for fast per-tree trial compiles.
     pub(super) inc_cache: std::cell::RefCell<Option<CachedCompileState>>,
 }
@@ -839,17 +833,6 @@ impl Model {
             contexts_from_callers(&mut trees, &entries);
         }
         let strings = strings_models(iff, &trees);
-        let entry_trees = if behavioral {
-            entry_trees(
-                iff,
-                &trees,
-                (primary_init, primary_main),
-                &variants,
-                &options.library_private_callers,
-            )
-        } else {
-            None
-        };
         Ok(Self {
             name: objd_chunk.label.trim().to_owned(),
             guid: objd.guid,
@@ -890,7 +873,6 @@ impl Model {
             library_argless,
             library_private_callers: options.library_private_callers.clone(),
             main_trees,
-            entry_trees,
             inc_cache: std::cell::RefCell::new(None),
         })
     }
@@ -976,24 +958,11 @@ fn contexts_from_callers(trees: &mut [TreeModel], entries: &BTreeSet<u16>) {
     }
 }
 
-/// [`Model::entry_trees`]: `None` unless every `TTAB` and `OBJf` parses and both libraries
-/// were audited, completely, for the private trees they call.
-fn entry_trees(
-    iff: &Iff,
-    trees: &[TreeModel],
-    (init, main): (u16, u16),
-    variants: &[VariantModel],
-    library: &LibraryPrivateCallers,
-) -> Option<BTreeSet<u16>> {
-    if !library.globals_audited || !library.semiglobal_audited || library.incomplete {
-        return None;
-    }
-    entry_tree_refs(iff, trees, (init, main), variants, library)
-}
-
-/// The trees [`entry_trees`] names, from what this file and the library audit show, however
-/// complete the audit is: `None` when a `TTAB`, `OBJf`, `STR#` or the callback slots do not
-/// parse.
+/// The trees something other than this object's own code may run, by ID: TTAB actions and
+/// guards, `OBJf` conditions and actions, every definition callback, the init and main trees
+/// (variants' too), trees a `STR#` table names, and private trees an audited library tree
+/// calls, from what this file and the library audit show, however complete the audit is:
+/// `None` when a `TTAB`, `OBJf`, `STR#` or the callback slots do not parse.
 fn entry_tree_refs(
     iff: &Iff,
     trees: &[TreeModel],

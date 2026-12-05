@@ -423,16 +423,27 @@ impl Parser {
                 self.leave_nesting();
                 arr
             } else if self.eat(&TokenKind::Pipe) {
-                (|| -> Result<V2Expr> {
+                // The closure's parameter is bound in its body only.
+                let vars_in_scope = self.bound_vars.clone();
+                let closure = (|| -> Result<V2Expr> {
                     let (param, _) = self.expect_binding_ident("closure parameter name")?;
                     self.expect(&TokenKind::Pipe, "'|'")?;
-                    let body = self.parse_block()?;
+                    // `|p| test`: an iterator combinator's test, the closure's one expression.
+                    let body = if self.peek().kind == TokenKind::LBrace {
+                        self.parse_block()?
+                    } else {
+                        let espan = self.span();
+                        let expr = self.parse_expr()?;
+                        vec![V2Stmt::Expr { span: espan, expr }]
+                    };
                     Ok(V2Expr::Closure {
                         span: aspan,
                         param,
                         body,
                     })
-                })()
+                })();
+                self.bound_vars = vars_in_scope;
+                closure
             } else {
                 self.parse_expr()
             };

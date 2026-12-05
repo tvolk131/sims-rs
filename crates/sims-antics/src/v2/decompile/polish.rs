@@ -218,6 +218,77 @@ impl Model {
         )
     }
 
+    /// The final `text` with each animation's step loop whose events go to a local of its own
+    /// (`let v: i16; .. while !Anim::..step(&mut v) { .. }`) written as the loop over its
+    /// events `for event in Anim::.. { .. }` (`manual_anim_loop`), kept where the object builds
+    /// `recompiled`'s bytes. It runs after the passes that move a `let` (the loop's local is
+    /// declared where the loop is), and before [`Self::mut_bindings`].
+    pub(super) fn anim_loops(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let loops = text.matches("while !Anim::").count();
+        if loops == 0 {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_anim_loops(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::MANUAL_ANIM_LOOP)
+                    .collect()
+            },
+            loops.min(4),
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// The final `text` with each search loop over objects that returns as soon as one passes
+    /// (`for p in ITER { if test { return true; } } false`, or the `SetToNext` cursor loop it
+    /// lowers to) written as the tree's result
+    /// `ITER.any(|p| test)` (`manual_any`), kept where the object builds `recompiled`'s bytes.
+    pub(super) fn iter_anys(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let loops = text.matches("for ").count() + text.matches("while SetToNext::").count();
+        if loops == 0 || !(text.contains("return true;") || text.contains("return false;")) {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_iter_anys(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::MANUAL_ANY)
+                    .collect()
+            },
+            loops.min(4),
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// The final `text` with each private always-`true` tree that the file only calls as a
+    /// statement written as a void `fn`, its `let _ =` calls as plain calls
+    /// (`prefer_void_fn`), kept where the object builds `recompiled`'s bytes.
+    pub(super) fn void_fns(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("-> bool") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_void_fns(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::PREFER_VOID_FN)
+                    .collect()
+            },
+            2,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// The final `text` with each `else { if .. }` that a pass after [`Model::polish`] left
     /// (or that its all-or-nothing try refused with another) written `else if ..`
     /// (`collapsible_else_if`), kept where the object builds `recompiled`'s bytes.

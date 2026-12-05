@@ -554,20 +554,23 @@ fn a_try_caller_keeps_the_tree_returning_bool() {
 }
 
 #[test]
-fn the_void_rewrite_needs_audited_libraries_and_the_behavioral_mode() {
+fn the_void_rewrite_holds_in_every_mode() {
+    // `prefer_void_fn` builds the same bytes, so it needs neither the behavioral mode nor an
+    // audit of the libraries: whatever runs the tree still sees `true` where its body ends.
     let src = always_true_discarded();
     for (behavioral, audited) in [(true, false), (false, true), (false, false)] {
         let lifted = lift(&src, behavioral, audited);
         assert!(
-            tree(&lifted, 4300).contains("-> bool"),
+            !tree(&lifted, 4300).contains("-> bool"),
             "behavioral={behavioral} audited={audited}\n{lifted}"
         );
     }
 }
 
 #[test]
-fn the_void_rewrite_leaves_a_tree_any_string_table_names() {
-    // Run Tree By Name reads whichever table its caller names, not only 303.
+fn the_void_rewrite_holds_for_a_tree_a_string_table_names() {
+    // Run Tree By Name reads whichever table its caller names, not only 303: the void tree
+    // builds the same bytes, so a caller running it by name still sees `true`.
     let src = object(
         "",
         &format!(
@@ -578,7 +581,7 @@ fn the_void_rewrite_leaves_a_tree_any_string_table_names() {
         ),
     );
     let lifted = lift(&src, true, true);
-    assert!(tree(&lifted, 4300).contains("-> bool"), "{lifted}");
+    assert!(!tree(&lifted, 4300).contains("-> bool"), "{lifted}");
 }
 
 #[test]

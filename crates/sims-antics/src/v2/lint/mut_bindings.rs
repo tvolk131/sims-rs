@@ -237,12 +237,7 @@ impl MutFlow<'_> {
                 label,
                 ..
             } => {
-                let exprs: Vec<&V2Expr> = match iter {
-                    ForEachIter::ObjectsByGuid(e) => vec![e],
-                    ForEachIter::Range { start, end, .. } => vec![start, end],
-                    _ => Vec::new(),
-                };
-                for e in exprs {
+                for e in iter.exprs() {
                     self.expr(e, state);
                 }
                 self.looped(label, body, state, |_, _| {}, true, else_body.as_deref())

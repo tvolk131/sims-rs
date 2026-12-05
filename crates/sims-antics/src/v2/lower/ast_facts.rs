@@ -59,7 +59,7 @@ pub(super) fn is_int_literal_expr(e: &V2Expr) -> bool {
 /// [`extract_builder_chain`]).
 pub(super) const LOCAL_WRITING_BUILTINS: &[&str] = &[];
 
-pub(super) fn stmts_mutate_or_borrow_ident(stmts: &[V2Stmt], target_name: &str) -> bool {
+pub(crate) fn stmts_mutate_or_borrow_ident(stmts: &[V2Stmt], target_name: &str) -> bool {
     stmts_mutate_or_borrow_ident_in(stmts, target_name, LOCAL_WRITING_BUILTINS)
 }
 
@@ -121,14 +121,10 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
             ..
         } => {
             binding == target_name
-                || match iter {
-                    ForEachIter::Range { start, end, .. } => {
-                        expr_borrows_ident_in(start, target_name, w)
-                            || expr_borrows_ident_in(end, target_name, w)
-                    }
-                    ForEachIter::ObjectsByGuid(e) => expr_borrows_ident_in(e, target_name, w),
-                    _ => false,
-                }
+                || iter
+                    .exprs()
+                    .into_iter()
+                    .any(|e| expr_borrows_ident_in(e, target_name, w))
                 || stmts_mutate_or_borrow_ident_in(body, target_name, w)
                 || else_body
                     .as_deref()
@@ -162,6 +158,163 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
         | V2Stmt::ReturnError { .. }
         | V2Stmt::RawAir { .. } => false,
     })
+}
+
+/// [`stmts_mutate_or_borrow_ident_in`], shadow-aware: a `let` (or `let Some`) of `name` ends
+/// the search after its initializer, and a `for` / `if let` binding of `name` hides it in the
+/// body it binds; inner blocks end their own shadowing.
+pub(super) fn stmts_write_unshadowed(stmts: &[V2Stmt], name: &str, w: &[&str]) -> bool {
+    let reads = |e: &V2Expr| expr_writes_unshadowed(e, name, w);
+    let inner = |b: &[V2Stmt]| stmts_write_unshadowed(b, name, w);
+    for s in stmts {
+        let writes = match s {
+            V2Stmt::Let { name: n, init, .. } if n == name => return reads(init),
+            V2Stmt::LetUninit { name: n, .. } if n == name => return false,
+            V2Stmt::LetSome {
+                name: n,
+                init,
+                else_body,
+                ..
+            } if n == name => return reads(init) || inner(else_body),
+            V2Stmt::LetSome {
+                init, else_body, ..
+            } => reads(init) || inner(else_body),
+            V2Stmt::IfLetSome {
+                name: n,
+                init,
+                then_body,
+                else_body,
+                ..
+            } => reads(init) || (n != name && inner(then_body)) || inner(else_body),
+            V2Stmt::ForEach {
+                binding,
+                iter,
+                body,
+                else_body,
+                ..
+            } => {
+                iter.exprs().into_iter().any(reads)
+                    || (binding != name && inner(body))
+                    || else_body.as_deref().is_some_and(inner)
+            }
+            V2Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => reads(cond) || inner(then_body) || inner(else_body),
+            V2Stmt::While { cond, body, .. } => reads(cond) || inner(body),
+            V2Stmt::WithLock {
+                lock_expr, body, ..
+            } => {
+                matches!(lock_expr, V2Expr::Ident(_, n) if n == name)
+                    || reads(lock_expr)
+                    || inner(body)
+            }
+            V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => inner(body),
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => reads(scrutinee) || arms.iter().any(|a| inner(&a.body)),
+            V2Stmt::Let { init, .. } => reads(init),
+            V2Stmt::Assign { target, value, .. } => {
+                matches!(target, V2Expr::Ident(_, n) if n == name) || reads(target) || reads(value)
+            }
+            V2Stmt::Return { value: Some(e), .. } | V2Stmt::Expr { expr: e, .. } => reads(e),
+            V2Stmt::LetUninit { .. }
+            | V2Stmt::Break { .. }
+            | V2Stmt::Continue { .. }
+            | V2Stmt::Return { value: None, .. }
+            | V2Stmt::ReturnError { .. }
+            | V2Stmt::RawAir { .. } => false,
+        };
+        if writes {
+            return true;
+        }
+    }
+    false
+}
+
+/// [`expr_borrows_ident_in`], shadow-aware in the statement scopes `e` holds: a closure whose
+/// parameter is `name` hides it, and a value block's statements are read by
+/// [`stmts_write_unshadowed`].
+pub(super) fn expr_writes_unshadowed(e: &V2Expr, name: &str, w: &[&str]) -> bool {
+    match e {
+        V2Expr::Closure { param, body, .. } => {
+            param != name && stmts_write_unshadowed(body, name, w)
+        }
+        V2Expr::Block { body, .. } => stmts_write_unshadowed(body, name, w),
+        _ => {
+            let mut own = e.clone();
+            let mut scopes = Vec::new();
+            strip_scopes(&mut own, &mut scopes);
+            expr_borrows_ident_in(&own, name, w)
+                || scopes.iter().any(|s| expr_writes_unshadowed(s, name, w))
+        }
+    }
+}
+
+/// `e` with each closure and value block it holds (outside other ones) moved into `out`, an
+/// integer in its place.
+pub(super) fn strip_scopes(e: &mut V2Expr, out: &mut Vec<V2Expr>) {
+    match e {
+        V2Expr::Closure { span, .. } | V2Expr::Block { span, .. } => {
+            let at = *span;
+            out.push(std::mem::replace(e, V2Expr::Int(at, 0)));
+        }
+        V2Expr::Int(..)
+        | V2Expr::Bool(..)
+        | V2Expr::Str(..)
+        | V2Expr::Ident(..)
+        | V2Expr::Path(..) => {}
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+            for i in items {
+                strip_scopes(i, out);
+            }
+        }
+        V2Expr::Field { base, .. } => strip_scopes(base, out),
+        V2Expr::Index { base, index, .. } => {
+            strip_scopes(base, out);
+            strip_scopes(index, out);
+        }
+        V2Expr::Deref { inner, .. }
+        | V2Expr::MutRef { inner, .. }
+        | V2Expr::Unary { inner, .. }
+        | V2Expr::Try { inner, .. } => strip_scopes(inner, out),
+        V2Expr::Binary { lhs, rhs, .. } => {
+            strip_scopes(lhs, out);
+            strip_scopes(rhs, out);
+        }
+        V2Expr::Call { callee, args, .. } => {
+            strip_scopes(callee, out);
+            for a in args {
+                strip_scopes(&mut a.value, out);
+            }
+        }
+        V2Expr::MethodCall { receiver, args, .. } => {
+            strip_scopes(receiver, out);
+            for a in args {
+                strip_scopes(&mut a.value, out);
+            }
+        }
+        V2Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            strip_scopes(scrutinee, out);
+            for arm in arms {
+                strip_scopes(&mut arm.value, out);
+            }
+        }
+        V2Expr::If {
+            cond,
+            then_value,
+            else_value,
+            ..
+        } => {
+            strip_scopes(cond, out);
+            strip_scopes(then_value, out);
+            strip_scopes(else_value, out);
+        }
+    }
 }
 
 /// Whether a call to a builtin names `target_name` as a local it may write without `&mut`.
@@ -909,6 +1062,22 @@ pub(super) fn stmts_may_clobber_stack_obj(
                     depth,
                 )
         }
+        // An animation's step loop, as its `while` is.
+        V2Stmt::ForEach {
+            iter: ForEachIter::Anim(chain),
+            body,
+            ..
+        } => {
+            expr_may_clobber_stack_obj(chain, env, owner_mod, allow_local_fns, sim_name, depth)
+                || stmts_may_clobber_stack_obj(
+                    body,
+                    env,
+                    owner_mod,
+                    allow_local_fns,
+                    sim_name,
+                    depth,
+                )
+        }
         V2Stmt::ForEach { .. } => true,
         V2Stmt::RawAir { code, .. } => raw_air_may_clobber_stack_obj(code),
         V2Stmt::If {
@@ -1082,6 +1251,11 @@ pub(super) fn expr_may_clobber_stack_obj(
                 method.as_str(),
                 "run_functional" | "run_functional_with_icon"
             ) {
+                return true;
+            }
+            // `ITER.any(..)` / `ITER.find(..)` lower to the object loop, which moves the cursor
+            // as a `for` over the iterator does.
+            if super::stmt::is_object_search(expr) {
                 return true;
             }
             if let Some(chain) = extract_builder_chain(expr)

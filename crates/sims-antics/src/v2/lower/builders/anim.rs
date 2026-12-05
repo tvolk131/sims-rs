@@ -6,7 +6,164 @@ use super::*;
 /// declared after every other local, which nothing reads.
 pub(in crate::v2::lower) const ANIM_EVENT_SCRATCH: &str = "__anim_events";
 
+/// The test of the step loop `for binding in chain { .. }` is: `!chain.step(&mut binding)`, or
+/// `!chain.step()` for `for _ in chain`.
+pub(crate) fn anim_step_cond(chain: &V2Expr, binding: &str, span: Span) -> V2Expr {
+    let args = if binding == "_" {
+        Vec::new()
+    } else {
+        vec![CallArg {
+            span,
+            value: V2Expr::MutRef {
+                span,
+                inner: Box::new(V2Expr::Ident(span, binding.to_owned())),
+            },
+        }]
+    };
+    V2Expr::Unary {
+        span,
+        op: V2UnaryOp::Not,
+        inner: Box::new(V2Expr::MethodCall {
+            span,
+            receiver: Box::new(chain.clone()),
+            method: "step".to_owned(),
+            type_args: Vec::new(),
+            args,
+        }),
+    }
+}
+
+/// Whether an argument of `chain` (`Anim::new(a).m(b)..`) names `name`; the constructor's
+/// and the modifiers' own names do not count.
+fn chain_args_mention(chain: &V2Expr, name: &str) -> bool {
+    let mentions = |args: &[CallArg]| {
+        args.iter()
+            .any(|a| crate::v2::lower::trees::expr_mentions_ident(&a.value, name))
+    };
+    match chain {
+        V2Expr::MethodCall { receiver, args, .. } => {
+            mentions(args) || chain_args_mention(receiver, name)
+        }
+        V2Expr::Call { args, .. } => mentions(args),
+        other => crate::v2::lower::trees::expr_mentions_ident(other, name),
+    }
+}
+
 impl<'a> TreeLowerer<'a> {
+    /// `for binding in chain { body }` over an animation's events: the step loop
+    /// `{ let binding: i16; while !chain.step(&mut binding) { body } }`, whose binding the body
+    /// only reads (`for _ in chain` stores no event: `while !chain.step() { body }`).
+    pub(in crate::v2::lower) fn lower_anim_for(
+        &mut self,
+        span: Span,
+        binding: &str,
+        chain: &V2Expr,
+        body: &[V2Stmt],
+        label: Option<&String>,
+    ) -> Result<()> {
+        // The chain is the loop's iterator: its arguments are read in the scope around the
+        // loop, where the step loop's own `binding` (declared first) is not yet bound. An
+        // argument naming an outer local reads it through a hidden alias; one naming a `const`
+        // item reads its value.
+        let resolved;
+        let chain = if binding != "_" && chain_args_mention(chain, binding) {
+            let outer = if let Some(local) = self.lookup_var(binding).cloned() {
+                let alias = format!("0anim_{binding}_{}_{}", span.line, span.column);
+                self.bind_var(alias.clone(), local);
+                Some(V2Expr::Ident(chain.span(), alias))
+            } else {
+                self.const_item(binding)
+                    .map(|v| V2Expr::Int(chain.span(), v))
+            };
+            match outer {
+                Some(to) => {
+                    resolved = crate::v2::specialize::subst_ident(chain, binding, to);
+                    &resolved
+                }
+                None => {
+                    return Err(Error::at(
+                        chain.span(),
+                        format!(
+                            "the animation's arguments name its own event '{binding}', which is no local or constant around the loop"
+                        ),
+                    ));
+                }
+            }
+        } else {
+            chain
+        };
+        let cond = anim_step_cond(chain, binding, span);
+        let V2Expr::Unary { inner: step, .. } = &cond else {
+            unreachable!()
+        };
+        let Some(parts) = self.extract_unshadowed_builder(step) else {
+            return Err(Error::at(
+                chain.span(),
+                "an animation's events are 'for event in Anim::new(clip)[.table(t)][.flags(f)][.events(n)] { .. }'",
+            ));
+        };
+        if parts.noun != "Anim"
+            || parts
+                .modifiers
+                .iter()
+                .any(|(m, ..)| *m == "step" || *m == "play" || *m == "play_events")
+        {
+            return Err(Error::at(
+                chain.span(),
+                "an animation's events are 'for event in Anim::new(clip)[.table(t)][.flags(f)][.events(n)] { .. }': the loop steps it",
+            ));
+        }
+        if binding == "_"
+            && !parts
+                .modifiers
+                .iter()
+                .any(|(m, ..)| matches!(*m, "ignore_events" | "event_local"))
+        {
+            return Err(Error::at(
+                chain.span(),
+                "'for _ in Anim::..' needs '.ignore_events()' (or '.event_local(slot)'): an animation stepped with no event local stores its events in the tree's first argument word",
+            ));
+        }
+        if binding != "_" {
+            if let Some(&(m, _, _, mspan)) = parts
+                .modifiers
+                .iter()
+                .find(|(m, ..)| matches!(*m, "ignore_events" | "event_local"))
+            {
+                return Err(Error::at(
+                    mspan,
+                    format!(
+                        "'.{m}()' leaves the events unbound: write 'for _ in ..' (or leave '.{m}()' out to bind each event)"
+                    ),
+                ));
+            }
+            if self.stmts_write_ident_unshadowed(body, binding)? {
+                return Err(Error::at(
+                    span,
+                    format!("the animation event '{binding}' is read-only"),
+                ));
+            }
+        }
+        let mut stmts = Vec::with_capacity(2);
+        if binding != "_" {
+            stmts.push(V2Stmt::LetUninit {
+                span,
+                name: binding.to_owned(),
+                ty: V2Type::I16,
+                slot: None,
+                param: None,
+            });
+        }
+        stmts.push(V2Stmt::While {
+            span,
+            cond,
+            cancel_on_abort: false,
+            body: body.to_vec(),
+            label: label.cloned(),
+        });
+        self.lower_block(&stmts)
+    }
+
     // -------------------------------------------------------------------------
     // 1. Anim
     // -------------------------------------------------------------------------

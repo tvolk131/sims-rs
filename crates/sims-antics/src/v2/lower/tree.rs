@@ -402,6 +402,23 @@ impl<'a> TreeLowerer<'a> {
         Ok(stmts_mutate_or_borrow_ident_in(stmts, name, &active))
     }
 
+    /// [`Self::stmts_write_ident`], up to a declaration that shadows `name` (a `let`, or a
+    /// `for` / `if let` binding over its own body).
+    pub(super) fn stmts_write_ident_unshadowed(
+        &self,
+        stmts: &[V2Stmt],
+        name: &str,
+    ) -> Result<bool> {
+        let mut active = Vec::new();
+        for b in LOCAL_WRITING_BUILTINS {
+            let callee = V2Expr::Ident(Span::default(), (*b).to_owned());
+            if !self.user_callable_named(&callee, Span::default())? {
+                active.push(*b);
+            }
+        }
+        Ok(stmts_write_unshadowed(stmts, name, &active))
+    }
+
     /// [`LOCAL_WRITING_BUILTINS`] less the names a tree or helper shadows in `module` (object
     /// trees and local helpers only where `allow_local`), as a helper body there resolves them.
     pub(super) fn local_writing_builtins_in(

@@ -1236,6 +1236,9 @@ impl<'a> TreeLowerer<'a> {
                 *span,
                 "array literals '[...]' are only supported in 'RunTreeByName::...args([...])' and 'generic_call(..., [...])'",
             )),
+            V2Expr::MethodCall { span, .. } if iter_combinator_misuse(expr).is_some() => Err(
+                Error::at(*span, iter_combinator_misuse(expr).unwrap_or_default()),
+            ),
             other => Err(Error::at(
                 other.span(),
                 "expression cannot be evaluated as a value",

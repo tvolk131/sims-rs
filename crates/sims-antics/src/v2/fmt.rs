@@ -794,7 +794,8 @@ fn analyze(toks: &[Tok]) -> Analysis {
     }
 
     // `|event|` animation handler closures inside `.play_events(|event| { ... })` or
-    // `.play_events(&mut slot, |event| { ... })`.
+    // `.play_events(&mut slot, |event| { ... })`, and an iterator combinator's test
+    // `.any(|p| p.attr[3] == 1)` (after `(` or `,`, a `|` starts no binary operand).
     let mut closure_open = vec![false; n];
     let mut closure_close = vec![false; n];
     for i in 1..n.saturating_sub(3) {
@@ -802,7 +803,6 @@ fn analyze(toks: &[Tok]) -> Analysis {
             && (is_punct(i - 1, "(") || is_punct(i - 1, ","))
             && toks[i + 1].class == Class::Ident
             && is_punct(i + 2, "|")
-            && is_punct(i + 3, "{")
         {
             closure_open[i] = true;
             closure_close[i + 2] = true;

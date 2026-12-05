@@ -231,11 +231,10 @@ pub(super) fn stmt_blocks_temp_promo(
             ..
         } => {
             let iter_blocked = match iter {
-                ForEachIter::ObjectsByGuid(e) => expr_blocks(e),
                 ForEachIter::Range {
                     start, end, temp, ..
                 } => temp.is_some_and(|tk| tk == k) || expr_blocks(start) || expr_blocks(end),
-                _ => false,
+                _ => iter.exprs().into_iter().any(expr_blocks),
             };
             let bctx = LiveCtx {
                 break_live: if label.is_some() { 0xFF } else { ctx.live_out },

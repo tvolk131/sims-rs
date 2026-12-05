@@ -184,8 +184,8 @@ pub(crate) fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
                 continue;
             }
             let mut edits = Vec::new();
-            let mut calls = Vec::new();
             let mut tries = 0;
+            let mut calls = 0;
             let mut decl = None;
             let mut ok = true;
             for (k, tok) in toks.iter().enumerate() {
@@ -216,10 +216,11 @@ pub(crate) fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
                     }
                     _ => k,
                 };
-                let (Some(at), Some(head_at)) = (off(tok.span), off(toks[head].span)) else {
+                let Some(head_at) = off(toks[head].span) else {
                     ok = false;
                     break;
                 };
+                calls += 1;
                 if stmt_start(head) && next == Some(&TokenKind::Semicolon) {
                     // `f(..);`
                 } else if stmt_start(head)
@@ -256,7 +257,6 @@ pub(crate) fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
                     ok = false;
                     break;
                 }
-                calls.push(at);
             }
             let Some(decl) = decl.filter(|_| ok) else {
                 continue;
@@ -291,6 +291,32 @@ pub(crate) fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
                 };
                 let k = toks
                     .partition_point(|x| (x.span.line, x.span.column) < (span.line, span.column));
+                // A tail `true` ending the body (`..; true }`): it goes, with the space before it.
+                if Some(*span) == last
+                    && toks.get(k).is_some_and(|x| {
+                        x.span == *span && matches!(&x.kind, TokenKind::Ident(w) if w == "true")
+                    })
+                    && toks.get(k + 1).map(|x| &x.kind) == Some(&TokenKind::RBrace)
+                {
+                    let prev = k
+                        .checked_sub(1)
+                        .filter(|&p| {
+                            matches!(
+                                toks[p].kind,
+                                TokenKind::Semicolon | TokenKind::LBrace | TokenKind::RBrace
+                            )
+                        })
+                        .and_then(|p| off(toks[p].span));
+                    match (prev, off(toks[k].span)) {
+                        (Some(prev), Some(v)) => edits.push(TextEdit {
+                            start: prev + 1,
+                            end: v + "true".len(),
+                            replacement: String::new(),
+                        }),
+                        _ => returns_ok = false,
+                    }
+                    return;
+                }
                 let (Some(r), Some(v), Some(semi)) = (
                     toks.get(k)
                         .filter(|x| x.span == *span)
@@ -334,9 +360,11 @@ pub(crate) fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
             }
             out.push(VoidHelperCandidate {
                 id,
+                at: toks[decl].span,
+                name: t.ident.clone(),
                 edits,
-                calls,
                 tries,
+                calls,
             });
         }
     }

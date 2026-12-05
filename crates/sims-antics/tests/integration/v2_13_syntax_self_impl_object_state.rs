@@ -190,7 +190,7 @@ object "Demo Lamp" from Base {
         report.source
     );
     assert!(
-        report.source.contains("fn bump(&mut self) -> bool {"),
+        report.source.contains("fn bump(&mut self) {"),
         "{}",
         report.source
     );
@@ -201,7 +201,7 @@ object "Demo Lamp" from Base {
     );
     assert!(report.source.contains("self.init()?;"), "{}", report.source);
     assert!(
-        report.source.contains("let _ = self.bump();"),
+        report.source.contains("                self.bump();\n"),
         "{}",
         report.source
     );

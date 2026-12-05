@@ -60,9 +60,12 @@ mod tree;
 mod trees;
 
 use self::air_text::*;
+pub(crate) use self::ast_facts::stmts_mutate_or_borrow_ident;
 use self::ast_facts::*;
 use self::builders::require_mut_ref;
-pub(crate) use self::builders::{BuilderChain, extract_builder_chain, is_builder_noun};
+pub(crate) use self::builders::{
+    BuilderChain, anim_step_cond, extract_builder_chain, is_builder_noun,
+};
 use self::env::*;
 pub(crate) use self::incremental::{IncrementalBuildErr, IncrementalOutcome, IncrementalV2Base};
 use self::matching::*;
@@ -72,6 +75,7 @@ pub(crate) use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
 use self::scope::air_label_prefix;
+use self::stmt::iter_combinator_misuse;
 use self::tree::{
     definition_field, neighbor_cell, neighbor_indexed_scope, object_data_word, sim_person_word,
 };

@@ -955,6 +955,57 @@ pub enum ForEachIter {
     LotSims,
     /// `lot.objects()`: every object on the lot (`set_to_next` object mode).
     LotObjects,
+    /// `Anim::new(clip)[.table(t)][.flags(f)][.events(n)]`: each event the animation signals,
+    /// stored in a local of the loop's own, which is the loop's binding. The loop is the
+    /// animation's step loop `while !Anim::...step(&mut event) { .. }`; `for _ in` stores no
+    /// event (`while !Anim::...step() { .. }`).
+    Anim(V2Expr),
+    /// `ITER.take(n)` over an object iterator `ITER`: at most `n` of its objects. Lowered as
+    /// `ITER`'s loop with a counter of its own, tested before each pass's body.
+    Take {
+        inner: Box<ForEachIter>,
+        count: V2Expr,
+    },
+}
+
+impl ForEachIter {
+    /// The expressions the iterator evaluates, in source order.
+    #[must_use]
+    pub fn exprs(&self) -> Vec<&V2Expr> {
+        match self {
+            Self::ObjectsByGuid(e) | Self::Anim(e) => vec![e],
+            Self::Range { start, end, .. } => vec![start, end],
+            Self::ObjectsOf { .. } | Self::SelfParts | Self::LotSims | Self::LotObjects => vec![],
+            Self::Take { inner, count } => {
+                let mut out = inner.exprs();
+                out.push(count);
+                out
+            }
+        }
+    }
+
+    /// [`Self::exprs`], mutably.
+    pub fn exprs_mut(&mut self) -> Vec<&mut V2Expr> {
+        match self {
+            Self::ObjectsByGuid(e) | Self::Anim(e) => vec![e],
+            Self::Range { start, end, .. } => vec![start, end],
+            Self::ObjectsOf { .. } | Self::SelfParts | Self::LotSims | Self::LotObjects => vec![],
+            Self::Take { inner, count } => {
+                let mut out = inner.exprs_mut();
+                out.push(count);
+                out
+            }
+        }
+    }
+
+    /// The iterator a `.take(n)` bounds (the iterator itself otherwise).
+    #[must_use]
+    pub fn base(&self) -> &Self {
+        match self {
+            Self::Take { inner, .. } => inner.base(),
+            other => other,
+        }
+    }
 }
 
 /// Positional call argument (named call arguments are not supported in `.antics` v2).

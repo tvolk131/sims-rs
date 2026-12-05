@@ -310,7 +310,7 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
         "for p in lot.sims() {",
         "if p.kind == 0 {",
         "temp[1] += p.personality.playful;",
-        "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded(&self) -> bool {",
+        "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded(&self) {",
         "const sound_0: Sound = Sound::fwav(0, \"synth_chime\");",
         "const sound_7: Sound = Sound::fwav(7, \"synth_chime\");",
         "play_sound(sound_0);",

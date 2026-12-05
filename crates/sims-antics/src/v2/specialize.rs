@@ -19,7 +19,7 @@
 //!   `raw { }` (which substitution cannot reach), and may not declare a name its value reads.
 
 use crate::error::{Error, Result, Span};
-use crate::v2::ast::{CallArg, ForEachIter, MatchArm, MatchPattern, V2Expr, V2Stmt, V2UnaryOp};
+use crate::v2::ast::{CallArg, MatchArm, MatchPattern, V2Expr, V2Stmt, V2UnaryOp};
 
 /// A parsed block `const`, expanded against the statements after it by [`expand_block`].
 #[derive(Debug, Clone, PartialEq)]
@@ -230,14 +230,7 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Assign { target, value, .. } => vec![target, value],
         V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
-        V2Stmt::ForEach { iter, .. } => match iter {
-            ForEachIter::ObjectsByGuid(e) => vec![e],
-            ForEachIter::Range { start, end, .. } => vec![start, end],
-            ForEachIter::ObjectsOf { .. }
-            | ForEachIter::SelfParts
-            | ForEachIter::LotSims
-            | ForEachIter::LotObjects => vec![],
-        },
+        V2Stmt::ForEach { iter, .. } => iter.exprs(),
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value, .. } => value.iter().collect(),
         V2Stmt::Expr { expr, .. } => vec![expr],
@@ -653,16 +646,8 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             else_body,
             ..
         } => {
-            match iter {
-                ForEachIter::ObjectsByGuid(e) => subst_expr(e, pairs)?,
-                ForEachIter::Range { start, end, .. } => {
-                    subst_expr(start, pairs)?;
-                    subst_expr(end, pairs)?;
-                }
-                ForEachIter::ObjectsOf { .. }
-                | ForEachIter::SelfParts
-                | ForEachIter::LotSims
-                | ForEachIter::LotObjects => {}
+            for e in iter.exprs_mut() {
+                subst_expr(e, pairs)?;
             }
             subst_stmts(body, pairs)?;
             if let Some(else_body) = else_body {
@@ -750,6 +735,15 @@ fn not_a_pattern(span: Span, name: &str) -> Error {
         span,
         format!("'{name}' is bound to a value that cannot be a match pattern here"),
     )
+}
+
+/// `e` with each `from` it reads as `to` (an identifier substitution, as specialization does).
+pub(super) fn subst_ident(e: &V2Expr, from: &str, to: V2Expr) -> V2Expr {
+    let mut out = e.clone();
+    let pairs = [(from.to_owned(), to)];
+    // An identifier always substitutes: only a match pattern bound to a non-pattern errs.
+    let _ = subst_expr(&mut out, &pairs);
+    out
 }
 
 fn subst_expr(e: &mut V2Expr, pairs: &[(String, V2Expr)]) -> Result<()> {

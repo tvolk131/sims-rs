@@ -419,6 +419,9 @@ impl FileLinter<'_> {
             }
             self.unused_let(list, i);
             self.unread_anim_event(list, i);
+            self.manual_anim_loop(list, i);
+            self.manual_any(list, i);
+            self.manual_any_cursor(list, i);
             self.let_mut(list, i);
             match s {
                 V2Stmt::If {
@@ -460,7 +463,7 @@ impl FileLinter<'_> {
                 } => {
                     let before = self.scope();
                     self.in_cancel_loop += usize::from(*cancel_on_abort);
-                    self.bind_name(binding, matches!(iter, ForEachIter::LotObjects));
+                    self.bind_name(binding, matches!(iter.base(), ForEachIter::LotObjects));
                     self.lint_list(body, false, true);
                     self.in_cancel_loop -= usize::from(*cancel_on_abort);
                     self.restore_scope(before);
@@ -499,8 +502,24 @@ impl FileLinter<'_> {
                             self.bind_name(p, false);
                         }
                     }
+                    // A search's closure (`objs.any(|p| test)`) holds its test, a value: no
+                    // statement list to lint.
+                    let mut tests: Vec<&[V2Stmt]> = Vec::new();
+                    for e in stmt_exprs(other) {
+                        walk_expr(e, &mut |x| {
+                            if let V2Expr::MethodCall { method, args, .. } = x
+                                && matches!(method.as_str(), "any" | "find")
+                                && let [a] = args.as_slice()
+                                && let V2Expr::Closure { body, .. } = &a.value
+                            {
+                                tests.push(body);
+                            }
+                        });
+                    }
                     for b in stmt_blocks(other) {
-                        self.lint_list(b, false, after || looped);
+                        if !tests.iter().any(|t| std::ptr::eq(*t, b)) {
+                            self.lint_list(b, false, after || looped);
+                        }
                     }
                     self.restore_scope(before);
                     self.in_block -= usize::from(block);

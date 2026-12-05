@@ -25,6 +25,12 @@ enum LintMode {
     /// [`Self::SpellingsOnly`] for `prefer_positional_param` alone: the lift's last rewrite,
     /// after the `mut` of every binding is settled.
     PositionalParams,
+    /// [`Self::SpellingsOnly`] for `manual_anim_loop` alone: the lift's loops over an
+    /// animation's events, after the passes that move a `let`.
+    AnimLoops,
+    IterAnys,
+    /// [`Self::SpellingsOnly`] for `prefer_void_fn` alone: the lift's void `fn`s.
+    VoidFns,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -150,6 +156,51 @@ pub(crate) fn lint_v2_positional_params(
             pack_dir: None,
         }],
         LintMode::PositionalParams,
+    )
+}
+
+/// `manual_anim_loop`'s byte-checked proposals and the other rules' diagnostics of one file,
+/// as [`lint_v2_spellings`] finds them: the lift writes each animation's step loop with a
+/// local of its own as the loop over its events, after the passes that move a `let`.
+pub(crate) fn lint_v2_anim_loops(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::AnimLoops,
+    )
+}
+
+/// `manual_any`'s byte-checked proposals and the other rules' diagnostics of one file, as
+/// [`lint_v2_spellings`] finds them: the lift writes each search loop that returns as soon as
+/// an object passes as the tree's result `ITER.any(|p| test)`.
+pub(crate) fn lint_v2_iter_anys(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::IterAnys,
+    )
+}
+
+/// `prefer_void_fn`'s byte-checked proposals and the other rules' diagnostics of one file,
+/// as [`lint_v2_spellings`] finds them: the lift writes each private always-`true` tree its
+/// file only calls as a statement as a void `fn`.
+pub(crate) fn lint_v2_void_fns(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::VoidFns,
     )
 }
 
@@ -564,6 +615,9 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::NeverLoops
                 | LintMode::MatchChains
                 | LintMode::PositionalParams
+                | LintMode::AnimLoops
+                | LintMode::IterAnys
+                | LintMode::VoidFns
                 | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
@@ -575,6 +629,9 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::NeverLoops => &[NEVER_LOOP],
                         LintMode::MatchChains => &[COLLAPSIBLE_IF_CHAIN],
                         LintMode::PositionalParams => &[PREFER_POSITIONAL_PARAM],
+                        LintMode::AnimLoops => &[MANUAL_ANIM_LOOP],
+                        LintMode::IterAnys => &[MANUAL_ANY],
+                        LintMode::VoidFns => &[PREFER_VOID_FN],
                         LintMode::LateGated => &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET],
                         // The spelling passes write these rules alone: a proposal of another
                         // rule would only spend builds they need.
@@ -638,6 +695,16 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                     diags.extend(stand);
                     let seen: Vec<LintDiagnostic> = diags.iter().chain(&untried).cloned().collect();
                     diags.extend(stale_allows(&directives, &seen, &input.name));
+                    // A tree `prefer_void_fn` proved void is the advice `always_returns_const`
+                    // gives it: one finding, with the fix.
+                    let void_fns: BTreeSet<usize> = diags
+                        .iter()
+                        .filter(|d| d.rule == PREFER_VOID_FN)
+                        .map(|d| d.line)
+                        .collect();
+                    diags.retain(|d| {
+                        !(d.rule == ALWAYS_RETURNS_CONST && void_fns.contains(&d.line))
+                    });
                 }
             }
         }
