@@ -188,35 +188,32 @@ pub(super) fn const_bindings(tokens: &[crate::v2::lexer::Token]) -> Vec<ConstBin
             i += 1;
             continue;
         }
-        match kind(i + 1) {
-            Some(TokenKind::Ident(name)) => {
-                let param = matches!(kind(i + 2), Some(TokenKind::Colon))
-                    && i > 0
-                    && matches!(kind(i - 1), Some(TokenKind::LParen | TokenKind::Comma));
-                // `const NAME = ..` or `const NAME: Type = ..` (a one-token type, as the
-                // parser takes it).
-                let assign = match kind(i + 2) {
-                    Some(TokenKind::Assign) => Some(i + 2),
-                    Some(TokenKind::Colon)
-                        if !param
-                            && matches!(kind(i + 3), Some(TokenKind::Ident(_)))
-                            && matches!(kind(i + 4), Some(TokenKind::Assign)) =>
-                    {
-                        Some(i + 4)
-                    }
-                    _ => None,
-                };
-                let is_strings_const =
-                    assign.is_some_and(|a| matches!(kind(a + 1), Some(TokenKind::Amp)));
-                if param || (assign.is_some() && !is_strings_const) {
-                    out.push(ConstBinding {
-                        at: t.span,
-                        names: vec![(i + 1, name.clone())],
-                        param,
-                    });
+        if let Some(TokenKind::Ident(name)) = kind(i + 1) {
+            let param = matches!(kind(i + 2), Some(TokenKind::Colon))
+                && i > 0
+                && matches!(kind(i - 1), Some(TokenKind::LParen | TokenKind::Comma));
+            // `const NAME = ..` or `const NAME: Type = ..` (a one-token type, as the
+            // parser takes it).
+            let assign = match kind(i + 2) {
+                Some(TokenKind::Assign) => Some(i + 2),
+                Some(TokenKind::Colon)
+                    if !param
+                        && matches!(kind(i + 3), Some(TokenKind::Ident(_)))
+                        && matches!(kind(i + 4), Some(TokenKind::Assign)) =>
+                {
+                    Some(i + 4)
                 }
+                _ => None,
+            };
+            let is_strings_const =
+                assign.is_some_and(|a| matches!(kind(a + 1), Some(TokenKind::Amp)));
+            if param || (assign.is_some() && !is_strings_const) {
+                out.push(ConstBinding {
+                    at: t.span,
+                    names: vec![(i + 1, name.clone())],
+                    param,
+                });
             }
-            _ => {}
         }
         i += 1;
     }

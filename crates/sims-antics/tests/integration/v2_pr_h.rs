@@ -322,20 +322,8 @@ fn return_compare_keeps_its_operator() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Tier 1: compile-time branch specialization
+// Tier 1: inline operand splits
 // ---------------------------------------------------------------------------------------------
-
-/// The `.air` lines of a tree body, trimmed, without the header and closing brace.
-fn lines(body: &str) -> Vec<&str> {
-    let mut out: Vec<&str> = body
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    out.pop();
-    out
-}
 
 /// Inline: a `match` / `if` operand of a builtin splits the statement per arm.
 #[test]
