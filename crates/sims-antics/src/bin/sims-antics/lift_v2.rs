@@ -40,6 +40,7 @@ pub(super) fn lift_v2(
         library_arities,
         library_names: lib_info.names,
         library_temp_effects: lib_info.temp_effects,
+        library_contexts: lib_info.contexts,
         library_argless: lib_info.argless,
         library_private_callers: lib_info.private_callers,
         behavioral,
@@ -261,6 +262,11 @@ pub(super) fn lift_v2_library_info(
     LiftV2LibraryInfo {
         names,
         temp_effects: effects,
+        contexts: if behavioral {
+            infer_library_contexts(global_ref, semi_ref)
+        } else {
+            BTreeMap::new()
+        },
         argless,
         private_callers,
     }

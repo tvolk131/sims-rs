@@ -531,12 +531,14 @@ impl LoadedModuleData {
 /// `#[id(N)] fn name(p: T, ..) -> R`, for merge diagnostics.
 fn extern_fn_text(f: &ExternFnDecl) -> String {
     let params: Vec<String> = f
-        .params
+        .ctx
+        .contexts
         .iter()
-        .map(|p| match p.slot {
+        .map(|cp| cp.declaration())
+        .chain(f.params.iter().map(|p| match p.slot {
             AbiParamSlot::Positional => format!("{}: {}", p.name, p.ty.display_name()),
             AbiParamSlot::Temp(n) => format!("#[temp({n})] {}: {}", p.name, p.ty.display_name()),
-        })
+        }))
         .collect();
     let ret = match &f.ret {
         ReturnAbi::Void => String::new(),
@@ -677,6 +679,7 @@ pub(crate) fn merge_extern_mods(
             let same = b.id == f.id
                 && b.ret == f.ret
                 && b.frame_args() == f.frame_args()
+                && b.ctx.same_requirements(&f.ctx)
                 && same_extern_abi(b, f)
                 && b.params
                     .iter()

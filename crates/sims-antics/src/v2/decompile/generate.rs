@@ -108,7 +108,7 @@ impl Model {
             }
             out.indent += 1;
             for id in ids {
-                let (params, comment) =
+                let (mut params, comment) =
                     match (self.literal_calls.get(id), self.library_arities.get(id)) {
                         (Some(&arity), _) => (
                             call_params(arity).collect::<Vec<_>>().join(", "),
@@ -120,6 +120,17 @@ impl Model {
                         ),
                         _ => (String::new(), String::new()),
                     };
+                if let Some(ctx) = self.library_contexts.get(id) {
+                    let mut contexts = ctx
+                        .contexts
+                        .iter()
+                        .map(|cp| cp.declaration())
+                        .collect::<Vec<_>>();
+                    if !params.is_empty() {
+                        contexts.push(params);
+                    }
+                    params = contexts.join(", ");
+                }
                 let ident = &self.extern_calls[id];
                 let frame = match self.semi_global_width(*id).filter(|_| *id >= 8192) {
                     Some(width) => format!("#[frame(args = {width})] "),

@@ -43,7 +43,10 @@ use sims_antics::{
     lift::{format_bhav_labeled_air_with_context, format_bhav_raw_air, lift_bhav},
     lift_bhav_structured_with_arities, lift_bhav_structured_with_context,
     structured_lift_header_check,
-    v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, is_v2_source},
+    v2::{
+        DecompileV2Options, TreeCheck, ast::ContextSig, decompile::infer_library_contexts,
+        decompile_iff_to_v2_report, is_v2_source,
+    },
     verify::{
         LibraryPrivateCallers, ParamDomain, check_tree_with_callees, extract_bhav_from_iff,
         library_argless_from_iff, library_arities_from_iff, library_private_callers_from_iff,
@@ -218,6 +221,7 @@ struct ArityOptions {
 struct LiftV2LibraryInfo {
     names: BTreeMap<u16, String>,
     temp_effects: BTreeMap<u16, (u8, u8)>,
+    contexts: BTreeMap<u16, ContextSig>,
     /// The library trees a call runs the same with any operand bytes
     /// ([`library_argless_from_iff`]), for [`DecompileV2Options::library_argless`].
     argless: BTreeSet<u16>,

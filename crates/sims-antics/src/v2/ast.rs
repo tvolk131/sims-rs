@@ -87,6 +87,8 @@ pub struct ExternFnDecl {
     pub span: Span,
     pub id: u16,
     pub name: String,
+    /// Zero-slot requirements on the caller's implicit contexts.
+    pub ctx: ContextSig,
     pub params: Vec<AbiParam>,
     pub ret: ReturnAbi,
     /// `#[frame(args = N)]` / `#[frame(args = unknown)]`: the callee's frame width, when the
@@ -306,6 +308,19 @@ pub struct ContextParam {
     pub mutable: bool,
 }
 
+impl ContextParam {
+    /// The parameter's source spelling.
+    #[must_use]
+    pub(crate) fn declaration(self) -> String {
+        format!(
+            "{}: &{}{}",
+            self.cap.param_name(),
+            if self.mutable { "mut " } else { "" },
+            self.cap.type_name()
+        )
+    }
+}
+
 /// How a Sim parameter is written: `sim: Sim` (v2, unchecked), `sim: &Sim` (read-only) or
 /// `sim: &mut Sim`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -330,6 +345,16 @@ impl ContextSig {
     #[must_use]
     pub fn get(&self, cap: Capability) -> Option<&ContextParam> {
         self.contexts.iter().find(|c| c.cap == cap)
+    }
+
+    /// Whether two signatures have the same context contract, ignoring source positions.
+    pub(crate) fn same_requirements(&self, other: &Self) -> bool {
+        self.sim_access == other.sim_access
+            && self.contexts.len() == other.contexts.len()
+            && self
+                .contexts
+                .iter()
+                .all(|c| other.get(c.cap).is_some_and(|d| c.mutable == d.mutable))
     }
 
     /// Whether the signature opts into explicit checking of the lot, world, neighborhood and
