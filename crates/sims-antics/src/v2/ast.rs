@@ -1401,6 +1401,12 @@ pub enum V2Expr {
     },
 }
 
+/// The column the compile parse gives the `param` of a `param[N]` inside `unsafe { }` (no
+/// token starts at column 0): the parse erases an unsafe expression's wrapper, and lowering
+/// still tells an argument word named by number inside `unsafe { }`, which it accepts, from
+/// one outside.
+pub(crate) const UNSAFE_PARAM_COLUMN: usize = 0;
+
 impl V2Expr {
     pub(crate) fn without_unsafe(&self) -> &Self {
         let mut expr = self;

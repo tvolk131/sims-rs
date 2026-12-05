@@ -457,8 +457,16 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    // Each run of statements naming a raw register, inside `unsafe { }` (behavioral only).
-    let text = model.quarantine_registers(text, &recompiled);
+    // The argument words no parameter names, read by number, then each run of statements
+    // naming a raw register, inside `unsafe { }`. A file whose words do not all end up
+    // inside `unsafe { }` (which alone accepts a word by number) keeps its bindings.
+    let bound = text.clone();
+    let text = model.unbind_param_words(text, &recompiled.iff_bytes);
+    let unbound = text != bound;
+    let mut text = model.quarantine_registers(text, &recompiled);
+    if unbound && !model.builds_without_ambient_params(&text, &recompiled.iff_bytes) {
+        text = model.quarantine_registers(bound, &recompiled);
+    }
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

@@ -285,7 +285,10 @@ impl Parser {
                 "with" => return self.parse_with_lock_stmt(span),
                 "unsafe" if self.peek_at(1).kind == TokenKind::LBrace && !self.at_unsafe_tail() => {
                     self.bump();
-                    let body = self.parse_block()?;
+                    self.unsafe_depth += 1;
+                    let body = self.parse_block();
+                    self.unsafe_depth -= 1;
+                    let body = body?;
                     return Ok(V2Stmt::Block {
                         span,
                         label: String::new(),

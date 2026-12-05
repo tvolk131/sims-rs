@@ -523,7 +523,9 @@ fn a_tree_that_proves_only_in_the_other_branch_order_keeps_it() {
     );
     has(
         &lifted,
-        &["temp[0] = 1;\n            temp[1] = 2;\n            play_sound(2);"],
+        &[
+            "unsafe {\n                temp[0] = 1;\n                temp[1] = 2;\n            }\n            play_sound(2);",
+        ],
     );
     assert!(!lifted.contains("@n"), "{lifted}");
     assert!(!lifted.contains("raw {"), "{lifted}");

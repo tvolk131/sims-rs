@@ -337,6 +337,31 @@ fn quarantine_wraps_a_labelled_loop_with_its_label() {
 }
 
 #[test]
+fn quarantine_takes_a_lint_directive_into_the_block_with_its_statement() {
+    // The directive covers the next statement: it moves inside with the `if` it allows.
+    let src = act(
+        "        self.heat = 2;\n        // antics-lint: allow(negated_comparison): kept as it is\n        if !(temp[0] > temp[1]) {\n            self.heat = 1;\n        }\n        true\n",
+    );
+    let found: Vec<_> = lint_v2_quarantine(&src, "synth.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == QUARANTINE_RAW_REGISTERS)
+        .collect();
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert!(
+        out.contains("        unsafe {\n            // antics-lint: allow(negated_comparison): kept as it is\n            if !(temp[0] > temp[1]) {"),
+        "{out}"
+    );
+    assert!(
+        out.contains("        self.heat = 2;\n        unsafe {"),
+        "{out}"
+    );
+    assert_eq!(compile_bytes(&out), compile_bytes(&src));
+    assert!(of(&out, "negated_comparison").is_empty(), "{out}");
+}
+
+#[test]
 fn lifted_behavioral_sources_quarantine_their_registers() {
     let src = act(
         "        temp[0] = 3;\n        if temp[0] > self.heat {\n            self.heat = 1;\n        }\n        true\n",

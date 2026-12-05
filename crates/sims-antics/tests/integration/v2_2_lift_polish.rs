@@ -231,7 +231,9 @@ fn behavioral_locals_lose_their_slot_where_the_bytes_stay() {
     let behavioral = lift(source, true);
     has(
         &strict,
-        &["#[slot(0)] let slot_0: i16 = if temp[1] == 2 { 3 } else { 4 };"],
+        &[
+            "#[slot(0)] let slot_0: i16 = unsafe {\n            if temp[1] == 2 {\n                3\n            } else {\n                4\n            }\n        };",
+        ],
     );
     has(
         &behavioral,

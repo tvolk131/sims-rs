@@ -115,7 +115,9 @@ fn ambient_param_words_are_refused_outside_raw() {
     );
     let e = compile_err(&ambient);
     assert!(
-        e.contains("ambient 'param[0]' is only allowed in 'raw { }'") && e.contains("#[param(0)]"),
+        e.contains("ambient 'param[0]' is only allowed in 'unsafe { }' or 'raw { }'")
+            && e.contains("'mut arg_0: i16'")
+            && e.contains("'unsafe { param[0] }'"),
         "{e}"
     );
     // A write is refused too.

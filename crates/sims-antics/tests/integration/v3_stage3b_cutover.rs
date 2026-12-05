@@ -113,3 +113,92 @@ fn the_lift_writes_handlers_as_event_param_loops() {
         );
     }
 }
+
+/// A legacy (v2) object holding `items`: the lift's own intermediate spelling, which its
+/// passes rewrite.
+fn legacy(items: &str) -> String {
+    format!(
+        "object \"Synth Relay\" {{\n    guid: 0x7E36_0031;\n    price: 10;\n    state mood: i16 = 0;\n\n{items}}}\n"
+    )
+}
+
+/// A tree whose parameters are staged temps `#[temp(0)] a, #[temp(1)] b, ..` declares the
+/// words its `#[param(N)]` bindings name in their place where its callers stage the same
+/// temps (a literal positional argument is an operand of the call instead: not proposed).
+#[test]
+fn staged_temp_parameters_become_the_positional_words() {
+    use crate::v2_helpers::fix_rule;
+    use sims_antics::v2::lint::PREFER_POSITIONAL_PARAM;
+    let src = legacy(concat!(
+        "    #[bhav(id = 4301, args = 2)]\n",
+        "    fn tally(&mut self, #[temp(0)] _arg_0: i16, #[temp(1)] _arg_1: i16) {\n",
+        "        #[param(1)] let step: i16;\n",
+        "        self.mood += step;\n",
+        "    }\n\n",
+        "    #[bhav(id = 4300)]\n",
+        "    fn act(&mut self) {\n",
+        "        self.tally(self.mood, self.mood + 1);\n",
+        "    }\n",
+    ));
+    let literal = src.replace("self.tally(self.mood, self.mood + 1);", "self.tally(2, 3);");
+    assert!(fix_rule(&literal, PREFER_POSITIONAL_PARAM).0.is_empty());
+    let (found, out) = fix_rule(&src, PREFER_POSITIONAL_PARAM);
+    assert_eq!(found.len(), 1, "{found:#?}\n{src}");
+    assert!(
+        out.contains("fn tally(&mut self, _arg_0: i16, step: i16) {"),
+        "{out}"
+    );
+    assert!(
+        out.contains("self.tally(self.mood, self.mood + 1);"),
+        "{out}"
+    );
+    assert!(!out.contains("#[param("), "{out}");
+    assert!(compile_bytes(&out) == compile_bytes(&src), "bytes differ");
+}
+
+/// A binding-only tree called on a handle or the cursor passes the caller's temps there too.
+#[test]
+fn a_tree_called_on_a_handle_passes_temps_there() {
+    use crate::v2_helpers::fix_rule;
+    use sims_antics::v2::lint::PREFER_POSITIONAL_PARAM;
+    let src = legacy(concat!(
+        "    #[bhav(id = 4301, args = 1)]\n",
+        "    fn score(&mut self, sim: Sim) {\n",
+        "        #[param(0)] let points: i16;\n",
+        "        self.mood = points;\n",
+        "    }\n\n",
+        "    #[bhav(id = 4300)]\n",
+        "    fn act(&mut self, sim: Sim) {\n",
+        "        stack_obj.score(sim);\n",
+        "    }\n",
+    ));
+    let (found, out) = fix_rule(&src, PREFER_POSITIONAL_PARAM);
+    assert_eq!(found.len(), 1, "{found:#?}\n{src}");
+    assert!(out.contains("stack_obj.score(sim, temps);"), "{out}");
+    assert!(compile_bytes(&out) == compile_bytes(&src), "bytes differ");
+}
+
+/// An argument word may be read and written by number inside `unsafe { }` (a block or an
+/// expression), and nowhere else outside `raw { }`.
+#[test]
+fn an_argument_word_by_number_lives_in_unsafe() {
+    let tree = |body: &str| {
+        format!(
+            "{HEAD}{body}    }}\n\n    #[bhav(id = 4097, args = 1)]\n    fn take(&mut self, mut word: i16) {{\n        word += 1;\n        self.n = word;\n    }}\n}}\n"
+        )
+    };
+    let by_name = tree("        self.n = 1;\n");
+    let by_number = format!(
+        "{HEAD}        self.n = 1;\n    }}\n\n    #[bhav(id = 4097, args = 1)]\n    fn take(&mut self) {{\n        unsafe {{\n            param[0] += 1;\n        }}\n        self.n = unsafe {{ param[0] }};\n    }}\n}}\n"
+    );
+    assert!(
+        compile_bytes(&by_number) == compile_bytes(&by_name),
+        "bytes differ"
+    );
+    expect_err(
+        &format!(
+            "{HEAD}        self.n = 1;\n    }}\n\n    #[bhav(id = 4097, args = 1)]\n    fn take(&mut self) {{\n        self.n = param[0];\n    }}\n}}\n"
+        ),
+        "only allowed in 'unsafe { }' or 'raw { }'",
+    );
+}

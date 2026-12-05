@@ -531,7 +531,10 @@ impl<'a> TreeLowerer<'a> {
             crate::v2::specialize::visit_expr(e, &mut |x| {
                 if found.is_none()
                     && let V2Expr::Index { span, base, index } = x
-                    && matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "param")
+                    && let V2Expr::Ident(at, b) = base.as_ref()
+                    && b == "param"
+                    // Inside `unsafe { }` the word may be named by number.
+                    && at.column != crate::v2::ast::UNSAFE_PARAM_COLUMN
                 {
                     found = Some((*span, self.eval_const_i16(index).ok()));
                 }
@@ -540,15 +543,12 @@ impl<'a> TreeLowerer<'a> {
         let Some((span, n)) = found else {
             return Ok(());
         };
-        let (word, name) = match n {
-            Some(n) => (format!("param[{n}]"), format!("param_{n}")),
-            None => ("param[..]".to_owned(), "param_N".to_owned()),
-        };
+        let word = n.map_or_else(|| "param[..]".to_owned(), |n| format!("param[{n}]"));
         let n = n.map_or_else(|| "N".to_owned(), |n| n.to_string());
         Err(Error::at(
             span,
             format!(
-                "ambient '{word}' is only allowed in 'raw {{ }}': name the argument word as a parameter ('mut arg_{n}: i16'), bind it with '#[param({n})] let {name}: i16;', or read it in 'raw {{ }}'"
+                "ambient '{word}' is only allowed in 'unsafe {{ }}' or 'raw {{ }}': name the argument word as a positional parameter ('mut arg_{n}: i16') or read it in 'unsafe {{ {word} }}'"
             ),
         ))
     }

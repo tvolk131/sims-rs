@@ -118,6 +118,7 @@ pub(crate) fn parse_v2_object_members_at(
             arm_tails: Vec::new(),
             std_module: false,
             erase_unsafe_exprs: true,
+            unsafe_depth: 0,
             syntax: None,
             block_boundary: None,
             bare_unsafe_at: None,
@@ -231,6 +232,7 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         arm_tails: Vec::new(),
         std_module,
         erase_unsafe_exprs,
+        unsafe_depth: 0,
         syntax: None,
         block_boundary: None,
         bare_unsafe_at: None,
@@ -264,6 +266,10 @@ struct Parser {
     /// Parsing a built-in `std` module (`parse_v2_std_file`).
     std_module: bool,
     erase_unsafe_exprs: bool,
+    /// The `unsafe { }` blocks and expressions being parsed (see [`UNSAFE_PARAM_COLUMN`]).
+    ///
+    /// [`UNSAFE_PARAM_COLUMN`]: crate::v2::ast::UNSAFE_PARAM_COLUMN
+    unsafe_depth: usize,
     syntax: Option<ExprSyntaxTokens>,
     /// Depth of an expression followed by a block and the last ambiguous `unsafe` in it.
     block_boundary: Option<(usize, Option<usize>)>,

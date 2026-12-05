@@ -343,6 +343,15 @@ impl Parser {
                     self.leave_nesting();
                     let index = index?;
                     self.expect(&TokenKind::RBracket, "']'")?;
+                    // The compile parse marks an argument word named by number inside
+                    // `unsafe { }`, whose wrapper it erases.
+                    if self.erase_unsafe_exprs
+                        && self.unsafe_depth > 0
+                        && let V2Expr::Ident(at, b) = &mut expr
+                        && b == "param"
+                    {
+                        at.column = crate::v2::ast::UNSAFE_PARAM_COLUMN;
+                    }
                     expr = V2Expr::Index {
                         span,
                         base: Box::new(expr),
@@ -541,7 +550,9 @@ impl Parser {
                         }
                         self.bump();
                         self.enter_nesting(tok.span)?;
+                        self.unsafe_depth += 1;
                         let inner = self.parse_expr();
+                        self.unsafe_depth -= 1;
                         self.leave_nesting();
                         let inner = inner?;
                         self.expect(&TokenKind::RBrace, "'}' after unsafe expression")?;
