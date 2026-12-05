@@ -604,7 +604,7 @@ fn the_keys_never_click_and_whoosh_only_when_they_expand() {
 }
 
 /// The interface clock `game` reads, moved on by `ms`.
-fn later(game: &mut Game, ms: u64) {
+pub(super) fn later(game: &mut Game, ms: u64) {
     game.clock_us += ms * 1_000;
 }
 
@@ -877,7 +877,7 @@ fn the_catalog_strips_sound_at_the_press() {
 
 /// Build Mode with `tool`, the camera moved so that lot point `fine`
 /// (level 1) is drawn at the returned screen point.
-fn build_at(game: &mut Game, tool: BuildTool, fine: [i32; 2]) -> [i32; 2] {
+pub(super) fn build_at(game: &mut Game, tool: BuildTool, fine: [i32; 2]) -> [i32; 2] {
     if game.hud.controls.mode != Mode::Build {
         game.set_mode(Mode::Build);
     }
@@ -896,7 +896,7 @@ fn screen(game: &Game, fine: [i32; 2]) -> [i32; 2] {
 }
 
 /// A vertex the Raise tool can raise, and its neighbour to the east.
-fn raisable(game: &Game) -> [i32; 2] {
+pub(super) fn raisable(game: &Game) -> [i32; 2] {
     let world = game.lot.world();
     let prices = sims_vm::ToolPrices::default();
     let tiles = 3..i32::from(world.size) - 4;

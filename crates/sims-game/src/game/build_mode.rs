@@ -1014,26 +1014,18 @@ impl Game {
                         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
                         self.wall_cursor = Some(cur);
                     }
-                    // With the definitions, so a sold door's or window's
-                    // tile with no wall style keeps its wall in the
-                    // preview and the price (`0x463564`).
-                    let computed = sims_vm::plan_wall_drag_with_definitions(
-                        self.lot.world(),
-                        self.lot.catalog(),
-                        self.lot.program(),
+                    // The lot's planner: with its definitions, so a sold
+                    // door's or window's tile with no wall style keeps its
+                    // wall in the preview and the price (`0x463564`); in
+                    // rotation 0 while co-op is attached, as the peers plan
+                    // their wall edits; and with the placement bypass
+                    // (`0x4887a4`, `0x43544c`), which co-op masks off.
+                    let computed = self.lot.plan_wall_drag(
                         [*start_corner, *end_corner],
                         level,
                         *style,
                         *mode,
                         &prices,
-                        // Co-op peers plan their wall edits in rotation 0
-                        // (`plan_wall_drag_with_definitions`), so the preview
-                        // does too.
-                        if self.coop.is_active() {
-                            0
-                        } else {
-                            self.lot.view_rotation()
-                        },
                     );
                     if computed.valid {
                         let mut preview_world = self.lot.world().clone();
@@ -1061,8 +1053,7 @@ impl Game {
                     *end_tile = tile;
                     *mode = self.current_floor_drag_mode();
                     *split_half = self.split_half_at(fine, tile[0], tile[1], level);
-                    let computed = sims_vm::plan_floor_edit(
-                        self.lot.world(),
+                    let computed = self.lot.plan_floor_edit(
                         *start_tile,
                         *end_tile,
                         level,
@@ -1106,14 +1097,9 @@ impl Game {
                             faces.push(face);
                         }
                     }
-                    let computed = sims_vm::plan_wallpaper_edit(
-                        self.lot.world(),
-                        faces,
-                        level,
-                        *pattern_id,
-                        *mode,
-                        &prices,
-                    );
+                    let computed =
+                        self.lot
+                            .plan_wallpaper_edit(faces, level, *pattern_id, *mode, &prices);
                     if computed.valid {
                         let mut preview_world = self.lot.world().clone();
                         sims_vm::preview_wallpaper_on_world(&mut preview_world, &computed);
@@ -1140,13 +1126,9 @@ impl Game {
                     *mode = self.current_terrain_mode();
                     let fine = self.unproject_build_fine(point);
                     *end = terrain_coord_for_mode(fine, active, *mode);
-                    let computed = sims_vm::plan_terrain_edit(
-                        self.lot.world(),
-                        *start,
-                        *end,
-                        *mode,
-                        &tool_prices,
-                    );
+                    let computed = self
+                        .lot
+                        .plan_terrain_edit(*start, *end, *mode, &tool_prices);
                     self.terrain_hover_overlay =
                         Some(terrain_overlay_for_drag(*start, *end, *mode));
                     *plan = Some(computed);
@@ -1167,13 +1149,9 @@ impl Game {
                     let fine = self.unproject_build_fine(point);
                     let tile = [fine[0] >> 4, fine[1] >> 4];
                     *end_tile = tile;
-                    let computed = sims_vm::plan_water_edit(
-                        self.lot.world(),
-                        *start_tile,
-                        *end_tile,
-                        *mode,
-                        &tool_prices,
-                    );
+                    let computed =
+                        self.lot
+                            .plan_water_edit(*start_tile, *end_tile, *mode, &tool_prices);
                     self.water_hover_overlay = Some(WaterOverlay {
                         tool: RenderWaterTool::Pond,
                         action: if *mode == WaterMode::Remove {
@@ -1202,13 +1180,9 @@ impl Game {
                     let fine = self.unproject_build_fine(point);
                     let tile = [fine[0] >> 4, fine[1] >> 4];
                     *end_tile = tile;
-                    let computed = sims_vm::plan_pool_edit(
-                        self.lot.world(),
-                        *start_tile,
-                        *end_tile,
-                        *mode,
-                        &tool_prices,
-                    );
+                    let computed =
+                        self.lot
+                            .plan_pool_edit(*start_tile, *end_tile, *mode, &tool_prices);
                     self.water_hover_overlay = Some(WaterOverlay {
                         tool: RenderWaterTool::Pool,
                         action: if *mode == PoolMode::Demolish {
@@ -1264,14 +1238,9 @@ impl Game {
                         let pat = self.hud.build_state.last_wallpaper.unwrap_or(1);
                         let prices = self.hud.build_prices(&self.assets);
                         let mode = self.current_wallpaper_drag_mode();
-                        let plan = sims_vm::plan_wallpaper_edit(
-                            self.lot.world(),
-                            &[face],
-                            level,
-                            pat,
-                            mode,
-                            &prices,
-                        );
+                        let plan = self
+                            .lot
+                            .plan_wallpaper_edit(&[face], level, pat, mode, &prices);
                         if plan.valid {
                             let mut preview_world = self.lot.world().clone();
                             sims_vm::preview_wallpaper_on_world(&mut preview_world, &plan);
@@ -1292,16 +1261,9 @@ impl Game {
                 let fid = self.hud.build_state.last_floor.unwrap_or(1);
                 let prices = self.hud.build_prices(&self.assets);
                 let mode = self.current_floor_drag_mode();
-                let plan = sims_vm::plan_floor_edit(
-                    self.lot.world(),
-                    tile,
-                    tile,
-                    level,
-                    fid,
-                    mode,
-                    &prices,
-                    split_half,
-                );
+                let plan = self
+                    .lot
+                    .plan_floor_edit(tile, tile, level, fid, mode, &prices, split_half);
                 if plan.valid {
                     let mut preview_world = self.lot.world().clone();
                     sims_vm::preview_floor_on_world(&mut preview_world, &plan);
@@ -1422,7 +1384,7 @@ impl Game {
         match self.hud.build_state.tool {
             Some(BuildTool::Wall) => {
                 let fine = self.unproject_build_fine(point);
-                if !wall_press_open(self.lot.world(), fine, self.lot.move_objects()) {
+                if !wall_press_open(self.lot.world(), fine, self.lot.placement_bypass()) {
                     self.play_limited(Tool::Wall, Limited::Error);
                     let sounds = self.hud.take_sounds();
                     self.keep_sounds(sounds);
@@ -1505,16 +1467,9 @@ impl Game {
                     .unwrap_or(1);
                 let mode = self.current_floor_drag_mode();
                 let prices = self.hud.build_prices(&self.assets);
-                let plan = sims_vm::plan_floor_edit(
-                    self.lot.world(),
-                    tile,
-                    tile,
-                    level,
-                    floor_id,
-                    mode,
-                    &prices,
-                    split_half,
-                );
+                let plan = self
+                    .lot
+                    .plan_floor_edit(tile, tile, level, floor_id, mode, &prices, split_half);
                 if plan.valid {
                     let mut preview_world = self.lot.world().clone();
                     sims_vm::preview_floor_on_world(&mut preview_world, &plan);
@@ -1581,14 +1536,9 @@ impl Game {
                     .unwrap_or(1);
                 let mode = self.current_wallpaper_drag_mode();
                 let prices = self.hud.build_prices(&self.assets);
-                let plan = sims_vm::plan_wallpaper_edit(
-                    self.lot.world(),
-                    &[face],
-                    level,
-                    pattern_id,
-                    mode,
-                    &prices,
-                );
+                let plan = self
+                    .lot
+                    .plan_wallpaper_edit(&[face], level, pattern_id, mode, &prices);
                 if plan.valid {
                     let mut preview_world = self.lot.world().clone();
                     sims_vm::preview_wallpaper_on_world(&mut preview_world, &plan);
@@ -1629,8 +1579,7 @@ impl Game {
                 let fine = self.unproject_build_fine(point);
                 let coord = terrain_coord_for_mode(fine, active, mode);
                 let tool_prices = self.hud.tool_prices(&self.assets);
-                let plan =
-                    sims_vm::plan_terrain_edit(self.lot.world(), coord, coord, mode, &tool_prices);
+                let plan = self.lot.plan_terrain_edit(coord, coord, mode, &tool_prices);
                 self.terrain_hover_overlay = Some(terrain_overlay_for_drag(coord, coord, mode));
                 // The terrain tools have no drag tool sound.
                 self.build_drag = Some(BuildDrag::Terrain {
@@ -1664,13 +1613,7 @@ impl Game {
                 let press = match self.hud.build_state.water_subtool {
                     WaterSubtool::Pool => {
                         let mode = self.current_pool_mode();
-                        let plan = sims_vm::plan_pool_edit(
-                            self.lot.world(),
-                            tile,
-                            tile,
-                            mode,
-                            &tool_prices,
-                        );
+                        let plan = self.lot.plan_pool_edit(tile, tile, mode, &tool_prices);
                         let press = water_press(
                             in_lot,
                             mode == PoolMode::Demolish,
@@ -1698,13 +1641,7 @@ impl Game {
                     }
                     WaterSubtool::Water => {
                         let mode = self.current_water_mode();
-                        let plan = sims_vm::plan_water_edit(
-                            self.lot.world(),
-                            tile,
-                            tile,
-                            mode,
-                            &tool_prices,
-                        );
+                        let plan = self.lot.plan_water_edit(tile, tile, mode, &tool_prices);
                         let press = water_press(
                             in_lot,
                             mode == WaterMode::Remove,
@@ -2042,13 +1979,15 @@ pub(super) fn terrain_sound(mode: TerrainMode) -> Option<&'static str> {
 /// (`0x48af8b..0x48afc4`), before it snaps to a corner. Its tile must be
 /// inside the lot's inner edge (`0x484a6e`: `[world + 0x70] + 1 ..=
 /// [world + 0x74] - 1`, and `+0x78`/`+0x7c` the other way) and not locked
-/// (`0x4887a4`: `Arry 8` without `0x20`; the placement bypass `0x6e4ad4`,
-/// the port's `move_objects`, skips the lock, `0x4887bc`). Otherwise the
+/// (`0x4887a4`: `Arry 8` without `0x20`; the placement bypass `0x6e4ad4`
+/// skips the lock, `0x4887bc`). `bypass` is [`sims_vm::boot::Lot::placement_bypass`]:
+/// the port's `move_objects`, masked off while co-op is attached, since
+/// peers never share one player's cheat. Otherwise the
 /// press shows message 1 (`0x48b210`), plays the tool's limited `UI_error`
 /// (`0x48b228`) and starts no drag. [`sims_vm::is_buildable_tile`] on
 /// level 2 is the bounds and the lock, without the ground floor's road
 /// test, which `0x4887a4` does not make.
-fn wall_press_open(world: &sims_sim::World, fine: [i32; 2], move_objects: bool) -> bool {
+fn wall_press_open(world: &sims_sim::World, fine: [i32; 2], bypass: bool) -> bool {
     let [x, y] = fine.map(|n| usize::try_from(n >> 4).ok());
     let (Some(x), Some(y)) = (x, y) else {
         return false;
@@ -2056,7 +1995,7 @@ fn wall_press_open(world: &sims_sim::World, fine: [i32; 2], move_objects: bool) 
     let size = usize::try_from(world.size).unwrap_or(0);
     let inside =
         (1..size.saturating_sub(1)).contains(&x) && (1..size.saturating_sub(1)).contains(&y);
-    inside && (move_objects || sims_vm::is_buildable_tile(world, x, y, 2))
+    inside && (bypass || sims_vm::is_buildable_tile(world, x, y, 2))
 }
 
 /// What a Pool or Water press plays.
