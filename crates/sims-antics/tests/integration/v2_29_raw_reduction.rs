@@ -4,7 +4,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E29_xxxx`) here is synthetic.
 
-use crate::v2_helpers::{keeps_raw, lifts_to};
+use crate::v2_helpers::{keeps_raw, lifts_to, lifts_to_in_each_mode};
 use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects};
 
 /// The `.air` of the object's tree 4300.
@@ -43,11 +43,12 @@ fn a_discarded_type_test_is_the_one_node() {
 /// The lift spells a discarded type test as `let _ = ..`, in strict and in behavioral mode.
 #[test]
 fn the_lift_spells_a_discarded_type_test() {
-    lifts_to(
+    lifts_to_in_each_mode(
         &object(
             "        raw {\n            test_object_type(0x7E29_0002, stack_obj);\n        }\n        self.mood = 1;",
         ),
-        &["let _ = stack_obj.is_type("],
+        &["let _ = unsafe { stack_obj.is_type("],
+        &["#[stack_obj] obj: Object", "let _ = obj.is_type("],
     );
 }
 

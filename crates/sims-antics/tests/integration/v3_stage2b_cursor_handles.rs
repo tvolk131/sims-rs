@@ -263,11 +263,11 @@ fn the_behavioral_lift_names_an_object_a_step_or_spawn_puts_in_the_cursor() {
     );
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains("step(&mut stack_obj) {\n            let obj: Object = stack_obj;\n            obj.attr[1] = 2;\n"),
+        lifted.contains("step(&mut stack_obj) {\n                let obj: Object = stack_obj;\n                obj.attr[1] = 2;\n"),
         "{lifted}"
     );
     assert!(
-        lifted.contains("        let obj: Object = stack_obj;\n        obj.attr[4] = 1;\n        obj.attr[5] = 1;"),
+        lifted.contains("        let obj: Object = unsafe { stack_obj };\n        obj.attr[4] = 1;\n        obj.attr[5] = 1;"),
         "{lifted}"
     );
     assert_same_bytes(&lifted, &src);
@@ -307,7 +307,7 @@ fn callers_with_no_handle_keep_the_callee_on_the_cursor() {
     let lifted = lift_source(&src, true);
     assert!(!lifted.contains("#[stack_obj]"), "{lifted}");
     assert!(
-        lifted.contains("let obj: Object = stack_obj;\n"),
+        lifted.contains("let obj: Object = unsafe { stack_obj };\n"),
         "{lifted}"
     );
     assert_same_bytes(&lifted, &src);

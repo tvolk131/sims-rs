@@ -44,7 +44,7 @@ fn a_tree_whose_raw_stores_kept_its_layout_names_its_locals() {
     let t = body(&report.source, "t");
     for statement in [
         "let slot_0: i16 = 5;",
-        "let slot_1: i16 = stack_obj;",
+        "let slot_1: i16 = unsafe { stack_obj };",
         "temp[0] = slot_0;",
         "stack_obj = slot_1;",
     ] {

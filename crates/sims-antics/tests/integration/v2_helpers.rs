@@ -370,8 +370,16 @@ pub fn lift_source(source: &str, behavioral: bool) -> String {
 /// holds each of `want`, and it builds and lints clean of the gated (non-advisory) rules.
 #[track_caller]
 pub fn lifts_to(src: &str, want: &[&str]) {
+    lifts_to_in_each_mode(src, want, want);
+}
+
+/// [`lifts_to`] with what the strict text must hold (`strict`) apart from what the
+/// behavioral text must (`behavioral`): a behavioral lift may name the cursor as a handle
+/// where a strict one reads it in `unsafe { }`.
+#[track_caller]
+pub fn lifts_to_in_each_mode(src: &str, strict: &[&str], behavioral_want: &[&str]) {
     let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
-    for behavioral in [false, true] {
+    for (behavioral, want) in [(false, strict), (true, behavioral_want)] {
         let options = DecompileV2Options {
             behavioral,
             ..DecompileV2Options::default()

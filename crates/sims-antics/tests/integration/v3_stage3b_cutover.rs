@@ -202,3 +202,25 @@ fn an_argument_word_by_number_lives_in_unsafe() {
         "only allowed in 'unsafe { }' or 'raw { }'",
     );
 }
+
+/// A quarantine block around cursor moves and a handle's last use builds what the
+/// statements build unwrapped: the cursor desugar reads through a block that declares
+/// nothing.
+#[test]
+fn a_cursor_move_quarantined_with_a_handles_last_use_builds_the_same() {
+    let tree = |body: &str| {
+        format!(
+            "#[derive(Default)]\nstruct SynthPad {{\n    hold: i16,\n}}\n\nimpl Object for SynthPad {{\n    const NAME: &str = \"Synth Pad\";\n    const GUID: u32 = 0x7E38_0901;\n}}\n\nimpl SynthPad {{\n    #[bhav(id = 4300, args = 1, locals = 2)]\n    fn go(&mut self, sim: &mut Sim, #[stack_obj] obj: Object) -> bool {{\n        #[slot(0)] let slot_0: i16;\n        obj.attr[7] = 3;\n        slot_0 = obj;\n{body}        true\n    }}\n}}\n"
+        )
+    };
+    let plain = "        stack_obj = obj.attr[0];\n        if stack_obj.attr[2] >= 40 {\n            let obj: Object = slot_0;\n            obj.attr[9] = 3;\n        }\n        stack_obj = slot_0;\n";
+    let wrapped = "        unsafe {\n            stack_obj = obj.attr[0];\n            if stack_obj.attr[2] >= 40 {\n                let obj: Object = slot_0;\n                obj.attr[9] = 3;\n            }\n            stack_obj = slot_0;\n        }\n";
+    same(&tree(wrapped), &tree(plain));
+    // A block that declares a name keeps its scope, so it is one statement: one that moves
+    // the cursor while it reads the handle (the lift's quarantine keeps such a run out).
+    let scoped = "        unsafe {\n            stack_obj = obj.attr[0];\n            let other: Object = slot_0;\n            other.attr[9] = 3;\n        }\n";
+    expect_err(
+        &tree(scoped),
+        "this statement moves the cursor while it uses 'obj'",
+    );
+}

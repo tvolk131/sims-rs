@@ -20,12 +20,14 @@ pub(crate) fn run<T: Send>(f: impl FnOnce() -> T + Send) -> T {
         return f();
     }
     let mut f = Some(f);
+    let modes = crate::v2::thread_modes();
     let out = std::thread::scope(|scope| {
         let thread = std::thread::Builder::new()
             .name("sims-antics-deep".to_owned())
             .stack_size(DEEP_STACK)
             .spawn_scoped(scope, || {
                 ON_DEEP_STACK.with(|d| d.set(true));
+                crate::v2::set_thread_modes(modes);
                 (f.take().expect("taken once"))()
             });
         thread.ok().map(|t| match t.join() {

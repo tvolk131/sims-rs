@@ -228,7 +228,7 @@ fn a_handle_local_is_an_is_type_receiver() {
     let t = body(&report.source, "t");
     for statement in [
         "let mut slot_0: i16 = 5;",
-        "let slot_1: ObjectId = stack_obj;",
+        "let slot_1: ObjectId = unsafe { stack_obj };",
         "slot_0 += 2;",
         "temp[0] = slot_0;",
         "stack_obj = slot_1;",

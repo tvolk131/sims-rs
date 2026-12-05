@@ -281,6 +281,51 @@ pub(crate) fn ambient_params_allowed() -> bool {
 }
 
 thread_local! {
+    static LEGACY_SYNTAX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII scope in which the v2 parser accepts the item and signature forms .antics v3.0
+/// retired (`object "Name"`, `template`, `state`, `from`, the `bitflags` keyword,
+/// `interaction` / `functional` blocks, `context = inherit`, a by-value `sim: Sim`,
+/// `.play_events(..)` and `#[param(N)]`) on this thread. Only the lifter, whose generator and
+/// passes write that spelling until its last passes rewrite it, and `sims-antics migrate`,
+/// which reads it, open one; the lift's final build and every user build run without one.
+pub(crate) struct LegacySyntaxGuard {
+    previous: bool,
+}
+
+impl LegacySyntaxGuard {
+    pub(crate) fn set(allowed: bool) -> Self {
+        Self {
+            previous: LEGACY_SYNTAX.with(|a| a.replace(allowed)),
+        }
+    }
+}
+
+impl Drop for LegacySyntaxGuard {
+    fn drop(&mut self) {
+        LEGACY_SYNTAX.with(|a| a.set(self.previous));
+    }
+}
+
+/// Whether the retired v2 forms parse on this thread ([`LegacySyntaxGuard`]).
+pub(crate) fn legacy_syntax_allowed() -> bool {
+    LEGACY_SYNTAX.with(std::cell::Cell::get)
+}
+
+/// The parse and lowering modes of this thread, which [`crate::deep_stack::run`] carries to the
+/// thread it runs on: `(legacy syntax, ambient params)`.
+pub(crate) fn thread_modes() -> (bool, bool) {
+    (legacy_syntax_allowed(), ambient_params_allowed())
+}
+
+/// Sets this thread's parse and lowering modes ([`thread_modes`]).
+pub(crate) fn set_thread_modes((legacy, ambient): (bool, bool)) {
+    LEGACY_SYNTAX.with(|a| a.set(legacy));
+    AMBIENT_PARAMS.with(|a| a.set(ambient));
+}
+
+thread_local! {
     static TRIAL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static TRIAL_EXHAUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

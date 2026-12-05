@@ -335,9 +335,8 @@ impl FileLinter<'_> {
 }
 
 /// Whether statement `s` itself (its own expressions or `#[pad4]`, not its nested blocks)
-/// names a raw register the lift quarantines: a temp, a frame word, or a `.person[N]` /
-/// `.data[N]` index. The `stack_obj` cursor is left out: v3.0 Stage 2 reports it, and the
-/// compiler-managed cursor is what retires it.
+/// names a raw register the lift quarantines: a temp, a frame word, the `stack_obj` cursor
+/// (where no handle could name it), or a `.person[N]` / `.data[N]` index.
 fn quarantined_here(s: &V2Stmt) -> bool {
     if let V2Stmt::Assign { pad4: Some(_), .. } = s {
         return true;
@@ -347,7 +346,7 @@ fn quarantined_here(s: &V2Stmt) -> bool {
 
 fn needs_quarantine(e: &V2Expr) -> bool {
     !matches!(e, V2Expr::Unsafe { .. })
-        && (raw_register_place(e, &|_| false).is_some_and(|(rule, _)| rule != RAW_STACK_OBJ)
+        && (raw_register_place(e, &|_| false).is_some()
             || subexprs(e).into_iter().any(needs_quarantine))
 }
 

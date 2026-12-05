@@ -6,7 +6,7 @@
 //! Every object, identifier and GUID (`0x7E30_xxxx`) here is synthetic.
 
 use crate::v2_helpers::compile_bytes;
-use crate::v2_helpers::{keeps_raw, lifts_to};
+use crate::v2_helpers::{keeps_raw, lifts_to, lifts_to_in_each_mode};
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, compile_v2_source,
     decompile_iff_to_v2_report,
@@ -23,12 +23,16 @@ fn object(body: &str) -> String {
 /// A local that only ever holds a handle, read by type tests, is declared `ObjectId`.
 #[test]
 fn the_lift_declares_a_handle_local_as_an_object() {
-    lifts_to(
+    lifts_to_in_each_mode(
         &object(
             "        raw {\n            local[0] := stack_obj;\n            test_object_type(0x7E30_0002, local[0]);\n        }\n        self.mood = 1;",
         ),
         &[
-            "let slot_0: ObjectId = stack_obj;",
+            "let slot_0: ObjectId = unsafe { stack_obj };",
+            "let _ = slot_0.is_type(GUID_7E300002);",
+        ],
+        &[
+            "let slot_0: ObjectId = obj;",
             "let _ = slot_0.is_type(GUID_7E300002);",
         ],
     );
