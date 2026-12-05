@@ -12,6 +12,52 @@ pub(super) fn match_random_into_temp<'a>(
     idx: &SourceIndex,
     stmt: &'a V2Stmt,
 ) -> Option<(u8, &'a V2Expr, String, Range<usize>)> {
+    // `temp[k] = random(range)[?];`: the draw's own spelling of the same Random node (which
+    // never takes its false branch: it returns true or traps, `random.rs`), so `?` adds
+    // nothing a run observes.
+    if let V2Stmt::Assign {
+        target,
+        op: V2AssignOp::Set,
+        value,
+        pad4: None,
+        ..
+    } = stmt
+    {
+        let k = bare_temp_index(target)?;
+        let call = match value {
+            V2Expr::Try { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        let V2Expr::Call {
+            span,
+            callee,
+            type_args,
+            args,
+        } = call
+        else {
+            return None;
+        };
+        if !type_args.is_empty()
+            || !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random")
+            || args.len() != 1
+        {
+            return None;
+        }
+        let stmt_range = idx.stmt_range(stmt)?;
+        if has_comment(&idx.text[stmt_range.clone()]) {
+            return None;
+        }
+        let (lparen, rparen) = idx.call_parens(*span)?;
+        let range_text = idx
+            .text
+            .get(idx.tok_end(lparen)?..idx.tok_start(rparen)?)?
+            .trim()
+            .to_owned();
+        if range_text.is_empty() {
+            return None;
+        }
+        return Some((k, &args[0].value, range_text, stmt_range));
+    }
     let V2Stmt::Expr { expr, .. } = stmt else {
         return None;
     };
