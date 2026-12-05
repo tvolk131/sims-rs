@@ -344,7 +344,7 @@ fn an_unused_block_label_proposes_unwrapping_only_when_safe() {
     // bytes, and the help says the names stay in scope.
     for inner in [
         "let v = self.m;\n            self.n = v;",
-        "const K = if self.m > 0 { 1 } else { 2 };\n            self.n = K;",
+        "const K: i16 = 1;\n            self.n = K;",
     ] {
         let source = tree(&format!(
             "        'b: {{\n            {inner}\n        }}\n        self.n += 1;"
@@ -484,20 +484,7 @@ fn a_block_that_runs_a_defer_is_never_proposed_for_unwrapping() {
 
 #[test]
 fn unwrapping_is_proposed_only_when_it_builds_the_same_bytes() {
-    // A block `const` before the block specializes it as one statement: unwrapped, only the
-    // statement naming the constant is copied into each arm.
-    let pinned = |body: &str| {
-        obj(&format!(
-            "    #[bhav(keep_layout)] fn probe(&mut self) {{\n        const K = if self.m > 0 {{ 1 }} else {{ 2 }};\n{body}\n    }}"
-        ))
-    };
-    let source =
-        pinned("        'b: {\n            self.n = K;\n            self.m = 3;\n        }");
-    let help = block_help(&source);
-    assert!(help.starts_with("unwrapping the block"), "{help}");
-    let unwrapped = pinned("        self.n = K;\n        self.m = 3;");
-    assert_ne!(iff(&unwrapped), iff(&source));
-    // Where it does build the same bytes, the help says to unwrap.
+    // Where it builds the same bytes, the help says to unwrap.
     let source = tree("        'b: {\n            self.n = 1;\n        }\n        self.m = 3;");
     let help = block_help(&source);
     assert!(help.starts_with("unwrap the block"), "{help}");
@@ -637,19 +624,18 @@ fn a_loop_label_a_nested_scope_spells_again_is_not_proposed_for_removal() {
 
 #[test]
 fn a_block_that_declares_is_proposed_for_unwrapping_only_when_it_builds_the_same_bytes() {
-    let pinned = |body: &str| {
-        obj(&format!(
-            "    #[bhav(keep_layout)] fn probe(&mut self) {{\n        const K = if self.m > 0 {{ 1 }} else {{ 2 }};\n{body}\n    }}"
-        ))
-    };
-    let source = pinned(
-        "        'b: {\n            let y = K;\n            self.n = y;\n            self.m = 3;\n        }",
+    // The block ends the scope of the `y` that shadows an outer one: unwrapped, the read
+    // after it names the inner `y`.
+    let source = tree(
+        "        let y = self.n + 1;\n        'b: {\n            let y = self.m;\n            self.n = y;\n        }\n        self.m = y;",
     );
     let help = block_help(&source);
     assert!(help.contains("did not build the same bytes"), "{help}");
-    let unwrapped = pinned("        let y = K;\n        self.n = y;\n        self.m = 3;");
+    let unwrapped = tree(
+        "        let y = self.n + 1;\n        let y = self.m;\n        self.n = y;\n        self.m = y;",
+    );
     assert_ne!(iff(&unwrapped), iff(&source));
-    // Without the selector it builds the same bytes, and the help says so.
+    // With nothing after it to take the word, it builds the same bytes, and the help says so.
     let source = tree(
         "        'b: {\n            let y = self.m;\n            self.n = y;\n        }\n        self.m = 3;",
     );

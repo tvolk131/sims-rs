@@ -123,8 +123,8 @@ impl Parser {
         let mut body = self.parse_block()?;
         if value {
             // Spans are dropped from the tail lists only after the whole body is converted:
-            // `const` specialization copies the code after a `const X = if ..` into each
-            // branch, so one tail can end several copies.
+            // a statement split per arm of an inline `match` / `if` operand is copied into
+            // each arm, so one tail can end several copies.
             let mut used = Vec::new();
             self.tails_to_returns(&mut body, &mut used);
             self.tails.retain(|t| !used.contains(t));
@@ -545,7 +545,8 @@ impl Parser {
                 ));
             }
             let (name, span) = self.expect_binding_ident("parameter name")?;
-            if !seen_names.insert(name.clone()) {
+            // `_` names nothing, so it may stand for any number of unused words.
+            if name != "_" && !seen_names.insert(name.clone()) {
                 return Err(Error::at(
                     span,
                     format!("duplicate parameter name '{name}'"),

@@ -440,7 +440,8 @@ impl Plan {
     }
 
     /// Writes tree `id` with `#[bhav(.., keep_layout)]` (#503) for a round, once per tree and
-    /// level, when it is not proven: the backend pass may be all that keeps an idiomatic text
+    /// level (and again once its arms are written one by one, [`Self::unmerge`]), when it is
+    /// not proven: the backend pass may be all that keeps an idiomatic text
     /// from building the original's nodes (two identical `if` arms it merges, say). Tried
     /// before any idiom is dropped, and only for a tree at an idiomatic level written with a
     /// `#[bhav(..)]` header. A tree not proven with it loses it again, and the steps after
@@ -673,6 +674,9 @@ impl Plan {
         let changed = generated.merged.contains(&id) && self.unmerged.insert(id);
         if changed {
             self.restored.remove(&id);
+            // The arms written one by one are another text, whose own nodes `keep_layout`
+            // may be all that keeps (the tails v2 would share again).
+            self.layout_tried.retain(|&(t, _)| t != id);
         }
         changed
     }

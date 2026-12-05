@@ -414,6 +414,11 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // A tree's `#[param(N)] let` bindings, their `mut` settled, as its parameters.
+    let text = model.positional_params(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.

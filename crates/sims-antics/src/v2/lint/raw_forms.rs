@@ -379,9 +379,9 @@ impl FileLinter<'_> {
         if has_comment(block) || block.contains('#') || block.contains("/*") {
             return;
         }
-        // A body lowering walks more than once (a `const` selector's specializations) meets
-        // the block once per copy; its one source edit is one trial (the first copy's: the
-        // build checks the edit against every copy).
+        // A body lowering walks more than once (an inlined helper's copies) meets the block
+        // once per copy; its one source edit is one trial (the first copy's: the build checks
+        // the edit against every copy).
         if self.layout_trials.iter().any(|t| t.at == span) {
             return;
         }

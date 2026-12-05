@@ -1,4 +1,4 @@
-//! `std` global table, saves, literal comparisons, constant branches and the check cache.
+//! `std` global table, saves, literal comparisons, inline selectors and the check cache.
 
 use super::*;
 
@@ -123,88 +123,79 @@ fn a_match_on_a_literal_goes_raw_with_the_other_literal_comparisons() {
 }
 
 #[test]
-fn const_branch_spellings_rejects_one_line_region_with_trailing_exit() {
+fn inline_selector_spellings_moves_a_chain_into_an_assignment_operand() {
     let src = r#"object "Fable Unit" {
-    guid: 0x7E00_0920;
+    guid: 0x7E36_0001;
 
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) -> bool {
         if temp[0] == 1 {
             temp[1] = 10;
-            return true;
-        } else {
+            temp[2] = 7;
+        } else if temp[0] == 2 {
             temp[1] = 20;
-            return true;
-        }
-    }
-}
-"#;
-    let rewrites = const_branch_spellings(src, &BTreeSet::new());
-    assert!(
-        rewrites.is_empty(),
-        "1-line specialized region + trailing return must not fold: {rewrites:?}"
-    );
-}
-
-#[test]
-fn const_branch_spellings_semantic_builder_methods_avoid_shadowing_outer_const() {
-    let src = r#"object "Fable Stage" {
-    guid: 0x7E00_0921;
-    const TABLE = 1;
-
-    #[bhav(id = 4300, locals = 0)]
-    fn act(&mut self, sim: Sim) {
-        if temp[0] == 1 {
-            Anim::new(1).table(10).events(20).play();
-            temp[1] = 10;
-            Anim::new(1).table(10).events(20).play();
+            temp[2] = 7;
         } else {
-            Anim::new(1).table(30).events(40).play();
             temp[1] = 30;
-            Anim::new(1).table(30).events(40).play();
+            temp[2] = 7;
         }
+        return true;
     }
 }
 "#;
-    let rewrites = const_branch_spellings(src, &BTreeSet::new());
+    let rewrites = inline_selector_spellings(src, &BTreeSet::new());
     assert_eq!(rewrites.len(), 1, "{rewrites:?}");
     let rws: Vec<Rewrite> = rewrites.into_iter().map(|c| c.rewrite).collect();
     let out = apply_rewrites(src, &rws);
-    // Hole 0 `(10, 30)` is used both in `.table(10)` AND positionally `temp[1] = 10`, so it
-    // falls back to `ARM_1_A`; hole 1 `(20, 40)` is unanimously `.events(...)` -> `EVENTS`.
-    assert!(out.contains("const (ARM_1_A, EVENTS) = "), "{out}");
-    assert!(!out.contains("const (TABLE"), "{out}");
+    assert!(
+        out.contains(
+            "temp[1] = if temp[0] == 1 { 10 } else if temp[0] == 2 { 20 } else { 30 };\n        temp[2] = 7;\n        return true;"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("const "), "{out}");
+}
 
-    // Now test unanimous `.table(...)` when `const TABLE` already exists -> gets `TABLE_2`!
-    let src2 = r#"object "Fable Stage 2" {
-    guid: 0x7E00_0922;
-    const TABLE = 1;
+#[test]
+fn inline_selector_spellings_writes_a_match_ending_in_a_wildcard() {
+    let src = r#"object "Fable Match" {
+    guid: 0x7E36_0002;
 
     #[bhav(id = 4300, locals = 0)]
-    fn act(&mut self, sim: Sim) {
-        if temp[0] == 1 {
-            Anim::new(1).table(10).events(20).play();
-            Anim::new(1).table(10).events(20).play();
-        } else {
-            Anim::new(1).table(30).events(40).play();
-            Anim::new(1).table(30).events(40).play();
+    fn f(&mut self) {
+        match temp[0] {
+            0 => {
+                temp[1] = 10;
+            }
+            1 => {
+                temp[1] = 20;
+            }
+            _ => {
+                temp[1] = 30;
+            }
         }
     }
 }
 "#;
-    let rewrites2 = const_branch_spellings(src2, &BTreeSet::new());
-    assert_eq!(rewrites2.len(), 1, "{rewrites2:?}");
-    let rws2: Vec<Rewrite> = rewrites2.into_iter().map(|c| c.rewrite).collect();
-    let out2 = apply_rewrites(src2, &rws2);
-    assert!(out2.contains("const (TABLE_2, EVENTS) = "), "{out2}");
+    let rewrites = inline_selector_spellings(src, &BTreeSet::new());
+    assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+    let rws: Vec<Rewrite> = rewrites.into_iter().map(|c| c.rewrite).collect();
+    let out = apply_rewrites(src, &rws);
+    assert!(
+        out.contains("temp[1] = match temp[0] { 0 => 10, 1 => 20, _ => 30 };"),
+        "{out}"
+    );
+    let orig = compile_source(src);
+    let rewritten = compile_source(&out);
+    assert_eq!(orig.bytes, rewritten.bytes);
 }
 
 #[test]
-fn const_branch_spellings_rejects_hygiene_and_density_hazards() {
+fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
     let cases = [
-        // `if let` is not valid in a const selector.
+        // `if let` binds a name: not a selector.
         r#"object "Fable Bad IfLet" {
-    guid: 0x7E00_0923;
+    guid: 0x7E36_0003;
     #[bhav(id = 4300, locals = 1)]
     fn f(&mut self) {
         if let Some(x) = globals::find_best_object() {
@@ -217,65 +208,90 @@ fn const_branch_spellings_rejects_hygiene_and_density_hazards() {
     }
 }
 "#,
-        // Comment inside arm.
+        // A comment inside an arm.
         r#"object "Fable Comment" {
-    guid: 0x7E00_0924;
+    guid: 0x7E36_0004;
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
             // note
             temp[1] = 10;
-            temp[2] = 20;
         } else {
             // note
+            temp[1] = 30;
+        }
+    }
+}
+"#,
+        // Two holes.
+        r#"object "Fable Two Holes" {
+    guid: 0x7E36_0005;
+    #[bhav(id = 4300, locals = 0)]
+    fn f(&mut self) {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
             temp[1] = 30;
             temp[2] = 40;
         }
     }
 }
 "#,
-        // Top-level `let` in arm.
-        r#"object "Fable Let" {
-    guid: 0x7E00_0925;
-    #[bhav(id = 4300, locals = 1)]
-    fn f(&mut self) {
-        if temp[0] == 1 {
-            let x: i16 = 10;
-            temp[1] = x;
-        } else {
-            let x: i16 = 20;
-            temp[1] = x;
-        }
-    }
-}
-"#,
-        // Too many holes for a 2-line region (3 holes > 2 lines).
-        r#"object "Fable Dense" {
-    guid: 0x7E00_0926;
+        // A hole inside arithmetic is not a whole operand.
+        r#"object "Fable Arith" {
+    guid: 0x7E36_0006;
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
-            temp[1] = 10 + 11;
-            temp[2] = 12;
+            temp[1] = temp[2] + 11;
         } else {
-            temp[1] = 20 + 21;
-            temp[2] = 22;
+            temp[1] = temp[2] + 21;
         }
     }
 }
 "#,
-        // Qualifying `if` inside a multiline `/* ... */` block comment must never be rewritten.
+        // A hole past the first statement.
+        r#"object "Fable Later" {
+    guid: 0x7E36_0007;
+    #[bhav(id = 4300, locals = 0)]
+    fn f(&mut self) {
+        if temp[0] == 1 {
+            temp[2] = 5;
+            temp[1] = 10;
+        } else {
+            temp[2] = 5;
+            temp[1] = 30;
+        }
+    }
+}
+"#,
+        // A `match` with no `_` arm.
+        r#"object "Fable No Wildcard" {
+    guid: 0x7E36_0008;
+    #[bhav(id = 4300, locals = 0)]
+    fn f(&mut self) {
+        match temp[0] {
+            0 => {
+                temp[1] = 10;
+            }
+            1 => {
+                temp[1] = 20;
+            }
+        }
+    }
+}
+"#,
+        // Inside a `/* ... */` block comment.
         r#"object "Fable Block Comment" {
-    guid: 0x7E00_092A;
+    guid: 0x7E36_0009;
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         /*
         if temp[0] == 1 {
             temp[1] = 10;
-            temp[2] = 20;
         } else {
             temp[1] = 30;
-            temp[2] = 40;
         }
         */
         temp[0] = 0;
@@ -284,79 +300,40 @@ fn const_branch_spellings_rejects_hygiene_and_density_hazards() {
 "#,
     ];
     for (idx, src) in cases.iter().enumerate() {
-        let r = const_branch_spellings(src, &BTreeSet::new());
+        let r = inline_selector_spellings(src, &BTreeSet::new());
         assert!(r.is_empty(), "case {idx} should not fold: {r:?}");
     }
 }
 
 #[test]
-fn const_branch_spellings_handles_diverging_else_and_refused_outer_descent() {
-    let src = r#"object "Fable Diverge" {
-    guid: 0x7E00_0927;
-    #[bhav(id = 4300, locals = 0)]
-    fn f(&mut self) -> bool {
-        if temp[0] == 1 {
-            temp[1] = 10;
-            temp[2] = 20;
-            temp[3] = 30;
-            temp[4] = 99;
-        } else if temp[0] == 2 {
-            temp[1] = 40;
-            temp[2] = 50;
-            temp[3] = 60;
-            temp[4] = 99;
-        } else {
-            return false;
-        }
-        return true;
-    }
-}
-"#;
-    let r = const_branch_spellings(src, &BTreeSet::new());
-    assert_eq!(r.len(), 1, "{r:?}");
-    let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
-    let out = apply_rewrites(src, &rws);
-    assert!(
-        out.contains("const (ARM_1_A, ARM_1_B, ARM_1_C) = if temp[0] == 1 {")
-            && out.contains("} else {\n            return false;\n        };"),
-        "{out}"
-    );
-
-    // If an outer `if` is in `refused`, the inner qualifying `if` is still proposed.
+fn inline_selector_spellings_proposes_inner_chains_of_a_chain_that_is_no_selector() {
     let nested = r#"object "Fable Nested" {
-    guid: 0x7E00_0928;
+    guid: 0x7E36_000A;
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
             if temp[1] == 2 {
                 temp[2] = 10;
-                temp[3] = 20;
             } else {
                 temp[2] = 30;
-                temp[3] = 40;
             }
         } else {
             if temp[1] == 2 {
                 temp[2] = 11;
-                temp[3] = 21;
             } else {
                 temp[2] = 31;
-                temp[3] = 41;
             }
         }
     }
 }
 "#;
-    let first = const_branch_spellings(nested, &BTreeSet::new());
-    assert_eq!(first.len(), 1);
-    let mut refused = BTreeSet::new();
-    refused.insert(first[0].key.clone());
-    let second = const_branch_spellings(nested, &refused);
-    assert_eq!(
-        second.len(),
-        2,
-        "both inner ifs should be proposed when outer is refused"
-    );
+    // The outer chain is no selector (its arms start with an `if`); each inner one is.
+    let first = inline_selector_spellings(nested, &BTreeSet::new());
+    assert_eq!(first.len(), 2, "{first:?}");
+    let refused: BTreeSet<_> = [first[0].key.clone()].into();
+    let second = inline_selector_spellings(nested, &refused);
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].key, first[1].key);
 }
 
 #[test]
@@ -366,7 +343,7 @@ fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
     let ok = |slice: &[usize]| slice.iter().all(|&x| x >= 16);
     let mut refused = BTreeSet::new();
     let mut kept_all = Vec::new();
-    for _ in 0..CONST_BRANCH_PASSES {
+    for _ in 0..INLINE_SELECTOR_PASSES {
         let remaining: Vec<usize> = items
             .iter()
             .copied()
@@ -375,7 +352,7 @@ fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
         if remaining.is_empty() {
             break;
         }
-        let (kept, rejected) = keep_joint_tracked(&remaining, &ok, POLISH_CONST_BRANCH_BUILDS);
+        let (kept, rejected) = keep_joint_tracked(&remaining, &ok, POLISH_INLINE_SELECTOR_BUILDS);
         kept_all.extend(kept);
         refused.extend(rejected);
     }
@@ -390,7 +367,7 @@ fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
     // Combination failure: candidate 1 fails when combined with already-kept candidate 0, so
     // pass 1 keeps [0] and must NOT permanently reject [1] while `kept` is non-empty.
     let (kept_comb, rejected_comb) =
-        keep_joint_tracked(&[0usize, 1], &|s| s == [0], POLISH_CONST_BRANCH_BUILDS);
+        keep_joint_tracked(&[0usize, 1], &|s| s == [0], POLISH_INLINE_SELECTOR_BUILDS);
     assert_eq!(kept_comb, vec![0]);
     assert!(
         rejected_comb.is_empty(),
@@ -399,25 +376,21 @@ fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
 }
 
 #[test]
-fn const_branch_spellings_scopes_refusals_by_function_and_occurrence() {
+fn inline_selector_spellings_scopes_refusals_by_function_and_occurrence() {
     let src = r#"object "Fable Scoped Refusal" {
-    guid: 0x7E00_092B;
+    guid: 0x7E36_000B;
 
     #[bhav(id = 4300, locals = 0)]
     fn first(&mut self) {
         if temp[0] == 1 {
             temp[1] = 10;
-            temp[2] = 20;
         } else {
             temp[1] = 30;
-            temp[2] = 40;
         }
         if temp[0] == 1 {
             temp[1] = 10;
-            temp[2] = 20;
         } else {
             temp[1] = 30;
-            temp[2] = 40;
         }
     }
 
@@ -425,136 +398,64 @@ fn const_branch_spellings_scopes_refusals_by_function_and_occurrence() {
     fn second(&mut self) {
         if temp[0] == 1 {
             temp[1] = 10;
-            temp[2] = 20;
         } else {
             temp[1] = 30;
-            temp[2] = 40;
         }
     }
 }
 "#;
-    let all = const_branch_spellings(src, &BTreeSet::new());
+    let all = inline_selector_spellings(src, &BTreeSet::new());
     assert_eq!(all.len(), 3, "{all:?}");
-    // All three keys must be distinct even though their snippet texts are byte-identical.
+    // All three keys are distinct even though their snippet texts are byte-identical.
     let keys: BTreeSet<_> = all.iter().map(|c| c.key.clone()).collect();
     assert_eq!(keys.len(), 3);
-    // Refusing only the first occurrence in `first()` leaves the second occurrence in `first()`
-    // and the occurrence in `second()` untouched.
     let mut refused = BTreeSet::new();
     refused.insert(all[0].key.clone());
-    let after = const_branch_spellings(src, &refused);
+    let after = inline_selector_spellings(src, &refused);
     assert_eq!(after.len(), 2, "{after:?}");
     assert_eq!(after[0].key, all[1].key);
     assert_eq!(after[1].key, all[2].key);
 }
 
 #[test]
-fn const_branch_spellings_keeps_profitable_subset_when_third_arm_blows_hole_cap() {
-    let src = r#"object "Fable Match Subset" {
-    guid: 0x7E00_0929;
+fn an_assignment_of_an_inline_selector_to_a_simple_cell_stores_once_per_arm() {
+    // `self.n = if c { 1 } else { 3 };` (an `i16` object attribute, plain literal arms)
+    // builds what the branches build: a store per arm and no scratch word, as a block
+    // `const` copied per arm did before v2.36. Other places keep the `__ifv` scratch local.
+    let inline = r#"object "Fable Store" {
+    guid: 0x7E36_000C;
+    #[slot(0)] state n: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn dispatch(&mut self) -> bool {
-        match temp[0] {
-            0 => {
-                temp[1] += 1;
-                temp[1] += 1;
-                temp[1] += 1;
-                temp[1] += 1;
-                return true;
-            }
-            1 => {
-                temp[2] += 3;
-                temp[2] += 3;
-                temp[2] += 3;
-                temp[2] += 3;
-                return true;
-            }
-            _ => {
-                temp[4] += 4;
-                temp[5] += 5;
-                temp[6] += 6;
-                temp[7] += 7;
-                return true;
-            }
-        }
+    fn f(&mut self) {
+        self.n = if temp[0] == 0 { 1 } else { 3 };
+        self.n += match temp[1] { 2 => 5, _ => 6 };
     }
 }
 "#;
-    let r = const_branch_spellings(src, &BTreeSet::new());
-    assert_eq!(r.len(), 1, "{r:?}");
-    let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
-    let out = apply_rewrites(src, &rws);
-    assert!(
-        out.contains("const (ARM_1_A, ARM_1_B) = match temp[0] {")
-            && out.contains("0 => (1, 1),")
-            && out.contains("1 => (2, 3),")
-            && out.contains("_ => {"),
-        "{out}"
-    );
-    // Must compile to identical bytes as `src`.
-    let orig = compile_source(src);
-    let rewritten = compile_source(&out);
-    assert_eq!(orig.bytes, rewritten.bytes);
-}
-
-#[test]
-fn const_branch_spellings_ranks_all_diverging_partitions_by_rendered_line_savings() {
-    // Five diverging match arms: three 2-line arms (saves 7 lines) vs two 8-line arms
-    // (saves 10 lines). Ranking by rendered line savings must pick the two 8-line arms.
-    let src = r#"object "Fable Match Savings" {
-    guid: 0x7E00_092C;
+    let branches = r#"object "Fable Store" {
+    guid: 0x7E36_000C;
+    #[slot(0)] state n: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn dispatch(&mut self) -> bool {
-        match temp[0] {
-            0 => {
-                temp[1] = 10;
-                return true;
-            }
-            1 => {
-                temp[1] = 20;
-                return true;
-            }
+    fn f(&mut self) {
+        if temp[0] == 0 {
+            self.n = 1;
+        } else {
+            self.n = 3;
+        }
+        match temp[1] {
             2 => {
-                temp[1] = 30;
-                return true;
-            }
-            3 => {
-                temp[2] = 100;
-                temp[3] = 100;
-                temp[4] = 100;
-                temp[5] = 100;
-                temp[6] = 100;
-                temp[2] += 1;
-                temp[7] = 100;
-                return true;
+                self.n += 5;
             }
             _ => {
-                temp[2] = 200;
-                temp[3] = 200;
-                temp[4] = 200;
-                temp[5] = 200;
-                temp[6] = 200;
-                temp[2] += 1;
-                temp[7] = 200;
-                return true;
+                self.n += 6;
             }
         }
     }
 }
 "#;
-    let r = const_branch_spellings(src, &BTreeSet::new());
-    assert_eq!(r.len(), 1, "{r:?}");
-    let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
-    let out = apply_rewrites(src, &rws);
-    assert!(
-        out.contains("3 => 100,") && out.contains("_ => 200,"),
-        "expected the two 8-line arms (saving 10 lines) to beat the three 2-line arms (saving 7):\n{out}"
-    );
-    let orig = compile_source(src);
-    let rewritten = compile_source(&out);
-    assert_eq!(orig.bytes, rewritten.bytes);
+    assert_eq!(compile_source(inline).bytes, compile_source(branches).bytes);
 }
 
 #[test]

@@ -539,7 +539,7 @@ enum Frame {
     Group,
     /// `( ... )` / `[ ... ]` laid out vertically.
     BrokenGroup,
-    /// `{ value }`: an arm of a one-line `const NAME = if .. { a } else { b };`.
+    /// `{ value }`: an arm of a one-line `if .. { a } else { b }` value.
     InlineBlock,
 }
 
@@ -695,34 +695,40 @@ fn analyze(toks: &[Tok]) -> Analysis {
         frame[o] = Some(kind);
         frame[c] = Some(kind);
     }
-    // One-line `const NAME = if c { a } else { b };` bindings stay on one line: written
-    // on one line, no comment inside, and each arm one value (no `;`, no inner `{`).
+    // A one-line `if c { a } else { b }` value stays on one line (a `match` always breaks,
+    // as in Rust): in a value position (after `=` or a compound assignment, `(`, `,` or `return`),
+    // written on one line, no comment inside, and each arm one value (no `;`, no inner `{`).
     for i in 0..n {
-        if !(toks[i].class == Class::Ident && text(i) == "const") {
+        if !(toks[i].class == Class::Ident && text(i) == "if") || i == 0 {
             continue;
         }
-        let Some(eq) = (i + 1..n).find(|&k| {
-            is_punct(k, "=") || is_punct(k, ";") || is_punct(k, "{") || is_punct(k, "}")
-        }) else {
-            continue;
-        };
-        if !is_punct(eq, "=") || !(toks.get(eq + 1).is_some_and(|t| t.text == "if")) {
+        let p = i - 1;
+        let value_position = (toks[p].class == Class::Punct
+            && matches!(
+                text(p),
+                "=" | "+=" | "-=" | "*=" | "|=" | "&=" | "^=" | "(" | ","
+            ))
+            || (toks[p].class == Class::Ident && text(p) == "return");
+        if !value_position {
             continue;
         }
-        // The statement's `;`, outside every bracket.
+        let eq = p;
+        // The end of the value: the statement's `;`, or the `,` / closer that ends the
+        // argument, outside every bracket the value opens.
         let mut depth = 0usize;
         let mut end = None;
-        for (k, tok) in toks.iter().enumerate().take(n).skip(eq + 1) {
+        for (k, tok) in toks.iter().enumerate().take(n).skip(i) {
             if tok.class == Class::Punct {
                 match text(k) {
                     "{" | "(" | "[" => depth += 1,
                     "}" | ")" | "]" => {
                         if depth == 0 {
+                            end = Some(k);
                             break;
                         }
                         depth -= 1;
                     }
-                    ";" if depth == 0 => {
+                    ";" | "," if depth == 0 => {
                         end = Some(k);
                         break;
                     }
@@ -733,7 +739,7 @@ fn analyze(toks: &[Tok]) -> Analysis {
         let Some(end) = end else {
             continue;
         };
-        let one_line = (i + 1..=end)
+        let one_line = (i..=end)
             .all(|k| toks[k].newlines_before == 0 && toks[k].leading.is_empty())
             && toks[end].class == Class::Punct;
         let braces: Vec<usize> = (eq + 1..end)
@@ -1123,7 +1129,7 @@ impl<'a> Printer<'a> {
             return Sep::Newline;
         }
 
-        // One-line `const` arms: `{ a }`.
+        // One-line `if` value arms: `{ a }`.
         if p_punct && pt == "{" && self.frame(p) == Some(Frame::InlineBlock) {
             return Sep::Space;
         }
@@ -1131,7 +1137,7 @@ impl<'a> Printer<'a> {
             return Sep::Space;
         }
         if p_punct && pt == "}" && self.frame(p) == Some(Frame::InlineBlock) {
-            return if n_punct && nt == ";" {
+            return if n_punct && matches!(nt, ";" | "," | ")" | "]" | "." | "?") {
                 Sep::None
             } else {
                 Sep::Space

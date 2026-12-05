@@ -89,7 +89,7 @@ impl FileLinter<'_> {
         let V2Expr::Int(n_at, n) = index.as_ref() else {
             return;
         };
-        // A literal, not a constant (a specialized `const` may stand for several cells).
+        // A literal, not a constant (a `const` parameter may stand for several cells).
         if !self
             .text_at(*n_at)
             .starts_with(|c: char| c.is_ascii_digit())
@@ -440,7 +440,7 @@ impl FileLinter<'_> {
     }
 
     /// `shadowed_const`, and `unused_decl` for block `const` bindings (which parsing
-    /// specializes away, so they are found in the tokens).
+    /// substitutes away, so they are found in the tokens).
     pub(super) fn const_scopes(&mut self, file: &V2File, tokens: &[crate::v2::lexer::Token]) {
         let member_consts = |members: &[ObjectMember]| -> Vec<(String, Span)> {
             members
@@ -579,18 +579,12 @@ impl FileLinter<'_> {
                         }
                     }
                 }
-                if !b.param && !b.diverges && !self.const_used(name, true) {
+                if !b.param && !self.const_used(name, true) {
                     self.emit(
                         UNUSED_DECL,
                         at,
                         format!("block constant `{name}` is never used"),
-                        Some(if b.names.len() > 1 {
-                            "write `_` in its place".to_owned()
-                        } else if b.calls {
-                            "remove it, keeping as statements any calls in its value that have effects".to_owned()
-                        } else {
-                            "remove it".to_owned()
-                        }),
+                        Some("remove it".to_owned()),
                         None,
                         None,
                     );

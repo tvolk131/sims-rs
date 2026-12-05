@@ -39,6 +39,7 @@ mod air_frames;
 mod air_text;
 mod anim_events;
 mod ast_walk;
+pub(crate) use ast_walk::{flipped as flipped_comparison, print_expr as print_lint_expr};
 mod body_facts;
 mod builder_args;
 mod collapsible;
@@ -62,7 +63,9 @@ mod linter;
 mod manual_while;
 mod mut_bindings;
 use manual_while::negate_test;
+mod match_chain;
 mod never_loop;
+mod positional_params;
 mod prefer;
 mod prefer_std;
 mod random_value;
@@ -102,21 +105,21 @@ pub(crate) use definite_init::{check_stmts_definite_init, first_unassigned_read}
 use directives::{Directives, stale_allows, unsuppressible_note};
 use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
-    lint_v2_ast_only, lint_v2_engine_fields, lint_v2_late_gated, lint_v2_never_loops,
-    lint_v2_no_byte_trials, lint_v2_random_values, lint_v2_range_loops, lint_v2_raw_local_blocks,
-    lint_v2_spellings,
+    lint_v2_ast_only, lint_v2_engine_fields, lint_v2_late_gated, lint_v2_match_chains,
+    lint_v2_never_loops, lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_random_values,
+    lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings,
 };
 pub use entry::{lint_v2_behavioral_idioms, lint_v2_paths, lint_v2_sources, pack_dir_of};
 use fields::{
-    ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS, SIM_GROUP_WORDS, SIM_WORDS,
-    TypedField, hex_guid, may_fold, one_or_two_tests, reads_ident, runs_a_quiet_node, stmt_span,
-    writes_arg,
+    DEFINITION_WORDS, ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
+    SIM_GROUP_WORDS, SIM_WORDS, TypedField, hex_guid, may_fold, one_or_two_tests, reads_ident,
+    runs_a_quiet_node, stmt_span, writes_arg,
 };
 use file_scope::{
     BodyScope, body_scope, cell_text_is, file_callables, file_callables_with, file_consts,
-    file_enums, file_extern_mods, file_has_foreign_uses, file_inline_helpers, file_slot_names,
-    file_states, file_std_rel_column, file_std_rel_try, file_sure_callables, foreign_template,
-    resolve_imported_template_name,
+    file_enum_value_heads, file_enums, file_extern_mods, file_has_foreign_uses,
+    file_inline_helpers, file_slot_names, file_states, file_std_rel_column, file_std_rel_try,
+    file_sure_callables, foreign_template, resolve_imported_template_name,
 };
 pub(crate) use fixes::find_negated_comparison_edit;
 use fixes::insert_imports_dedup;
@@ -286,6 +289,7 @@ pub const NEGATED_COMPARISON: &str = "negated_comparison";
 pub const MANUAL_WHILE: &str = "manual_while";
 pub const NEVER_LOOP: &str = "never_loop";
 pub const UNREAD_ANIM_EVENT: &str = "unread_anim_event";
+pub const PREFER_POSITIONAL_PARAM: &str = "prefer_positional_param";
 pub const MISSING_MUT: &str = "missing_mut";
 pub const NEEDLESS_MUT: &str = "needless_mut";
 pub const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
@@ -519,6 +523,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "a `while` (or `loop`) whose body always leaves it, instead of `if` (or the body)",
     ),
     warn(
+        PREFER_POSITIONAL_PARAM,
+        "`#[param(N)] let x: T;` at a tree's top instead of its positional parameter `x: T`",
+    ),
+    warn(
         UNREAD_ANIM_EVENT,
         "`let ev: i16;` only an `Anim` writes events to, instead of `.ignore_events()`",
     ),
@@ -704,6 +712,8 @@ struct FileLinter<'a> {
     std_rel_column: bool,
     /// Enums this file can name (see `file_enums`).
     enums: BTreeMap<String, Option<Vec<String>>>,
+    /// The enums a path value surely names in every body ([`file_enum_value_heads`]).
+    enum_value_heads: BTreeSet<String>,
     /// The file's object states by name, with their type (`None` when two disagree).
     states: BTreeMap<String, Option<StateType>>,
     /// What the linted object's body declares, with its template's (`None` outside an
@@ -715,6 +725,9 @@ struct FileLinter<'a> {
     /// Compiler-resolved owning-object `self.attr[idx]` / object-tree `me.attr[idx]` slot
     /// numbers for each expanded object in this file, by object name.
     self_attr_indices: BTreeMap<String, BTreeSet<i64>>,
+    /// The `!(a op b)` tests lowering found quiet, by `(line, column, comparison)`
+    /// (`ExpandedV2Object::quiet_negations`): empty when the file is not lowered.
+    quiet_negations: BTreeSet<(usize, usize, String)>,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
@@ -853,7 +866,7 @@ struct FileLinter<'a> {
     /// parameters). Parsing substitutes a block constant for its name, so a spelling rooted
     /// at one would read the constant.
     const_names: BTreeSet<String>,
-    /// The names a block `const` (an `if` / `match` selector) or a `const` parameter binds
+    /// The names a block `const` or a `const` parameter binds
     /// anywhere in the file: in its scope such a name is not the file's or object's constant.
     block_const_names: BTreeSet<String>,
     /// The file and object constants the body being linted sees by name, with their values

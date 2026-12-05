@@ -147,16 +147,6 @@ fn raw_names_from_other_modules_are_no_syntax_error_but_bad_syntax_is() {
 }
 
 #[test]
-fn a_block_const_that_returns_is_control_flow_not_an_unused_constant() {
-    none(
-        &tree(
-            "        const GATE = if self.level == 1 { return; } else { 1 };\n        self.level = 2;",
-        ),
-        "unused_decl",
-    );
-}
-
-#[test]
 fn duplicate_std_global_help_names_the_std_parameters() {
     let source = format!(
         "extern mod globals {{\n    #[id(280)] fn wait_ticks(count: i16) -> Result;\n}}\n{}",
@@ -298,19 +288,22 @@ fn raw_syntax_reports_what_check_rejects() {
 fn an_entry_named_like_a_keyword_is_no_control_flow() {
     let source = format!(
         "#[bcon]\nextern mod Tune {{ #[addr(16521)] const break: i16; }}\n{}",
-        init("const UNUSED = if temp[0] == 1 { Tune.break } else { 1 }; temp[1] = 2;")
+        init("const UNUSED = Tune.break; temp[1] = 2;")
     );
     one(&source, "unused_decl");
 }
 
 #[test]
-fn an_unused_binding_with_calls_keeps_them() {
+fn an_unused_binding_with_calls_can_keep_them_by_name() {
     let source = format!(
         "#[inline]\nfn noisy() -> bool {{\n    self.data[0] = 1;\n    return true;\n}}\n{}",
-        init("const UNUSED = if noisy() { 1 } else { 2 }; temp[0] = 1;")
+        init("let unused = if noisy() { 1 } else { 2 }; temp[0] = 1;")
     );
     let d = one(&source, "unused_decl");
-    assert!(d.help.as_deref().unwrap_or("").contains("keeping"), "{d:?}");
+    assert!(
+        d.help.as_deref().unwrap_or("").contains("`_unused`"),
+        "{d:?}"
+    );
 }
 
 // --- review round 3 regressions ------------------------------------------------------------------
@@ -345,14 +338,13 @@ fn a_raw_constant_after_a_closed_air_comment_is_used() {
 }
 
 #[test]
-fn unused_binding_help_keeps_tuples_and_method_calls() {
-    let tuple =
-        init("const (USED, UNUSED) = if temp[0] == 1 { (1, 2) } else { (3, 4) }; temp[1] = USED;");
-    let d = one(&tuple, "unused_decl");
-    assert_eq!(d.help.as_deref(), Some("write `_` in its place"));
-    let method = "object \"Probe\" { guid: 1; #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) { const UNUSED = if sim.debit_funds(1) { 1 } else { 2 }; temp[0] = 1; } }\n";
+fn unused_binding_help_keeps_method_calls() {
+    let method = "object \"Probe\" { guid: 1; #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) { let unused = if sim.debit_funds(1) { 1 } else { 2 }; temp[0] = 1; } }\n";
     let d = one(method, "unused_decl");
-    assert!(d.help.as_deref().unwrap_or("").contains("keeping"), "{d:?}");
+    assert!(
+        d.help.as_deref().unwrap_or("").contains("`_unused`"),
+        "{d:?}"
+    );
 }
 
 #[test]

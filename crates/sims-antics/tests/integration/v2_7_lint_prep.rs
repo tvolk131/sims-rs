@@ -174,7 +174,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     let raw = "raw { set_to_next(guid, guid: 0x7E000801, dest: local[0]); }";
     // A block `const` of the file may shadow `GUID_7E000801`: the next name of the value.
     let source = tree_with(
-        "    const GUID_7E000801 = 0x7E00_0801;\n    const OTHER = 0x7E00_0801;\n    #[bhav] fn chooser(&mut self) {\n        const GUID_7E000801 = if temp[1] > 0 { 0x7E00_0802 } else { 0x7E00_0803 };\n        self.n = 1;\n    }\n",
+        "    const GUID_7E000801 = 0x7E00_0801;\n    const OTHER = 0x7E00_0801;\n    #[bhav] fn chooser(&mut self) {\n        const GUID_7E000801 = 0x7E00_0802;\n        self.n = 1;\n    }\n",
         &format!("        {raw}"),
     );
     stands(&source, raw, "SetToNext::guid(OTHER).step(&mut local[0]);");
@@ -216,7 +216,7 @@ fn set_to_next_skips_a_constant_name_v2_reads_otherwise() {
 const OBJECT_CELLS: &[(&str, &str)] = &[
     ("local[0] := my.attr[1]", "local[0] = self.attr[1];"),
     ("my.attr[1] := local[0]", "self.attr[1] = local[0];"),
-    ("local[0] += my.data[3]", "local[0] += self.data[3];"),
+    ("local[0] += my.data[6]", "local[0] += self.data[6];"),
     // A typed name where `untyped_engine_field` asks for one.
     ("local[0] := my.data[0]", "local[0] = self.graphic;"),
     ("my.data[15] := local[0]", "self.broken = local[0];"),
@@ -226,7 +226,7 @@ const OBJECT_CELLS: &[(&str, &str)] = &[
     ("local[0] := global[2]", "local[0] = global[2];"),
     ("global[2] := local[0]", "global[2] = local[0];"),
     ("local[0] := stack.attr[2]", "local[0] = stack_obj.attr[2];"),
-    ("stack.data[3] := local[1]", "stack_obj.data[3] = local[1];"),
+    ("stack.data[6] := local[1]", "stack_obj.data[6] = local[1];"),
     (
         "local[0] flag_set stack.data[5]",
         "local[0].set_bit(stack_obj.data[5]);",
@@ -246,7 +246,7 @@ fn local_lines_with_object_cells_stand_on_a_build() {
 fn a_sim_s_cells_take_the_sim_s_name() {
     for (line, native) in [
         ("local[0] := my.attr[1]", "local[0] = sim.attr[1];"),
-        ("local[0] := my.data[3]", "local[0] = sim.data[3];"),
+        ("local[0] := my.data[6]", "local[0] = sim.data[6];"),
         (
             "local[0] := stack.person[2]",
             "local[0] = stack_obj.person[2];",
@@ -420,31 +420,6 @@ fn local_blocks_of_one_object_stand_one_round_each_then_on_the_budget() {
         assert_eq!(iff(&alone), original, "{alone}");
     }
     none(&source, "stale_lint_allow");
-}
-
-#[test]
-fn a_block_lowering_meets_once_per_copy_takes_one_trial() {
-    // A `const` selector of 17 arms lowers the body once per arm: the raw block between it
-    // and its use is met 17 times, but is one source edit, so one trial, and the other
-    // tree's block is still tried.
-    let arms: Vec<String> = (0..16).map(|k| format!("{k} => {k}")).collect();
-    let first = "raw { local[0] := global[2]; }";
-    let second = "raw { local[0] := 42; }";
-    let source = obj(&format!(
-        "    #[bhav(keep_layout)] fn copies(&mut self) {{\n        const PICK = match temp[0] {{ {}, _ => 16 }};\n        {first}\n        self.n = PICK;\n    }}\n    #[bhav] fn other(&mut self) {{\n        {second}\n    }}",
-        arms.join(", ")
-    ));
-    let original = iff(&source);
-    let found = of(&source, RULE);
-    assert_eq!(found.len(), 2, "{source}\n{found:#?}");
-    for (raw, native) in [(first, "local[0] = global[2];"), (second, "local[0] = 42;")] {
-        let d = found
-            .iter()
-            .find(|d| (d.line, d.column) == position(&source, raw))
-            .unwrap_or_else(|| panic!("{raw}: {found:#?}"));
-        assert_eq!(written(d), native);
-        assert_eq!(iff(&source.replacen(raw, native, 1)), original);
-    }
 }
 
 #[test]

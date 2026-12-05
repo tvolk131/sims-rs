@@ -245,9 +245,8 @@ pub(super) fn branch_line_units(line: &str) -> Option<Vec<BranchUnit>> {
     Some(out)
 }
 
-/// File-wide identifier and parsed-statement inventory for [`const_branch_spellings`].
+/// File-wide identifier and parsed-statement inventory for [`inline_selector_spellings`].
 pub(super) struct BranchSymbols {
-    used_idents: BTreeSet<String>,
     declared_consts: BTreeSet<String>,
     declared_locals: BTreeSet<String>,
     /// `#[slot(N)] state name` slots whose field `name` is never referenced as `.name` in the
@@ -267,30 +266,13 @@ impl BranchSymbols {
 
         let ast = parse_v2_file(text).ok()?;
         let tokens = tokenize(text).ok()?;
-        let mut used_idents = BTreeSet::new();
         let mut field_uses = BTreeSet::new();
         for (i, t) in tokens.iter().enumerate() {
-            match &t.kind {
-                TokenKind::Ident(n) => {
-                    if i > 0 && tokens[i - 1].kind == TokenKind::Dot {
-                        field_uses.insert(n.clone());
-                    }
-                    used_idents.insert(n.clone());
-                }
-                TokenKind::RawBlock(code) => {
-                    let mut w = String::new();
-                    for ch in code.chars() {
-                        if ch.is_ascii_alphanumeric() || ch == '_' {
-                            w.push(ch);
-                        } else if !w.is_empty() {
-                            used_idents.insert(std::mem::take(&mut w));
-                        }
-                    }
-                    if !w.is_empty() {
-                        used_idents.insert(w);
-                    }
-                }
-                _ => {}
+            if let TokenKind::Ident(n) = &t.kind
+                && i > 0
+                && tokens[i - 1].kind == TokenKind::Dot
+            {
+                field_uses.insert(n.clone());
             }
         }
 
@@ -493,7 +475,6 @@ impl BranchSymbols {
         }
 
         Some(Self {
-            used_idents,
             declared_consts,
             declared_locals,
             unreferenced_state_slots,
@@ -553,89 +534,4 @@ impl BranchSymbols {
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
                 && name.chars().any(|c| c.is_ascii_uppercase()))
     }
-
-    pub(super) fn alloc_names(
-        &mut self,
-        arg_keys: &[Option<String>],
-        arm_counter: &mut usize,
-    ) -> Vec<String> {
-        const SKIP_KEYS: &[&str] = &[
-            "local", "param", "temp", "attr", "self", "true", "false", "else", "loop", "type",
-            "match", "const", "break", "while", "defer", "return", "error", "world", "sim",
-        ];
-        let mut names = vec![String::new(); arg_keys.len()];
-        let mut needs_fallback = Vec::new();
-        for (idx, key) in arg_keys.iter().enumerate() {
-            if let Some(k) = key
-                && k.len() >= 3
-                && !SKIP_KEYS.contains(&k.as_str())
-                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                let base = k.to_ascii_uppercase();
-                let mut cand = base.clone();
-                let mut suffix = 2usize;
-                while self.used_idents.contains(&cand) {
-                    cand = format!("{base}_{suffix}");
-                    suffix += 1;
-                }
-                self.used_idents.insert(cand.clone());
-                names[idx] = cand;
-            } else {
-                needs_fallback.push(idx);
-            }
-        }
-        if !needs_fallback.is_empty() {
-            loop {
-                *arm_counter += 1;
-                let c = *arm_counter;
-                let cands: Vec<String> = if needs_fallback.len() == 1 && arg_keys.len() == 1 {
-                    vec![format!("ARM_{c}")]
-                } else {
-                    (0..needs_fallback.len())
-                        .map(|n| format!("ARM_{c}_{}", (b'A' + n as u8) as char))
-                        .collect()
-                };
-                if cands.iter().all(|n| !self.used_idents.contains(n)) {
-                    for (idx, name) in needs_fallback.into_iter().zip(cands) {
-                        self.used_idents.insert(name.clone());
-                        names[idx] = name;
-                    }
-                    break;
-                }
-            }
-        }
-        names
-    }
-}
-
-/// Whether `rel_lines` (0-based relative indentation) unconditionally diverges at its end,
-/// matching [`crate::v2::specialize::diverges`], and contains no comments or attributes.
-pub(super) fn is_diverging_branch_body(rel_lines: &[String]) -> bool {
-    let Some(last) = rel_lines.iter().rev().find(|l| !l.trim().is_empty()) else {
-        return false;
-    };
-    if rel_lines
-        .iter()
-        .any(|l| slice_has_comment(l) || l.trim_start().starts_with("#["))
-    {
-        return false;
-    }
-    if last.starts_with(' ') {
-        return false;
-    }
-    is_bare_exit_stmt(last.trim())
-}
-
-/// Whether a single statement (with or without trailing `;`) is a bare control-flow exit
-/// accepted by [`crate::v2::specialize::diverges`] and `parse_bare_exit`.
-pub(super) fn is_bare_exit_stmt(stmt: &str) -> bool {
-    let s = stmt.strip_suffix(';').unwrap_or(stmt).trim();
-    !s.contains(';')
-        && (s == "return"
-            || s.starts_with("return ")
-            || s == "break"
-            || s.starts_with("break '")
-            || s == "continue"
-            || s.starts_with("continue '")
-            || s == "panic!()")
 }

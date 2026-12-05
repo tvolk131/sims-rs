@@ -10,9 +10,9 @@ fn a_block_const_shadowing_an_outer_const_is_flagged() {
         "const STYLE = 13;\n{}",
         obj(
             "    const PICK = 2;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
-             const STYLE = if self.level == 1 { 4 } else { 5 };\n        \
-             const (PICK, OTHER) = match self.mode { Mode::Off => (1, 2), _ => (3, 4) };\n        \
-             self.level = STYLE + PICK + OTHER;\n    }"
+             const STYLE = 4;\n        \
+             const PICK: i16 = 1;\n        \
+             self.level = STYLE + PICK;\n    }"
         )
     );
     let found = of(&source, "shadowed_const");
@@ -28,7 +28,7 @@ fn a_block_const_shadowing_an_outer_const_is_flagged() {
     );
     assert!(found.iter().all(|d| d.severity == Severity::Warning));
     let style = found.iter().find(|d| d.message.contains("STYLE")).unwrap();
-    assert_eq!(style.line, line_of(&source, "const STYLE = if"));
+    assert_eq!(style.line, line_of(&source, "const STYLE = 4"));
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn distinct_names_do_not_shadow() {
         "const STYLE = 13;\n{}",
         obj(
             "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
-             const PICK = if self.level == 1 { STYLE } else { 5 };\n        self.level = PICK;\n    }"
+             const PICK = STYLE;\n        self.level = PICK;\n    }"
         )
     );
     none(&source, "shadowed_const");
@@ -74,7 +74,7 @@ fn unused_file_object_and_block_consts_are_flagged() {
         "const HOUR = 0;\nconst USED_TOP = 1;\n{}",
         obj(
             "    const SPARE = 4;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
-             const UNREAD = if self.level == 1 { 4 } else { 5 };\n        \
+             const UNREAD = 4;\n        \
              self.level = USED_TOP;\n        raw { temp[0] := global[0]; }\n    }"
         )
     );
@@ -200,7 +200,7 @@ fn indexed_cells_with_typed_names_are_flagged() {
 fn indexed_cells_without_a_drop_in_name_are_not_flagged() {
     for body in [
         // No typed name.
-        "        self.level = global[2] + self.data[3] + self.attr[0];",
+        "        self.level = global[2] + self.data[6] + self.attr[0];",
         // Already typed.
         "        self.level = world.hour + self.room;",
         // A read-only name is not assigned.

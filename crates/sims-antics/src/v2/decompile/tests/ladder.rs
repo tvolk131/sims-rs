@@ -477,7 +477,7 @@ fn node_order_puts_the_lower_branch_first() {
     }
 }"#,
     );
-    has(&lifted, &["temp[0] = if !self.ready() {\n            2"]);
+    has(&lifted, &["temp[0] = if !self.ready() { 2 } else { 3 };"]);
 }
 
 #[test]

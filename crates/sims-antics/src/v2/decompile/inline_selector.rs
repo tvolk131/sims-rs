@@ -1,25 +1,20 @@
-//! Anti-unifying branch bodies and the constant-branch spellings.
+//! Anti-unifying branch bodies into one body with an inline `if` / `match` operand.
 
 use super::*;
 
 struct AntiUnified {
     unique_values: Vec<Vec<String>>,
-    arg_keys: Vec<Option<String>>,
     occurrences: Vec<(usize, std::ops::Range<usize>, usize)>,
 }
 
 /// Anti-unifies `bodies` (each 0-based relative lines, all the same length) into a shared
-/// template with 1..=[`MAX_CONST_BRANCH_HOLES`] compile-time constant holes.
+/// template with 1..=[`MAX_ANTI_UNIFY_HOLES`] compile-time constant holes.
 fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiUnified> {
     if bodies.len() < 2 {
         return None;
     }
     let line_count = bodies[0].len();
-    if line_count < 2 || bodies.iter().any(|b| b.len() != line_count) {
-        return None;
-    }
-    let non_empty_lines = bodies[0].iter().filter(|l| !l.trim().is_empty()).count();
-    if non_empty_lines < 2 {
+    if line_count == 0 || bodies.iter().any(|b| b.len() != line_count) {
         return None;
     }
 
@@ -50,7 +45,6 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
     }
 
     let mut unique_values: Vec<Vec<String>> = Vec::new();
-    let mut arg_keys: Vec<Option<String>> = Vec::new();
     let mut occurrences: Vec<(usize, std::ops::Range<usize>, usize)> = Vec::new();
 
     for li in 0..line_count {
@@ -163,39 +157,19 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
                 return None;
             }
 
-            let next = arm0_units.get(ui + 1).map(|u| &arm0_line[u.range.clone()]);
-            let key = if prev == Some("(")
-                && next == Some(")")
-                && ui >= 3
-                && &arm0_line[arm0_units[ui - 3].range.clone()] == "."
-                && matches!(
-                    arm0_units[ui - 2].kind,
-                    BranchUnitKind::Const(BranchConstKind::Ident)
-                ) {
-                Some(arm0_line[arm0_units[ui - 2].range.clone()].to_owned())
-            } else {
-                None
-            };
-
             let owned_vals: Vec<String> = vals.into_iter().map(str::to_owned).collect();
             let hole_idx = if let Some(pos) = unique_values.iter().position(|v| *v == owned_vals) {
-                if arg_keys[pos] != key {
-                    arg_keys[pos] = None;
-                }
                 pos
             } else {
-                let pos = unique_values.len();
                 unique_values.push(owned_vals);
-                arg_keys.push(key);
-                pos
+                unique_values.len() - 1
             };
             occurrences.push((li, arm0_units[ui].range.clone(), hole_idx));
         }
     }
 
-    // Measure the actual specialized region (up to the end of the last top-level statement
-    // mentioning a hole): trailing hole-free statements like `break;` or `return true;` sit
-    // after the specialized `if`/`match` and do not make a 1-line assignment worth folding.
+    // Measure the region that names a hole (up to the end of the last top-level statement
+    // mentioning one), which caps how many holes the arms may differ in.
     let last_hole_line = occurrences.iter().map(|(li, ..)| *li).max()?;
     let region_end_line = (last_hole_line + 1..line_count)
         .find(|&li| {
@@ -207,173 +181,107 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
         .iter()
         .filter(|l| !l.trim().is_empty())
         .count();
-    let max_holes = region_non_empty_lines.min(MAX_CONST_BRANCH_HOLES);
-    if region_non_empty_lines < 2 || unique_values.is_empty() || unique_values.len() > max_holes {
+    let max_holes = region_non_empty_lines.min(MAX_ANTI_UNIFY_HOLES);
+    if region_non_empty_lines == 0 || unique_values.is_empty() || unique_values.len() > max_holes {
         return None;
     }
 
     Some(AntiUnified {
         unique_values,
-        arg_keys,
         occurrences,
     })
-}
-
-/// Partition `arm_bodies` into `(yielding_indices, AntiUnified)` where `yielding_indices` has
-/// at least 2 isomorphic arms and every arm outside `yielding_indices` unconditionally diverges.
-fn partition_branch_arms(
-    arm_bodies: &[Vec<String>],
-    syms: &BranchSymbols,
-    is_match: bool,
-) -> Option<(Vec<usize>, AntiUnified)> {
-    let all_refs: Vec<&[String]> = arm_bodies.iter().map(Vec::as_slice).collect();
-    if let Some(au) = anti_unify_bodies(&all_refs, syms) {
-        return Some(((0..arm_bodies.len()).collect(), au));
-    }
-
-    let diverging: Vec<bool> = arm_bodies
-        .iter()
-        .map(|b| is_diverging_branch_body(b))
-        .collect();
-    let must_yield: Vec<usize> = (0..arm_bodies.len()).filter(|&i| !diverging[i]).collect();
-
-    // Helper: check whether adding `cand` keeps the whole group structurally anti-unifiable
-    // (or identical if all members so far are identical).
-    let group_valid = |indices: &[usize]| -> Option<Option<AntiUnified>> {
-        if indices.len() < 2 {
-            return Some(None);
-        }
-        if indices[1..]
-            .iter()
-            .all(|&i| arm_bodies[i] == arm_bodies[indices[0]])
-        {
-            return Some(None);
-        }
-        let refs: Vec<&[String]> = indices.iter().map(|&i| arm_bodies[i].as_slice()).collect();
-        anti_unify_bodies(&refs, syms).map(Some)
-    };
-
-    if !must_yield.is_empty() {
-        let target_len = arm_bodies[must_yield[0]].len();
-        if target_len < 2
-            || must_yield
-                .iter()
-                .any(|&i| arm_bodies[i].len() != target_len)
-        {
-            return None;
-        }
-        // Every non-diverging arm must be in the yielding group.
-        let mut best_au = group_valid(&must_yield)?;
-        let mut group = must_yield;
-        // Greedily absorb any diverging arm of the same length that keeps the whole group valid.
-        for (cand, body) in arm_bodies.iter().enumerate() {
-            if group.contains(&cand) || body.len() != target_len {
-                continue;
-            }
-            let mut trial = group.clone();
-            trial.push(cand);
-            trial.sort_unstable();
-            if let Some(au) = group_valid(&trial) {
-                group = trial;
-                best_au = au;
-            }
-        }
-        return best_au.map(|au| (group, au));
-    }
-
-    // All arms diverge: search from each seed, growing only with whole-group compatibility,
-    // and pick the valid yielding subset with the highest rendered line savings (ties broken
-    // by fewest unique holes, then largest group).
-    let line_savings = |indices: &[usize]| -> isize {
-        let k = indices.len() as isize;
-        let l = arm_bodies[indices[0]].len() as isize;
-        if is_match {
-            k * (l + 1) - l
-        } else {
-            k * (l - 1) - l
-        }
-    };
-    let mut best: Option<(Vec<usize>, AntiUnified)> = None;
-    for (seed, seed_body) in arm_bodies.iter().enumerate() {
-        let target_len = seed_body.len();
-        if target_len < 2 {
-            continue;
-        }
-        let mut group = vec![seed];
-        let mut cur_au: Option<AntiUnified> = None;
-        for (cand, body) in arm_bodies.iter().enumerate() {
-            if cand == seed || body.len() != target_len {
-                continue;
-            }
-            let mut trial = group.clone();
-            trial.push(cand);
-            trial.sort_unstable();
-            if let Some(au) = group_valid(&trial) {
-                group = trial;
-                cur_au = au;
-            }
-        }
-        if let Some(au) = cur_au {
-            let score = (
-                line_savings(&group),
-                std::cmp::Reverse(au.unique_values.len()),
-                group.len(),
-            );
-            let better = match &best {
-                None => true,
-                Some((bg, bau)) => {
-                    score
-                        > (
-                            line_savings(bg),
-                            std::cmp::Reverse(bau.unique_values.len()),
-                            bg.len(),
-                        )
-                }
-            };
-            if better {
-                best = Some((group, au));
-            }
-        }
-    }
-    best
-}
-
-fn format_const_tuple(items: &[&str]) -> String {
-    if items.len() == 1 {
-        items[0].to_owned()
-    } else {
-        format!("({})", items.join(", "))
-    }
 }
 
 /// Identifies one candidate branch occurrence by `(enclosing member scope, occurrence index
 /// of identical snippet within that scope, snippet text)`, so refusing one candidate never
 /// suppresses an identical branch in another function or another occurrence in the same scope.
-type ConstBranchKey = (String, usize, String);
+type InlineSelectorKey = (String, usize, String);
 
-/// One candidate `const` branch-specialization rewrite together with its scoped refusal key.
+/// One candidate inline-selector rewrite together with its scoped refusal key.
 #[derive(Clone, Debug)]
-pub(super) struct ConstBranchCandidate {
+pub(super) struct InlineSelectorCandidate {
     pub(super) rewrite: Rewrite,
-    pub(super) key: ConstBranchKey,
+    pub(super) key: InlineSelectorKey,
 }
 
-/// Outermost structurally isomorphic `if`/`else if`/`else` and `match` statements whose
-/// multi-line bodies (`>= 2` non-empty lines) differ only in compile-time constant operands
-/// (`Int`, `-Int`, `Bool`, `Str`, `Path`, capitalized `Table.entry`, or declared `const`/`sound`
-/// identifiers, including inside `[index]` positions), rewritten to `const` branch
-/// specialization + one unified body when strictly shorter by at least 2 lines.
+/// The longest line (indent included) an inline selector rewrite may write.
+const MAX_INLINE_SELECTOR_LINE: usize = 100;
+
+/// The arms of `bodies` anti-unified with exactly one hole, used once, as a whole operand of
+/// their first statement: the shared body with that statement's hole replaced by
+/// `selector(values)`, one value per arm. `None` otherwise.
+fn inline_selector_body(
+    bodies: &[Vec<String>],
+    syms: &BranchSymbols,
+    selector: &dyn Fn(&[&str]) -> String,
+) -> Option<Vec<String>> {
+    let refs: Vec<&[String]> = bodies.iter().map(Vec::as_slice).collect();
+    let au = anti_unify_bodies(&refs, syms)?;
+    let ([values], [(li, range, 0)]) = (au.unique_values.as_slice(), au.occurrences.as_slice())
+    else {
+        return None;
+    };
+    let unified = &bodies[0];
+    let first = unified.iter().position(|l| !l.trim().is_empty())?;
+    if *li != first {
+        return None;
+    }
+    let line = &unified[first];
+    let rest_empty = unified[first + 1..].iter().all(|l| l.trim().is_empty());
+    let complete = line.ends_with(';') || (rest_empty && !line.ends_with(['{', '(', ',', '[']));
+    let word = line.split([' ', '(', '!']).next().unwrap_or("");
+    if line.starts_with(' ')
+        || line.starts_with('}')
+        || line.starts_with('\'')
+        || !complete
+        || matches!(
+            word,
+            "if" | "while" | "loop" | "for" | "match" | "else" | "with" | "defer" | "unsafe"
+        )
+    {
+        return None;
+    }
+    // A whole operand: the value of an assignment or `return`, or an argument.
+    let before = line[..range.start].trim_end();
+    let after = line[range.end..].trim_start();
+    let assigns = ["=", "+=", "-=", "*=", "|=", "&=", "^="]
+        .iter()
+        .any(|op| before.ends_with(&format!(" {op}")));
+    let whole = (assigns
+        || before.ends_with('(')
+        || before.ends_with(',')
+        || before == "return"
+        || before.ends_with(" return"))
+        && (after.is_empty() || after.starts_with([';', ')', ',']));
+    if !whole {
+        return None;
+    }
+    let vals: Vec<&str> = values.iter().map(String::as_str).collect();
+    let mut out = unified.clone();
+    out[first].replace_range(range.clone(), &selector(&vals));
+    Some(out)
+}
+
+/// Outermost `if`/`else if`/`else` chains and `match` statements ending in `_` whose arm
+/// bodies differ only in one compile-time operand (`Int`, `-Int`, `Bool`, `Str`, `Path`,
+/// capitalized `Table.entry`, or a declared `const`/`sound` identifier) of their first
+/// statement, where that operand is the whole value of an assignment or `return`, or a whole
+/// argument: the chain moves into the operand, `place = if c { a } else { b };`, followed once
+/// by the rest of the shared body. The caller keeps a rewrite only where the file builds the
+/// same bytes (v2 lowers such an operand to the same test and copies only where nothing can
+/// tell them apart; elsewhere the arms stay written out).
 ///
-/// Supports correlated multi-`const` tuples (deduplicating repeated holes), multi-arm `if`
-/// chains and `match` statements ending in `_`, and mixed yielding + diverging arms.
+/// This replaces the `const ARM_N = if ..` branch specialization lifts wrote before v2.36:
+/// a Rust `const` is a compile-time constant, never a value chosen at run time.
+///
 /// Blocks already in `refused` are skipped so nested candidates inside their arms can still
 /// be tried on a later pass. Only lines that start a parsed `V2Stmt::If` or `V2Stmt::Match`
 /// are considered, so commented-out blocks (including `/* ... */`) are never rewritten.
-pub(super) fn const_branch_spellings(
+pub(super) fn inline_selector_spellings(
     text: &str,
-    refused: &BTreeSet<ConstBranchKey>,
-) -> Vec<ConstBranchCandidate> {
-    let Some(mut syms) = BranchSymbols::collect(text) else {
+    refused: &BTreeSet<InlineSelectorKey>,
+) -> Vec<InlineSelectorCandidate> {
+    let Some(syms) = BranchSymbols::collect(text) else {
         return Vec::new();
     };
     let mut starts = Vec::new();
@@ -392,9 +300,23 @@ pub(super) fn const_branch_spellings(
             l[cut..].to_owned()
         }
     };
+    let render = |pad: &str, body: Vec<String>| -> Option<Vec<String>> {
+        let out: Vec<String> = body
+            .into_iter()
+            .map(|l| {
+                if l.is_empty() {
+                    String::new()
+                } else {
+                    format!("{pad}{l}")
+                }
+            })
+            .collect();
+        out.iter()
+            .all(|l| l.len() <= MAX_INLINE_SELECTOR_LINE)
+            .then_some(out)
+    };
 
     let mut out = Vec::new();
-    let mut arm_counter = 0usize;
     let mut top_scope = String::new();
     let mut member_scope = String::new();
     let mut sub_scope = String::new();
@@ -427,6 +349,17 @@ pub(super) fn const_branch_spellings(
             continue;
         }
         let current_scope = format!("{top_scope}::{member_scope}::{sub_scope}");
+        let mut key_for = |end: usize| -> (InlineSelectorKey, usize) {
+            let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
+            let snippet = text[starts[i]..close_end].to_owned();
+            let entry = seen_in_scope
+                .entry((current_scope.clone(), snippet.clone()))
+                .or_insert(0);
+            let n = *entry;
+            *entry += 1;
+            ((current_scope.clone(), n, snippet), close_end)
+        };
+        let pad = " ".repeat(indent);
 
         // Case 1: `if cond { ... } [else if ... { ... }] else { ... }`
         if syms.if_lines.contains(&line_no)
@@ -486,17 +419,7 @@ pub(super) fn const_branch_spellings(
                 && has_else
                 && spans.len() >= 2
             {
-                let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
-                let snippet = text[starts[i]..close_end].to_owned();
-                let occ = {
-                    let entry = seen_in_scope
-                        .entry((current_scope.clone(), snippet.clone()))
-                        .or_insert(0);
-                    let n = *entry;
-                    *entry += 1;
-                    n
-                };
-                let key = (current_scope.clone(), occ, snippet);
+                let (key, close_end) = key_for(end);
                 if !refused.contains(&key) {
                     let body_indent = indent + 4;
                     let arm_bodies: Vec<Vec<String>> = spans
@@ -508,90 +431,30 @@ pub(super) fn const_branch_spellings(
                                 .collect()
                         })
                         .collect();
-                    if let Some((yielding, au)) = partition_branch_arms(&arm_bodies, &syms, false) {
-                        let names = syms.alloc_names(&au.arg_keys, &mut arm_counter);
-                        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                        let binding = format_const_tuple(&name_refs);
-                        let pad = " ".repeat(indent);
-                        let mut rewritten: Vec<String> = Vec::new();
-
-                        let arm_val_str = |arm_idx: usize| -> Option<String> {
-                            let y_pos = yielding.iter().position(|&idx| idx == arm_idx)?;
-                            let vals: Vec<&str> =
-                                au.unique_values.iter().map(|v| v[y_pos].as_str()).collect();
-                            Some(format_const_tuple(&vals))
-                        };
-
-                        let try_one_line = conds.len() == 2
-                            && yielding.len() == 2
-                            && arm_val_str(0).is_some()
-                            && arm_val_str(1).is_some();
-                        let one_line = if try_one_line {
-                            let line = format!(
-                                "{pad}const {binding} = if {} {{ {} }} else {{ {} }};",
-                                conds[0].as_deref().unwrap_or(""),
-                                arm_val_str(0).unwrap_or_default(),
-                                arm_val_str(1).unwrap_or_default(),
-                            );
-                            (line.len() <= 100).then_some(line)
-                        } else {
-                            None
-                        };
-
-                        if let Some(single) = one_line {
-                            rewritten.push(single);
-                        } else {
-                            for (ai, cond) in conds.iter().enumerate() {
-                                match (ai, cond) {
-                                    (0, Some(c)) => {
-                                        rewritten.push(format!("{pad}const {binding} = if {c} {{"));
-                                    }
-                                    (_, Some(c)) => {
-                                        rewritten.push(format!("{pad}}} else if {c} {{"));
-                                    }
-                                    (_, None) => {
-                                        rewritten.push(format!("{pad}}} else {{"));
-                                    }
-                                }
-                                if let Some(val) = arm_val_str(ai) {
-                                    rewritten.push(format!("{pad}    {val}"));
-                                } else {
-                                    for l in &arm_bodies[ai] {
-                                        if l.is_empty() {
-                                            rewritten.push(String::new());
-                                        } else {
-                                            rewritten.push(format!("{pad}    {l}"));
-                                        }
-                                    }
-                                }
-                            }
-                            rewritten.push(format!("{pad}}};"));
-                        }
-
-                        let mut unified = arm_bodies[yielding[0]].clone();
-                        for (li, range, hole_idx) in au.occurrences.iter().rev() {
-                            unified[*li].replace_range(range.clone(), &names[*hole_idx]);
-                        }
-                        for l in unified {
-                            if l.is_empty() {
-                                rewritten.push(String::new());
-                            } else {
-                                rewritten.push(format!("{pad}{l}"));
+                    let selector = |vals: &[&str]| -> String {
+                        let mut sel = String::new();
+                        for (ai, (cond, v)) in conds.iter().zip(vals).enumerate() {
+                            match (ai, cond) {
+                                (0, Some(c)) => sel.push_str(&format!("if {c} {{ {v} }}")),
+                                (_, Some(c)) => sel.push_str(&format!(" else if {c} {{ {v} }}")),
+                                (_, None) => sel.push_str(&format!(" else {{ {v} }}")),
                             }
                         }
-
-                        let orig_lines = end - i + 1;
-                        if orig_lines >= rewritten.len() + 2 {
-                            out.push(ConstBranchCandidate {
-                                rewrite: Rewrite {
-                                    range: starts[i]..close_end,
-                                    text: rewritten.join("\n"),
-                                },
-                                key,
-                            });
-                            i = end + 1;
-                            continue;
-                        }
+                        sel
+                    };
+                    if let Some(body) = inline_selector_body(&arm_bodies, &syms, &selector)
+                        && let Some(rewritten) = render(&pad, body)
+                        && end - i + 1 >= rewritten.len() + 2
+                    {
+                        out.push(InlineSelectorCandidate {
+                            rewrite: Rewrite {
+                                range: starts[i]..close_end,
+                                text: rewritten.join("\n"),
+                            },
+                            key,
+                        });
+                        i = end + 1;
+                        continue;
                     }
                 }
             }
@@ -620,17 +483,7 @@ pub(super) fn const_branch_spellings(
                 break None;
             };
             if let Some(end) = end {
-                let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
-                let snippet = text[starts[i]..close_end].to_owned();
-                let occ = {
-                    let entry = seen_in_scope
-                        .entry((current_scope.clone(), snippet.clone()))
-                        .or_insert(0);
-                    let n = *entry;
-                    *entry += 1;
-                    n
-                };
-                let key = (current_scope, occ, snippet);
+                let (key, close_end) = key_for(end);
                 if !refused.contains(&key) {
                     let arm_indent = indent + 4;
                     let mut pats: Vec<String> = Vec::new();
@@ -705,78 +558,30 @@ pub(super) fn const_branch_spellings(
                             k += 1;
                         }
                     }
-
+                    let selector = |vals: &[&str]| -> String {
+                        let arms: Vec<String> = pats
+                            .iter()
+                            .zip(vals)
+                            .map(|(p, v)| format!("{p} => {v}"))
+                            .collect();
+                        format!("match {scrutinee} {{ {} }}", arms.join(", "))
+                    };
                     if valid
                         && pats.len() >= 2
                         && pats.last().is_some_and(|p| p == "_")
-                        && let Some((yielding, au)) =
-                            partition_branch_arms(&arm_bodies, &syms, true)
+                        && let Some(body) = inline_selector_body(&arm_bodies, &syms, &selector)
+                        && let Some(rewritten) = render(&pad, body)
+                        && end - i + 1 >= rewritten.len() + 2
                     {
-                        let names = syms.alloc_names(&au.arg_keys, &mut arm_counter);
-                        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                        let binding = format_const_tuple(&name_refs);
-                        let pad = " ".repeat(indent);
-                        let mut rewritten: Vec<String> = Vec::new();
-                        rewritten.push(format!("{pad}const {binding} = match {scrutinee} {{"));
-
-                        for (ai, pat) in pats.iter().enumerate() {
-                            if let Some(y_pos) = yielding.iter().position(|&idx| idx == ai) {
-                                let vals: Vec<&str> =
-                                    au.unique_values.iter().map(|v| v[y_pos].as_str()).collect();
-                                let val = format_const_tuple(&vals);
-                                rewritten.push(format!("{pad}    {pat} => {val},"));
-                            } else {
-                                let body = &arm_bodies[ai];
-                                let non_empty: Vec<&str> = body
-                                    .iter()
-                                    .map(String::as_str)
-                                    .filter(|l| !l.trim().is_empty())
-                                    .collect();
-                                if non_empty.len() == 1 && is_bare_exit_stmt(non_empty[0].trim()) {
-                                    let bare = non_empty[0]
-                                        .trim()
-                                        .strip_suffix(';')
-                                        .unwrap_or(non_empty[0].trim());
-                                    rewritten.push(format!("{pad}    {pat} => {bare},"));
-                                } else {
-                                    rewritten.push(format!("{pad}    {pat} => {{"));
-                                    for l in body {
-                                        if l.is_empty() {
-                                            rewritten.push(String::new());
-                                        } else {
-                                            rewritten.push(format!("{pad}        {l}"));
-                                        }
-                                    }
-                                    rewritten.push(format!("{pad}    }},"));
-                                }
-                            }
-                        }
-                        rewritten.push(format!("{pad}}};"));
-
-                        let mut unified = arm_bodies[yielding[0]].clone();
-                        for (li, range, hole_idx) in au.occurrences.iter().rev() {
-                            unified[*li].replace_range(range.clone(), &names[*hole_idx]);
-                        }
-                        for l in unified {
-                            if l.is_empty() {
-                                rewritten.push(String::new());
-                            } else {
-                                rewritten.push(format!("{pad}{l}"));
-                            }
-                        }
-
-                        let orig_lines = end - i + 1;
-                        if orig_lines >= rewritten.len() + 2 {
-                            out.push(ConstBranchCandidate {
-                                rewrite: Rewrite {
-                                    range: starts[i]..close_end,
-                                    text: rewritten.join("\n"),
-                                },
-                                key,
-                            });
-                            i = end + 1;
-                            continue;
-                        }
+                        out.push(InlineSelectorCandidate {
+                            rewrite: Rewrite {
+                                range: starts[i]..close_end,
+                                text: rewritten.join("\n"),
+                            },
+                            key,
+                        });
+                        i = end + 1;
+                        continue;
                     }
                 }
             }

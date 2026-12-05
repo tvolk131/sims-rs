@@ -803,7 +803,7 @@ fn lifter_stage1_folds_extern_private_params_value_returns_and_expressions() {
         "expected compound arithmetic folding:\n{lifted}"
     );
     assert!(
-        lifted.contains("temp[3] = if self.attr_0 > 0 {\n            10\n        } else {\n            20\n        };"),
+        lifted.contains("temp[3] = if self.attr_0 > 0 { 10 } else { 20 };"),
         "expected if/else temp-assign folding:\n{lifted}"
     );
     assert!(

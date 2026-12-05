@@ -18,8 +18,8 @@ use crate::v2::ast::{
 };
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
-use crate::v2::specialize::{self, Arm, BlockItem, ConstBinding, Selector};
-use std::collections::BTreeSet;
+use crate::v2::specialize::{self, BlockItem, ConstBinding};
+use std::collections::{BTreeMap, BTreeSet};
 
 mod branches;
 mod decls;
@@ -110,6 +110,8 @@ pub(crate) fn parse_v2_object_members_at(
             pos: 0,
             depth: 0,
             bound_vars: std::collections::BTreeSet::new(),
+            block_consts: Vec::new(),
+            item_consts: BTreeMap::new(),
             tails: Vec::new(),
             arm_tails: Vec::new(),
             std_module: false,
@@ -149,6 +151,8 @@ fn parse_v2_source_on_stack(source: &str, std_module: bool) -> Result<V2File> {
         pos: 0,
         depth: 0,
         bound_vars: std::collections::BTreeSet::new(),
+        block_consts: Vec::new(),
+        item_consts: BTreeMap::new(),
         tails: Vec::new(),
         arm_tails: Vec::new(),
         std_module,
@@ -162,10 +166,16 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
-    /// Every variable name bound so far in the file (parameters, `let`s, loop and event
-    /// bindings). A const binding may not yield one of these: a variable can change, or be
-    /// written through a frame-word alias, between the test and a use in the region.
+    /// Every variable name bound so far in the function being parsed (parameters, `let`s,
+    /// loop and event bindings; cleared where a function or tree starts). A block `const`
+    /// may not read one of these: its value is substituted where it is used, by which time
+    /// the variable may have changed.
     bound_vars: std::collections::BTreeSet<String>,
+    /// The block `const`s in scope, innermost last, with their type where it is known
+    /// (declared, or that of a literal or another block `const`).
+    block_consts: Vec<(String, Option<&'static str>)>,
+    /// The `const` items (file and object members) parsed so far, with their type.
+    item_consts: BTreeMap<String, &'static str>,
     /// Expression statements written without `;` before a `}`: only a value-returning
     /// function body's last one is allowed (a tail expression, `return` of it).
     tails: Vec<Span>,
@@ -658,14 +668,6 @@ pub(crate) fn parse_sound_preset(name: &str, span: Span) -> Result<SoundPreset> 
         "shower_spray" => Ok(SoundPreset::ShowerSpray),
         "wrench_clank" => Ok(SoundPreset::WrenchClank),
         other => Err(Error::at(span, format!("unknown sound preset '{other}'"))),
-    }
-}
-
-/// A binding arm's value: a tuple yields one operand per name.
-fn values_arm(span: Span, value: V2Expr) -> Arm {
-    match value {
-        V2Expr::Tuple(_, items) => Arm::Values(span, items),
-        v => Arm::Values(span, vec![v]),
     }
 }
 

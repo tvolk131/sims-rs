@@ -124,7 +124,8 @@ impl Model {
     /// `i = K; loop { ..; if !inc_lt(&mut i, N) { break; } }` (or their `dec_gt` form) counting
     /// range loops `for i in K..N { .. }` instead (`manual_range_loop`), kept where the object
     /// builds `recompiled`'s bytes. It runs after every pass that reads the hand-written loop's
-    /// counter assignment and step.
+    /// counter assignment and step, in two passes: a `temp[N]` loop followed by others on the
+    /// same temp becomes a range loop only once theirs no longer read the temp by name.
     ///
     /// A counter's `let` goes with its loops, which may leave the `let` declared next to it
     /// right before its first assignment: those are then folded (`separate_let_init`), also
@@ -149,7 +150,7 @@ impl Model {
                         .filter(|d| d.rule == MANUAL_RANGE_LOOP)
                         .collect()
                 },
-                1,
+                2,
                 POLISH_RANGE_LOOP_BUILDS,
             )
         } else {
@@ -191,6 +192,29 @@ impl Model {
             },
             2,
             POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
+    /// The final `text` with each tree's top-level `#[param(N)] let` bindings declared as its
+    /// positional parameters, and its argument-less calls written `f(temps)`
+    /// (`prefer_positional_param`), kept where the object builds `recompiled`'s bytes. It runs
+    /// after [`Self::mut_bindings`], which settles each binding's `mut`.
+    pub(super) fn positional_params(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("#[param(") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_positional_params(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::PREFER_POSITIONAL_PARAM)
+                    .collect()
+            },
+            2,
+            POLISH_FINAL_GATED_BUILDS,
         )
     }
 
@@ -247,8 +271,8 @@ impl Model {
     ///   ([`crate::v2::lint::lint_v2_late_gated`]);
     /// - `separate_let_init`, whose fix the lint calls maybe-incorrect where it cannot tell the
     ///   value builds the same either way: the build here tells;
-    /// - `collapsible_if_chain`, which has no fix of its own: [`match_spellings`] writes the
-    ///   chain as the `match` the lint asks for.
+    /// - `collapsible_if_chain`, whose fix writes a chain as its `match`
+    ///   ([`Self::match_chains`]), then `never_loop` for a loop such a `match` now ends.
     ///
     /// It runs after every pass that changes statements, so the lint finds none of them left
     /// that a build here proved within its budget.
@@ -281,33 +305,47 @@ impl Model {
             2,
             POLISH_FINAL_GATED_BUILDS,
         );
-        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
-        // `match_spellings` reads the canonical layout, which the passes before it (an
-        // `else { if .. }` written `else if`) do not keep; the lift's output gets it anyway.
+        // The chains' `match` is written at a chain's indent, each body one deeper: the
+        // canonical layout, which the passes before it (an `else { if .. }` written
+        // `else if`) do not keep; the lift's output gets it anyway.
         if let Ok(formatted) = format_v2_source(&text) {
             text = formatted;
         }
-        let mut refused = BTreeSet::new();
-        for _ in 0..MATCH_SPELLING_PASSES {
-            let chains = match_spellings(&text, &refused);
-            if chains.is_empty() || crate::v2::trial_exhausted() {
-                break;
-            }
-            let base = text.clone();
-            let ok = |c: &[Rewrite]| same(&apply_rewrites(&base, c));
-            // Only a chain that failed on its own is refused: one the budget left untried
-            // is tried again on the next pass.
-            let (kept, rejected) = keep_joint_tracked(&chains, &ok, POLISH_FINAL_GATED_BUILDS);
-            let mut added_refused = false;
-            for c in &rejected {
-                added_refused |= refused.insert(text[c.range.clone()].to_owned());
-            }
-            if kept.is_empty() && !added_refused {
-                break;
-            }
-            text = apply_rewrites(&text, &kept);
+        let chained = self.match_chains(text.clone(), recompiled, POLISH_FINAL_GATED_BUILDS);
+        if chained == text {
+            return text;
         }
-        text
+        // A loop whose body a `match` now ends may never go round again (`never_loop`
+        // reads a final `match` whose arms all leave it).
+        self.never_loops(chained, recompiled)
+    }
+
+    /// `text` with each `if x == a { } else if x == b { } else if x == c { }` chain on one
+    /// place written as the `match` lint `collapsible_if_chain` asks for (its byte-checked
+    /// fix), kept where the object builds `recompiled`'s bytes: outermost first, the chains
+    /// in an arm (or in a chain whose `match` builds otherwise) on the next round.
+    pub(super) fn match_chains(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        build_budget: usize,
+    ) -> String {
+        if !text.contains("} else if ") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_match_chains(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::COLLAPSIBLE_IF_CHAIN)
+                    .collect()
+            },
+            MATCH_SPELLING_PASSES,
+            build_budget,
+        )
     }
 
     /// The final `text` with each BCON entry no tree of the file reads, among those the lift
@@ -782,40 +820,25 @@ impl Model {
             text = apply_rewrites(&text, &kept);
         }
         // `if` chains on one operand as `match`, outermost first, then the ones inside (also
-        // inside a chain whose rewrite the gate refused).
-        let mut refused = BTreeSet::new();
-        for _ in 0..MATCH_SPELLING_PASSES {
-            let chains = match_spellings(&text, &refused);
-            if chains.is_empty() {
-                break;
-            }
-            let base = text.clone();
-            let ok = |c: &[Rewrite]| same(&apply_rewrites(&base, c));
-            let kept = keep_joint(&chains, &ok, POLISH_RAW_BUILDS);
-            for c in &chains {
-                if !kept.iter().any(|k| k.range == c.range) {
-                    refused.insert(text[c.range.clone()].to_owned());
-                }
-            }
-            text = apply_rewrites(&text, &kept);
-        }
-        // Structurally isomorphic multi-line `if`/`else if`/`else` and `match` arms differing
-        // only in compile-time constants -> `const` branch specialization + one unified body,
-        // outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
+        // inside a chain whose `match` builds otherwise).
+        text = self.match_chains(text, recompiled, POLISH_RAW_BUILDS);
+        // Structurally isomorphic `if`/`else if`/`else` and `match` arms differing only in one
+        // compile-time operand of their first statement -> that statement with an inline
+        // `if` / `match` operand + the shared body once, outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
         // enclosing scope + per-scope occurrence + snippet) are recorded in `const_refused`,
         // so budget-deferred candidates and combination failures can still compete on a later pass.
         let mut const_refused = BTreeSet::new();
-        for _ in 0..CONST_BRANCH_PASSES {
-            let folds = const_branch_spellings(&text, &const_refused);
+        for _ in 0..INLINE_SELECTOR_PASSES {
+            let folds = inline_selector_spellings(&text, &const_refused);
             if folds.is_empty() {
                 break;
             }
             let base = text.clone();
-            let ok = |f: &[ConstBranchCandidate]| {
+            let ok = |f: &[InlineSelectorCandidate]| {
                 let rws: Vec<Rewrite> = f.iter().map(|c| c.rewrite.clone()).collect();
                 same(&apply_rewrites(&base, &rws))
             };
-            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_CONST_BRANCH_BUILDS);
+            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_INLINE_SELECTOR_BUILDS);
             let mut added_refused = false;
             for r in &rejected {
                 if const_refused.insert(r.key.clone()) {
@@ -829,8 +852,8 @@ impl Model {
             text = apply_rewrites(&text, &kept_rewrites);
         }
         // Phase 1 byte-identical zero-`temp` passes (active in both strict and behavioral modes):
-        // runs after `guard_chain_spellings`, `match_spellings`, and `const_branch_spellings` so
-        // guard chains are already collapsed and unified `const ARM = ...` / `match` arms fold too.
+        // runs after `guard_chain_spellings`, `match_spellings`, and `inline_selector_spellings` so
+        // guard chains are already collapsed and unified inline operands / `match` arms fold too.
         text = self.polish_zero_temp(text, recompiled);
         let grouped = group_imports(&text);
         if grouped != text && same(&grouped) {

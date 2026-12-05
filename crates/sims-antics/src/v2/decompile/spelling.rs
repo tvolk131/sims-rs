@@ -129,17 +129,17 @@ pub(super) fn loop_allows(text: String) -> String {
 /// another chain's arms.
 pub(super) const MATCH_SPELLING_PASSES: usize = 3;
 
-/// The most `const` branch-specialization anti-unification passes [`Model::polish`] takes:
-/// outermost qualifying `if`/`match` first, then nested ones inside accepted or refused arms.
-pub(super) const CONST_BRANCH_PASSES: usize = 3;
+/// The most inline-selector anti-unification passes [`Model::polish`] takes: outermost
+/// qualifying `if`/`match` first, then nested ones inside accepted or refused arms.
+pub(super) const INLINE_SELECTOR_PASSES: usize = 3;
 
-/// The most builds [`Model::polish`] may take per pass to verify `const` branch-specialization
-/// rewrites ([`const_branch_spellings`]).
-pub(super) const POLISH_CONST_BRANCH_BUILDS: usize = 24;
+/// The most builds [`Model::polish`] may take per pass to verify inline-selector rewrites
+/// ([`inline_selector_spellings`]).
+pub(super) const POLISH_INLINE_SELECTOR_BUILDS: usize = 24;
 
-/// Maximum number of distinct `const` bindings a single [`const_branch_spellings`] rewrite may
-/// introduce (correlated tuple arity cap for readability).
-pub(super) const MAX_CONST_BRANCH_HOLES: usize = 6;
+/// Most distinct holes the anti-unification behind [`inline_selector_spellings`] tracks (a
+/// rewrite takes exactly one).
+pub(super) const MAX_ANTI_UNIFY_HOLES: usize = 6;
 
 /// The most builds [`Model::polish`] may take to find the `if let` / `let .. else`
 /// statements it can write with the same bytes ([`if_let_spellings`]): one statement per
@@ -274,152 +274,6 @@ pub(super) fn apply_renames(text: &str, renames: &[(String, String)]) -> String 
         if let Some(start) = word_start.take() {
             flush(&mut out, &line[start..]);
         }
-    }
-    out
-}
-
-/// Every outermost `if x == a { } else if x == b { } else if x == c { } [else { }]` chain of
-/// three or more distinct values (integer literals or constant paths) against one operand,
-/// as `match x { a => { } b => { } c => { } [_ => { }] }`, the spelling lint
-/// `collapsible_if_chain` asks for. v2 lowers a `match` to that same chain; the caller keeps
-/// a rewrite only if the file builds the same bytes. The lifter writes `match` itself in
-/// trees that keep the extra idioms ([`Translator::match_chain`]); this reaches the trees
-/// written without them. Lines are read as the lifter writes them (one statement or brace
-/// per line, four spaces per level), and `raw { }` blocks are skipped whole. A chain whose
-/// text is in `rejected` (a rewrite the byte gate refused) is not proposed again; the chains
-/// in its arms are, as if it were not a chain.
-pub(super) fn match_spellings(text: &str, rejected: &BTreeSet<String>) -> Vec<Rewrite> {
-    let mut starts = Vec::new();
-    let mut at = 0;
-    for l in text.split_inclusive('\n') {
-        starts.push(at);
-        at += l.len();
-    }
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let indent_of = |l: &str| l.len() - l.trim_start_matches(' ').len();
-    let value_ok = |v: &str| {
-        let digits = v.strip_prefix('-').unwrap_or(v);
-        let literal = match digits.strip_prefix("0x") {
-            Some(hex) => !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()),
-            None => !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()),
-        };
-        let path = v.split("::").count() >= 2
-            && v.split("::")
-                .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-        literal || path
-    };
-    // `if x == v {` / `} else if x == v {` as `(x, v)`.
-    let test = |s: &str| -> Option<(String, String)> {
-        let cond = s.strip_prefix("if ")?.strip_suffix(" {")?;
-        let (x, v) = cond.split_once(" == ")?;
-        let ok = !x.is_empty() && !x.contains("==") && !x.contains(['{', '}', '!']);
-        (ok && value_ok(v)).then(|| (x.to_owned(), v.to_owned()))
-    };
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i].trim_end_matches('\n');
-        let indent = indent_of(line);
-        let s = line.trim_start();
-        if s == "raw {" {
-            let close = format!("{}}}", " ".repeat(indent));
-            i += 1;
-            while i < lines.len() && lines[i].trim_end_matches('\n') != close {
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        let Some((x, first)) = test(s) else {
-            i += 1;
-            continue;
-        };
-        // (value, first body line, end line) per arm, then the `else` body.
-        let mut arms: Vec<(String, usize, usize)> = Vec::new();
-        let mut fallback: Option<(usize, usize)> = None;
-        let mut value = first;
-        let mut body = i + 1;
-        let mut j = i + 1;
-        let end = loop {
-            let Some(l) = lines.get(j).map(|l| l.trim_end_matches('\n')) else {
-                break None;
-            };
-            if l.trim().is_empty() || indent_of(l) > indent {
-                j += 1;
-                continue;
-            }
-            if indent_of(l) != indent {
-                break None;
-            }
-            let s = l.trim_start();
-            if let Some(rest) = s.strip_prefix("} else ") {
-                if fallback.is_some() {
-                    break None;
-                }
-                arms.push((std::mem::take(&mut value), body, j));
-                if rest == "{" {
-                    fallback = Some((j + 1, 0));
-                } else {
-                    match test(rest) {
-                        Some((y, v)) if y == x => value = v,
-                        _ => break None,
-                    }
-                }
-                body = j + 1;
-                j += 1;
-                continue;
-            }
-            if s == "}" {
-                match &mut fallback {
-                    Some(f) => f.1 = j,
-                    None => arms.push((std::mem::take(&mut value), body, j)),
-                }
-                break Some(j);
-            }
-            break None;
-        };
-        let Some(end) = end else {
-            i += 1;
-            continue;
-        };
-        let mut values: Vec<&str> = arms.iter().map(|(v, ..)| v.as_str()).collect();
-        values.sort_unstable();
-        values.dedup();
-        if arms.len() < 3 || values.len() != arms.len() {
-            i += 1;
-            continue;
-        }
-        let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
-        if rejected.contains(&text[starts[i]..close_end]) {
-            i += 1;
-            continue;
-        }
-        let pad = " ".repeat(indent);
-        let deeper = |from: usize, to: usize, buf: &mut String| {
-            for l in &lines[from..to] {
-                if !l.trim().is_empty() {
-                    buf.push_str("    ");
-                }
-                buf.push_str(l);
-            }
-        };
-        let mut rewritten = format!("{pad}match {x} {{\n");
-        for (v, from, to) in &arms {
-            rewritten.push_str(&format!("{pad}    {v} => {{\n"));
-            deeper(*from, *to, &mut rewritten);
-            rewritten.push_str(&format!("{pad}    }}\n"));
-        }
-        if let Some((from, to)) = fallback {
-            rewritten.push_str(&format!("{pad}    _ => {{\n"));
-            deeper(from, to, &mut rewritten);
-            rewritten.push_str(&format!("{pad}    }}\n"));
-        }
-        rewritten.push_str(&format!("{pad}}}"));
-        out.push(Rewrite {
-            range: starts[i]..close_end,
-            text: rewritten,
-        });
-        i = end + 1;
     }
     out
 }

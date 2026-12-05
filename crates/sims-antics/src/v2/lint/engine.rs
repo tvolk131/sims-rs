@@ -172,9 +172,14 @@ impl FileLinter<'_> {
         known: Option<TypedField>,
     ) {
         let tables: &[&[TypedField]] = match kind {
-            Root::Object => &[OBJECT_WORDS],
+            Root::Object => &[OBJECT_WORDS, DEFINITION_WORDS],
             Root::Sim => &[SIM_WORDS, SIM_GROUP_WORDS, OBJECT_WORDS],
-            Root::Handle => &[HANDLE_WORDS, SIM_GROUP_WORDS, OBJECT_WORDS],
+            Root::Handle => &[
+                HANDLE_WORDS,
+                SIM_GROUP_WORDS,
+                OBJECT_WORDS,
+                DEFINITION_WORDS,
+            ],
         };
         // `known`: a static table's field, proposed where its scope is not resolved here.
         let Some(field) = known.or_else(|| {

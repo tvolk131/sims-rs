@@ -424,6 +424,7 @@ impl FileLinter<'_> {
                 ObjectMember::Fn(f) => self.lint_fn(f),
                 ObjectMember::Tree(t) => {
                     self.missing_sim_frame_args(t);
+                    self.prefer_positional_param(t);
                     self.layout_pin = self.keep_layout_fix(t.span, t.frame.as_ref());
                     self.enter_tree(t.pinned_id, &t.label, &t.body);
                     let sim = t.sim_binding.is_some();

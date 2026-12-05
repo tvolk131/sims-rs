@@ -197,12 +197,12 @@ fn behavioral_arguments_are_named_where_only_read() {
     has(
         &strict,
         &[
-            "fn pick(&self) {",
-            // v2.22: a word outside `raw { }` is named (`#[param(k)]`), its number the
-            // attribute's.
-            "#[param(1)] let param_1: i16;",
+            // v2.22: a word outside `raw { }` is named, its number the name's; v2.36: the
+            // named words are the tree's positional parameters (`_` for one it never names,
+            // `mut` for one it writes).
+            "fn pick(&self, _: i16, param_1: i16) {",
             "temp[0] = param_1;",
-            "#[param(0)] let mut param_0: i16;",
+            "fn bump(&self, mut param_0: i16) {",
             "param_0 += 1;",
         ],
     );
@@ -212,8 +212,8 @@ fn behavioral_arguments_are_named_where_only_read() {
         &[
             "fn pick(&self, _p0: i16, p1: i16) {",
             "temp[0] = p1;",
-            // An argument the tree writes keeps its number.
-            "fn bump(&self) {",
+            // An argument the tree writes keeps its number (v2.36: as a `mut` parameter).
+            "fn bump(&self, mut param_0: i16) {",
             "param_0 += 1;",
             "temp[0] = param_0;",
         ],
@@ -250,13 +250,16 @@ fn behavioral_locals_lose_their_slot_where_the_bytes_stay() {
     let strict = lift(source, false);
     let behavioral = lift(source, true);
     for lifted in [&strict, &behavioral] {
-        has(lifted, &["let slot_0: i16;"]);
+        has(
+            lifted,
+            &["let slot_0: i16 = if temp[1] == 2 { 3 } else { 4 };"],
+        );
     }
-    has(&strict, &["#[slot(0)] let slot_0: i16;"]);
+    has(&strict, &["#[slot(0)] let slot_0: i16 ="]);
     lacks(&behavioral, &["#[slot("]);
     same_bytes_as(
         &behavioral,
-        &[("let slot_0: i16;", "#[slot(0)] let slot_0: i16;")],
+        &[("let slot_0: i16 =", "#[slot(0)] let slot_0: i16 =")],
     );
 }
 

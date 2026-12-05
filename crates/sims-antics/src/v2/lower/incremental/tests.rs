@@ -49,7 +49,7 @@ object "TestLamp" {
 
     #[bhav(id = 4098, args = 0, locals = 1, format = 0x8002, revision = 0)]
     fn unrelated(&mut self) {
-        const LOCAL_STEP = if self.level == 0 { 5 } else { 6 };
+        const LOCAL_STEP: i16 = 5;
         raw {
             local[0] := const[4096];
         }

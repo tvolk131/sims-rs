@@ -131,42 +131,6 @@ fn raw_neighbor_reads_and_padded_sounds_are_spelled_as_builtins() {
 }
 
 #[test]
-fn literal_if_chains_on_one_operand_are_spelled_as_match() {
-    let text = "fn t() {\n    if temp[0] == 0 {\n        a();\n    } else if temp[0] == Kind::B {\n        raw {\n            if x == 1 {\n            } else if x == 2 {\n            } else if x == 3 {\n            }\n        }\n    } else if temp[0] == -2 {\n        if temp[1] == 1 {\n            c();\n        } else if temp[1] == 2 {\n        } else if temp[1] == 3 {\n        }\n    } else {\n        d();\n    }\n    if temp[0] == 0 {\n    } else if temp[0] == 1 {\n    }\n}\n";
-    let none = BTreeSet::new();
-    let chains = match_spellings(text, &none);
-    // The outer chain only: the inner one is the next pass's, the raw one is `.air`, the
-    // two-arm one no chain.
-    assert_eq!(chains.len(), 1);
-    let once = apply_rewrites(text, &chains);
-    assert_eq!(
-        once,
-        "fn t() {\n    match temp[0] {\n        0 => {\n            a();\n        }\n        Kind::B => {\n            raw {\n                if x == 1 {\n                } else if x == 2 {\n                } else if x == 3 {\n                }\n            }\n        }\n        -2 => {\n            if temp[1] == 1 {\n                c();\n            } else if temp[1] == 2 {\n            } else if temp[1] == 3 {\n            }\n        }\n        _ => {\n            d();\n        }\n    }\n    if temp[0] == 0 {\n    } else if temp[0] == 1 {\n    }\n}\n"
-    );
-    let twice = apply_rewrites(&once, &match_spellings(&once, &none));
-    assert!(!twice.contains("match x"), "{twice}");
-    assert!(twice.contains("            match temp[1] {\n                1 => {\n                    c();\n                }\n                2 => {\n                }\n                3 => {\n                }\n            }\n"));
-    for chain in [
-        // A repeated value, another operand, a test that is not `==`, a call as a value.
-        "if x == 1 {\n} else if x == 2 {\n} else if x == 1 {\n}\n",
-        "if x == 1 {\n} else if y == 2 {\n} else if x == 3 {\n}\n",
-        "if x == 1 {\n} else if x != 2 {\n} else if x == 3 {\n}\n",
-        "if x == 1 {\n} else if x == f() {\n} else if x == 3 {\n}\n",
-    ] {
-        assert!(match_spellings(chain, &none).is_empty(), "{chain}");
-    }
-    // A refused outer chain: the chain in its arm is proposed instead.
-    let refused: BTreeSet<String> = [text[chains[0].range.clone()].to_owned()].into();
-    let inner = match_spellings(text, &refused);
-    assert_eq!(inner.len(), 1);
-    assert!(
-        text[inner[0].range.clone()]
-            .trim_start()
-            .starts_with("if temp[1] == 1 {")
-    );
-}
-
-#[test]
 fn library_constant_names() {
     assert_eq!(library_bcon_name((129 << 7) | 3).as_deref(), Some("g257_3"));
     assert_eq!(library_bcon_name((64 << 7) | 1).as_deref(), Some("s8192_1"));
@@ -525,17 +489,4 @@ fn the_late_gated_lint_proposes_its_two_rules_only() {
         !late.contains(crate::v2::lint::MANUAL_RANGE_LOOP),
         "{late:?}"
     );
-}
-
-#[test]
-fn a_joined_else_if_chain_is_a_match_once_formatted() {
-    // `else { if .. }` joined as `else if` keeps the arms' old indentation, which the match
-    // scanner does not read; the lift's last sweep formats the text first.
-    let joined = "fn f() {\n    if temp[0] == 1 {\n        a();\n    } else if temp[0] == 2 {\n            b();\n        } else if temp[0] == 3 {\n                c();\n            }\n}\n";
-    let none = BTreeSet::new();
-    assert!(match_spellings(joined, &none).is_empty());
-    let formatted = crate::v2::fmt::format_v2_source(joined).unwrap();
-    let chains = match_spellings(&formatted, &none);
-    assert_eq!(chains.len(), 1, "{formatted}");
-    assert!(apply_rewrites(&formatted, &chains).contains("match temp[0] {"));
 }

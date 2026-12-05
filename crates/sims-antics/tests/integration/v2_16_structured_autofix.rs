@@ -398,9 +398,9 @@ fn mechanical_rules_attach_structured_fixes_and_json_reports_them() {
         pack_dir: None,
     })
     .unwrap();
-    assert_eq!(
-        out.fixed_source.matches("} else if ").count(),
-        2,
+    // v2.36: the joined chain is then a `match` (`collapsible_if_chain`, a later round).
+    assert!(
+        out.fixed_source.contains("match temp[0] {") && !out.fixed_source.contains("} else if "),
         "{}",
         out.fixed_source
     );

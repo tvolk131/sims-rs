@@ -19,6 +19,12 @@ enum LintMode {
     /// [`Self::SpellingsOnly`] for `never_loop` alone: the lift's rewrite of a `while` its
     /// structurer wrote that never goes round again.
     NeverLoops,
+    /// [`Self::SpellingsOnly`] for `collapsible_if_chain` alone: the lift's `match` of an
+    /// `if x == a .. else if x == b ..` chain on one place.
+    MatchChains,
+    /// [`Self::SpellingsOnly`] for `prefer_positional_param` alone: the lift's last rewrite,
+    /// after the `mut` of every binding is settled.
+    PositionalParams,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -111,6 +117,39 @@ pub(crate) fn lint_v2_never_loops(source: &str, filename: &str) -> Result<Vec<Li
             pack_dir: None,
         }],
         LintMode::NeverLoops,
+    )
+}
+
+/// `collapsible_if_chain`'s byte-checked proposals and the other rules' diagnostics of one
+/// file, as [`lint_v2_spellings`] finds them: the lift writes each `if` chain on one place as
+/// its `match` with these fixes, the chains in an arm on the round after their own.
+pub(crate) fn lint_v2_match_chains(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::MatchChains,
+    )
+}
+
+/// `prefer_positional_param`'s byte-checked proposals and the other rules' diagnostics of
+/// one file, as [`lint_v2_spellings`] finds them: the lift declares each tree's
+/// `#[param(N)] let` bindings as its parameters last.
+pub(crate) fn lint_v2_positional_params(
+    source: &str,
+    filename: &str,
+) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::PositionalParams,
     )
 }
 
@@ -276,9 +315,9 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 .filter(|i| matches!(i, V2Item::Object(_)))
                 .count()
                 == 1;
-        let (lower_error, lowers, frames, self_attr_indices, compiled) =
+        let (lower_error, lowers, frames, (self_attr_indices, quiet_negations), compiled) =
             if matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms) {
-                (None, false, None, BTreeMap::new(), None)
+                (None, false, None, (BTreeMap::new(), BTreeSet::new()), None)
             } else if fast_single
                 && let Ok(built) = crate::v2::lower::IncrementalV2Base::build_with_compile(
                     &input.name,
@@ -296,7 +335,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                     None,
                     true,
                     Some(frames),
-                    self_attr_indices,
+                    (self_attr_indices, built.quiet_negations),
                     Some(vec![built.compiled]),
                 )
             } else {
@@ -319,6 +358,19 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                             .collect()
                     })
                     .unwrap_or_default();
+                // Quiet only where no object lowers the test loud (a shared helper's copies).
+                let loud: BTreeSet<&(usize, usize, String)> = expanded
+                    .iter()
+                    .flatten()
+                    .flat_map(|e| &e.loud_negations)
+                    .collect();
+                let quiet_negations: BTreeSet<(usize, usize, String)> = expanded
+                    .iter()
+                    .flatten()
+                    .flat_map(|e| &e.quiet_negations)
+                    .filter(|k| !loud.contains(k))
+                    .cloned()
+                    .collect();
                 let compiled: Option<Vec<crate::compile::CompiledObject>> =
                     expanded.and_then(|objects| {
                         objects
@@ -332,7 +384,13 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                             })
                             .collect()
                     });
-                (lower_error, lowers, frames, self_attr_indices, compiled)
+                (
+                    lower_error,
+                    lowers,
+                    frames,
+                    (self_attr_indices, quiet_negations),
+                    compiled,
+                )
             };
         if crate::v2::trial_exhausted() {
             return Ok(Vec::new());
@@ -353,10 +411,12 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             std_rel_try: file_std_rel_try(ast),
             std_rel_column: file_std_rel_column(ast),
             enums: file_enums(input, ast),
+            enum_value_heads: BTreeSet::new(),
             states: file_states(ast),
             body_scope: None,
             frames,
             self_attr_indices,
+            quiet_negations,
             object: None,
             object_template: None,
             object_template_params: None,
@@ -425,7 +485,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 .into_iter()
                 .flat_map(|b| b.names.into_iter().map(|(_, n)| n))
                 .collect(),
-            block_const_names: block_const_names(tokens),
+            block_const_names: block_const_names(tokens, ast),
             guid_scope: BTreeMap::new(),
             wide: wide_strings(tokens),
             diags: Vec::new(),
@@ -433,6 +493,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             draw_sites: BTreeMap::new(),
             draw_opaque: false,
         };
+        cx.enum_value_heads = file_enum_value_heads(ast, &cx.enums);
         cx.lint_file(ast);
         cx.const_scopes(ast, tokens);
         cx.duplicate_std_globals(ast);
@@ -501,6 +562,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::RandomValues
                 | LintMode::RangeLoops
                 | LintMode::NeverLoops
+                | LintMode::MatchChains
+                | LintMode::PositionalParams
                 | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
@@ -510,6 +573,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::RandomValues => &[PREFER_RANDOM_VALUE],
                         LintMode::RangeLoops => &[MANUAL_RANGE_LOOP],
                         LintMode::NeverLoops => &[NEVER_LOOP],
+                        LintMode::MatchChains => &[COLLAPSIBLE_IF_CHAIN],
+                        LintMode::PositionalParams => &[PREFER_POSITIONAL_PARAM],
                         LintMode::LateGated => &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET],
                         // The spelling passes write these rules alone: a proposal of another
                         // rule would only spend builds they need.

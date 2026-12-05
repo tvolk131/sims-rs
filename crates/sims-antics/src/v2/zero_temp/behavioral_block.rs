@@ -171,8 +171,8 @@ pub(super) fn collect_behavioral_block_edits(
                     });
                     continue;
                 }
-                // 2A-v: `random_into(temp[k], range)?; let/const X = if temp[k] <op> rhs { a } else { b };`
-                // -> `let/const X = if random(range) <op> rhs { a } else { b };`
+                // 2A-v: `random_into(temp[k], range)?; let X = if temp[k] <op> rhs { a } else { b };`
+                // -> `let X = if random(range) <op> rhs { a } else { b };`
                 if env.can_add_local
                     && let V2Stmt::Let {
                         init:
@@ -645,8 +645,8 @@ pub(super) fn collect_behavioral_block_edits(
                     });
                     continue;
                 }
-                // 2B-v: `temp[k] = expr; let/const X = if temp[k] <op> rhs { a } else { b };`
-                // -> `let/const X = if expr <op> rhs { a } else { b };`
+                // 2B-v: `temp[k] = expr; let X = if temp[k] <op> rhs { a } else { b };`
+                // -> `let X = if expr <op> rhs { a } else { b };`
                 if (!is_distance || env.can_add_local)
                     && let V2Stmt::Let {
                         init:

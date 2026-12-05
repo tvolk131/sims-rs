@@ -1492,6 +1492,36 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     ("use_count", word(62, EngineWordTy::I16)),
     ("gardening_score", word(64, EngineWordTy::I16)),
     ("wash_hands_score", word(65, EngineWordTy::I16)),
+    // v2.36: the slot of its container the object is in, -1 in none (sims-vm
+    // `placement/links.rs` `CONTAINER_SLOT`).
+    ("container_slot", word(3, EngineWordTy::I16)),
+    // Nonzero: the end of a route leaves the facing the walk had (it does not turn to the
+    // path's last step, and the walk does not slow to a timed stop); the route's end clears
+    // it (sims-vm `primitives/go_to_slot.rs` `WORD_9`, `animator.rs`).
+    ("route_keeps_facing", word(9, EngineWordTy::I16)),
+    // The date stamp the factory writes at creation, from the clock globals: year, month,
+    // day, hour and minute (sims-vm `factory.rs`, kept on reset).
+    ("year_made", word(45, EngineWordTy::I16)),
+    ("month_made", word(46, EngineWordTy::I16)),
+    ("day_made", word(47, EngineWordTy::I16)),
+    ("hour_made", word(24, EngineWordTy::I16)),
+    ("minute_made", word(21, EngineWordTy::I16)),
+    // The rotation step, in eighths of a turn (sims-vm `buy.rs`, `buy/held.rs`).
+    ("rotation_step", word(23, EngineWordTy::I16)),
+    // The object's age in months, which the engine writes on reset and every day (sims-vm
+    // `daily.rs` `MONTHS`).
+    ("age_months", word(48, EngineWordTy::I16)),
+    // How the last Snap that did not fit ended: 0 fit, 1 asked a person to make way, 2 off
+    // the lot (sims-vm `primitives/snap.rs`).
+    ("snap_result", word(52, EngineWordTy::I16)),
+    // The directions the object closes off, eight bits for directions 0 to 7 relative to
+    // its facing (sims-vm `placement/find.rs` `CLOSED`, `routing/planner.rs`).
+    ("closed_directions", word(53, EngineWordTy::I16)),
+    // Bit 0 set on two objects: they cannot share a tile (sims-vm `placement/find.rs`
+    // `EXCLUSIVE`).
+    ("tile_exclusive", word(63, EngineWordTy::I16)),
+    // The number of slots the object holds, less one (sims-vm `factory.rs`, kept on reset).
+    ("last_slot", word(67, EngineWordTy::I16)),
 ];
 
 /// Person-data words a Sim exposes by name: `sim.job_level` is `sim.person[57]`, read and
@@ -1562,6 +1592,24 @@ pub(super) const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     // Bit 0: person is currently carried (sims-vm `routing/planner.rs` `CARRIED`,
     // `placement/find.rs` `PERSON_CARRIED`).
     ("carried", word(84, EngineWordTy::I16)),
+    // v2.36: 0x7ae when the Sim's Init runs: the factory does not attach it to a neighborhood
+    // record, and clears the word (sims-vm `person_factory.rs` `NO_ATTACH`).
+    ("no_attach", word(25, EngineWordTy::I16)),
+    // Nonzero: drawn when standing one floor above the floor in view (sims-vm `frame.rs`
+    // `UPPER_LEVEL`).
+    ("upper_level", word(40, EngineWordTy::I16)),
+    // Job performance (the job panel's, sims-ui `household.rs` `PERFORMANCE`).
+    ("job_performance", word(63, EngineWordTy::I16)),
+    // 1 when the Sim stands on a pool tile of the lot, which a refresh writes; the clip
+    // lookup and the walk's stop read it (sims-vm `animator/walk.rs`, `animator.rs`
+    // `SPECIAL`).
+    ("on_pool_tile", word(64, EngineWordTy::I16)),
+    // Nonzero: a seated animator keeps its foreground clip (sims-vm `animator.rs`
+    // `SEATED_HOLD`).
+    ("seated_hold", word(78, EngineWordTy::I16)),
+    // The fame score (sims-vm `tick/panels.rs`, `travel/trip.rs`; sims-ui `household.rs`
+    // `FAME_SCORE`); `fame` is the half-stars.
+    ("fame_score", word(80, EngineWordTy::I16)),
 ];
 
 /// Read-only words of an object's definition, read through the stack object (`sims-vm`
@@ -1569,10 +1617,29 @@ pub(super) const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
 /// engine's, `factory.rs` `word`): `object_type` is word 9 (2 for a person) and `sub_index`
 /// word 11, a tile's place in its group (high byte, signed, its first offset; low byte its
 /// second; -1 the group's catalog master).
+///
+/// v2.36 names more (sims-vm `factory.rs` `word`; word `i` is the definition's byte `2 * i`):
+/// `base_graphic` (3) and `graphic_count` (4), the draw group's first graphic and how many
+/// (sims-formats `behavior.rs`); `interaction_group` (8), a tile's group pairing number;
+/// `group_id` (10), the multi-tile group, 0 for a single tile; `guid_low` and `guid_high`
+/// (14, 15); `catalog_price` (18), which the factory copies to the object's `value`;
+/// `dynamic_sprite_count` (65); `build_kind` (69), which room routing, placement and the
+/// architecture value read; and `original_guid_low` (70), the low word of the GUID a made
+/// Sim's definition was copied from (sims-sim `characters.rs` `ORIGINAL_GUID_WORDS`).
 pub(super) fn definition_field(name: &str) -> Option<u8> {
     match name {
+        "base_graphic" => Some(3),
+        "graphic_count" => Some(4),
+        "interaction_group" => Some(8),
         "object_type" => Some(9),
+        "group_id" => Some(10),
         "sub_index" => Some(11),
+        "guid_low" => Some(14),
+        "guid_high" => Some(15),
+        "catalog_price" => Some(18),
+        "dynamic_sprite_count" => Some(65),
+        "build_kind" => Some(69),
+        "original_guid_low" => Some(70),
         _ => None,
     }
 }

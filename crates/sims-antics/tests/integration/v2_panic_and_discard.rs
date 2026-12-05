@@ -216,7 +216,10 @@ mod panic_macro {
         let out = format_v2_source(&src).expect("formats");
         assert!(out.contains("            panic!();\n"), "{out}");
         assert!(out.contains("            _ => panic!()\n"), "{out}");
-        assert!(out.contains("            panic!()\n        };"), "{out}");
+        assert!(
+            out.contains("let y = if z == 1 { 2 } else { panic!() };"),
+            "{out}"
+        );
         assert_eq!(out.matches("panic!()").count(), 3, "{out}");
         assert!(out.contains("let a = !(self.n == 1);"), "{out}");
         assert!(!out.contains("panic !"), "{out}");
@@ -378,15 +381,15 @@ mod discard_let {
         );
     }
 
-    /// `let _` declares no local, so a region a `const` copies may hold one even where the
-    /// tree formats `$Local:N`.
+    /// `let _` declares no local, so a block `const`'s region may hold one even where the tree
+    /// formats `$Local:N`.
     #[test]
-    fn discard_in_a_copied_const_region() {
+    fn discard_in_a_const_region() {
         let src = r#"object "Polish" {
     guid: 0x7F40_0282;
     #[bhav] fn t(&mut self) {
         let shown = 7;
-        const K = if temp[0] == 0 { 1 } else { 2 };
+        const K: i16 = 1;
         let _ = 0;
         temp[1] = K;
         Dialog::ok("T", "Value: $Local:0").show();

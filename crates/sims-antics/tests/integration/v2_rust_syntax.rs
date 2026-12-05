@@ -123,7 +123,7 @@ fn diverging_branches_in_nested_chains() {
     // `const` bindings cannot take `world` either.
     expect_err(
         &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            const world = if self.n == 0 { 1 } else { 2 };\n            self.n = world;\n            loop { sleep(1); }\n        }\n    }",
+            "    impl Object {\n        fn run(&mut self) {\n            const world = 1;\n            self.n = world;\n            loop { sleep(1); }\n        }\n    }",
         ),
         "cannot be used as a const binding",
     );
@@ -172,11 +172,11 @@ fn tail_expressions_are_returns() {
             "    interaction \"Use\" {\n        guard(&self, sim) { match self.n { 0 => { return false; } _ => { sleep(1); } } return true; }\n        run(&mut self, sim) { return true; }\n    }",
         ),
     );
-    // A tail after a `const X = if ..` ends each specialized copy.
+    // A tail after a `let x = if ..` binding is the value too.
     assert_same(
-        "specialized tail",
-        &pick("const K = if self.n > 0 { 10 } else { 20 };\n        K + a"),
-        &pick("const K = if self.n > 0 { 10 } else { 20 };\n        return K + a;"),
+        "tail after a binding",
+        &pick("let k = if self.n > 0 { 10 } else { 20 };\n        k + a"),
+        &pick("let k = if self.n > 0 { 10 } else { 20 };\n        return k + a;"),
     );
     expect_err(
         &obj("    impl Object { fn run(&mut self) { self.n = 1; self.m loop { sleep(1); } } }"),
@@ -297,7 +297,7 @@ fn fwav_sounds_match_preset_ids() {
 fn const_params_specialize_and_require_constants() {
     let src = |param: &str, calls: &str| {
         obj(&format!(
-            "    fn pick(&mut self, {param}: i16) {{\n        const X = if k == 1 {{ 10 }} else {{ 20 }};\n        self.n = X;\n    }}\n    impl Object {{\n        fn run(&mut self) {{\n            {calls}\n            loop {{ sleep(1); }}\n        }}\n    }}"
+            "    fn pick(&mut self, {param}: i16) {{\n        self.n = if k == 1 {{ 10 }} else {{ 20 }};\n    }}\n    impl Object {{\n        fn run(&mut self) {{\n            {calls}\n            loop {{ sleep(1); }}\n        }}\n    }}"
         ))
     };
     assert_same(
@@ -318,7 +318,7 @@ fn const_params_specialize_and_require_constants() {
     // A tunable `param` is a run-time BCON read, not a constant.
     expect_err(
         &obj(
-            "    const k_tuning: i16 = 1;\n    fn pick(&mut self, const k: i16) {\n        const X = if k == 1 { 10 } else { 20 };\n        self.n = X;\n    }\n    impl Object { fn run(&mut self) { self.pick(k_tuning); loop { sleep(1); } } }",
+            "    const k_tuning: i16 = 1;\n    fn pick(&mut self, const k: i16) {\n        self.n = if k == 1 { 10 } else { 20 };\n    }\n    impl Object { fn run(&mut self) { self.pick(k_tuning); loop { sleep(1); } } }",
         ),
         "needs a compile-time constant argument",
     );

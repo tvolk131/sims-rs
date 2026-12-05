@@ -10,6 +10,7 @@ impl Parser {
         is_pub: bool,
         allow_receiver: bool,
     ) -> Result<FnDecl> {
+        self.bound_vars.clear();
         let (name, _) = self.expect_ident("function name")?;
         let (receiver, params) = self.parse_fn_params(true, allow_receiver)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
@@ -84,7 +85,8 @@ impl Parser {
                     ),
                 ));
             }
-            if !seen_names.insert(name.clone()) {
+            // `_` names nothing, so it may stand for any number of unused words.
+            if name != "_" && !seen_names.insert(name.clone()) {
                 return Err(Error::at(
                     span,
                     format!("duplicate parameter name '{name}'"),
@@ -479,6 +481,7 @@ impl Parser {
         span: Span,
         attrs: &ItemAttrs,
     ) -> Result<TreeMemberDecl> {
+        self.bound_vars.clear();
         let (ident, _) = self.expect_ident("BHAV function name")?;
         let label = attrs
             .label
@@ -539,6 +542,7 @@ impl Parser {
             ));
         }
         self.expect(&TokenKind::Semicolon, "';'")?;
+        self.item_consts.insert(name.clone(), "i16");
         Ok(ConstDecl {
             span,
             is_pub,

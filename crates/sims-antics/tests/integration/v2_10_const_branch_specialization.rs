@@ -1,4 +1,6 @@
-//! Twin-branch and multi-arm `const` branch-specialization anti-unification tests.
+//! Twin-branch and multi-arm branches that differ only in constants: before v2.36 the lifter
+//! bound them to a `const` selector; since v2.36 a `const` is compile-time only, so they stay
+//! branches (or an inline `if` / `match` operand), and the lint still credits each arm's slot.
 //! Every object, tree, GUID (`0x7E00_xxxx`), and string is synthetic.
 
 use sims_antics::compile_v2_source;
@@ -57,6 +59,15 @@ fn lift_with(source: &str, behavioral: bool) -> String {
     report.source
 }
 
+/// A lift writes no `const` for a value chosen at run time (v2.36): the arms stay branches,
+/// or move into one operand as an inline `if` / `match` where that builds the same bytes.
+fn assert_arms_are_no_consts(body: &str) {
+    assert!(
+        !body.contains("const ") && !body.contains("ARM_"),
+        "a lift must not bind a runtime choice to a const:\n{body}"
+    );
+}
+
 fn fn_body<'a>(lifted: &'a str, fn_sig: &str) -> &'a str {
     let start = lifted
         .find(fn_sig)
@@ -87,15 +98,7 @@ fn twin_branch_if_else_folds_mixed_sign_and_deduplicates_repeated_holes() {
     for behavioral in [false, true] {
         let lifted = lift_with(source, behavioral);
         let body = fn_body(&lifted, "fn weave(&self)");
-        assert!(
-            body.contains("const (ARM_")
-                && body.contains("= if temp[0] == 1 { (-5, 200) } else { (5, 250) };"),
-            "expected deduplicated 2-tuple const binding (behavioral={behavioral}):\n{body}"
-        );
-        assert!(
-            !body.contains("} else {\n"),
-            "expected duplicated else block to be eliminated:\n{body}"
-        );
+        assert_arms_are_no_consts(body);
     }
 }
 
@@ -124,18 +127,7 @@ fn multi_arm_if_else_if_else_folds_into_multiline_const_selector() {
     for behavioral in [false, true] {
         let lifted = lift_with(source, behavioral);
         let body = fn_body(&lifted, "fn steer(&self)");
-        assert!(
-            body.contains("const (ARM_") && body.contains(") = if temp[0] < 10 {"),
-            "expected multi-arm const if-else-if binding (behavioral={behavioral}):\n{body}"
-        );
-        assert!(
-            body.contains("} else if temp[0] < 20 {"),
-            "expected else-if arm in const selector:\n{body}"
-        );
-        assert!(
-            body.contains("(10, 20, 100)") && body.contains("(50, 60, 300)"),
-            "expected correlated arm tuples:\n{body}"
-        );
+        assert_arms_are_no_consts(body);
     }
 }
 
@@ -173,14 +165,7 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
     for behavioral in [false, true] {
         let lifted = lift_with(all_yielding, behavioral);
         let body = fn_body(&lifted, "fn chime");
-        assert!(
-            body.contains("= match temp[0] {"),
-            "expected const match specialization (behavioral={behavioral}):\n{body}"
-        );
-        assert!(
-            body.contains("0 => (11, 21, 31),") && body.contains("_ => (14, 24, 34),"),
-            "expected correlated yielding match arms:\n{body}"
-        );
+        assert_arms_are_no_consts(body);
     }
 
     let with_diverge = r#"object "Fable Belltower Diverge" {
@@ -215,16 +200,7 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
     for behavioral in [false, true] {
         let lifted = lift_with(with_diverge, behavioral);
         let body = fn_body(&lifted, "fn chime_or_bail");
-        assert!(
-            body.contains("= match temp[0] {"),
-            "expected const match with diverging arm (behavioral={behavioral}):\n{body}"
-        );
-        assert!(
-            body.contains("0 => (11, 21, 31),")
-                && body.contains("temp[4] = 99;")
-                && body.contains("return false;"),
-            "expected yielding tuple arms and multi-statement diverging wildcard arm:\n{body}"
-        );
+        assert_arms_are_no_consts(body);
     }
 }
 
@@ -248,12 +224,9 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
 }"#;
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn bump");
-    assert!(
-        body.contains("const (ARM_") && body.contains("temp[ARM_"),
-        "expected indexed cell const specialization:\n{body}"
-    );
+    assert_arms_are_no_consts(body);
 
-    // Hand-written `const IDX` into `me.attr[IDX]` must also lint clean (no false unused_decl),
+    // Hand-written arms indexing `me.attr[..]` must also lint clean (no false unused_decl),
     // for both integer literals and named constants.
     let hand_written = r#"object "Fable Counter Direct" {
     guid: 0x7E00_0905;
@@ -265,9 +238,13 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
 
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
-        const IDX = if temp[0] == 1 { 0 } else { 1 };
-        me.attr[IDX] += 1;
-        temp[1] = IDX;
+        if temp[0] == 1 {
+            me.attr[0] += 1;
+            temp[1] = 0;
+        } else {
+            me.attr[1] += 1;
+            temp[1] = 1;
+        }
     }
 }"#;
     let lints = lint_v2_source(hand_written, "direct.antics").expect("lint");
@@ -287,9 +264,13 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
 
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
-        const IDX = if temp[0] == 1 { SLOT_A } else { SLOT_B };
-        me.attr[IDX] += 1;
-        temp[1] = IDX;
+        if temp[0] == 1 {
+            me.attr[SLOT_A] += 1;
+            temp[1] = SLOT_A;
+        } else {
+            me.attr[SLOT_B] += 1;
+            temp[1] = SLOT_B;
+        }
     }
 }"#;
     let lints = lint_v2_source(named_const_idx, "named.antics").expect("lint");
@@ -309,7 +290,8 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     #[bhav(id = 4300, locals = 0)]
     fn poke(&mut self) {
         let _ = SetToNext::part().step(&mut stack_obj);
-        const IDX = if temp[0] == 1 { 7 } else { 8 };
+        // A named index: the lowered tree, not the token `attr[7]`, decides the credit.
+        const IDX = 7;
         stack_obj.attr[IDX] += 1;
     }
 }"#;
@@ -328,7 +310,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
 
     #[bhav(id = 4300, locals = 0)]
     fn write_own(&mut self) {
-        const IDX = if temp[0] == 1 { 7 } else { 8 };
+        const IDX = 7;
         me.attr[IDX] += 1;
     }
 }
@@ -377,14 +359,7 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
     for behavioral in [false, true] {
         let lifted = lift_with(signed_ret, behavioral);
         let body = fn_body(&lifted, "fn score");
-        assert!(
-            body.contains("const (ARM_") && body.contains("(-5") || body.contains(", -5)"),
-            "expected mixed-sign return literal to unify (behavioral={behavioral}):\n{body}"
-        );
-        assert!(
-            !body.contains("} else {\n"),
-            "expected duplicated else arm to fold (behavioral={behavioral}):\n{body}"
-        );
+        assert_arms_are_no_consts(body);
     }
 
     // 3-arm match where arm 0 & arm 1 share 2 holes while `_` diverges and would blow the hole cap.
@@ -421,14 +396,7 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
     for behavioral in [false, true] {
         let lifted = lift_with(subset_match, behavioral);
         let body = fn_body(&lifted, "fn dispatch");
-        assert!(
-            body.contains("const (ARM_") && body.contains("(1, 1)") && body.contains("(2, 3)"),
-            "expected arms 0 and 1 to specialize with `_` diverging (behavioral={behavioral}):\n{body}"
-        );
-        assert!(
-            body.contains("temp[7] += 7;") && body.contains("return false;"),
-            "expected diverging `_` body to stay intact:\n{body}"
-        );
+        assert_arms_are_no_consts(body);
     }
 }
 
@@ -456,11 +424,7 @@ fn nested_control_flow_and_non_shadowing_const_names() {
 }"#;
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn adjust(&self)");
-    assert!(
-        body.contains("const (ARM_")
-            && body.contains("= if temp[0] == 1 { (10, 20, 30) } else { (15, 25, 35) };"),
-        "expected nested-if arm body to anti-unify:\n{body}"
-    );
+    assert_arms_are_no_consts(body);
 }
 
 #[test]
@@ -534,14 +498,7 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
 }"#;
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn scan(&self)");
-    assert!(
-        body.contains("const (ARM_") && body.contains("while SetToNext::guid(ARM_"),
-        "expected nested while loop with declared GUID constants to fold:\n{body}"
-    );
-    assert!(
-        !body.contains("while SetToNext::guid(GUID_"),
-        "expected duplicated while loops to be unified:\n{body}"
-    );
+    assert_arms_are_no_consts(body);
 }
 
 struct TempPack(std::path::PathBuf);
@@ -606,9 +563,13 @@ object "Fable Module User" {
 
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
-        const IDX = if temp[0] == 1 { SLOT } else { 6 };
-        self.attr[IDX] += 1;
-        self.attr[IDX] += 1;
+        if temp[0] == 1 {
+            self.attr[SLOT] += 1;
+            self.attr[SLOT] += 1;
+        } else {
+            self.attr[6] += 1;
+            self.attr[6] += 1;
+        }
     }
 }
 "#,
@@ -645,9 +606,13 @@ fn lint_resolves_template_alias_and_object_const_override() {
 
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
-        const IDX = if temp[0] == 1 { SLOT } else { 6 };
-        self.attr[IDX] += 1;
-        self.attr[IDX] += 1;
+        if temp[0] == 1 {
+            self.attr[SLOT] += 1;
+            self.attr[SLOT] += 1;
+        } else {
+            self.attr[6] += 1;
+            self.attr[6] += 1;
+        }
     }
 }
 "#,
@@ -707,7 +672,7 @@ fn lint_rejects_shadowed_me_param_and_uncalled_top_level_helper() {
 
     #[bhav(id = 4300, locals = 0)]
     fn probe(&mut self, me: ObjectId) {
-        const IDX = if temp[0] == 1 { 7 } else { 8 };
+        const IDX = 7;
         me.attr[IDX] += 1;
         me.attr[IDX] += 1;
     }
@@ -730,13 +695,13 @@ fn lint_rejects_shadowed_me_param_and_uncalled_top_level_helper() {
     // 2. Uncalled top-level helper must NOT credit any object; called top-level helper credits
     //    only the object that actually calls it.
     let helper_scope = r#"fn unused_helper() {
-    const IDX = if temp[0] == 1 { 7 } else { 6 };
+    const IDX = 7;
     me.attr[IDX] += 1;
     me.attr[IDX] += 1;
 }
 
 fn shared_helper() {
-    const IDX = if temp[0] == 1 { 9 } else { 8 };
+    const IDX = 9;
     me.attr[IDX] += 1;
     me.attr[IDX] += 1;
 }
@@ -810,9 +775,13 @@ object "Fable Guard And Cast" {
     interaction "Inspect" {
         guard(&self, sim) => self.attr[GUARD_SLOT] != 0;
         run(&mut self, sim) {
-            const IDX = if temp[0] == 1 { SlotKind::First } else { SlotKind::Second };
-            self.attr[IDX as i16] += 1;
-            self.attr[IDX as i16] += 1;
+            if temp[0] == 1 {
+                self.attr[SlotKind::First as i16] += 1;
+                self.attr[SlotKind::First as i16] += 1;
+            } else {
+                self.attr[SlotKind::Second as i16] += 1;
+                self.attr[SlotKind::Second as i16] += 1;
+            }
         }
     }
 }

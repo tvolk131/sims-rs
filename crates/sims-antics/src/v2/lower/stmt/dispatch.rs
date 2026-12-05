@@ -227,7 +227,7 @@ impl<'a> TreeLowerer<'a> {
                     && target_ty == ValueType::I16
                     && !value_aliases_self
                     && !value_restores_self
-                    && in_place_if_store(air, *op, [&**cond, &**then_value, &**else_value])
+                    && in_place_if_store(air, *op, &[&**cond, &**then_value, &**else_value])
                     && !self.copy_staging()
                 {
                     self.check_discarded(|c| {
@@ -249,6 +249,50 @@ impl<'a> TreeLowerer<'a> {
                         cond: (**cond).clone(),
                         then_body: branch(then_value),
                         else_body: branch(else_value),
+                    });
+                }
+                // `place op= match s { P => a, .., _ => z };` likewise: one store per arm, under
+                // the same guards as the `if` above.
+                if let V2Expr::Match {
+                    span: mspan,
+                    scrutinee,
+                    arms,
+                } = value
+                    && let LValue::Direct { ref air, .. } = lval
+                    && target_ty == ValueType::I16
+                    && !value_aliases_self
+                    && !value_restores_self
+                    && in_place_if_store(
+                        air,
+                        *op,
+                        &std::iter::once(&**scrutinee)
+                            .chain(arms.iter().map(|a| &a.value))
+                            .collect::<Vec<_>>(),
+                    )
+                    && !self.copy_staging()
+                {
+                    self.check_discarded(|c| {
+                        c.lower_match_expr(*mspan, scrutinee, arms, None, false)
+                            .map(|_| ())
+                    })?;
+                    self.staged_in_place = true;
+                    return self.lower_stmt(&V2Stmt::Match {
+                        span: *mspan,
+                        scrutinee: (**scrutinee).clone(),
+                        arms: arms
+                            .iter()
+                            .map(|a| MatchArm {
+                                span: a.span,
+                                pattern: a.pattern.clone(),
+                                body: vec![V2Stmt::Assign {
+                                    span: *span,
+                                    target: target.clone(),
+                                    op: *op,
+                                    value: a.value.clone(),
+                                    pad4: None,
+                                }],
+                            })
+                            .collect(),
                     });
                 }
                 // Compact in-place compound arithmetic lowering when target is Direct, alias-free,
@@ -534,6 +578,14 @@ impl<'a> TreeLowerer<'a> {
                         continue_ignores_last_result: continue_ignores,
                         ..ScopeFrame::block()
                     });
+                    // The test's true exit runs the body (falling off it, the test again);
+                    // its false exit, what follows the loop. Breaks resolve in this scope.
+                    self.note_negation(
+                        cond,
+                        cancel_flag.is_none()
+                            && self.stmts_ignore_last_result(body, continue_ignores),
+                        after_loop,
+                    );
                     if let Some(flag) = &cancel_flag {
                         self.line("if my.person.priority == 0 {".to_owned());
                         self.em.indent();
@@ -560,6 +612,8 @@ impl<'a> TreeLowerer<'a> {
                     res.and(pop_res)?;
                     jumps
                 } else {
+                    // The test lowers through a `while true` and its exit: not noted quiet.
+                    self.note_negation(cond, false, false);
                     self.line(format!("{lp}while true {{"));
                     self.em.indent();
                     self.push_scope(ScopeFrame {
@@ -1128,6 +1182,12 @@ impl<'a> TreeLowerer<'a> {
                     let p = self.pop_scope_and_run_cleanups();
                     return r.and(p);
                 }
+                let after = self.next_ignores_last_result;
+                self.note_negation(
+                    cond,
+                    self.stmts_ignore_last_result(then_body, after),
+                    self.stmts_ignore_last_result(else_body, after),
+                );
 
                 // `if [!]obj.run_functional(..)` branches on the primitive itself; each arm
                 // restores `stack_obj` first.
