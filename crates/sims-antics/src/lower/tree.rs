@@ -279,7 +279,7 @@ fn pack_tree_locals(
         return Err(Error::at(
             tree.span,
             format!(
-                "tree '{}' has 'packed' with 'share_tails', 'node_order', 'dead_nodes',                  'dead_false' or 'no_trailing_return': pack its locals or keep its nodes, not both",
+                "tree '{}' has 'packed' with 'share_tails', 'node_order', 'dead_nodes', 'dead_false' or 'no_trailing_return': pack its locals or keep its nodes, not both",
                 tree.label
             ),
         ));
