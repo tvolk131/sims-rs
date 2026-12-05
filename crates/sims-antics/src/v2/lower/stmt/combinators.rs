@@ -134,14 +134,64 @@ fn hidden(what: &str, span: Span) -> String {
 struct Retargeted {
     /// A `continue` of the loop became `break 'pass`.
     continued: bool,
-    /// A `continue` or `break` of the loop in a value block or closure, left as written.
-    nested_jump: Option<Span>,
+    /// A `continue` of the loop in a value block (`let x = if c { 1 } else { continue; };`),
+    /// or a `break` of it there, left as written: lowering cannot run the count first.
+    value_jump: Option<(Span, bool)>,
+}
+
+/// Whether `body` holds a `continue` (`breaks`: or a `break`) of the loop it is the body of:
+/// unlabelled outside nested loops and labelled blocks, or naming `label`. Closures are other
+/// loops' handlers: their jumps are their own.
+fn jumps_to_loop(body: &[V2Stmt], label: Option<&str>, nested: bool, breaks: bool) -> bool {
+    body.iter().any(|s| {
+        let own =
+            |l: &Option<String>| (l.is_none() && !nested) || (l.is_some() && l.as_deref() == label);
+        match s {
+            V2Stmt::Continue { label: l, .. } => own(l),
+            V2Stmt::Break { label: l, .. } => breaks && own(l),
+            V2Stmt::While { body, .. } => jumps_to_loop(body, label, true, breaks),
+            V2Stmt::ForEach {
+                body, else_body, ..
+            } => {
+                jumps_to_loop(body, label, true, breaks)
+                    || else_body
+                        .as_deref()
+                        .is_some_and(|e| jumps_to_loop(e, label, nested, breaks))
+            }
+            V2Stmt::Block { body, .. } => jumps_to_loop(body, label, true, breaks),
+            other => {
+                crate::v2::specialize::stmt_bodies(other)
+                    .into_iter()
+                    .any(|b| jumps_to_loop(b, label, nested, breaks))
+                    || value_blocks(other)
+                        .iter()
+                        .any(|b| jumps_to_loop(b, label, nested, breaks))
+            }
+        }
+    })
+}
+
+/// The bodies of the value blocks `s`'s own expressions hold (closures left out).
+fn value_blocks(s: &V2Stmt) -> Vec<Vec<V2Stmt>> {
+    let mut out = Vec::new();
+    for e in crate::v2::specialize::stmt_exprs(s) {
+        let mut own = e.clone();
+        let mut scopes = Vec::new();
+        crate::v2::lower::ast_facts::strip_scopes(&mut own, &mut scopes);
+        out.extend(scopes.into_iter().filter_map(|x| match x {
+            V2Expr::Block { body, .. } => Some(body),
+            _ => None,
+        }));
+    }
+    out
 }
 
 /// `body` with each `continue` of the loop it is the body of (unlabelled outside nested
-/// loops, or naming `label`) as `break 'pass` (the pass block's end, where the loop's own
-/// step runs), and each unlabelled `break` of it as `break 'lp` (an unlabelled `break` cannot
-/// leave the pass block).
+/// loops and labelled blocks, or naming `label`) as `break 'pass` (the pass block's end,
+/// where the loop's own step runs), and each unlabelled `break` of it as `break 'lp` (an
+/// unlabelled `break` cannot leave the pass block). A jump in a labelled block of the body
+/// that has no label is left alone: it cannot leave that block. Value blocks are not
+/// rewritten; a jump of the loop there is noted.
 fn retarget_jumps(
     body: &mut [V2Stmt],
     (label, pass, lp): (Option<&str>, &str, &str),
@@ -150,6 +200,17 @@ fn retarget_jumps(
 ) {
     let names = (label, pass, lp);
     for s in body.iter_mut() {
+        if out.value_jump.is_none() {
+            let blocks = value_blocks(s);
+            if blocks
+                .iter()
+                .any(|b| jumps_to_loop(b, label, nested, false))
+            {
+                out.value_jump = Some((crate::v2::specialize::stmt_span(s), false));
+            } else if blocks.iter().any(|b| jumps_to_loop(b, label, nested, true)) {
+                out.value_jump = Some((crate::v2::specialize::stmt_span(s), true));
+            }
+        }
         match s {
             V2Stmt::Continue { span, label: l }
                 if (l.is_none() && !nested) || (l.is_some() && l.as_deref() == label) =>
@@ -166,7 +227,9 @@ fn retarget_jumps(
                     label: Some(lp.to_owned()),
                 };
             }
-            V2Stmt::While { body, .. } => retarget_jumps(body, names, true, out),
+            V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => {
+                retarget_jumps(body, names, true, out);
+            }
             V2Stmt::ForEach {
                 body, else_body, ..
             } => {
@@ -190,27 +253,15 @@ fn retarget_jumps(
                 retarget_jumps(else_body, names, nested, out);
             }
             V2Stmt::LetSome { else_body, .. } => retarget_jumps(else_body, names, nested, out),
-            V2Stmt::WithLock { body, .. }
-            | V2Stmt::Defer { body, .. }
-            | V2Stmt::Block { body, .. } => retarget_jumps(body, names, nested, out),
+            V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
+                retarget_jumps(body, names, nested, out);
+            }
             V2Stmt::Match { arms, .. } => {
                 for a in arms.iter_mut() {
                     retarget_jumps(&mut a.body, names, nested, out);
                 }
             }
-            other => {
-                // A value block (`let x = if c { v } else { continue; };`) or a closure.
-                let jumps = crate::v2::specialize::stmt_bodies(other)
-                    .into_iter()
-                    .any(|b| {
-                        crate::v2::specialize::stmts_any(b, &|x| {
-                            matches!(x, V2Stmt::Continue { .. } | V2Stmt::Break { .. })
-                        })
-                    });
-                if jumps && out.nested_jump.is_none() {
-                    out.nested_jump = Some(crate::v2::specialize::stmt_span(other));
-                }
-            }
+            _ => {}
         }
     }
 }
@@ -254,13 +305,29 @@ impl<'a> TreeLowerer<'a> {
             false,
             &mut done,
         );
-        let (pass_body, loop_label) = if done.continued {
-            if let Some(at) = done.nested_jump {
+        // A raw block may jump to the loop's step, past the count.
+        if crate::v2::specialize::stmts_any(body, &|x| matches!(x, V2Stmt::RawAir { .. })) {
+            return Err(Error::at(
+                span,
+                "a '.take(n)' loop holds no 'raw { }' block: a raw jump could skip its count",
+            ));
+        }
+        match done.value_jump {
+            Some((at, false)) => {
                 return Err(Error::at(
                     at,
-                    "a '.take(n)' loop's 'continue' or 'break' must be a statement, not inside a value block",
+                    "a '.take(n)' loop's 'continue' must be a statement, not inside a value block: the pass must count first",
                 ));
             }
+            Some((at, true)) if done.continued => {
+                return Err(Error::at(
+                    at,
+                    "a '.take(n)' loop with a 'continue' takes its 'break' as a statement, not inside a value block",
+                ));
+            }
+            _ => {}
+        }
+        let (pass_body, loop_label) = if done.continued {
             (
                 vec![V2Stmt::Block {
                     span,
@@ -281,6 +348,16 @@ impl<'a> TreeLowerer<'a> {
         }];
         let (limit, guarded) = match count {
             V2Expr::Int(_, n) if *n <= 0 => {
+                return Err(Error::at(
+                    count.span(),
+                    "'.take(n)' with a count of 0 or less never runs the loop",
+                ));
+            }
+            V2Expr::Unary {
+                op: V2UnaryOp::Neg,
+                inner,
+                ..
+            } if matches!(inner.as_ref(), V2Expr::Int(..)) => {
                 return Err(Error::at(
                     count.span(),
                     "'.take(n)' with a count of 0 or less never runs the loop",

@@ -164,7 +164,7 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
 /// the search after its initializer, and a `for` / `if let` binding of `name` hides it in the
 /// body it binds; inner blocks end their own shadowing.
 pub(super) fn stmts_write_unshadowed(stmts: &[V2Stmt], name: &str, w: &[&str]) -> bool {
-    let reads = |e: &V2Expr| expr_borrows_ident_in(e, name, w);
+    let reads = |e: &V2Expr| expr_writes_unshadowed(e, name, w);
     let inner = |b: &[V2Stmt]| stmts_write_unshadowed(b, name, w);
     for s in stmts {
         let writes = match s {
@@ -215,13 +215,106 @@ pub(super) fn stmts_write_unshadowed(stmts: &[V2Stmt], name: &str, w: &[&str]) -
             V2Stmt::Match {
                 scrutinee, arms, ..
             } => reads(scrutinee) || arms.iter().any(|a| inner(&a.body)),
-            other => stmts_mutate_or_borrow_ident_in(std::slice::from_ref(other), name, w),
+            V2Stmt::Let { init, .. } => reads(init),
+            V2Stmt::Assign { target, value, .. } => {
+                matches!(target, V2Expr::Ident(_, n) if n == name) || reads(target) || reads(value)
+            }
+            V2Stmt::Return { value: Some(e), .. } | V2Stmt::Expr { expr: e, .. } => reads(e),
+            V2Stmt::LetUninit { .. }
+            | V2Stmt::Break { .. }
+            | V2Stmt::Continue { .. }
+            | V2Stmt::Return { value: None, .. }
+            | V2Stmt::ReturnError { .. }
+            | V2Stmt::RawAir { .. } => false,
         };
         if writes {
             return true;
         }
     }
     false
+}
+
+/// [`expr_borrows_ident_in`], shadow-aware in the statement scopes `e` holds: a closure whose
+/// parameter is `name` hides it, and a value block's statements are read by
+/// [`stmts_write_unshadowed`].
+pub(super) fn expr_writes_unshadowed(e: &V2Expr, name: &str, w: &[&str]) -> bool {
+    match e {
+        V2Expr::Closure { param, body, .. } => {
+            param != name && stmts_write_unshadowed(body, name, w)
+        }
+        V2Expr::Block { body, .. } => stmts_write_unshadowed(body, name, w),
+        _ => {
+            let mut own = e.clone();
+            let mut scopes = Vec::new();
+            strip_scopes(&mut own, &mut scopes);
+            expr_borrows_ident_in(&own, name, w)
+                || scopes.iter().any(|s| expr_writes_unshadowed(s, name, w))
+        }
+    }
+}
+
+/// `e` with each closure and value block it holds (outside other ones) moved into `out`, an
+/// integer in its place.
+pub(super) fn strip_scopes(e: &mut V2Expr, out: &mut Vec<V2Expr>) {
+    match e {
+        V2Expr::Closure { span, .. } | V2Expr::Block { span, .. } => {
+            let at = *span;
+            out.push(std::mem::replace(e, V2Expr::Int(at, 0)));
+        }
+        V2Expr::Int(..)
+        | V2Expr::Bool(..)
+        | V2Expr::Str(..)
+        | V2Expr::Ident(..)
+        | V2Expr::Path(..) => {}
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+            for i in items {
+                strip_scopes(i, out);
+            }
+        }
+        V2Expr::Field { base, .. } => strip_scopes(base, out),
+        V2Expr::Index { base, index, .. } => {
+            strip_scopes(base, out);
+            strip_scopes(index, out);
+        }
+        V2Expr::Deref { inner, .. }
+        | V2Expr::MutRef { inner, .. }
+        | V2Expr::Unary { inner, .. }
+        | V2Expr::Try { inner, .. } => strip_scopes(inner, out),
+        V2Expr::Binary { lhs, rhs, .. } => {
+            strip_scopes(lhs, out);
+            strip_scopes(rhs, out);
+        }
+        V2Expr::Call { callee, args, .. } => {
+            strip_scopes(callee, out);
+            for a in args {
+                strip_scopes(&mut a.value, out);
+            }
+        }
+        V2Expr::MethodCall { receiver, args, .. } => {
+            strip_scopes(receiver, out);
+            for a in args {
+                strip_scopes(&mut a.value, out);
+            }
+        }
+        V2Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            strip_scopes(scrutinee, out);
+            for arm in arms {
+                strip_scopes(&mut arm.value, out);
+            }
+        }
+        V2Expr::If {
+            cond,
+            then_value,
+            else_value,
+            ..
+        } => {
+            strip_scopes(cond, out);
+            strip_scopes(then_value, out);
+            strip_scopes(else_value, out);
+        }
+    }
 }
 
 /// Whether a call to a builtin names `target_name` as a local it may write without `&mut`.

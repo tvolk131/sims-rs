@@ -123,7 +123,7 @@ fn an_anim_for_loop_without_events_names_where_they_go() {
         "        for event in Anim::new(4).events(event) {\n            temp[0] = event;\n        }\n        true\n",
     ));
     assert!(
-        err.contains("name its own event 'event', which is not a local"),
+        err.contains("name its own event 'event', which is no local"),
         "{err}"
     );
 }
@@ -237,6 +237,46 @@ fn a_take_loop_breaks_out_of_its_pass_block() {
 }
 
 #[test]
+fn a_take_loop_refuses_jumps_that_skip_its_count() {
+    // A raw block, or a `continue` in a value block, could reach the iterator's step past
+    // the count.
+    for (body, says) in [
+        (
+            "        for o in lot.objects().take(1) {\n            o.attr[1] = 2;\n            raw {\n                continue;\n            }\n        }\n        true\n",
+            "'raw { }'",
+        ),
+        (
+            "        for o in lot.objects().take(2) {\n            let x = if o.attr[0] == 0 {\n                continue;\n            } else {\n                7\n            };\n            o.attr[1] = x;\n        }\n        true\n",
+            "not inside a value block",
+        ),
+        (
+            "        for o in lot.objects().take(-1) {\n            o.attr[1] = 2;\n        }\n        true\n",
+            "never runs the loop",
+        ),
+    ] {
+        let err = compile_err(&act(body));
+        assert!(err.contains(says), "{err}");
+    }
+}
+
+#[test]
+fn a_take_loop_retargets_only_its_own_jumps() {
+    // An animation handler's `continue` is its own loop's; the loop's own `continue` after it
+    // still ends the pass.
+    compile(&act(
+        "        for o in lot.objects().take(2) {\n            Anim::new(9).play_events(|ev| {\n                if ev == 1 {\n                    continue;\n                }\n                temp[0] = ev;\n            });\n            if o.attr[0] == 1 {\n                continue;\n            }\n            o.attr[1] = 2;\n        }\n        true\n",
+    ));
+    // An unlabelled `continue` cannot leave a labelled block, with or without `.take`.
+    let in_block = |iter: &str| {
+        act(&format!(
+            "        for o in {iter} {{\n            'inner: {{\n                if o.attr[0] == 1 {{\n                    continue;\n                }}\n                break 'inner;\n            }}\n            o.attr[1] = 2;\n        }}\n        true\n"
+        ))
+    };
+    compile_err(&in_block("lot.objects()"));
+    compile_err(&in_block("lot.objects().take(2)"));
+}
+
+#[test]
 fn combinator_locals_never_capture_a_source_name() {
     // A user local spelled like an old generated name stays the user's own.
     for name in ["__iter_hit_4_9", "__iter_take_4_9", "iter_hit"] {
@@ -281,8 +321,11 @@ fn an_anim_range_and_a_closure_parameter_stay_their_own() {
             "        for v in Anim::Start as i16..10 {\n            temp[0] += v;\n        }\n        true\n"
         )
     ));
-    compile(&act(
-        "        if lot.sims().any(|LIMIT| LIMIT.attr[0] == 1) {\n            temp[1] = 1;\n        }\n        true\n",
+    compile(&format!(
+        "const LIMIT = 3;\n{}",
+        act(
+            "        if lot.sims().any(|LIMIT| LIMIT.attr[0] == 1) {\n            temp[1] = 1;\n        }\n        const CHECK = LIMIT;\n        temp[2] = CHECK;\n        true\n"
+        )
     ));
 }
 
@@ -306,6 +349,28 @@ fn an_anim_loop_reads_an_outer_event_and_may_shadow_its_own() {
         "        for event in Anim::new(9) {\n            event = 5;\n            temp[1] = event;\n        }\n        true\n",
     ));
     assert!(err.contains("read-only"), "{err}");
+    // A `const` item of the event's name reads its value; the constructor's own name is no
+    // argument; a closure parameter of the event's name is the closure's.
+    assert_eq!(
+        compile(&format!(
+            "const EVENT = 1;\n{}",
+            act(
+                "        for EVENT in Anim::new(9).events(EVENT) {\n            temp[0] = EVENT;\n        }\n        true\n"
+            )
+        )),
+        compile(&format!(
+            "const EVENT = 1;\n{}",
+            act(
+                "        for event in Anim::new(9).events(1) {\n            temp[0] = event;\n        }\n        true\n"
+            )
+        )),
+    );
+    compile(&act(
+        "        for new in Anim::new(9) {\n            temp[0] = new;\n        }\n        true\n",
+    ));
+    compile(&act(
+        "        for ev in Anim::new(9) {\n            if lot.objects().any(|ev| ev.attr[0] == 1) {\n                temp[0] = ev;\n            }\n        }\n        true\n",
+    ));
 }
 
 #[test]
@@ -411,6 +476,18 @@ fn manual_any_leaves_other_loops() {
     ] {
         let src = act(body);
         assert!(findings(&src, MANUAL_ANY).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn a_local_a_search_reads_is_read() {
+    // The search's closure reads the local, in a test and in a result.
+    for body in [
+        "        let mark: i16 = temp[3];\n        if lot.objects().any(|o| o.attr[0] == mark) {\n            temp[1] = 1;\n        }\n        true\n",
+        "        let mark: i16 = temp[3];\n        lot.objects().any(|o| o.attr[0] == mark)\n",
+    ] {
+        let src = act(body);
+        assert!(findings(&src, "unused_decl").is_empty(), "{src}");
     }
 }
 

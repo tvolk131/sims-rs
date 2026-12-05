@@ -33,6 +33,22 @@ pub(crate) fn anim_step_cond(chain: &V2Expr, binding: &str, span: Span) -> V2Exp
     }
 }
 
+/// Whether an argument of `chain` (`Anim::new(a).m(b)..`) names `name`; the constructor's
+/// and the modifiers' own names do not count.
+fn chain_args_mention(chain: &V2Expr, name: &str) -> bool {
+    let mentions = |args: &[CallArg]| {
+        args.iter()
+            .any(|a| crate::v2::lower::trees::expr_mentions_ident(&a.value, name))
+    };
+    match chain {
+        V2Expr::MethodCall { receiver, args, .. } => {
+            mentions(args) || chain_args_mention(receiver, name)
+        }
+        V2Expr::Call { args, .. } => mentions(args),
+        other => crate::v2::lower::trees::expr_mentions_ident(other, name),
+    }
+}
+
 impl<'a> TreeLowerer<'a> {
     /// `for binding in chain { body }` over an animation's events: the step loop
     /// `{ let binding: i16; while !chain.step(&mut binding) { body } }`, whose binding the body
@@ -46,17 +62,33 @@ impl<'a> TreeLowerer<'a> {
         label: Option<&String>,
     ) -> Result<()> {
         // The chain is the loop's iterator: its arguments are read in the scope around the
-        // loop, so an argument naming an outer `binding` reads it through a hidden alias (the
-        // step loop's own `binding` shadows it from its declaration on).
-        let aliased;
-        let chain = if binding != "_"
-            && crate::v2::lower::trees::expr_mentions_ident(chain, binding)
-            && let Some(outer) = self.lookup_var(binding).cloned()
-        {
-            let alias = format!("0anim_{binding}_{}_{}", span.line, span.column);
-            self.bind_var(alias.clone(), outer);
-            aliased = crate::v2::specialize::subst_ident(chain, binding, &alias);
-            &aliased
+        // loop, where the step loop's own `binding` (declared first) is not yet bound. An
+        // argument naming an outer local reads it through a hidden alias; one naming a `const`
+        // item reads its value.
+        let resolved;
+        let chain = if binding != "_" && chain_args_mention(chain, binding) {
+            let outer = if let Some(local) = self.lookup_var(binding).cloned() {
+                let alias = format!("0anim_{binding}_{}_{}", span.line, span.column);
+                self.bind_var(alias.clone(), local);
+                Some(V2Expr::Ident(chain.span(), alias))
+            } else {
+                self.const_item(binding)
+                    .map(|v| V2Expr::Int(chain.span(), v))
+            };
+            match outer {
+                Some(to) => {
+                    resolved = crate::v2::specialize::subst_ident(chain, binding, to);
+                    &resolved
+                }
+                None => {
+                    return Err(Error::at(
+                        chain.span(),
+                        format!(
+                            "the animation's arguments name its own event '{binding}', which is no local or constant around the loop"
+                        ),
+                    ));
+                }
+            }
         } else {
             chain
         };
@@ -79,14 +111,6 @@ impl<'a> TreeLowerer<'a> {
             return Err(Error::at(
                 chain.span(),
                 "an animation's events are 'for event in Anim::new(clip)[.table(t)][.flags(f)][.events(n)] { .. }': the loop steps it",
-            ));
-        }
-        if binding != "_" && crate::v2::lower::trees::expr_mentions_ident(chain, binding) {
-            return Err(Error::at(
-                chain.span(),
-                format!(
-                    "the animation's arguments name its own event '{binding}', which is not a local around the loop"
-                ),
             ));
         }
         if binding == "_"

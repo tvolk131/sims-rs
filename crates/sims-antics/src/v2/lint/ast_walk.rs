@@ -28,12 +28,16 @@ pub(crate) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
 /// The statement lists nested in a statement.
 pub(super) fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
     match s {
-        V2Stmt::LetSome { else_body, .. } => vec![else_body],
         V2Stmt::IfLetSome {
+            init,
             then_body,
             else_body,
             ..
-        } => vec![then_body, else_body],
+        } => {
+            let mut out = crate::v2::specialize::closure_bodies(init);
+            out.extend([then_body.as_slice(), else_body.as_slice()]);
+            out
+        }
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::While { body, .. }
@@ -44,10 +48,15 @@ pub(super) fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             .chain(else_body.as_deref())
             .collect(),
         V2Stmt::If {
+            cond,
             then_body,
             else_body,
             ..
-        } => vec![then_body, else_body],
+        } => {
+            let mut out = crate::v2::specialize::closure_bodies(cond);
+            out.extend([then_body.as_slice(), else_body.as_slice()]);
+            out
+        }
         V2Stmt::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
         // The diverging `{ ..; return ..; }` branches of `let x = if .. / match ..`, plus any
         // closure bodies in `let _ = Anim::...play_events(|ev| { ... });`.
@@ -57,6 +66,17 @@ pub(super) fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             out
         }
         V2Stmt::Expr { expr, .. } => crate::v2::specialize::closure_bodies(expr),
+        // The closures of an `if` / `while` test, a result or a store: the search closures
+        // `if objs.any(|p| ..)`, `return objs.any(|p| ..);`.
+        V2Stmt::Assign { value: e, .. }
+        | V2Stmt::Return { value: Some(e), .. }
+        | V2Stmt::LetSome { init: e, .. } => {
+            let mut out = crate::v2::specialize::closure_bodies(e);
+            if let V2Stmt::LetSome { else_body, .. } = s {
+                out.insert(0, else_body);
+            }
+            out
+        }
         _ => Vec::new(),
     }
 }

@@ -405,6 +405,7 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let before_loops = text.clone();
     // A search loop over objects returning as soon as one passes, as the tree's `.any(..)`.
     let text = model.iter_anys(text, &recompiled);
     if crate::v2::trial_exhausted() {
@@ -418,6 +419,16 @@ pub(super) fn finish_finalize_lift(
     }
     // A private always-`true` tree its calls drop the result of, as a void `fn`.
     let text = model.void_fns(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A dropped `let` (the step loop's, a search's) may leave a declaration right above its
+    // first store, which the gated fixes fold.
+    let text = if text == before_loops {
+        text
+    } else {
+        model.final_gated_fixes(text, &recompiled)
+    };
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
