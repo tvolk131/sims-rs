@@ -147,6 +147,33 @@ fn an_if_chain_on_one_place_is_a_match() {
 }
 
 #[test]
+fn a_fallback_guarding_the_next_value_is_its_arm() {
+    let src = object(concat!(
+        "    #[bhav(id = 4300)]\n",
+        "    fn act(&mut self) -> bool {\n",
+        "        if self.mood == Steps::e0 {\n            sleep(1);\n",
+        "        } else if self.mood == Steps::e1 {\n            sleep(2);\n",
+        "        } else if self.mood == Steps::e2 {\n            sleep(3);\n",
+        "        } else {\n",
+        "            if !(self.mood == 7) {\n                return false;\n            }\n",
+        "            sleep(4);\n",
+        "            self.mood = 0;\n",
+        "        }\n",
+        "        true\n",
+        "    }\n",
+    ));
+    let (found, out) = fixed(&src, COLLAPSIBLE_IF_CHAIN);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        out.contains(concat!(
+            "            7 => {\n                sleep(4);\n                self.mood = 0;\n            }\n",
+            "            _ => {\n                return false;\n            }\n",
+        )),
+        "{out}"
+    );
+}
+
+#[test]
 fn bcon_entries_are_match_patterns() {
     let chain = act(concat!(
         "        if temp[0] == Steps::e0 {\n            self.mood = 1;\n",

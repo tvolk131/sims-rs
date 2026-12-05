@@ -11,9 +11,12 @@ impl FileLinter<'_> {
     /// two-segment paths) against one side-effect-free place, written as the `match` it is:
     /// `match x { a => { } b => { } c => { } [_ => { }] }` (a chain of paths with no `else`
     /// gains `_ => {}`, which an engine enum's `match` needs; one naming every variant of a
-    /// user enum is left alone, as its `match` would leave the last test out). v2 lowers a `match` to that same chain of
-    /// tests, so the rewrite is the fix, and the finding is reported only where it
-    /// builds the same bytes (a scrutinee or a pattern a `match` does not take builds none).
+    /// user enum is left alone, as its `match` would leave the last test out). A fallback that
+    /// opens with a guard on the next value and leaves, `else { if !(x == d) { return ..; }
+    /// rest }`, is the arm `d => { rest }` and the fallback `_ => { return ..; }`. v2 lowers a
+    /// `match` to that same chain of tests, so the rewrite is the fix, and the finding is
+    /// reported only where it builds the same bytes (a scrutinee or a pattern a `match` does
+    /// not take builds none).
     ///
     /// The rewrite is written at the chain's indent, each body one indent deeper, so a chain
     /// that does not start its line, one with attributes, one spelled `else { if .. }`
@@ -24,6 +27,9 @@ impl FileLinter<'_> {
         let mut key: Option<String> = None;
         let mut values: Vec<String> = Vec::new();
         let mut has_else = false;
+        // The fallback opens with a guard on the place's next value, `if !(x == d) { leave }
+        // rest`: that is the arm `d => { rest }` and the fallback `_ => { leave }`.
+        let mut guard = false;
         let mut cur = s;
         while let V2Stmt::If {
             cond, else_body, ..
@@ -54,6 +60,35 @@ impl FileLinter<'_> {
             match else_body.as_slice() {
                 [next @ V2Stmt::If { .. }] => cur = next,
                 [] => break,
+                [
+                    V2Stmt::If {
+                        cond,
+                        then_body,
+                        else_body: tail,
+                        ..
+                    },
+                    rest @ ..,
+                ] if tail.is_empty()
+                    && !rest.is_empty()
+                    && then_body.last().is_some_and(|l| {
+                        matches!(
+                            l,
+                            V2Stmt::Return { .. }
+                                | V2Stmt::ReturnError { .. }
+                                | V2Stmt::Break { .. }
+                                | V2Stmt::Continue { .. }
+                        )
+                    }) =>
+                {
+                    if let Some((_, v)) = guard_arm(cond)
+                        .filter(|(k, v)| key.as_ref() == Some(k) && !values.contains(v))
+                    {
+                        values.push(v);
+                        guard = true;
+                    }
+                    has_else = true;
+                    break;
+                }
                 _ => {
                     has_else = true;
                     break;
@@ -81,6 +116,7 @@ impl FileLinter<'_> {
         // fallback's.
         let mut scrutinee: Option<String> = None;
         let mut arms: Vec<(String, String)> = Vec::new();
+        let chain_arms = values.len() - usize::from(guard);
         let mut g = at;
         let end = loop {
             let Some((test, open, close)) = self.head_test(g) else {
@@ -98,7 +134,7 @@ impl FileLinter<'_> {
                 return;
             };
             arms.push((v.to_owned(), body.to_owned()));
-            if arms.len() == values.len() {
+            if arms.len() == chain_arms {
                 if !has_else {
                     break close;
                 }
@@ -108,6 +144,17 @@ impl FileLinter<'_> {
                     return;
                 }
                 let at = close + 2;
+                if guard {
+                    if let Some((pattern, body, leave, end)) = self.guarded_fallback(at, x) {
+                        arms.push((pattern, body));
+                        arms.push(("_".to_owned(), leave));
+                        break end;
+                    }
+                    // Not as the formatter writes it: the block is the fallback.
+                    if chain_arms < 3 {
+                        return;
+                    }
+                }
                 let fallback = match self.tokens.get(at).map(|t| &t.kind) {
                     Some(K::LBrace) => self
                         .closing_brace(at)
@@ -201,6 +248,53 @@ impl FileLinter<'_> {
         Some((format!("\n{pad}    {}", shift(text, 4)), close))
     }
 
+    /// The fallback block whose `{` is token `at`, opening with a guard `if !(x == d) { leave }`
+    /// on `scrutinee` (written on a line of its own) and statements after it: the pattern
+    /// `d`, the text of those statements (as an arm's text between its braces is written),
+    /// the guard's body one indent shallower (so that it is written as the fallback's), and
+    /// the token index of the block's `}`.
+    fn guarded_fallback(
+        &self,
+        at: usize,
+        scrutinee: &str,
+    ) -> Option<(String, String, String, usize)> {
+        if self.tokens.get(at)?.kind != K::LBrace {
+            return None;
+        }
+        let close = self.closing_brace(at)?;
+        let head = at + 1;
+        if !matches!(&self.tokens.get(head)?.kind, K::Ident(w) if w == "if") {
+            return None;
+        }
+        let block_at = self.offset(self.tokens[at].span)?;
+        let head_at = self.offset(self.tokens[head].span)?;
+        let lead = self.source.get(block_at + 1..head_at)?;
+        if !(lead.trim().is_empty() && lead.contains('\n')) {
+            return None;
+        }
+        let (test, open, guard_close) = self.head_test(head)?;
+        let (x, d) = test
+            .strip_prefix("!(")?
+            .strip_suffix(')')?
+            .split_once("==")?;
+        if x.trim() != scrutinee {
+            return None;
+        }
+        let leave = self.braced(open, guard_close)?;
+        let from = self.offset(self.tokens[guard_close].span)? + 1;
+        let to = self.offset(self.tokens[close].span)?;
+        let rest = self.source.get(from..to)?;
+        if !rest.trim_start_matches(' ').starts_with('\n') || rest.trim().is_empty() {
+            return None;
+        }
+        Some((
+            d.trim().to_owned(),
+            rest.to_owned(),
+            shift(leave, -4),
+            close,
+        ))
+    }
+
     /// The text between the braces at token indices `open` and `close`, where it is empty or
     /// starts on the line after the `{` (so its lines carry their own indent).
     fn braced(&self, open: usize, close: usize) -> Option<&str> {
@@ -209,4 +303,26 @@ impl FileLinter<'_> {
         let body = self.source.get(a + 1..b)?;
         (body.trim().is_empty() || body.trim_start_matches(' ').starts_with('\n')).then_some(body)
     }
+}
+
+/// The place and value of a guard's test `!(x == d)`.
+fn guard_arm(cond: &V2Expr) -> Option<(String, String)> {
+    let V2Expr::Unary {
+        op: V2UnaryOp::Not,
+        inner,
+        ..
+    } = cond
+    else {
+        return None;
+    };
+    let V2Expr::Binary {
+        lhs,
+        op: V2BinOp::Eq,
+        rhs,
+        ..
+    } = inner.as_ref()
+    else {
+        return None;
+    };
+    place_key(lhs).zip(pattern_text(rhs))
 }
