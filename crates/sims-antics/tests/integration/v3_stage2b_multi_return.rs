@@ -16,7 +16,9 @@ const PAIR: &str = r#"
 "#;
 
 fn object(items: &str) -> String {
-    format!("object \"Vellum Gauge\" {{ guid: 0x7E38_0201; state word: i16 = 0; {items} }}")
+    format!(
+        "#[derive(Default)] struct VellumGauge {{ word: i16 }} impl Object for VellumGauge {{ const NAME: &str = \"Vellum Gauge\"; const GUID: u32 = 0x7E38_0201; }} impl VellumGauge {{ {items} }}"
+    )
 }
 
 fn caller(body: &str) -> String {
@@ -276,7 +278,7 @@ fn tuple_method_can_restore_an_explicit_cursor() {
     }
 
     #[bhav(id = 4300)]
-    fn probe(&mut self, actor: &mut Sim) -> bool {
+    fn probe(&mut self, actor: &mut Sim, lot: &Lot) -> bool {
         let _ = SetToNext::all().step();
         if let Some((a, b)) = self.pair(actor) {
             stack_obj.attr[0] = a + b;

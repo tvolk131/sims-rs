@@ -8,6 +8,11 @@ use sims_antics::{PackResolverConfig, compile_v2_source};
 /// A synthetic object with the strings table `notes` (the `msg` string is `message`) around
 /// `members`.
 fn obj(message: &str, members: &str) -> String {
+    obj_with_hooks(message, "", members)
+}
+
+/// [`obj`] whose `impl Object` also holds the lifecycle `hooks` (each line led by its `\n`).
+fn obj_with_hooks(message: &str, hooks: &str, members: &str) -> String {
     format!(
         r#"struct RoundThree {{
     value: i16,
@@ -23,7 +28,7 @@ impl Default for RoundThree {{
 
 impl Object for RoundThree {{
     const NAME: &str = "Round Three";
-    const GUID: u32 = 0x7F40_0900;
+    const GUID: u32 = 0x7F40_0900;{hooks}
 }}
 
 impl RoundThree {{
@@ -74,7 +79,7 @@ const SAVE: &str = "let __self_obj = stack_obj;";
 /// and never reads `self` afterwards, with a dialog and one unpinned local declared after the
 /// save (so dropping the save moves it from word 1 to word 0).
 const DIALOG_TREE: &str = r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
@@ -94,7 +99,7 @@ fn dialog_entry_save_drops_when_no_text_reads_a_moved_word() {
     }
     // Every named local pinned: dropping the save moves no word that `$Local:1` reads.
     let pinned = r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         #[slot(1)] let n = sim.person[3];
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
@@ -109,7 +114,7 @@ fn dialog_entry_save_drops_when_no_text_reads_a_moved_word() {
     // below it: dropping it moves nothing. (`random_into` is not an Expression, so ordinary
     // dead-store elimination does not drop the save first.)
     let highest = r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         #[slot(0)] let n: i16;
         random(&mut n, 4)?;
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
@@ -151,7 +156,7 @@ fn random_into_a_constant_range_defines_its_destination() {
     // (The raw statement keeps ordinary dead-store elimination from dropping the save before
     // the analysis sees it.)
     let members = r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         let n: i16;
         raw { temp[7] := 0; }
         stack_obj = 0;
@@ -168,7 +173,7 @@ fn random_into_a_constant_range_defines_its_destination() {
     assert!(!tree(&air, "a").contains(SAVE), "{air}");
     // A BCON range stays a `bcon[..]` cell in `.air`.
     let members = r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         let n: i16;
         raw { temp[7] := 0; }
         stack_obj = 0;
@@ -196,7 +201,7 @@ fn ignored_local_bytes_reserve_no_frame_word() {
     let src = obj(
         "Plain",
         r#"    #[bhav(id = 4300)]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool {
         let n = sim.person[3];
         if !CreateObject::new(0x7F40_0901).at(off_lot).flags(1).spawn_into_stack() {
             return false;
@@ -233,7 +238,7 @@ fn inherit_check_compares_after_canonical_local_names() {
     let src = obj(
         "Plain",
         r#"    #[bhav()]
-    fn walk(me: &mut Actor) -> bool {
+    fn walk(me: &mut Actor, lot: &Lot) -> bool {
         for p in lot.sims() {
             if !(p == me.data[11]) {
                 if p.kind == 1 {
@@ -245,8 +250,8 @@ fn inherit_check_compares_after_canonical_local_names() {
     }
 
     #[bhav]
-    fn caller(&mut self, sim: &mut Sim) {
-        walk(sim)?;
+    fn caller(&mut self, sim: &mut Sim, lot: &Lot) {
+        walk(sim, lot)?;
     }"#,
     );
     expand("inherit_canonical.antics", &src);
@@ -284,7 +289,7 @@ impl RoundThree {
         "{err}"
     );
     let span = err.span.expect("span");
-    assert_eq!((span.line, span.column), (8, 13), "{err}");
+    assert_eq!((span.line, span.column), (16, 13), "{err}");
 }
 
 /// Disjoint inlined copies of a helper share their local's word even when a primitive writes it
@@ -295,10 +300,9 @@ fn inlined_out_operand_locals_share_across_copies_only() {
     let src = obj(
         "Plain",
         r#"    fn react(&mut self, k: i16) {
-        let ev: i16;
-        Anim::new(k).play_events(&mut ev, |_tick| {
+        for ev in Anim::new(k) {
             me.attr[1] = ev;
-        });
+        }
     }
 
     fn roll(&mut self) {
@@ -393,7 +397,7 @@ fn self_is_switched_to_before_the_first_cursor_move() {
     let src = obj(
         "Plain",
         r#"    #[bhav(locals = 3)]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         if temp[0] == 0 {
             return true;
         }
@@ -474,8 +478,7 @@ fn job_data_comparisons_keep_their_copy() {
 #[test]
 fn dialog_entry_save_stays_when_text_may_read_the_idle_scratch_word() {
     let members = r#"    #[bhav(args = 1)]
-    fn a(&mut self, sim: &mut Sim) -> bool {
-        #[param(0)] let word: i16;
+    fn a(&mut self, sim: &mut Sim, lot: &Lot, word: i16) -> bool {
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
@@ -517,9 +520,8 @@ fn an_out_operand_keeps_the_old_value_on_the_exit_it_does_not_write() {
 #[test]
 fn frame_locals_sets_no_allocation_floor() {
     let members = r#"    #[bhav(args = 1, locals = 8)]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot, word: i16) -> bool {
         #[slot(7)] let spare: i16;
-        #[param(0)] let word: i16;
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
@@ -570,7 +572,7 @@ fn inherit_check_ignores_comments_and_raw_blocks_declare_no_compiler_local() {
         obj(
             "Plain",
             &format!(
-                "    #[bhav]\n    fn s(&mut self, sim: &mut Sim) {{\n        SetToNext::all().step(&mut stack_obj);\n        stop_all_sounds(self);\n        {raw}\n    }}"
+                "    #[bhav]\n    fn s(&mut self, sim: &mut Sim, lot: &Lot) {{\n        SetToNext::all().step(&mut stack_obj);\n        stop_all_sounds(self);\n        {raw}\n    }}"
             ),
         )
     };
@@ -696,7 +698,7 @@ fn a_tree_that_may_read_global_34_keeps_its_entry_save() {
     let src = obj(
         "Plain",
         r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot, world: &mut World) -> bool {
         raw { @entry: if 0 == global[34] { return true; } }
         SetToNext::all().step(&mut stack_obj);
         Dialog::ok(NOTES[0], NOTES[1]).show();
@@ -740,7 +742,7 @@ fn a_tree_that_may_read_global_34_keeps_stores_out_operands_kill() {
     let src = obj(
         "Plain",
         r#"    #[bhav]
-    fn a(&mut self) {
+    fn a(&mut self, world: &World) {
         let n: i16 = 7;
         if 0 == global[34] {
             temp[2] = 1;
@@ -770,7 +772,7 @@ fn a_raw_op_with_a_named_opcode_may_read_global_34() {
             &format!(
                 r#"    const EXPR = 2;
     #[bhav]
-    fn a(&mut self, sim: &mut Sim) {{
+    fn a(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {{
         SetToNext::all().step(&mut stack_obj);
         {raw}
         Dialog::ok(NOTES[0], NOTES[1]).show();
@@ -798,7 +800,7 @@ fn only_a_raw_expression_or_ui_effect_naming_global_34_reads_it() {
             "Plain",
             &format!(
                 r#"    #[bhav]
-    fn a(&mut self) {{
+    fn a(&mut self, world: &World) {{
         let n: i16 = 7;
         if 0 == global[5] {{
             temp[2] = 1;
@@ -807,7 +809,7 @@ fn only_a_raw_expression_or_ui_effect_naming_global_34_reads_it() {
         temp[1] = n;
     }}
     #[bhav]
-    fn b(&mut self) {{
+    fn b(&mut self, lot: &mut Lot, world: &mut World) {{
         raw {{ {raw} }}
     }}"#
             ),
@@ -849,22 +851,22 @@ fn only_a_raw_expression_or_ui_effect_naming_global_34_reads_it() {
 #[test]
 fn a_bottom_frame_that_reads_a_local_first_keeps_main_rules() {
     let src = |use_line: &str| {
-        obj(
+        obj_with_hooks(
             "Plain",
             &format!(
-                r#"    impl Object {{
-        fn run(&mut self) {{
-            let a: i16 = 7;
-            #[slot(1)] let incoming: i16;
-            temp[2] = 1;
-            let n = a;
-            temp[3] = 1;
-            random(&mut n, 1)?;
-            {use_line}
-            temp[1] = n;
-        }}
+                r#"
+    fn run(&mut self) {{
+        let a: i16 = 7;
+        #[slot(1)] let incoming: i16;
+        temp[2] = 1;
+        let n = a;
+        temp[3] = 1;
+        random(&mut n, 1)?;
+        {use_line}
+        temp[1] = n;
     }}"#
             ),
+            "",
         )
     };
     let air = expand("bottom_reads_first.antics", &src("me.attr[0] = incoming;"));
@@ -885,14 +887,14 @@ fn a_callee_that_may_read_global_34_keeps_main_rules_in_its_caller() {
             "Plain",
             &format!(
                 r#"    #[bhav()]
-    fn reader(me: &mut Actor) -> bool {{
+    fn reader(me: &mut Actor, world: &mut World) -> bool {{
         raw {{ my.motive[0] := {cell}; temp[2] := my.motive[0]; }}
         return true;
     }}
 
     #[bhav]
-    fn witness(&mut self, sim: &mut Sim) -> bool {{
-        reader(sim);
+    fn witness(&mut self, sim: &mut Sim, lot: &Lot, world: &mut World) -> bool {{
+        reader(sim, world);
         if temp[4] == 0 {{
             return true;
         }}
@@ -913,7 +915,9 @@ fn a_callee_that_may_read_global_34_keeps_main_rules_in_its_caller() {
 /// largest frame (255 locals) coalesces as main does and still compiles.
 #[test]
 fn declaration_groups_never_overflow_the_largest_frame() {
-    let mut src = String::from("object \"Round Three\" {\n    guid: 0x7F40_0900;\n");
+    let mut src = String::from(
+        "#[derive(Default)]\nstruct RoundThree {}\n\nimpl Object for RoundThree {\n    const NAME: &str = \"Round Three\";\n    const GUID: u32 = 0x7F40_0900;\n}\n\nimpl RoundThree {\n",
+    );
     for i in 0..16 {
         src.push_str(&format!(
             "    fn h{i}() {{ let n{i}: i16 = me.attr[0]; random(&mut n{i}, 4)?; temp[0] = n{i}; }}\n"
@@ -944,7 +948,7 @@ fn an_unread_entry_save_goes_before_a_global_34_read_as_on_main() {
     let src = obj(
         "Plain",
         r#"    #[bhav(locals = 1)]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot, world: &mut World) -> bool {
         raw { temp[2] := global[34]; }
         SetToNext::all().step(&mut stack_obj);
         return true;
@@ -986,7 +990,7 @@ fn a_raw_layout_tree_that_may_read_global_34_keeps_its_entry_save() {
     let src = obj(
         "Plain",
         r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot, world: &mut World) {
         let n: i16;
         raw { const K = 2; temp[K] := global[34]; }
         SetToNext::all().step(&mut stack_obj);
@@ -1100,11 +1104,12 @@ fn push_interaction_pins_only_where_main_pins() {
 #[test]
 fn a_bottom_frame_text_tree_keeps_main_text_rule() {
     let src = |text: &str| {
-        obj(
+        obj_with_hooks(
             "Plain",
             &format!(
-                "    impl Object {{\n        fn run(&mut self) {{\n            let spare: i16 = 7;\n            temp[1] = 1;\n            {text}\n        }}\n    }}"
+                "\n    fn run(&mut self) {{\n        let spare: i16 = 7;\n        temp[1] = 1;\n        {text}\n    }}"
             ),
+            "",
         )
     };
     let (locals, _) = compiled(&src("Dialog::ok(NOTES[0], NOTES[1]).show();"), 4097);
@@ -1112,10 +1117,11 @@ fn a_bottom_frame_text_tree_keeps_main_text_rule() {
     let (locals, _) = compiled(&src(""), 4097);
     assert_eq!(locals, 0);
     // A local read before it is written stays in the word main gives it, after `spare`.
-    let read_first = obj(
+    let read_first = obj_with_hooks(
         "Plain",
-        "    impl Object {\n        fn run(&mut self) {\n            let spare: i16;\n            #[slot(1)] let inherited: i16;\n            \
-         me.data[11] = inherited;\n            Dialog::ok(NOTES[0], NOTES[1]).show();\n        }\n    }",
+        "\n    fn run(&mut self) {\n        let spare: i16;\n        #[slot(1)] let inherited: i16;\n        \
+         me.data[11] = inherited;\n        Dialog::ok(NOTES[0], NOTES[1]).show();\n    }",
+        "",
     );
     assert_eq!(compiled(&read_first, 4097).0, 2);
     // The inherit check's Sim pass over such a tree takes the same rule, so both passes agree.

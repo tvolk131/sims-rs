@@ -5,7 +5,7 @@ use crate::v2_helpers::{compile_iff, lift_report};
 use sims_antics::compile_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report,
+    decompile_iff_to_v2_report, legacy_syntax_scope,
 };
 
 fn check(report: &DecompileV2Report, id: u16) -> &TreeCheck {
@@ -184,13 +184,20 @@ impl V28FinaleWide {
     }
 }
 
-const LIFECYCLE: &str = r#"object "V2.8 Finale Init" {
-    guid: 0x7E00_0423;
-    state n: i16;
-    impl Object {
-        #[bhav(id = 4103, args = 0, locals = 0, format = 0x8002, revision = 0KIND)]
-        fn init(&mut self) { self.n = 1; }
-    }
+const LIFECYCLE: &str = r#"#[derive(Default)]
+struct V28FinaleInit {
+    n: i16,
+}
+
+impl Object for V28FinaleInit {
+    const NAME: &str = "V2.8 Finale Init";
+    const GUID: u32 = 0x7E00_0423;
+
+    #[bhav(id = 4103, args = 0, locals = 0, format = 0x8002, revision = 0KIND)]
+    fn init(&mut self) { self.n = 1; }
+}
+
+impl V28FinaleInit {
     #[bhav(id = 4300)] fn again(&mut self) {
         raw { if !call 4103(temps) { return error; } }
         self.n += 2;
@@ -211,7 +218,11 @@ fn a_call_of_the_init_block_is_init() {
 /// A kind-4 block is entered at the node `temp[0]` names, so v2 refuses `init()` for it.
 #[test]
 fn a_kind_4_init_block_keeps_its_call() {
-    let source = LIFECYCLE.replace("KIND", ", kind = 4");
+    // Its raw call of a block entered at a numbered node may change every context.
+    let source = LIFECYCLE.replace("KIND", ", kind = 4").replace(
+        "fn again(&mut self) {",
+        "fn again(&mut self, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {",
+    );
     let iff = compile_iff(&source);
     for behavioral in [false, true] {
         let report = lift_report(&iff, behavioral);
@@ -246,7 +257,7 @@ fn a_tree_labelled_init_leaves_the_block_its_name() {
 fn a_sim_tree_keeps_its_init_call() {
     let source = LIFECYCLE.replace("KIND", "").replace(
         "#[bhav(id = 4300)] fn again(&mut self) {\n        raw {",
-        "#[bhav(id = 4300)] fn again(&mut self, sim: Sim) {\n        sim.person[40] = 1;\n        raw {",
+        "#[bhav(id = 4300)] fn again(&mut self, sim: &mut Sim) {\n        sim.person[40] = 1;\n        raw {",
     );
     assert!(source.contains("again(&mut self, sim: &mut Sim)"));
     let iff = compile_iff(&source);
@@ -390,6 +401,8 @@ impl V28FinaleIsType {
         let probe = function(&report.source, "probe_4300");
         assert!(!probe.contains(".is_type("), "{probe}");
         assert!(probe.contains("stack_obj.type_attr[1] = 2;"), "{probe}");
+        // The unchecked lift writes its object in the retired `object` spelling.
+        let _legacy = legacy_syntax_scope();
         compile_v2_source(
             "unchecked.antics",
             &report.source,

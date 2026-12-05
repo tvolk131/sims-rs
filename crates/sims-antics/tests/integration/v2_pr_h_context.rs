@@ -63,6 +63,9 @@ fn me_cells_lower_to_my_cells_in_both_contexts() {
 
 #[test]
 fn me_preserves_existing_handle_bindings() {
+    // `actor_probe` binds `me` to a by-value `Sim`, a retired spelling (v3.0 keeps the name
+    // `me` for the Actor context).
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let air = expand(
         "bound_me.antics",
         &obj(r#"
@@ -72,7 +75,7 @@ fn me_preserves_existing_handle_bindings() {
     }
 
     #[bhav]
-    fn actor_probe(&mut self, me: &mut Sim) {
+    fn actor_probe(&mut self, me: Sim) {
         me.attr[2] = 8;
     }
 "#),
@@ -194,17 +197,28 @@ fn rejects_unproven_frame_assumptions() {
         "'context = inherit' fn 'a' depends on the caller's context",
     );
     expect_err(
-        "#[bhav()] fn a(me: &mut Actor) { destroy_self(); }",
+        "#[bhav()] fn a(me: &mut Actor, lot: &mut Lot) { destroy_self(); }",
         "'context = inherit' fn 'a' depends on the caller's context",
     );
-    expect_err(
-        "#[bhav()] fn a(me: &mut Actor, actor: &mut Sim) {}",
-        "'context = inherit' cannot declare a Sim parameter",
-    );
-    expect_err(
-        "impl Object { fn run(me: &mut Actor) {} }",
-        "'#[context]' is not allowed on 'fn run'",
-    );
+    {
+        // The retired `context = inherit` / `#[context(inherit)]` forms name these diagnostics.
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        expect_err(
+            "#[bhav(context = inherit)] fn a(actor: Sim) {}",
+            "'context = inherit' cannot declare a Sim parameter",
+        );
+        let src = obj("").replace(
+            "0x7F40_0271;\n}",
+            "0x7F40_0271;\n    #[context(inherit)] fn run(&mut self) {}\n}",
+        );
+        let err = compile_v2_source("refused.antics", &src, &PackResolverConfig::default())
+            .expect_err("expected a compile error");
+        assert!(
+            err.message
+                .contains("'#[context]' is not allowed on 'fn run'"),
+            "{err}"
+        );
+    }
     expect_err(
         "#[bhav] fn a(&mut self) { me.person[256] = 0; }",
         "me.person index",

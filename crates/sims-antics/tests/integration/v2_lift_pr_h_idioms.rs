@@ -74,8 +74,9 @@ impl Object for FableKiln {
     #[id(4200)]
     #[frame(args = 4, locals = 1)]
     fn run(&mut self) {
-        #[param(1)] let p1: i16;
-        temp[0] = p1;
+        unsafe {
+            temp[0] = param[1];
+        }
     }
 
     #[id(4201)]
@@ -1293,13 +1294,21 @@ fn primitives_that_run_callbacks_need_the_same_tables() {
     .enumerate()
     {
         let source = format!(
-            r#"object "Fable Bellows" {{
-    guid: 0x7E00_{:04X};
-    impl Object {{ #[id(4200)] fn run(&mut self) {{ temp[0] = 1; }} }}
+            r#"#[derive(Default)]
+struct FableBellows {{}}
+
+impl Object for FableBellows {{
+    const NAME: &str = "Fable Bellows";
+    const GUID: u32 = 0x7E00_{:04X};
+
+    #[id(4200)] fn run(&mut self) {{ temp[0] = 1; }}
+}}
+
+impl FableBellows {{
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) {{ temp[0] = 2; }}
     #[bhav(id = 4301, label = "Caller", locals = 0)]
-    fn caller(&mut self) {{
+    fn caller(&mut self, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {{
         raw {{ op {op}; }}
     }}
 }}"#,

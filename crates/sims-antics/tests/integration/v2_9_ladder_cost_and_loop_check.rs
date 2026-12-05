@@ -672,13 +672,20 @@ impl SynthSharedCallee {
     ///   `context = inherit` on `4310` with 0 raw statements on every clean caller.
     #[test]
     fn beneficial_drop_removes_callee_inherit_and_extra_callers_roll_it_back() {
-        let base_body = r#"object "Synth Inherit Tradeoff" {
-    guid: 0x7E00_0412;
-    state slot_a: i16;
-    state slot_b: i16;
+        let base_body = r#"#[derive(Default)]
+struct SynthInheritTradeoff {
+    slot_a: i16,
+    slot_b: i16,
+}
 
+impl Object for SynthInheritTradeoff {
+    const NAME: &str = "Synth Inherit Tradeoff";
+    const GUID: u32 = 0x7E00_0412;
+}
+
+impl SynthInheritTradeoff {
     #[bhav(id = 4300, label = "Use Main", locals = 1)]
-    fn use_main(&mut self, sim: Sim) -> bool {
+    fn use_main(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World) -> bool {
         if sim.motive.energy < 50 {
             sim.motive.energy += 10;
         }

@@ -361,50 +361,45 @@ fn tiers_1_2_template_interactions_hook_overrides_and_minimal_params() {
     cfg.virtual_modules.insert(
         "test_pack::tpl".to_owned(),
         r#"
-pub fn add_bonus(sim: Sim, amount: i16) {
+pub fn add_bonus(sim: &mut Sim, amount: i16) {
     sim.motive.room += amount;
 }
 
-pub template SmartGadget {
-    const initial_power: bool = false;
-    const boost: i16 = 10;
-    const unused_default: i16 = 99;
+pub trait SmartGadget: Object {
+    const INITIAL_POWER: bool = false;
+    const BOOST: i16 = 10;
+    const UNUSED_DEFAULT: i16 = 99;
 
-    state occupied: bool = false;
-    state power: bool = initial_power;
-    state hook_calls: i16 = 0;
+    const CLICK: Sound = Sound::preset("ui_click");
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    const click: Sound = Sound::preset("ui_click");
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+    fn on_power_changed(&mut self, sim: &mut Sim, on: bool) {}
 
-    fn on_power_changed(&mut self, sim: Sim, on: bool) {}
-
-    interaction "Power On" {
-        autonomy: 30,
-        guard(&self, sim) => !self.power,
-        run(&mut self, sim) {
-            self.power = true;
-            play_sound(click);
-            self.on_power_changed(sim, true);
-        }
+    #[interaction("Power On", autonomy = 30, guard = Self::can_power_on)]
+    fn power_on(&mut self, sim: &mut Sim) {
+        self.power = true;
+        play_sound(CLICK);
+        self.on_power_changed(sim, true);
     }
 
-    interaction "Power Off" {
-        autonomy: 20,
-        guard(&self, sim) => self.power && !self.occupied,
-        run(&mut self, sim) {
-            self.power = false;
-            play_sound(click);
-            self.on_power_changed(sim, false);
-        }
+    fn can_power_on(&self, sim: &Sim) -> bool {
+        !self.power
     }
 
-    interaction "Inspect" {
-        autonomy: 10,
-        lock: self.occupied,
-        run(&mut self, sim) {
-            add_bonus(sim, boost);
-        }
+    #[interaction("Power Off", autonomy = 20, guard = Self::can_power_off)]
+    fn power_off(&mut self, sim: &mut Sim) {
+        self.power = false;
+        play_sound(CLICK);
+        self.on_power_changed(sim, false);
+    }
+
+    fn can_power_off(&self, sim: &Sim) -> bool {
+        self.power && !self.occupied
+    }
+
+    #[interaction("Inspect", autonomy = 10, lock = self.occupied)]
+    fn inspect(&mut self, sim: &mut Sim) {
+        add_bonus(sim, BOOST);
     }
 }
 "#
@@ -418,41 +413,58 @@ fn record_hook(counter: &mut i16) {
     *counter += 1;
 }
 
-object "Custom Lamp" from SmartGadget {
-    guid: 0x7F40_0020;
-    // Minimal overrides: omit `initial_power` (defaults false) and `unused_default` (defaults 99)!
-    const boost: i16 = 25;
+struct CustomLamp {
+    occupied: bool,
+    power: bool,
+    hook_calls: i16,
+}
 
-    const click: Sound = Sound::preset("chime", "custom_lamp_click");
+impl Default for CustomLamp {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            power: Self::INITIAL_POWER,
+            hook_calls: 0,
+        }
+    }
+}
+
+impl Object for CustomLamp {
+    const NAME: &str = "Custom Lamp";
+    const GUID: u32 = 0x7F40_0020;
+}
+
+impl SmartGadget for CustomLamp {
+    // Minimal overrides: omit `initial_power` (defaults false) and `unused_default` (defaults 99)!
+    const BOOST: i16 = 25;
+
+    const CLICK: Sound = Sound::preset("chime", "custom_lamp_click");
 
     // Override inherited hook (calling local module helper + reading overridden param `boost`)!
-    fn on_power_changed(&mut self, sim: Sim, on: bool) {
+    fn on_power_changed(&mut self, sim: &mut Sim, on: bool) {
         record_hook(&mut self.hook_calls);
         if on {
             set_graphic(1);
-            sim.motive.room += boost;
+            sim.motive.room += BOOST;
         } else {
             set_graphic(0);
         }
     }
 
     // Override inherited "Inspect" interaction in-place!
-    interaction "Inspect" {
-        autonomy: 15,
-        lock: self.occupied,
-        run(&mut self, sim) {
-            self.hook_calls += 10;
-        }
+    #[interaction("Inspect", autonomy = 15, lock = self.occupied)]
+    fn inspect(&mut self, sim: &mut Sim) {
+        self.hook_calls += 10;
     }
 
     // Add a new object-specific interaction!
-    interaction "Pulse" {
-        autonomy: 25,
-        lock: self.occupied,
-        guard(&self, sim) => self.power,
-        run(&mut self, sim) {
-            sim.motive.fun += 30;
-        }
+    #[interaction("Pulse", autonomy = 25, lock = self.occupied, guard = Self::can_pulse)]
+    fn pulse(&mut self, sim: &mut Sim) {
+        sim.motive.fun += 30;
+    }
+
+    fn can_pulse(&self, sim: &Sim) -> bool {
+        self.power
     }
 }
 "#;
@@ -722,13 +734,22 @@ impl BadLockField {
         ),
         (
             "lock_not_self",
-            r#"
-object "Bad Lock Base" {
-    guid: 0x7F41_0003;
-    interaction "Go" { lock: sim.occupied, run(&mut self, sim) { sleep(1); } }
+            r#"#[derive(Default)]
+struct BadLockBase {}
+
+impl Object for BadLockBase {
+    const NAME: &str = "Bad Lock Base";
+    const GUID: u32 = 0x7F41_0003;
+}
+
+impl BadLockBase {
+    #[interaction("Go", lock = sim.occupied)]
+    fn go(&mut self, sim: &mut Sim) {
+        sleep(1);
+    }
 }
 "#,
-            "must target a bool state on 'self'",
+            "'lock' must name a bool field of 'self'",
         ),
         (
             "lock_reentrant",
@@ -762,33 +783,69 @@ impl DoubleLock {
         ),
         (
             "dup_named_arg",
-            r#"
-fn f(a: i16, b: i16 = 1) -> i16 { return a + b; }
-object "Dup Named" {
-    guid: 0x7F41_0005;
-    interaction "Go" { run(&mut self, sim) { let x = f(1, a: 2); } }
+            r#"fn f(a: i16, b: i16 = 1) -> i16 {
+    return a + b;
+}
+
+#[derive(Default)]
+struct DupNamed {}
+
+impl Object for DupNamed {
+    const NAME: &str = "Dup Named";
+    const GUID: u32 = 0x7F41_0005;
+}
+
+impl DupNamed {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x = f(1, a: 2);
+    }
 }
 "#,
             "named call argument 'a: ...' is not supported",
         ),
         (
             "pos_after_named",
-            r#"
-fn f(a: i16, b: i16) -> i16 { return a + b; }
-object "Pos After Named" {
-    guid: 0x7F41_0006;
-    interaction "Go" { run(&mut self, sim) { let x = f(a: 1, 2); } }
+            r#"fn f(a: i16, b: i16) -> i16 {
+    return a + b;
+}
+
+#[derive(Default)]
+struct PosAfterNamed {}
+
+impl Object for PosAfterNamed {
+    const NAME: &str = "Pos After Named";
+    const GUID: u32 = 0x7F41_0006;
+}
+
+impl PosAfterNamed {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x = f(a: 1, 2);
+    }
 }
 "#,
             "named call argument 'a: ...' is not supported",
         ),
         (
             "unknown_named_arg",
-            r#"
-fn f(a: i16) -> i16 { return a; }
-object "Unknown Named" {
-    guid: 0x7F41_0007;
-    interaction "Go" { run(&mut self, sim) { let x = f(bogus: 1); } }
+            r#"fn f(a: i16) -> i16 {
+    return a;
+}
+
+#[derive(Default)]
+struct UnknownNamed {}
+
+impl Object for UnknownNamed {
+    const NAME: &str = "Unknown Named";
+    const GUID: u32 = 0x7F41_0007;
+}
+
+impl UnknownNamed {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x = f(bogus: 1);
+    }
 }
 "#,
             "named call argument 'bogus: ...' is not supported",
@@ -818,17 +875,31 @@ impl MissingReq {
         ),
         (
             "req_after_default",
-            r#"
-fn f(a: i16 = 1, b: i16) -> i16 { return a + b; }
-object "Req After Default" { guid: 0x7F41_0009; }
+            r#"fn f(a: i16 = 1, b: i16) -> i16 {
+    return a + b;
+}
+
+#[derive(Default)]
+struct ReqAfterDefault {}
+
+impl Object for ReqAfterDefault {
+    const NAME: &str = "Req After Default";
+    const GUID: u32 = 0x7F41_0009;
+}
 "#,
             "cannot follow a parameter with a default value",
         ),
         (
             "mutref_default",
-            r#"
-fn f(x: &mut i16 = 0) {}
-object "MutRef Default" { guid: 0x7F41_000A; }
+            r#"fn f(x: &mut i16 = 0) {}
+
+#[derive(Default)]
+struct MutRefDefault {}
+
+impl Object for MutRefDefault {
+    const NAME: &str = "MutRef Default";
+    const GUID: u32 = 0x7F41_000A;
+}
 "#,
             "cannot have a default value",
         ),
@@ -960,10 +1031,16 @@ impl ShadowSkill {
         ),
         (
             "unknown_slot_ctor",
-            r#"
-object "Bad Slot Ctor" {
-    guid: 0x7F41_0011;
-    const front: Slot = Slot::magic([0.0, 0.0, 0.0]);
+            r#"#[derive(Default)]
+struct BadSlotCtor {}
+
+impl Object for BadSlotCtor {
+    const NAME: &str = "Bad Slot Ctor";
+    const GUID: u32 = 0x7F41_0011;
+}
+
+impl BadSlotCtor {
+    const FRONT: Slot = Slot::magic([0.0, 0.0, 0.0]);
 }
 "#,
             "unknown Slot constructor 'Slot::magic'",
@@ -971,6 +1048,9 @@ object "Bad Slot Ctor" {
     ];
 
     for &(name, src, expected_substr) in cases {
+        // A functional's own parameter list with a default (`functional prep(a: i16 = 1)`) is a
+        // retired v2 form: v3.0 functional methods have no default syntax to reject.
+        let _legacy = (name == "functional_default").then(sims_antics::v2::legacy_syntax_scope);
         let err = compile_v2_source(name, src, &cfg)
             .expect_err(&format!("case '{name}' must fail to compile"));
         assert!(

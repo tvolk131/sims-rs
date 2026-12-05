@@ -349,11 +349,11 @@ impl Object for ParamSkillShadow {
 }
 
 impl ParamSkillShadow {
-    const COOKING: i16 = 5;
+    const cooking: i16 = 5;
 
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
-        sim.skill[COOKING] += 10;
+        sim.skill[cooking] += 10;
     }
 }
 "#,
@@ -378,11 +378,11 @@ impl Object for ParamMotiveShadow {
 }
 
 impl ParamMotiveShadow {
-    const ENERGY: i16 = 5;
+    const energy: i16 = 5;
 
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
-        sim.motive[ENERGY] += 10;
+        sim.motive[energy] += 10;
     }
 }
 "#,
@@ -407,13 +407,13 @@ impl Object for ExplicitEnumShadow {
 }
 
 impl ExplicitEnumShadow {
-    const COOKING: i16 = 5;
-    const ENERGY: i16 = 7;
+    const cooking: i16 = 5;
+    const energy: i16 = 7;
 
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
-        sim.skill[Skill::Cooking] += COOKING;
-        sim.motive[Motive::Energy] += ENERGY;
+        sim.skill[Skill::Cooking] += cooking;
+        sim.motive[Motive::Energy] += energy;
     }
 }
 "#,

@@ -30,21 +30,18 @@ pub(super) const COMMON_HELPERS_V2: &str = r#"pub fn restore_motive_loop(
 pub(super) const REST_TEMPLATE_V2: &str = r#"
 use proto_pack::common::restore_motive_loop;
 
-pub template RestFurniture {
-    const nap_cycles: i16 = 3;
-    const nap_ticks: i16 = 2;
-    const energy_step: i16;
-    const comfort_step: i16 = 5;
-    const max_energy: i16 = 80;
+pub trait RestFurniture: Object {
+    const NAP_CYCLES: i16 = 3;
+    const NAP_TICKS: i16 = 2;
+    const ENERGY_STEP: i16;
+    const COMFORT_STEP: i16 = 5;
+    const MAX_ENERGY: i16 = 80;
     const energy_ad: i16 = 60;
     const comfort_ad: i16 = 20;
 
-    state occupied: bool = false;
-    state total_cycles: i16 = 0;
-
     const settle: Sound = Sound::preset("soft_thud");
 
-    const side_entry: Slot = Slot {
+    const SIDE_ENTRY: Slot = Slot {
         kind: routing,
         offset: [0.75, 0.0, 0.0],
         standing: true,
@@ -53,26 +50,33 @@ pub template RestFurniture {
         facing: east,
     };
 
-    interaction "Take a Nap" {
-        autonomy: 65,
-        attenuation: 0.015,
-        advertises: [
-            energy +energy_ad (min: -100),
-            comfort +comfort_ad (min: -100),
-        ],
-        guard(&self, sim) => !self.occupied && sim.motive.energy < max_energy,
-        run(&mut self, sim) {
-            with lock(self.occupied) {
-                play_sound(settle, self);
-                for _ in 0..nap_cycles cancel_on_abort {
-                    sleep(nap_ticks);
-                    sim.motive.energy += energy_step;
-                    sim.motive.comfort += comfort_step;
-                    self.total_cycles += 1;
-                }
+    #[
+        interaction(
+            "Take a Nap",
+            autonomy = 65,
+            attenuation = 0.015,
+            advertises = [
+                energy +energy_ad(min: -100),
+                comfort +comfort_ad(min: -100),
+            ],
+            guard = Self::can_take_a_nap
+        )
+    ]
+    fn take_a_nap(&mut self, sim: &mut Sim) {
+        with lock(self.occupied) {
+            play_sound(settle, self);
+            for _ in 0..NAP_CYCLES cancel_on_abort {
+                sleep(NAP_TICKS);
+                sim.motive.energy += ENERGY_STEP;
+                sim.motive.comfort += COMFORT_STEP;
+                self.total_cycles += 1;
             }
-            return true;
         }
+        return true;
+    }
+
+    fn can_take_a_nap(&self, sim: &Sim) -> bool {
+        !self.occupied && sim.motive.energy < MAX_ENERGY
     }
 }
 "#;
@@ -80,32 +84,56 @@ pub template RestFurniture {
 pub(super) const CAMP_COT_V2: &str = r#"
 use proto_pack::templates::RestFurniture;
 
-object "Open Camp Cot V2" from RestFurniture {
-    guid: 0x7F20_0002;
-    price: 210;
-    category: seating;
-    description: "A v2 clean-room folding camp cot instantiated from RestFurniture.";
-    sprite: Sprite::procedural("cot", #587C60, #E4E0D2, #404844);
+struct OpenCampCotV2 {
+    occupied: bool,
+    total_cycles: i16,
+}
 
-    const energy_step: i16 = 20;
+impl Default for OpenCampCotV2 {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            total_cycles: 0,
+        }
+    }
+}
+
+impl Object for OpenCampCotV2 {
+    const NAME: &str = "Open Camp Cot V2";
+    const GUID: u32 = 0x7F20_0002;
+    const PRICE: u16 = 210;
+    const CATEGORY: Category = Category::Seating;
+    const DESCRIPTION: &str = "A v2 clean-room folding camp cot instantiated from RestFurniture.";
+    const SPRITE: Sprite = Sprite::procedural("cot", #587C60, #E4E0D2, #404844);
+}
+
+impl RestFurniture for OpenCampCotV2 {
+    const ENERGY_STEP: i16 = 20;
 
     // Extra interaction added directly on top of the template!
-    interaction "Quick Power Nap" {
-        autonomy: 40,
-        attenuation: 0.02,
-        advertises: [
-            energy +25 (min: -100),
-        ],
-        guard(&self, sim) => !self.occupied && sim.motive.energy < max_energy,
-        run(&mut self, sim) {
-            with lock(self.occupied) {
-                play_sound(settle, self);
-                sleep(1);
-                sim.motive.energy += energy_step;
-                self.total_cycles += 1;
-            }
-            return true;
+    #[
+        interaction(
+            "Quick Power Nap",
+            autonomy = 40,
+            attenuation = 0.02,
+            advertises = [
+                energy +25 (min: -100),
+            ],
+            guard = Self::can_quick_power_nap
+        )
+    ]
+    fn quick_power_nap(&mut self, sim: &mut Sim) {
+        with lock(self.occupied) {
+            play_sound(settle, self);
+            sleep(1);
+            sim.motive.energy += ENERGY_STEP;
+            self.total_cycles += 1;
         }
+        return true;
+    }
+
+    fn can_quick_power_nap(&self, sim: &Sim) -> bool {
+        !self.occupied && sim.motive.energy < MAX_ENERGY
     }
 }
 "#;
@@ -404,7 +432,7 @@ impl OpenHearthStoveV2 {
     };
 
     #[functional(cook, score = COOK_SCORE, guard = Self::can_cook)]
-    fn cook(&mut self, sim: &mut Sim, cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16, lot: &mut Lot) {
+    fn cook(&mut self, sim: &mut Sim, lot: &mut Lot, cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) {
         if self.force_fail {
             return false;
         }
@@ -551,7 +579,7 @@ impl OpenFrostFridgeV2 {
             guard = Self::can_cook_meal
         )
     ]
-    fn cook_meal(&mut self, sim: &mut Sim) {
+    fn cook_meal(&mut self, sim: &mut Sim, lot: &Lot) {
         if self.stock <= 0 {
             return false;
         }
@@ -589,7 +617,7 @@ impl OpenFrostFridgeV2 {
         return true;
     }
 
-    fn can_cook_meal(&self, sim: &Sim) -> bool {
+    fn can_cook_meal(&self, sim: &mut Sim) -> bool {
         self.stock > 0 && sim.motive.hunger < MAX_ENTRY_HUNGER && can_afford(MEAL_COST)
     }
 }

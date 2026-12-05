@@ -319,11 +319,14 @@ impl Object for Bad {
     );
     expect_err_named(
         "stray_array.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0005;
-    impl Object {
-        fn init(&self) { let x = [1, 2]; }
-    }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0005;
+
+    fn init(&self) { let x = [1, 2]; }
 }"#,
         "expected expression",
     );

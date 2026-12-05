@@ -197,7 +197,7 @@ fn a_loop_whose_body_reads_its_cursor_through_flag_selected_locals_is_not_a_for_
         ),
     ] {
         let text = lift_proven_both(&format!(
-            "object \"V2.7 Lift Cursor Flags {n}\" {{\n    guid: 0x7E00_{n:04X};\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: Sim) {{\n        raw {{\n            local[1] := 0;\n            while set_to_next(1, guid: 0x00000000, dest: local[1]) {{\n                {read}\n            }}\n        }}\n    }}\n}}"
+            "#[derive(Default)]\nstruct V27LiftCursorFlags {{}}\n\nimpl Object for V27LiftCursorFlags {{\n    const NAME: &str = \"V2.7 Lift Cursor Flags {n}\";\n    const GUID: u32 = 0x7E00_{n:04X};\n}}\n\nimpl V27LiftCursorFlags {{\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World) {{\n        raw {{\n            local[1] := 0;\n            while set_to_next(1, guid: 0x00000000, dest: local[1]) {{\n                {read}\n            }}\n        }}\n    }}\n}}"
         ));
         assert!(!text.contains("lot.sims()"), "{text}");
     }
@@ -239,7 +239,7 @@ fn a_local_field_the_mode_does_not_read_leaves_the_loop_a_for() {
         ),
     ] {
         let text = lift_proven_both(&format!(
-            "object \"V2.7 Lift Unread Field {n}\" {{\n    guid: 0x7E00_{n:04X};\n    #[bhav(id = 4200, locals = {locals})] fn t(&mut self, sim: Sim) {{\n        raw {{\n            local[0] := stack_obj;\n            {body}\n            stack_obj := local[0];\n        }}\n    }}\n}}"
+            "#[derive(Default)]\nstruct V27LiftUnreadField {{}}\n\nimpl Object for V27LiftUnreadField {{\n    const NAME: &str = \"V2.7 Lift Unread Field {n}\";\n    const GUID: u32 = 0x7E00_{n:04X};\n}}\n\nimpl V27LiftUnreadField {{\n    #[bhav(id = 4200, locals = {locals})] fn t(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World) {{\n        raw {{\n            local[0] := stack_obj;\n            {body}\n            stack_obj := local[0];\n        }}\n    }}\n}}"
         ));
         assert_eq!(text.contains("lot.sims()"), locals == 2, "{text}");
         // v2.34: behavioral headers leave out the local count the body gives.

@@ -54,7 +54,7 @@ impl PrEReview {
 
     #[functional(prep, score = 10)]
     fn prep(&mut self, sim: &mut Sim, a: i16) {
-        #[param(3)] let p3: i16;
+        let p3: i16 = unsafe { param[3] };
         self.n = p3;
     }
 }
@@ -91,7 +91,7 @@ impl PrEReview {
         "the index snapshot is taken before the helper runs:\n{sprite}"
     );
     assert!(tree("Pinned").contains("local[0] := stack_obj;"), "{air}");
-    // `#[param(3)]` is inside a functional's frame, and its header declares the four words.
+    // `param[3]` is inside a functional's frame, and its header declares the four words.
     assert!(air.contains("param[3]"), "{air}");
     assert!(air.contains("(args: 4)"), "{air}");
     compile_v2_source("review.antics", src, &PackResolverConfig::default())
@@ -164,7 +164,7 @@ impl Object for PrELayout {
 impl PrELayout {
     #[bhav(id = 4410, label = "Wide", args = 6, format = 0x8002)]
     fn wide(&mut self, a: i16) {
-        #[param(5)] let p5: i16;
+        let p5: i16 = unsafe { param[5] };
         self.n = p5 + a;
     }
 
@@ -204,9 +204,17 @@ impl PrELayout {
 #[test]
 fn pr_e_review_negative_diagnostics() {
     let cfg = PackResolverConfig::default();
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for PrEReview`, `members` in `impl PrEReview`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "struct PrEReview {{\n    n: i16,\n}}\n\nimpl Default for PrEReview {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrEReview {{\n    const NAME: &str = \"Pr E Review\";\n    const GUID: u32 = 0x7F40_0180;\n}}\n\nimpl PrEReview {{\n{members}\n}}\n"
+            "struct PrEReview {{\n    n: i16,\n}}\n\nimpl Default for PrEReview {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrEReview {{\n    const NAME: &str = \"Pr E Review\";\n    const GUID: u32 = 0x7F40_0180;\n{hooks}\n}}\n\nimpl PrEReview {{\n{members}\n}}\n"
+        )
+    };
+    let obj = |members: &str| obj_with("", members);
+    let variants = |list: &str, members: &str| {
+        obj_with(
+            &format!("    const VARIANTS: &[Variant] = &[{list}];"),
+            members,
         )
     };
     let expect_err = |name: &str, src: &str, needle: &str| {
@@ -242,21 +250,23 @@ fn pr_e_review_negative_diagnostics() {
     // Variant trees run as the object's own init/main.
     expect_err(
         "variant_sim_tree.antics",
-        &obj(
-            "    #[bhav] fn t(&mut self, sim: &mut Sim) { }\n    variant \"V\" { guid: 0x7F40_0181, init: t }",
+        &variants(
+            "Variant { name: \"V\", guid: 0x7F40_0181, init: t }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) { }",
         ),
         "object-self tree with no parameters",
     );
     expect_err(
         "variant_primary_name.antics",
-        &obj("    variant \"Pr E Review\" { guid: 0x7F40_0181 }"),
+        &variants("Variant { name: \"Pr E Review\", guid: 0x7F40_0181 }", ""),
         "primary object's name",
     );
     // A variant tree may not read more argument words than the VM's four.
     expect_err(
         "variant_wide_frame.antics",
-        &obj(
-            "    #[frame(args = 5, format = 0x8002)]\n    #[bhav] fn v(&mut self) { }\n    variant \"V\" { guid: 0x7F40_0181, main: v }",
+        &variants(
+            "Variant { name: \"V\", guid: 0x7F40_0181, main: v }",
+            "    #[frame(args = 5, format = 0x8002)]\n    #[bhav] fn v(&mut self) { }",
         ),
         "object-self tree with no parameters",
     );
@@ -275,9 +285,10 @@ fn pr_e_review_negative_diagnostics() {
     );
     expect_err(
         "match_deep.antics",
-        &obj(&format!(
-            "    impl Object {{ fn init(&mut self) {{ self.n = {deep}; }} }}"
-        )),
+        &obj_with(
+            &format!("    fn init(&mut self) {{ self.n = {deep}; }}"),
+            "",
+        ),
         "nesting depth",
     );
 }

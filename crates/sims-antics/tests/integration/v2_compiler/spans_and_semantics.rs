@@ -13,10 +13,13 @@ fn v2_span_error_diagnostics() {
     // 1a. Invalid hex color
     let err = compile_v2_source(
         "bad_color.antics",
-        r#"
-object "Bad Color" {
-    guid: 0x7F10_0001;
-    sprite: Sprite::procedural("cot", #12345, #AABBCC, #112233);
+        r#"#[derive(Default)]
+struct BadColor {}
+
+impl Object for BadColor {
+    const NAME: &str = "Bad Color";
+    const GUID: u32 = 0x7F10_0001;
+    const SPRITE: Sprite = Sprite::procedural("cot", #12345, #AABBCC, #112233);
 }
 "#,
         &empty_cfg,
@@ -25,7 +28,9 @@ object "Bad Color" {
     assert!(err.span.is_some(), "expected span on error: {err}");
     assert!(err.message.contains("invalid hex color"), "{err}");
 
-    // 1b. Nested `state { ... }` block rejected explicitly
+    // 1b. Nested `state { ... }` block rejected explicitly (a member of the retired `object`
+    // spelling, built in a `legacy_syntax_scope`).
+    let legacy = sims_antics::v2::legacy_syntax_scope();
     let err = compile_v2_source(
         "nested_state.antics",
         r#"
@@ -41,6 +46,7 @@ object "Nested State" {
     .expect_err("state { ... } wrapper must be rejected");
     assert!(err.span.is_some(), "{err}");
     assert!(err.message.contains("flat top-level"), "{err}");
+    drop(legacy);
 
     // 1c. Missing required template parameter
     let err = compile_v2_source(
@@ -66,7 +72,7 @@ impl BedBase for IncompleteCot {}
     assert!(err.span.is_some(), "{err}");
     assert!(
         err.message
-            .contains("missing required constant 'energy_step'"),
+            .contains("missing required constant 'ENERGY_STEP'"),
         "{err}"
     );
 
@@ -95,11 +101,13 @@ impl BedBase for BadParamCot {
     assert!(err.span.is_some(), "{err}");
     assert!(
         err.message
-            .contains("unknown template constant 'bogus_param'"),
+            .contains("unknown template constant 'BOGUS_PARAM'"),
         "{err}"
     );
 
-    // 1e. Duplicate state declaration
+    // 1e. Duplicate state declaration (the retired `state` member names this diagnostic; a
+    // v3.0 struct reports "duplicate field").
+    let legacy = sims_antics::v2::legacy_syntax_scope();
     let err = compile_v2_source(
         "dup_state.antics",
         r#"
@@ -114,6 +122,7 @@ object "Dup State" {
     .expect_err("duplicate state must fail");
     assert!(err.span.is_some(), "{err}");
     assert!(err.message.contains("duplicate state"), "{err}");
+    drop(legacy);
 
     // 1f. Context safety: `sim` referenced in `init`
     let err = compile_v2_source(

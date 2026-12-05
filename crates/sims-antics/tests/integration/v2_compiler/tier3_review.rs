@@ -82,7 +82,7 @@ impl Object for TypedCaller {
 
 impl TypedCaller {
     #[interaction("Use Typed Counter")]
-    fn use_typed_counter(&mut self, sim: &mut Sim) {
+    fn use_typed_counter(&mut self, sim: &mut Sim, lot: &Lot) {
         let Some(c) = find_best_object::<TypedCounter>(prep) else {
             self.missed += 1;
             return false;
@@ -188,7 +188,7 @@ impl Object for AliasHost {
         self.prep_score = 7;
     }
 
-    fn load(&mut self) {
+    fn load(&mut self, lot: &Lot) {
         for p in objects_of::<Self>() {
             self.n = 2 + p.n;
         }
@@ -207,7 +207,7 @@ impl AliasHost {
     }
 
     #[interaction("Test Aliasing And Loop")]
-    fn test_aliasing_and_loop(&mut self, sim: &mut Sim) {
+    fn test_aliasing_and_loop(&mut self, sim: &mut Sim, lot: &mut Lot) {
         // Canonical cell alias: self.prep_score == self.data[31] (7 -> 2 + 7 = 9, NOT 4!)
         self.prep_score = 2 + self.data[31];
         // `&mut peer.flags` inside `while f.is_empty()` MUST re-read inside the loop!
@@ -369,16 +369,16 @@ impl DialogEdge {
 
     // 255 explicit entries (including empty placeholder + numeric ref) succeed; 256th auto-interned fails!
     let mut s255 = String::from(
-        "object \"StrCap\" {\n    guid: 0x7F52_0021;\n    #[strings(id = 301)]\n    const CAP: &[&str] = &[\n",
+        "#[derive(Default)]\nstruct StrCap {}\n\nimpl Object for StrCap {\n    const NAME: &str = \"StrCap\";\n    const GUID: u32 = 0x7F52_0021;\n}\n\nimpl StrCap {\n    #[strings(id = 301)]\n    const CAP: &[&str] = &[\n",
     );
     s255.push_str("        \"\",\n");
     for i in 1..255 {
         s255.push_str(&format!("        \"entry_{i}\",\n"));
     }
-    s255.push_str("    ];\n    interaction \"Ok\" {\n        run(&mut self, sim) {\n");
+    s255.push_str("    ];\n\n    #[interaction(\"Ok\")]\n    fn ok(&mut self, sim: &mut Sim) {\n");
     // Referencing existing text deduplicates cleanly & numeric ref 0 works at 255 entries!
-    s255.push_str("            Dialog::ok(0, \"entry_1\").inform().show();\n");
-    s255.push_str("        }\n    }\n}\n");
+    s255.push_str("        Dialog::ok(0, \"entry_1\").inform().show();\n");
+    s255.push_str("    }\n}\n");
     compile_v2_source("str255_ok.antics", &s255, &cfg).expect("255 entries + dedup must succeed");
 
     let s256 = s255.replacen("\"entry_1\"", "\"brand_new_256th_string\"", 1);
@@ -412,16 +412,32 @@ pub fn sign_code(s: Sign) -> i16 {
 "#
         .to_owned(),
     );
-    let multi_src = r#"
-object "Dual Tile" {
-    guid: 0x7F52_0030;
-    master_id: 1;
-    tiles: [
-        tile { name: "Dual Lead", guid: 0x7F52_0031, objd_id: 129, offset: [0, 0], lead: true },
-        tile { name: "Dual Slave", guid: 0x7F52_0032, objd_id: 130, offset: [1, 0], lead: false },
+    let multi_src = r#"#[derive(Default)]
+struct DualTile {
+    pinged: i16,
+    peer: Self,
+}
+
+impl Object for DualTile {
+    const NAME: &str = "Dual Tile";
+    const GUID: u32 = 0x7F52_0030;
+    const MASTER_ID: u16 = 1;
+    const TILES: &[Tile] = &[
+        Tile {
+            name: "Dual Lead",
+            guid: 0x7F52_0031,
+            objd_id: 129,
+            offset: [0, 0],
+            lead: true
+        },
+        Tile {
+            name: "Dual Slave",
+            guid: 0x7F52_0032,
+            objd_id: 130,
+            offset: [1, 0],
+            lead: false
+        },
     ];
-    state pinged: i16 = 0;
-    state peer: Self;
 }
 "#;
     cfg.virtual_modules
@@ -467,7 +483,7 @@ impl Object for FullCoverage {
         self.load_saw_base = self.step + 5;
     }
 
-    fn cleanup(&mut self) {
+    fn cleanup(&mut self, lot: &mut Lot) {
         // Read foreign object via `objects_of::<DualTile>()` AND verify incoming `stack_obj`
         // (cancelling Sim ID!) is preserved right after!
         for bed in objects_of::<DualTile>() {
@@ -487,7 +503,7 @@ impl OrderedLoadBase for FullCoverage {
     }
 
     #[interaction("Run All")]
-    fn run_all(&mut self, sim: &mut Sim) {
+    fn run_all(&mut self, sim: &mut Sim, lot: &mut Lot) {
         let local_m: Mode = Mode::Local | Mode::Top;
         self.mode.set(Mode::Top);
         if self.mode.contains(Mode::Top) {

@@ -21,6 +21,12 @@ fn as_nodes(instructions: &[Instruction]) -> Vec<Node> {
 /// Asserts that trees 4200 (`native`) and 4201 (`raw { .. }`), each with `attrs` in its
 /// `#[bhav]` header, build the same header and nodes, in an object with `items` as members.
 fn same_as_raw(items: &str, pairs: &[(&str, &str, &str)]) {
+    same_as_raw_in("", items, pairs);
+}
+
+/// [`same_as_raw`] in an object whose `impl Object` also holds the lifecycle `hooks`. Both
+/// trees declare the lot and the world, which some spellings read or change.
+fn same_as_raw_in(hooks: &str, items: &str, pairs: &[(&str, &str, &str)]) {
     for (attrs, native, raw) in pairs {
         let is_bool = native.contains("return ");
         let ret = if is_bool { " -> bool" } else { "" };
@@ -33,13 +39,22 @@ fn same_as_raw(items: &str, pairs: &[(&str, &str, &str)]) {
             ""
         };
         let src = format!(
-            r#"object "V2.8 Spellings" {{
-    guid: 0x7F40_0801;
-    state n: i16;
-    state m: i16;
+            r#"#[derive(Default)]
+struct V28Spellings {{
+    n: i16,
+    m: i16,
+}}
+
+impl Object for V28Spellings {{
+    const NAME: &str = "V2.8 Spellings";
+    const GUID: u32 = 0x7F40_0801;
+    {hooks}
+}}
+
+impl V28Spellings {{
     {items}
-    #[bhav(id = 4200{attrs})] fn native(&mut self){ret} {{ {native}{tail} }}
-    #[bhav(id = 4201{attrs})] fn raw_form(&mut self) {{ raw {{ {raw} }} }}
+    #[bhav(id = 4200{attrs})] fn native(&mut self, lot: &mut Lot, world: &mut World){ret} {{ {native}{tail} }}
+    #[bhav(id = 4201{attrs})] fn raw_form(&mut self, lot: &mut Lot, world: &mut World) {{ raw {{ {raw} }} }}
 }}
 "#
         );
@@ -253,10 +268,18 @@ impl V28Shadow {{
     fn temps_stands_alone() {
         for body in ["add(temps, 1);", "add(a: temps);", "add(1, temps);"] {
             let src = format!(
-                r#"object "V2.8 Alone" {{
-    guid: 0x7F40_0804;
-    state n: i16;
-    state m: i16;
+                r#"#[derive(Default)]
+struct V28Alone {{
+    n: i16,
+    m: i16,
+}}
+
+impl Object for V28Alone {{
+    const NAME: &str = "V2.8 Alone";
+    const GUID: u32 = 0x7F40_0804;
+}}
+
+impl V28Alone {{
     {CALLEES}
     #[bhav(id = 4200)] fn t(&mut self) {{ {body} }}
 }}
@@ -362,22 +385,22 @@ impl V28Fmt {{
 mod lifecycle_calls {
     use super::*;
 
+    /// The object's lifecycle hooks, members of its `impl Object`.
     const BLOCKS: &str = r#"
-    impl Object {
-        #[bhav(id = 4103, args = 4)]
-        fn init(&mut self) -> bool { self.n = 1; return true; }
+    #[bhav(id = 4103, args = 4)]
+    fn init(&mut self) -> bool { self.n = 1; return true; }
 
-        #[frame(args = 2)]
-        fn run(&mut self) -> bool { loop { idle(1); } }
-    }
+    #[frame(args = 2)]
+    fn run(&mut self) -> bool { loop { idle(1); } }
 "#;
 
     /// `init()` / `main()` call the object's own block: `call ID(temps)`, as a statement, a
     /// condition and a `?`.
     #[test]
     fn builds_the_raw_call() {
-        same_as_raw(
+        same_as_raw_in(
             BLOCKS,
+            "",
             &[
                 (
                     "",
@@ -419,10 +442,10 @@ impl Default for V28Init {{
 impl Object for V28Init {{
     const NAME: &str = "V2.8 Init";
     const GUID: u32 = 0x7F40_0810;
+    {BLOCKS}
 }}
 
 impl V28Init {{
-    {BLOCKS}
 
     #[bhav(id = 4300)] fn init(&mut self) -> bool {{
         self.m = 5;
@@ -508,11 +531,10 @@ impl Default for V28Init {{
 impl Object for V28Init {{
     const NAME: &str = "V2.8 Init";
     const GUID: u32 = 0x7F40_0812;
+    {BLOCKS}
 }}
 
 impl V28Init {{
-    {BLOCKS}
-
     #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {{
         self.init()?;
     }}
@@ -880,11 +902,25 @@ mod refusals {
     use super::*;
 
     fn object(prelude: &str, items: &str, body: &str) -> String {
+        object_in(prelude, "", items, body)
+    }
+
+    /// [`object`] whose `impl Object` also holds the lifecycle `hooks`.
+    fn object_in(prelude: &str, hooks: &str, items: &str, body: &str) -> String {
         format!(
             r#"{prelude}
-object "V2.8 Refusals" {{
-    guid: 0x7F40_0820;
-    state n: i16;
+#[derive(Default)]
+struct V28Refusals {{
+    n: i16,
+}}
+
+impl Object for V28Refusals {{
+    const NAME: &str = "V2.8 Refusals";
+    const GUID: u32 = 0x7F40_0820;
+    {hooks}
+}}
+
+impl V28Refusals {{
     {items}
     #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) {{ {body} }}
 }}
@@ -918,15 +954,16 @@ object "V2.8 Refusals" {{
         expect_err(
             &object(
                 "",
-                "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) -> bool { #[param(8)] let p8: i16; self.n = p8; return true; }",
+                "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) -> bool { self.n = unsafe { param[8] }; return true; }",
                 "self.f(temps)?;",
             ),
             "reads 9 argument words",
         );
         expect_err(
-            &object(
+            &object_in(
                 "",
-                "impl Object {\n    #[frame(args = 9)]\n    fn init(&mut self) -> bool { self.n = 1; return true; }\n}",
+                "#[frame(args = 9)]\n    fn init(&mut self) -> bool { self.n = 1; return true; }",
+                "",
                 "self.init()?;",
             ),
             "reads 9 argument words",
@@ -938,9 +975,10 @@ object "V2.8 Refusals" {{
     #[test]
     fn an_indexed_block_is_refused() {
         expect_err(
-            &object(
+            &object_in(
                 "",
-                "impl Object {\n    #[frame(kind = 4)]\n    fn init(&mut self) -> bool { self.n = 1; return true; }\n}",
+                "#[frame(kind = 4)]\n    fn init(&mut self) -> bool { self.n = 1; return true; }",
+                "",
                 "self.init()?;",
             ),
             "its frame is kind 4",

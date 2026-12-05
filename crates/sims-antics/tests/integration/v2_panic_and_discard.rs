@@ -19,13 +19,26 @@ fn tree_t(air: &str) -> &str {
 
 /// A synthetic object: `items` as object members, then one Sim tree `t` running `body`.
 fn sim_obj(uses: &str, items: &str, body: &str) -> String {
+    sim_obj_in(uses, items, "", body)
+}
+
+/// [`sim_obj`] whose tree `t` also declares the contexts `ctx` (`", lot: &mut Lot"`).
+fn sim_obj_in(uses: &str, items: &str, ctx: &str, body: &str) -> String {
     format!(
         r#"{uses}
-object "Polish" {{
-    guid: 0x7F40_0280;
-    state n: i16;
+#[derive(Default)]
+struct Polish {{
+    n: i16,
+}}
+
+impl Object for Polish {{
+    const NAME: &str = "Polish";
+    const GUID: u32 = 0x7F40_0280;
+}}
+
+impl Polish {{
     {items}
-    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: &mut Sim{ctx}) {{ {body} }}
 }}
 "#
     )
@@ -33,7 +46,15 @@ object "Polish" {{
 
 /// Asserts that two bodies of `t` compile to the same `.iff` bytes.
 fn same_iff(case: &str, uses: &str, items: &str, a: &str, b: &str) {
-    let (sa, sb) = (sim_obj(uses, items, a), sim_obj(uses, items, b));
+    same_iff_in(case, uses, items, "", a, b);
+}
+
+/// [`same_iff`] whose tree `t` also declares the contexts `ctx` ([`sim_obj_in`]).
+fn same_iff_in(case: &str, uses: &str, items: &str, ctx: &str, a: &str, b: &str) {
+    let (sa, sb) = (
+        sim_obj_in(uses, items, ctx, a),
+        sim_obj_in(uses, items, ctx, b),
+    );
     let (ia, ib) = (iff("a.antics", &sa), iff("b.antics", &sb));
     assert!(
         ia == ib,
@@ -266,10 +287,17 @@ mod discard_let {
             "CreateObject::new(0x7F40_0280).at(0).spawn_into_stack()",
             "find_best_interaction()",
         ] {
-            same_iff(
+            // Creating an object changes the lot, which the tree then declares.
+            let ctx = if expr.starts_with("CreateObject") {
+                ", lot: &mut Lot"
+            } else {
+                ""
+            };
+            same_iff_in(
                 expr,
                 "",
                 HELPERS,
+                ctx,
                 &format!("let _ = {expr}; self.n = 9;"),
                 &format!("{expr}; self.n = 9;"),
             );
@@ -364,10 +392,11 @@ mod discard_let {
     /// A call argument the statement form specializes (a value `if`) works the same way.
     #[test]
     fn call_discards_are_specialized_like_statements() {
-        same_iff(
+        same_iff_in(
             "CreateObject::new(if ..).spawn_into_stack()",
             "",
             "",
+            ", lot: &mut Lot",
             "let _ = CreateObject::new(if temp[0] == 0 { 0x7F40_0280 } else { 0x7F40_0281 }).at(0).spawn_into_stack();",
             "CreateObject::new(if temp[0] == 0 { 0x7F40_0280 } else { 0x7F40_0281 }).at(0).spawn_into_stack();",
         );
@@ -430,7 +459,7 @@ impl Polish {{
         };
         assert_eq!(at("let _ = true;"), at("if true {}"));
         assert!(
-            at("let _ = true;").starts_with("6:9:"),
+            at("let _ = true;").starts_with("14:9:"),
             "{}",
             at("let _ = true;")
         );

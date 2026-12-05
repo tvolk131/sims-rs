@@ -5,7 +5,9 @@
 //! 0x7E00_xxxx range).
 
 use crate::v2_helpers::{compile_bytes, has, lacks};
-use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, lint_v2_source};
+use sims_antics::v2::{
+    DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, legacy_syntax_scope, lint_v2_source,
+};
 use sims_formats::iff::Iff;
 
 /// Lifts `source`'s object: every tree proven, the text builds the same bytes as the
@@ -226,6 +228,8 @@ impl FablePolishArgs {
     lacks(&behavioral, &["param[1]", "param_1"]);
     // v2.34: the header leaves out the argument count its signature gives, so the
     // `#[param]` spelling names it.
+    // The older spelling is the retired `#[param(N)] let`.
+    let _legacy = legacy_syntax_scope();
     same_bytes_as(
         &behavioral,
         &[(
@@ -350,15 +354,13 @@ impl FablePolishWriters {
     }
 
     #[bhav(id = 4301, label = "Roll", args = 1, locals = 0)]
-    fn roll(&mut self) {
-        #[param(0)] let mut param_0: i16;
+    fn roll(&mut self, mut param_0: i16) {
         random(&mut param_0, 10);
         temp[0] = param_0;
     }
 
     #[bhav(id = 4302, label = "Wave", args = 1, locals = 0)]
-    fn wave(&mut self, sim: &mut Sim) {
-        #[param(0)] let param_0: i16;
+    fn wave(&mut self, sim: &mut Sim, param_0: i16) {
         Anim::new(3).table(1).events(2).play();
         temp[0] = param_0;
     }
@@ -383,16 +385,13 @@ impl Object for FablePolishSleepers {
 
 impl FablePolishSleepers {
     #[bhav(id = 4300, label = "Probe", args = 2, locals = 1)]
-    fn probe(&mut self, sim: &mut Sim) {
-        #[param(1)] let param_1: i16;
+    fn probe(&mut self, sim: &mut Sim, _: i16, param_1: i16) {
         sleep(3);
         temp[0] = param_1;
     }
 
     #[bhav(id = 4301, label = "Nap", args = 2, locals = 1)]
-    fn nap(&mut self, sim: &mut Sim) {
-        #[param(0)] let param_0: i16;
-        #[param(1)] let param_1: i16;
+    fn nap(&mut self, sim: &mut Sim, param_0: i16, param_1: i16) {
         sleep(3);
         temp[0] = param_0;
         temp[1] = param_1;

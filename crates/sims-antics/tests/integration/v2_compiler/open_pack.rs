@@ -502,16 +502,23 @@ fn store_id(v: i16, out: &mut i16) {
     *out = v;
 }
 
-object "Self Shadow Probe" {
-    guid: 0x7F34_0002;
-    const self: i16 = 7;
-    state captured: i16 = 0;
+#[derive(Default)]
+struct SelfShadowProbe {
+    captured: i16,
+}
 
-    interaction "Capture" {
-        run(&mut self, sim) {
-            store_id(self, &mut self.captured);
-            return true;
-        }
+impl Object for SelfShadowProbe {
+    const NAME: &str = "Self Shadow Probe";
+    const GUID: u32 = 0x7F34_0002;
+}
+
+impl SelfShadowProbe {
+    const self: i16 = 7;
+
+    #[interaction("Capture")]
+    fn capture(&mut self, sim: &mut Sim) {
+        store_id(self, &mut self.captured);
+        return true;
     }
 }
 "#;

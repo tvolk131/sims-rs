@@ -36,7 +36,7 @@ fn nodes(instructions: &[Instruction]) -> Vec<Node> {
 /// An object with one Sim tree (id 4200) whose `#[bhav(..)]` adds `fields`.
 fn object(fields: &str, body: &str) -> String {
     format!(
-        "extern mod g {{ #[id(290)] fn two(a: i16, b: i16) -> bool; }}\nobject \"V2.4 Dead False Probe\" {{\n    guid: 0x7F40_03E0;\n    state n: i16;\n    #[bhav(id = 4200{fields})] fn t(&mut self, sim: Sim) {{\n{body}\n    }}\n}}\n"
+        "extern mod g {{ #[id(290)] fn two(a: i16, b: i16) -> bool; }}\n#[derive(Default)]\nstruct V24DeadFalseProbe {{\n    n: i16,\n}}\n\nimpl Object for V24DeadFalseProbe {{\n    const NAME: &str = \"V2.4 Dead False Probe\";\n    const GUID: u32 = 0x7F40_03E0;\n}}\n\nimpl V24DeadFalseProbe {{\n    #[bhav(id = 4200{fields})] fn t(&mut self, sim: &mut Sim) {{\n{body}\n    }}\n}}\n"
     )
 }
 
@@ -340,7 +340,7 @@ mod staging_text_guard {
 
     fn staging_object(members: &str) -> String {
         format!(
-            "{EXTERNS}\nobject \"V2.4 Staging Probe\" {{\n    guid: 0x7F40_03E1;\n    state n: i16;\n{members}\n}}\n"
+            "{EXTERNS}\n#[derive(Default)]\nstruct V24StagingProbe {{\n    n: i16,\n}}\n\nimpl Object for V24StagingProbe {{\n    const NAME: &str = \"V2.4 Staging Probe\";\n    const GUID: u32 = 0x7F40_03E1;\n}}\n\nimpl V24StagingProbe {{\n{members}\n}}\n"
         )
     }
 

@@ -268,11 +268,14 @@ impl ShadowTwo {
 #[test]
 fn shadowed_builtins_folded_checks_and_local_slots() {
     let cfg = PackResolverConfig::default();
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for RoundTwo`, `members` in `impl RoundTwo`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "struct RoundTwo {{\n    n: i16,\n}}\n\nimpl Default for RoundTwo {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for RoundTwo {{\n    const NAME: &str = \"Round Two\";\n    const GUID: u32 = 0x7F40_0040;\n}}\n\nimpl RoundTwo {{\n{members}\n}}\n"
+            "struct RoundTwo {{\n    n: i16,\n}}\n\nimpl Default for RoundTwo {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for RoundTwo {{\n    const NAME: &str = \"Round Two\";\n    const GUID: u32 = 0x7F40_0040;\n{hooks}\n}}\n\nimpl RoundTwo {{\n{members}\n}}\n"
         )
     };
+    let obj = |members: &str| obj_with("", members);
+    let init = |body: &str| obj_with(&format!("    fn init(&mut self) {{ {body} }}"), "");
     let expand = |name: &str, src: &str| {
         compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name}: {e}"));
         sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
@@ -304,32 +307,30 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     // User functions win in value position and are not treated as local-writing builtins.
     let air = expand(
         "shadow_value.antics",
-        &obj(
-            "    fn create_object(x: i16) -> i16 { return x; }\n    impl Object { fn init(&mut self) { let n: i16 = create_object(4); self.n = n; } }",
+        &obj_with(
+            "    fn init(&mut self) { let n: i16 = create_object(4); self.n = n; }",
+            "    fn create_object(x: i16) -> i16 { return x; }",
         ),
     );
     assert!(!air.contains("create_object("), "{air}");
     expand(
         "shadow_local.antics",
-        &obj(
-            "    fn animate(&mut self, local: i16) { self.n = local; }\n    impl Object { fn init(&mut self) { for i in 0..3 { self.animate(i); } } }",
+        &obj_with(
+            "    fn init(&mut self) { for i in 0..3 { self.animate(i); } }",
+            "    fn animate(&mut self, local: i16) { self.n = local; }",
         ),
     );
 
     // Builtin iterator names are only iterators in their call syntax.
     expand(
         "iter_name.antics",
-        &obj(
-            "    impl Object { fn init(&mut self) { let objects_by_guid: i16 = 1; for i in objects_by_guid..3 { self.n += i; } } }",
-        ),
+        &init("let objects_by_guid: i16 = 1; for i in objects_by_guid..3 { self.n += i; }"),
     );
 
     // Discarded code does not shift later generated names.
     let air = expand(
         "dead_names.antics",
-        &obj(
-            "    impl Object { fn init(&mut self) { while false { let dead = 1; } let live = 1; self.n = live; self.n += live; } }",
-        ),
+        &init("while false { let dead = 1; } let live = 1; self.n = live; self.n += live;"),
     );
     assert!(air.contains("let __v_live_0 = 1;"), "{air}");
 
@@ -337,7 +338,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     let air = expand(
         "create_local.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let o: i16 = 0;\n        CreateObject::new(0x7F40_0041).at(local_pos).local(o).spawn_into_stack();\n    }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        let o: i16 = 0;\n        CreateObject::new(0x7F40_0041).at(local_pos).local(o).spawn_into_stack();\n    }",
         ),
     );
     assert!(
@@ -347,14 +348,14 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     expect_err(
         "create_local_missing.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        CreateObject::new(0x7F40_0041).at(local_pos).spawn_into_stack();\n    }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        CreateObject::new(0x7F40_0041).at(local_pos).spawn_into_stack();\n    }",
         ),
         "reads a local; pass '.local(var)'",
     );
     expect_err(
         "create_local_unused.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let o: i16 = 0;\n        CreateObject::new(0x7F40_0041).local(o).spawn_into_stack();\n    }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        let o: i16 = 0;\n        CreateObject::new(0x7F40_0041).local(o).spawn_into_stack();\n    }",
         ),
         "does not read '.local()'",
     );
@@ -372,22 +373,22 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     // Folded conditions and bodies are still fully checked.
     expect_err(
         "dead_raw.antics",
-        &obj("    impl Object { fn init(&mut self) { while false { raw { nonexistent; } } } }"),
+        &init("while false { raw { nonexistent; } }"),
         "invalid .air syntax in raw block",
     );
     expect_err(
         "dead_operand.antics",
-        &obj("    impl Object { fn init(&mut self) { while false && missing() { } } }"),
+        &init("while false && missing() { }"),
         "unsupported boolean call expression",
     );
     expect_err(
         "dead_if_operand.antics",
-        &obj("    impl Object { fn init(&mut self) { if false && missing() { } } }"),
+        &init("if false && missing() { }"),
         "unsupported boolean call expression",
     );
     expect_err(
         "rev_missing_end.antics",
-        &obj("    impl Object { fn init(&mut self) { for i in (1..).rev() { } } }"),
+        &init("for i in (1..).rev() { }"),
         "open-ended range 'a..' is not supported",
     );
 }

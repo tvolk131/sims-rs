@@ -24,8 +24,8 @@ fn tree(body: &str) -> String {
 fn collapses(body: &str, at: &[(usize, usize)], collapsed: &str) {
     let source = tree(body);
     let found = of(&source, RULE);
-    // `tree` puts four lines before the body.
-    let lines: Vec<(usize, usize)> = found.iter().map(|d| (d.line - 4, d.column)).collect();
+    // `tree` puts eleven lines before the body.
+    let lines: Vec<(usize, usize)> = found.iter().map(|d| (d.line - 11, d.column)).collect();
     assert_eq!(lines, at, "{source}\n{found:#?}");
     for d in &found {
         assert_eq!(d.severity, Severity::Warning, "{d:#?}");

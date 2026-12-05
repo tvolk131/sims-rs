@@ -44,14 +44,11 @@ pub fn mutate_handle_and_attr(handle: &mut ObjectId, attr_ref: &mut i16) {
     cfg.virtual_modules.insert(
         "r1_pack::tpl".to_owned(),
         r#"
-pub template InitBase {
-    state init_trace: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            let x = 1;
-            defer {
-                self.init_trace += 10;
-            }
+pub trait InitBase: Object {
+    fn init(&mut self) {
+        let x = 1;
+        defer {
+            self.init_trace += 10;
         }
     }
 }
@@ -97,30 +94,62 @@ impl R1Target {
 use r1_pack::mods::{bump_and_one, call_module_private, mutate_handle_and_attr, nested_sleep_helper};
 use r1_pack::tpl::InitBase;
 
-object "R1 Probe" from InitBase {
-    guid: 0x7F30_0001;
-    price: 100;
-    description: "Exercises Sol R1 lowering fixes in live sims-vm.";
-    sprite: Sprite::procedural("box", #446688, #6688AA, #223344);
+struct R1Probe {
+    init_trace: i16,
+    outer_lock: bool, // attr[1]
+    inner_lock: bool, // attr[2]
+    after_sleep: i16, // attr[3]
+    while_count: i16, // attr[4]
+    src_val: i16, // attr[5]
+    arith_res: i16, // attr[6]
+    mod_tag: i16, // attr[7]
+    defer_ran: i16, // attr[8]
+    func_loops: i16, // attr[9]
+    counter: i16, // attr[10]
+}
 
+impl Default for R1Probe {
+    fn default() -> Self {
+        Self {
+            init_trace: 0,
+            outer_lock: false,
+            inner_lock: false,
+            after_sleep: 0,
+            while_count: 0,
+            src_val: 77,
+            arith_res: 0,
+            mod_tag: 0,
+            defer_ran: 0,
+            func_loops: 0,
+            counter: 10,
+        }
+    }
+}
+
+impl Object for R1Probe {
+    const NAME: &str = "R1 Probe";
+    const GUID: u32 = 0x7F30_0001;
+    const PRICE: u16 = 100;
+    const DESCRIPTION: &str = "Exercises Sol R1 lowering fixes in live sims-vm.";
+    const SPRITE: Sprite = Sprite::procedural("box", #446688, #6688AA, #223344);
+
+    // Object init has its own `let x` and top-level `defer` (P1-6).
+    fn init(&mut self) {
+        let x = 2;
+        defer {
+            self.init_trace += 1;
+        }
+    }
+}
+
+impl InitBase for R1Probe {
     // Local helper with the SAME name as `r1_pack::mods::private_tag` (P1-8)!
     fn private_tag(out: &mut i16) {
         *out = 999;
     }
 
-    state outer_lock: bool = false;   // attr[1]
-    state inner_lock: bool = false;   // attr[2]
-    state after_sleep: i16 = 0;       // attr[3]
-    state while_count: i16 = 0;       // attr[4]
-    state src_val: i16 = 77;          // attr[5]
-    state arith_res: i16 = 0;         // attr[6]
-    state mod_tag: i16 = 0;           // attr[7]
-    state defer_ran: i16 = 0;         // attr[8]
-    state func_loops: i16 = 0;        // attr[9]
-    state counter: i16 = 10;          // attr[10]
-
     // Mixed SLOT table: container first, then two routing slots (P1-9).
-    const top: Slot = Slot {
+    const TOP: Slot = Slot {
         kind: container,
         offset: [0.0, 0.0, 0.5],
         standing: false,
@@ -128,7 +157,8 @@ object "R1 Probe" from InitBase {
         ground: false,
         facing: north,
     };
-    const route_a: Slot = Slot {
+
+    const ROUTE_A: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
@@ -136,6 +166,7 @@ object "R1 Probe" from InitBase {
         ground: true,
         facing: north,
     };
+
     const route_b: Slot = Slot {
         kind: routing,
         offset: [0.75, 0.0, 0.0],
@@ -145,71 +176,61 @@ object "R1 Probe" from InitBase {
         facing: east,
     };
 
-    // Object init has its own `let x` and top-level `defer` (P1-6).
-    impl Object {
-        fn init(&mut self) {
-            let x = 2;
-            defer {
-                self.init_trace += 1;
-            }
-        }
-    }
-
     // P1-1: computed while condition `n + 1 < 4` must re-evaluate every iteration (runs 3 times).
     // P1-2: foreign write `target.attr[0] = self.src_val` must snapshot self.src_val BEFORE swapping stack_obj!
     // P1-3: `while target.run_functional(prep)` must preserve stack_obj for `self.func_loops += 1`!
     // P1-7: `self.counter + bump_and_one(&mut self.counter, 5)` must read LHS (10) before RHS mutates counter to 15!
     // P1-8: `call_module_private(&mut self.mod_tag)` must call module's private_tag (100), not local (999)!
     // P2-1: `mutate_handle_and_attr(&mut alias, &mut alias.attr[0])` must write to original target even after `*handle = 0`!
-    interaction "Run Core Probes" {
-        run(&mut self, sim) {
-            let mut n = 0;
-            while n + 1 < 4 {
-                n += 1;
-                self.while_count += 1;
-            }
-
-            let Some(target) = find_best_object(prep) else {
-                return false;
-            };
-            target.attr[0] = self.src_val;
-            while target.run_functional(prep) {
-                self.func_loops += 1;
-            }
-
-            self.arith_res = self.counter + bump_and_one(&mut self.counter, 5);
-            call_module_private(&mut self.mod_tag);
-
-            // Re-test P2-1 using a separate local handle that gets zeroed inside helper.
-            let mut alias: ObjectId = target;
-            mutate_handle_and_attr(&mut alias, &mut alias.attr[1]);
-            return true;
+    #[interaction("Run Core Probes")]
+    fn run_core_probes(&mut self, sim: &mut Sim, lot: &Lot) {
+        let mut n = 0;
+        while n + 1 < 4 {
+            n += 1;
+            self.while_count += 1;
         }
+
+        let Some(target) = find_best_object(prep) else {
+            return false;
+        };
+        target.attr[0] = self.src_val;
+        while target.run_functional(prep) {
+            self.func_loops += 1;
+        }
+
+        self.arith_res = self.counter + bump_and_one(&mut self.counter, 5);
+        call_module_private(&mut self.mod_tag);
+
+        // Re-test P2-1 using a separate local handle that gets zeroed inside helper.
+        let mut alias: ObjectId = target;
+        mutate_handle_and_attr(&mut alias, &mut alias.attr[1]);
+        return true;
     }
 
     // P1-4 & P1-5: cancel_on_abort inside nested helper + sleeping defer!
-    interaction "Cancel Nested Helper" {
-        guard(&self, sim) => !self.outer_lock && !self.inner_lock,
-        run(&mut self, sim) {
-            for _ in 0..3 cancel_on_abort {
-                with lock(self.outer_lock) {
-                    defer {
-                        sleep(1);
-                        self.defer_ran += 1;
-                    }
-                    nested_sleep_helper(sim, &mut self.inner_lock, &mut self.after_sleep);
+    #[interaction("Cancel Nested Helper", guard = Self::can_cancel_nested_helper)]
+    fn cancel_nested_helper(&mut self, sim: &mut Sim) {
+        for _ in 0..3 cancel_on_abort {
+            with lock(self.outer_lock) {
+                defer {
+                    sleep(1);
+                    self.defer_ran += 1;
                 }
+                nested_sleep_helper(sim, &mut self.inner_lock, &mut self.after_sleep);
             }
-            return true;
         }
+        return true;
+    }
+
+    fn can_cancel_nested_helper(&self, sim: &Sim) -> bool {
+        !self.outer_lock && !self.inner_lock
     }
 
     // P1-9 check via expanded `.air`: `route_to(route_b)` must emit routing ordinal 1 (not slot index 2).
-    interaction "Route B" {
-        run(&mut self, sim) {
-            route_to(route_b);
-            return true;
-        }
+    #[interaction("Route B")]
+    fn route_b(&mut self, sim: &mut Sim) {
+        route_to(route_b);
+        return true;
     }
 }
 "#;

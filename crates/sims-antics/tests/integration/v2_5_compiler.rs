@@ -21,15 +21,21 @@ fn nodes(c: &CompiledObject, id: u16) -> (Vec<Node>, u16) {
     (n, t.locals)
 }
 
-/// A synthetic object with `head` meta fields, `items` as members and one tree `t` (id 4200):
-/// `#[bhav(id = 4200{attrs})] fn t{sig} { body }`.
+/// A synthetic object with `head` `impl Object` consts, `items` as members and one tree `t`
+/// (id 4200): `#[bhav(id = 4200{attrs})] fn t{sig} { body }`, which also declares the lot and
+/// world contexts (after its `sim`, before its value parameters).
 fn obj(head: &str, items: &str, attrs: &str, sig: &str, body: &str) -> String {
+    const CTX: &str = "lot: &mut Lot, world: &mut World";
     let sig = if sig.starts_with("(&") {
         sig.to_owned()
     } else if let Some(rest) = sig.strip_prefix("()") {
-        format!("(&mut self){rest}")
+        format!("(&mut self, {CTX}){rest}")
+    } else if let Some(rest) = sig.strip_prefix("(sim: &mut Sim)") {
+        format!("(&mut self, sim: &mut Sim, {CTX}){rest}")
+    } else if let Some(rest) = sig.strip_prefix("(sim: &mut Sim, ") {
+        format!("(&mut self, sim: &mut Sim, {CTX}, {rest}")
     } else if let Some(rest) = sig.strip_prefix('(') {
-        format!("(&mut self, {rest}")
+        format!("(&mut self, {CTX}, {rest}")
     } else {
         sig.to_owned()
     };
@@ -44,11 +50,19 @@ fn obj(head: &str, items: &str, attrs: &str, sig: &str, body: &str) -> String {
         ""
     };
     format!(
-        r#"object "V2.5 Probe" {{
-    guid: 0x7F40_0300;
+        r#"#[derive(Default)]
+struct V25Probe {{
+    n: i16,
+    m: i16,
+}}
+
+impl Object for V25Probe {{
+    const NAME: &str = "V2.5 Probe";
+    const GUID: u32 = 0x7F40_0300;
     {head}
-    state n: i16;
-    state m: i16;
+}}
+
+impl V25Probe {{
     {items}
     #[bhav(id = 4200{attrs})] fn t{sig}{ret} {{ {body}{tail} }}
 }}
@@ -99,7 +113,7 @@ mod keep_layout {
     fn a_lifecycle_frame_takes_it() {
         let src = |frame: &str, tail: &str| {
             format!(
-                "object \"V2.5 Probe\" {{\n    guid: 0x7F40_0300;\n    state n: i16;\n    state m: i16;\n    impl Object {{ {frame} fn run(&mut self) {{ {BODY} {tail} }} }}\n}}\n"
+                "#[derive(Default)]\nstruct V25Probe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Object for V25Probe {{\n    const NAME: &str = \"V2.5 Probe\";\n    const GUID: u32 = 0x7F40_0300;\n    {frame} fn run(&mut self, lot: &mut Lot) {{ {BODY} {tail} }}\n}}\n"
             )
         };
         let label = |c: &CompiledObject| {
@@ -251,7 +265,7 @@ mod extern_frame {
         format!(
             "extern \"ProbeGlobals\" mod probe {{\n    {lib}\n}}\n{}",
             obj(
-                "semi_global: \"ProbeGlobals\";",
+                "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
                 "",
                 ", share_tails",
                 "()",
@@ -394,7 +408,7 @@ mod extern_frame {
         let src = format!(
             "extern \"ProbeGlobals\" mod probe {{\n#[id(8201)]   #[frame(args = unknown)] fn tick() -> bool;\n}}\n{}",
             obj(
-                "semi_global: \"ProbeGlobals\";",
+                "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
                 "",
                 "",
                 "()",

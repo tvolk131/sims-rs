@@ -385,11 +385,13 @@ fn pr_f_zero_raw_and_decompiler_gaps_run_live() {
 #[test]
 fn pr_f_negative_diagnostics() {
     let cfg = PackResolverConfig::default();
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for PrF`, `members` in `impl PrF`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "enum Tone {{\n    Off,\n    Low,\n    High\n}}\n\nstruct PrF {{\n    n: i16,\n    t: Tone,\n}}\n\nimpl Default for PrF {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            t: Tone::Off,\n        }}\n    }}\n}}\n\nimpl Object for PrF {{\n    const NAME: &str = \"Pr F\";\n    const GUID: u32 = 0x7F40_0230;\n}}\n\nimpl PrF {{\n{members}\n}}\n"
+            "enum Tone {{\n    Off,\n    Low,\n    High\n}}\n\nstruct PrF {{\n    n: i16,\n    t: Tone,\n}}\n\nimpl Default for PrF {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            t: Tone::Off,\n        }}\n    }}\n}}\n\nimpl Object for PrF {{\n    const NAME: &str = \"Pr F\";\n    const GUID: u32 = 0x7F40_0230;\n{hooks}\n}}\n\nimpl PrF {{\n{members}\n}}\n"
         )
     };
+    let obj = |members: &str| obj_with("", members);
     let expect_err = |name: &str, src: &str, needle: &str| {
         let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
         assert!(
@@ -397,11 +399,7 @@ fn pr_f_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let init = |body: &str| {
-        obj(&format!(
-            "    impl Object {{ fn init(&mut self) {{ {body} }} }}"
-        ))
-    };
+    let init = |body: &str| obj_with(&format!("    fn init(&mut self) {{ {body} }}"), "");
     let sim_tree = |body: &str| {
         obj(&format!(
             "    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}"
@@ -525,13 +523,18 @@ fn pr_f_negative_diagnostics() {
         ),
         "not both",
     );
-    expect_err(
-        "event_local_body.antics",
-        &obj(
-            "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        for ev in Anim::new(3).event_local(4).event_param() {}\n    }",
-        ),
-        "cannot be used with '.play_events()'",
-    );
+    {
+        // The subject is the retired `.play_events()` closure's own diagnostic (its v3 loop
+        // over `.event_param()` reports the clash differently).
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        expect_err(
+            "event_local_body.antics",
+            &obj(
+                "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        Anim::new(3).event_local(4).play_events(|ev| { });\n    }",
+            ),
+            "cannot be used with '.play_events()'",
+        );
+    }
     expect_err(
         "frame_kind.antics",
         &obj("    #[frame(kind = 256)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) { }"),
@@ -574,11 +577,13 @@ fn pr_f_negative_diagnostics() {
 #[test]
 fn pr_f_review_regressions_lower_soundly() {
     let cfg = PackResolverConfig::default();
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for PrFReview`, `members` in `impl PrFReview`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "struct PrFReview {{\n    n: i16,\n}}\n\nimpl Default for PrFReview {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrFReview {{\n    const NAME: &str = \"Pr F review\";\n    const GUID: u32 = 0x7F40_0240;\n}}\n\nimpl PrFReview {{\n{members}\n}}\n"
+            "struct PrFReview {{\n    n: i16,\n}}\n\nimpl Default for PrFReview {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrFReview {{\n    const NAME: &str = \"Pr F review\";\n    const GUID: u32 = 0x7F40_0240;\n{hooks}\n}}\n\nimpl PrFReview {{\n{members}\n}}\n"
         )
     };
+    let obj = |members: &str| obj_with("", members);
     let tree_of = |name: &str, src: &str, id: u16| -> String {
         compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
         let expanded = sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
@@ -604,8 +609,9 @@ fn pr_f_review_regressions_lower_soundly() {
     // A body that writes sprite flags, or shadows the Sim, never uses `stack_obj` as the cursor.
     let t = tree_of(
         "cursor_sprite.antics",
-        &obj(
-            "    impl Object { fn init(&mut self) { for o in lot.objects() { self.sprite_flags[0] = 1; } } }",
+        &obj_with(
+            "    fn init(&mut self, lot: &Lot) { for o in lot.objects() { self.sprite_flags[0] = 1; } }",
+            "",
         ),
         4096,
     );
@@ -613,7 +619,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "cursor_shadow.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim) {\n        for o in lot.objects() {\n            let sim = o;\n            sim.attr[0] = 1;\n        }\n    }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        for o in lot.objects() {\n            let sim = o;\n            sim.attr[0] = 1;\n        }\n    }",
         ),
         4300,
     );

@@ -94,7 +94,7 @@ impl Object for T1 {
 
 impl T1 {
     #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+    fn go(&mut self, sim: &mut Sim, lot: &mut Lot) {
         let Some(w) = CreateObject::typed::<Widget>().flags(0x04).spawn() else {
             return false;
         };
@@ -202,11 +202,19 @@ impl T5 {
         ),
         (
             "enum_state_missing_init_without_zero_rejected",
-            r#"
-object "T6" {
-    guid: 0x7F52_0055;
-    enum NonZero { A = -1, B = 1 }
-    state e: NonZero;
+            r#"enum NonZero {
+    A = -1,
+    B = 1
+}
+
+#[derive(Default)]
+struct T6 {
+    e: NonZero,
+}
+
+impl Object for T6 {
+    const NAME: &str = "T6";
+    const GUID: u32 = 0x7F52_0055;
 }
 "#,
             "requires an explicit initializer",
@@ -248,40 +256,69 @@ impl T7 {
         ),
         (
             "duplicate_enum_discriminant_rejected",
-            r#"
-object "T8" {
-    guid: 0x7F52_0057;
-    enum Dup { A = 1, B = 1 }
+            r#"enum Dup {
+    A = 1,
+    B = 1
+}
+
+#[derive(Default)]
+struct T8 {}
+
+impl Object for T8 {
+    const NAME: &str = "T8";
+    const GUID: u32 = 0x7F52_0057;
 }
 "#,
             "duplicate discriminant value 1",
         ),
         (
             "duplicate_bitflag_bit_rejected",
-            r#"
-object "T9" {
-    guid: 0x7F52_0058;
-    bitflags Dup { A = 16, B = 16 }
+            r#"#[bitflags]
+enum Dup {
+    A = 16,
+    B = 16
+}
+
+#[derive(Default)]
+struct T9 {}
+
+impl Object for T9 {
+    const NAME: &str = "T9";
+    const GUID: u32 = 0x7F52_0058;
 }
 "#,
             "duplicate bit index 16",
         ),
         (
             "reserved_builtin_height_rejected",
-            r#"
-object "T10" {
-    guid: 0x7F52_0059;
-    bitflags Height { Custom = 1 }
+            r#"#[bitflags]
+enum Height {
+    Custom = 1
+}
+
+#[derive(Default)]
+struct T10 {}
+
+impl Object for T10 {
+    const NAME: &str = "T10";
+    const GUID: u32 = 0x7F52_0059;
 }
 "#,
             "reserved built-in type name",
         ),
         (
             "enum_autoincrement_overflow_rejected",
-            r#"
-object "T11" {
-    guid: 0x7F52_005A;
-    enum Over { Max = 32767, Boom }
+            r#"enum Over {
+    Max = 32767,
+    Boom
+}
+
+#[derive(Default)]
+struct T11 {}
+
+impl Object for T11 {
+    const NAME: &str = "T11";
+    const GUID: u32 = 0x7F52_005A;
 }
 "#,
             "overflows i16",
@@ -403,7 +440,7 @@ impl Object for GuardedCaller {
 
 impl GuardedCaller {
     #[interaction("Find Guarded")]
-    fn find_guarded(&mut self, sim: &mut Sim) {
+    fn find_guarded(&mut self, sim: &mut Sim, lot: &Lot) {
         let Some(c) = find_best_object::<GuardedCounter>(prep) else {
             self.missed += 1;
             return false;
@@ -499,7 +536,7 @@ impl Object for OriginPinger {
 
 impl OriginPinger {
     #[interaction("Ping")]
-    fn ping(&mut self, sim: &mut Sim) {
+    fn ping(&mut self, sim: &mut Sim, lot: &mut Lot) {
         for m in objects_of::<ReversedMulti>() {
             m.pinged += 1;
         }
@@ -579,7 +616,7 @@ impl Object for ShadowCaller {
 
 impl ShadowCaller {
     #[interaction("Count")]
-    fn count(&mut self, sim: &mut Sim) {
+    fn count(&mut self, sim: &mut Sim, lot: &Lot) {
         self.total = count_all();
     }
 }
@@ -606,7 +643,7 @@ impl Object for D1 {
 
 impl D1 {
     #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+    fn go(&mut self, sim: &mut Sim, lot: &Lot) {
         let Some(c) = find_best_object::<GuardedCounter>(prep) else {
             return false;
         };
@@ -635,9 +672,9 @@ impl Object for D2 {
         (
             "object_named_self_rejected",
             r#"#[derive(Default)]
-struct ObjectSelf {}
+struct Self {}
 
-impl Object for ObjectSelf {
+impl Object for Self {
     const NAME: &str = "Self";
     const GUID: u32 = 0x7F53_0032;
 }
@@ -646,10 +683,16 @@ impl Object for ObjectSelf {
         ),
         (
             "enum_named_object_rejected",
-            r#"
-object "D3" {
-    guid: 0x7F53_0033;
-    enum Object { A = 0 }
+            r#"enum Object {
+    A = 0
+}
+
+#[derive(Default)]
+struct D3 {}
+
+impl Object for D3 {
+    const NAME: &str = "D3";
+    const GUID: u32 = 0x7F53_0033;
 }
 "#,
             "reserved built-in type name",

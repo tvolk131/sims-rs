@@ -706,7 +706,7 @@ fn lint_resolves_template_alias_and_object_const_override() {
         &[
             (
                 "base.antics",
-                r#"pub template BaseFixture {
+                r#"pub trait BaseFixture: Object {
     const SLOT = 7;
 
     #[bhav(id = 4300, locals = 0)]
@@ -726,23 +726,35 @@ fn lint_resolves_template_alias_and_object_const_override() {
                 "aliased.antics",
                 r#"use crate::base::BaseFixture as Alias;
 
-object "Fable Aliased" from Alias {
-    guid: 0x7E00_0932;
-    #[slot(6)]
-    state six: i16;
-    #[slot(7)]
-    state seven: i16;
+#[derive(Default)]
+struct FableAliased {
+    _pad_0: [i16; 6],
+    six: i16,
+    seven: i16,
 }
 
-object "Fable Override" from Alias {
-    guid: 0x7E00_0933;
+impl Object for FableAliased {
+    const NAME: &str = "Fable Aliased";
+    const GUID: u32 = 0x7E00_0932;
+}
+
+impl Alias for FableAliased {}
+
+#[derive(Default)]
+struct FableOverride {
+    _pad_0: [i16; 6],
+    six: i16,
+    overridden_seven: i16,
+    eight: i16,
+}
+
+impl Object for FableOverride {
+    const NAME: &str = "Fable Override";
+    const GUID: u32 = 0x7E00_0933;
+}
+
+impl Alias for FableOverride {
     const SLOT = 8;
-    #[slot(6)]
-    state six: i16;
-    #[slot(7)]
-    state overridden_seven: i16;
-    #[slot(8)]
-    state eight: i16;
 }
 "#,
             ),
@@ -887,29 +899,36 @@ fn lint_credits_expression_guard_and_cast_enum_attr_index() {
     Second = 7,
 }
 
-object "Fable Guard And Cast" {
-    guid: 0x7E00_0937;
-    const GUARD_SLOT = 5;
-    #[slot(5)]
-    state guard_flag: i16;
-    #[slot(6)]
-    state first_slot: i16;
-    #[slot(7)]
-    state second_slot: i16;
-    #[slot(8)]
-    state unused_slot: i16;
+#[derive(Default)]
+struct FableGuardAndCast {
+    _pad_0: [i16; 5],
+    guard_flag: i16,
+    first_slot: i16,
+    second_slot: i16,
+    unused_slot: i16,
+}
 
-    interaction "Inspect" {
-        guard(&self, sim) => self.attr[GUARD_SLOT] != 0;
-        run(&mut self, sim) {
-            if temp[0] == 1 {
-                self.attr[SlotKind::First as i16] += 1;
-                self.attr[SlotKind::First as i16] += 1;
-            } else {
-                self.attr[SlotKind::Second as i16] += 1;
-                self.attr[SlotKind::Second as i16] += 1;
-            }
+impl Object for FableGuardAndCast {
+    const NAME: &str = "Fable Guard And Cast";
+    const GUID: u32 = 0x7E00_0937;
+}
+
+impl FableGuardAndCast {
+    const GUARD_SLOT = 5;
+
+    #[interaction("Inspect", guard = Self::can_inspect)]
+    fn inspect(&mut self, sim: &mut Sim) {
+        if temp[0] == 1 {
+            self.attr[SlotKind::First as i16] += 1;
+            self.attr[SlotKind::First as i16] += 1;
+        } else {
+            self.attr[SlotKind::Second as i16] += 1;
+            self.attr[SlotKind::Second as i16] += 1;
         }
+    }
+
+    fn can_inspect(&self, sim: &Sim) -> bool {
+        self.attr[GUARD_SLOT] != 0
     }
 }
 "#;

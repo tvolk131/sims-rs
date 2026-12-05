@@ -315,7 +315,7 @@ impl Object for OpenHub {
 
 impl OpenHub {
     #[interaction("Orchestrate")]
-    fn orchestrate(&mut self, sim: &mut Sim) {
+    fn orchestrate(&mut self, sim: &mut Sim, lot: &mut Lot) {
         for w in objects_of::<OpenWidget>() {
             w.charge += 5;
         }
@@ -812,8 +812,16 @@ impl B1 {
         (
             "bitflags_out_of_range_zero",
             r#"
-bitflags Bad { Zero = 0 }
-object "B2" { guid: 0x7F51_0004; }
+#[bitflags]
+enum Bad { Zero = 0 }
+
+#[derive(Default)]
+struct B2 {}
+
+impl Object for B2 {
+    const NAME: &str = "B2";
+    const GUID: u32 = 0x7F51_0004;
+}
 "#,
             "1..=16",
         ),
@@ -830,7 +838,7 @@ impl Object for X1 {
 
 impl X1 {
     #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
+    fn go(&mut self, sim: &mut Sim, lot: &Lot) {
         for p in objects_of::<PeerBox>() {
             p.missing_field = 1;
         }
@@ -886,20 +894,14 @@ impl D2 {
         ),
         (
             "functional_guard_rejects_is_autonomous",
-            r#"#[derive(Default)]
-struct G1 {}
-
-impl Object for G1 {
-    const NAME: &str = "G1";
-    const GUID: u32 = 0x7F51_0008;
-}
-
-impl G1 {
-    #[functional(prep, guard = Self::can_prep)]
-    fn prep(&mut self, sim: &mut Sim) {}
-
-    fn can_prep(&self, sim: &Sim, is_auto: bool) -> bool {
-        !is_auto
+            // The retired `functional { guard(..) }` spelling, compiled in a
+            // `legacy_syntax_scope` below: a v3.0 guard method does not report this.
+            r#"
+object "G1" {
+    guid: 0x7F51_0008;
+    functional prep {
+        guard(&self, sim, is_auto) => !is_auto,
+        run(&mut self, sim) {}
     }
 }
 "#,
@@ -927,8 +929,11 @@ impl F1 {
     ];
 
     for (name, src, expected_substr) in cases {
+        let legacy = (*name == "functional_guard_rejects_is_autonomous")
+            .then(sims_antics::v2::legacy_syntax_scope);
         let err = compile_v2_source(&format!("{name}.antics"), src, &cfg)
             .expect_err(&format!("expected compile error for {name}"));
+        drop(legacy);
         assert!(
             err.message.contains(expected_substr),
             "case '{name}': expected error containing {expected_substr:?}, got: {}",

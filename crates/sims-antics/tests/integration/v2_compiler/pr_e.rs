@@ -428,12 +428,9 @@ fn pr_e_multi_variant_iff_runs_live() {
     assert_eq!((vm.obj_attr(same, 0), vm.obj_attr(same, 1)), (5, 1));
 
     // A source without variants is unchanged.
-    let plain = PR_E_VARIANTS_V2
-        .split("    variant \"Budget Lamp\"")
-        .next()
-        .unwrap()
-        .to_owned()
-        + "}\n";
+    let start = PR_E_VARIANTS_V2.find("    const VARIANTS").unwrap();
+    let end = start + PR_E_VARIANTS_V2[start..].find("    ];\n").unwrap() + "    ];\n".len();
+    let plain = format!("{}{}", &PR_E_VARIANTS_V2[..start], &PR_E_VARIANTS_V2[end..]);
     let plain = compile_v2_source("plain.antics", &plain, &cfg).expect("compile plain");
     let plain_iff = Iff::parse(plain.iff_bytes.clone()).expect("IFF parse");
     assert_eq!(
@@ -512,11 +509,15 @@ impl ArgProbe {
 #[test]
 fn pr_e_negative_diagnostics() {
     let cfg = PackResolverConfig::default();
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for PrE`, `members` in `impl PrE`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "enum Mode {{\n    Off,\n    Low,\n    High\n}}\n\nstruct PrE {{\n    n: i16,\n    m: Mode,\n}}\n\nimpl Default for PrE {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: Mode::Off,\n        }}\n    }}\n}}\n\nimpl Object for PrE {{\n    const NAME: &str = \"Pr E\";\n    const GUID: u32 = 0x7F40_0150;\n}}\n\nimpl PrE {{\n{members}\n}}\n"
+            "enum Mode {{\n    Off,\n    Low,\n    High\n}}\n\nstruct PrE {{\n    n: i16,\n    m: Mode,\n}}\n\nimpl Default for PrE {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: Mode::Off,\n        }}\n    }}\n}}\n\nimpl Object for PrE {{\n    const NAME: &str = \"Pr E\";\n    const GUID: u32 = 0x7F40_0150;\n{hooks}\n}}\n\nimpl PrE {{\n{members}\n}}\n"
         )
     };
+    let obj = |members: &str| obj_with("", members);
+    let variants =
+        |list: &str| obj_with(&format!("    const VARIANTS: &[Variant] = &[{list}];"), "");
     let expect_err = |name: &str, src: &str, needle: &str| {
         let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
         assert!(
@@ -524,14 +525,10 @@ fn pr_e_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let init = |body: &str| {
-        obj(&format!(
-            "    impl Object {{ fn init(&mut self) {{ {body} }} }}"
-        ))
-    };
+    let init = |body: &str| obj_with(&format!("    fn init(&mut self) {{ {body} }}"), "");
     let sim_tree = |body: &str| {
         obj(&format!(
-            "    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}"
+            "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &Lot) {{ {body} }}"
         ))
     };
 
@@ -591,10 +588,16 @@ fn pr_e_negative_diagnostics() {
         "implied by an object handle",
     );
     // param[n] needs a frame that has it.
-    expect_err("param_init.antics", &init("param[0] = 1;"), "param");
+    expect_err(
+        "param_init.antics",
+        &init("unsafe { param[0] = 1; }"),
+        "param",
+    );
     expect_err(
         "param_range.antics",
-        &obj("    #[bhav] fn t(&mut self, sim: &mut Sim, a: i16) {\n        param[1] = 1;\n    }"),
+        &obj(
+            "    #[bhav] fn t(&mut self, sim: &mut Sim, a: i16) {\n        unsafe { param[1] = 1; }\n    }",
+        ),
         "param",
     );
     // inc_lt takes a mutable i16 place.
@@ -607,22 +610,24 @@ fn pr_e_negative_diagnostics() {
     // Variants.
     expect_err(
         "variant_no_guid.antics",
-        &obj("    variant \"V\" { price: 10 }"),
+        &variants("Variant { name: \"V\", price: 10 }"),
         "guid",
     );
     expect_err(
         "variant_dup_guid.antics",
-        &obj("    variant \"V\" { guid: 0x7F40_0150 }"),
+        &variants("Variant { name: \"V\", guid: 0x7F40_0150 }"),
         "reuses GUID",
     );
     expect_err(
         "variant_dup_name.antics",
-        &obj("    variant \"V\" { guid: 0x7F40_0151 }\n    variant \"V\" { guid: 0x7F40_0152 }"),
+        &variants(
+            "Variant { name: \"V\", guid: 0x7F40_0151 }, Variant { name: \"V\", guid: 0x7F40_0152 }",
+        ),
         "duplicate variant 'V'",
     );
     expect_err(
         "variant_unknown_tree.antics",
-        &obj("    variant \"V\" { guid: 0x7F40_0151, init: nowhere }"),
+        &variants("Variant { name: \"V\", guid: 0x7F40_0151, init: nowhere }"),
         "nowhere",
     );
     let multi_tile = r#"#[derive(Default)]
@@ -663,7 +668,7 @@ impl Object for TwoTiles {
     expect_err("variant_tiles.antics", multi_tile, "multi-tile");
     expect_err(
         "variant_dup_field.antics",
-        &obj("    variant \"V\" { guid: 0x7F40_0151, guid: 0x7F40_0152 }"),
+        &variants("Variant { name: \"V\", guid: 0x7F40_0151, guid: 0x7F40_0152 }"),
         "duplicate variant field 'guid'",
     );
 }

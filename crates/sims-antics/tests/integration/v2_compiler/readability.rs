@@ -318,7 +318,6 @@ impl ShapeProbe {
     #[bhav(id = 4200, label = "Builtins")]
     fn builtins(&mut self, sim: &mut Sim, lot: &mut Lot, world: &World, advert: &mut Advert) -> bool {
         let icon: i16 = 0;
-        let ev: i16;
         PushInteraction::new(2, 1).priority(50).flags(4).icon(icon).run();
         RunTreeByName::new(TABLE, 3).mode(1).global().run();
         GoToRelative::at(-1).facing(2).options(1).run();
@@ -337,11 +336,11 @@ impl ShapeProbe {
         for event in Anim::new(8).events(2).event_param() {
             self.got = event;
         }
-        Anim::new(9).events(1).play_events(&mut ev, |e| {
-            if e == 3 {
+        for ev in Anim::new(9).events(1) {
+            if ev == 3 {
                 break;
             }
-        });
+        }
         if Anim::new(10).step() {
             self.n = 4;
         }
@@ -516,15 +515,18 @@ fn readability_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for Neg`, `members` in `impl Neg`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "struct Neg {{\n    n: i16,\n}}\n\nimpl Default for Neg {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F40_0020;\n}}\n\nimpl Neg {{\n{members}\n}}\n"
+            "struct Neg {{\n    n: i16,\n}}\n\nimpl Default for Neg {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F40_0020;\n{hooks}\n}}\n\nimpl Neg {{\n{members}\n}}\n"
         )
     };
+    let obj = |members: &str| obj_with("", members);
     let init = |body: &str| {
-        obj(&format!(
-            "    impl Object {{\n        fn init(&mut self) {{\n    {body}\n        }}\n    }}"
-        ))
+        obj_with(
+            &format!("    fn init(&mut self) {{\n    {body}\n    }}"),
+            "",
+        )
     };
     let sim_tree = |body: &str| {
         obj(&format!(
@@ -567,8 +569,9 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "guid_const_value.antics",
-        &obj(
-            "    const KIND = 0x7F40_0021;\n    impl Object { fn init(&mut self) { self.n = KIND; } }",
+        &obj_with(
+            "    fn init(&mut self) { self.n = KIND; }",
+            "    const KIND = 0x7F40_0021;",
         ),
         "does not fit in i16; use it where a GUID is expected",
     );
@@ -584,11 +587,16 @@ fn readability_negative_diagnostics() {
         &obj("    #[frame(format = 0x8009)]\n    #[bhav] fn t(&mut self) { }"),
         "not a supported BHAV format",
     );
-    expect_err(
-        "frame_on_fn.antics",
-        &obj("    #[frame(args = 1)]\n    fn f() { }"),
-        "mark the fn '#[bhav]'",
-    );
+    {
+        // The hint is the retired `object` block's own: v3.0's `impl` parser reports a
+        // `#[frame]` on an inline fn without it.
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        expect_err(
+            "frame_on_fn.antics",
+            "object \"Neg\" {\n    guid: 0x7F40_0020;\n    state n: i16;\n    #[frame(args = 1)]\n    fn f() { }\n}\n",
+            "mark the fn '#[bhav]'",
+        );
+    }
 
     // Builtins.
     expect_err(
@@ -648,7 +656,7 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "event_local_readonly.antics",
-        &sim_tree("let x: i16;\nAnim::new(1).play_events(&mut x, |e| { e = 2; });"),
+        &sim_tree("for e in Anim::new(1) { e = 2; }"),
         "the animation event 'e' is read-only",
     );
     expect_err(
@@ -690,8 +698,9 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "range_nested_bound_borrow.antics",
-        &obj(
-            "    fn bump(x: &mut i16) -> i16 { *x += 1; return 2; }\n    impl Object { fn init(&mut self) { for i in 0..3 { for j in bump(&mut i)..4 { } } } }",
+        &obj_with(
+            "    fn init(&mut self) { for i in 0..3 { for j in bump(&mut i)..4 { } } }",
+            "    fn bump(x: &mut i16) -> i16 { *x += 1; return 2; }",
         ),
         "range loop variable 'i' is read-only",
     );
@@ -723,7 +732,10 @@ fn readability_negative_diagnostics() {
         "fold_enum_order.antics",
         &format!(
             "enum E {{ A = 0, B = 1 }}\n{}",
-            obj("    impl Object { fn init(&mut self) { if E::A < E::B { self.n = 1; } } }")
+            obj_with(
+                "    fn init(&mut self) { if E::A < E::B { self.n = 1; } }",
+                ""
+            )
         ),
         "ordering comparison is not supported",
     );
@@ -731,7 +743,9 @@ fn readability_negative_diagnostics() {
     // Fields.
     expect_err(
         "advert_range.antics",
-        &sim_tree("advert.minimum[16] = 1;"),
+        &obj(
+            "    #[bhav] fn t(&mut self, sim: &mut Sim, advert: &mut Advert) {\nadvert.minimum[16] = 1;\n    }",
+        ),
         "motive index 16 out of 0..16 range",
     );
     expect_err(
@@ -751,10 +765,7 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "flags_typed.antics",
-        &format!(
-            "bitflags M {{ A = 1 }}\nbitflags K {{ B = 1 }}\n{}",
-            obj("    state m: M;\n    impl Object { fn init(&mut self) { self.m.set(K::B); } }")
-        ),
+        "#[bitflags]\nenum M {\n    A = 1,\n}\n\n#[bitflags]\nenum K {\n    B = 1,\n}\n\n#[derive(Default)]\nstruct Neg {\n    n: i16,\n    m: M,\n}\n\nimpl Object for Neg {\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F40_0020;\n\n    fn init(&mut self) {\n        self.m.set(K::B);\n    }\n}\n",
         "type mismatch",
     );
 }
