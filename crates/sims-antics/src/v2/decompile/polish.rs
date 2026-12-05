@@ -124,7 +124,8 @@ impl Model {
     /// `i = K; loop { ..; if !inc_lt(&mut i, N) { break; } }` (or their `dec_gt` form) counting
     /// range loops `for i in K..N { .. }` instead (`manual_range_loop`), kept where the object
     /// builds `recompiled`'s bytes. It runs after every pass that reads the hand-written loop's
-    /// counter assignment and step.
+    /// counter assignment and step, in two passes: a `temp[N]` loop followed by others on the
+    /// same temp becomes a range loop only once theirs no longer read the temp by name.
     ///
     /// A counter's `let` goes with its loops, which may leave the `let` declared next to it
     /// right before its first assignment: those are then folded (`separate_let_init`), also
@@ -149,7 +150,7 @@ impl Model {
                         .filter(|d| d.rule == MANUAL_RANGE_LOOP)
                         .collect()
                 },
-                1,
+                2,
                 POLISH_RANGE_LOOP_BUILDS,
             )
         } else {
