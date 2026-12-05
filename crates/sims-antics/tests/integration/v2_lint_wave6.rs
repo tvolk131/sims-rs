@@ -360,8 +360,8 @@ fn an_enum_or_bitflags_of_the_table_name_wins_the_path() {
         ["BCON entry `high` of table 4097 is never read"]
     );
     let source = bcon_obj(
-        "",
-        "    bitflags Tuning { low = 1, high = 2 }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning.low;\n        self.level = Tuning::high as i16;\n    }",
+        "#[bitflags]\nenum Tuning { low = 1, high = 2 }\n",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning.low;\n        self.level = Tuning::high as i16;\n    }",
     );
     assert_eq!(
         unused_bcon(&source),
@@ -453,19 +453,15 @@ fn glob_imported_and_prelude_types_win_the_path() {
 fn a_type_declared_in_another_body_does_not_take_the_path() {
     // `Unrelated`'s enum is not in scope in the object: `Tuning::high` reads the table.
     let source = format!(
-        "pub template Unrelated {{\n    enum Tuning {{ high, low }}\n}}\n{}",
+        "pub trait Unrelated: Object {{\n    enum Tuning {{ high, low }}\n}}\n{}",
         bcon_probe("        self.level = Tuning.low + Tuning::high;")
     );
     assert!(unused_bcon(&source).is_empty(), "{:#?}", lint(&source));
     // The object's own template's enum is.
     let source = format!(
-        "pub template Base {{\n    enum Tuning {{ high, low }}\n}}\n{}",
+        "pub trait Base: Object {{\n    enum Tuning {{ high, low }}\n}}\n{}",
         bcon_probe("        self.level = Tuning.low;\n        self.level = Tuning::high as i16;")
-            .replacen(
-                "object \"Synth Probe\" {",
-                "object \"Synth Probe\" from Base {",
-                1
-            )
+            .replacen("impl SynthProbe {", "impl Base for SynthProbe {", 1)
     );
     assert_eq!(
         unused_bcon(&source),
@@ -532,18 +528,12 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
     // Lowering merges the template's members with the object's: the object's enum takes
     // `Tuning::high` in the template's tree too.
     let source = format!(
-        "pub template Base {{\n    #[bhav(label = \"Read\")] fn read(&mut self) {{\n        self.level = Tuning::high as i16;\n    }}\n}}\n{}",
-        bcon_probe("        self.level = Tuning.low;")
-            .replacen(
-                "object \"Synth Probe\" {",
-                "object \"Synth Probe\" from Base {",
-                1
-            )
-            .replacen(
-                "    #[slot(2)]",
-                "    enum Tuning { high }\n    #[slot(2)]",
-                1
-            )
+        "pub trait Base: Object {{\n    #[bhav(label = \"Read\")] fn read(&mut self) {{\n        self.level = Tuning::high as i16;\n    }}\n}}\n{}",
+        bcon_probe("        self.level = Tuning.low;").replacen(
+            "impl SynthProbe {\n",
+            "impl Base for SynthProbe {\n    enum Tuning { high }\n",
+            1
+        )
     );
     compile_bytes(&source);
     assert_eq!(
@@ -552,10 +542,10 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
     );
     // Without the enum, the template's path reads the object's table.
     let source = format!(
-        "pub template Base {{\n    #[bhav(label = \"Read\")] fn read(&mut self) {{\n        self.level = Tuning::high;\n    }}\n}}\n{}",
+        "pub trait Base: Object {{\n    #[bhav(label = \"Read\")] fn read(&mut self) {{\n        self.level = Tuning::high;\n    }}\n}}\n{}",
         bcon_probe("        self.level = Tuning.low;").replacen(
-            "object \"Synth Probe\" {",
-            "object \"Synth Probe\" from Base {",
+            "impl SynthProbe {",
+            "impl Base for SynthProbe {",
             1
         )
     );
@@ -567,9 +557,9 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
 fn a_path_reads_only_its_own_objects_table() {
     // Two objects with a "Tuning" table: one reads `Tuning::high` of its own table, which
     // says nothing of the other's.
-    let reader = "#[derive(Default)]\nstruct Reader {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for Reader {\n    const NAME: &str = \"Reader\";\n    const GUID: u32 = 0x7E00_0602;\n\n    fn init(&mut self) {\n        self.level = Tuning::HIGH;\n    }\n}\n\nimpl Reader {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const HIGH: i16 = 27;\n    }\n}\n";
-    let other = "#[derive(Default)]\nstruct Other {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for Other {\n    const NAME: &str = \"Other\";\n    const GUID: u32 = 0x7E00_0603;\n\n    fn init(&mut self) {\n        self.level = Tuning::BASE;\n    }\n}\n\nimpl Other {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const BASE: i16 = 15;\n        const HIGH: i16 = 72;\n    }\n}\n";
-    let untouched = "enum Tuning {\n    HIGH\n}\n\n#[derive(Default)]\nstruct Untouched {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for Untouched {\n    const NAME: &str = \"Untouched\";\n    const GUID: u32 = 0x7E00_0604;\n\n    fn init(&mut self) {\n        self.level = Tuning::HIGH as i16;\n    }\n}\n\nimpl Untouched {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const HIGH: i16 = 41;\n        const SPARE: i16 = 42;\n    }\n}\n";
+    let reader = "#[derive(Default)]\nstruct Reader {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for Reader {\n    const NAME: &str = \"Reader\";\n    const GUID: u32 = 0x7E00_0602;\n\n    fn init(&mut self) {\n        self.level = Tuning::high;\n    }\n}\n\nimpl Reader {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const high: i16 = 27;\n    }\n}\n";
+    let other = "#[derive(Default)]\nstruct Other {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for Other {\n    const NAME: &str = \"Other\";\n    const GUID: u32 = 0x7E00_0603;\n\n    fn init(&mut self) {\n        self.level = Tuning::base;\n    }\n}\n\nimpl Other {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const base: i16 = 15;\n        const high: i16 = 72;\n    }\n}\n";
+    let untouched = "enum Tuning {\n    high\n}\n\n#[derive(Default)]\nstruct Untouched {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for Untouched {\n    const NAME: &str = \"Untouched\";\n    const GUID: u32 = 0x7E00_0604;\n\n    fn init(&mut self) {\n        self.level = Tuning::high as i16;\n    }\n}\n\nimpl Untouched {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const high: i16 = 41;\n        const spare: i16 = 42;\n    }\n}\n";
     let input = |name: &str, source: &str| sims_antics::v2::lint::LintInput {
         name: name.to_owned(),
         source: source.to_owned(),
@@ -614,7 +604,7 @@ fn a_dropped_is_type_on_a_field_names_the_field() {
 fn same_named_objects_in_two_files_keep_their_own_reads() {
     let object = |guid: &str, body: &str| {
         format!(
-            "object \"Shared Name\" {{\n    guid: {guid};\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {{ const base: i16 = 15; const high: i16 = 72; }}\n    impl Object {{ fn init(&mut self) {{ {body} }} }}\n}}\n"
+            "#[derive(Default)]\nstruct SharedName {{\n    _pad_0: [i16; 2],\n    level: i16,\n}}\n\nimpl Object for SharedName {{\n    const NAME: &str = \"Shared Name\";\n    const GUID: u32 = {guid};\n\n    fn init(&mut self) {{\n        {body}\n    }}\n}}\n\nimpl SharedName {{\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {{ const base: i16 = 15; const high: i16 = 72; }}\n}}\n"
         )
     };
     let input = |name: &str, source: String| sims_antics::v2::lint::LintInput {
@@ -650,7 +640,7 @@ fn same_named_objects_in_two_files_keep_their_own_reads() {
 
 #[test]
 fn a_module_level_helper_read_counts_for_the_objects() {
-    let source = "#[bcon]\nextern mod Tuning {\n    #[addr(129)] const HIGH: i16;\n}\n\nfn read_high() -> i16 {\n    return Tuning::HIGH;\n}\n\n#[derive(Default)]\nstruct ExternProbe {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for ExternProbe {\n    const NAME: &str = \"Extern Probe\";\n    const GUID: u32 = 0x7E00_0607;\n\n    fn init(&mut self) {\n        self.level = Tuning::BASE + read_high();\n    }\n}\n\nimpl ExternProbe {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const BASE: i16 = 41;\n        const HIGH: i16 = 42;\n        const SPARE: i16 = 43;\n    }\n}\n";
+    let source = "#[bcon]\nextern mod Tuning {\n    #[addr(129)] const high: i16;\n}\n\nfn read_high() -> i16 {\n    return Tuning::high;\n}\n\n#[derive(Default)]\nstruct ExternProbe {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for ExternProbe {\n    const NAME: &str = \"Extern Probe\";\n    const GUID: u32 = 0x7E00_0607;\n\n    fn init(&mut self) {\n        self.level = Tuning::base + read_high();\n    }\n}\n\nimpl ExternProbe {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const base: i16 = 41;\n        const high: i16 = 42;\n        const spare: i16 = 43;\n    }\n}\n";
     compile_bytes(source);
     assert_eq!(
         unused_bcon(source),

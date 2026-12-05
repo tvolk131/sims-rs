@@ -29,8 +29,9 @@ fn allow_directives_suppress_by_line_and_file() {
     // Trailing a block's opening line: covers the whole block (what `fmt` leaves of an
     // end-of-line directive on a one-line `if`).
     none(
-        &obj(
-            "    state on: bool;\n    fn on() -> bool {\n        if !self.on { // antics-lint: allow(redundant_bool_return)\n            return false;\n        }\n        return true;\n    }",
+        &obj_fields(
+            "    on: bool,\n",
+            "    fn on() -> bool {\n        if !self.on { // antics-lint: allow(redundant_bool_return)\n            return false;\n        }\n        return true;\n    }",
         ),
         "redundant_bool_return",
     );
@@ -128,7 +129,7 @@ fn diagnostics_render_like_rustc_and_as_json() {
 
 #[test]
 fn a_file_that_does_not_parse_is_an_error() {
-    assert!(lint_v2_source("object \"Broken\" {", "broken.antics").is_err());
+    assert!(lint_v2_source("struct Broken {", "broken.antics").is_err());
 }
 
 #[test]

@@ -50,8 +50,10 @@ fn me_fields_in_an_objects_own_tree_are_an_error() {
     );
     // The same in `main`.
     one(
-        &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            self.level = me.room;\n            self.mode = Mode::Off;\n        }\n    }",
+        &obj_with(
+            "",
+            "\n    fn run(&mut self) {\n        self.level = me.room;\n        self.mode = Mode::Off;\n    }\n",
+            "",
         ),
         "object_tree_me_field",
     );
@@ -161,9 +163,11 @@ fn duplicate_std_global_help_names_the_std_parameters() {
 
 // --- review round 2 regressions ------------------------------------------------------------------
 
-/// A one-tree object around `init` statements.
+/// A one-tree object around `init` statements, on one line (a column is a byte offset).
 fn init(body: &str) -> String {
-    format!("object \"Probe\" {{ guid: 1; impl Object {{ fn init(&mut self) {{ {body} }} }} }}\n")
+    format!(
+        "#[derive(Default)] struct Probe {{}} impl Object for Probe {{ const NAME: &str = \"Probe\"; const GUID: u32 = 1; fn init(&mut self) {{ {body} }} }}\n"
+    )
 }
 
 /// Whether `check` compiles `source`.
@@ -189,8 +193,10 @@ fn a_functional_guard_sees_the_functional_parameters() {
 fn me_may_be_an_imported_bcon_table() {
     for source in [
         format!("use crate::imported::me;\n{}", init("temp[0] = me.room;")),
-        "use crate::imported::Base;\nobject \"Probe\" from Base { guid: 1; impl Object { fn init(&mut self) { temp[0] = me.room; } } }\n"
-            .to_owned(),
+        format!(
+            "use crate::imported::Base;\n{}impl Base for Probe {{}}\n",
+            init("temp[0] = me.room;")
+        ),
     ] {
         none(&source, "object_tree_me_field");
     }
@@ -220,12 +226,17 @@ fn only_cell_groups_of_me_may_be_indexed() {
 
 #[test]
 fn raw_code_in_a_for_else_is_checked() {
-    let bad = init("for p in objects_by_guid(1) {} else { raw { temp[0] := ; } }");
+    // The loop reads the lot's objects: `init` declares the lot.
+    let on_lot =
+        |body: &str| init(body).replacen("fn init(&mut self)", "fn init(&mut self, lot: &Lot)", 1);
+    let bad = on_lot("for p in objects_by_guid(1) {} else { raw { temp[0] := ; } }");
     assert!(!compiles(&bad));
     one(&bad, "raw_syntax");
     let good = format!(
         "const COUNT = 4;\n{}",
-        init("for p in objects_by_guid(1) {} else { raw { let COUNT = 0; } } raw { COUNT := 1; }")
+        on_lot(
+            "for p in objects_by_guid(1) {} else { raw { let COUNT = 0; } } raw { COUNT := 1; }"
+        )
     );
     assert!(compiles(&good));
     none(&good, "raw_syntax");

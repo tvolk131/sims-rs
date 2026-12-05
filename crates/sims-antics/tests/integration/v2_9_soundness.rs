@@ -182,12 +182,17 @@ mod stack_cell_borrows {
     /// helper is re-entrant.
     #[test]
     fn a_snapshot_borrow_of_a_locked_cell_is_re_entrant() {
-        expect_err(
-            &object(
-                "    state busy: bool;\n    fn work(b: &mut bool, other: ObjectId) { stack_obj = other; with lock(*b) { temp[0] = 1; } }\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) { with lock(self.busy) { work(&mut self.busy, other); temp[1] = 2; } }",
-            ),
-            "re-entrant 'with lock(...)'",
+        // The object's `busy` is a field of its struct.
+        let src = object(
+            "    fn work(b: &mut bool, other: ObjectId) { stack_obj = other; with lock(*b) { temp[0] = 1; } }\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) { with lock(self.busy) { work(&mut self.busy, other); temp[1] = 2; } }",
+        )
+        .replacen("    n: i16,\n}", "    n: i16,\n    busy: bool,\n}", 1)
+        .replacen(
+            "            n: 0,\n",
+            "            n: 0,\n            busy: false,\n",
+            1,
         );
+        expect_err(&src, "re-entrant 'with lock(...)'");
     }
 
     /// A step in place of a snapshot borrow, inside the helper that moves the cursor, is

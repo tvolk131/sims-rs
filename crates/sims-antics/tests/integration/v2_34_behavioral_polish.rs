@@ -198,7 +198,7 @@ fn behavioral_headers_keep_revisions_and_wide_frames() {
     // and the tree is still `Identical`. A header comment (the lift's `frame_headroom`
     // allow) between a header and its `fn` keeps the tree its header names.
     let src = object(
-        "    #[bhav(id = 4300, revision = 7)]\n    fn helper(&self) -> bool {\n        return false;\n    }\n    #[bhav(id = 4301, args = 2, locals = 13)]\n    fn wide(&mut self) {\n        #[param(1)] let mut p1: i16;\n        self.mood = p1;\n    }\n    #[bhav(id = 4302)]\n    fn plain(&mut self) {\n        self.glow = 1;\n    }\n",
+        "    #[bhav(id = 4300, revision = 7)]\n    fn helper(&self) -> bool {\n        return false;\n    }\n    #[bhav(id = 4301, args = 2, locals = 13)]\n    fn wide(&mut self, _: i16, p1: i16) {\n        self.mood = p1;\n    }\n    #[bhav(id = 4302)]\n    fn plain(&mut self) {\n        self.glow = 1;\n    }\n",
     );
     let report = lift(&src, true);
     let lifted = &report.source;

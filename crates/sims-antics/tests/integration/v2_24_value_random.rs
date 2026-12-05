@@ -182,7 +182,13 @@ fn random_try_outside_a_whole_draw_is_refused() {
         // A global range may turn the draw onto itself.
         ("        self.n = random(global[3])?;", "takes a literal"),
     ] {
-        let err = try_compile(&tree(body)).expect_err(body);
+        // A tree reading a global declares the world it reads.
+        let source = if body.contains("global[") {
+            tree(body).replacen("fn work(&mut self)", "fn work(&mut self, world: &World)", 1)
+        } else {
+            tree(body)
+        };
+        let err = try_compile(&source).expect_err(body);
         assert!(err.contains(want), "{body}\n{err}");
     }
 }

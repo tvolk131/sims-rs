@@ -41,6 +41,9 @@ fn try_iff(source: &str) -> Option<Vec<u8>> {
 const BODY: &str =
     "        let a = self.n;\n        let b = a + 1;\n        self.m = b;\n        self.n = 0;";
 
+/// The context a tree whose native form removes an object declares.
+const LOT: &str = "lot: &mut Lot";
+
 const PIN_HELP: &str = "add `keep_layout` to the tree's `#[bhav(..)]`";
 
 // --- duplicate_std_global: the frame width is part of the ABI --------------------------------
@@ -154,7 +157,13 @@ fn an_anchor_s_native_form_takes_keep_layout() {
             "stack_obj.sprite_flags[temp[0]] = 1;",
         ),
     ] {
-        let source = tree("", PROBE, "", &format!("{BODY}\n        {raw}"));
+        // `remove_object` changes the lot: the tree declares it for the native form.
+        let lot = if native.starts_with("remove_object") {
+            LOT
+        } else {
+            ""
+        };
+        let source = tree("", PROBE, lot, &format!("{BODY}\n        {raw}"));
         needs_pin(&source, raw, native, PROBE, PROBE_PINNED);
     }
 }
@@ -177,7 +186,7 @@ fn the_pin_goes_in_any_bhav_attribute() {
             "#[bhav(id = 4200, keep_layout)] #[frame(locals = 2)]",
         ),
     ] {
-        let source = tree("", attr, "", &format!("{BODY}\n        {raw}"));
+        let source = tree("", attr, LOT, &format!("{BODY}\n        {raw}"));
         needs_pin(&source, raw, native, attr, pinned);
     }
 }
@@ -186,7 +195,7 @@ fn the_pin_goes_in_any_bhav_attribute() {
 fn a_native_form_that_builds_alike_needs_no_pin() {
     // Nothing for the backend pass to rewrite: the native form builds the same bytes as is.
     let raw = "raw { remove_object(0, flags: 3); }";
-    let source = tree("", PROBE, "", &format!("        {raw}"));
+    let source = tree("", PROBE, LOT, &format!("        {raw}"));
     let d = one(&source, "manual_raw_has_builtin");
     let help = d.help.as_deref().unwrap_or_default();
     assert_eq!(help, "use remove_object(me, 3)");
@@ -199,22 +208,23 @@ fn no_pin_is_offered_where_it_cannot_be_written_or_tried() {
     let raw = "raw { remove_object(0, flags: 3); }";
     for source in [
         // The tree already has it: the block keeps nothing more.
-        tree("", PROBE_PINNED, "", &format!("{BODY}\n        {raw}")),
+        tree("", PROBE_PINNED, LOT, &format!("{BODY}\n        {raw}")),
         // A comment in the block: the rewrite would drop it.
         tree(
             "",
             PROBE,
-            "",
+            LOT,
             &format!(
                 "{BODY}\n        raw {{\n            remove_object(0, flags: 3); // kept\n        }}"
             ),
         ),
         // A lifecycle tree takes the pin since v2.6 (`v2_6_lint.rs`), once.
-        obj(
-            "",
+        obj("", "").replacen(
+            "    const PRICE: u16 = 1;\n}",
             &format!(
-                "    impl Object {{\n        #[frame(keep_layout)]\n        fn run(&mut self) {{\n    {BODY}\n            {raw}\n        }}\n    }}"
+                "    const PRICE: u16 = 1;\n\n    #[frame(keep_layout)]\n    fn run(&mut self, {LOT}) {{\n{BODY}\n        {raw}\n    }}\n}}"
             ),
+            1,
         ),
     ] {
         compile_bytes(&source);
@@ -226,7 +236,7 @@ fn no_pin_is_offered_where_it_cannot_be_written_or_tried() {
     let source = tree(
         "",
         PROBE,
-        "",
+        "lot: &Lot",
         &format!("{BODY}\n        raw {{ set_to_next(person, dest: temp[0]); }}"),
     );
     compile_bytes(&source);
@@ -365,7 +375,7 @@ fn a_fixed_frame_renames_only_the_reads_before_the_temp_changes() {
     let d = one(&source, "prefer_if_let");
     let help = d.help.as_deref().unwrap_or_default();
     assert!(
-        help.contains("rename `temp[0]` to `periods` at 14:18 only"),
+        help.contains("rename `temp[0]` to `periods` at 30:18 only"),
         "{help}"
     );
     let rewritten = fixed(
@@ -394,7 +404,7 @@ fn a_pack_file_is_checked_against_the_text_the_linter_read() {
     let source = tree(
         "",
         PROBE,
-        "",
+        LOT,
         &format!("{BODY}\n        if false {{\n            {raw}\n        }}"),
     );
     let pinned = rewrite(&source, raw, "remove_object(me, 3);", PROBE, PROBE_PINNED);

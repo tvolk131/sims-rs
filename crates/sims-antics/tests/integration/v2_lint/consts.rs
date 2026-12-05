@@ -21,7 +21,11 @@ fn a_block_const_shadowing_an_outer_const_is_flagged() {
     assert_eq!(
         messages,
         [
-            "block constant `PICK` shadows the constant `PICK` declared at line 9",
+            format!(
+                "block constant `PICK` shadows the constant `PICK` declared at line {}",
+                line_of(&source, "const PICK = 2")
+            )
+            .as_str(),
             "block constant `STYLE` shadows the constant `STYLE` declared at line 1",
         ],
         "{found:#?}"
@@ -254,6 +258,22 @@ fn every_suggested_name_compiles_to_the_same_trees() {
     for (stmt, sim) in cases {
         let body = format!("        {stmt}");
         let source = if sim { sim_tree(&body) } else { tree(&body) };
+        // A tree reading or writing a global declares the world.
+        let source = if stmt.starts_with("global[") {
+            source.replacen(
+                "fn probe(&mut self)",
+                "fn probe(&mut self, world: &mut World)",
+                1,
+            )
+        } else if stmt.contains("global[") {
+            source.replacen(
+                "fn probe(&mut self)",
+                "fn probe(&mut self, world: &World)",
+                1,
+            )
+        } else {
+            source
+        };
         let d = one(&source, "untyped_engine_field");
         let line = source.lines().nth(d.line - 1).unwrap();
         let start = d.column - 1;

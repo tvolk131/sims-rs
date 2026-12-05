@@ -6,8 +6,9 @@ use super::*;
 
 #[test]
 fn unused_locals_states_consts_and_bcon_entries_are_flagged() {
-    let source = obj(
-        "    const SPARE = 4;\n    const USED = 2;\n    state spare_state: i16;\n    \
+    let source = obj_fields(
+        "    spare_state: i16,\n",
+        "    const SPARE = 4;\n    const USED = 2;\n    \
          #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
          fn probe(&mut self) {\n        self.level = Tuning.low + USED;\n        self.mode = Mode::Off;\n        \
@@ -175,7 +176,10 @@ fn relationship_reads_into_its_value_local() {
             "        let n: i16;\n        Rel::from_me().flags({flags}).local(0).get(&mut n);\n        self.level = n;"
         ));
         let source = if flags == "SOME_FLAGS" {
-            source.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+            source.replace(
+                "struct SynthProbe",
+                "const SOME_FLAGS = 0;\nstruct SynthProbe",
+            )
         } else {
             source
         };
@@ -188,7 +192,10 @@ fn relationship_reads_into_its_value_local() {
             "        let n: i16;\n        Rel::from_me().flags({flags}).local(0).try_get(&mut n);\n        self.level = n;"
         ));
         let source = if flags == "SOME_FLAGS" {
-            source.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+            source.replace(
+                "struct SynthProbe",
+                "const SOME_FLAGS = 0;\nstruct SynthProbe",
+            )
         } else {
             source
         };
@@ -209,7 +216,10 @@ fn relationship_reads_into_its_value_local() {
         ] {
             let source = sim_tree(&format!("        let n: i16;\n        {form}"));
             let source = if flags == "SOME_FLAGS" {
-                source.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+                source.replace(
+                    "struct SynthProbe",
+                    "const SOME_FLAGS = 0;\nstruct SynthProbe",
+                )
             } else {
                 source
             };
@@ -220,7 +230,10 @@ fn relationship_reads_into_its_value_local() {
             "        let n: i16;\n        if Rel::from_me().flags({flags}).local(0).try_get(&mut n) {{}}\n        self.level = n;"
         ));
         let join_src = if flags == "SOME_FLAGS" {
-            join_src.replace("object \"", "const SOME_FLAGS = 0;\nobject \"")
+            join_src.replace(
+                "struct SynthProbe",
+                "const SOME_FLAGS = 0;\nstruct SynthProbe",
+            )
         } else {
             join_src
         };
@@ -362,8 +375,9 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
     );
     // A state with a string's name is not the string.
     none(
-        &obj(
-            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    state hi: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        self.hi = 1;\n    }",
+        &obj_fields(
+            "    hi: i16,\n",
+            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        self.hi = 1;\n    }",
         ),
         "dialog_local_slot_mismatch",
     );

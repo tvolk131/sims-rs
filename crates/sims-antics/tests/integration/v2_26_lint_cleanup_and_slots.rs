@@ -18,8 +18,14 @@ fn object(members: &str) -> String {
 /// A Sim tree that saves `self` in `decl`, runs `write`, then moves `stack_obj` back to the
 /// saved word and calls a tree on `self`.
 fn restore_after(decl: &str, write: &str) -> String {
+    // A write stepping through the lot's objects declares the lot it reads.
+    let lot = if write.contains("SetToNext") {
+        ", lot: &Lot"
+    } else {
+        ""
+    };
     object(&format!(
-        "    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: &mut Sim) {{\n        self.m = 1;\n    }}\n\n    fn bump(x: &mut i16) {{\n        *x = 3;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {{\n{decl}        let mut saved: i16 = self;\n        {write}\n        stack_obj = saved;\n        self.callee(actor);\n    }}"
+        "    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: &mut Sim) {{\n        self.m = 1;\n    }}\n\n    fn bump(x: &mut i16) {{\n        *x = 3;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim{lot}) {{\n{decl}        let mut saved: i16 = self;\n        {write}\n        stack_obj = saved;\n        self.callee(actor);\n    }}"
     ))
 }
 
@@ -94,11 +100,16 @@ fn unread_entries(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// An object holding the table `Tuning` (entries `low`, `high` and `_spare`) and the line
-/// `meta`, whose one tree reads `Tuning::low`; `before` is put before it.
-fn tuning(before: &str, head: &str, meta: &str) -> String {
+/// An object holding the table `Tuning` (entries `low`, `high` and `_spare`) and the
+/// `impl Object` line `meta`, whose one tree reads `Tuning::low`; `before` is put before it.
+/// With a `template`, the object implements it and its members are in that `impl`.
+fn tuning(before: &str, template: Option<&str>, meta: &str) -> String {
+    let members = match template {
+        Some(t) => format!("{t} for SynthTuning"),
+        None => "SynthTuning".to_owned(),
+    };
     format!(
-        "{before}{head} {{\n    guid: 0x7E26_0003;\n    price: 1;\n{meta}    state level: i16 = 0;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {{ const low: i16 = 1; const high: i16 = 9; const _spare: i16 = 4; }}\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n        self.level = Tuning::low;\n    }}\n}}\n"
+        "{before}struct SynthTuning {{\n    level: i16,\n}}\n\nimpl Default for SynthTuning {{\n    fn default() -> Self {{\n        Self {{\n            level: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthTuning {{\n    const NAME: &str = \"Synth Tuning\";\n    const GUID: u32 = 0x7E26_0003;\n    const PRICE: u16 = 1;\n{meta}}}\n\nimpl {members} {{\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {{ const low: i16 = 1; const high: i16 = 9; const _spare: i16 = 4; }}\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n        self.level = Tuning::low;\n    }}\n}}\n"
     )
 }
 
@@ -109,8 +120,7 @@ fn tuning(before: &str, head: &str, meta: &str) -> String {
 /// and a `_` name keeps it quiet either way.
 #[test]
 fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
-    let object = "object \"Synth Tuning\"";
-    let plain = tuning("", object, "");
+    let plain = tuning("", None, "");
     compile_bytes(&plain);
     assert_eq!(
         unread_entries(&plain),
@@ -118,29 +128,29 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
     );
     // An `extern` block of the library's trees already turns the check off (any extern tree
     // may read the tables); the link does without one.
-    let linked = tuning("", object, "    semi_global: \"SynthGlobals\";\n");
+    let linked = tuning(
+        "",
+        None,
+        "    const SEMI_GLOBAL: &str = \"SynthGlobals\";\n",
+    );
     compile_bytes(&linked);
     assert_eq!(unread_entries(&linked), Vec::<String>::new());
     // Through a template of the same file.
     let derived = tuning(
         "trait SynthBase: Object {\n    const SEMI_GLOBAL: &str = \"SynthGlobals\";\n}\n",
-        &format!("{object} from SynthBase"),
+        Some("SynthBase"),
         "",
     );
     compile_bytes(&derived);
     assert_eq!(unread_entries(&derived), Vec::<String>::new());
     // Through a template another module declares (the lint sees one file: the template's
     // link is unknown, so assumed).
-    let imported = tuning(
-        "use crate::base::SynthBase;\n",
-        &format!("{object} from SynthBase"),
-        "",
-    );
+    let imported = tuning("use crate::base::SynthBase;\n", Some("SynthBase"), "");
     assert_eq!(unread_entries(&imported), Vec::<String>::new());
     // A template without the link changes nothing.
     let unlinked = tuning(
         "trait SynthBase: Object {\n    const PRICE: u16 = 2;\n}\n",
-        &format!("{object} from SynthBase"),
+        Some("SynthBase"),
         "",
     );
     compile_bytes(&unlinked);
@@ -149,7 +159,7 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
         ["BCON entry `high` of table 4097 is never read"]
     );
     // The lift's spelling of an entry nothing reads, `_eN`, builds the same bytes as `eN`.
-    let named = tuning("", object, "").replace("const high", "const e1");
+    let named = tuning("", None, "").replace("const high", "const e1");
     let quiet = named.replace("const e1", "const _e1");
     assert_eq!(
         unread_entries(&named),

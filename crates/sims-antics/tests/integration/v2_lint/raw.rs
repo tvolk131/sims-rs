@@ -353,7 +353,10 @@ fn odd_raw_text_does_not_crash_the_linter() {
 
 #[test]
 fn used_underscored_raw_and_shared_declarations_are_fine() {
-    let source = obj("    #[slot(6)] state slot_state: i16;\n    \
+    // `slot_state` is the object's attribute 6.
+    let source = obj_fields(
+        "    _pad_3: [i16; 3],\n    slot_state: i16,\n",
+        "    \
          #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
          fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
@@ -366,8 +369,8 @@ fn used_underscored_raw_and_shared_declarations_are_fine() {
         LintInput {
             name: "a.antics".to_owned(),
             source: tree("").replace(
-                "state mode: Mode;",
-                "state mode: Mode;\n    state spare_state: i16;",
+                "    level: i16,\n}",
+                "    level: i16,\n    spare_state: i16,\n}",
             ),
             ..LintInput::default()
         },
