@@ -93,6 +93,7 @@ pub(super) fn subexprs(e: &V2Expr) -> Vec<&V2Expr> {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => vec![inner],
         V2Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
         V2Expr::Call { callee, args, .. } => std::iter::once(callee.as_ref())
@@ -227,6 +228,7 @@ pub(crate) fn print_expr(e: &V2Expr) -> Option<String> {
         }
         V2Expr::Field { base, field, .. } => format!("{}.{field}", child(base)?),
         V2Expr::Index { base, index, .. } => format!("{}[{}]", child(base)?, print_expr(index)?),
+        V2Expr::Unsafe { inner, .. } => format!("unsafe {{ {} }}", print_expr(inner)?),
         V2Expr::Deref { inner, .. } => format!("*{}", child(inner)?),
         V2Expr::MutRef { inner, .. } => format!("&mut {}", child(inner)?),
         V2Expr::Unary { op, inner, .. } => {

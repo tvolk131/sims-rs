@@ -121,7 +121,7 @@ impl Parser {
         let value = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "';'")?;
         // The value's type, where it is known here: a literal's, or another block `const`'s.
-        let value_ty = match &value {
+        let value_ty = match value.without_unsafe() {
             V2Expr::Bool(..) => Some("bool"),
             V2Expr::Int(..) | V2Expr::Unary { .. } => Some("i16"),
             V2Expr::Ident(_, m) => match self.block_consts.iter().rev().find(|(k, _)| k == m) {
@@ -132,7 +132,7 @@ impl Parser {
         };
         // A typed `const` is a value; a register bank (`const bank = temp;`) is an alias,
         // which has no type, and a bank's words are read at run time.
-        if let (Some(t), V2Expr::Ident(_, m)) = (ty, &value)
+        if let (Some(t), V2Expr::Ident(_, m)) = (ty, value.without_unsafe())
             && value_ty.is_none()
             && matches!(
                 m.as_str(),

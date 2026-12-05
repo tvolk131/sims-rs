@@ -746,7 +746,9 @@ impl<'a> TreeLowerer<'a> {
                     V2Expr::Ident(_, n) => n != "temp",
                     V2Expr::Index { base, index, .. } => walk(base) && walk(index),
                     V2Expr::Field { base, .. } => walk(base),
-                    V2Expr::Unary { inner, .. } | V2Expr::Deref { inner, .. } => walk(inner),
+                    V2Expr::Unary { inner, .. }
+                    | V2Expr::Unsafe { inner, .. }
+                    | V2Expr::Deref { inner, .. } => walk(inner),
                     V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Path(..) => true,
                     _ => false,
                 }

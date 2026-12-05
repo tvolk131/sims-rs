@@ -321,6 +321,7 @@ impl BranchSymbols {
                                     }
                                 }
                                 crate::v2::ast::V2Expr::Unary { inner, .. }
+                                | crate::v2::ast::V2Expr::Unsafe { inner, .. }
                                 | crate::v2::ast::V2Expr::Try { inner, .. } => {
                                     collect_closure_params(inner, locals);
                                 }

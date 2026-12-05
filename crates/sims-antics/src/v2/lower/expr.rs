@@ -16,7 +16,8 @@ impl<'a> TreeLowerer<'a> {
                 }
                 self.expr_may_trap_arith(lhs) || self.expr_may_trap_arith(rhs)
             }
-            V2Expr::Unary { inner, .. }
+            V2Expr::Unsafe { inner, .. }
+            | V2Expr::Unary { inner, .. }
             | V2Expr::Deref { inner, .. }
             | V2Expr::MutRef { inner, .. } => self.expr_may_trap_arith(inner),
             // A numbered `bcon[A]` is read at runtime, like an `extern bcon` entry.
@@ -70,7 +71,9 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Binary { lhs, rhs, .. } => {
                 self.expr_may_fault_read(lhs) || self.expr_may_fault_read(rhs)
             }
-            V2Expr::Unary { inner, .. } => self.expr_may_fault_read(inner),
+            V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+                self.expr_may_fault_read(inner)
+            }
             V2Expr::Tuple(_, elems) | V2Expr::Array(_, elems) => {
                 elems.iter().any(|e| self.expr_may_fault_read(e))
             }
@@ -400,7 +403,9 @@ impl<'a> TreeLowerer<'a> {
                 }
                 true
             }
-            V2Expr::Unary { inner, .. } | V2Expr::MutRef { inner, .. } => {
+            V2Expr::Unary { inner, .. }
+            | V2Expr::Unsafe { inner, .. }
+            | V2Expr::MutRef { inner, .. } => {
                 self.expr_may_read_or_clobber_air(inner, canon_target)
             }
             V2Expr::Binary { lhs, rhs, .. } => {
@@ -927,6 +932,7 @@ impl<'a> TreeLowerer<'a> {
                 *span,
                 "a diverging '{ ..; return ..; }' branch can only be a branch of 'let x = if ..' or 'let x = match ..'",
             )),
+            V2Expr::Unsafe { inner, .. } => self.lower_value_expr(inner),
             V2Expr::Unary { span, op, inner } => match op {
                 V2UnaryOp::Not => {
                     let tmp = self.fresh("not");

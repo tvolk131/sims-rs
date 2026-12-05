@@ -33,7 +33,7 @@ impl Parser {
         } else {
             None
         };
-        let cond = self.parse_expr()?;
+        let cond = self.parse_expr_before_block()?;
         let then_body = self.parse_block()?;
         let else_body = if self.eat_ident("else") {
             if self.is_ident("if") {
@@ -69,6 +69,7 @@ impl Parser {
     /// A match arm's body without braces: a statement (`return x;`), or an expression or
     /// assignment ended by `,` or by the match's closing `}` (`0 => f(),`, `1 => x = 2,`).
     fn parse_arm_stmt(&mut self) -> Result<V2Stmt> {
+        let syntax = self.syntax_checkpoint();
         let (saved_pos, saved_depth, saved_tails, saved_arm_tails) =
             (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
         let stmt_err = match self.parse_stmt() {
@@ -90,6 +91,7 @@ impl Parser {
         self.depth = saved_depth;
         self.tails.truncate(saved_tails);
         self.arm_tails.truncate(saved_arm_tails);
+        self.restore_expr_syntax(syntax);
         let short = self.parse_short_arm();
         // Neither form fits: the statement's diagnostic is the one to report.
         short.map_err(|_| stmt_err)
@@ -163,7 +165,7 @@ impl Parser {
 
     pub(super) fn parse_match_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'match'
-        let scrutinee = self.parse_expr()?;
+        let scrutinee = self.parse_expr_before_block()?;
         let open_span = self.expect(&TokenKind::LBrace, "'{'")?;
         self.enter_nesting(open_span)?;
         let mut arms = Vec::new();
@@ -227,7 +229,7 @@ impl Parser {
         let mut arms = Vec::new();
         let mut scrutinee = None;
         let res = (|| {
-            scrutinee = Some(self.parse_expr()?);
+            scrutinee = Some(self.parse_expr_before_block()?);
             let open_span = self.expect(&TokenKind::LBrace, "'{'")?;
             loop {
                 if self.eat(&TokenKind::RBrace) {
@@ -288,7 +290,7 @@ impl Parser {
             return Err(e);
         }
         let res = (|| {
-            let cond = self.parse_expr()?;
+            let cond = self.parse_expr_before_block()?;
             let then_value = self.parse_if_expr_branch()?;
             if !self.eat_ident("else") {
                 return Err(Error::at(
@@ -329,6 +331,7 @@ impl Parser {
     /// the braces (`{ loop }`); a statement falls back to a block below.
     fn parse_value_branch(&mut self) -> Result<V2Expr> {
         let span = self.span();
+        let syntax = self.syntax_checkpoint();
         let (saved_pos, saved_depth, saved_tails, saved_arm_tails) =
             (self.pos, self.depth, self.tails.len(), self.arm_tails.len());
         self.expect(&TokenKind::LBrace, "'{'")?;
@@ -348,6 +351,7 @@ impl Parser {
                 // Not a lone value: a block of statements (`if a { return 1; } return 2;`)
                 // may still parse; if it does not, the value's error is the one to show.
                 Err(e) => {
+                    self.restore_expr_syntax(syntax);
                     self.pos = saved_pos;
                     self.depth = saved_depth;
                     self.tails.truncate(saved_tails);
@@ -359,6 +363,7 @@ impl Parser {
                 }
             }
         }
+        self.restore_expr_syntax(syntax);
         self.pos = saved_pos;
         self.depth = saved_depth;
         self.tails.truncate(saved_tails);

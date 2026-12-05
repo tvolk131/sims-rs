@@ -126,6 +126,7 @@ pub(super) fn expr_temp_read_mask_env(e: &V2Expr, env: &BehBlockEnv<'_>) -> u8 {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => expr_temp_read_mask_env(inner, env),
         V2Expr::Binary { lhs, rhs, .. } => {
             expr_temp_read_mask_env(lhs, env) | expr_temp_read_mask_env(rhs, env)
@@ -255,7 +256,9 @@ fn expr_may_fault_for_filter(e: &V2Expr) -> bool {
     match e {
         V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Str(..) | V2Expr::Ident(..) => false,
         V2Expr::Path(..) => false,
-        V2Expr::Unary { inner, .. } => expr_may_fault_for_filter(inner),
+        V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+            expr_may_fault_for_filter(inner)
+        }
         V2Expr::Binary { lhs, op, rhs, .. } => {
             if matches!(op, V2BinOp::Div | V2BinOp::Mod)
                 && !eval_lit_i64(rhs).is_some_and(|v| v != 0)
@@ -569,6 +572,7 @@ pub(super) fn expr_reads_stack_obj_or_self(e: &V2Expr) -> bool {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => expr_reads_stack_obj_or_self(inner),
         V2Expr::Binary { lhs, rhs, .. } => {
             expr_reads_stack_obj_or_self(lhs) || expr_reads_stack_obj_or_self(rhs)

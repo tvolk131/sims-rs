@@ -217,6 +217,7 @@ pub(super) fn expr_temp_read_mask(e: &V2Expr) -> u8 {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => expr_temp_read_mask(inner),
         V2Expr::Binary { lhs, rhs, .. } => expr_temp_read_mask(lhs) | expr_temp_read_mask(rhs),
         V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => items

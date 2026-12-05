@@ -239,11 +239,9 @@ impl Model {
         )
     }
 
-    /// In behavioral mode, the final `text` with each run of statements naming a raw
-    /// register (a temp, a frame word, a `.person` / `.data` index) inside `unsafe { }`
-    /// (`quarantine_raw_registers`), kept where the object builds `recompiled`'s bytes. The
-    /// last rewrite: every pass before it reads the unwrapped statements. Strict mode keeps
-    /// the faithful spelling.
+    /// In behavioral mode, wraps raw register accesses in `unsafe { }` blocks or expressions
+    /// where the object still builds `recompiled`'s bytes. Earlier passes see the unwrapped
+    /// source. Strict mode keeps the faithful spelling.
     pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
         if !self.behavioral {
             return text;

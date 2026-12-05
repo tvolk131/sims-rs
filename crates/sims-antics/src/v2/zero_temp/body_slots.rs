@@ -185,6 +185,7 @@ impl BodySlotUsage {
             V2Expr::Field { base, .. } => self.walk_expr(base, top_level),
             V2Expr::Deref { inner, .. }
             | V2Expr::Unary { inner, .. }
+            | V2Expr::Unsafe { inner, .. }
             | V2Expr::Try { inner, .. } => self.walk_expr(inner, top_level),
             V2Expr::Binary { lhs, rhs, .. } => {
                 self.walk_expr(lhs, top_level);

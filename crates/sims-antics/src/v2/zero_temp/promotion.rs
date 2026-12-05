@@ -151,6 +151,7 @@ pub(super) fn stmt_blocks_temp_promo(
                 V2Expr::Deref { inner, .. }
                 | V2Expr::MutRef { inner, .. }
                 | V2Expr::Unary { inner, .. }
+                | V2Expr::Unsafe { inner, .. }
                 | V2Expr::Try { inner, .. } => walk(inner, k, callee_blocks, method_blocks),
                 V2Expr::Binary { lhs, rhs, .. } => {
                     walk(lhs, k, callee_blocks, method_blocks)

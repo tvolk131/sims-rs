@@ -279,6 +279,7 @@ pub(super) fn strip_scopes(e: &mut V2Expr, out: &mut Vec<V2Expr>) {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => strip_scopes(inner, out),
         V2Expr::Binary { lhs, rhs, .. } => {
             strip_scopes(lhs, out);
@@ -338,6 +339,7 @@ pub(super) fn expr_borrows_ident_in(expr: &V2Expr, target_name: &str, w: &[&str]
         V2Expr::Field { base, .. }
         | V2Expr::Deref { inner: base, .. }
         | V2Expr::Unary { inner: base, .. }
+        | V2Expr::Unsafe { inner: base, .. }
         | V2Expr::Try { inner: base, .. } => expr_borrows_ident_in(base, target_name, w),
         V2Expr::Index { base, index, .. } => {
             expr_borrows_ident_in(base, target_name, w)
@@ -710,7 +712,9 @@ pub(super) fn helper_expr_has_no_writes(expr: &V2Expr) -> bool {
         | V2Expr::Str(..)
         | V2Expr::Path(..)
         | V2Expr::Ident(..) => true,
-        V2Expr::Unary { inner, .. } => helper_expr_has_no_writes(inner),
+        V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+            helper_expr_has_no_writes(inner)
+        }
         V2Expr::Binary { lhs, rhs, .. } => {
             helper_expr_has_no_writes(lhs) && helper_expr_has_no_writes(rhs)
         }
@@ -1378,6 +1382,7 @@ pub(super) fn expr_may_clobber_stack_obj(
         V2Expr::Deref { inner: base, .. }
         | V2Expr::MutRef { inner: base, .. }
         | V2Expr::Unary { inner: base, .. }
+        | V2Expr::Unsafe { inner: base, .. }
         | V2Expr::Try { inner: base, .. } => {
             expr_may_clobber_stack_obj(base, env, owner_mod, allow_local_fns, sim_name, depth)
         }

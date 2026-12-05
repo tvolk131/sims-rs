@@ -20,7 +20,7 @@ use crate::lower::{
 };
 use crate::v2::ast::{ExternModDecl, ObjectMember, TreeMemberDecl};
 use crate::v2::loader::{PackResolverConfig, ResolvedModule, resolve_v2_source};
-use crate::v2::parser::{parse_v2_file, parse_v2_object_members_at};
+use crate::v2::parser::{parse_v2_for_lowering, parse_v2_object_members_at};
 use sims_formats::iff::{ChunkData, Iff};
 
 mod build;

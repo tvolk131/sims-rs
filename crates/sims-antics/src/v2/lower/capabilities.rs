@@ -604,7 +604,9 @@ impl<'a> Walker<'a, '_> {
                 self.place(e, false);
             }
             V2Expr::MutRef { inner, .. } => self.place(inner, true),
-            V2Expr::Unary { inner, .. } | V2Expr::Try { inner, .. } => self.expr(inner),
+            V2Expr::Unary { inner, .. }
+            | V2Expr::Unsafe { inner, .. }
+            | V2Expr::Try { inner, .. } => self.expr(inner),
             V2Expr::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);

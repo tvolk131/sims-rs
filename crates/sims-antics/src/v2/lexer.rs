@@ -81,6 +81,23 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>> {
 /// Tokenizes a `.antics` v2 source slice starting at 1-based `(start_line, start_col)` so spans
 /// match their exact coordinates in the enclosing file.
 pub(crate) fn tokenize_at(source: &str, start_line: usize, start_col: usize) -> Result<Vec<Token>> {
+    tokenize_inner(source, start_line, start_col, None)
+}
+
+/// Tokenizes while also recording each token's exact byte range, excluding trivia.
+pub(super) fn tokenize_with_ranges(
+    source: &str,
+    ranges: &mut Vec<std::ops::Range<usize>>,
+) -> Result<Vec<Token>> {
+    tokenize_inner(source, 1, 1, Some(ranges))
+}
+
+fn tokenize_inner(
+    source: &str,
+    start_line: usize,
+    start_col: usize,
+    mut ranges: Option<&mut Vec<std::ops::Range<usize>>>,
+) -> Result<Vec<Token>> {
     let mut lexer = Lexer {
         src: source,
         bytes: source.as_bytes(),
@@ -92,6 +109,7 @@ pub(crate) fn tokenize_at(source: &str, start_line: usize, start_col: usize) -> 
     loop {
         lexer.skip_ws_and_comments()?;
         let span = lexer.span();
+        let start = lexer.pos;
         let Some(b) = lexer.peek() else {
             tokens.push(Token {
                 kind: TokenKind::Eof,
@@ -344,6 +362,9 @@ pub(crate) fn tokenize_at(source: &str, start_line: usize, start_col: usize) -> 
                 ));
             }
         };
+        if let Some(ranges) = &mut ranges {
+            ranges.push(start..lexer.pos);
+        }
         tokens.push(Token { kind, span });
     }
 }

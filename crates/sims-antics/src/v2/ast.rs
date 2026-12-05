@@ -1245,6 +1245,11 @@ pub enum V2Expr {
         type_args: Vec<V2Type>,
         args: Vec<CallArg>,
     },
+    /// Expression whose raw register accesses are explicitly acknowledged.
+    Unsafe {
+        span: Span,
+        inner: Box<V2Expr>,
+    },
     /// Postfix `expr?`: exits through `return error;` when `expr` is false / fails.
     Try {
         span: Span,
@@ -1279,6 +1284,14 @@ pub enum V2Expr {
 }
 
 impl V2Expr {
+    pub(crate) fn without_unsafe(&self) -> &Self {
+        let mut expr = self;
+        while let Self::Unsafe { inner, .. } = expr {
+            expr = inner;
+        }
+        expr
+    }
+
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -1297,6 +1310,7 @@ impl V2Expr {
             | Self::Binary { span: s, .. }
             | Self::Call { span: s, .. }
             | Self::MethodCall { span: s, .. }
+            | Self::Unsafe { span: s, .. }
             | Self::Try { span: s, .. }
             | Self::Match { span: s, .. }
             | Self::If { span: s, .. }
@@ -1371,7 +1385,7 @@ pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> b
         matches!(e, V2Expr::Ident(_, b)
             if matches!(b.as_str(), "self" | "me" | "stack_obj") && !shadowed(b))
     };
-    match range {
+    match range.without_unsafe() {
         V2Expr::Int(..) | V2Expr::Ident(..) | V2Expr::Path(..) => true,
         V2Expr::Unary {
             op: V2UnaryOp::Neg,
@@ -1402,7 +1416,9 @@ pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> b
 pub(crate) fn plain_random_range_reads(range: &V2Expr, name: &str) -> bool {
     match range {
         V2Expr::Ident(_, n) => n == name,
-        V2Expr::Unary { inner, .. } => plain_random_range_reads(inner, name),
+        V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+            plain_random_range_reads(inner, name)
+        }
         _ => false,
     }
 }
