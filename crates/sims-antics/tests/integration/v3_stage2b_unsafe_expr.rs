@@ -178,3 +178,23 @@ fn a_bare_unsafe_tail_is_the_value() {
     let plain = source("temp[1] = 2;\ntrue");
     assert_eq!(compile_bytes(&block), compile_bytes(&plain));
 }
+
+/// A trailing `unsafe { raw { .. } }` is a statement block, and an `unsafe` tail may end a
+/// body before its `dead_nodes` footer.
+#[test]
+fn an_unsafe_raw_block_and_a_footer_tail_parse() {
+    let void = |body: &str| {
+        format!(
+            "object \"Synthetic Unit\" {{\n    guid: 0x7E380029;\n\n    #[bhav(id = 4300)]\n    fn run(&mut self) {{\n{body}\n    }}\n}}\n"
+        )
+    };
+    assert_eq!(
+        compile_bytes(&void("unsafe { raw { stack_obj := 11; } }")),
+        compile_bytes(&void("raw { stack_obj := 11; }"))
+    );
+    let footer = "\ndead_nodes { 1: op 2(0, 0, 0, 0, 0, 0, 0, 0) -> true: true, false: true; }";
+    assert_eq!(
+        compile_bytes(&source(&format!("unsafe {{ temp[0] == 1 }}{footer}"))),
+        compile_bytes(&source(&format!("temp[0] == 1{footer}")))
+    );
+}

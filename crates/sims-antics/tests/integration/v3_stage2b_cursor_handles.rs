@@ -398,7 +398,7 @@ fn a_raw_label_cannot_sit_between_a_save_and_its_restore() {
         "        let o: Object = self.id;\n        raw { expr(temp[0] == 1) -> true: after, false: true; }\n        stack_obj = 7;\n        raw { after: stack_obj := 8; }\n        o.attr[0] = 2;\n        true\n",
     ));
     assert!(
-        err.contains("a jump to one of its labels would skip the save"),
+        err.contains("a jump to one of this raw block's labels would reach a use"),
         "{err}"
     );
 }
@@ -462,4 +462,91 @@ fn a_handle_in_a_let_initializer_branch() {
         "        let x = if self.glow == 0 {\n            stack_obj = 11;\n            return stack_obj.attr[0] == 1;\n        } else {\n            0\n        };\n        self.glow = x;\n        true\n",
     );
     assert_same_bytes(&handles, &cursor);
+}
+
+/// A raw label anywhere in a handle's stretch (no save needed) is refused: a jump to it skips
+/// the binding, or comes back after the cursor moved.
+#[test]
+fn a_raw_label_cannot_sit_in_a_handles_stretch() {
+    for body in [
+        "        raw { expr(temp[0] == 1) -> true: use, false: bind; bind: }\n        let o: Object = 11;\n        raw { use: }\n        o.attr[0] = 1;\n        true\n",
+        "        let o: Object = 11;\n        raw { top: }\n        o.attr[0] = 1;\n        stack_obj = 13;\n        o.attr[1] = 1;\n        raw { expr(temp[0] == 1) -> true: top, false: true; }\n        true\n",
+    ] {
+        let err = compile_err(&act(body));
+        assert!(
+            err.contains("a jump to one of this raw block's labels would reach a use"),
+            "{err}"
+        );
+    }
+}
+
+/// Raw code between a save and its restore could write the local holding the saved cursor.
+#[test]
+fn raw_code_cannot_sit_between_a_save_and_its_restore() {
+    for raw in [
+        "raw { op 0x0002 (0, 0, 13, 0, 0, 5, 25, 7); }",
+        "raw { __v___cursor_o_0_0 := 13; }",
+    ] {
+        let err = compile_err(&act(&format!(
+            "        let o: Object = 11;\n        stack_obj = 12;\n        {raw}\n        o.attr[0] = 1;\n        true\n"
+        )));
+        assert!(err.contains("raw code may write that local"), "{err}");
+    }
+}
+
+/// An interaction's handlers are entered with a Sim: `o.f(sim, o)` passes the cursor to a
+/// `#[stack_obj]` Sim tree, and a call without it is refused.
+#[test]
+fn an_interaction_passes_the_cursor_to_a_sim_tree() {
+    let with = |call: &str, poke: &str| {
+        object(&format!(
+            "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        true\n    }}\n\n    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim{poke}) {{\n        stack_obj.attr[0] = 1;\n    }}\n\n    interaction \"Synth poke\" {{\n        run(&mut self, sim) {{\n            {call}\n        }}\n    }}\n"
+        ))
+    };
+    assert_same_bytes(
+        &with(
+            "let o: Object = 11;\n            o.poke(sim, o);",
+            ", #[stack_obj] o: Object",
+        ),
+        &with("stack_obj = 11;\n            stack_obj.poke(sim);", ""),
+    );
+    let err = compile_err(&with(
+        "let o: Object = 11;\n            o.poke(sim);",
+        ", #[stack_obj] o: Object",
+    ));
+    assert!(
+        err.contains("'poke' takes it as argument 1 of the 1 after its Sim"),
+        "{err}"
+    );
+}
+
+/// A helper's parameter default and an expression guard pass the cursor too.
+#[test]
+fn defaults_and_expression_guards_pass_the_cursor() {
+    let file = |default: &str, guard: &str| {
+        format!(
+            "extern mod ext {{\n    #[id(3000)]\n    fn probe(#[stack_obj] o: Object) -> bool;\n}}\n\nfn test(v: bool = ext::probe({default})) -> bool {{\n    v\n}}\n\n{}",
+            object(&format!(
+                "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        test()\n    }}\n\n    interaction \"Synth probe\" {{\n        guard(&self, sim) => ext::probe({guard}),\n        run(&mut self, sim) {{}}\n    }}\n"
+            ))
+        )
+    };
+    compile_bytes(&file("stack_obj", "stack_obj"));
+    let err = compile_err(&file("", "stack_obj"));
+    assert!(err.contains("'ext::probe' takes 1 argument(s)"), "{err}");
+    let err = compile_err(&file("stack_obj", ""));
+    assert!(err.contains("'ext::probe' takes 1 argument(s)"), "{err}");
+}
+
+/// A template's tree calls the `#[stack_obj]` trees of the objects made from it.
+#[test]
+fn a_template_calls_its_objects_cursor_trees() {
+    let file = |call: &str| {
+        format!(
+            "template T {{\n    #[bhav(id = 4300)]\n    fn from_template(&mut self) {{\n        let o: Object = 11;\n        {call}\n    }}\n}}\n\nobject \"Synth Lantern\" from T {{\n    guid: 0x7E3B_0001;\n\n    #[bhav(id = 4301)]\n    fn apply(&mut self, #[stack_obj] o: Object) {{\n        o.attr[0] = 1;\n    }}\n}}\n"
+        )
+    };
+    compile_bytes(&file("self.apply(o);"));
+    let err = compile_err(&file("self.apply();"));
+    assert!(err.contains("'apply' takes 1 argument(s)"), "{err}");
 }

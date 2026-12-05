@@ -71,8 +71,8 @@ impl Parser {
 
     /// `unsafe { expr }` ending its block (a tail value, as in Rust: `fn f(&self) -> bool {
     /// unsafe { local[0] == 1 } }`), not an `unsafe { .. }` statement block: its braces hold
-    /// one expression (no `;` directly inside, and it does not open with a statement keyword)
-    /// and the block's `}` follows. A statement block holding only a bare expression was
+    /// one expression (no `;` directly inside, and it does not open with a statement keyword
+    /// or a raw block) and the block's `}` (or the tree's `dead_nodes` footer) follows. A statement block holding only a bare expression was
     /// refused (`expected ';'`), so no statement block parses differently.
     fn at_unsafe_tail(&self) -> bool {
         let opens_stmt = match &self.peek_at(2).kind {
@@ -98,6 +98,7 @@ impl Parser {
             | TokenKind::LBrace
             | TokenKind::HashBracket
             | TokenKind::Label(_)
+            | TokenKind::RawBlock(_)
             | TokenKind::Eof => true,
             _ => false,
         };
@@ -112,7 +113,12 @@ impl Parser {
                 TokenKind::RBrace => {
                     depth -= 1;
                     if depth == 0 {
-                        return self.peek_at(k + 1).kind == TokenKind::RBrace;
+                        // The block's `}`, or the tree's `dead_nodes { .. }` footer.
+                        let next = &self.peek_at(k + 1).kind;
+                        return *next == TokenKind::RBrace
+                            || (self.dead_nodes_depth == Some(self.depth)
+                                && matches!(next, TokenKind::Ident(w) if w == "dead_nodes")
+                                && self.peek_at(k + 2).kind == TokenKind::LBrace);
                     }
                 }
                 TokenKind::Semicolon if depth == 1 => return false,

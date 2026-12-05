@@ -178,7 +178,20 @@ fn file_params(file: &V2File) -> FileParams {
                 }
                 scope.note_members(&o.members);
             }
-            V2Item::Template(t) => scope.note_members(&t.members),
+            V2Item::Template(t) => {
+                scope.note_members(&t.members);
+                // A template's trees call the trees of the objects made from it too: one
+                // body serves every such object, so they must agree on a name's slot.
+                for item in &file.items {
+                    if let V2Item::Object(o) = item
+                        && o.from_template.as_ref().is_some_and(|(n, _)| *n == t.name)
+                    {
+                        let mut derived = CursorParams::default();
+                        derived.note_members(&o.members);
+                        scope.merge(&derived);
+                    }
+                }
+            }
             _ => continue,
         }
         shared.merge(&scope);
@@ -195,7 +208,7 @@ pub(crate) fn desugar_file(file: &mut V2File) -> Result<()> {
         match item {
             V2Item::Object(o) => desugar_members_with(&mut o.members, params)?,
             V2Item::Template(t) => desugar_members_with(&mut t.members, params)?,
-            V2Item::Fn(f) => desugar_body(&mut f.body, params)?,
+            V2Item::Fn(f) => desugar_fn(f, params)?,
             V2Item::ExternMod(e) => {
                 for f in &mut e.fns {
                     f.params.retain(|p| p.slot != AbiParamSlot::StackObj);
@@ -284,23 +297,16 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
                     desugar_body(&mut h.body, params)?;
                 }
             }
+            // An interaction's or a functional's handlers are entered with a Sim.
             ObjectMember::Interaction(i) => {
-                desugar_body(&mut i.run_body, params)?;
-                if let Some(g) = &mut i.guard
-                    && let crate::v2::ast::GuardBody::Block(b) = &mut g.kind
-                {
-                    desugar_body(b, params)?;
-                }
+                desugar_body_in(&mut i.run_body, params, true)?;
+                desugar_guard(i.guard.as_mut(), params)?;
             }
             ObjectMember::Functional(f) => {
-                desugar_body(&mut f.body, params)?;
-                if let Some(g) = &mut f.guard
-                    && let crate::v2::ast::GuardBody::Block(b) = &mut g.kind
-                {
-                    desugar_body(b, params)?;
-                }
+                desugar_body_in(&mut f.body, params, true)?;
+                desugar_guard(f.guard.as_mut(), params)?;
             }
-            ObjectMember::Fn(f) => desugar_body(&mut f.body, params)?,
+            ObjectMember::Fn(f) => desugar_fn(f, params)?,
             ObjectMember::ExternMod(e) => {
                 for f in &mut e.fns {
                     f.params.retain(|p| p.slot != AbiParamSlot::StackObj);
@@ -310,6 +316,37 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
         }
     }
     Ok(())
+}
+
+/// An inline helper: its body, and the calls of its parameter defaults.
+fn desugar_fn(f: &mut crate::v2::ast::FnDecl, params: &CursorParams) -> Result<()> {
+    desugar_body(&mut f.body, params)?;
+    if !params.is_empty() {
+        let strip = Strip {
+            params,
+            sim_caller: false,
+        };
+        for d in f.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+            strip.expr(d)?;
+        }
+    }
+    Ok(())
+}
+
+/// A guard (entered with a Sim): a block body, or the calls of an expression body.
+fn desugar_guard(
+    guard: Option<&mut crate::v2::ast::GuardDecl>,
+    params: &CursorParams,
+) -> Result<()> {
+    match guard.map(|g| &mut g.kind) {
+        Some(crate::v2::ast::GuardBody::Block(b)) => desugar_body_in(b, params, true),
+        Some(crate::v2::ast::GuardBody::Expr(e)) if !params.is_empty() => Strip {
+            params,
+            sim_caller: true,
+        }
+        .expr(e),
+        _ => Ok(()),
+    }
 }
 
 /// One body: its handles, then its calls' `#[stack_obj]` arguments.
@@ -710,17 +747,27 @@ fn desugar_block(
                     saved_at = Some(k);
                 }
             }
-            // A jump into the stretch between a save and the use it serves would skip the
-            // save: no raw block there may define a label.
-            if let Some(&(from, _)) = saves.first()
-                && let Some(at) = raw_label_in(&rest[from..=last])
-            {
+            // A jump to a label between the binding and the last use would skip the binding
+            // or a save, or come back after the cursor moved: no raw block there may define
+            // one.
+            if let Some(at) = raw_label_in(&rest[..=last]) {
                 return Err(Error::at(
                     at,
                     format!(
-                        "the compiler saves the cursor before this raw block's statement and restores it for '{name}', and a jump to one of its labels would skip the save: move the label, or name the object with 'stack_obj'"
+                        "a jump to one of this raw block's labels would reach a use of cursor handle '{name}' without its binding or with the cursor moved: move the label out of the handle's stretch, or name the object with 'stack_obj'"
                     ),
                 ));
+            }
+            // Raw code can write any frame local, the one that saves the cursor included.
+            for &(from, to) in &saves {
+                if let Some(at) = raw_in(&rest[from..to]) {
+                    return Err(Error::at(
+                        at,
+                        format!(
+                            "the compiler saves the cursor in a frame local before this raw block and restores it for '{name}', and raw code may write that local: move the raw block, or name the object with 'stack_obj'"
+                        ),
+                    ));
+                }
             }
             let to = V2Expr::Ident(span, CURSOR.to_owned());
             crate::v2::specialize::subst_stmts(
@@ -802,6 +849,17 @@ fn raw_label_in(list: &[V2Stmt]) -> Option<Span> {
         if let V2Stmt::RawAir { code, span } = s
             && crate::v2::lower::raw_defines_label(code)
         {
+            at = at.or(Some(*span));
+        }
+    });
+    at
+}
+
+/// A raw block in `list` (nested statements included).
+fn raw_in(list: &[V2Stmt]) -> Option<Span> {
+    let mut at = None;
+    walk_stmts(list, &mut |s| {
+        if let V2Stmt::RawAir { span, .. } = s {
             at = at.or(Some(*span));
         }
     });
@@ -945,7 +1003,10 @@ impl Strip<'_> {
             if !is_cursor(&arg.value) {
                 return Err(Error::at(
                     arg.span,
-                    "a '#[stack_obj]' argument is the object the cursor holds: pass a handle ('let o: Object = ..;'), a '#[stack_obj]' parameter or 'stack_obj'",
+                    format!(
+                        "a '#[stack_obj]' argument is the object the cursor holds: pass a handle ('let o: Object = ..;'), a '#[stack_obj]' parameter or 'stack_obj' ('{name}' takes it as argument {} of the {count} after its Sim and contexts)",
+                        index + 1
+                    ),
                 ));
             }
             args.remove(k);

@@ -79,9 +79,11 @@ fn tidy(&mut self) -> bool {
   cursor, except a last use of the form `stack_obj = <expr reading o>;`, which reads before
   it moves.
 - A `defer` block may not name a handle bound outside it (it runs as its block ends, after
-  the cursor may have moved), and no raw block that defines a jump label may stand between
-  a save the compiler inserts and the use it serves (a jump to the label would skip the
-  save).
+  the cursor may have moved). No raw block that defines a jump label may stand between a
+  handle's binding and its last use (a jump to the label would skip the binding or a save,
+  or come back after the cursor moved), and no raw block at all may stand between a save
+  the compiler inserts and the use it serves (raw code may write any frame local,
+  including the one holding the save).
 
 **Desugaring.** `cursor::desugar_file` runs on the lowering parse
 (`parse_v2_for_lowering`), after expression `unsafe` is erased; `fmt` and the lints see
@@ -265,21 +267,24 @@ another quarantine, and its fix keeps precedence and comments. The lift's
 
 ## 7. Verification
 
-**v67 relift** (`--release`, 1,191 objects, `cache/track8/v67/r2_{beh,strict}`, the build after review round 1, against
+**v67 relift** (`--release`, 1,191 objects, `cache/track8/v67/r3_{beh,strict}`, the build
+after review round 2, against
 `cache/track8/v66/r5_{beh,strict}`):
 
 | | v66 behavioral | v67 behavioral | v66 strict | v67 strict |
 | --- | --- | --- | --- | --- |
 | identical / equivalent / inconclusive | 1,153 / 6,393 / 18,659 | 1,153 / 6,393 / 18,659 | 4,814 / 2,732 / 18,659 | 4,814 / 2,732 / 18,659 |
 | omitted / different | 1 / 0 | 1 / 0 | 1 / 0 | 1 / 0 |
-| wall time | 4:14 | 4:31 | 4:05 | 4:09 |
+| wall time | 4:14 | 4:30 | 4:05 | 4:09 |
 
 - **Verdicts.** 0 per-tree verdict changes in either mode, and 0 different. `raw {`
   regressions: 0 (`raw_up == 0` in both modes).
+- **Round 2.** Every file of both modes is byte-identical to the build after review
+  round 1: round 2's checks refuse no proposal the lift writes.
 - **Strict** output is byte-identical to v66's for every file: every Stage 2B lift pass is
   behavioral-only.
-- **Wall time.** The behavioral lift is about 7% slower (4:14 → 4:31; 4:17 before review
-  round 1's desugar checks). Most `cursor_handle` trials build the same bytes at the first
+- **Wall time.** The behavioral lift is about 7% slower (4:14 → 4:30; 4:17 before the review
+  rounds' desugar checks). Most `cursor_handle` trials build the same bytes at the first
   try. A trial that adds a `#[stack_obj]` parameter takes the full build.
 
 **Census** (behavioral, 1,191 objects; mentions outside `unsafe { }` and `raw { }`):
@@ -300,8 +305,8 @@ New spellings in the behavioral lift: 6,496 `#[stack_obj] obj: Object` parameter
 move that names nothing (`= stack_obj`), 648 expression quarantines in a `let`
 initializer, test or argument, and 2,682 of the 3,575 `extern mod` fns typed with contexts.
 Before review round 1 the count was 37,946 (−58.7%) with 7,523 parameters. The stricter
-desugar of §8 (interleaved handles count as moves, no raw label sits between a save and its
-use, and a call must pass the cursor) refuses some of those proposals, and the lift keeps
+desugar of §8 (interleaved handles count as moves, raw code stays out of a handle's
+saves, and a call must pass the cursor) refuses some of those proposals, and the lift keeps
 the bytes it can prove.
 
 The cursor mentions left are mostly writes whose stretch reads nothing by name: the object
@@ -321,7 +326,8 @@ the bytes (`raw_register` and `direct_temp_access` report them).
 - **Toolchain.** `cargo fmt --all -- --check`; `cargo clippy --release --workspace
   --all-targets -- -D warnings`; `sims-antics` `--no-default-features` check and clippy;
   the five CI rustdoc builds with `RUSTDOCFLAGS="-D warnings"`; `cargo test --release -p
-  sims-antics` (238 lib, 7 bin and 1,952 integration tests pass); `scripts/check_repository.py --history HEAD`: 0 violations.
+  sims-antics` (238 lib, 7 bin and 1,958 integration tests pass);
+  `scripts/check_repository.py --history HEAD`: 0 violations.
 
 ## 8. Review fixes
 
@@ -362,7 +368,30 @@ fixes and then reports what remains (an error under `--deny-raw-registers` inclu
 the same single write pass as every other `--fix`; a failed write leaves earlier files
 written, as `--fix` always has.
 
-ROUND2
+Review round 2 (a fresh independent review of the fixes) found three more ways to get
+bytes past the desugar or the parser, and three places the `#[stack_obj]` argument check
+did not reach. All six are fixed and tested:
+
+1. **Raw jumps across a binding.** The label check covered only the stretch from the first
+   save, so a jump could reach a use while skipping its binding (no save at all), or a
+   backedge could reach it after the cursor moved. Now a label-defining raw block anywhere
+   from the binding to the last use is refused.
+2. **Raw writes to a save.** A save gets a fresh source name, but raw code can write the
+   frame local it lowers to (by number, or by its lowered name). Now any raw block between
+   a save and its restore is refused.
+3. **`unsafe` tails.** `unsafe { raw { .. } }` ending a void body parsed as a tail (the
+   lexer's raw token was not seen as a statement), and `unsafe { e }` before a
+   `dead_nodes` footer did not parse as one. Both now parse as they should.
+4. **Interaction and functional handlers** are entered with a Sim: their
+   `o.f(sim, o)` calls of a `#[stack_obj]` Sim tree are checked and stripped like a Sim
+   tree's.
+5. **Helper defaults and expression guards** are checked and stripped too.
+6. **Templates.** A template's tree resolves calls against its own trees and those of the
+   objects made from it (one body serves them all, so a name whose slot differs between
+   them has none, and its call is left as written).
+
+A short call to a Sim tree, whose missing argument lines up with the `sim` argument, now
+gives an error naming the position the `#[stack_obj]` argument takes.
 
 ## 9. Stage 3
 
