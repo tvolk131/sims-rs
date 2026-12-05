@@ -491,7 +491,15 @@ impl FileLinter<'_> {
                             ..
                         }
                     );
+                    let quarantine = matches!(
+                        other,
+                        V2Stmt::Block {
+                            is_unsafe: true,
+                            ..
+                        }
+                    );
                     self.in_block += usize::from(block);
+                    self.in_unsafe += usize::from(quarantine);
                     self.in_cancel_loop += usize::from(cancel_loop);
                     let before = self.scope();
                     if let V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. } = other {
@@ -526,6 +534,7 @@ impl FileLinter<'_> {
                     }
                     self.restore_scope(before);
                     self.in_block -= usize::from(block);
+                    self.in_unsafe -= usize::from(quarantine);
                     self.in_cancel_loop -= usize::from(cancel_loop);
                 }
             }
@@ -577,6 +586,8 @@ impl FileLinter<'_> {
         self.assigned = None;
         self.prefer_question_mark(s);
         self.unused_label(s);
+        self.unused_unsafe(s);
+        self.pad4_outside_unsafe(s);
         if let V2Stmt::If { else_body, .. } | V2Stmt::IfLetSome { else_body, .. } = s
             && let [V2Stmt::If { span, .. } | V2Stmt::IfLetSome { span, .. }] = else_body.as_slice()
         {

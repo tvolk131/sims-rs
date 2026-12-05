@@ -367,41 +367,55 @@ impl FileLinter<'_> {
         self.secondary = false;
     }
 
-    /// `direct_temp_access` and `raw_stack_obj`: a `temp[N]` (or bare `temp`) or `stack_obj`
-    /// named outside `raw { }`. Reported at the place itself, a write (an assignment's target,
-    /// a `&mut` argument) told from a read. A `raw { }` block is a statement the walk never
-    /// enters, and a `std` helper's body is inlined by lowering, never linted where it is
-    /// called, so neither reports. A binding named `temp` (a `let`, a parameter) hides the
-    /// bare register name, but not `temp[N]`, which lowering always reads as the register.
+    /// `direct_temp_access`, `raw_stack_obj` and `raw_register`: a `temp[N]` (or bare
+    /// `temp`), the `stack_obj` cursor, or a `local[N]`, `param[N]`, `.person[N]` or
+    /// `.data[N]` word named outside `unsafe { }` and `raw { }`. Reported at the place itself,
+    /// a write (an assignment's target, a `&mut` argument) told from a read. A `raw { }` block
+    /// is a statement the walk never enters, and a `std` helper's body is inlined by lowering,
+    /// never linted where it is called, so neither reports. A binding named `temp` (a `let`, a
+    /// parameter) hides the bare register name, but not `temp[N]`, which lowering always reads
+    /// as the register; a binding named `local` or `param` hides the indexed form too.
     pub(super) fn purity_access(&mut self, x: &V2Expr, parent: Option<&V2Expr>) {
-        let V2Expr::Ident(span, name) = x else {
+        if self.in_unsafe > 0 {
+            return;
+        }
+        // The indexed forms are reported once, at the index expression.
+        if let (V2Expr::Ident(..), Some(p @ V2Expr::Index { base, .. })) = (x, parent)
+            && std::ptr::eq(base.as_ref(), x)
+            && raw_register_place(p, &|n| {
+                self.bound.contains(n) || self.sim_bindings.contains(n)
+            })
+            .is_some()
+        {
+            return;
+        }
+        let bound = |n: &str| self.bound.contains(n) || self.sim_bindings.contains(n);
+        let Some((rule_name, place)) = raw_register_place(x, &bound) else {
             return;
         };
-        let (rule_name, place_at, place, place_addr) = match name.as_str() {
-            // `temp[N]` is the register whatever the body binds (lowering reads an indexed
-            // `temp` as one); a bare `temp` is the register only where nothing binds the name.
-            "temp" => match parent {
-                Some(p @ V2Expr::Index { base, index, .. }) if std::ptr::eq(base.as_ref(), x) => {
-                    let place = match index.as_ref() {
-                        V2Expr::Int(_, n) => format!("temp[{n}]"),
-                        _ => "temp[..]".to_owned(),
-                    };
-                    (DIRECT_TEMP_ACCESS, *span, place, addr(p))
-                }
-                _ if self.bound.contains("temp") || self.sim_bindings.contains("temp") => return,
-                _ => (DIRECT_TEMP_ACCESS, *span, "temp".to_owned(), addr(x)),
-            },
-            "stack_obj" => (RAW_STACK_OBJ, *span, "stack_obj".to_owned(), addr(x)),
-            _ => return,
+        // Where the place starts: an indexed word at its base (`temp` in `temp[0]`,
+        // `stack_obj` in `stack_obj.data[2]`).
+        let place_at = match x {
+            V2Expr::Index { base, .. } => base.span(),
+            _ => x.span(),
         };
+        let place_addr = addr(x);
         let write = self.written.contains(&place_addr);
-        let (message, help) = if rule_name == DIRECT_TEMP_ACCESS {
+        let (message, help) = if rule_name == RAW_REGISTER {
             (
                 format!(
                     "`{place}` {} directly",
                     if write { "written" } else { "read" }
                 ),
-                "hold the value in a typed `let` local, pass it through a `&mut` out-parameter, or keep the access in a `raw { }` block where the tree must name the temp".to_owned(),
+                "name the value with a typed `let` local, parameter or field, or keep the access in an `unsafe { }` block where the tree must name the word".to_owned(),
+            )
+        } else if rule_name == DIRECT_TEMP_ACCESS {
+            (
+                format!(
+                    "`{place}` {} directly",
+                    if write { "written" } else { "read" }
+                ),
+                "hold the value in a typed `let` local, pass it through a `&mut` out-parameter, or keep the access in an `unsafe { }` block where the tree must name the temp".to_owned(),
             )
         } else {
             (
@@ -409,7 +423,7 @@ impl FileLinter<'_> {
                     "the `stack_obj` cursor {} directly",
                     if write { "written" } else { "read" }
                 ),
-                "name the object with a typed handle (`let h: Object = ..;`, `if let Some(h) = ..`, `for h in ..`) or a `std` helper, or keep the cursor move in a `raw { }` block".to_owned(),
+                "name the object with a typed handle (`let h: Object = ..;`, `if let Some(h) = ..`, `for h in ..`) or a `std` helper, or keep the cursor move in an `unsafe { }` block".to_owned(),
             )
         };
         self.emit(rule_name, place_at, message, Some(help), None, None);

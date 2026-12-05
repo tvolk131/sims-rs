@@ -422,6 +422,9 @@ impl FileLinter<'_> {
         }
         if !template {
             self.explicit_contexts(members);
+            if self.quarantine {
+                self.quarantine_raw_registers(members);
+            }
         }
         for m in members {
             match m {

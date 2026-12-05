@@ -239,6 +239,30 @@ impl Model {
         )
     }
 
+    /// In behavioral mode, the final `text` with each run of statements naming a raw
+    /// register (a temp, a frame word, a `.person` / `.data` index) inside `unsafe { }`
+    /// (`quarantine_raw_registers`), kept where the object builds `recompiled`'s bytes. The
+    /// last rewrite: every pass before it reads the unwrapped statements. Strict mode keeps
+    /// the faithful spelling.
+    pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !self.behavioral {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_quarantine(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::QUARANTINE_RAW_REGISTERS)
+                    .collect()
+            },
+            1,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// The final `text` with each animation's step loop whose events go to a local of its own
     /// (`let v: i16; .. while !Anim::..step(&mut v) { .. }`) written as the loop over its
     /// events `for event in Anim::.. { .. }` (`manual_anim_loop`), kept where the object builds

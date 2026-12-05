@@ -189,13 +189,17 @@ pub(super) fn cmd_test(args: &[OsString]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `sims-antics lint [--fix [--dry-run]] [--deny-warnings] [--json] <path...>`: `.antics` v2 lints.
+/// `sims-antics lint [--fix [--dry-run]] [--deny-warnings] [--deny-raw-registers] [--json] <path...>`:
+/// `.antics` v2 lints. `--deny-raw-registers` makes the purity findings (a raw register,
+/// frame word or index named outside `unsafe { }` / `raw { }`) errors: the quarantine
+/// check v3.0 Stage 3 makes the default.
 pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     use sims_antics::v2::lint::{
         LintInput, Severity, diagnostics_to_json, fix_v2_inputs, lint_v2_sources, pack_dir_of,
         render_diagnostic,
     };
     let mut deny_warnings = false;
+    let mut deny_raw_registers = false;
     let mut json = false;
     let mut fix = false;
     let mut dry_run = false;
@@ -206,6 +210,10 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
             match s {
                 "--deny-warnings" => {
                     deny_warnings = true;
+                    continue;
+                }
+                "--deny-raw-registers" => {
+                    deny_raw_registers = true;
                     continue;
                 }
                 "--json" => {
@@ -421,6 +429,14 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     } else {
         lint_v2_sources(&inputs).map_err(|e| e.to_string())?
     };
+    let mut diagnostics = diagnostics;
+    if deny_raw_registers {
+        for d in &mut diagnostics {
+            if sims_antics::v2::lint::is_purity_rule(d.rule) {
+                d.severity = Severity::Error;
+            }
+        }
+    }
     let mut out = OutWriter::stdout();
     if json {
         out.writeln_str(&diagnostics_to_json(&diagnostics))?;

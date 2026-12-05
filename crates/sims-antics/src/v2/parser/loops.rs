@@ -229,6 +229,7 @@ impl Parser {
                 span,
                 label: name,
                 body,
+                is_unsafe: false,
             });
         }
         let kw_span = self.span();

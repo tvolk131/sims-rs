@@ -1369,8 +1369,19 @@ impl<'a> TreeLowerer<'a> {
                 span,
                 label: Some(label),
             } => self.emit_labelled_jump(*span, label, true),
-            V2Stmt::Block { span, label, body } => {
-                let jump = self.loop_label(*span, Some(label), body)?;
+            V2Stmt::Block {
+                span,
+                label,
+                body,
+                is_unsafe,
+            } => {
+                // An `unsafe { }` block has no label to jump to: it scopes its statements and
+                // builds what they build.
+                let jump = if *is_unsafe {
+                    None
+                } else {
+                    self.loop_label(*span, Some(label), body)?
+                };
                 let air = jump.as_ref().and_then(|j| j.air.clone());
                 if let Some(air) = &air {
                     self.line(format!("'{air}: {{"));
@@ -1379,7 +1390,7 @@ impl<'a> TreeLowerer<'a> {
                 self.push_scope(ScopeFrame {
                     owner_defer_id: self.current_defer_id,
                     jump,
-                    is_label_block: true,
+                    is_label_block: !*is_unsafe,
                     break_ignores_last_result: self.next_ignores_last_result,
                     ..ScopeFrame::block()
                 });

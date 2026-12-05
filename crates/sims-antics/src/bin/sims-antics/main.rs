@@ -23,7 +23,7 @@
 //! - `sims-antics lift <file.iff|archive.far> [--entry <name.iff>] [--tree <id>] [--list] [--filter <substr>] [--raw] [--relax-padding] [--no-comments] [--verify-equiv] [--globals <Global.iff|archive.far[!member.iff]>] [--semiglobal <file.iff|archive.far!member.iff>] [--no-catalog]`
 //! - `sims-antics build <pack_dir> --out <dir>`
 //! - `sims-antics fmt [--check] [--stdout] <path...>` (canonical `.antics` v2 layout)
-//! - `sims-antics lint [--deny-warnings] [--json] <path...>` (`.antics` v2 lints)
+//! - `sims-antics lint [--deny-warnings] [--deny-raw-registers] [--json] <path...>` (`.antics` v2 lints)
 //! - `sims-antics lift --v2 <file.iff|archive.far> [--entry <name.iff>] [--install <dir>] [--behavioral]` (decompile to `.antics` v2;
 //!   `--behavioral` checks trees without node numbers and frame storage, like `verify-equiv --behavioral`)
 //! - `sims-antics lift --v2 --batch <manifest.tsv|-> [--out-dir <dir>] [--jobs <N>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]`

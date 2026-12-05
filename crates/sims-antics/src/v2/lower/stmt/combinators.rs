@@ -333,6 +333,7 @@ impl<'a> TreeLowerer<'a> {
                     span,
                     label: pass,
                     body: pass_body,
+                    is_unsafe: false,
                 }],
                 Some(lp),
             )

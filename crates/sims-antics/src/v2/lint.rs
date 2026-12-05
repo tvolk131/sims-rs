@@ -73,8 +73,10 @@ mod never_loop;
 mod positional_params;
 mod prefer;
 mod prefer_std;
+mod quarantine;
 mod random_value;
 mod range_loop;
+use quarantine::raw_register_place;
 mod raw_forms;
 mod raw_native;
 mod render;
@@ -113,8 +115,8 @@ use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
     lint_v2_anim_loops, lint_v2_ast_only, lint_v2_common_tails, lint_v2_engine_fields,
     lint_v2_iter_anys, lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops,
-    lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
-    lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
+    lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_quarantine, lint_v2_random_values,
+    lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
 };
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_sources,
@@ -343,6 +345,9 @@ pub const PREFER_STD_RNG: &str = "prefer_std_rng";
 pub const PREFER_STD_REL: &str = "prefer_std_rel";
 pub const DIRECT_TEMP_ACCESS: &str = "direct_temp_access";
 pub const RAW_STACK_OBJ: &str = "raw_stack_obj";
+pub const RAW_REGISTER: &str = "raw_register";
+pub const UNUSED_UNSAFE: &str = "unused_unsafe";
+pub const QUARANTINE_RAW_REGISTERS: &str = "quarantine_raw_registers";
 
 /// `std::rel`'s non-creating reads. Each is one `Rel::...try_get(&mut *value)` chain, so a
 /// call that surely names the `std` helper (the definite-init check's `user` callback says it
@@ -393,7 +398,7 @@ fn builtin_rel_try() -> &'static [FnDecl] {
 /// `stack_obj` cursor) outside `raw { }`. Advisory for hand-written code, with no fix; the
 /// lifter's spelling passes leave them out of their lint-count gates, so a lift that keeps an
 /// original's temps or cursor moves is not held back by them.
-pub const PURITY_RULES: &[&str] = &[DIRECT_TEMP_ACCESS, RAW_STACK_OBJ];
+pub const PURITY_RULES: &[&str] = &[DIRECT_TEMP_ACCESS, RAW_STACK_OBJ, RAW_REGISTER];
 
 /// Whether `rule` is one of [`PURITY_RULES`].
 #[must_use]
@@ -656,6 +661,18 @@ pub const LINT_RULES: &[LintRule] = &[
         "the `stack_obj` cursor read or written outside `raw { }`, where a typed handle (`Object` / `Sim`, `if let Some(h)`, `for h in ..`) or a `std` helper names the object",
     ),
     warn(
+        RAW_REGISTER,
+        "a `local[N]` / `param[N]` frame word, a `.person[N]` / `.data[N]` index or a `#[pad4]` byte named outside `unsafe { }`, where a typed local, parameter or field says what the word holds",
+    ),
+    warn(
+        QUARANTINE_RAW_REGISTERS,
+        "the behavioral lift's runs of statements naming a raw register, inside `unsafe { }`; proposed by the lift alone",
+    ),
+    warn(
+        UNUSED_UNSAFE,
+        "an `unsafe { }` block that names no raw register (or sits inside another one)",
+    ),
+    warn(
         PREFER_SNAP_SHORTHAND,
         "`Snap::to(slot).run()` with no modifiers can use the `snap(slot)` prelude shorthand",
     ),
@@ -769,6 +786,9 @@ struct FileLinter<'a> {
     /// (`ExpandedV2Object::context_needs`), for the lift-only `explicit_contexts` rewrite:
     /// empty when the file is not lowered.
     context_needs: Vec<crate::v2::lower::capabilities::ContextNeed>,
+    /// The lift's quarantine mode ([`entry::LintMode::Quarantine`]): the only one that
+    /// proposes `quarantine_raw_registers`.
+    quarantine: bool,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
@@ -811,6 +831,9 @@ struct FileLinter<'a> {
     /// How many `with lock`, `defer` or `animate` blocks the list being linted is in:
     /// a `return` there lowers through the block's own exit.
     in_block: usize,
+    /// How many `unsafe { }` blocks the list being linted is in: the purity rules are quiet
+    /// there.
+    in_unsafe: usize,
     /// How many `cancel_on_abort` loops the list being linted is in: `single_pass_loop_ok` is
     /// false there, so `||` guards lower through `__cond`.
     in_cancel_loop: usize,
