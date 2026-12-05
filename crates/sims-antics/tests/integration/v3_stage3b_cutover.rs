@@ -640,3 +640,18 @@ fn the_cli_migrates_text_files_and_packs() {
     assert!(!bare.status.success());
     assert!(String::from_utf8_lossy(&bare.stderr).contains("it has no pack.toml"));
 }
+
+/// Guards around a quarantined cursor guard come out joined in both modes, with no gated
+/// finding left (`lift_source` lints the output). The lift runs the gated fixes again after
+/// the quarantine, whose `unsafe { }` can leave the guards after it a chain of their own (in
+/// the v69 strict relift, three objects whose three-guard join builds other bytes).
+#[test]
+fn the_lift_joins_the_guards_a_quarantined_guard_leaves() {
+    let src = format!(
+        "{HEAD}        self.n = 1;\n    }}\n\n    #[bhav(id = 4098)]\n    fn busy(&self, sim: &Sim) -> bool {{\n        self.n > 3\n    }}\n\n    #[bhav(id = 4097, locals = 1)]\n    fn act(&mut self, sim: &mut Sim) -> bool {{\n        #[slot(0)] let slot_0: i16;\n        unsafe {{\n            if stack_obj.attr[1] == 2 {{\n                return false;\n            }}\n        }}\n        if self.busy(sim) {{\n            return false;\n        }}\n        if !(sim.motive[2] == 3) {{\n            return false;\n        }}\n        action_label(302, 3);\n        unsafe {{\n            slot_0 = stack_obj;\n            stack_obj = 0;\n        }}\n        self.n = slot_0;\n        true\n    }}\n}}\n"
+    );
+    for behavioral in [false, true] {
+        let read = lift_source(&src, behavioral);
+        assert!(read.contains(" || "), "{read}");
+    }
+}

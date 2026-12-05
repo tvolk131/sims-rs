@@ -468,8 +468,18 @@ pub(super) fn finish_finalize_lift(
     let unbound = text != bound;
     let mut text = model.quarantine_registers(text, &recompiled);
     if unbound && !model.builds_without_ambient_params(&text, &recompiled.iff_bytes) {
-        text = model.quarantine_registers(bound, &recompiled);
+        text = model.quarantine_registers(bound.clone(), &recompiled);
     }
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A quarantined guard leaves the guards after it a chain of their own, which the gated
+    // fixes join.
+    let text = if text == bound {
+        text
+    } else {
+        model.final_gated_fixes(text, &recompiled)
+    };
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
