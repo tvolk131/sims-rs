@@ -57,6 +57,13 @@ impl IncrementalV2Base {
                     let Some(&tree_idx) = self.member_to_tree.get(&member_idx) else {
                         return IncrementalOutcome::Fallback;
                     };
+                    // A tree's `#[interaction]` entries are the object's interaction table,
+                    // which a trial does not rebuild.
+                    if trial_m.slice.contains("#[interaction")
+                        || base_m.slice.contains("#[interaction")
+                    {
+                        return IncrementalOutcome::Fallback;
+                    }
                     dirty_trees.insert(tree_idx);
                     if &trial_m.slice[..sig_end] != self.trees[tree_idx].sig_slice.as_str() {
                         if trial_m.slice[..sig_end].contains("#[stack_obj]")

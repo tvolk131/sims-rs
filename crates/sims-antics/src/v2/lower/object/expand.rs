@@ -1152,12 +1152,27 @@ pub(super) fn lower_object_with(
             register_pinned(id, f.decl.span)?;
         }
     }
+    // The interactions of one method share its action tree and those naming one guard method
+    // its guard tree: the same pin repeated on them reserves the tree once.
+    let mut shared_pins: Vec<(&str, Span, u16)> = Vec::new();
     for inter in &interactions {
+        let mut register_once = |key: Option<Span>, id: u16| -> Result<()> {
+            if let Some(key) = key {
+                let entry = (inter.owner_module.as_str(), key, id);
+                if shared_pins.contains(&entry) {
+                    return Ok(());
+                }
+                shared_pins.push(entry);
+            }
+            register_pinned(id, inter.decl.span)
+        };
+        let method = inter.decl.method.as_ref().map(|(_, span)| *span);
         if let Some(id) = inter.decl.pinned_guard_id {
-            register_pinned(id, inter.decl.span)?;
+            let guard = method.and(inter.decl.guard.as_ref().map(|g| g.span));
+            register_once(guard, id)?;
         }
         if let Some(id) = inter.decl.pinned_id {
-            register_pinned(id, inter.decl.span)?;
+            register_once(method, id)?;
         }
     }
     for t in &tree_members {
@@ -1809,18 +1824,20 @@ pub(super) fn lower_object_with(
     let mut interaction_specs = Vec::with_capacity(interactions.len());
     // A v3 method with several `#[interaction]`s is one action tree: (owner, method) ->
     // (action id, its `lock`).
-    let mut method_actions: Vec<(&str, &str, u16, Option<&str>)> = Vec::new();
+    type MethodAction<'a> = (&'a str, &'a (String, Span), u16, Option<&'a str>);
+    let mut method_actions: Vec<MethodAction<'_>> = Vec::new();
     // One guard method guarding several interactions is one guard tree: (owner, its span).
     let mut method_guards: Vec<(&str, Span, u16)> = Vec::new();
     for (idx, inter) in interactions.iter().enumerate() {
         let base_ident = sanitize_tree_ident(&inter.decl.label, idx);
         let shared_action = match &inter.decl.method {
             None => None,
-            Some(m) => {
+            Some(method) => {
+                let m = &method.0;
                 let lock = inter.decl.lock.as_ref().map(|(_, f)| f.as_str());
                 match method_actions
                     .iter()
-                    .find(|(o, n, _, _)| *o == inter.owner_module && n == m)
+                    .find(|(o, n, _, _)| *o == inter.owner_module && *n == method)
                 {
                     None => None,
                     Some(&(_, _, id, first_lock)) => {
@@ -2198,6 +2215,15 @@ pub(super) fn lower_object_with(
         return Err(Error::at(
             *ispan,
             "an object's interaction-table entries are all indexed or none is",
+        ));
+    }
+    if !interactions.is_empty()
+        && let Some((_, espan, _)) = table.first()
+    {
+        // One table, one form: the entries' order would otherwise depend on the form.
+        return Err(Error::at(
+            *espan,
+            "an object's interaction table is written as interaction methods or as entries on '#[bhav] fn's, not both",
         ));
     }
     interaction_specs.extend(table.into_iter().map(|(_, _, spec)| spec));

@@ -117,6 +117,22 @@ fn us_texts(data: &[u8]) -> Option<Vec<Vec<u8>>> {
     }
 }
 
+/// How many languages besides US English a localized pie-string table holds (0 for any
+/// other table).
+fn other_languages(data: &[u8]) -> usize {
+    use sims_formats::strings::Format;
+    match StringTable::parse(data) {
+        Ok(table) if table.format == Format::Localized => table
+            .entries
+            .iter()
+            .map(|e| e.language)
+            .filter(|&l| l != 1)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        _ => 0,
+    }
+}
+
 /// Whether two built objects hold the same `BHAV` chunks (IDs, labels and bytes).
 fn same_trees(a: &[u8], b: &[u8]) -> bool {
     let trees = |bytes: &[u8]| -> Option<Vec<(u16, String, Vec<u8>)>> {
@@ -128,13 +144,6 @@ fn same_trees(a: &[u8], b: &[u8]) -> bool {
         )
     };
     trees(a).is_some_and(|t| Some(t) == trees(b))
-}
-
-/// Whether `text` writes tree `id` at all (a member, or a standalone `#[bhav]` fn).
-fn has_tree(text: &str, id: u16) -> bool {
-    let (a, b) = (format!("#[bhav(id = {id},"), format!("#[bhav(id = {id})]"));
-    text.lines()
-        .any(|l| l.trim_start().starts_with(&a) || l.trim_start().starts_with(&b))
 }
 
 /// The line of `text` starting a member tree `#[bhav(id = ID, ..)]` (an object member's
@@ -281,7 +290,8 @@ impl Model {
                 // A guard of the object's own is its method; any other tree its ID.
                 match member_tree(text, it.test) {
                     Some((_, guard)) => args.push(format!("guard = Self::{guard}")),
-                    None if it.test < 4096 || it.test >= 8192 || !has_tree(text, it.test) => {
+                    // A private tree the file does not write cannot be named.
+                    None if !(4096..8192).contains(&it.test) => {
                         args.push(format!("guard = {}", it.test));
                     }
                     None => return None,
@@ -321,6 +331,22 @@ impl Model {
         if id != 128 {
             let at = lines.iter().position(|l| l.starts_with("    guid: "))?;
             lines.insert(at + 1, format!("    ttab_id: {id};"));
+        }
+        // The attributes carry each label's US English text; the file says what they leave
+        // out (the TTAB comment it replaces built no table at all).
+        let others = self
+            .original_resources
+            .get(&(*b"TTAs", id))
+            .and_then(|d| d.last())
+            .map_or(0, |d| other_languages(d));
+        if others > 0 {
+            let at = lines.iter().take_while(|l| l.starts_with("//")).count();
+            lines.insert(
+                at,
+                format!(
+                    "// The interaction labels are US English: the original table also holds {others} other language(s)."
+                ),
+            );
         }
         let mut out = lines.join("\n");
         out.push('\n');
@@ -396,5 +422,33 @@ impl Model {
                         && texts.get(a.string_index as usize) == labels.get(b.string_index as usize)
                 });
         same.then_some((out, built))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{other_languages, us_texts};
+
+    /// A version -3 table of `(language, text)` entries, each with an empty comment.
+    fn localized(entries: &[(u8, &str)]) -> Vec<u8> {
+        let mut out = vec![0xfd, 0xff];
+        out.extend(u16::try_from(entries.len()).expect("count").to_le_bytes());
+        for (language, text) in entries {
+            out.push(*language);
+            out.extend(text.as_bytes());
+            out.extend([0, 0]);
+        }
+        out
+    }
+
+    #[test]
+    fn labels_are_the_us_english_run_and_other_languages_are_counted() {
+        let table = localized(&[(1, "Push"), (1, "Pull"), (2, "Pousser"), (3, "Ziehen")]);
+        assert_eq!(
+            us_texts(&table),
+            Some(vec![b"Push".to_vec(), b"Pull".to_vec()])
+        );
+        assert_eq!(other_languages(&table), 2);
+        assert_eq!(other_languages(&localized(&[(1, "Push")])), 0);
     }
 }

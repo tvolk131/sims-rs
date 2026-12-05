@@ -88,6 +88,7 @@ impl ProbeShelf {
 - The struct's fields are the object's states, in slot order starting at 0.
 - A field named `_..` reserves slots and names nothing. It has type `i16` (one slot) or
   `[i16; K]` (K slots). The lift writes these as `_pad_N`, where `N` is the first slot.
+  Padding sits between fields: a trailing one is refused, since it would reserve nothing.
 - A field's type is `bool`, `i16`, `ObjectId`, an `enum` or a `#[bitflags] enum`.
 
 **Initial values** say which states `init` writes:
@@ -95,7 +96,10 @@ impl ProbeShelf {
   writes, with their values. A listed field is a v2 `state f: T = v;`.
 - A field not listed is not written, so it starts at zero. It is a v2
   `#[slot(N)] state f: T;`.
-- `#[derive(Default)]` writes none.
+- `#[derive(Default)]` writes none. A field of an `enum` type therefore needs an
+  `impl Default` value: v2 refuses an enum state at an explicit slot with no initializer,
+  because `init` leaves that slot untouched and it may hold a value the enum does not
+  declare.
 - An object has exactly one of the two.
 - The initializers run in the struct's field order, which is slot order.
 
@@ -180,7 +184,9 @@ impl ProbeBell {
   `flags`, `flags2`, `joining_index`, `advertises = [..]`, `lock = self.field`,
   `id`, `guard_id`.
 - Several attributes on one method share its action tree, which the first one builds.
-  The table gets one entry per attribute.
+  The table gets one entry per attribute. Repeating the same `id` / `guard_id` on them
+  names that one tree. Two methods never share a tree, and a method name is declared once
+  across all of the object's `impl` blocks.
 - `#[functional(kind, score = .., guard = Self::..)]` is a v2 `functional`.
 
 **On a `#[bhav] fn`.** An `#[interaction]` attribute on a `#[bhav] fn` is a table entry
@@ -201,6 +207,10 @@ fn read(&mut self, sim: Sim) -> bool { .. }
 - `index = N` gives the entry's place in the table. Either every entry has an index (each
   number once) or none does, in which case the entries keep source order.
 - `id` and `guard_id` are refused here, because the tree's own id is the action.
+- A numeric guard in the object's private range (4096–8191) is refused: a tree of the
+  object is named by its method.
+- An object writes its table in one form: interaction methods or entries on `#[bhav] fn`s,
+  not both (their places in the table would interleave unpredictably).
 
 **Misuse** is refused with the v3 spelling in the message. Examples:
 - `'#[functional]' goes on a plain method, not a '#[bhav] fn'`;
@@ -217,7 +227,10 @@ fn read(&mut self, sim: Sim) -> bool { .. }
   surely means the const. Two cases keep the old name:
   - a const whose name is also spelled as a field, method, binding, key or attribute
     argument;
-  - a const whose new name is already taken.
+  - a const whose new name is already taken;
+  - two consts whose new names coincide (`fooBar` and `foo_bar`).
+
+  Inside `raw { }` blocks, comments and strings are left as written.
 
   A single-file migration also keeps the names of the file's `pub` consts, which other
   files may use. The lifted output has no lowercase const left (§8).
@@ -257,10 +270,20 @@ the same bytes.
 - states initialized out of slot order;
 - a `pub template` in a single-file migration (other files' objects hold its states;
   `migrate_v3_pack` migrates a pack together);
+- a template state from another file whose type, or initial value other than a literal or
+  one of the template's own consts, is named in that file (the importer's struct would
+  name its own);
+- a state whose name starts with `_` (a struct field so named is padding);
+- a template helper named like a lifecycle hook (`fn load`, ..), which a trait would read
+  as its hook;
 - a comment it would lose.
 
+The lint and the lift check the migrated pack's bytes; `migrate_v3_pack` itself relies on
+these refusals.
+
 `lint --fix --v3` reports the reason as a `v3_items` warning, including when another
-fix rewrote the same file in that run.
+fix rewrote the same file in that run. A migration whose bytes differ is reported the same
+way (`its v3.0 form builds other bytes`), with no fix payload under `--json`.
 
 ## 6. The lift's interaction table as attributes
 
@@ -269,6 +292,12 @@ Before Stage 3A, the lift listed the interaction table in a comment
 `#[interaction(..)]` attributes on the action trees instead:
 - Each entry goes on its action tree's line. Fields at their defaults are left out.
 - Motives are spelled by name (`advertises = [comfort +40]`).
+- Each label is its US English text. Most objects' label tables are localized (866 of the
+  1,191 hold other languages too). The attributes carry one label each, so the file says
+  what it leaves out in a header comment:
+  `// The interaction labels are US English: the original table also holds N other language(s).`
+  The TTAB comment the attributes replace kept less: its file built no table at all, and
+  the comment listed only the US English labels.
 - The guard is `Self::name` for a member tree, or `guard = N` for a tree outside the
   object's range.
 - `index = N` is written only when the file's order of the trees is not the table's
@@ -287,6 +316,7 @@ The comment stays where the pass cannot write the table:
 - an action tree that is no member of the object (a global's or semi-global's);
 - an entry whose label index has no string (the comment's `#N`);
 - an attenuation that is not a finite float;
+- an entry whose guard is an unnamed tree in the object's private range;
 - several tables that differ in any field or label (the comment groups tables by label,
   action, guard and autonomy only);
 - an attempt that does not build the same.
@@ -297,12 +327,15 @@ Stage 2B's cursor desugar looked through only the file's own inline helpers. Now
 - **Exported facts.** Each loaded module records its `pub` inline helpers that may move
   the cursor (`LoadedModuleData::moving_fns`, computed after its own desugar).
 - **Imports.** An importer seeds `CursorParams::moving_fns` with them, through `use`
-  names, aliases and globs. A local item shadows a glob's name.
+  names, aliases and globs. A local item, or a name another `use` binds explicitly,
+  shadows a glob's name.
 - **Desugar order.** The loader loads a module's imports before it desugars the module's
   handles (`parse_v2_for_loading`, then `cursor::desugar_file(file, &imported)`), so a
   handle used across a call of an imported moving helper is saved around it.
 - **Incremental trials** reuse the base's imported set
-  (`ResolvedModule::imported_moving_fns`).
+  (`ResolvedModule::imported_moving_fns`). A trial whose tree carries an `#[interaction]`
+  attribute falls back to the full build, because the attribute builds the table, not the
+  tree.
 - **Single-file lints** (`cursor_handle`) cannot resolve imports, so they are
   conservative (`params_in_unresolved_source`):
   - every name a file imports from a module other than `std` counts as a helper that may
@@ -467,7 +500,43 @@ its trees in `impl X`, each action tree carrying its table entries.
 
 ## 9. Review fixes
 
-*(Filled in after the review rounds.)*
+**Round 1** (independent review, 12 bugs and 1 risk, each reproduced). Every fix has a
+regression test.
+
+1. **Two methods sharing an action.** Interactions were grouped by method name, so two
+   `impl` blocks' methods of one name shared a tree. Grouping is now by the method's
+   declaration, and a method name is refused when it is declared twice.
+2. **Cross-file template states.** `migrate_v3_pack` spelled an imported template's
+   `state mode: Mode = Mode::Idle` in the importer, where `Mode` could name the
+   importer's own enum. Such a state is now refused (§5).
+3. **Incremental table edits.** A trial saw an `#[interaction]` edit on a `#[bhav] fn` as
+   the base. Such a trial now falls back.
+4. **Localized labels.** The table pass compared only the US English labels, and the
+   other languages went unmentioned. Declining such tables was tried (r3) and dropped:
+   866 of the 1,191 objects have one, attribute files fell from 363 to 10, and the
+   comment form they fell back to builds no table and keeps only US English labels. The
+   lift now writes the attributes and a header comment counting the languages left out
+   (§6).
+5. **Refused fixes under `--json`.** A migration the byte check refused still carried its
+   fix payload. It is now reported with no fix and the reason (§5).
+6. **Shadowed globs.** A glob's moving helper was counted even when another `use` bound
+   the name explicitly to a calm helper (§7).
+7. **Padding.** A v2 state named `_x` became padding, and a trailing padding field was
+   accepted and ignored. Both are now refused (§1, §5).
+8. **Comments in `raw { }`.** Const renames reached comments inside raw blocks. Comments
+   and strings there are now skipped (§4).
+9. **Hook-named helpers.** A template helper `fn load` became the trait's hook. It is now
+   refused (§5).
+10. **Colliding consts.** `fooBar` and `foo_bar` were both renamed `FOO_BAR`. Both now
+    keep their names (§4).
+11. **Mixed table forms.** Interaction methods and entries on `#[bhav] fn`s in one object
+    interleaved unpredictably. Mixing them is now refused (§3).
+12. **Pins.** The same `id` / `guard_id` repeated on one method's attributes was refused
+    as a duplicate; it now names the one tree. A numeric guard in the private range was
+    accepted; it is now refused (§3), and the table pass no longer writes one (§6).
+13. **Risk: an enum field under `#[derive(Default)]`** is refused by v2's explicit-slot
+    check. This is documented (§1) rather than changed: the check keeps undeclared values
+    out of enum states.
 
 ## 10. Limits and Stage 3B
 

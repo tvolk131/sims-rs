@@ -618,3 +618,27 @@ fn incremental_trials_fall_back_when_a_tree_is_renamed() {
         IncrementalOutcome::Fallback
     ));
 }
+
+#[test]
+fn incremental_trials_fall_back_when_a_table_entry_changes() {
+    // A tree's `#[interaction]` entry builds the table, not the tree: a trial that sees only
+    // the tree must not call the edit the base.
+    let original = r#"
+object "Synth Probe" {
+    guid: 0x7E38_0320;
+    #[bhav(id = 4500)]
+    #[interaction("First")]
+    fn act(&mut self, sim: Sim) -> bool { true }
+}
+"#;
+    let edited = original.replace("First", "Second");
+    let built =
+        IncrementalV2Base::build_with_compile("probe.antics", original).expect("base compiles");
+    let base = built.base.expect("incremental base");
+    let full = compile_v2_object_source("probe.antics", &edited, None).expect("full compiles");
+    assert_ne!(base.base_iff_bytes(), full.iff_bytes.as_slice());
+    assert!(matches!(
+        base.try_compile(&edited, true),
+        IncrementalOutcome::Fallback
+    ));
+}

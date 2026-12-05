@@ -28,6 +28,20 @@ struct StateText {
     init: Option<String>,
 }
 
+/// Every template by name: the index of the file declaring it, its states and its consts.
+type Templates = BTreeMap<String, (usize, Vec<StateText>, BTreeSet<String>)>;
+
+/// Whether an initial value is a literal (`true`, `false`, a number, a negative number).
+fn is_literal(v: &str) -> bool {
+    let v = v.trim();
+    let digits = v.strip_prefix('-').unwrap_or(v).trim_start();
+    matches!(v, "true" | "false")
+        || digits.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && digits
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// One source being migrated.
 struct File<'a> {
     src: &'a str,
@@ -321,8 +335,8 @@ pub(crate) fn migrate_v3_sources(sources: &[&str], single_file: bool) -> Result<
         })
         .collect::<Result<_>>()?;
     // Every template's states, by name.
-    let mut templates: BTreeMap<String, Vec<StateText>> = BTreeMap::new();
-    for f in &files {
+    let mut templates: Templates = BTreeMap::new();
+    for (at, f) in files.iter().enumerate() {
         for (first, last) in f.members(0, f.toks.len()) {
             let k = f.after_attrs(first, last)?;
             if f.text(k) == "template" {
@@ -330,12 +344,21 @@ pub(crate) fn migrate_v3_sources(sources: &[&str], single_file: bool) -> Result<
                 let open = k + 2;
                 let close = f.partner(open)?;
                 let mut states = Vec::new();
+                let mut consts = BTreeSet::new();
                 for (mf, ml) in f.members(open + 1, close) {
-                    if f.text(f.after_attrs(mf, ml)?) == "state" {
-                        states.push(state_text(f, mf, ml, f.toks[open].end)?);
+                    let mk = f.after_attrs(mf, ml)?;
+                    match f.text(mk) {
+                        "state" => states.push(state_text(f, mf, ml, f.toks[open].end)?),
+                        "const" if mk < ml => {
+                            consts.insert(f.text(mk + 1).to_owned());
+                        }
+                        _ => {}
                     }
                 }
-                if templates.insert(name.clone(), states).is_some() {
+                if templates
+                    .insert(name.clone(), (at, states, consts))
+                    .is_some()
+                {
                     return Err(Error::new(format!("two templates named '{name}'")));
                 }
             }
@@ -344,8 +367,8 @@ pub(crate) fn migrate_v3_sources(sources: &[&str], single_file: bool) -> Result<
     let mut out = Vec::with_capacity(files.len());
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
     let mut keep: BTreeSet<String> = BTreeSet::new();
-    for f in &files {
-        let (text, file_consts) = migrate_file(f, &templates, single_file)?;
+    for (at, f) in files.iter().enumerate() {
+        let (text, file_consts) = migrate_file(f, at, &templates, single_file)?;
         for (name, is_pub) in file_consts {
             if single_file && is_pub {
                 keep.insert(name);
@@ -399,7 +422,8 @@ fn comments(src: &str) -> Result<Vec<String>> {
 /// One file's v3.0 text (unformatted) and the consts it declares (`pub` or not).
 fn migrate_file(
     f: &File<'_>,
-    templates: &BTreeMap<String, Vec<StateText>>,
+    file_idx: usize,
+    templates: &Templates,
     single_file: bool,
 ) -> Result<(String, Vec<(String, bool)>)> {
     let mut consts = Vec::new();
@@ -438,7 +462,9 @@ fn migrate_file(
                 }
                 Some(migrate_template(f, first, k, last, is_pub)?)
             }
-            "object" => Some(migrate_object(f, first, k, last, templates, hoist)?),
+            "object" => Some(migrate_object(
+                f, file_idx, first, k, last, templates, hoist,
+            )?),
             _ => None,
         };
         if let Some(r) = replacement {
@@ -1020,6 +1046,22 @@ fn migrate_template(
     let name = f.text(k + 1);
     let open = body_open(f, k, last)?;
     let close = f.partner(open)?;
+    // A trait's private `fn init` / `run` / .. is its hook, not a helper.
+    for (mfirst, mlast) in f.members(open + 1, close) {
+        let mk = f.after_attrs(mfirst, mlast)?;
+        if f.text(mk) == "fn"
+            && mk < mlast
+            && matches!(
+                f.text(mk + 1),
+                "init" | "run" | "load" | "reset" | "cleanup"
+            )
+        {
+            return Err(Error::new(format!(
+                "template '{name}' has a helper 'fn {}': in a trait the name is a lifecycle hook",
+                f.text(mk + 1)
+            )));
+        }
+    }
     let m = sort_members(f, open, close)?;
     if !m.variants.is_empty() {
         return Err(Error::new("a template's 'variant' is not migrated"));
@@ -1048,10 +1090,11 @@ fn migrate_template(
 /// An `object` item as its struct and impls.
 fn migrate_object(
     f: &File<'_>,
+    file_idx: usize,
     first: usize,
     k: usize,
     last: usize,
-    templates: &BTreeMap<String, Vec<StateText>>,
+    templates: &Templates,
     hoist: bool,
 ) -> Result<String> {
     let name_tok = f.text(k + 1);
@@ -1065,13 +1108,37 @@ fn migrate_object(
     let close = f.partner(open)?;
     let mut m = sort_members(f, open, close)?;
     let mut states = match &trait_name {
-        Some(t) => templates
-            .get(t)
-            .cloned()
-            .ok_or_else(|| Error::new(format!("template '{t}' is not among the files")))?,
+        Some(t) => {
+            let (home, states, consts) = templates
+                .get(t)
+                .ok_or_else(|| Error::new(format!("template '{t}' is not among the files")))?;
+            // The struct spells a template's states in this file: a type or value named in
+            // the template's own file could name something else here (a const of the
+            // template is `Self::` the trait's, or this object's override).
+            if *home != file_idx
+                && let Some(s) = states.iter().find(|s| {
+                    !matches!(s.ty.as_str(), "bool" | "i16" | "ObjectId")
+                        || s.init
+                            .as_deref()
+                            .is_some_and(|v| !is_literal(v) && !consts.contains(v.trim()))
+                })
+            {
+                return Err(Error::new(format!(
+                    "state '{}' of template '{t}' (another file) has a type or initial value named in that file",
+                    s.name
+                )));
+            }
+            states.clone()
+        }
         None => Vec::new(),
     };
     states.extend(std::mem::take(&mut m.states));
+    if let Some(s) = states.iter().find(|s| s.name.starts_with('_')) {
+        return Err(Error::new(format!(
+            "state '{}': a struct field named with a leading '_' is padding",
+            s.name
+        )));
+    }
     // The slots `allocate_state_slots` gives: explicit first, then the lowest free in order.
     let mut used: BTreeSet<u16> = states.iter().filter_map(|s| s.slot).collect();
     let mut next = 0u16;
@@ -1207,6 +1274,29 @@ fn rename_in_raw(raw: &str, active: &BTreeMap<&str, &str>) -> String {
     let mut at = 0;
     let mut i = 0;
     while i < b.len() {
+        // A comment or string is left as written.
+        if b[i..].starts_with(b"//") {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b[i..].starts_with(b"/*") {
+            i += 2;
+            while i < b.len() && !b[i..].starts_with(b"*/") {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+            continue;
+        }
+        if b[i] == b'"' {
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(b.len());
+            continue;
+        }
         if !(b[i].is_ascii_alphabetic() || b[i] == b'_')
             || (i > 0 && (word(b[i - 1]) || b[i - 1] == b'\''))
         {
@@ -1294,9 +1384,18 @@ fn rename_consts(sources: &[String], renames: &BTreeMap<String, String>) -> Resu
             }
         }
     }
+    // Two consts whose new names coincide keep their names.
+    let mut targets: BTreeMap<&str, usize> = BTreeMap::new();
+    for new in renames.values() {
+        *targets.entry(new.as_str()).or_default() += 1;
+    }
     let active: BTreeMap<&str, &str> = renames
         .iter()
-        .filter(|(old, new)| !blocked.contains(old.as_str()) && !all_idents.contains(new.as_str()))
+        .filter(|(old, new)| {
+            !blocked.contains(old.as_str())
+                && !all_idents.contains(new.as_str())
+                && targets[new.as_str()] == 1
+        })
         .map(|(o, n)| (o.as_str(), n.as_str()))
         .collect();
     let mut out = Vec::with_capacity(sources.len());

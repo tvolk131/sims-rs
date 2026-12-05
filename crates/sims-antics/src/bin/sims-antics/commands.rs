@@ -201,7 +201,7 @@ pub(super) fn cmd_test(args: &[OsString]) -> Result<(), CliError> {
 pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     use sims_antics::v2::lint::{
         LintInput, Severity, V3_ITEMS, diagnostics_to_json, fix_v2_cursor_handles, fix_v2_inputs,
-        fix_v2_v3_items, lint_v2_sources, lint_v2_v3_items, pack_dir_of, render_diagnostic,
+        fix_v2_v3_items, lint_v2_sources, pack_dir_of, render_diagnostic,
     };
     let mut deny_warnings = false;
     let mut cursor_handles = false;
@@ -350,6 +350,13 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
             post_diags = diags;
         }
         let files_changed = outcomes.iter().filter(|o| o.changed).count();
+        // `--v3`'s own word on each file it left in its v2 form (why it cannot be written, or
+        // that its v3.0 form builds other bytes): the re-lint below is the ordinary one.
+        let v3_word: Vec<_> = post_diags
+            .iter()
+            .filter(|d| d.rule == V3_ITEMS)
+            .cloned()
+            .collect();
         let mut wrote_any = false;
         if !dry_run {
             // Preflight every changed target before writing any file so symlink, hard-link,
@@ -449,18 +456,8 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
                 post_diags = lint_v2_sources(&inputs).map_err(|e| e.to_string())?;
             }
         }
-        if v3 && (wrote_any || (dry_run && files_changed > 0)) {
-            // The re-lint above is the ordinary one: keep `--v3`'s own word on each file it
-            // left in its v2 form (why it cannot be written, or that its v3.0 form builds
-            // other bytes).
-            for input in &inputs {
-                post_diags.extend(
-                    lint_v2_v3_items(&input.source, &input.name)
-                        .map_err(|e| e.to_string())?
-                        .into_iter()
-                        .filter(|d| d.rule == V3_ITEMS),
-                );
-            }
+        if wrote_any || (dry_run && files_changed > 0) {
+            post_diags.extend(v3_word);
         }
         if !json {
             let prefix = if dry_run { "would fix" } else { "fixed" };

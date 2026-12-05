@@ -237,7 +237,14 @@ pub(crate) fn moving_imports<'a>(
     file: &V2File,
     mut signature: impl FnMut(&[String]) -> Option<&'a BTreeSet<String>>,
 ) -> BTreeSet<String> {
-    let local: BTreeSet<&str> = file.items.iter().filter_map(item_name).collect();
+    // A glob's name is shadowed by a local item and by any name a `use` binds explicitly.
+    let mut local: BTreeSet<&str> = file.items.iter().filter_map(item_name).collect();
+    local.extend(file.uses.iter().flat_map(|u| {
+        u.items
+            .iter()
+            .filter(|i| i.name != "*")
+            .map(|i| i.alias.as_deref().unwrap_or(&i.name))
+    }));
     let mut out = BTreeSet::new();
     for u in &file.uses {
         let Some(moving) = signature(&u.module_path) else {

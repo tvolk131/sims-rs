@@ -837,3 +837,152 @@ fn lint_fix_v3_migrates_or_says_why_not() {
         }
     }
 }
+
+const SYNTH_HEAD: &str = "#[derive(Default)]\nstruct SynthProbe {}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\n";
+
+/// Methods are named once across an object's `impl` blocks; one method's interactions share
+/// its action (and guard) tree, two methods' never do.
+#[test]
+fn interaction_methods_are_one_name_each_with_their_own_trees() {
+    expect_err(
+        &format!(
+            "{SYNTH_HEAD}impl SynthProbe {{\n    #[interaction(\"Push\")]\n    fn act(&mut self, sim: Sim) {{}}\n}}\n\nimpl SynthProbe {{\n    #[interaction(\"Pull\")]\n    fn act(&mut self, sim: Sim) {{}}\n}}\n"
+        ),
+        "duplicate method 'act'",
+    );
+    // The same pins on two attributes of one method name its one tree.
+    let shared = ttab(&format!(
+        "{SYNTH_HEAD}impl SynthProbe {{\n    #[interaction(\"Push\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: Sim) {{}}\n\n    fn allowed(&self, sim: Sim) -> bool {{\n        true\n    }}\n}}\n"
+    ));
+    assert_eq!(shared.interactions.len(), 2);
+    assert_eq!(
+        [shared.interactions[0].action, shared.interactions[0].test],
+        [4500, 4501]
+    );
+    assert_eq!(
+        [shared.interactions[1].action, shared.interactions[1].test],
+        [4500, 4501]
+    );
+}
+
+/// An object's table is interaction methods or entries on `#[bhav] fn`s, and a numeric guard
+/// is never one of the object's own (private) trees.
+#[test]
+fn table_forms_are_not_mixed_and_private_guards_are_named() {
+    expect_err(
+        &format!(
+            "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\")]\n    fn first(&mut self, sim: Sim) -> bool {{\n        true\n    }}\n\n    #[interaction(\"Pull\")]\n    fn second(&mut self, sim: Sim) {{}}\n}}\n"
+        ),
+        "not both",
+    );
+    expect_err(
+        &format!(
+            "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\", guard = 8191)]\n    fn first(&mut self, sim: Sim) -> bool {{\n        true\n    }}\n}}\n"
+        ),
+        "private range",
+    );
+}
+
+/// A padding field reserves slots between fields, never after the last.
+#[test]
+fn trailing_padding_is_refused() {
+    expect_err(
+        "#[derive(Default)]\nstruct SynthProbe {\n    level: i16,\n    _pad: [i16; 4],\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n",
+        "never the last field",
+    );
+}
+
+/// What a struct or trait cannot spell, the migration refuses and says why (the v2 builds).
+#[test]
+fn migration_refuses_what_v3_cannot_spell() {
+    for (v2, why) in [
+        (
+            "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n    state _hidden: i16;\n}\n",
+            "leading '_'",
+        ),
+        (
+            "template SynthTrait {\n    fn load(&self) -> bool {\n        true\n    }\n}\n\nobject \"Synth Probe\" from SynthTrait {\n    guid: 0x7E38_0321;\n}\n",
+            "lifecycle hook",
+        ),
+    ] {
+        compile_bytes(v2);
+        let err = sims_antics::v2::migrate_v3_pack(&[v2]).expect_err("refuses");
+        assert!(err.to_string().contains(why), "{err}");
+    }
+    // A template's state typed and initialized from its own file's enum: the importer's
+    // struct would name its own.
+    let module = "enum Mode {\n    Idle = 1,\n}\n\npub template Base {\n    state mode: Mode = Mode::Idle;\n}\n";
+    let root = "use crate::owner::Base;\n\nenum Mode {\n    Idle = 2,\n}\n\nobject \"Synth Probe\" from Base {\n    guid: 0x7E38_0321;\n}\n";
+    let err = sims_antics::v2::migrate_v3_pack(&[root, module]).expect_err("refuses");
+    assert!(err.to_string().contains("another file"), "{err}");
+}
+
+/// Two consts whose SCREAMING_SNAKE names coincide keep theirs, and a raw block's comment is
+/// not renamed; both files build their bytes.
+#[test]
+fn const_renames_keep_distinct_names_and_raw_comments() {
+    let collide = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    const fooBar: i16 = 1;\n    const foo_bar: i16 = 2;\n    state value: i16 = foo_bar;\n}\n";
+    let m = &sims_antics::v2::migrate_v3_pack(&[collide]).expect("migrates")[0];
+    assert!(
+        m.contains("fooBar") && m.contains("foo_bar") && !m.contains("FOO_BAR"),
+        "{m}"
+    );
+    assert_eq!(compile_bytes(collide), compile_bytes(m));
+    let comment = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod Tuning {\n        const value: i16 = 3;\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            // value is written here\n            temp[0] := Tuning.value;\n        }\n        true\n    }\n}\n";
+    let m = &sims_antics::v2::migrate_v3_pack(&[comment]).expect("migrates")[0];
+    assert!(m.contains("// value is written here"), "{m}");
+    assert!(m.contains("Tuning.VALUE"), "{m}");
+    assert_eq!(compile_bytes(comment), compile_bytes(m));
+}
+
+/// A glob's helper is shadowed by a name another `use` binds explicitly: the calm helper of
+/// that import does not save a handle around its call.
+#[test]
+fn an_explicit_import_shadows_a_moving_glob_helper() {
+    let build = |uses: &str| {
+        let mut cfg = sims_antics::v2::PackResolverConfig::default();
+        cfg.virtual_modules.insert(
+            "crate::hops".to_owned(),
+            "pub fn hop() -> i16 {\n    stack_obj = 9;\n    1\n}\n".to_owned(),
+        );
+        cfg.virtual_modules.insert(
+            "crate::calm".to_owned(),
+            "pub fn hop() -> i16 {\n    2\n}\n".to_owned(),
+        );
+        let src = format!(
+            "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        let o: Object = self.id;\n        o.attr[1] = hop();\n        true\n    }}\n}}\n"
+        );
+        match sims_antics::v2::compile_v2_source("hopper.antics", &src, &cfg) {
+            Ok(object) => object.iff_bytes,
+            Err(e) => panic!("{e}\n{src}"),
+        }
+    };
+    assert_eq!(
+        build("use crate::calm::hop;\nuse crate::hops::*;\n"),
+        build("use crate::calm::hop;\n")
+    );
+}
+
+/// `lint --fix --v3 --json` offers no fix for a file whose v3.0 form it refused.
+#[test]
+fn lint_fix_v3_json_offers_no_refused_fix() {
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("v3_stage3a_lint_cli_json");
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let file = dir.join("refused.antics");
+    let src = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n    state _hidden: i16;\n}\n";
+    std::fs::write(&file, src).expect("write");
+    for dry in [true, false] {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_sims-antics"));
+        cmd.args(["lint", "--fix", "--v3", "--json"]);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        let out = cmd.arg(&file).output().expect("runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("\"rule\":\"v3_items\""), "{stdout}");
+        assert!(stdout.contains("leading '_'"), "{stdout}");
+        assert!(!stdout.contains("\"fix\":{"), "{stdout}");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), src);
+    }
+}

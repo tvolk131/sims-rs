@@ -367,6 +367,14 @@ impl Parser {
                 break;
             }
         }
+        if let Some(f) = fields.last()
+            && matches!(f.ty, FieldTy::Pad(_))
+        {
+            return Err(Error::at(
+                f.span,
+                "a padding field reserves slots between fields: it is never the last field",
+            ));
+        }
         self.v3.structs.push(StructDecl {
             span,
             name,
@@ -796,7 +804,7 @@ impl Parser {
                         sim_binding: sim_binding.clone(),
                         run_ctx: run_ctx.clone(),
                         run_body: run_body.clone(),
-                        method: Some(name.clone()),
+                        method: Some((name.clone(), kw_span)),
                     };
                     out.push(Pending::Interaction(Box::new(decl), guard));
                 }
@@ -939,6 +947,26 @@ impl Parser {
             if let Pending::Interaction(_, Some((_, g))) | Pending::Functional(_, Some((_, g))) = p
             {
                 guard_names.insert(g.clone());
+            }
+        }
+        // One name, one method across the blocks (a method's several `#[interaction]`s are
+        // one declaration).
+        let mut declared: BTreeMap<&str, Span> = BTreeMap::new();
+        for p in blocks.iter().flatten() {
+            let (name, span) = match p {
+                Pending::Interaction(decl, _) => match &decl.method {
+                    Some((name, span)) => (name.as_str(), *span),
+                    None => continue,
+                },
+                Pending::Fn { name, span, .. } => (name.as_str(), *span),
+                Pending::Member(m) => match m.as_ref() {
+                    ObjectMember::Tree(t) => (t.ident.as_str(), t.span),
+                    _ => continue,
+                },
+                Pending::Functional(..) => continue,
+            };
+            if declared.insert(name, span).is_some_and(|prev| prev != span) {
+                return Err(Error::at(span, format!("duplicate method '{name}'")));
             }
         }
         let resume = self.pos;
@@ -1234,6 +1262,16 @@ fn table_entry(a: InteractionAttr) -> Result<TableEntryDecl> {
                 ),
             ));
         }
+    }
+    if let Some(GuardRef::Id(gspan, id)) = &a.guard
+        && (4096..8192).contains(id)
+    {
+        return Err(Error::at(
+            *gspan,
+            format!(
+                "'guard = {id}' is in the object's private range: a tree of the object is named by its method ('guard = Self::name')"
+            ),
+        ));
     }
     Ok(TableEntryDecl {
         span: a.span,

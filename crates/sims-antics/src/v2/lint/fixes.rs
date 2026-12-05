@@ -651,7 +651,20 @@ pub fn fix_v2_v3_items(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec
     let mut diags = lint_v2_sources(&fixed)?;
     // What is left: a file the migration cannot write (and why), or whose v3.0 form builds
     // other bytes.
-    diags.extend(super::entry::lint_v2_v3_item_sources(&fixed)?);
+    diags.extend(
+        super::entry::lint_v2_v3_item_sources(&fixed)?
+            .into_iter()
+            .map(|mut d| {
+                // A fix still offered after the pass is one its byte check refused.
+                if d.fix.take().is_some() {
+                    d.message =
+                        "v2 items: the file is not written in its v3.0 form: its v3.0 form builds other bytes"
+                            .to_owned();
+                    d.help = None;
+                }
+                d
+            }),
+    );
     Ok((outcomes, diags))
 }
 

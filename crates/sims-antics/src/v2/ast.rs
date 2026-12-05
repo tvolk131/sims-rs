@@ -922,9 +922,10 @@ pub struct InteractionDecl {
     /// The `run` handler's explicit contexts (`run(&mut self, sim: &mut Sim, lot: &Lot)`).
     pub run_ctx: ContextSig,
     pub run_body: Vec<V2Stmt>,
-    /// The method an `#[interaction(..)]` attribute is written on (v3.0 Stage 3A): the
-    /// interactions of one method share its action tree, which the first of them builds.
-    pub method: Option<String>,
+    /// The method an `#[interaction(..)]` attribute is written on, with the span of its `fn`
+    /// (v3.0 Stage 3A): the interactions of one method declaration share its action tree,
+    /// which the first of them builds.
+    pub method: Option<(String, Span)>,
 }
 
 /// One `#[interaction(..)]` attribute on a `#[bhav] fn` (v3.0 Stage 3A): an interaction-table
