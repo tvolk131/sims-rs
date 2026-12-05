@@ -14,11 +14,11 @@
 //!
 //! Every source, name, GUID, and string in this file is synthetic.
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::lint::lint_v2_source;
+use crate::v2_helpers::compile_named;
+use crate::v2_helpers::{check_fmt_and_lint, expect_err_named};
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
-    expand_v2_source_to_objects, format_v2_source, is_v2_formatted,
+    expand_v2_source_to_objects,
 };
 use sims_content::Catalog;
 use sims_core::GameRng;
@@ -33,44 +33,11 @@ fn cfg() -> PackResolverConfig {
     PackResolverConfig::default()
 }
 
-fn compile_ok(name: &str, src: &str) -> sims_antics::CompiledObject {
-    compile_v2_source(name, src, &cfg())
-        .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
-}
-
 fn air_of(name: &str, src: &str) -> String {
     expand_v2_source_to_objects(name, src, &cfg())
         .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
         .remove(0)
         .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let err = compile_v2_source(name, src, &cfg())
-        .expect_err(&format!("{name} must fail (want '{needle}'):\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in error: {err}"
-    );
-}
-
-fn check_fmt_and_lint(name: &str, src: &str) {
-    let formatted = format_v2_source(src).unwrap_or_else(|e| panic!("{name} fmt: {e}\n{src}"));
-    assert!(
-        is_v2_formatted(&formatted).expect("is_v2_formatted"),
-        "{name} formatted output not canonical"
-    );
-    assert_eq!(
-        format_v2_source(&formatted).expect("reformat"),
-        formatted,
-        "{name} formatting not idempotent"
-    );
-    let diags = lint_v2_source(&formatted, name).unwrap_or_else(|e| panic!("{name} lint: {e}"));
-    let diags = crate::common::without_advisory(diags);
-    assert!(
-        diags.is_empty(),
-        "{name}: expected 0 lint warnings, got: {diags:#?}\n{formatted}"
-    );
 }
 
 /// Runs a compiled object's `BHAV` `tree_id` in `sims_vm` with initial `temps` and returns
@@ -244,8 +211,8 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
 }
 "#;
 
-    let c_manual = compile_ok("manual_args.antics", manual);
-    let c_folded = compile_ok("folded_args.antics", folded);
+    let c_manual = compile_named("manual_args.antics", manual);
+    let c_folded = compile_named("folded_args.antics", folded);
     assert_eq!(
         c_manual.iff_bytes, c_folded.iff_bytes,
         "args: [...] must lower byte-identically to manual temp[0..k] staging"
@@ -276,7 +243,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
     check_fmt_and_lint("lifted_args.antics", &report.source);
 
     // Negative diagnostics for `args: [...]` and stray arrays.
-    expect_err(
+    expect_err_named(
         "empty_args.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0002;
@@ -286,7 +253,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
 }"#,
         "1 to 8",
     );
-    expect_err(
+    expect_err_named(
         "too_many_args.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0003;
@@ -296,7 +263,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
 }"#,
         "1 to 8",
     );
-    expect_err(
+    expect_err_named(
         "non_array_args.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0004;
@@ -306,7 +273,7 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
 }"#,
         "bracketed list",
     );
-    expect_err(
+    expect_err_named(
         "stray_array.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0005;
@@ -379,8 +346,8 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
 }
 "#;
 
-    let c_manual = compile_ok("inv_manual.antics", manual);
-    let c_folded = compile_ok("inv_folded.antics", folded);
+    let c_manual = compile_named("inv_manual.antics", manual);
+    let c_folded = compile_named("inv_folded.antics", folded);
     assert_eq!(c_manual.iff_bytes, c_folded.iff_bytes);
     check_fmt_and_lint("inv_folded.antics", folded);
 
@@ -405,7 +372,7 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
     check_fmt_and_lint("inv_lifted.antics", &report.source);
 
     // Negative diagnostics: invalid flags / op / duplicate temp slot.
-    expect_err(
+    expect_err_named(
         "inv_owner_no_flag.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0011;
@@ -415,7 +382,7 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
 }"#,
         "0x2000",
     );
-    expect_err(
+    expect_err_named(
         "inv_count_no_flag.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0012;
@@ -425,7 +392,7 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
 }"#,
         "Inventory::count()",
     );
-    expect_err(
+    expect_err_named(
         "inv_index_bad_op.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0013;
@@ -435,7 +402,7 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
 }"#,
         "Inventory::index()",
     );
-    expect_err(
+    expect_err_named(
         "inv_neighbor_bad_op.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0014;
@@ -445,7 +412,7 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
 }"#,
         "Inventory::neighbor()",
     );
-    expect_err(
+    expect_err_named(
         "inv_dup_slot.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0015;
@@ -486,7 +453,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
     }
 }
 "#;
-    let compiled = compile_ok("dice.antics", src);
+    let compiled = compile_named("dice.antics", src);
     check_fmt_and_lint("dice.antics", src);
     let (status, attrs, _) = run_tree_in_vm(&compiled, 4300, [0; 8]);
     assert!(status);
@@ -497,7 +464,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
     );
     assert_eq!(attrs[1], 7, "random(1) must always equal 0");
 
-    expect_err(
+    expect_err_named(
         "random_zero_args.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0021;
@@ -506,7 +473,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
 }"#,
         "expects 1 argument in value position",
     );
-    expect_err(
+    expect_err_named(
         "random_two_args.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0022;
@@ -515,7 +482,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
 }"#,
         "expects 1 argument in value position",
     );
-    expect_err(
+    expect_err_named(
         "random_bool_arg.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0023;
@@ -524,7 +491,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
 }"#,
         "'n' must be an i16",
     );
-    expect_err(
+    expect_err_named(
         "random_stmt.antics",
         r#"object "Bad" {
     guid: 0x7FA0_0024;
@@ -547,7 +514,7 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
         }
     }
 }"#;
-    let c_shadow = compile_ok("shadow_random.antics", shadow_src);
+    let c_shadow = compile_named("shadow_random.antics", shadow_src);
     let (ok_s, attrs_s, _) = run_tree_in_vm(&c_shadow, 4096, [0; 8]);
     assert!(ok_s);
     assert_eq!(
@@ -585,7 +552,7 @@ fn temp_param_option_alias_is_zero_local_when_safe_and_snapshots_when_clobbered(
     }
 }
 "#;
-    let compiled = compile_ok("zero_local_temp.antics", zero_local_src);
+    let compiled = compile_named("zero_local_temp.antics", zero_local_src);
     assert_eq!(
         compiled.behaviors[&4300].locals, 0,
         "read-only / leading-read #[temp(N)] must use 0 locals"
@@ -624,7 +591,7 @@ fn temp_param_option_alias_is_zero_local_when_safe_and_snapshots_when_clobbered(
     }
 }
 "#;
-    let c_clob = compile_ok("clobbered_temp.antics", clobbered_src);
+    let c_clob = compile_named("clobbered_temp.antics", clobbered_src);
     assert!(
         c_clob.behaviors[&4300].locals >= 1,
         "clobbered #[temp(0)] must allocate a snapshot local"
@@ -679,7 +646,7 @@ fn single_arg_in_place_arith_staging_is_zero_local_and_alias_sound() {
     }
 }
 "#;
-    let compiled = compile_ok("arith_stage.antics", src);
+    let compiled = compile_named("arith_stage.antics", src);
     let air = air_of("arith_stage.antics", src);
     assert_eq!(
         compiled.behaviors[&4301].locals, 0,
@@ -769,7 +736,7 @@ fn lifter_stage1_folds_extern_private_params_value_returns_and_expressions() {
     }
 }
 "#;
-    let compiled = compile_ok("stage1_src.antics", src);
+    let compiled = compile_named("stage1_src.antics", src);
     let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     let lifted = &report.source;
@@ -873,7 +840,7 @@ fn lifter_stage2_behavioral_eliminates_dead_temps_and_preserves_live_out_temps()
     }
 }
 "#;
-    let compiled = compile_ok("stage2_src.antics", src);
+    let compiled = compile_named("stage2_src.antics", src);
     let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
 
     // Strict mode keeps dead temps byte-identically (never mutates BHAV semantics).
@@ -979,7 +946,7 @@ fn in_place_temp_if_and_match_preserve_self_referencing_arms_in_vm() {
     }
 }
 "#;
-    let compiled = compile_ok("temp_if_match_alias.antics", src);
+    let compiled = compile_named("temp_if_match_alias.antics", src);
     let (ok, attrs, _) = run_tree_in_vm(&compiled, 4300, [0; 8]);
     assert!(ok);
     assert_eq!(attrs[0], 8, "1 + temp[0] must evaluate to 8, not 2");
@@ -1115,7 +1082,7 @@ fn round1_review_regressions() {
     );
 
     // L2: `Inventory` unknown modifier diagnostic lists valid modifiers.
-    expect_err(
+    expect_err_named(
         "inv_unknown_arg.antics",
         r#"object "Bad Inv" {
     guid: 0x7FA0_0084;
@@ -1129,7 +1096,7 @@ fn round1_review_regressions() {
     );
 
     // Conditional / match / cast handles aliasing `self` must NOT bypass `&self` enforcement.
-    expect_err(
+    expect_err_named(
         "if_self_alias.antics",
         r#"object "Alias If" {
     guid: 0x7FA0_0085;
@@ -1144,7 +1111,7 @@ fn round1_review_regressions() {
 }"#,
         "&self",
     );
-    expect_err(
+    expect_err_named(
         "match_self_alias.antics",
         r#"object "Alias Match" {
     guid: 0x7FA0_0086;
@@ -1203,7 +1170,7 @@ fn round1_review_regressions() {
 #[test]
 fn round2_review_regressions() {
     // M1: ObjectSelf `&self` must reject `stack_obj`-mutating primitives after `stack_obj = self`.
-    expect_err(
+    expect_err_named(
         "object_self_notify_stack_obj.antics",
         r#"object "Alias Prim Notify" {
     guid: 0x7FA0_0090;
@@ -1216,7 +1183,7 @@ fn round2_review_regressions() {
 }"#,
         "&self",
     );
-    expect_err(
+    expect_err_named(
         "object_self_refresh_stack_obj.antics",
         r#"object "Alias Prim Refresh" {
     guid: 0x7FA0_0091;
@@ -1269,7 +1236,7 @@ fn round2_review_regressions() {
     }
 }
 "#;
-    let compiled = compile_ok("liveness_edges.antics", src);
+    let compiled = compile_named("liveness_edges.antics", src);
     let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
     let beh = decompile_iff_to_v2_report(
         &iff,
@@ -1323,7 +1290,7 @@ fn round2_review_regressions() {
     }
 }
 "#;
-    let obj_stack_compiled = compile_ok("obj_stack_lift.antics", obj_stack_src);
+    let obj_stack_compiled = compile_named("obj_stack_lift.antics", obj_stack_src);
     let obj_stack_iff = Iff::parse(obj_stack_compiled.iff_bytes.clone()).expect("parse iff");
     let obj_stack_lifted = decompile_iff_to_v2_report(
         &obj_stack_iff,

@@ -820,7 +820,8 @@ pub(super) fn stmts_preserve_helper_cell(
     })
 }
 
-fn pure_const_bool_lit(expr: &V2Expr) -> Option<bool> {
+/// Evaluates a pure boolean literal expression (`true`, `false`, `!`, short-circuit `&&`/`||`).
+pub(crate) fn pure_const_bool_lit(expr: &V2Expr) -> Option<bool> {
     match expr {
         V2Expr::Bool(_, b) => Some(*b),
         V2Expr::Unary {

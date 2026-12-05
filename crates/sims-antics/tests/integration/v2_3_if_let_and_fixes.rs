@@ -3,6 +3,7 @@
 //! (the constant leaf of a short-circuit result, a functional calling a Sim tree, and raw `if`
 //! arms that end alike). All sources are synthetic.
 
+use crate::v2_helpers::{air_named, expect_err_named};
 use sims_antics::v2::lint::lint_v2_source;
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
 use sims_antics::{PackResolverConfig, compile_v2_source};
@@ -11,24 +12,6 @@ fn iff(name: &str, src: &str) -> Vec<u8> {
     compile_v2_source(name, src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
         .iff_bytes
-}
-
-fn air(name: &str, src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let err = compile_v2_source(name, src, &PackResolverConfig::default())
-        .expect_err(&format!("{name} must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
 }
 
 /// The `.air` body of tree `name`, its lines trimmed, without the header and closing brace.
@@ -83,8 +66,8 @@ fn same_iff(case: &str, uses: &str, items: &str, a: &str, b: &str) {
     assert!(
         ia == ib,
         "{case}: .iff bytes differ\n--- a\n{:#?}\n--- b\n{:#?}",
-        tree_named(&air("a.antics", &sa), "t"),
-        tree_named(&air("b.antics", &sb), "t"),
+        tree_named(&air_named("a.antics", &sa), "t"),
+        tree_named(&air_named("b.antics", &sb), "t"),
     );
 }
 
@@ -139,7 +122,7 @@ mod if_let {
     #[test]
     fn the_binding_is_scoped_to_the_then_block() {
         let bad = |name: &str, body: &str| {
-            expect_err(name, &obj("", HALVE, body), "unknown identifier 'k'");
+            expect_err_named(name, &obj("", HALVE, body), "unknown identifier 'k'");
         };
         bad(
             "after.antics",
@@ -150,7 +133,7 @@ mod if_let {
             "if let Some(k) = self.halve(self.n) { self.n = k; } else { self.n = k; }",
         );
         // An outer `k` is shadowed only inside the then block.
-        let a = air(
+        let a = air_named(
             "shadow.antics",
             &obj(
                 "",
@@ -186,7 +169,7 @@ mod if_let {
 }}
 "#
         );
-        let a = air("tails.antics", &src);
+        let a = air_named("tails.antics", &src);
         assert_eq!(
             tree_named(&a, "b"),
             lines(&[
@@ -208,7 +191,7 @@ mod if_let {
     #[test]
     fn other_scrutinees_are_refused() {
         let bad = |name: &str, items: &str, body: &str, needle: &str| {
-            expect_err(name, &obj(GLOBALS, items, body), needle);
+            expect_err_named(name, &obj(GLOBALS, items, body), needle);
         };
         let tree_needed = "needs a call to a tree returning 'Option<T>' with '#[ret(temp = N)]'";
         bad(
@@ -322,7 +305,7 @@ mod loop_handle_flag_methods {
             let wrap = |b: &str| format!("for o in lot.objects() {{ {b} }}");
             same_iff(&method, FLAGS, "", &wrap(&method), &wrap(&operator));
         }
-        let a = air(
+        let a = air_named(
             "direct.antics",
             &obj(
                 FLAGS,
@@ -352,7 +335,7 @@ mod short_circuit_constant_leaf {
     #[bhav] fn n(&mut self) -> bool { if h1() { temp[2] = 1; } return true; }
 }
 "#;
-        let a = air("leaf.antics", src);
+        let a = air_named("leaf.antics", src);
         assert_eq!(
             tree_named(&a, "a"),
             lines(&[
@@ -416,7 +399,7 @@ mod functional_calls_a_sim_tree {
             "functional cook { run(&mut self, sim) { self.needs_sim(sim); } }",
             "functional cook { guard(&self, sim) { self.needs_sim(sim) } run(&mut self, sim) { } }",
         ] {
-            expect_err(
+            expect_err_named(
                 "functional.antics",
                 &object(&format!("{sim_tree}    {functional}")),
                 "a functional's action or guard may run on an object",
@@ -456,7 +439,7 @@ mod raw_arms_that_end_alike {
     }
 }
 "#;
-        let t = tree_named(&air("raw.antics", src), "t");
+        let t = tree_named(&air_named("raw.antics", src), "t");
         assert_eq!(
             t.iter().filter(|l| *l == "temp[2] := 3;").count(),
             2,
@@ -491,7 +474,7 @@ mod review_round_1 {
     }
 }
 "#;
-        let t = tree_named(&air("raw_loop.antics", src), "t");
+        let t = tree_named(&air_named("raw_loop.antics", src), "t");
         assert_eq!(
             t.iter().filter(|l| *l == "temp[2] := 3;").count(),
             2,

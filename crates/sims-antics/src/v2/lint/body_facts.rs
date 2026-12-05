@@ -532,39 +532,6 @@ pub(super) fn separate_let_init_same_bytes(ty: &V2Type, value: &V2Expr, object_t
     false
 }
 
-/// Evaluates a pure boolean literal expression (`true`, `false`, `!`, short-circuit `&&`/`||`).
-pub(super) fn pure_const_bool_lit(expr: &V2Expr) -> Option<bool> {
-    match expr {
-        V2Expr::Bool(_, b) => Some(*b),
-        V2Expr::Unary {
-            op: V2UnaryOp::Not,
-            inner,
-            ..
-        } => pure_const_bool_lit(inner).map(|b| !b),
-        V2Expr::Binary {
-            op: V2BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } => match pure_const_bool_lit(lhs) {
-            Some(false) => Some(false),
-            Some(true) => pure_const_bool_lit(rhs),
-            None => None,
-        },
-        V2Expr::Binary {
-            op: V2BinOp::Or,
-            lhs,
-            rhs,
-            ..
-        } => match pure_const_bool_lit(lhs) {
-            Some(true) => Some(true),
-            Some(false) => pure_const_bool_lit(rhs),
-            None => None,
-        },
-        _ => None,
-    }
-}
-
 /// Inspects a `raw { ... }` block using the `.air` parser and returns:
 /// `(defined_labels, external_target_labels, has_unresolved_jump)`.
 /// Handles `@label`, bare `label:` / `-> true: label`, `raw(N)`, and numeric node targets;

@@ -3,45 +3,12 @@
 //! enough for it, and the native spellings added for lifted code. All sources and library names
 //! are synthetic.
 
+use crate::v2_helpers::{air, compile_object, expect_err, tree_lines};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
-use sims_antics::{CompiledObject, PackResolverConfig, compile_air, compile_v2_source};
+use sims_antics::{CompiledObject, compile_air};
 use sims_formats::behavior::Instruction;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("v27.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v27.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
-fn air(src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects("v27.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-        .remove(0)
-        .air_source
-}
-
-/// The `.air` lines of tree `name` (header included), trimmed.
-fn tree_lines(air: &str, name: &str) -> Vec<String> {
-    let at = air
-        .find(&format!("\"{name}\""))
-        .unwrap_or_else(|| panic!("tree {name} in .air:\n{air}"));
-    let start = air[..at].rfind('\n').map_or(0, |i| i + 1);
-    air[start..]
-        .lines()
-        .take_while(|l| *l != "}")
-        .map(|l| l.trim().to_owned())
-        .collect()
-}
 
 type Node = (u16, u8, u8, [u8; 8]);
 
@@ -231,21 +198,21 @@ expect = { attrs = { k = 2, busy = 0 } }
     /// one, and a block left by `break 'b` the node count of the `if` it stands for.
     #[test]
     fn labels_cost_no_nodes() {
-        let labelled = compile(&obj(
+        let labelled = compile_object(&obj(
             "",
             "'a: while self.n < 5 { self.n += 1; if self.m == 1 { break 'a; } self.k += 2; }",
         ));
-        let bare = compile(&obj(
+        let bare = compile_object(&obj(
             "",
             "while self.n < 5 { self.n += 1; if self.m == 1 { break; } self.k += 2; }",
         ));
         assert_eq!(nodes(&labelled), nodes(&bare));
 
-        let block = compile(&obj(
+        let block = compile_object(&obj(
             "",
             "'b: { if self.m == 1 { break 'b; } self.n = 2; } self.k = 3;",
         ));
-        let branch = compile(&obj("", "if self.m != 1 { self.n = 2; } self.k = 3;"));
+        let branch = compile_object(&obj("", "if self.m != 1 { self.n = 2; } self.k = 3;"));
         assert_eq!(nodes(&block).len(), nodes(&branch).len());
 
         // A label nothing names leaves the `.air` as without it (the single-pass loop still
@@ -355,16 +322,16 @@ expect = { attrs = { k = 2, busy = 0 } }
     /// label, which stays in the loop (so a `loop` left only by `return` still always returns).
     #[test]
     fn jumps_rust_accepts_build() {
-        let c = compile(&obj(
+        let c = compile_object(&obj(
             "",
             "'l: while false { if self.n == 1 { break 'l; } self.n += 1; } self.m = 1;",
         ));
         assert!(!nodes(&c).is_empty());
-        compile(&obj(
+        compile_object(&obj(
             "fn h(&mut self) -> bool { 'o: loop { if self.n == 1 { self.n = 2; continue 'o; } return true; } }",
             "if self.h() { self.m = 1; }",
         ));
-        compile(&obj(
+        compile_object(&obj(
             "",
             "'o: loop { loop { if self.n == 1 { self.n = 2; continue 'o; } return; } }",
         ));
@@ -391,7 +358,7 @@ expect = { attrs = { k = 2, busy = 0 } }
             lines.iter().any(|l| l.starts_with("break '__l_h_")),
             "{lines:#?}"
         );
-        compile(&obj(
+        compile_object(&obj(
             "",
             "'a: while self.n < 4 { defer { 'a: loop { if self.m == 1 { break 'a; } self.m -= 1; } } self.n += 1; }",
         ));
@@ -495,9 +462,9 @@ mod nesting {
     /// small stack, unoptimized too: the recursive passes run on a deep stack of their own.
     #[test]
     fn three_hundred_levels_compile() {
-        compile(&deep_blocks(298));
+        compile_object(&deep_blocks(298));
         let parens = format!("self.m = {}self.n{};", "(".repeat(295), ")".repeat(295));
-        compile(&obj("", &parens));
+        compile_object(&obj("", &parens));
         expect_err(&deep_blocks(301), "nesting depth exceeds maximum of 300");
         let parens = format!("self.m = {}self.n{};", "(".repeat(310), ")".repeat(310));
         expect_err(&obj("", &parens), "nesting depth");
@@ -561,7 +528,7 @@ mod spellings {
 }}
 "#
             );
-            let c = compile(&src);
+            let c = compile_object(&src);
             let (a, b) = (&c.behaviors[&4200], &c.behaviors[&4201]);
             assert_eq!(
                 (a.kind, a.args, a.locals, as_nodes(&a.instructions)),
@@ -593,7 +560,7 @@ mod spellings {
             ("", "breakpoint();", "breakpoint();"),
         ]);
         // The fixed operand bytes: scope word 0xffff, index -1, then the pads.
-        let c = compile(&obj(
+        let c = compile_object(&obj(
             "",
             "Breakpoint::invalid_scope(0xffff, -1).pad(4, 0xff).pad(5, 0xff).pad(6, 0xff).pad(7, 0xff).run();",
         ));
@@ -630,7 +597,7 @@ mod spellings {
                 "push_interaction(menu: 7, object: 3, priority: 2, flags: 2) pad(4: 0x02);",
             ),
         ]);
-        let c = compile(&obj(
+        let c = compile_object(&obj(
             "",
             "PushInteraction::new(7, local[3]).priority(2).flags(8).icon(local[2]).run();",
         ));

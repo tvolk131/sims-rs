@@ -9,7 +9,8 @@
 //! All sources, labels and texts are synthetic. See
 //! `docs/decisions/20261130-antics-mac-strings-and-expr-pad.md`.
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_object;
+use crate::v2_helpers::expect_err;
 use sims_antics::v2::PackResolverConfig;
 use sims_formats::iff::Iff;
 use std::path::{Path, PathBuf};
@@ -22,23 +23,9 @@ fn object(items: &str) -> String {
     )
 }
 
-fn compiled(src: &str) -> sims_antics::CompiledObject {
-    compile_v2_source("v29m.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v29m.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
 /// `STR#` `id` of the built file: its header flags, its resource map flags and its bytes.
 fn str_chunk(src: &str, id: u16) -> Option<(u16, u16, Vec<u8>)> {
-    let iff = Iff::parse(compiled(src).iff_bytes).expect("parse IFF");
+    let iff = Iff::parse(compile_object(src).iff_bytes).expect("parse IFF");
     let chunk = iff.get(b"STR#", id)?;
     Some((
         chunk.flags,
@@ -166,7 +153,7 @@ mod mac_strings {
                     "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(&mut self, x: i16) -> bool {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; return true; }}\n    #[bhav(id = 4201)] fn label(&mut self, x: i16) {{ action_label(300, 1); }}"
                 ))
             );
-            compiled(&src)
+            compile_object(&src)
                 .behaviors
                 .remove(&4200)
                 .expect("tree 4200")
@@ -205,7 +192,7 @@ mod expr_pad {
 
     /// Tree `id`'s nodes as `(opcode, operands, true exit, false exit)`.
     fn nodes(src: &str, id: u16) -> Vec<(u16, [u8; 8], u8, u8)> {
-        compiled(src)
+        compile_object(src)
             .behaviors
             .remove(&id)
             .unwrap_or_else(|| panic!("no tree {id}"))
@@ -368,7 +355,7 @@ mod expr_pad {
         let src = object(
             "    fn expr(a: i16) -> bool { a > 3 }\n    #[bhav(id = 4320)] fn t(&mut self) { if expr(self.n) { self.m = 1; } }",
         );
-        compiled(&src);
+        compile_object(&src);
     }
 
     /// An operand that lowers to one operand with no node before it is plain, whatever its
@@ -429,7 +416,7 @@ mod expr_pad {
         let src = object(
             "    #[bhav(id = 4321)] fn expr(&mut self, a: i16) -> bool { return a > 3; }\n    #[bhav(id = 4320)] fn t(&mut self) { if self.expr(self.n) { self.m = 1; } }",
         );
-        compiled(&src);
+        compile_object(&src);
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -484,7 +471,7 @@ mod lift {
 
     /// `source` built, with `STR#` 300's bytes replaced by `edit` of them.
     fn built(source: &str, edit: impl Fn(&mut Vec<u8>)) -> Iff {
-        let iff = Iff::parse(compiled(source).iff_bytes).expect("parse IFF");
+        let iff = Iff::parse(compile_object(source).iff_bytes).expect("parse IFF");
         let chunks: Vec<ChunkData> = iff
             .chunks
             .iter()
@@ -567,7 +554,7 @@ mod lift {
         let src = object(
             "    #[strings(id = 300, label = \"Synth plain\")]\n    const PLAIN: &[&str] = &[\"plain one\"];\n    #[mac_resource]\n    #[strings(id = 302, label = \"Synth classic\")]\n    const CLASSIC: &[&str] = &[\"classic one\"];\n    #[bhav(id = 4350)] fn t(&mut self, k: i16) { if k == 1 { show_string(300, 1); } else { show_string(301, 1); } }",
         );
-        let iff = Iff::parse(compiled(&src).iff_bytes).expect("parse IFF");
+        let iff = Iff::parse(compile_object(&src).iff_bytes).expect("parse IFF");
         // The classic table moves to 301; the map goes, so the headers' flags are the
         // resources' own.
         let chunks: Vec<ChunkData> = iff

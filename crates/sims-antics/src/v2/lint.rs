@@ -82,6 +82,7 @@ mod trials;
 mod unused;
 mod walk;
 
+use crate::v2::lower::pure_const_bool_lit;
 use air_frames::{
     expand_for_lint, let_source_name, local_culprits, local_tokens, parse_air_frames,
     raw_index_words, verified_frames,
@@ -98,7 +99,7 @@ use ast_walk::{
 };
 use body_facts::{
     analyze_raw_air_jumps, if_cond_is_pure, jumps_out, keeps_entry_object, let_init_value_reads,
-    pure_const_bool_lit, separate_let_init_same_bytes, tail_if,
+    separate_let_init_same_bytes, tail_if,
 };
 pub(crate) use body_facts::{const_bool_exits, void_helper_candidates};
 use consts::{

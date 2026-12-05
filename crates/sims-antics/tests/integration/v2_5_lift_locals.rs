@@ -2,25 +2,19 @@
 //! the `if let` statements of a tree short of locals are tried after the others. Every
 //! object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_bytes;
 use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, lint_v2_source,
+    DecompileV2Options, DecompileV2Report, TreeCheck, TreeStyle, decompile_iff_to_v2_report,
+    lint_v2_source,
 };
 use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Vec<u8> {
-    compile_v2_source("locals.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"))
-        .iff_bytes
-}
 
 fn lift(source: &str, behavioral: bool) -> DecompileV2Report {
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
     };
-    let iff = Iff::parse(build(source)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled, "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
@@ -65,7 +59,7 @@ fn a_tree_whose_raw_stores_kept_its_layout_names_its_locals() {
     assert_eq!(tree.style, TreeStyle::Idiomatic, "{}", report.source);
     assert_eq!(tree.raw_statements, 0, "{}", report.source);
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(&report.source), build(source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(source));
     let behavioral = lift(source, true);
     let tree = behavioral
         .trees
@@ -108,7 +102,7 @@ fn if_lets_in_short_trees_do_not_starve_the_others() {
         "{}",
         report.source
     );
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
 
 #[test]
@@ -149,7 +143,7 @@ fn if_lets_all_in_short_trees_get_the_whole_budget() {
         "{}",
         report.source
     );
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
 
 #[test]
@@ -165,5 +159,5 @@ fn a_statement_that_breaks_the_census_build_leaves_the_rest_counted() {
         "{}",
         report.source
     );
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }

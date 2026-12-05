@@ -3,17 +3,9 @@
 //! the same bytes as its older spelling (`if f() {}`), and `raw { }` keeps `.air`'s own syntax
 //! (`return error;` there). Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report, lint_v2_source,
-};
+use crate::v2_helpers::{compile_bytes, has, lacks};
+use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, lint_v2_source};
 use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Vec<u8> {
-    compile_v2_source("discard.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"))
-        .iff_bytes
-}
 
 /// Lifts `source`'s object: every tree proven, the text compiles again and lints clean.
 fn lift(source: &str, behavioral: bool) -> String {
@@ -21,7 +13,7 @@ fn lift(source: &str, behavioral: bool) -> String {
         behavioral,
         ..DecompileV2Options::default()
     };
-    let iff = Iff::parse(build(source)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled);
     assert!(
@@ -43,18 +35,6 @@ fn lift_both(source: &str) -> [String; 2] {
     [lift(source, false), lift(source, true)]
 }
 
-fn has(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
-    }
-}
-
-fn lacks(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(!lifted.contains(s), "unexpected {s:?} in:\n{lifted}");
-    }
-}
-
 /// `lifted` written back in the older spellings builds the same bytes.
 fn same_bytes_as_older_spelling(lifted: &str) {
     let older = lifted
@@ -71,7 +51,7 @@ fn same_bytes_as_older_spelling(lifted: &str) {
     // `panic!()` has no older spelling any more (`return error;` returns a value named
     // `error`), so a file with no `let _` has nothing to compare.
     if older != lifted {
-        assert_eq!(build(&older), build(lifted), "{older}");
+        assert_eq!(compile_bytes(&older), compile_bytes(lifted), "{older}");
     }
 }
 

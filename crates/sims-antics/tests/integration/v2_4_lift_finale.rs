@@ -3,18 +3,12 @@
 //! with its semi-global trees declared in `extern "Name" mod semi_globals`. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_bytes;
 use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, lint_v2_source,
+    DecompileV2Options, DecompileV2Report, TreeCheck, TreeStyle, decompile_iff_to_v2_report,
+    lint_v2_source,
 };
 use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Vec<u8> {
-    compile_v2_source("finale.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"))
-        .iff_bytes
-}
 
 fn lift(source: &str, behavioral: bool) -> DecompileV2Report {
     let options = DecompileV2Options {
@@ -23,7 +17,7 @@ fn lift(source: &str, behavioral: bool) -> DecompileV2Report {
         library_arities: [(8201, 1), (8202, 6), (8204, 2)].into(),
         ..DecompileV2Options::default()
     };
-    let iff = Iff::parse(build(source)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled, "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
@@ -64,7 +58,7 @@ fn a_strict_lift_pins_dead_false_error() {
         report.source
     );
     // The lifted text builds the original's bytes.
-    assert_eq!(build(&report.source), build(source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(source));
 }
 
 #[test]
@@ -94,7 +88,7 @@ fn a_semi_global_link_and_its_calls_are_lifted() {
             "{t:?}\n{lifted}"
         );
         assert_eq!(
-            glob(build(lifted)).as_deref(),
+            glob(compile_bytes(lifted)).as_deref(),
             Some(&b"Finale Probe Lib\0"[..])
         );
     }
@@ -141,5 +135,5 @@ fn an_object_without_a_link_gets_none() {
     let source = "object \"V2.4 Lift Finale No Link\" {\n    guid: 0x7E00_01AD;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        self.n = 1;\n    }\n}\n";
     let report = lift(source, false);
     assert!(!report.source.contains("semi_global:"), "{}", report.source);
-    assert_eq!(glob(build(&report.source)), None);
+    assert_eq!(glob(compile_bytes(&report.source)), None);
 }

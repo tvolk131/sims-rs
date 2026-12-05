@@ -4,8 +4,8 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261126-antics-v2-2-step2-lint.md`.
 
+use crate::v2_helpers::{compile_bytes, none, of, one, position};
 use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
 
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
@@ -22,47 +22,6 @@ fn tree(uses: &str, params: &str, body: &str) -> String {
     )
 }
 
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics")
-        .unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
-}
-
-/// The 1-based line and column of the first occurrence of `needle` in `source`.
-fn position(source: &str, needle: &str) -> (usize, usize) {
-    source
-        .lines()
-        .enumerate()
-        .find_map(|(i, l)| l.find(needle).map(|c| (i + 1, c + 1)))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-}
-
 /// Asserts that `source` has exactly one `rule` finding, at the start of the unique text
 /// `original`, whose suggestion is `want`, and that writing it there builds the same bytes.
 /// Returns the rewritten source.
@@ -73,8 +32,8 @@ fn rewrites(source: &str, rule: &str, original: &str, want: &str) -> String {
     assert_eq!(source.matches(original).count(), 1, "{original:?}");
     let fixed = source.replacen(original, want, 1);
     assert_eq!(
-        iff(source),
-        iff(&fixed),
+        compile_bytes(source),
+        compile_bytes(&fixed),
         "rewrite builds other bytes:\n{fixed}"
     );
     fixed
@@ -104,7 +63,7 @@ fn a_loop_of_bitflags_methods_never_yields() {
             &format!("        loop {{\n            {stmt}\n        }}"),
         );
         // The loop body builds: the finding is about the loop, not a broken body.
-        iff(&source);
+        compile_bytes(&source);
         let d = one(&source, "unbounded_loop_without_yield");
         assert_eq!((d.line, d.column), position(&source, "loop {"), "{d:#?}");
     }
@@ -120,7 +79,7 @@ fn the_same_loop_that_yields_or_exits_is_fine() {
                 "        loop {{\n            self.flags.set_all([ObjectFlags::InUse, ObjectFlags::Hidden]);\n            {tail}\n        }}"
             ),
         );
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "unbounded_loop_without_yield");
     }
 }
@@ -137,7 +96,7 @@ fn the_loop_help_names_calls_that_build() {
     assert!(help.contains("`idle(n);` / `sleep(n);`"), "{help}");
     // The calls it names build.
     for tail in ["idle(1);", "sleep(1);"] {
-        iff(&tree(
+        compile_bytes(&tree(
             FLAGS,
             "",
             &format!("        loop {{\n            {tail}\n        }}"),
@@ -202,7 +161,7 @@ fn a_cell_is_reported_only_as_text_the_lift_can_replace() {
     ] {
         let source = tree(FLAGS, "", body);
         // Every form builds: only the rewrite would not.
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "untyped_engine_field");
     }
     // Blanks and parentheses are fine: the cell is still the whole text.
@@ -227,7 +186,7 @@ fn a_wide_string_before_a_flag_operator_has_no_method_finding() {
         "temp[0] = global[20];",
     ] {
         let source = tree(FLAGS, "", &format!("{wide}{stmt}"));
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "prefer_method_syntax");
         none(&source, "untyped_engine_field");
         // On a line of its own, it is reported.
@@ -343,7 +302,7 @@ fn an_if_let_binding_nothing_reads_is_unused() {
         "",
         "        if let Some(k) = self.halve(self.level) { self.level = 1; }",
     );
-    iff(&source);
+    compile_bytes(&source);
     let d = one(&source, "unused_decl");
     assert_eq!(d.message, "local `k` is never read");
     assert_eq!((d.line, d.column), position(&source, "if let"), "{d:#?}");
@@ -359,7 +318,7 @@ fn an_if_let_binding_nothing_reads_is_unused() {
         "        if let Some(_k) = self.halve(self.level) { self.level = 1; }",
     ] {
         let source = if_let_tree("", body);
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "unused_decl");
     }
     // The help never names a word the block already uses: `_k` there would read the outer one.
@@ -367,25 +326,25 @@ fn an_if_let_binding_nothing_reads_is_unused() {
         "",
         "        let _k = 7;\n        if let Some(k) = self.halve(self.level) { self.level = _k; }",
     );
-    iff(&source);
+    compile_bytes(&source);
     let d = one(&source, "unused_decl");
     assert_eq!(d.help.as_deref(), Some("name it `_k2`"), "{d:#?}");
     let renamed = source.replace("Some(k)", "Some(_k2)");
     none(&renamed, "unused_decl");
-    assert_eq!(iff(&source), iff(&renamed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&renamed));
     // A raw block reading the binding's frame word reads it.
     let source = if_let_tree(
         "",
         "        if let Some(k) = self.halve(self.level) {\n            raw {\n                my.attr[2] := __v_k_0;\n            }\n        }",
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "unused_decl");
     // An `else if let` binding is judged by its own `then` block.
     let source = if_let_tree(
         "",
         "        if let Some(k) = self.halve(self.level) { self.level = k; } else if let Some(j) = self.halve(3) { self.level = 2; }",
     );
-    iff(&source);
+    compile_bytes(&source);
     assert_eq!(
         one(&source, "unused_decl").message,
         "local `j` is never read"
@@ -435,7 +394,7 @@ fn an_if_let_binding_is_scoped_to_its_then_block() {
         "",
         "        let k: i16;\n        if let Some(k) = self.halve(self.level) { self.level = k; }\n        k = 2;\n        self.level = k;",
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "uninitialized_local_read");
 }
 
@@ -461,14 +420,14 @@ fn code_after_an_if_let_whose_branches_all_leave_is_unreachable() {
     );
     // The build drops it, as the help says.
     let dropped = source.replace("\n            self.level = 1;", "");
-    assert_eq!(iff(&source), iff(&dropped));
+    assert_eq!(compile_bytes(&source), compile_bytes(&dropped));
     // Without an `else`, or with one that goes on, control reaches it.
     for body in [
         "        loop {\n            if let Some(k) = self.halve(self.level) { self.level = k; break; }\n            self.level = 1;\n        }",
         "        loop {\n            if let Some(k) = self.halve(self.level) { self.level = k; break; } else { self.level = 2; }\n            self.level = 1;\n            sleep(1);\n        }",
     ] {
         let source = if_let_tree("", body);
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "unreachable_code");
     }
 }
@@ -480,7 +439,7 @@ fn an_if_let_test_is_a_call_that_may_yield() {
         "",
         "        loop {\n            if let Some(k) = self.halve(self.level) { self.level = k; }\n        }",
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "unbounded_loop_without_yield");
 }
 
@@ -505,7 +464,11 @@ fn an_else_holding_only_an_if_let_collapses() {
         assert_eq!((d.line, d.column), position(&source, "else {"), "{d:#?}");
         let fixed = if_let_tree("", collapsed);
         none(&fixed, "collapsible_else_if");
-        assert_eq!(iff(&source), iff(&fixed), "{source}\nvs\n{fixed}");
+        assert_eq!(
+            compile_bytes(&source),
+            compile_bytes(&fixed),
+            "{source}\nvs\n{fixed}"
+        );
     }
 }
 
@@ -517,7 +480,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
         "sim: Sim",
         "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(saved) = stack_obj.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n        }",
     );
-    iff(&source);
+    compile_bytes(&source);
     let d = one(&source, "stack_obj_clobber_after_self");
     assert_eq!(
         (d.line, d.column),
@@ -529,7 +492,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
         "sim: Sim",
         "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(other) = stack_obj.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n            stack_obj = other;\n        }",
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "stack_obj_clobber_after_self");
     // (`if let Some(self)` no longer parses: `self` cannot be bound, v2.4.)
 }
@@ -584,7 +547,7 @@ fn a_lot_objects_handle_takes_flag_names() {
         "{d:#?}"
     );
     let fixed = source.replace(".set_bit(1);", ".set_bit(WallPlacement::NeedsWallFront);");
-    assert_eq!(iff(&source), iff(&fixed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
 }
 
 #[test]
@@ -598,7 +561,7 @@ fn other_handles_take_no_flag_method() {
         "        let o: ObjectId = stack_obj;\n        o.wall_placement.set_bit(WallPlacement::NoCorner);",
     ] {
         let source = if_let_tree("", body);
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "prefer_method_syntax");
     }
     // After the loop the name is not the handle.
@@ -606,7 +569,7 @@ fn other_handles_take_no_flag_method() {
         "",
         "        let o: ObjectId = stack_obj;\n        for o in lot.objects() {\n            self.level += 1;\n        }\n        o.wall_placement.set_bit(WallPlacement::NoCorner);",
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "prefer_method_syntax");
     // A BCON table of the handle's name is what `o.wall_placement` reads.
     let source = format!(
@@ -637,7 +600,7 @@ fn an_extern_bcon_entry_nothing_reads_is_unused() {
         "#[bcon]\nextern mod library_consts {{\n    #[addr(16896)] const g260_0: i16;\n    #[addr(16901)] const g260_5: i16;\n}}\n{}",
         tree("", "", "        self.level = library_consts::g260_5;")
     );
-    iff(&source);
+    compile_bytes(&source);
     let found = of(&source, "unused_decl");
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
@@ -652,14 +615,14 @@ fn an_extern_bcon_entry_nothing_reads_is_unused() {
     );
     // Removing it builds the same bytes.
     let removed = source.replace("    #[addr(16896)] const g260_0: i16;\n", "");
-    assert_eq!(iff(&source), iff(&removed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&removed));
     // On the object too.
     let source = tree(
         "",
         "",
         "        self.level = library_consts.g260_5;\n    }\n    #[bcon]\nextern mod library_consts {\n        #[addr(16896)] const g260_0: i16;\n        #[addr(16901)] const g260_5: i16;",
     );
-    iff(&source);
+    compile_bytes(&source);
     assert_eq!(
         unused_extern(&source),
         ["`#[bcon] extern mod` entry `g260_0` of `library_consts` is never read"]
@@ -679,7 +642,7 @@ fn extern_bcon_entries_read_by_name_or_number_are_used() {
         "        raw {\n            const SLOT = 16896;\n            my.attr[2] := bcon[SLOT];\n        }",
     ] {
         let source = format!("{decl}{}", tree("", "", body));
-        iff(&source);
+        compile_bytes(&source);
         assert!(unused_extern(&source).is_empty(), "{source}");
     }
     // A `pub` block may be read outside the file set.
@@ -688,7 +651,7 @@ fn extern_bcon_entries_read_by_name_or_number_are_used() {
         "{pub_decl}{}",
         tree("", "", "        self.level = library_consts::g260_5;")
     );
-    iff(&source);
+    compile_bytes(&source);
     assert!(unused_extern(&source).is_empty(), "{source}");
 }
 
@@ -713,7 +676,7 @@ fn raw_bcon_reads_by_table_and_entry_or_scope_26_count() {
                 &format!("        raw {{\n            {read}\n        }}")
             )
         );
-        iff(&source);
+        compile_bytes(&source);
         assert_eq!(
             unused_extern(&source),
             [format!(
@@ -734,7 +697,7 @@ fn a_tree_label_in_quotes_reads_no_bcon() {
             "        raw {\n            my.attr[2] := bcon[132:0];\n            call \"bcon[132:1]\"();\n        }\n    }\n    #[bhav(label = \"bcon[132:1]\")] fn named(&mut self) {"
         )
     );
-    iff(&source);
+    compile_bytes(&source);
     assert_eq!(
         unused_extern(&source),
         ["`#[bcon] extern mod` entry `g260_1` of `library_consts` is never read"]
@@ -757,7 +720,7 @@ fn a_raw_bcon_index_named_by_a_constant_may_read_any_entry() {
                 &format!("        raw {{\n            {read}\n        }}")
             )
         );
-        iff(&source);
+        compile_bytes(&source);
         assert!(unused_extern(&source).is_empty(), "{source}");
     }
 }
@@ -773,7 +736,7 @@ fn an_object_from_a_template_of_its_own_file_is_judged() {
         )
         .replace("object \"Synth Probe\" {", "object \"Synth Probe\" from Base {")
     );
-    iff(&source);
+    compile_bytes(&source);
     assert_eq!(
         unused_extern(&source),
         ["`#[bcon] extern mod` entry `g260_0` of `library_consts` is never read"]
@@ -804,7 +767,7 @@ fn a_state_named_light_keeps_data_word_51_unnamed() {
         "#[slot(2)] state level: i16;\n    #[slot(3)] state light: i16;",
     );
     assert!(source.contains("state light"), "{source}");
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "untyped_engine_field");
 }
 
@@ -846,7 +809,7 @@ fn a_state_named_light_mode_keeps_data_word_16_unnamed() {
         "#[slot(2)] state level: i16;\n    #[slot(3)] state light_mode: i16;",
     );
     assert!(source.contains("state light_mode"), "{source}");
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "untyped_engine_field");
     // `stack_obj` has no states: its `light_mode` is the engine word whatever this object's
     // states are called.
@@ -871,7 +834,7 @@ fn a_state_named_light_mode_keeps_data_word_16_unnamed() {
         "#[slot(2)] state level: i16;",
         "#[slot(2)] state level: i16;\n    #[slot(3)] state light_mode: i16;",
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "untyped_engine_field");
 }
 
@@ -881,13 +844,13 @@ fn a_state_named_light_mode_keeps_data_word_16_unnamed() {
 /// Asserts that `source` has one `prefer_if_let` finding, at `at`, suggesting `want`, and that
 /// `fixed` (the rewrite written out) builds the same bytes and has no finding.
 fn if_let_rewrite(source: &str, at: &str, want: &str, fixed: &str) {
-    iff(source);
+    compile_bytes(source);
     let d = one(source, "prefer_if_let");
     assert_eq!(d.suggestion.as_deref(), Some(want), "{d:#?}");
     assert_eq!((d.line, d.column), position(source, at), "{d:#?}");
     assert_eq!(
-        iff(source),
-        iff(fixed),
+        compile_bytes(source),
+        compile_bytes(fixed),
         "rewrite builds other bytes:\n{fixed}"
     );
     none(fixed, "prefer_if_let");
@@ -981,7 +944,7 @@ fn prefer_if_let_needs_a_read_the_binding_builds_the_same() {
         "        if self.halve(self.level) {\n            self.level += temp[2];\n            self.level += temp[2];\n        }",
     ] {
         let source = if_let_tree("", body);
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "prefer_if_let");
     }
     // A `-> bool` tree leaves no value.
@@ -989,7 +952,7 @@ fn prefer_if_let_needs_a_read_the_binding_builds_the_same() {
         "",
         "    #[bhav] fn test_it(&mut self) -> bool {\n        self.level > 2\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        if self.test_it() {\n            stack_obj = temp[2];\n        }\n    }",
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "prefer_if_let");
 }
 
@@ -1018,7 +981,7 @@ fn prefer_if_let_names_the_reads_it_renames() {
         "",
         "        let Some(value) = self.pick() else {\n            return;\n        };\n        self.level = value;\n        temp[2] = 3;\n        self.level = temp[2];",
     );
-    assert_eq!(iff(&source), iff(&fixed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
     none(&fixed, "prefer_if_let");
 }
 
@@ -1091,8 +1054,8 @@ fn a_dead_false_tree_keeps_its_byte_checked_rewrites() {
     let plain = tree("", "", "        self.data[16] = 1;");
     let source = dead_false(&plain);
     assert_ne!(
-        iff(&plain),
-        iff(&source),
+        compile_bytes(&plain),
+        compile_bytes(&source),
         "dead_false must change the build"
     );
     let fixed = rewrites(

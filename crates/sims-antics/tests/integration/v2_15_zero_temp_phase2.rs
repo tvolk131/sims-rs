@@ -36,13 +36,13 @@
 //!
 //! Every source, name, GUID, and string in this file is synthetic.
 
+use crate::equiv_helpers::{expr, prim};
+use crate::v2_helpers::check_fmt_and_lint;
 use sims_antics::compile_v2_source;
 use sims_antics::encode::encode_bhav;
 use sims_antics::ir::BhavChunk;
-use sims_antics::v2::lint::lint_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
-    format_v2_source, is_v2_formatted,
 };
 use sims_antics::verify::{library_private_callers_from_iff, library_temp_effects_from_iff};
 use sims_antics::{
@@ -86,30 +86,6 @@ const SOUND: u16 = 23;
 const RELATIONSHIP: u16 = 26;
 const INTERACTING: u16 = 37;
 const HEADLINE: u16 = 41;
-
-fn expr(lhs: (u8, i16), op: u8, rhs: (u8, i16), on_true: u8, on_false: u8) -> Instruction {
-    let mut operands = [0u8; 8];
-    operands[0..2].copy_from_slice(&lhs.1.to_le_bytes());
-    operands[2..4].copy_from_slice(&rhs.1.to_le_bytes());
-    operands[5] = op;
-    operands[6] = lhs.0;
-    operands[7] = rhs.0;
-    Instruction {
-        opcode: 2,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn prim(opcode: u16, operands: [u8; 8], on_true: u8, on_false: u8) -> Instruction {
-    Instruction {
-        opcode,
-        on_true,
-        on_false,
-        operands,
-    }
-}
 
 fn call_tree(id: u16, on_true: u8, on_false: u8) -> Instruction {
     prim(id, [0xFF; 8], on_true, on_false)
@@ -318,24 +294,5 @@ fn assert_diff(r: &EquivResult) {
     assert!(
         !matches!(r, EquivResult::Equivalent { .. }),
         "expected non-Equivalent (Counterexample or Inconclusive), got {r:?}"
-    );
-}
-
-fn check_fmt_and_lint(name: &str, src: &str) {
-    let formatted = format_v2_source(src).unwrap_or_else(|e| panic!("{name} fmt: {e}\n{src}"));
-    assert!(
-        is_v2_formatted(&formatted).expect("is_v2_formatted"),
-        "{name} formatted output not canonical"
-    );
-    assert_eq!(
-        format_v2_source(&formatted).expect("reformat"),
-        formatted,
-        "{name} formatting not idempotent"
-    );
-    let diags = lint_v2_source(&formatted, name).unwrap_or_else(|e| panic!("{name} lint: {e}"));
-    let diags = crate::common::without_advisory(diags);
-    assert!(
-        diags.is_empty(),
-        "{name}: expected 0 lint warnings, got: {diags:#?}\n{formatted}"
     );
 }

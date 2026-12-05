@@ -1,18 +1,8 @@
 //! Synthetic coverage for the v2 frame cells and inherited-context private calls.
 
+use crate::v2_helpers::expand;
 use sims_antics::{PackResolverConfig, compile_v2_source, v2};
 use sims_formats::{behavior::Behavior, iff::Iff};
-
-fn expand(name: &str, src: &str) -> String {
-    let cfg = PackResolverConfig::default();
-    compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
-    v2::expand_v2_source_to_objects(name, src, &cfg)
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
 
 fn obj(members: &str) -> String {
     format!(

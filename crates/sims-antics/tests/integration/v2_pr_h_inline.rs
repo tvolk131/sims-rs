@@ -1,6 +1,7 @@
 //! Synthetic comparisons of inline helpers and their hand-inlined equivalents.
 
-use sims_antics::{CompiledObject, PackResolverConfig, compile_v2_source};
+use crate::v2_helpers::compile_object;
+use sims_antics::{PackResolverConfig, compile_v2_source};
 
 const PROBE: u16 = 4300;
 
@@ -32,11 +33,6 @@ fn source(helpers: &str, args: &str, body: &str) -> String {
     )
 }
 
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("inline.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{src}"))
-}
-
 fn expand(src: &str) -> String {
     let air = &sims_antics::v2::expand_v2_source_to_objects(
         "inline.antics",
@@ -62,8 +58,8 @@ fn assert_inlined(helpers: &str, args: &str, with_helper: &str, hand_inline: &st
     let air = expand(&actual);
     assert_no_scaffolding(&air);
     assert_eq!(air, expand(&expected));
-    let actual = compile(&actual);
-    let expected = compile(&expected);
+    let actual = compile_object(&actual);
+    let expected = compile_object(&expected);
     let actual = &actual.behaviors[&PROBE];
     assert_eq!(actual.locals, locals);
     let nodes = |tree: &sims_antics::ir::BhavChunk| {
@@ -269,7 +265,7 @@ fn argument_snapshots_survive_effects_and_mutable_aliases() {
     ];
     for (helper, args, call, cell) in cases {
         let src = source(helper, args, &format!("{call} return true;"));
-        compile(&src);
+        compile_object(&src);
         let air = expand(&src);
         let copy = air
             .lines()
@@ -300,7 +296,7 @@ fn sequential_helper_locals_reuse_slots_and_overlapping_ones_do_not() {
     );
     let air = expand(&src);
     assert_no_scaffolding(&air);
-    assert_eq!(compile(&src).behaviors[&PROBE].locals, 2, "{air}");
+    assert_eq!(compile_object(&src).behaviors[&PROBE].locals, 2, "{air}");
     assert_eq!(air.matches("let __inline_v_").count(), 2, "{air}");
 }
 
@@ -333,7 +329,7 @@ fn copies_of_a_caller_arm_share_its_locals_and_bind_in_the_caller() {
     );
     assert_eq!(air.matches("temp[4] := __v_a_").count(), 2, "{air}");
     assert!(!air.contains("temp[6] := 600"), "{air}");
-    compile(&src);
+    compile_object(&src);
 }
 
 #[test]
@@ -353,7 +349,7 @@ fn return_through_a_loop_and_cancellation_keep_their_fallbacks() {
         "{air}"
     );
     assert!(air.contains("__ret_choose"), "{air}");
-    compile(&inner_loop);
+    compile_object(&inner_loop);
 
     let cancel = source(
         r#"fn choose() -> bool {
@@ -369,7 +365,7 @@ fn return_through_a_loop_and_cancellation_keep_their_fallbacks() {
         air.contains("__abort") && air.contains("__ret_choose"),
         "{air}"
     );
-    compile(&cancel);
+    compile_object(&cancel);
 }
 
 #[test]
@@ -393,7 +389,7 @@ fn helpers_with_defers_decide_the_bool_before_any_cleanup() {
         decided < helper_cleanup && helper_cleanup < caller_cleanup,
         "{air}"
     );
-    compile(&src);
+    compile_object(&src);
 }
 
 #[test]
@@ -409,7 +405,7 @@ fn loop_exits_and_raw_arms_use_ordinary_if_lowering() {
         );
         let air = expand(&src);
         assert!(air.contains("__ret_choose"), "{air}");
-        compile(&src);
+        compile_object(&src);
     }
 }
 
@@ -484,5 +480,5 @@ fn an_existing_enum_named_result_remains_a_value_type() {
         "",
         "let outcome = classify(); return outcome == Result::Present;",
     );
-    compile(&src);
+    compile_object(&src);
 }

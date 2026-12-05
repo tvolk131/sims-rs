@@ -4,8 +4,8 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261125-antics-v2-lint-panic-and-bcon-paths.md`.
 
-use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, Severity, lint_v2_source};
+use crate::v2_helpers::{compile_bytes, line_of, lint, none, of, one};
+use crate::v2_helpers::{rewrites, rewrites_in};
 
 const PREAMBLE: &str = "extern mod lib {\n    #[id(300)] fn must() -> Result;\n    #[id(310)] fn probe_bool() -> bool;\n}\n";
 
@@ -22,93 +22,6 @@ fn tree(uses: &str, body: &str) -> String {
         uses,
         &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{body}\n    }}"),
     )
-}
-
-fn lint(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(source)
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
-}
-
-/// The 1-based line of the first line of `source` containing `needle`.
-fn line_of(source: &str, needle: &str) -> usize {
-    source
-        .lines()
-        .position(|l| l.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-        + 1
-}
-
-/// The `use` line a finding's help asks for, if any.
-fn import_of(d: &LintDiagnostic) -> Option<String> {
-    let help = d.help.as_deref()?;
-    let at = help.find("add `use ")?;
-    let rest = &help[at + 5..];
-    Some(rest[..rest.find('`')?].to_owned())
-}
-
-/// Asserts that `source` has exactly one `rule` finding, on the first line of `context`,
-/// whose suggestion is `want`, and that writing it in place of `original` within the unique
-/// text `context` (with the `use` line its help names) builds the same bytes.
-fn rewrites_in(source: &str, rule: &str, context: &str, original: &str, want: &str) -> String {
-    let d = one(source, rule);
-    assert_eq!(d.suggestion.as_deref(), Some(want), "{d:#?}");
-    let first = context.lines().next().unwrap_or(context);
-    assert_eq!(d.line, line_of(source, first), "{d:#?}");
-    assert_eq!(d.severity, Severity::Warning);
-    assert_eq!(
-        source.matches(context).count(),
-        1,
-        "{context:?} must be unique"
-    );
-    assert_eq!(
-        context.matches(original).count(),
-        1,
-        "{original:?} in {context:?}"
-    );
-    let mut fixed = source.replacen(context, &context.replacen(original, want, 1), 1);
-    if let Some(line) = import_of(&d) {
-        fixed = format!("{line}\n{fixed}");
-    }
-    assert_eq!(
-        iff(source),
-        iff(&fixed),
-        "rewrite builds other bytes:\n{fixed}"
-    );
-    fixed
-}
-
-fn rewrites(source: &str, rule: &str, original: &str, want: &str) -> String {
-    rewrites_in(source, rule, original, original, want)
 }
 
 // --- panic!(): unreachable_code -------------------------------------------------------------
@@ -406,8 +319,8 @@ fn a_path_read_of_a_bcon_entry_counts() {
     assert!(unused_bcon(&source).is_empty(), "{:#?}", lint(&source));
     // Both spellings build the same tree.
     assert_eq!(
-        iff(&source),
-        iff(&bcon_probe(
+        compile_bytes(&source),
+        compile_bytes(&bcon_probe(
             "        self.level = Tuning.low + Tuning.high;"
         ))
     );
@@ -474,7 +387,7 @@ fn a_called_path_does_not_count() {
     // Read by path, it counts.
     let read = source.replace("Globals::spare", "globals::set_up_object + Globals::spare");
     assert!(unused_bcon(&read).is_empty(), "{:#?}", lint(&read));
-    iff(&read);
+    compile_bytes(&read);
 }
 
 #[test]
@@ -582,7 +495,7 @@ fn a_discarded_relationship_write_is_not_sure() {
         "        let who: i16 = 0;\n        #[slot(1)] let n: i16;\n        Rel::from_me().local(who).try_get(&mut n);\n        self.level = n;",
     );
     let discard = bare.replace("Rel::from_me()", "let _ = Rel::from_me()");
-    assert_eq!(iff(&bare), iff(&discard));
+    assert_eq!(compile_bytes(&bare), compile_bytes(&discard));
 }
 
 #[test]
@@ -632,7 +545,7 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
                 1
             )
     );
-    iff(&source);
+    compile_bytes(&source);
     assert_eq!(
         unused_bcon(&source),
         ["BCON entry `high` of table 4097 is never read"]
@@ -646,7 +559,7 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
             1
         )
     );
-    iff(&source);
+    compile_bytes(&source);
     assert!(unused_bcon(&source).is_empty(), "{:#?}", lint(&source));
 }
 
@@ -738,7 +651,7 @@ fn same_named_objects_in_two_files_keep_their_own_reads() {
 #[test]
 fn a_module_level_helper_read_counts_for_the_objects() {
     let source = "#[bcon]\nextern mod Tuning {\n    #[addr(129)] const high: i16;\n}\nfn read_high() -> i16 { return Tuning::high; }\nobject \"Extern Probe\" {\n    guid: 0x7E00_0607;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const base: i16 = 41; const high: i16 = 42; const spare: i16 = 43; }\n    impl Object { fn init(&mut self) { self.level = Tuning::base + read_high(); } }\n}\n";
-    iff(source);
+    compile_bytes(source);
     assert_eq!(
         unused_bcon(source),
         ["BCON entry `spare` of table 4097 is never read"]

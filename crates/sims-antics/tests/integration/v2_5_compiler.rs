@@ -4,42 +4,9 @@
 //! place where a fixed frame cannot hold their copies. All sources and library names are
 //! synthetic.
 
+use crate::v2_helpers::{air, compile_object, expect_err, tree_lines};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
-use sims_antics::{CompiledObject, PackResolverConfig, compile_air, compile_v2_source};
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("v25.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v25.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
-fn air(src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects("v25.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-        .remove(0)
-        .air_source
-}
-
-/// The `.air` lines of tree `name` (header included), trimmed.
-fn tree_lines(air: &str, name: &str) -> Vec<String> {
-    let at = air
-        .find(&format!("\"{name}\""))
-        .unwrap_or_else(|| panic!("tree {name} in .air:\n{air}"));
-    let start = air[..at].rfind('\n').map_or(0, |i| i + 1);
-    air[start..]
-        .lines()
-        .take_while(|l| *l != "}")
-        .map(|l| l.trim().to_owned())
-        .collect()
-}
+use sims_antics::{CompiledObject, compile_air};
 
 type Node = (u16, u8, u8, [u8; 8]);
 
@@ -115,7 +82,11 @@ mod keep_layout {
             &format!("{BODY} remove_object(me, 3);"),
         );
         let unpinned = obj("", "", "", "()", &format!("{BODY} remove_object(me, 3);"));
-        let (a, p, u) = (compile(&anchored), compile(&pinned), compile(&unpinned));
+        let (a, p, u) = (
+            compile_object(&anchored),
+            compile_object(&pinned),
+            compile_object(&unpinned),
+        );
         assert_eq!(nodes(&a, 4200), nodes(&p, 4200));
         assert_ne!(nodes(&p, 4200), nodes(&u, 4200), "the pin keeps `a`'s copy");
         let header = tree_lines(&air(&pinned), "t").remove(0);
@@ -138,8 +109,8 @@ mod keep_layout {
                 .expect("main")
                 .0
         };
-        let pinned = compile(&src("#[frame(keep_layout)]", "remove_object(me, 3);"));
-        let anchored = compile(&src("", "raw { remove_object(0, flags: 3); }"));
+        let pinned = compile_object(&src("#[frame(keep_layout)]", "remove_object(me, 3);"));
+        let anchored = compile_object(&src("", "raw { remove_object(0, flags: 3); }"));
         assert_eq!(
             nodes(&pinned, label(&pinned)),
             nodes(&anchored, label(&anchored))
@@ -194,7 +165,7 @@ mod use_as_self {
             expect_err(&format!("{uses}\n{}", obj("", "", "", "()", "")), NEEDLE);
         }
         // Another alias is fine.
-        compile(&format!(
+        compile_object(&format!(
             "use std::flags::ObjectFlags as Flags;\n{}",
             obj("", "", "", "()", "self.n = Flags::Hidden as i16;")
         ));
@@ -305,7 +276,7 @@ mod extern_frame {
             lines.iter().any(|l| l.contains("call 8201(temps)")),
             "{lines:#?}"
         );
-        compile(&narrow);
+        compile_object(&narrow);
     }
 
     #[test]
@@ -345,7 +316,7 @@ mod extern_frame {
             &lib("#[id(300)] #[frame(args = 1)] fn f(a: i16, b: i16) -> bool;"),
             "declares 2 positional parameters, more than its '#[frame(args = 1)]'",
         );
-        compile(&lib(
+        compile_object(&lib(
             "#[id(300)] #[frame(args = 2)] fn f(a: i16, #[temp(4)] b: i16) -> bool;",
         ));
         for (frame, needle) in [
@@ -370,7 +341,7 @@ mod extern_frame {
     /// A tree `t` that runs the body the backend pass rewrites, then `tail`, beside a block
     /// declaring tree 300 narrow and, if `veto`, wide or unknown under another name too.
     fn layout(attrs: &str, veto: &str, tail: &str) -> CompiledObject {
-        compile(&format!(
+        compile_object(&format!(
             "extern mod g {{\n    #[id(300)] #[frame(args = 1)] fn narrow(a: i16) -> bool;\n    {veto}\n}}\n{}",
             obj(
                 "",
@@ -436,7 +407,7 @@ mod extern_frame {
             "{formatted}"
         );
         assert!(is_v2_formatted(&formatted).expect("parses"));
-        compile(&formatted);
+        compile_object(&formatted);
         // One name keeps one meaning: a merge of two declarations of it must agree on the width.
         expect_err(
             &format!(
@@ -446,7 +417,7 @@ mod extern_frame {
             "declares fn 'get_up' twice, differently",
         );
         // The same width spelled out merges.
-        compile(&format!(
+        compile_object(&format!(
             "{GLOBALS}\nextern mod globals {{ #[id(382)] #[frame(args = 0)] fn get_up() -> bool; }}\n{}",
             obj("", "", "", "(sim: Sim)", "")
         ));
@@ -488,26 +459,26 @@ mod fixed_frame_option_alias {
 
     #[test]
     fn a_frame_too_small_for_the_copy_reads_in_place() {
-        let a = compile(&with_text(FIXED, LET_ELSE));
-        let b = compile(&with_text(FIXED, LET_ELSE_MANUAL));
+        let a = compile_object(&with_text(FIXED, LET_ELSE));
+        let b = compile_object(&with_text(FIXED, LET_ELSE_MANUAL));
         assert_eq!(nodes(&a, 4200), nodes(&b, 4200));
         assert_eq!(nodes(&a, 4200).1, 0);
         // `if let`, and a binding read after other statements.
-        let a = compile(&with_text(
+        let a = compile_object(&with_text(
             FIXED,
             "if let Some(c) = globals::find_companion() { self.n = 1; stack_obj = c; }",
         ));
-        let b = compile(&with_text(
+        let b = compile_object(&with_text(
             FIXED,
             "if globals::find_companion() { self.n = 1; stack_obj = temp[0]; }",
         ));
         assert_eq!(nodes(&a, 4200), nodes(&b, 4200));
         // A frame of one word with a local of its own, which the copy would need a second for.
-        let a = compile(&with_text(
+        let a = compile_object(&with_text(
             ", args = 0, locals = 1, format = 0x8002",
             &format!("let mut w = self.m; w += 1; self.m = w; {LET_ELSE}"),
         ));
-        let b = compile(&with_text(
+        let b = compile_object(&with_text(
             ", args = 0, locals = 1, format = 0x8002",
             &format!("let mut w = self.m; w += 1; self.m = w; {LET_ELSE_MANUAL}"),
         ));
@@ -526,7 +497,7 @@ mod fixed_frame_option_alias {
         );
         // With no header the frame grows to hold it.
         let src = with_text("", LET_ELSE);
-        assert_eq!(nodes(&compile(&src), 4200).1, 1);
+        assert_eq!(nodes(&compile_object(&src), 4200).1, 1);
     }
 
     #[test]
@@ -583,8 +554,8 @@ mod fixed_frame_option_alias {
                 )
             )
         };
-        let a = compile(&src(LET_ELSE));
-        let b = compile(&src(LET_ELSE_MANUAL));
+        let a = compile_object(&src(LET_ELSE));
+        let b = compile_object(&src(LET_ELSE_MANUAL));
         assert_eq!(nodes(&a, 4200), nodes(&b, 4200));
         assert_eq!(nodes(&a, 4200).1, 1);
     }
@@ -593,11 +564,11 @@ mod fixed_frame_option_alias {
     fn without_frame_word_text_nothing_changes() {
         // No text: the binding reads in place whatever the header, as before.
         for attrs in ["", FIXED, ", args = 0, locals = 1, format = 0x8002"] {
-            let a = compile(&format!(
+            let a = compile_object(&format!(
                 "{GLOBALS}\n{}",
                 obj("", "", attrs, "(sim: Sim)", LET_ELSE)
             ));
-            let b = compile(&format!(
+            let b = compile_object(&format!(
                 "{GLOBALS}\n{}",
                 obj("", "", attrs, "(sim: Sim)", LET_ELSE_MANUAL)
             ));

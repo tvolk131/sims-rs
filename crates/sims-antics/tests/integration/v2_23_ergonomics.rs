@@ -5,20 +5,11 @@
 //!
 //! Every object, identifier and GUID (`0x7E23_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, fixed, lint, of};
 use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics::v2::fmt::is_v2_formatted;
-use sims_antics::v2::lint::{
-    LINT_RULES, LintDiagnostic, LintInput, MANUAL_WHILE, fix_v2_input, is_advisory_rule,
-    lint_v2_source,
-};
-use sims_antics::v2::{PackResolverConfig, compile_v2_source};
+use sims_antics::v2::lint::{LINT_RULES, MANUAL_WHILE, is_advisory_rule};
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_23.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-        .iff_bytes
-}
 
 /// An object with `members` in it.
 fn object(members: &str) -> String {
@@ -39,25 +30,6 @@ fn interaction(body: &str) -> String {
     object(&format!(
         "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
     ))
-}
-
-fn lint(src: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(src, "v2_23.antics").unwrap_or_else(|e| panic!("lint: {e}\n{src}"))
-}
-
-fn of_rule(src: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(src).into_iter().filter(|d| d.rule == rule).collect()
-}
-
-/// `lint --fix` on `src`.
-fn fixed(src: &str) -> String {
-    let input = LintInput {
-        name: "v2_23.antics".to_owned(),
-        source: src.to_owned(),
-        path: None,
-        pack_dir: None,
-    };
-    fix_v2_input(&input).expect("fix").fixed_source
 }
 
 // ---- manual_while ----
@@ -86,7 +58,7 @@ fn a_loop_that_starts_by_breaking_is_a_while_with_the_same_bytes() {
         let src = tree(&format!(
             "        loop {{\n            if {test} {{\n                break;\n            }}\n            self.m += 1;\n            sleep(1);\n        }}"
         ));
-        let found = of_rule(&src, MANUAL_WHILE);
+        let found = of(&src, MANUAL_WHILE);
         assert_eq!(found.len(), 1, "{test}\n{found:#?}");
         let d = &found[0];
         assert_eq!(
@@ -105,8 +77,8 @@ fn a_loop_that_starts_by_breaking_is_a_while_with_the_same_bytes() {
         );
         assert!(after.contains("        while !") || after.contains("        while self"));
         assert!(!after.contains("loop {"), "{after}");
-        assert_eq!(compile(&src), compile(&after), "{test}");
-        assert!(of_rule(&after, MANUAL_WHILE).is_empty(), "{after}");
+        assert_eq!(compile_bytes(&src), compile_bytes(&after), "{test}");
+        assert!(of(&after, MANUAL_WHILE).is_empty(), "{after}");
     }
 }
 
@@ -120,7 +92,7 @@ fn a_labelled_loop_keeps_its_label() {
         after.contains("        'outer: while !(self.n == 3) {\n"),
         "{after}"
     );
-    assert_eq!(compile(&src), compile(&after));
+    assert_eq!(compile_bytes(&src), compile_bytes(&after));
 }
 
 #[test]
@@ -142,8 +114,8 @@ fn other_loop_heads_are_not_reported() {
         "        loop {\n            if self.n == 3 && self.ready() {\n                break;\n            }\n            sleep(1);\n        }",
     ] {
         let src = tree(body);
-        compile(&src);
-        assert!(of_rule(&src, MANUAL_WHILE).is_empty(), "{src}");
+        compile_bytes(&src);
+        assert!(of(&src, MANUAL_WHILE).is_empty(), "{src}");
     }
 }
 
@@ -153,15 +125,15 @@ fn an_if_let_loop_head_is_not_reported() {
     let src = object(
         "    #[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {\n        if x < 2 {\n            return None;\n        }\n        Some(x / 2)\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        loop {\n            if let Some(k) = self.halve(self.n) {\n                break;\n            }\n            sleep(1);\n        }\n    }",
     );
-    compile(&src);
-    assert!(of_rule(&src, MANUAL_WHILE).is_empty(), "{src}");
+    compile_bytes(&src);
+    assert!(of(&src, MANUAL_WHILE).is_empty(), "{src}");
 }
 
 /// Lifts the object `src` compiles to: every tree proven (strict: the same bytes), the text
 /// formatted, clean of all but the advisory rules, and building again (strict: to `src`'s
 /// bytes).
 fn lift(src: &str, behavioral: bool) -> String {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
@@ -187,7 +159,7 @@ fn lift(src: &str, behavioral: bool) -> String {
         .filter(|d| !is_advisory_rule(d.rule))
         .collect();
     assert!(lints.is_empty(), "{lints:#?}\n{}", report.source);
-    let rebuilt = compile(&report.source);
+    let rebuilt = compile_bytes(&report.source);
     if !behavioral {
         assert!(
             report
@@ -197,7 +169,7 @@ fn lift(src: &str, behavioral: bool) -> String {
             "{:?}",
             report.trees
         );
-        assert_eq!(rebuilt, compile(src), "{}", report.source);
+        assert_eq!(rebuilt, compile_bytes(src), "{}", report.source);
     }
     report.source
 }
@@ -231,9 +203,9 @@ fn the_new_object_words_build_as_their_numbers() {
         let numbered = tree(&format!(
             "        self.data[{n}] = 1;\n        if stack_obj.data[{n}] == 0 {{\n            self.n = self.data[{n}];\n        }}"
         ));
-        assert_eq!(compile(&named), compile(&numbered), "{name}");
+        assert_eq!(compile_bytes(&named), compile_bytes(&numbered), "{name}");
         // The number is reported, and the name is the rewrite.
-        let found = of_rule(&numbered, "untyped_engine_field");
+        let found = of(&numbered, "untyped_engine_field");
         assert!(
             found.iter().any(|d| d
                 .suggestion
@@ -249,8 +221,8 @@ fn censor_is_a_sim_word() {
     let named = interaction("            sim.censor = 128;\n            self.n = sim.censor;");
     let numbered =
         interaction("            sim.person[30] = 128;\n            self.n = sim.person[30];");
-    assert_eq!(compile(&named), compile(&numbered));
-    let found = of_rule(&numbered, "untyped_engine_field");
+    assert_eq!(compile_bytes(&named), compile_bytes(&numbered));
+    let found = of(&numbered, "untyped_engine_field");
     assert!(
         found.iter().any(|d| d
             .suggestion
@@ -276,8 +248,8 @@ fn the_new_generic_routines_are_their_numbers() {
         let numbered = tree(&format!(
             "        if generic_call({n}) {{\n            self.n = 1;\n        }}"
         ));
-        assert_eq!(compile(&named), compile(&numbered), "{variant}");
-        let found = of_rule(&numbered, "untyped_engine_constant");
+        assert_eq!(compile_bytes(&named), compile_bytes(&numbered), "{variant}");
+        let found = of(&numbered, "untyped_engine_constant");
         assert!(
             found.iter().any(|d| d
                 .suggestion

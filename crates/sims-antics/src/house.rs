@@ -16,7 +16,10 @@ use crate::ir::{
     IFF_CONVERTED_FLAG, LegacySprChunk, LegacySprFrame, ObjdSpec, ObjfChunk, PaltChunk, Spr2Chunk,
     Spr2Frame, Spr2Pixel, StringEntry, StringFormat, StringTableChunk,
 };
-use crate::manifest::{SpriteSpec, TomlValue, parse_toml};
+use crate::manifest::{
+    SpriteSpec, TomlValue, opt_bool, opt_i16, opt_i32, opt_str, opt_u16, parse_toml, req_str,
+    req_u16,
+};
 use sims_formats::execution::ObjectFunction;
 use sims_formats::iff::ChunkData;
 use std::collections::BTreeMap;
@@ -1824,65 +1827,12 @@ fn validate_surface_filename(name: &str, ext: &str) -> Result<()> {
     Ok(())
 }
 
-fn req_str(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<String> {
-    opt_str(t, key).ok_or_else(|| Error::new(format!("missing required string key '{key}'")))
-}
-
-fn opt_str(t: &BTreeMap<String, TomlValue>, key: &str) -> Option<String> {
-    match t.get(key) {
-        Some(TomlValue::String(s)) => Some(s.clone()),
-        _ => None,
-    }
-}
-
-fn req_u16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<u16> {
-    opt_u16(t, key)?.ok_or_else(|| Error::new(format!("missing required u16 key '{key}'")))
-}
-
-fn opt_u16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<u16>> {
-    match t.get(key) {
-        None => Ok(None),
-        Some(TomlValue::Int(v)) => u16::try_from(*v)
-            .map(Some)
-            .map_err(|_| Error::new(format!("key '{key}' value {v} out of u16 range"))),
-        Some(_) => Err(Error::new(format!("key '{key}' must be an integer"))),
-    }
-}
-
-fn opt_i16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<i16>> {
-    match t.get(key) {
-        None => Ok(None),
-        Some(TomlValue::Int(v)) => i16::try_from(*v)
-            .map(Some)
-            .map_err(|_| Error::new(format!("key '{key}' value {v} out of i16 range"))),
-        Some(_) => Err(Error::new(format!("key '{key}' must be an integer"))),
-    }
-}
-
 fn req_u32(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<u32> {
     match t.get(key) {
         Some(TomlValue::Int(v)) => u32::try_from(*v)
             .map_err(|_| Error::new(format!("key '{key}' value {v} out of u32 range"))),
         Some(_) => Err(Error::new(format!("key '{key}' must be an integer"))),
         None => Err(Error::new(format!("missing required u32 key '{key}'"))),
-    }
-}
-
-fn opt_i32(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<i32>> {
-    match t.get(key) {
-        None => Ok(None),
-        Some(TomlValue::Int(v)) => i32::try_from(*v)
-            .map(Some)
-            .map_err(|_| Error::new(format!("key '{key}' value {v} out of i32 range"))),
-        Some(_) => Err(Error::new(format!("key '{key}' must be an integer"))),
-    }
-}
-
-fn opt_bool(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<bool>> {
-    match t.get(key) {
-        None => Ok(None),
-        Some(TomlValue::Bool(b)) => Ok(Some(*b)),
-        Some(_) => Err(Error::new(format!("key '{key}' must be a boolean"))),
     }
 }
 

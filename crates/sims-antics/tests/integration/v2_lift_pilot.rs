@@ -1,5 +1,6 @@
 //! Synthetic round trips for additional v2 lift spellings and resource labels.
 
+use crate::v2_helpers::compile_iff;
 use sims_antics::v2::lint_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
@@ -8,12 +9,6 @@ use sims_antics::{IffEquivOptions, IffVerdict, check_iff_equivalent, compile_v2_
 use sims_formats::iff::{ChunkData, Iff};
 use std::collections::BTreeMap;
 use std::process::Command;
-
-fn compile(source: &str) -> Iff {
-    let object = compile_v2_source("pilot.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
 
 fn with_chunks(iff: &Iff, extra: Vec<ChunkData>) -> Iff {
     let mut chunks: Vec<_> = iff
@@ -44,13 +39,13 @@ fn round_trip(iff: &Iff, options: &DecompileV2Options) -> String {
         report.trees,
         report.source
     );
-    compile(&report.source);
+    compile_iff(&report.source);
     report.source
 }
 
 #[test]
 fn lifts_dialog_action_label_destroy_and_animation() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Kiosk" {
     guid: 0x7E00_00A0;
     #[bhav(id = 4300)]
@@ -91,7 +86,7 @@ fn lifts_dialog_action_label_destroy_and_animation() {
 
 #[test]
 fn lifts_stack_sprite_flags() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Tiles" {
     guid: 0x7E00_00A1;
     #[bhav(id = 4300)]
@@ -114,7 +109,7 @@ fn lifts_stack_sprite_flags() {
 
 #[test]
 fn lifts_literal_private_calls_and_names_library_calls() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"extern mod services {
     #[id(305)] fn choose(a: i16, b: i16) -> bool;
     #[id(306)] fn older() -> bool;
@@ -167,7 +162,7 @@ object "Fable Calculator" {
 
 #[test]
 fn bcon_and_sound_identifiers_follow_resource_labels() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Ringer" {
     guid: 0x7E00_00A3;
     #[bcon(id = 4100, label = "Dial")]
@@ -230,7 +225,7 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
 
 #[test]
 fn checks_each_definition_and_lists_shared_interactions_once() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Dial" {
     guid: 0x7E00_00A4;
     price: 12;
@@ -244,7 +239,7 @@ fn checks_each_definition_and_lists_shared_interactions_once() {
     let source = round_trip(&iff, &DecompileV2Options::default());
     assert_eq!(source.matches("Turn Dial").count(), 1, "{source}");
     assert!(source.contains("variant \"Fable Dial Plus\""), "{source}");
-    let again = compile(&source);
+    let again = compile_iff(&source);
     let objds = |iff: &Iff| -> BTreeMap<u16, Vec<u8>> {
         iff.chunks
             .iter()
@@ -281,7 +276,7 @@ fn checks_each_definition_and_lists_shared_interactions_once() {
 
 #[test]
 fn cli_uses_explicit_global_labels() {
-    let library_object = compile(
+    let library_object = compile_iff(
         r#"object "Fable Aux" {
     guid: 0x7E00_00A6;
     #[bhav(id = 4300, label = "Dial - Adjust")]
@@ -297,7 +292,7 @@ fn cli_uses_explicit_global_labels() {
         data: library_object.data(behavior).to_vec(),
     }])
     .expect("write global IFF");
-    let caller = compile(
+    let caller = compile_iff(
         r#"extern mod aux { #[id(305)] fn use_dial() -> bool; }
 object "Fable Remote" {
     guid: 0x7E00_00A7;
@@ -350,7 +345,7 @@ fn trees_showing_text_prove_through_lifted_strings() {
         temp[0] = 1;
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for line in [
         "#[strings(id = 301, label = \"Dialog prim string set\")]",
@@ -367,7 +362,7 @@ fn trees_showing_text_prove_through_lifted_strings() {
     // A table v2 cannot spell (a control character) is not written: the tree that shows
     // it cannot prove.
     let iff = with_data(
-        &compile(source),
+        &compile_iff(source),
         (*b"STR#", 431),
         vec![
             0xFF, 0xFF, 2, 0, b'R', b'e', b'a', b'd', 0, b'W', 0x01, b'v', b'e', 0,
@@ -444,13 +439,13 @@ fn tables_the_vm_reads_another_way_are_not_written() {
     // US English entries in two runs: the loader puts the later run first, so the
     // dialog's first string is not the first US English entry.
     let interleaved = with_data(
-        &compile(source),
+        &compile_iff(source),
         (*b"STR#", 301),
         table(&[(1, "Alpha"), (2, "Alphe"), (1, "Beta")]),
     );
     // A second, deleted chunk of the ID.
     let deleted = with_chunks(
-        &compile(source),
+        &compile_iff(source),
         vec![ChunkData {
             tag: *b"STR#",
             id: 301,
@@ -515,7 +510,7 @@ fn retagged(iff: &Iff, from: ([u8; 4], u16), to: [u8; 4]) -> Iff {
 
 #[test]
 fn fallback_text_tables_and_tableless_dialogs() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Board" {
     guid: 0x7E00_00A5;
     #[strings(id = 301, label = "Dialog prim string set")]
@@ -565,7 +560,7 @@ fn fallback_text_tables_and_tableless_dialogs() {
 
 #[test]
 fn zero_node_trees_lift_as_frame_empty() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Empty" {
     guid: 0x7E00_00B0;
     #[bhav(id = 4300, label = "start fire", args = 4, empty)]
@@ -583,7 +578,7 @@ fn zero_node_trees_lift_as_frame_empty() {
 
 #[test]
 fn lifts_suit_burn_and_look_primitives() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Costume Stand" {
     guid: 0x7E00_00B0;
     #[bhav(id = 4300)]
@@ -611,7 +606,7 @@ fn lifts_suit_burn_and_look_primitives() {
 
 #[test]
 fn lifts_literal_drop_slots_and_supported_routing_modes() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Parcel Rack" {
     guid: 0x7E00_00B1;
     #[bhav(id = 4300, args = 1)]
@@ -639,7 +634,7 @@ fn lifts_literal_drop_slots_and_supported_routing_modes() {
 
 #[test]
 fn lifts_location_local_and_generic_calls() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Survey Kit" {
     guid: 0x7E00_00B2;
     #[bhav(id = 4300, locals = 2)]
@@ -679,7 +674,7 @@ fn lifts_location_local_and_generic_calls() {
 
 #[test]
 fn lifts_relationship_locals_and_other_value_operands() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Matchbook" {
     guid: 0x7E00_00B3;
     #[bhav(id = 4300, args = 1, locals = 2)]
@@ -725,7 +720,7 @@ fn lifts_relationship_locals_and_other_value_operands() {
 
 #[test]
 fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Bell Cabinet" {
     guid: 0x7E00_00B4;
     const trill: Sound = Sound::preset("ui_click", "Fable-Trill", 6);
@@ -755,7 +750,7 @@ fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
 
 #[test]
 fn lifts_job_data_with_the_staged_career_and_level() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Ledger" {
     guid: 0x7E00_00B5;
     #[bhav(id = 4300)]
@@ -777,7 +772,7 @@ fn lifts_job_data_with_the_staged_career_and_level() {
 
 #[test]
 fn lifts_distance_with_and_without_a_stack_object_move() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Range Meter" {
     guid: 0x7E00_00B6;
     #[bhav(id = 4300)]
@@ -809,7 +804,7 @@ fn lifts_distance_with_and_without_a_stack_object_move() {
 
 #[test]
 fn lifts_sim_attributes_data_container_and_personality() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Profile Card" {
     guid: 0x7E00_00B7;
     #[bhav(id = 4300)]
@@ -839,7 +834,7 @@ fn lifts_sim_attributes_data_container_and_personality() {
 
 #[test]
 fn lifts_handle_flags_and_preserves_numeric_flag_operations() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Switchboard" {
     guid: 0x7E00_00B8;
     #[bhav(id = 4300)]
@@ -869,7 +864,7 @@ fn lifts_handle_flags_and_preserves_numeric_flag_operations() {
 
 #[test]
 fn comparisons_returned_whole_lift_as_return() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Gauge" {
     guid: 0x7E00_00B1;
     #[slot(2)] state level: i16;
@@ -930,7 +925,7 @@ fn redundant_bool_return_suggestions_prove_equivalent() {
 
 #[test]
 fn an_empty_string_table_lifts_empty() {
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Sign" {
     guid: 0x7E00_00B3;
     #[strings(id = 431, label = "Empty")]
@@ -966,7 +961,7 @@ fn picker_dialogs_read_no_strings() {
     }
     // Not plain: a second, deleted chunk of the ID.
     let iff = with_chunks(
-        &compile(source),
+        &compile_iff(source),
         vec![ChunkData {
             tag: *b"STR#",
             id: 301,
@@ -985,7 +980,7 @@ fn picker_dialogs_read_no_strings() {
 #[test]
 fn a_lifecycle_tree_written_plain_says_so() {
     // An empty tree as the object's main: no `main` block holds it.
-    let iff = compile(
+    let iff = compile_iff(
         r#"object "Fable Plinth" {
     guid: 0x7E00_00B5;
     #[bhav(id = 4300, label = "Rest", empty)]

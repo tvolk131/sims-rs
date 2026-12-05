@@ -4,25 +4,19 @@
 //! number is written (not only read) as `local[N]`. Every object is synthetic (GUIDs in the
 //! clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_bytes;
 use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, lint_v2_source,
+    DecompileV2Options, DecompileV2Report, TreeCheck, TreeStyle, decompile_iff_to_v2_report,
+    lint_v2_source,
 };
 use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Vec<u8> {
-    compile_v2_source("finale.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"))
-        .iff_bytes
-}
 
 fn lift(source: &str, behavioral: bool) -> DecompileV2Report {
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
     };
-    let iff = Iff::parse(build(source)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled, "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
@@ -53,7 +47,7 @@ fn unreachable_nodes_go_back_as_a_dead_nodes_footer() {
     assert_eq!(tree.style, TreeStyle::Idiomatic, "{lifted}");
     assert_eq!(tree.raw_statements, 0, "{lifted}");
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(lifted), build(source));
+    assert_eq!(compile_bytes(lifted), compile_bytes(source));
     // A behavioral proof does not need the original's nodes; whatever it writes is proven.
     let behavioral = lift(source, true);
     let tree = behavioral
@@ -79,10 +73,10 @@ fn identical_arms_keep_their_nodes_with_keep_layout() {
     assert!(!lifted.contains("raw {"), "{lifted}");
     let tree = report.trees.iter().find(|t| t.id == 4200).expect("tree");
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(lifted), build(source));
+    assert_eq!(compile_bytes(lifted), compile_bytes(source));
     assert_ne!(
-        build(lifted),
-        build(&lifted.replace(", keep_layout", "")),
+        compile_bytes(lifted),
+        compile_bytes(&lifted.replace(", keep_layout", "")),
         "{lifted}"
     );
 }
@@ -138,7 +132,7 @@ fn a_local_left_by_number_is_written_as_local_n() {
     let tree = report.trees.iter().find(|t| t.id == 4200).expect("tree");
     assert_eq!(tree.raw_statements, 1, "{}", report.source);
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
 
 #[test]
@@ -167,7 +161,7 @@ fn every_tree_a_failed_read_build_blames_keeps_its_reads_raw() {
             report.source
         );
     }
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
 
 #[test]
@@ -192,7 +186,7 @@ fn a_write_that_builds_other_bytes_costs_the_tree_no_reads() {
         report.source
     );
     assert!(!t.contains("local[0] = 5;"), "{}", report.source);
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
 
 #[test]
@@ -215,7 +209,7 @@ fn an_inherit_tree_measures_from_me() {
     );
     let tree = report.trees.iter().find(|t| t.id == 4301).expect("tree");
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(&report.source), build(source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(source));
 }
 
 #[test]
@@ -243,7 +237,7 @@ fn a_handle_local_is_an_is_type_receiver() {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
     }
     assert!(!t.contains("raw {"), "{}", report.source);
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
 
 #[test]
@@ -282,7 +276,7 @@ fn a_raw_local_store_the_locals_pass_left_is_written_native() {
     let tree = report.trees.iter().find(|t| t.id == 4200).expect("tree");
     assert_eq!(tree.raw_statements, 2, "{}", report.source);
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(&report.source), build(&source));
+    assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
 
 #[test]
@@ -294,7 +288,7 @@ fn an_unchecked_lift_keeps_no_guid_constant_for_a_raw_step() {
         validate: false,
         ..DecompileV2Options::default()
     };
-    let iff = Iff::parse(build(source)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(!report.source.contains("const GUID_"), "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
@@ -320,7 +314,7 @@ fn a_tree_needing_keep_layout_and_dead_nodes_gets_both() {
     let tree = report.trees.iter().find(|t| t.id == 4200).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{lifted}");
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(lifted), build(source));
+    assert_eq!(compile_bytes(lifted), compile_bytes(source));
 }
 
 #[test]
@@ -336,5 +330,5 @@ fn a_framed_lifecycle_tree_takes_keep_layout() {
     let tree = report.trees.iter().find(|t| t.id == 4200).expect("tree");
     assert_eq!(tree.style, TreeStyle::Idiomatic, "{lifted}");
     assert!(matches!(tree.check, TreeCheck::Identical), "{tree:?}");
-    assert_eq!(build(lifted), build(source));
+    assert_eq!(compile_bytes(lifted), compile_bytes(source));
 }

@@ -3,19 +3,8 @@
 //!
 //! Every object, identifier and GUID (`0x7E26_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, try_compile};
 use sims_antics::v2::lint::lint_v2_source;
-use sims_antics::v2::{PackResolverConfig, compile_v2_source};
-
-fn try_compile(src: &str) -> Result<Vec<u8>, String> {
-    compile_v2_source("v2_26.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .map_err(|e| e.to_string())
-}
-
-fn compile(src: &str) -> Vec<u8> {
-    try_compile(src)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
 
 /// An object with `members` in it.
 fn object(members: &str) -> String {
@@ -89,7 +78,7 @@ fn every_write_of_the_saved_word_clears_the_saved_self() {
         // A nested body that saves `self` again keeps the fact it already had.
         "if self.n != 0 { saved = self; }",
     ] {
-        compile(&restore_after(slot, write));
+        compile_bytes(&restore_after(slot, write));
     }
 }
 
@@ -122,7 +111,7 @@ fn tuning(before: &str, head: &str, meta: &str) -> String {
 fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
     let object = "object \"Synth Tuning\"";
     let plain = tuning("", object, "");
-    compile(&plain);
+    compile_bytes(&plain);
     assert_eq!(
         unread_entries(&plain),
         ["BCON entry `high` of table 4097 is never read"]
@@ -130,7 +119,7 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
     // An `extern` block of the library's trees already turns the check off (any extern tree
     // may read the tables); the link does without one.
     let linked = tuning("", object, "    semi_global: \"SynthGlobals\";\n");
-    compile(&linked);
+    compile_bytes(&linked);
     assert_eq!(unread_entries(&linked), Vec::<String>::new());
     // Through a template of the same file.
     let derived = tuning(
@@ -138,7 +127,7 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
         &format!("{object} from SynthBase"),
         "",
     );
-    compile(&derived);
+    compile_bytes(&derived);
     assert_eq!(unread_entries(&derived), Vec::<String>::new());
     // Through a template another module declares (the lint sees one file: the template's
     // link is unknown, so assumed).
@@ -154,7 +143,7 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
         &format!("{object} from SynthBase"),
         "",
     );
-    compile(&unlinked);
+    compile_bytes(&unlinked);
     assert_eq!(
         unread_entries(&unlinked),
         ["BCON entry `high` of table 4097 is never read"]
@@ -167,7 +156,7 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
         ["BCON entry `e1` of table 4097 is never read"]
     );
     assert_eq!(unread_entries(&quiet), Vec::<String>::new());
-    assert_eq!(compile(&quiet), compile(&named));
+    assert_eq!(compile_bytes(&quiet), compile_bytes(&named));
 }
 
 // ---- SLOT versions 0 to 3 ----

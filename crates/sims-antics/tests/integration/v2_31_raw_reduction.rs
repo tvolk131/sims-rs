@@ -5,18 +5,10 @@
 //!
 //! Every object, identifier and GUID (`0x7E31_xxxx`) here is synthetic.
 
+use crate::v2_helpers::compile_bytes;
 use sims_antics::v2::lint::lint_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, compile_v2_source,
-    decompile_iff_to_v2_report,
-};
+use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_31.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
 
 /// An object whose Sim tree 4300 runs `body`.
 fn object(body: &str) -> String {
@@ -33,7 +25,7 @@ fn lifts_to(src: &str, want: &[&str], not: &[&str]) {
 
 /// [`lifts_to`] in the listed modes (`true` is behavioral).
 fn lifts_in(src: &str, modes: &[bool], want: &[&str], not: &[&str]) {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     for &behavioral in modes {
         let options = DecompileV2Options {
             behavioral,
@@ -58,7 +50,7 @@ fn lifts_in(src: &str, modes: &[bool], want: &[&str], not: &[&str]) {
             assert!(!lifted.contains(n), "unexpected {n:?}:\n{lifted}");
         }
         assert!(!lifted.contains("raw {"), "{lifted}");
-        compile(lifted);
+        compile_bytes(lifted);
         let lints = lint_v2_source(lifted, "lifted.antics").expect("lint");
         let lints = crate::common::without_advisory(lints);
         assert!(lints.is_empty(), "{lints:?}\n{lifted}");
@@ -122,10 +114,10 @@ fn a_sim_tree_that_keeps_the_cursor_stops_its_objects_sounds() {
 /// back to the object, so it is not the one node the `stack_obj` spelling builds.
 #[test]
 fn the_empty_spelling_after_a_cursor_move_is_the_object_not_the_cursor() {
-    let to_self = compile(&object(
+    let to_self = compile_bytes(&object(
         "        SetToNext::part().step(&mut stack_obj);\n        stop_all_sounds();",
     ));
-    let to_cursor = compile(&object(
+    let to_cursor = compile_bytes(&object(
         "        SetToNext::part().step(&mut stack_obj);\n        stack_obj.stop_all_sounds();",
     ));
     assert!(to_self.len() > to_cursor.len());

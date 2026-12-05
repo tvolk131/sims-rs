@@ -8,6 +8,7 @@
 //!
 //! Every tree, object name, GUID, and string here is synthetic.
 
+use crate::equiv_helpers::expr;
 use sims_antics::ir::BhavChunk;
 use sims_antics::v2::{
     DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck,
@@ -40,21 +41,6 @@ const SET: u8 = 5;
 const FLAG_CLEAR: u8 = 10;
 const INC_LT: u8 = 11;
 const DEC_GT: u8 = 17;
-
-fn expr(lhs: (u8, i16), op: u8, rhs: (u8, i16), on_true: u8, on_false: u8) -> Instruction {
-    let mut operands = [0u8; 8];
-    operands[0..2].copy_from_slice(&lhs.1.to_le_bytes());
-    operands[2..4].copy_from_slice(&rhs.1.to_le_bytes());
-    operands[5] = op;
-    operands[6] = lhs.0;
-    operands[7] = rhs.0;
-    Instruction {
-        opcode: 2,
-        on_true,
-        on_false,
-        operands,
-    }
-}
 
 fn tree(id: u16, args: u8, locals: u16, instructions: Vec<Instruction>) -> BhavChunk {
     BhavChunk {

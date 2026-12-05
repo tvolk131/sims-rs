@@ -7,20 +7,15 @@
 //!
 //! Every object, identifier, string and GUID (`0x7E19_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, of_rule};
 use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
 use sims_antics::v2::lint::{
-    Applicability, LINT_RULES, LintDiagnostic, LintInput, PREFER_STD_RNG, PREFER_STD_SIM,
-    PREFER_STD_TIME, apply_fix_plan, fix_v2_input, lint_v2_behavioral_idioms, lint_v2_source,
+    Applicability, LINT_RULES, LintInput, PREFER_STD_RNG, PREFER_STD_SIM, PREFER_STD_TIME,
+    apply_fix_plan, fix_v2_input, lint_v2_behavioral_idioms, lint_v2_source,
 };
-use sims_antics::v2::{PackResolverConfig, compile_v2_source, expand_v2_source_to_objects};
+use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects};
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_19.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-        .iff_bytes
-}
 
 fn air(src: &str) -> String {
     expand_v2_source_to_objects("v2_19.antics", src, &PackResolverConfig::default())
@@ -52,10 +47,6 @@ fn input(name: &str, source: &str) -> LintInput {
     }
 }
 
-fn of_rule<'a>(diags: &'a [LintDiagnostic], rule: &str) -> Vec<&'a LintDiagnostic> {
-    diags.iter().filter(|d| d.rule == rule).collect()
-}
-
 #[test]
 fn std_sim_predicates_build_the_compare_they_name() {
     let cases = [
@@ -77,8 +68,8 @@ fn std_sim_predicates_build_the_compare_they_name() {
         let with = object("use std::sim::*;\n\n", &sim_tree(helper));
         let without = object("", &sim_tree(inline));
         assert_eq!(
-            compile(&with),
-            compile(&without),
+            compile_bytes(&with),
+            compile_bytes(&without),
             "`{helper}` must build the bytes of `{inline}`"
         );
     }
@@ -91,7 +82,7 @@ fn std_sim_predicates_build_the_compare_they_name() {
         "use std::flags::ObjectFlags;\n\n",
         &sim_tree("stack_obj.flags.contains(ObjectFlags::Hidden)"),
     );
-    assert_eq!(compile(&with), compile(&without));
+    assert_eq!(compile_bytes(&with), compile_bytes(&without));
 }
 
 #[test]
@@ -111,8 +102,8 @@ fn std_time_predicates_hours_and_sleeps() {
         let with = object("use std::time::*;\n\n", &sim_tree(helper));
         let without = object("", &sim_tree(inline));
         assert_eq!(
-            compile(&with),
-            compile(&without),
+            compile_bytes(&with),
+            compile_bytes(&without),
             "`{helper}` must build the bytes of `{inline}`"
         );
     }
@@ -127,7 +118,7 @@ fn std_time_predicates_hours_and_sleeps() {
     assert!(text.contains("*= 1800"), "{text}");
     // Two sleeps in `nap`, one in the generated `Main` loop.
     assert_eq!(text.matches("idle(").count(), 3, "{text}");
-    let _ = compile(&sleeps);
+    let _ = compile_bytes(&sleeps);
 }
 
 #[test]
@@ -136,7 +127,7 @@ fn std_rel_and_rng_helpers_compile_to_their_primitives() {
         "use std::rel::*;\n\n",
         "    #[bhav(id = 4300)]\n    fn rel(&mut self, sim: Sim) -> bool {\n        adjust_mutual(5);\n        adjust_mutual_lifetime(-2);\n        self.n = daily() + lifetime() + daily_to_me() + lifetime_to_me();\n        if is_friend(50) {\n            self.m = 1;\n        }\n        return true;\n    }",
     );
-    let _ = compile(&rel);
+    let _ = compile_bytes(&rel);
     let text = air(&rel);
     // Each read and write is one Relationship node: 2 + 2 + 2 + 2 adjust, 4 reads, 2 tests.
     assert_eq!(text.matches("relationship(").count(), 14, "{text}");
@@ -145,7 +136,7 @@ fn std_rel_and_rng_helpers_compile_to_their_primitives() {
         "use std::rng::*;\n\n",
         "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        self.n = next(6);\n        self.m = range(2, 5) + jitter(10, 3);\n        if one_in(4) || coin_flip() {\n            self.n = 0;\n        }\n    }",
     );
-    let _ = compile(&rng);
+    let _ = compile_bytes(&rng);
     let text = air(&rng);
     assert_eq!(text.matches("random(").count(), 5, "{text}");
 
@@ -159,7 +150,7 @@ fn std_rel_and_rng_helpers_compile_to_their_primitives() {
         "",
         "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            self.n = 1;\n        }\n    }",
     );
-    assert_eq!(compile(&with), compile(&without));
+    assert_eq!(compile_bytes(&with), compile_bytes(&without));
 }
 
 #[test]
@@ -202,7 +193,11 @@ fn prefer_std_sim_and_time_fix_merge_imports_and_keep_bytes() {
     ] {
         assert!(out.contains(call), "missing `{call}`:\n{out}");
     }
-    assert_eq!(compile(&src), compile(out), "the fixes keep the bytes");
+    assert_eq!(
+        compile_bytes(&src),
+        compile_bytes(out),
+        "the fixes keep the bytes"
+    );
     // Idempotent: nothing left to fix.
     let again = fix_v2_input(&input("idioms.antics", out)).expect("fix again");
     assert!(!again.changed, "{}", again.fixed_source);
@@ -262,7 +257,7 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
         "",
         "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let a: i16;\n        random(&mut a, 3);\n        if a == 0 {\n            self.n = 1;\n        }\n        let b: i16;\n        random(&mut b, 2);\n        if !(b == 0) {\n            self.n = 2;\n        }\n        let c: i16;\n        random(&mut c, 100);\n        if c < 40 {\n            self.n = 3;\n        }\n        let d: i16;\n        random(&mut d, 5);\n        if d != 0 {\n            self.n = 4;\n        }\n    }",
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     // Plain `lint` never reports it: the rewrite builds other bytes.
     let plain = lint_v2_source(&src, "rng.antics").expect("lint");
     assert!(of_rule(&plain, PREFER_STD_RNG).is_empty(), "{plain:#?}");
@@ -296,7 +291,7 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
         "the draws and their `let`s go:\n{out}"
     );
     assert!(!out.contains("let a: i16;"), "{out}");
-    let _ = compile(out);
+    let _ = compile_bytes(out);
     assert!(
         lint_v2_behavioral_idioms(out, "rng.antics")
             .expect("idioms again")
@@ -310,7 +305,7 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
         "",
         "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let a: i16;\n        random(&mut a, 3);\n        if a == 0 {\n            self.n = 2;\n        }\n        self.m = a;\n        #[slot(3)] let s: i16;\n        random(&mut s, 3);\n        if s == 0 {\n            self.n = 3;\n        }\n        let b: i16;\n        random(&mut b, 3);\n        self.m = 1;\n        if b == 0 {\n            self.n = 4;\n        }\n    }",
     );
-    let _ = compile(&kept);
+    let _ = compile_bytes(&kept);
     let found = lint_v2_behavioral_idioms(&kept, "kept.antics").expect("idioms");
     assert!(of_rule(&found, PREFER_STD_RNG).is_empty(), "{found:#?}");
 }
@@ -347,7 +342,7 @@ fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
     }
 }
 "#;
-    let iff = Iff::parse(compile(src)).expect("parse iff");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse iff");
     for behavioral in [false, true] {
         let report = decompile_iff_to_v2_report(
             &iff,
@@ -430,7 +425,7 @@ object "Synth State Clash" {
     let probe = tree_air(&text, 4300);
     // Only `self.age == 3` reads a state.
     assert_eq!(probe.matches("attr[").count(), 1, "{probe}");
-    let _ = compile(src);
+    let _ = compile_bytes(src);
     // Without a clashing state, too.
     let plain = object(
         "use std::sim::{is_child, is_hidden, is_person};\n\n",
@@ -438,7 +433,7 @@ object "Synth State Clash" {
     );
     let text = air(&plain);
     assert!(!tree_air(&text, 4300).contains("attr["), "{text}");
-    let _ = compile(&plain);
+    let _ = compile_bytes(&plain);
 
     // On a Sim handle, the words a Sim does not name (`kind`, `object_type`) read through a
     // copy of the handle, as before, and a user helper of the same shape still builds.
@@ -446,7 +441,7 @@ object "Synth State Clash" {
         "use std::sim::*;\n\n",
         "    fn def(who: Object) -> i16 {\n        return who.object_type;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        self.n = def(sim) + def(stack_obj);\n        return is_person(sim) || is_pet(sim) || is_hidden(sim) || is_resident(sim);\n    }",
     );
-    let _ = compile(&sims);
+    let _ = compile_bytes(&sims);
 }
 
 #[test]
@@ -460,14 +455,14 @@ fn std_rel_is_friend_reads_without_making_rows() {
     // Two fail-if-missing reads (flag 1), `me`'s direction first.
     assert_eq!(probe.matches("relationship(").count(), 2, "{probe}");
     assert_eq!(probe.matches("flags: 1").count(), 2, "{probe}");
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
 }
 
 #[test]
 fn prefer_std_rng_needs_a_dead_draw_and_an_unshadowed_helper() {
     let offered = |members: &str, uses: &str| {
         let src = object(uses, members);
-        let _ = compile(&src);
+        let _ = compile_bytes(&src);
         of_rule(
             &lint_v2_behavioral_idioms(&src, "rng.antics").expect("idioms"),
             PREFER_STD_RNG,
@@ -528,7 +523,7 @@ fn std_imports_keep_their_order() {
         "use std::time::is_night as min;\nuse std::math::*;\n\n",
         "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        self.m = max(1, 2);\n        return sim.age < 18 && min();\n    }",
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     let fixed = fix_v2_input(&input("order.antics", &src)).expect("fix");
     let out = &fixed.fixed_source;
     assert!(out.contains("is_child(sim) && min()"), "{out}");
@@ -538,7 +533,7 @@ fn std_imports_keep_their_order() {
         ),
         "{out}"
     );
-    assert_eq!(compile(&src), compile(out));
+    assert_eq!(compile_bytes(&src), compile_bytes(out));
 }
 
 #[test]
@@ -577,5 +572,5 @@ fn user_object_helpers_resolve_their_names_as_before() {
 "#;
     let text = air(src);
     assert!(!tree_air(&text, 4300).contains("person[58]"), "{text}");
-    let _ = compile(src);
+    let _ = compile_bytes(src);
 }

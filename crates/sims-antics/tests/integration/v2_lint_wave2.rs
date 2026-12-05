@@ -5,9 +5,8 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). Each item has
 //! positive and negative cases. See `docs/decisions/20261125-antics-v2-lint-wave2.md`.
 
-use sims_antics::v2::lint::{
-    LINT_RULES, LintDiagnostic, LintInput, Severity, lint_v2_source, lint_v2_sources,
-};
+use crate::v2_helpers::{line_of, lint, none, of, one};
+use sims_antics::v2::lint::{LINT_RULES, LintInput, Severity, lint_v2_sources};
 
 /// Wraps object members in a synthetic object.
 fn obj(members: &str) -> String {
@@ -33,35 +32,6 @@ fn sim_tree(body: &str) -> String {
     ))
 }
 
-fn lint(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(source)
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
 /// No finding at all.
 fn clean(source: &str) {
     let found = lint(source);
@@ -70,15 +40,6 @@ fn clean(source: &str) {
         found.is_empty(),
         "unexpected findings in\n{source}\n{found:#?}"
     );
-}
-
-/// The 1-based line of the first line of `source` containing `needle`.
-fn line_of(source: &str, needle: &str) -> usize {
-    source
-        .lines()
-        .position(|l| l.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-        + 1
 }
 
 /// Whether `check` compiles `source`.

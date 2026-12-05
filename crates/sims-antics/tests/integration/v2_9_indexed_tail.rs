@@ -2,6 +2,7 @@
 //! without the `return true;` node v2 adds after a body that may fall off its end. All sources
 //! and names are synthetic. See `docs/decisions/20261130-antics-indexed-tail-and-label-lint.md`.
 
+use crate::v2_helpers::expect_err;
 use sims_antics::compile_v2_source;
 use sims_antics::v2::PackResolverConfig;
 use std::path::{Path, PathBuf};
@@ -44,15 +45,6 @@ fn tree_air(src: &str, id: u16) -> String {
         .unwrap_or_else(|| panic!("no tree {id} in\n{all}"));
     let body = &all[start..];
     body[..body.find("\n}").map_or(body.len(), |e| e + 2)].to_owned()
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v29k.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
 }
 
 /// A three-node indexed tree, each node storing its own number plus one into `n`, with

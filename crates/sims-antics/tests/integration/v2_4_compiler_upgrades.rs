@@ -3,45 +3,12 @@
 //! library-tagged `extern "Lib" mod` blocks, and `std::globals` frames consulted by every
 //! object. All sources and library names are synthetic.
 
+use crate::v2_helpers::{air, compile_object, expect_err, tree_lines};
+use sims_antics::CompiledObject;
 use sims_antics::ir::IFF_CONVERTED_FLAG;
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
-use sims_antics::{CompiledObject, PackResolverConfig, compile_v2_source};
 use sims_formats::execution::global_link;
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("v24.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v24.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
-fn air(src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects("v24.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-        .remove(0)
-        .air_source
-}
-
-/// The `.air` lines of tree `name` (header included), trimmed.
-fn tree_lines(air: &str, name: &str) -> Vec<String> {
-    let at = air
-        .find(&format!("\"{name}\""))
-        .unwrap_or_else(|| panic!("tree {name} in .air:\n{air}"));
-    let start = air[..at].rfind('\n').map_or(0, |i| i + 1);
-    air[start..]
-        .lines()
-        .take_while(|l| *l != "}")
-        .map(|l| l.trim().to_owned())
-        .collect()
-}
 
 /// A synthetic object: `head` (meta fields), `items` as members, then a Sim tree `t` (id 4200)
 /// with `attrs` added to its `#[bhav(..)]` and `body`.
@@ -72,7 +39,7 @@ fn obj(head: &str, items: &str, attrs: &str, body: &str) -> String {
 fn same_iff(case: &str, uses: &str, attrs: &str, a: &str, b: &str) {
     let sa = format!("{uses}\n{}", obj("", "", attrs, a));
     let sb = format!("{uses}\n{}", obj("", "", attrs, b));
-    let (ca, cb) = (compile(&sa), compile(&sb));
+    let (ca, cb) = (compile_object(&sa), compile_object(&sb));
     assert!(
         ca.iff_bytes == cb.iff_bytes,
         "{case}: .iff bytes differ\n--- a\n{:#?}\n--- b\n{:#?}",
@@ -205,7 +172,7 @@ mod option_alias {
                  sim.person[28] -= k;",
             )
         );
-        assert_eq!(compile(&src).behaviors[&4200].locals, 0);
+        assert_eq!(compile_object(&src).behaviors[&4200].locals, 0);
     }
 
     #[test]
@@ -310,7 +277,7 @@ mod option_alias_observability {
     #[test]
     fn an_indexed_tree_keeps_its_copy() {
         // A kind-4 tree is entered at a numbered node: dropping the copy would move them.
-        let c = compile(&object(&format!(
+        let c = compile_object(&object(&format!(
             "    #[bhav(id = 4200, kind = 4)] fn a(&mut self, entry: i16) -> bool {{ {BODY} return true; }}\n    #[bhav(id = 4201, kind = 4)] fn b(&mut self, entry: i16) -> bool {{ {MANUAL} return true; }}"
         )));
         assert_eq!(nodes(&c, 4200), nodes(&c, 4201));
@@ -319,7 +286,7 @@ mod option_alias_observability {
     #[test]
     fn a_bottom_frame_keeps_its_only_word() {
         // Create Object writes word 0 of a new object's bottom frame.
-        let c = compile(&object(&format!(
+        let c = compile_object(&object(&format!(
             "    impl Object {{ fn run(&mut self) -> bool {{ {BODY} return true; }} }}"
         )));
         let main = c
@@ -338,8 +305,8 @@ mod option_alias_observability {
                 "    impl Object {{ fn run(&mut self) {{ self.seed(7); self.produce(1); self.observe(1); }} }}\n    #[bhav(id = 4200)] fn produce(&mut self, x: i16) -> bool {{ {produce} return true; }}\n    #[bhav(id = 4201, locals = 1)] fn observe(&mut self, x: i16) {{ temp[7] = local[0]; }}\n    #[bhav(id = 4202, locals = 1)] fn seed(&mut self, x: i16) {{ raw {{ local[0] := param[0]; }} }}"
             )
         };
-        let a = compile(&object(&members(BODY)));
-        let b = compile(&object(&members(MANUAL)));
+        let a = compile_object(&object(&members(BODY)));
+        let b = compile_object(&object(&members(MANUAL)));
         assert_eq!(nodes(&a, 4200), nodes(&b, 4200));
         assert_eq!(nodes(&a, 4200).1, 1);
     }
@@ -352,8 +319,8 @@ mod option_alias_observability {
                 "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) -> bool {{ {produce} return true; }}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ Dialog::ok(\"T\", \"Value: $Local:0\").show(); }}"
             )
         };
-        let a = compile(&object(&members(BODY)));
-        let b = compile(&object(&members(MANUAL)));
+        let a = compile_object(&object(&members(BODY)));
+        let b = compile_object(&object(&members(MANUAL)));
         assert_eq!(nodes(&a, 4200), nodes(&b, 4200));
         assert_eq!(nodes(&a, 4200).1, 1);
     }
@@ -376,10 +343,10 @@ object "V2.4 Probe" {{
 "#
             )
         };
-        let a = compile(&src(
+        let a = compile_object(&src(
             "let Some(k) = probe::pick(1) else { return true; }; self.m = k; self.n = k;",
         ));
-        let b = compile(&src(
+        let b = compile_object(&src(
             "if !probe::pick(1) { return true; } let k = temp[0]; self.m = k; self.n = k;",
         ));
         assert_eq!(nodes(&a, 4200), nodes(&b, 4200));
@@ -401,18 +368,18 @@ mod semi_global {
     #[test]
     fn the_link_is_a_glob_chunk() {
         let src = obj("semi_global: \"Probe Globals_2\";", "", "", "");
-        let (id, flags, data) = glob(&compile(&src)).expect("GLOB chunk");
+        let (id, flags, data) = glob(&compile_object(&src)).expect("GLOB chunk");
         assert_eq!((id, flags), (128, IFF_CONVERTED_FLAG));
         assert_eq!(data, b"Probe Globals_2\0");
         assert_eq!(
             global_link(&data).expect("reads"),
             Some("Probe Globals_2".to_owned())
         );
-        assert_eq!(glob(&compile(&obj("", "", "", ""))), None);
+        assert_eq!(glob(&compile_object(&obj("", "", "", ""))), None);
         // A name of 47 characters is the longest; a first character below '0' would read as a
         // length prefix.
         let long = "A".repeat(47);
-        let (_, _, data) = glob(&compile(&obj(
+        let (_, _, data) = glob(&compile_object(&obj(
             &format!("semi_global: \"{long}\";"),
             "",
             "",
@@ -473,15 +440,15 @@ mod semi_global {
         let linked = shared("semi_global: \"ProbeGlobals\";", "", "probe::narrow(1)?;");
         let header = tree_lines(&air(&linked), "t").remove(0);
         assert!(header.contains("narrow_callees: [8201]"), "{header}");
-        compile(&linked);
+        compile_object(&linked);
         // The engine matches the link ignoring case.
-        compile(&shared(
+        compile_object(&shared(
             "semi_global: \"PROBEGLOBALS\";",
             "",
             "probe::narrow(1)?;",
         ));
         // A raw inline call too.
-        compile(&shared(
+        compile_object(&shared(
             "semi_global: \"ProbeGlobals\";",
             "",
             "raw { call 8201(1, 0, 0, 0); }",
@@ -529,7 +496,7 @@ extern mod loose { #[id(8203)] fn n(a: i16) -> Result; }"#;
             )
         )
         .replace("8203", "8201");
-        compile(&src);
+        compile_object(&src);
     }
 
     #[test]
@@ -566,7 +533,7 @@ extern mod loose { #[id(8203)] fn n(a: i16) -> Result; }"#;
             ),
             "is declared for",
         );
-        compile(&shared(
+        compile_object(&shared(
             "semi_global: \"ProbeGlobals\";",
             "extern \"probeglobals\" mod probe { #[id(8201)] fn narrow(a: i16) -> Result; }",
             "probe::narrow(1)?;",
@@ -589,7 +556,7 @@ mod std_frames {
         );
         let header = tree_lines(&air(&src), "t").remove(0);
         assert!(header.contains("narrow_callees: [425]"), "{header}");
-        compile(&src);
+        compile_object(&src);
         // An ID it does not declare is still refused.
         let src = obj(
             "",

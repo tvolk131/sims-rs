@@ -5,18 +5,10 @@
 //! strict and in behavioral mode. Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx
 //! range).
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::{compile_iff, has, lacks};
 use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck,
-    decompile_iff_to_v2_report, lint_v2_source,
+    DecompileV2Options, DecompileV2Report, TreeCheck, decompile_iff_to_v2_report, lint_v2_source,
 };
-use sims_formats::iff::Iff;
-
-fn compile(source: &str) -> Iff {
-    let object = compile_v2_source("polish.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
 
 fn report(source: &str, behavioral: bool) -> DecompileV2Report {
     report_allowing(source, behavioral, &[])
@@ -28,9 +20,9 @@ fn report_allowing(source: &str, behavioral: bool, allowed: &[&str]) -> Decompil
         behavioral,
         ..DecompileV2Options::default()
     };
-    let report = decompile_iff_to_v2_report(&compile(source), &options).expect("lift");
+    let report = decompile_iff_to_v2_report(&compile_iff(source), &options).expect("lift");
     assert!(report.compiled);
-    compile(&report.source);
+    compile_iff(&report.source);
     let lints: Vec<_> = lint_v2_source(&report.source, "lifted.antics")
         .expect("lint")
         .into_iter()
@@ -58,18 +50,6 @@ fn lift(source: &str, behavioral: bool) -> String {
 
 fn lift_both(source: &str) -> [String; 2] {
     [lift(source, false), lift(source, true)]
-}
-
-fn has(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
-    }
-}
-
-fn lacks(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(!lifted.contains(s), "unexpected {s:?} in:\n{lifted}");
-    }
 }
 
 #[test]

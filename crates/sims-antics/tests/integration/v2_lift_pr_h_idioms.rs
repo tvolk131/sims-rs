@@ -2,21 +2,13 @@
 //! the error exit (`panic!()`), `#[slot]` lets, `const` branch specialization and `#[context(inherit)]`.
 //! Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report, lint_v2_source,
-};
+use crate::v2_helpers::{compile_iff, has};
+use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, lint_v2_source};
 use sims_formats::iff::{ChunkData, Iff};
-
-fn compile(source: &str) -> Iff {
-    let object = compile_v2_source("pr_h.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
 
 /// Lifts `source`'s object: every tree proven, the text compiles again and lints clean.
 fn lift(source: &str) -> (String, Vec<sims_antics::v2::DecompiledTree>) {
-    lift_iff(&compile(source))
+    lift_iff(&compile_iff(source))
 }
 
 fn lift_iff(iff: &Iff) -> (String, Vec<sims_antics::v2::DecompiledTree>) {
@@ -31,7 +23,7 @@ fn lift_iff(iff: &Iff) -> (String, Vec<sims_antics::v2::DecompiledTree>) {
         report.trees,
         report.source
     );
-    compile(&report.source);
+    compile_iff(&report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
     let lints = crate::common::without_advisory(lints);
     assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
@@ -57,12 +49,6 @@ fn relabel(iff: &Iff, id: u16, label: &str) -> Iff {
         })
         .collect();
     Iff::parse(sims_formats::iff::write(&chunks).expect("write IFF")).expect("parse IFF")
-}
-
-fn has(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
-    }
 }
 
 #[test]
@@ -253,7 +239,7 @@ fn argless_calls_between_sim_trees_name_the_sim() {
 fn report(iff: &Iff) -> sims_antics::v2::DecompileV2Report {
     let report = decompile_iff_to_v2_report(iff, &DecompileV2Options::default()).expect("lift");
     assert!(report.compiled);
-    compile(&report.source);
+    compile_iff(&report.source);
     report
 }
 
@@ -272,7 +258,7 @@ fn a_lifecycle_tree_the_compiler_would_rename_is_not_proven() {
     // written as a plain tree instead, the object's `main` entry would run a compiler-made
     // tree. The block keeps the entry and is left unproven.
     let iff = relabel(
-        &compile(
+        &compile_iff(
             r#"object "Fable Clock" {
     guid: 0x7E00_0127;
     impl Object {
@@ -315,7 +301,7 @@ fn labels_keep_quotes_spaces_and_western_letters() {
     fn a(&mut self) { temp[0] = 1; }
 }"#;
     for label in ["Caf\u{e9} \"Test\"", "Grill ", "   "] {
-        let (lifted, _) = lift_iff(&relabel(&compile(source), 4300, label));
+        let (lifted, _) = lift_iff(&relabel(&compile_iff(source), 4300, label));
         let written = label.replace('"', "\\\"");
         assert!(
             lifted.contains(&format!("label = \"{written}\"")),
@@ -324,7 +310,7 @@ fn labels_keep_quotes_spaces_and_western_letters() {
     }
     // A label the compiler cannot store (64 bytes) is cut to fit; the lift goes on.
     let long = format!("T{}", " ".repeat(62)) + "X";
-    let report = report(&relabel(&compile(source), 4300, &long));
+    let report = report(&relabel(&compile_iff(source), 4300, &long));
     assert!(
         matches!(check_of(&report, 4300), TreeCheck::Inconclusive(why) if why.contains("labelled")),
         "{:?}",
@@ -452,7 +438,7 @@ fn a_tree_run_by_name_keeps_its_name_table() {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
-    let report = report(&relabel(&compile(source), 4200, "Tick"));
+    let report = report(&relabel(&compile_iff(source), 4200, "Tick"));
     assert!(
         matches!(check_of(&report, 4301), TreeCheck::Inconclusive(why) if why.contains("by name")),
         "{:?}",
@@ -485,7 +471,7 @@ fn proven(check: &TreeCheck) -> bool {
 
 /// The rebuilt object's file.
 fn rebuilt(report: &sims_antics::v2::DecompileV2Report) -> Iff {
-    compile(&report.source)
+    compile_iff(&report.source)
 }
 
 #[test]
@@ -530,7 +516,7 @@ fn a_tree_run_by_name_is_proven_only_with_the_tree_it_runs() {
     }
 }"#;
     let original = rebuild(
-        &compile(source),
+        &compile_iff(source),
         |c| {
             if &c.tag == b"STR#" && c.id == 300 {
                 c.flags |= sims_formats::iff::DELETED;
@@ -571,7 +557,7 @@ fn a_lookup_tries_exact_names_before_ignoring_case() {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
-    let report = report(&relabel(&compile(source), 4200, "mAiN"));
+    let report = report(&relabel(&compile_iff(source), 4200, "mAiN"));
     assert!(
         matches!(check_of(&report, 4301), TreeCheck::Inconclusive(why) if why.contains("by name")),
         "{:?}",
@@ -594,7 +580,7 @@ fn a_deleted_last_chunk_names_its_tree() {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let pump = iff.all(b"BHAV").find(|c| c.id == 4300).expect("pump");
     let gone = ChunkData {
         tag: *b"BHAV",
@@ -694,7 +680,7 @@ fn a_callback_tree_is_proven_only_where_the_rebuilt_object_runs_it() {
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) { temp[0] = 2; }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     // One tree as both `init` and `main`.
     let shared = with_callbacks(&iff, &[(0, 4200), (0, 4200)]);
     assert_eq!(init_and_main(&shared), (4200, 4200));
@@ -735,7 +721,7 @@ fn a_functional_call_is_proven_only_with_the_callback_it_runs() {
         raw { op 0x0014 (0, 0, 0, 0, 0, 0, 0, 0); }
     }
 }"#;
-    let report = report(&compile(source));
+    let report = report(&compile_iff(source));
     assert!(
         matches!(check_of(&report, 4301), TreeCheck::Inconclusive(why) if why.contains("callback")),
         "{:?}\n{}",
@@ -774,7 +760,7 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
     // Terminated, as v2 writes it, and length-prefixed, as most shipped files do: the
     // rebuilt object links the same name either way.
     for data in [&b"FableGlobals\0"[..], &b"\x0cFableGlobals"[..]] {
-        let original = rebuild(&compile(source), |_| {}, vec![glob(data)]);
+        let original = rebuild(&compile_iff(source), |_| {}, vec![glob(data)]);
         let linked = report(&original);
         assert!(
             linked
@@ -790,7 +776,7 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
         }
     }
     // A name v2 cannot write is left out, so 8192 resolves nowhere in the rebuilt object.
-    let original = rebuild(&compile(source), |_| {}, vec![glob(b"Fable/Globals\0")]);
+    let original = rebuild(&compile_iff(source), |_| {}, vec![glob(b"Fable/Globals\0")]);
     let unlinked = report(&original);
     assert!(
         !unlinked.source.contains("semi_global:"),
@@ -806,7 +792,7 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
         );
     }
     // An empty name links nothing, like no `GLOB` at all.
-    let empty = report(&rebuild(&compile(source), |_| {}, vec![glob(b"\0")]));
+    let empty = report(&rebuild(&compile_iff(source), |_| {}, vec![glob(b"\0")]));
     assert!(!empty.source.contains("semi_global:"), "{}", empty.source);
     assert!(proven(check_of(&empty, 4302)), "{:?}", empty.trees);
 }
@@ -824,7 +810,7 @@ fn definitions_sharing_a_chunk_id_share_its_callbacks() {
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) { temp[0] = 2; }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
     let mut second = iff.data(objd).to_vec();
     second[0x0a..0x0c].copy_from_slice(&4300u16.to_le_bytes());
@@ -875,7 +861,7 @@ fn a_global_table_name_keeps_this_files_entry() {
     }
 }"#;
     // The lift writes `STR#` 303 only for this file's own names, so it drops it here.
-    let original = compile(source);
+    let original = compile_iff(source);
     let report = report(&original);
     let table = |iff: &Iff| iff.get(b"STR#", 303).map(|c| iff.data(c).to_vec());
     assert_ne!(table(&rebuilt(&report)), table(&original));
@@ -919,7 +905,7 @@ fn reads_of_definitions_and_callbacks_need_the_same_tables() {
         raw { op 0x0002 (0, 0, 2, 0, 0, 5, 8, 38); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let (init, main) = init_and_main(&iff);
     // Callback 18 runs `Pump`, which the lift writes as a plain tree.
     let mut entries = vec![(0, 0); 19];
@@ -1001,7 +987,7 @@ fn primitives_that_run_callbacks_need_the_same_tables() {
 }}"#,
             0x013A + 0x20 * n
         );
-        let iff = compile(&source);
+        let iff = compile_iff(&source);
         let (init, main) = init_and_main(&iff);
         // Callback 18 runs `Pump`, which the lift writes as a plain tree.
         let mut entries = vec![(0, 0); 19];
@@ -1030,7 +1016,7 @@ fn an_objf_table_overrides_the_definition_words() {
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump(&mut self) { temp[0] = 2; }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let (init, main) = init_and_main(&iff);
     assert_eq!(main, 4200);
     let objd = iff
@@ -1093,7 +1079,7 @@ fn non_private_code_the_lift_drops_leaves_no_tree_proven() {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let pump = iff.all(b"BHAV").find(|c| c.id == 4300).expect("pump");
     let global = ChunkData {
         tag: *b"BHAV",
@@ -1172,7 +1158,7 @@ fn a_global_tree_runs_with_this_object_as_owner() {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let same = report(&iff);
     assert!(proven(check_of(&same, 4300)), "{:?}", same.trees);
     assert!(proven(check_of(&same, 4301)), "{:?}", same.trees);
@@ -1214,7 +1200,7 @@ fn a_name_entry_zero_looks_nothing_up() {
         raw { run_tree_by_name(table: 303, index: 0, mode: 0, global: true); }
     }
 }"#;
-    let report = report(&relabel(&compile(source), 4200, "Tick"));
+    let report = report(&relabel(&compile_iff(source), 4200, "Tick"));
     assert!(proven(check_of(&report, 4301)), "{:?}", report.trees);
 }
 
@@ -1233,7 +1219,7 @@ fn a_deleted_definition_does_not_stand_in_for_the_live_one() {
         raw { op 0x0002 (0, 0, 47, 0, 0, 5, 8, 21); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
     // The VM's words start at the chunk's first word (the version), so word 47 is at
     // byte 94.
@@ -1265,7 +1251,7 @@ fn a_deleted_definition_does_not_stand_in_for_the_live_one() {
 /// `source` compiled, with its OBJD's VM word 47 (byte 94) set to 123.
 fn with_definition_word(source: &str) -> Iff {
     rebuild(
-        &compile(source),
+        &compile_iff(source),
         |c| {
             if &c.tag == b"OBJD" {
                 c.data[94..96].copy_from_slice(&123i16.to_le_bytes());
@@ -1311,7 +1297,7 @@ fn a_global_tree_sees_the_owners_slots() {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let objd = iff.chunks.iter().find(|c| &c.tag == b"OBJD").expect("OBJD");
     let slots = u16::from_le_bytes([iff.data(objd)[40], iff.data(objd)[41]]);
     let original = rebuild(
@@ -1366,7 +1352,7 @@ fn a_global_call_waits_on_every_private_tree() {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let (init, _) = init_and_main(&iff);
     let original = rebuild(
         &iff,
@@ -1399,7 +1385,7 @@ fn catalog_strings_and_the_portrait_are_owner_data() {
         raw { op 0x0100 (0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff); }
     }
 }"#;
-    let iff = compile(source);
+    let iff = compile_iff(source);
     assert!(proven(check_of(&report(&iff), 4301)));
     for (tag, id) in [
         (*b"CATS", 300),

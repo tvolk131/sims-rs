@@ -6,27 +6,13 @@
 //!
 //! Every object, identifier and GUID (`0x7E35_xxxx`) here is synthetic.
 
+use crate::v2_helpers::fix_rule;
+use crate::v2_helpers::{compile_bytes, compile_err, of};
 use sims_antics::v2::lint::{
-    LintDiagnostic, MISSING_MUT, NEEDLESS_MUT, UNREAD_ANIM_EVENT, UNTYPED_ENGINE_CONSTANT,
-    apply_fix_plan, lint_v2_source,
+    MISSING_MUT, NEEDLESS_MUT, UNREAD_ANIM_EVENT, UNTYPED_ENGINE_CONSTANT,
 };
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, compile_v2_source, decompile_iff_to_v2_report,
-};
+use sims_antics::v2::{DecompileV2Options, decompile_iff_to_v2_report};
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_35.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
-
-fn compile_err(src: &str) -> String {
-    match compile_v2_source("v2_35.antics", src, &PackResolverConfig::default()) {
-        Ok(_) => panic!("expected a compile error\n--- source ---\n{src}"),
-        Err(e) => e.to_string(),
-    }
-}
 
 /// An object holding `items` (trees and tables), after the file-level `head`.
 fn object_with(head: &str, items: &str) -> String {
@@ -41,25 +27,6 @@ fn act(body: &str) -> String {
         "",
         &format!("    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {{\n{body}    }}\n"),
     )
-}
-
-/// The `rule` diagnostics of `src`.
-fn findings(src: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(src, "v2_35.antics")
-        .expect("lint")
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-/// `src` with every `rule` fix applied; the fixed text builds the bytes `src` does.
-fn fixed(src: &str, rule: &str) -> (Vec<LintDiagnostic>, String) {
-    let found = findings(src, rule);
-    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
-    assert_eq!(fixes.len(), found.len(), "{found:#?}");
-    let out = apply_fix_plan(src, &fixes).expect("apply").source;
-    assert_eq!(compile(&out), compile(src), "{out}");
-    (found, out)
 }
 
 #[test]
@@ -87,7 +54,7 @@ fn the_new_engine_words_need_no_use_and_build_their_numbers() {
         "        let _ = FindLocation::new(2).run();\n",
     ));
     assert!(!typed.contains("use "));
-    assert_eq!(compile(&typed), compile(&numbers));
+    assert_eq!(compile_bytes(&typed), compile_bytes(&numbers));
 }
 
 #[test]
@@ -98,13 +65,13 @@ fn a_local_item_an_import_or_a_bcon_table_shadows_a_prelude_type() {
         "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {\n        PushInteraction::new(2, sim).priority(PushPriority::Low).run();\n    }\n",
     );
     let three = act("        PushInteraction::new(2, sim).priority(3).run();\n");
-    assert_eq!(compile(&local), compile(&three));
+    assert_eq!(compile_bytes(&local), compile_bytes(&three));
     // An import of the name wins too.
     let imported = object_with(
         "use std::engine::FindLocationMode as PushPriority;\n",
         "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {\n        PushInteraction::new(2, sim).priority(PushPriority::Line).run();\n    }\n",
     );
-    assert_eq!(compile(&imported), compile(&three));
+    assert_eq!(compile_bytes(&imported), compile_bytes(&three));
     // An object's BCON table of the name is read as the table, not the prelude enum.
     let table = |name: &str| {
         object_with(
@@ -114,7 +81,10 @@ fn a_local_item_an_import_or_a_bcon_table_shadows_a_prelude_type() {
             ),
         )
     };
-    assert_eq!(compile(&table("PushPriority")), compile(&table("Tuning")));
+    assert_eq!(
+        compile_bytes(&table("PushPriority")),
+        compile_bytes(&table("Tuning"))
+    );
 }
 
 #[test]
@@ -126,7 +96,7 @@ fn builder_numbers_lint_to_typed_words_with_from_raw_residues() {
         "        Headline::new(1, 3).options(2).run();\n",
         "        Headline::new(1, 4).options(0x1000).run();\n",
     ));
-    let (found, out) = fixed(&src, UNTYPED_ENGINE_CONSTANT);
+    let (found, out) = fix_rule(&src, UNTYPED_ENGINE_CONSTANT);
     assert_eq!(found.len(), 7, "{found:#?}");
     for want in [
         "PushInteraction::new(2, sim).priority(PushPriority::Low).flags(PushFlags::ToFront | PushFlags::from_raw(0x08)).run();",
@@ -141,21 +111,21 @@ fn builder_numbers_lint_to_typed_words_with_from_raw_residues() {
     assert!(!out.contains("use "), "{out}");
     // A value no variant names stays a number.
     let odd = act("        PushInteraction::new(2, sim).priority(50).run();\n");
-    assert!(findings(&odd, UNTYPED_ENGINE_CONSTANT).is_empty());
+    assert!(of(&odd, UNTYPED_ENGINE_CONSTANT).is_empty());
     // Bit 16 has no name and no `from_raw` spelling (0x8000 is not an `i16` literal): the
     // mask stays a number, and it still builds.
     let wide = act("        Headline::new(1, 2).options(0x8102).run();\n");
-    compile(&wide);
-    assert!(findings(&wide, UNTYPED_ENGINE_CONSTANT).is_empty());
+    compile_bytes(&wide);
+    assert!(of(&wide, UNTYPED_ENGINE_CONSTANT).is_empty());
 }
 
 #[test]
 fn headline_backdrop_is_the_options_low_byte() {
     assert_eq!(
-        compile(&act(
+        compile_bytes(&act(
             "        Headline::new(1, 2).options(0x0100).backdrop(1).run();\n"
         )),
-        compile(&act("        Headline::new(1, 2).options(0x0101).run();\n")),
+        compile_bytes(&act("        Headline::new(1, 2).options(0x0101).run();\n")),
     );
     let twice = compile_err(&act(
         "        Headline::new(1, 2).options(0x0101).backdrop(1).run();\n",
@@ -173,10 +143,10 @@ fn headline_backdrop_is_the_options_low_byte() {
 fn ignore_events_drops_the_event_local() {
     // The scratch word is the tree's last local, as `ev` is when it is the only one.
     assert_eq!(
-        compile(&act(
+        compile_bytes(&act(
             "        Anim::new(6).flags(AnimFlags::Carry).ignore_events().step();\n"
         )),
-        compile(&act(
+        compile_bytes(&act(
             "        let mut ev: i16;\n        Anim::new(6).flags(AnimFlags::Carry | AnimFlags::from_raw(0x20)).step(&mut ev);\n"
         )),
     );
@@ -211,10 +181,10 @@ fn ignore_events_drops_the_event_local() {
         )
     };
     assert_eq!(
-        compile(&kept(
+        compile_bytes(&kept(
             "        if false {\n            Anim::new(6).ignore_events().step();\n        }\n"
         )),
-        compile(&kept("")),
+        compile_bytes(&kept("")),
     );
     // A raw block may not declare the scratch word of a tree that uses it.
     let clash = compile_err(&act(concat!(
@@ -238,10 +208,10 @@ fn ignore_events_drops_the_event_local() {
         )
     };
     assert_eq!(
-        compile(&functional(
+        compile_bytes(&functional(
             "        if false {\n            Anim::new(4).play_events(|event| {\n                self.mood = event;\n            });\n        }\n"
         )),
-        compile(&functional("")),
+        compile_bytes(&functional("")),
     );
 }
 
@@ -252,7 +222,7 @@ fn unread_anim_event_writes_ignore_events() {
         "        Anim::new(4).step(&mut ev);\n",
         "        self.mood = 1;\n",
     ));
-    let (found, out) = fixed(&src, UNREAD_ANIM_EVENT);
+    let (found, out) = fix_rule(&src, UNREAD_ANIM_EVENT);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(
         out.contains("Anim::new(4).ignore_events().step();"),
@@ -265,14 +235,14 @@ fn unread_anim_event_writes_ignore_events() {
         "        Anim::new(4).step(&mut ev);\n",
         "        self.mood = ev;\n",
     ));
-    assert!(findings(&read, UNREAD_ANIM_EVENT).is_empty());
+    assert!(of(&read, UNREAD_ANIM_EVENT).is_empty());
 }
 
 #[test]
 fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     let tree = |body: &str| act(body);
-    let missing = |body: &str| findings(&tree(body), MISSING_MUT).len();
-    let needless = |body: &str| findings(&tree(body), NEEDLESS_MUT).len();
+    let missing = |body: &str| of(&tree(body), MISSING_MUT).len();
+    let needless = |body: &str| of(&tree(body), NEEDLESS_MUT).len();
     // A deferred initialization on either branch needs no `mut`.
     let deferred = "        let x: i16;\n        if self.mood == 1 {\n            x = 2;\n        } else {\n            x = 3;\n        }\n        self.glow = x;\n";
     assert_eq!((missing(deferred), needless(deferred)), (0, 0));
@@ -290,11 +260,11 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     // A `let mut` never written again is needless.
     let unwritten = "        let mut x: i16 = self.mood;\n        self.glow = x;\n";
     assert_eq!(needless(unwritten), 1);
-    let (_, out) = fixed(&tree(unwritten), NEEDLESS_MUT);
+    let (_, out) = fix_rule(&tree(unwritten), NEEDLESS_MUT);
     assert!(out.contains("        let x: i16 = self.mood;\n"), "{out}");
     // A pinned `let` is judged the same, past its attribute.
     let pinned = "        #[slot(0)] let x: i16 = 1;\n        x += 2;\n        self.glow = x;\n";
-    let (_, out) = fixed(&tree(pinned), MISSING_MUT);
+    let (_, out) = fix_rule(&tree(pinned), MISSING_MUT);
     assert!(
         out.contains("        #[slot(0)] let mut x: i16 = 1;\n"),
         "{out}"
@@ -312,16 +282,16 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     }
     // A diverging branch's write counts.
     let branch = "        let mut x: i16 = 1;\n        let y: i16 = if self.mood == 0 {\n            x = 2;\n            self.glow = x;\n            return;\n        } else {\n            x\n        };\n        self.glow = y;\n";
-    compile(&tree(branch));
+    compile_bytes(&tree(branch));
     assert_eq!((missing(branch), needless(branch)), (0, 0));
     // A comment after `mut` keeps it the keyword.
     let commented =
         "        let mut/* kept */ x: i16 = 1;\n        x = 2;\n        self.glow = x;\n";
-    compile(&tree(commented));
+    compile_bytes(&tree(commented));
     assert_eq!((missing(commented), needless(commented)), (0, 0));
     // A flag method writes its receiver in place.
     let flag_write = "        let mut f: AnimFlags = AnimFlags::Base;\n        f.clear(AnimFlags::Base);\n        self.glow = f as i16;\n";
-    compile(&tree(flag_write));
+    compile_bytes(&tree(flag_write));
     assert_eq!((missing(flag_write), needless(flag_write)), (0, 0));
     assert_eq!(missing(&flag_write.replace("let mut f", "let f")), 1);
     // A raw block writes frame words in spellings other than `local[N]`, and a `play_events`
@@ -331,7 +301,7 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
         "        let mut x: i16 = 7;\n        raw {\n            param[0] := 8;\n        }\n        self.glow = x;\n",
         "        let mut x: i16 = 7;\n        Anim::new(4).play_events(|event| {\n            self.mood = event;\n        });\n        self.glow = x;\n",
     ] {
-        compile(&tree(body));
+        compile_bytes(&tree(body));
         assert_eq!((missing(body), needless(body)), (0, 0), "{body}");
     }
     // Nested diverging branches are walked once each, not once per enclosing walk.
@@ -365,7 +335,7 @@ fn lifts_spell_the_new_words_without_imports() {
             "    }\n",
         ),
     );
-    let iff = Iff::parse(compile(&src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(&src)).expect("parse IFF");
     for behavioral in [false, true] {
         let options = DecompileV2Options {
             behavioral,

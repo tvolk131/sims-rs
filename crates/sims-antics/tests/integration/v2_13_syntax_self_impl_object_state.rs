@@ -7,7 +7,8 @@
 //!
 //! Every source, name, GUID, and string in this file is synthetic.
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_named;
+use crate::v2_helpers::expect_err_named;
 use sims_antics::v2::lint::lint_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
@@ -17,20 +18,6 @@ use sims_formats::iff::Iff;
 
 fn cfg() -> PackResolverConfig {
     PackResolverConfig::default()
-}
-
-fn compile_ok(name: &str, src: &str) -> sims_antics::CompiledObject {
-    compile_v2_source(name, src, &cfg())
-        .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let err = compile_v2_source(name, src, &cfg())
-        .expect_err(&format!("{name} must fail (want '{needle}'):\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in error: {err}"
-    );
 }
 
 #[test]
@@ -113,13 +100,13 @@ object "Demo Lamp" from Base {
 }
 "#;
 
-    let compiled = compile_ok("impl_object.antics", src);
+    let compiled = compile_named("impl_object.antics", src);
     // Formatting is canonical and idempotent, and preserves identical compiled bytes.
     let formatted = format_v2_source(src).expect("format impl_object");
     assert!(is_v2_formatted(&formatted).expect("is_v2_formatted"));
     assert_eq!(format_v2_source(&formatted).expect("reformat"), formatted);
     assert_eq!(
-        compile_ok("impl_object_fmt.antics", &formatted).iff_bytes,
+        compile_named("impl_object_fmt.antics", &formatted).iff_bytes,
         compiled.iff_bytes
     );
 
@@ -239,80 +226,80 @@ fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
             "standalone 'cleanup { ... }' was removed: move it into 'impl Object { fn cleanup(&mut self) { ... } }'",
         ),
     ] {
-        expect_err(kw, &wrap(&format!("    {kw} {{ self.n = 1; }}")), want);
+        expect_err_named(kw, &wrap(&format!("    {kw} {{ self.n = 1; }}")), want);
     }
 
     // `fn main` inside `impl Object` is rejected with rename guidance to `fn run`.
-    expect_err(
+    expect_err_named(
         "fn_main_in_impl",
         &wrap("    impl Object { fn main(&mut self) { self.n = 1; } }"),
         "'fn main' inside 'impl Object' was renamed to 'fn run'",
     );
 
     // Duplicate `impl Object`, duplicate hook, unknown hook, wrong trait name, attrs on `impl Object`.
-    expect_err(
+    expect_err_named(
         "dup_impl_object",
         &wrap(
             "    impl Object { fn init(&mut self) {} }\n    impl Object { fn run(&mut self) {} }",
         ),
         "duplicate 'impl Object'",
     );
-    expect_err(
+    expect_err_named(
         "dup_hook",
         &wrap("    impl Object { fn init(&mut self) {} fn init(&mut self) {} }"),
         "duplicate lifecycle hook 'init'",
     );
-    expect_err(
+    expect_err_named(
         "unknown_hook",
         &wrap("    impl Object { fn tick(&mut self) {} }"),
         "unknown lifecycle hook 'tick'",
     );
-    expect_err(
+    expect_err_named(
         "wrong_impl_target",
         &wrap("    impl Widget { fn init(&mut self) {} }"),
         "only the built-in 'impl Object { ... }' lifecycle block is supported",
     );
-    expect_err(
+    expect_err_named(
         "attr_on_impl",
         &wrap("    #[id(4096)] impl Object { fn init(&mut self) {} }"),
         "attributes go on each 'fn' inside 'impl Object { ... }', not on 'impl Object' itself",
     );
 
     // Missing receiver or by-value `self` inside `impl Object`.
-    expect_err(
+    expect_err_named(
         "missing_hook_recv",
         &wrap("    impl Object { fn init() { self.n = 1; } }"),
         "lifecycle hook 'init' inside 'impl Object' requires an explicit receiver",
     );
-    expect_err(
+    expect_err_named(
         "by_value_hook_self",
         &wrap("    impl Object { fn init(self) { self.n = 1; } }"),
         "by-value 'self' receiver is not supported",
     );
 
     // Bare lifecycle calls and `self.main()`.
-    expect_err(
+    expect_err_named(
         "bare_main_call",
         &wrap(
             "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { main()?; }",
         ),
         "bare 'main()' was removed: call 'self.run()'",
     );
-    expect_err(
+    expect_err_named(
         "bare_init_call",
         &wrap(
             "    impl Object { fn init(&mut self) { self.n = 1; } }\n    #[bhav] fn go(&mut self) { init()?; }",
         ),
         "lifecycle hook 'init' takes a receiver: call it as 'self.init()'",
     );
-    expect_err(
+    expect_err_named(
         "bare_run_call",
         &wrap(
             "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { run()?; }",
         ),
         "lifecycle hook 'run' takes a receiver: call it as 'self.run()'",
     );
-    expect_err(
+    expect_err_named(
         "self_main_call",
         &wrap(
             "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { self.main()?; }",
@@ -330,87 +317,87 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     };
 
     // Interaction & functional handlers require explicit `&self` / `&mut self`.
-    expect_err(
+    expect_err_named(
         "guard_no_recv",
         &wrap("    interaction \"Use\" { guard(sim) => self.n == 0, run(&mut self, sim) {} }"),
         "'guard' requires an explicit '&self' or '&mut self' receiver",
     );
-    expect_err(
+    expect_err_named(
         "guard_arrow_no_parens",
         &wrap("    interaction \"Use\" { guard => self.n == 0, run(&mut self, sim) {} }"),
         "'guard' requires an explicit '&self' or '&mut self' receiver",
     );
-    expect_err(
+    expect_err_named(
         "run_no_recv",
         &wrap("    interaction \"Use\" { run(sim) { self.n = 1; } }"),
         "'run' requires an explicit receiver",
     );
-    expect_err(
+    expect_err_named(
         "run_no_parens",
         &wrap("    interaction \"Use\" { run { self.n = 1; } }"),
         "'run' requires an explicit receiver",
     );
-    expect_err(
+    expect_err_named(
         "functional_shorthand_no_recv",
         &wrap("    functional prep() { self.n = 1; }"),
         "functional 'prep' requires an explicit '&self' / '&mut self' receiver",
     );
-    compile_ok(
+    compile_named(
         "functional_shorthand_empty_ok",
         &wrap("    functional prep(&mut self) {}"),
     );
 
     // Non-inherit `#[bhav] fn` requires receiver; `context = inherit` forbids receiver.
-    expect_err(
+    expect_err_named(
         "bhav_no_recv",
         &wrap("    #[bhav] fn step() { temp[0] = 1; }"),
         "'#[bhav] fn step' requires an explicit '&self' or '&mut self' receiver",
     );
-    expect_err(
+    expect_err_named(
         "inherit_with_recv",
         &wrap("    #[bhav(context = inherit)] fn shared(&self) { temp[0] = 1; }"),
         "cannot take '&self'",
     );
 
     // Free module function forbids `&self`/`&mut self` and accessing `self`.
-    expect_err(
+    expect_err_named(
         "free_fn_recv",
         "fn helper(&self) {}\nobject \"Free\" { guid: 0x7F95_0004; }",
         "'&self' receiver is only allowed on methods inside an 'object' or 'template'",
     );
-    expect_err(
+    expect_err_named(
         "free_fn_uses_self",
         "fn helper() { temp[0] = self.attr[0]; }\nobject \"Free\" { guid: 0x7F95_0005; #[bhav] fn go(&mut self) { helper(); } }",
         "'self' is not available in a free function",
     );
 
     // Pure receiverless helper inside object is allowed, but accessing `self` without receiver fails.
-    compile_ok(
+    compile_named(
         "pure_helper_ok",
         &wrap(
             "    fn double(x: i16) -> i16 { x + x }\n    #[bhav] fn go(&mut self) { self.n = double(3); }",
         ),
     );
-    expect_err(
+    expect_err_named(
         "helper_reads_self_no_recv",
         &wrap(
             "    fn peek() -> i16 { self.n }\n    #[bhav] fn go(&mut self) { temp[0] = peek(); }",
         ),
         "method 'peek' accesses 'self' without a receiver",
     );
-    expect_err(
+    expect_err_named(
         "bare_call_to_method",
         &wrap("    fn bump(&mut self) { self.n += 1; }\n    #[bhav] fn go(&mut self) { bump(); }"),
         "method 'bump' takes '&mut self': call it as 'self.bump(...)'",
     );
-    expect_err(
+    expect_err_named(
         "bare_call_to_bhav",
         &wrap(
             "    #[bhav] fn step(&self) -> bool { self.n > 0 }\n    #[bhav] fn go(&self) { if step() { temp[0] = 1; } }",
         ),
         "method 'step' takes '&self': call it as 'self.step(...)'",
     );
-    expect_err(
+    expect_err_named(
         "self_call_to_receiverless_helper",
         &wrap(
             "    fn double(x: i16) -> i16 { x + x }\n    #[bhav] fn go(&mut self) { self.n = self.double(3); }",
@@ -419,7 +406,7 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     );
 
     // `context = inherit` allows `tree(me)` and `Self::tree(me)` and rejects `self.tree()`.
-    compile_ok(
+    compile_named(
         "inherit_calls_ok",
         &wrap(
             "    #[bhav] fn on_sim(&mut self, sim: Sim) { temp[0] = sim.age; }\n    \
@@ -427,7 +414,7 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
              #[bhav(context = inherit)] fn via_self_ty() { Self::on_sim(me); }",
         ),
     );
-    expect_err(
+    expect_err_named(
         "inherit_calls_self_method",
         &wrap(
             "    #[bhav] fn on_obj(&self) {}\n    \
@@ -481,7 +468,7 @@ object "Mut Enforcement" {{
     };
 
     // Read-only operations succeed under `&self`.
-    compile_ok(
+    compile_named(
         "ro_ok",
         &make(
             "&self",
@@ -596,14 +583,14 @@ object "Mut Enforcement" {{
         ("sneak_free_raw", "sneak_raw();", "cannot use 'raw { ... }'"),
     ];
     for (name, body, needle) in cases {
-        expect_err(&format!("ro_{name}"), &make("&self", body), needle);
-        compile_ok(&format!("mut_{name}"), &make("&mut self", body));
+        expect_err_named(&format!("ro_{name}"), &make("&self", body), needle);
+        compile_named(&format!("mut_{name}"), &make("&mut self", body));
     }
 
     // `self.init()` re-runs state initializers and functional score stores, so calling it from
     // `&self` is rejected whenever the object has auto-initialized states (even if `fn init(&self)`
     // itself is read-only), and allowed when `fn init(&self)` has only `#[slot(N)]` uninitialized states.
-    expect_err(
+    expect_err_named(
         "ro_calls_init_with_state_init",
         r#"object "Init Mut" {
     guid: 0x7F95_0010;
@@ -618,7 +605,7 @@ object "Mut Enforcement" {{
 "#,
         "cannot call '&mut self' method 'init'",
     );
-    compile_ok(
+    compile_named(
         "ro_calls_pure_init_ok",
         r#"object "Init Pure" {
     guid: 0x7F95_0011;
@@ -657,7 +644,7 @@ fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean()
 }
 "#;
 
-    let original = compile_ok("zero_attrs.antics", src);
+    let original = compile_named("zero_attrs.antics", src);
     let orig_iff = Iff::parse(original.iff_bytes.clone()).expect("parse orig iff");
     let orig_objd = orig_iff
         .chunks
@@ -720,7 +707,7 @@ fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean()
     }
 
     // Recompiling lifted source preserves `OBJD.num_attributes == 0` and has 0 lint warnings.
-    let recompiled = compile_ok("lifted_zero_attrs.antics", &report.source);
+    let recompiled = compile_named("lifted_zero_attrs.antics", &report.source);
     let recomp_iff = Iff::parse(recompiled.iff_bytes).expect("parse recomp iff");
     assert_eq!(
         read_num_attrs(&recomp_iff),
@@ -758,7 +745,7 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
     }
 }
 "#;
-    expect_err(
+    expect_err_named(
         "cursor_self_after_move",
         moved_self_call,
         "cannot call 'self.bump(...)' after 'stack_obj' moved",
@@ -960,7 +947,7 @@ fn round1_review_regressions_exhaustive() {
         ("free_self_method_cond", "if self.ready() { temp[0] = 1; }"),
         ("free_self_method_val", "temp[0] = self.ready();"),
     ] {
-        expect_err(
+        expect_err_named(
             name,
             &format!(
                 "fn helper() {{ {body} }}\n\
@@ -1045,8 +1032,8 @@ fn round1_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(&format!("ro_{name}"), &make("&self"), needle);
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        expect_err_named(&format!("ro_{name}"), &make("&self"), needle);
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
 
     // Sim-context `stack_obj` at entry aliases `self` until moved along all paths.
@@ -1106,11 +1093,11 @@ fn round1_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(&format!("ro_{name}"), &make("&self"), needle);
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        expect_err_named(&format!("ro_{name}"), &make("&self"), needle);
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
     // After moving `stack_obj = other;` unconditionally, mutating `stack_obj` is allowed under `&self`!
-    compile_ok(
+    compile_named(
         "sim_ro_after_move_ok",
         r#"object "Alias Sim Moved" {
     guid: 0x7F95_0023;
@@ -1158,14 +1145,14 @@ fn round1_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(&format!("ro_{name}"), &make("&self"), needle);
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        expect_err_named(&format!("ro_{name}"), &make("&self"), needle);
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
 
     // 4. `context = inherit` propagates `me` mutations to ObjectSelf `&self` callers and
     //    `stack_obj` / `&mut self` Sim calls to SimOnObject `&self` callers, AND lifter
     //    infers `&mut self` for both callers.
-    expect_err(
+    expect_err_named(
         "inherit_mut_me_from_ro_obj",
         r#"object "Inherit Obj" {
     guid: 0x7F95_0025;
@@ -1175,7 +1162,7 @@ fn round1_review_regressions_exhaustive() {
 "#,
         "mutates 'me'",
     );
-    expect_err(
+    expect_err_named(
         "inherit_mut_stack_from_ro_sim",
         r#"object "Inherit Sim" {
     guid: 0x7F95_0026;
@@ -1185,7 +1172,7 @@ fn round1_review_regressions_exhaustive() {
 "#,
         "mutates 'stack_obj'",
     );
-    expect_err(
+    expect_err_named(
         "inherit_calls_mut_sim_from_ro_sim",
         r#"object "Inherit Sim Call" {
     guid: 0x7F95_0027;
@@ -1220,7 +1207,7 @@ fn round1_review_regressions_exhaustive() {
     }
 }
 "#;
-    let compiled = compile_ok("inherit_lift.antics", inherit_lift_src);
+    let compiled = compile_named("inherit_lift.antics", inherit_lift_src);
     let iff = Iff::parse(compiled.iff_bytes).expect("parse inherit iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(report.compiled, "{}", report.source);
@@ -1286,7 +1273,7 @@ fn round1_review_regressions_exhaustive() {
     }
 }
 "#;
-    let compiled = compile_ok("five_hooks.antics", five_hooks);
+    let compiled = compile_named("five_hooks.antics", five_hooks);
     let iff = Iff::parse(compiled.iff_bytes).expect("parse five_hooks iff");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(report.compiled, "{}", report.source);
@@ -1314,7 +1301,7 @@ fn round1_review_regressions_exhaustive() {
     }
 
     // 6. Declaration collisions against built-in `self.*` methods and declared `impl Object` hooks.
-    expect_err(
+    expect_err_named(
         "collide_builtin_refresh",
         r#"object "Collide Refresh" {
     guid: 0x7F95_002A;
@@ -1323,7 +1310,7 @@ fn round1_review_regressions_exhaustive() {
 "#,
         "collides with built-in 'self.refresh()' method",
     );
-    expect_err(
+    expect_err_named(
         "collide_helper_init",
         r#"object "Collide Helper Init" {
     guid: 0x7F95_002B;
@@ -1336,7 +1323,7 @@ fn round1_review_regressions_exhaustive() {
 
     // 7. Unused receiverless helper accessing `self` is rejected at declaration time
     //    (in object, template, and free module scope).
-    expect_err(
+    expect_err_named(
         "unused_obj_helper_self",
         r#"object "Unused Obj" {
     guid: 0x7F95_002C;
@@ -1345,7 +1332,7 @@ fn round1_review_regressions_exhaustive() {
 "#,
         "method 'unused' accesses 'self' without a receiver",
     );
-    expect_err(
+    expect_err_named(
         "unused_tpl_helper_self",
         r#"template Base {
     fn unused() -> i16 { self.attr[0] }
@@ -1356,7 +1343,7 @@ object "Unused Tpl" from Base {
 "#,
         "method 'unused' accesses 'self' without a receiver",
     );
-    expect_err(
+    expect_err_named(
         "unused_free_helper_self",
         r#"fn unused() -> i16 { self.attr[0] }
 object "Unused Free" {
@@ -1388,7 +1375,7 @@ object "Derived Pos" from Base {
     );
 
     // 9. Stale `"init/main"` diagnostic wording is updated.
-    expect_err(
+    expect_err_named(
         "sim_in_run_msg",
         r#"object "Run Msg" {
     guid: 0x7F95_0030;
@@ -1440,12 +1427,12 @@ fn round2_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(
+        expect_err_named(
             &format!("ro_{name}"),
             &make("&self"),
             "cannot mutate 'self'",
         );
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
 
     // M1: Loop back-edge restoration of `stack_obj` to `self` is caught across `loop`, `while`,
@@ -1481,12 +1468,12 @@ fn round2_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(
+        expect_err_named(
             &format!("ro_{name}"),
             &make("&self"),
             "cannot mutate 'self'",
         );
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
 
     // M2: `set_to_next(...)` and `find_best_object(...)` do NOT prove `stack_obj != self`.
@@ -1523,8 +1510,8 @@ fn round2_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(&format!("ro_{name}"), &make("&self"), needle);
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        expect_err_named(&format!("ro_{name}"), &make("&self"), needle);
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
 
     // M3: `temp[N]` and `local[N]` (including `#[slot(N)]` bridged to `local[N]`) track `self`
@@ -1552,12 +1539,12 @@ fn round2_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(
+        expect_err_named(
             &format!("ro_{name}"),
             &make("&self"),
             "cannot mutate 'self'",
         );
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
 
     // M4: `objects_of::<Self>()`, `objects_by_guid(own_guid)`, and `find_best_object::<Self>(...)`
@@ -1591,18 +1578,18 @@ fn round2_review_regressions_exhaustive() {
                  }}\n"
             )
         };
-        expect_err(
+        expect_err_named(
             &format!("ro_{name}"),
             &make("&self"),
             "cannot mutate 'self'",
         );
-        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+        compile_named(&format!("mut_{name}"), &make("&mut self"));
     }
 
     // L3: Missing `self.load()`, `self.reset()`, and `self.cleanup()` all report `"declares none"`
     // consistently with `self.init()` and `self.run()`.
     for hook in ["init", "run", "load", "reset", "cleanup"] {
-        expect_err(
+        expect_err_named(
             &format!("missing_hook_{hook}"),
             &format!(
                 "object \"No Hook\" {{\n\

@@ -5,20 +5,15 @@
 //!
 //! Every object, identifier and GUID (`0x7E21_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, lint, of_rule};
 use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics::v2::lint::{
     Applicability, CONSTANT_SLOT_PARAM, LINT_RULES, LintDiagnostic, LintInput, NEEDLESS_IF,
-    fix_v2_input, is_advisory_rule, lint_v2_behavioral_idioms, lint_v2_source,
+    fix_v2_input, is_advisory_rule, lint_v2_behavioral_idioms,
 };
 use sims_antics::v2::{PackResolverConfig, compile_v2_source};
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_22.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-        .iff_bytes
-}
 
 fn compile_err(src: &str) -> String {
     compile_v2_source("v2_22.antics", src, &PackResolverConfig::default())
@@ -31,14 +26,6 @@ fn object(members: &str) -> String {
     format!(
         "object \"Synth Params\" {{\n    guid: 0x7E21_0002;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
     )
-}
-
-fn lint(src: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(src, "v2_22.antics").expect("lint")
-}
-
-fn of_rule<'a>(diags: &'a [LintDiagnostic], rule: &str) -> Vec<&'a LintDiagnostic> {
-    diags.iter().filter(|d| d.rule == rule).collect()
 }
 
 /// `lint --fix` on `src`, which must leave it unchanged.
@@ -56,7 +43,7 @@ fn assert_fix_leaves(src: &str) {
 /// Lifts the object `src` compiles to: every tree proven, the text formatted and clean of all
 /// but the advisory rules, and building again.
 fn lift(src: &str, behavioral: bool) -> String {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
@@ -82,7 +69,7 @@ fn lift(src: &str, behavioral: bool) -> String {
         .filter(|d| !is_advisory_rule(d.rule))
         .collect();
     assert!(lints.is_empty(), "{lints:#?}\n{}", report.source);
-    compile(&report.source);
+    compile_bytes(&report.source);
     report.source
 }
 
@@ -113,7 +100,7 @@ fn a_mut_parameter_builds_as_its_param_binding_and_an_immutable_one_refuses_writ
     let by_binding = object(
         "    #[bhav(id = 4300, args = 1)]\n    fn work(&mut self) {\n        #[param(0)] let mut a: i16;\n        a += 1;\n        self.n = a;\n    }",
     );
-    assert_eq!(compile(&by_signature), compile(&by_binding));
+    assert_eq!(compile_bytes(&by_signature), compile_bytes(&by_binding));
     let immutable = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, a: i16) {\n        a += 1;\n        self.n = a;\n    }",
     );
@@ -138,7 +125,7 @@ fn ambient_param_words_are_refused_outside_raw() {
     let e = compile_err(&write);
     assert!(e.contains("ambient 'param[1]'"), "{e}");
     // In `raw { }` the word is still the frame's.
-    compile(&object(
+    compile_bytes(&object(
         "    #[bhav(id = 4300, args = 1)]\n    fn work(&mut self) -> bool {\n        raw {\n            @n0: expr(my.attr[0] := param[0]) -> true: true, false: true;\n        }\n        return true;\n    }",
     ));
 }
@@ -167,12 +154,12 @@ fn a_slot_named_by_an_argument_word_reads_that_word() {
     let by_index = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: Sim, front: i16) {\n        let _ = Route::to_param(0).run();\n        let _ = Snap::to_param(0).run();\n    }",
     );
-    assert_eq!(compile(&by_name), compile(&by_index));
+    assert_eq!(compile_bytes(&by_name), compile_bytes(&by_index));
     // A literal still names the slot itself.
     let literal = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: Sim, front: i16) {\n        let _ = Route::to(0).run();\n        let _ = Snap::to(0).run();\n    }",
     );
-    assert_ne!(compile(&by_name), compile(&literal));
+    assert_ne!(compile_bytes(&by_name), compile_bytes(&literal));
 }
 
 #[test]
@@ -319,7 +306,7 @@ fn a_routing_slot_keeps_its_name_over_a_parameter_of_the_same_name() {
     let plain = object(&format!(
         "{slot}    #[bhav(id = 4300)]\n    fn work(&mut self, sim: Sim, other: i16) {{\n        let _ = Route::to(front).run();\n        let _ = Snap::to(front).run();\n        self.n = other;\n    }}"
     ));
-    assert_eq!(compile(&shadowed), compile(&plain));
+    assert_eq!(compile_bytes(&shadowed), compile_bytes(&plain));
 }
 
 #[test]
@@ -329,7 +316,7 @@ fn set_to_next_steps_only_a_parameter_that_can_hold_any_object() {
     );
     let e = compile_err(&flag);
     assert!(e.contains("needs an i16 or ObjectId parameter"), "{e}");
-    compile(&object(
+    compile_bytes(&object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, mut cursor: ObjectId) {\n        let _ = SetToNext::person().step(&mut cursor);\n    }",
     ));
 }
@@ -348,11 +335,11 @@ fn a_parameter_holding_self_is_read_only_in_a_ref_self_tree() {
             "    #[bhav(id = 4300, args = 1)]\n    fn work(&self) {{\n{decl}        let _ = SetToNext::all().step(&mut {cell});\n        stack_obj = {cell};\n        stack_obj.graphic = 1;\n    }}"
         ))
     };
-    compile(&stepped(
+    compile_bytes(&stepped(
         "id",
         "        #[param(0)] let mut id: ObjectId;\n",
     ));
-    compile(&stepped("c", "        let mut c: ObjectId = 0;\n"));
+    compile_bytes(&stepped("c", "        let mut c: ObjectId = 0;\n"));
 }
 
 #[test]
@@ -371,7 +358,7 @@ fn a_guard_expression_and_an_inline_default_may_not_read_an_ambient_word() {
 
 #[test]
 fn a_functional_s_header_counts_a_word_read_as_a_slot() {
-    compile(&object(
+    compile_bytes(&object(
         "    functional prep(&mut self, a: i16) {\n        #[param(3)] let slot: i16;\n        let _ = Route::to(slot).run();\n        self.n = a;\n    }",
     ));
 }
@@ -466,7 +453,7 @@ fn an_inline_helper_may_not_bind_its_caller_s_immutable_word() {
     };
     let e = compile_err(&caller("a"));
     assert!(e.contains("the caller's immutable parameter 'a'"), "{e}");
-    compile(&caller("mut a"));
+    compile_bytes(&caller("mut a"));
 }
 
 #[test]
@@ -480,7 +467,7 @@ fn a_deref_of_a_word_holding_self_is_read_only_in_a_ref_self_tree() {
 
 #[test]
 fn a_functional_s_header_counts_a_word_read_as_an_object_handle() {
-    compile(&object(
+    compile_bytes(&object(
         "    functional prep(&mut self, a: i16) {\n        #[param(3)] let id: ObjectId;\n        id.graphic = 1;\n        self.n = a;\n    }",
     ));
 }

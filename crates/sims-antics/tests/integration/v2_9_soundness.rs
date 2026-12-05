@@ -3,32 +3,10 @@
 //! budget for `untyped_engine_field`. All sources and names are synthetic. See
 //! `docs/decisions/20261130-antics-soundness-and-cleanup.md`.
 
-use sims_antics::v2::PackResolverConfig;
+use crate::v2_helpers::{air, compile_object, expect_err};
 use sims_antics::v2::lint::lint_v2_source;
-use sims_antics::{CompiledObject, compile_v2_source};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("v29.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v29.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
-fn air(src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects("v29.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-        .remove(0)
-        .air_source
-}
 
 /// The `.air` body of tree `id` (its lines up to the closing brace).
 fn tree_air(src: &str, id: u16) -> String {
@@ -333,7 +311,7 @@ mod temps_aliases {
     #[test]
     fn declarations_that_take_any_word() {
         for ty in ["i16", "ObjectId"] {
-            compile(&aliased("", ty));
+            compile_object(&aliased("", ty));
         }
     }
 }
@@ -356,7 +334,7 @@ mod lint_budget {
     #[test]
     fn refused_findings_do_not_starve_an_engine_field() {
         let source = crowded(40);
-        compile(&source);
+        compile_object(&source);
         let found = lint_v2_source(&source, "probe.antics").expect("lints");
         let fields: Vec<_> = found
             .iter()

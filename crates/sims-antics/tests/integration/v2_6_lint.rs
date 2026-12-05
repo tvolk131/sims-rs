@@ -6,8 +6,9 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261127-antics-v2-6-lint.md`.
 
+use crate::v2_helpers::{compile_bytes, lint, none, of, one, position};
 use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, LintInput, lint_v2_source, lint_v2_sources};
+use sims_antics::v2::lint::{LintDiagnostic, LintInput, lint_v2_sources};
 
 const RULE: &str = "manual_raw_has_builtin";
 
@@ -32,51 +33,10 @@ fn lifecycle(head: &str, body: &str) -> String {
     ))
 }
 
-fn all(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    all(source).into_iter().filter(|d| d.rule == rule).collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
 fn try_iff(source: &str) -> Option<Vec<u8>> {
     sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
         .ok()
         .map(|c| c.iff_bytes)
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
-}
-
-/// The 1-based line and column of the first occurrence of `needle` in `source`.
-fn position(source: &str, needle: &str) -> (usize, usize) {
-    source
-        .lines()
-        .enumerate()
-        .find_map(|(i, l)| l.find(needle).map(|c| (i + 1, c + 1)))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
 }
 
 /// `source` with `raw` written as `native`, and the tree's header `attr` as `pinned_attr`.
@@ -142,7 +102,7 @@ fn lint_in_pack(name: &str, source: &str, write: impl Fn(&std::path::Path)) -> V
 #[test]
 fn a_pack_file_that_stops_decoding_on_disk_keeps_its_byte_checked_findings() {
     let source = two_trees();
-    iff(&source);
+    compile_bytes(&source);
     // On disk the file no longer decodes: a second read of it fails, the text the linter
     // was handed does not.
     let found = lint_in_pack("undecodable", &source, |path| {
@@ -189,16 +149,16 @@ fn local_stands(source: &str, raw: &str, native: &str, attr: &str, pinned_attr: 
         "{help}\n{source}"
     );
     assert!(help.contains(LOCAL_HELP), "{help}\n{source}");
-    let original = iff(source);
+    let original = compile_bytes(source);
     let plain = rewrite(source, raw, native, attr, attr);
     if !help.contains("keep_layout") {
-        assert_eq!(iff(&plain), original, "{plain}");
+        assert_eq!(compile_bytes(&plain), original, "{plain}");
         none(&plain, RULE);
         return;
     }
     assert_ne!(try_iff(&plain), Some(original.clone()), "{plain}");
     let pinned = rewrite(source, raw, native, attr, pinned_attr);
-    assert_eq!(iff(&pinned), original, "{pinned}");
+    assert_eq!(compile_bytes(&pinned), original, "{pinned}");
     none(&pinned, RULE);
 }
 
@@ -258,8 +218,8 @@ fn a_local_block_in_a_sim_s_body_stands_on_a_build() {
     assert!(help.contains("`stack_obj = local[0];`"), "{help}");
     assert!(!help.contains("keep_layout"), "{help}");
     assert_eq!(
-        iff(&source.replacen(raw, "stack_obj = local[0];", 1)),
-        iff(&source)
+        compile_bytes(&source.replacen(raw, "stack_obj = local[0];", 1)),
+        compile_bytes(&source)
     );
 }
 
@@ -282,7 +242,7 @@ fn the_help_writes_every_statement_of_the_block_in_order() {
     let source = tree(PROBE, &format!("        {raw}\n        self.n = local[0];"));
     local_stands(&source, raw, native, PROBE, PROBE_PINNED);
     let dropped = source.replacen(raw, "local[0] = 1; local[0] += 2;", 1);
-    assert_ne!(try_iff(&dropped), Some(iff(&source)));
+    assert_ne!(try_iff(&dropped), Some(compile_bytes(&source)));
 }
 
 #[test]
@@ -299,7 +259,7 @@ fn a_local_block_in_a_lifecycle_tree_stands_on_a_build() {
         assert!(help.contains("`local[0] += 2;`"), "{help}");
         let plain = source.replacen(raw, "local[0] += 2;", 1);
         if !help.contains("keep_layout") {
-            assert_eq!(iff(&plain), iff(&source), "{plain}");
+            assert_eq!(compile_bytes(&plain), compile_bytes(&source), "{plain}");
         }
     }
 }
@@ -320,8 +280,8 @@ fn local_blocks_past_the_trial_budget_are_not_reported_and_their_allow_is_not_st
         })
         .collect();
     let source = obj(&trees.join("\n"));
-    iff(&source);
-    let found = all(&source);
+    compile_bytes(&source);
+    let found = lint(&source);
     let raw = |k: usize| format!("raw {{ local[0] := {k}; }}");
     for k in 0..8 {
         assert!(
@@ -348,7 +308,7 @@ fn a_local_block_is_left_raw_where_the_rewrite_is_not_exact() {
         "raw { local[0] := 5; idle(1); }",
     ] {
         let source = tree(PROBE, &format!("{BODY}\n        {raw}"));
-        iff(&source);
+        compile_bytes(&source);
         none(&source, RULE);
     }
 }
@@ -374,8 +334,8 @@ fn a_dead_nodes_footer_lints_clean() {
         } else {
             obj(&format!("    {head} {{\n{body}\n{DEAD}\n    }}"))
         };
-        iff(&source);
-        let found = all(&source);
+        compile_bytes(&source);
+        let found = lint(&source);
         assert!(found.is_empty(), "{source}\n{found:#?}");
     }
 }
@@ -392,11 +352,11 @@ fn lifecycle_needs_pin(head: &str, pinned_head: &str, advice: &str) {
     assert_eq!((d.line, d.column), position(&source, raw), "{d:#?}");
     let help = d.help.as_deref().unwrap_or_default();
     assert!(help.contains(advice), "{help}\n{source}");
-    let original = iff(&source);
+    let original = compile_bytes(&source);
     let plain = rewrite(&source, raw, native, head, head);
     assert_ne!(try_iff(&plain), Some(original.clone()), "{plain}");
     let pinned = rewrite(&source, raw, native, head, pinned_head);
-    assert_eq!(iff(&pinned), original, "{pinned}");
+    assert_eq!(compile_bytes(&pinned), original, "{pinned}");
     none(&pinned, RULE);
 }
 
@@ -486,14 +446,14 @@ fn the_pin_goes_in_the_header_of_the_blocks_composed_tree() {
             help.contains(&format!("{advice} on line {line}")),
             "{help}\n{source}"
         );
-        let original = iff(&source);
+        let original = compile_bytes(&source);
         let at = source.find(first).unwrap();
         let rewritten = |head: &str| {
             let s = format!("{}{head}{}", &source[..at], &source[at + first.len()..]);
             s.replacen(raw, native, 1)
         };
         assert_ne!(try_iff(&rewritten(first)), Some(original.clone()));
-        assert_eq!(iff(&rewritten(pinned)), original);
+        assert_eq!(compile_bytes(&rewritten(pinned)), original);
         none(&rewritten(pinned), RULE);
     }
 }
@@ -507,7 +467,7 @@ fn a_dead_nodes_footer_is_no_header_for_the_pin() {
     let source = format!(
         "template Base {{\n    state n: i16;\n    state m: i16;\n    impl Object {{\n        fn init(&mut self) {{\n{BODY}\n            {dead}\n        }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0760;\n    price: 1;\n    impl Object {{\n        {head} {{\n{BODY}\n            {raw}\n        }}\n    }}\n}}\n"
     );
-    let original = iff(&source);
+    let original = compile_bytes(&source);
     let help = one(&source, RULE).help.unwrap_or_default();
     let line = position(&source, head).0;
     assert!(
@@ -521,7 +481,7 @@ fn a_dead_nodes_footer_is_no_header_for_the_pin() {
         head,
         "#[frame(locals = 4, keep_layout)] fn init(&mut self)",
     );
-    assert_eq!(iff(&pinned), original, "{pinned}");
+    assert_eq!(compile_bytes(&pinned), original, "{pinned}");
 }
 
 #[test]
@@ -540,7 +500,7 @@ fn a_pinned_lifecycle_tree_gets_no_advice() {
         "#[bhav(locals = 2, keep_layout)] fn init(&mut self)",
     ] {
         let source = lifecycle(head, &format!("{BODY}\n        {raw}"));
-        iff(&source);
+        compile_bytes(&source);
         let d = one(&source, RULE);
         let help = d.help.as_deref().unwrap_or_default();
         assert!(!help.contains("keep_layout"), "{help}\n{source}");

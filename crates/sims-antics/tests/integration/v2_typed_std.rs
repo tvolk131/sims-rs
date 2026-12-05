@@ -1,32 +1,13 @@
 //! `.antics` v2 typed `std` foundation: `std::flags`, `std::engine`, typed engine fields, casts,
 //! and the expanded `std::globals`. All sources are synthetic.
 
+use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
-
-fn expand(name: &str, src: &str) -> String {
-    let cfg = PackResolverConfig::default();
-    compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
 
 fn iff(name: &str, src: &str) -> Vec<u8> {
     compile_v2_source(name, src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("{name} must compile: {e}"))
         .iff_bytes
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let cfg = PackResolverConfig::default();
-    let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
 }
 
 fn expect_lines(name: &str, air: &str, lines: &[&str]) {
@@ -105,17 +86,17 @@ fn from_raw_and_as_i16_cost_nothing() {
             "if __v_w_1 flag_test 5 {",
         ],
     );
-    expect_err(
+    expect_err_named(
         "cast_u8.antics",
         &sim_tree("", "self.n = self.n as u8;"),
         "expected 'i16' after 'as'",
     );
-    expect_err(
+    expect_err_named(
         "cast_handle.antics",
         &sim_tree("", "self.n = stack_obj as i16;"),
         "as i16",
     );
-    expect_err(
+    expect_err_named(
         "from_raw_two.antics",
         &sim_tree(
             "use std::engine::Direction;",
@@ -137,7 +118,7 @@ fn height_and_placement_stay_prelude_types() {
     let globbed = iff("globbed.antics", &sim_tree("use std::flags::*;", body));
     assert_eq!(bare, imported);
     assert_eq!(bare, globbed);
-    expect_err(
+    expect_err_named(
         "redeclare.antics",
         "bitflags Height { A = 1 }\nobject \"P\" { guid: 0x7F40_0250; }\n",
         "Height",
@@ -154,7 +135,7 @@ fn a_match_on_an_engine_enum_needs_a_wildcard() {
             ),
         )
     };
-    expect_err(
+    expect_err_named(
         "no_wildcard.antics",
         &arms("Direction::East"),
         "a match on engine enum 'Direction' needs a '_' arm",
@@ -218,22 +199,22 @@ fn typed_engine_fields_lower_to_their_words() {
 
 #[test]
 fn engine_field_types_are_enforced() {
-    expect_err(
+    expect_err_named(
         "container_write.antics",
         &sim_tree("", "self.container = stack_obj;"),
         "cannot assign to 'self.container': it is read-only",
     );
-    expect_err(
+    expect_err_named(
         "handle_container_write.antics",
         &sim_tree("", "stack_obj.container = stack_obj;"),
         "cannot assign to 'stack_obj.container': it is read-only",
     );
-    expect_err(
+    expect_err_named(
         "facing_int.antics",
         &sim_tree("", "self.facing = 3;"),
         "cannot assign 'i16' expression to 'Direction' target",
     );
-    expect_err(
+    expect_err_named(
         "facing_read.antics",
         &sim_tree("", "self.n = self.facing;"),
         "cannot assign 'Direction' expression to 'i16' target",
@@ -301,7 +282,7 @@ fn an_i16_word_takes_a_typed_single_flag() {
             "stack.attr[0] flag_clear 5;",
         ],
     );
-    expect_err(
+    expect_err_named(
         "i16_mask.antics",
         &sim_tree(
             "use std::flags::Expansions;",
@@ -310,7 +291,7 @@ fn an_i16_word_takes_a_typed_single_flag() {
         "requires a single flag constant",
     );
     // A user bitflags type stays strict: no raw bit numbers.
-    expect_err(
+    expect_err_named(
         "user_strict.antics",
         r#"bitflags Mine { A = 1, B = 2 }
 object "P" {
@@ -424,23 +405,23 @@ fn std_globals_call_the_documented_trees() {
 
 #[test]
 fn flag_operations_never_take_a_mask_as_a_bit() {
-    expect_err(
+    expect_err_named(
         "runtime_mask.antics",
         &sim_tree("", "let f = Height::from_raw(8); temp[0].set_bit(f);"),
         "takes a single flag constant or an i16 bit number, found 'Height'",
     );
-    expect_err(
+    expect_err_named(
         "runtime_mask_engine.antics",
         &sim_tree("", "let f = Height::from_raw(8); self.flags.clear_bit(f);"),
         "takes a single flag constant or an i16 bit number",
     );
     let two = "bitflags First { One = 5 }\nbitflags Second { Two = 5 }";
-    expect_err(
+    expect_err_named(
         "mixed_set.antics",
         &sim_tree(two, "temp[0].set_bit(First::One | Second::Two);"),
         "type mismatch",
     );
-    expect_err(
+    expect_err_named(
         "mixed_test.antics",
         &sim_tree(
             two,
@@ -452,7 +433,7 @@ fn flag_operations_never_take_a_mask_as_a_bit() {
 
 #[test]
 fn from_raw_keeps_user_enums_closed() {
-    expect_err(
+    expect_err_named(
         "closed.antics",
         &sim_tree(
             "enum Mode { Idle = 0, Active = 1 }",
@@ -498,7 +479,7 @@ fn engine_words_compare_and_convert_like_i16() {
     );
     assert!(!air.contains("__cmp_l"), "a cast must not stage: {air}");
     let casts = " as i16".repeat(301);
-    expect_err(
+    expect_err_named(
         "deep_casts.antics",
         &sim_tree("", &format!("temp[0] = 1{casts};")),
         "nesting depth exceeds maximum",
@@ -554,17 +535,17 @@ fn casts_and_raw_conversions_stay_sound() {
         ),
     );
     expect_lines("shadowed", &air, &["call 280(1)"]);
-    expect_err(
+    expect_err_named(
         "bool_short_circuit.antics",
         &sim_tree("", "refresh((true || missing) as i16, 0);"),
         "must be a compile-time constant",
     );
-    expect_err(
+    expect_err_named(
         "runtime_bool.antics",
         &sim_tree("", "temp[0] = stack_obj.is_visitor as i16;"),
         "'as i16' converts only a constant bool",
     );
-    expect_err(
+    expect_err_named(
         "unrelated_order.antics",
         &sim_tree(
             "use std::flags::*;",
@@ -616,7 +597,7 @@ fn constant_casts_follow_the_value_rules() {
         ),
         ("owned_let.antics", "let h = Height::from_raw(1);"),
     ] {
-        expect_err(
+        expect_err_named(
             name,
             &sim_tree(
                 "extern mod Height { #[id(280)] fn other() -> Result; }",
@@ -625,7 +606,7 @@ fn constant_casts_follow_the_value_rules() {
             "extern mod 'Height' has no fn 'from_raw'",
         );
     }
-    expect_err(
+    expect_err_named(
         "closed_index.antics",
         &sim_tree(
             "enum Closed { Only = 0 }",
@@ -633,17 +614,17 @@ fn constant_casts_follow_the_value_rules() {
         ),
         "'Closed' is a closed enum",
     );
-    expect_err(
+    expect_err_named(
         "wide_operand.antics",
         &sim_tree("", "generic_call(32768 as i16);"),
         "integer 32768 out of i16 range",
     );
-    expect_err(
+    expect_err_named(
         "runtime_operand.antics",
         &sim_tree("", "refresh(temp[0] as i16, 0);"),
         "refresh target must be a compile-time constant",
     );
-    expect_err(
+    expect_err_named(
         "foreign_raw.antics",
         &sim_tree(
             "use std::engine::*;",

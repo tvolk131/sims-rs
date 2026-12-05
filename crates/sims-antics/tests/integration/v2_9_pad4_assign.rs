@@ -6,8 +6,8 @@
 //! All sources, labels and texts are synthetic. See
 //! `docs/decisions/20261130-antics-callee-inherit-and-pad4-assign.md`.
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::PackResolverConfig;
+use crate::v2_helpers::compile_object;
+use crate::v2_helpers::expect_err;
 use sims_formats::iff::Iff;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,23 +19,9 @@ fn object(items: &str) -> String {
     )
 }
 
-fn compiled(src: &str) -> sims_antics::CompiledObject {
-    compile_v2_source("v29p.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v29p.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
 /// Tree `id`'s nodes as `(opcode, operands, true exit, false exit)`.
 fn nodes(src: &str, id: u16) -> Vec<(u16, [u8; 8], u8, u8)> {
-    compiled(src)
+    compile_object(src)
         .behaviors
         .remove(&id)
         .unwrap_or_else(|| panic!("no tree {id}"))
@@ -209,7 +195,7 @@ mod lift {
     use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 
     fn lift(src: &str) -> sims_antics::v2::DecompileV2Report {
-        let iff = Iff::parse(compiled(src).iff_bytes).expect("parse IFF");
+        let iff = Iff::parse(compile_object(src).iff_bytes).expect("parse IFF");
         let report =
             decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
         assert!(report.compiled, "{}", report.source);

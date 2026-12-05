@@ -2,32 +2,12 @@
 //! `init` / `main` blocks, and the native spellings and typed names added for lifted code. All
 //! sources and library names are synthetic.
 
+use crate::v2_helpers::{air, compile_object, expect_err};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
-use sims_antics::{CompiledObject, PackResolverConfig, compile_v2_source};
+use sims_antics::{PackResolverConfig, compile_v2_source};
 use sims_formats::behavior::Instruction;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("v28.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v28.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
-fn air(src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects("v28.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-        .remove(0)
-        .air_source
-}
 
 type Node = (u16, u8, u8, [u8; 8]);
 
@@ -63,7 +43,7 @@ fn same_as_raw(items: &str, pairs: &[(&str, &str, &str)]) {
 }}
 "#
         );
-        let c = compile(&src);
+        let c = compile_object(&src);
         let (a, b) = (&c.behaviors[&4200], &c.behaviors[&4201]);
         assert_eq!(
             (a.kind, a.args, a.locals, as_nodes(&a.instructions)),
@@ -167,7 +147,7 @@ mod temps_pass_through {
     #[bhav(id = 4201)] fn raw_form(&mut self, sim: Sim) { raw { if !call 4300(temps) { return error; } } }
 }
 "#;
-        let c = compile(src);
+        let c = compile_object(src);
         assert_eq!(
             as_nodes(&c.behaviors[&4200].instructions),
             as_nodes(&c.behaviors[&4201].instructions)
@@ -187,7 +167,7 @@ mod temps_pass_through {
 }}
 "#
         );
-        compile(&src);
+        compile_object(&src);
         let one = src.replace("self.add(temps, temps)", "self.add(temps)");
         expect_err(&one, "missing argument 'b'");
         let konst = format!(
@@ -334,7 +314,7 @@ mod lifecycle_calls {
     #[bhav(id = 4200)] fn t(&mut self) { self.init()?; }
 }
 "#;
-        let c = compile(standalone);
+        let c = compile_object(standalone);
         assert_eq!(c.behaviors[&4200].instructions[0].opcode, 4300);
         let missing = r#"object "V2.8 Init" {
     guid: 0x7F40_0811;
@@ -571,7 +551,7 @@ mod typed_names {
 }}
 "#
             );
-            let c = compile(&src);
+            let c = compile_object(&src);
             assert_eq!(
                 as_nodes(&c.behaviors[&4200].instructions),
                 as_nodes(&c.behaviors[&4201].instructions),
@@ -622,7 +602,7 @@ object "V2.8 Engine Enums" {
     }
 }
 "#;
-        let c = compile(src);
+        let c = compile_object(src);
         assert_eq!(
             as_nodes(&c.behaviors[&4200].instructions),
             as_nodes(&c.behaviors[&4201].instructions),
@@ -733,7 +713,7 @@ object "V2.8 Refusals" {{
             ),
             "parameter 'b' is a 'bool'",
         );
-        compile(&object(
+        compile_object(&object(
             "use std::engine::Direction;",
             "#[bhav(id = 4300)] fn f(&mut self, d: Direction, h: ObjectId) { self.n = 1; }",
             "self.f(temps);",
@@ -758,7 +738,7 @@ object "V2.8 Refusals" {{
         ] {
             expect_err(&object("", items, body), "cannot be borrowed");
         }
-        compile(&object(
+        compile_object(&object(
             "",
             "fn set(p: &mut i16, o: ObjectId) { stack_obj = o; *p = 99; }",
             "let h = other; set(&mut h.type_attr[0], other);",

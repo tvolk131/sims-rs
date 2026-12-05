@@ -7,6 +7,7 @@
 //! long chains of diamonds, and whole files. The negatives are small mutations of those
 //! positives that change what the world sees, and must never prove equivalent.
 
+use crate::equiv_helpers::{assert_equivalent, behavioral, expr, prim, tree};
 use sims_antics::encode::encode_bhav;
 use sims_antics::ir::BhavChunk;
 use sims_antics::lift::lift_bhav;
@@ -49,30 +50,6 @@ const SOUND: u16 = 23;
 const SET_TO_NEXT: u16 = 31;
 const ANIMATE: u16 = 44;
 
-fn expr(lhs: (u8, i16), op: u8, rhs: (u8, i16), on_true: u8, on_false: u8) -> Instruction {
-    let mut operands = [0u8; 8];
-    operands[0..2].copy_from_slice(&lhs.1.to_le_bytes());
-    operands[2..4].copy_from_slice(&rhs.1.to_le_bytes());
-    operands[5] = op;
-    operands[6] = lhs.0;
-    operands[7] = rhs.0;
-    Instruction {
-        opcode: 2,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn prim(opcode: u16, operands: [u8; 8], on_true: u8, on_false: u8) -> Instruction {
-    Instruction {
-        opcode,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
 /// Animate clip `clip` from the global tables (source 3) with `flags`. Without flag
 /// 0x20 an event goes to `param[0]`; the clip finishes on `true` and reports an event
 /// on `false`.
@@ -83,20 +60,6 @@ fn animate(clip: i16, flags: u8, on_true: u8, on_false: u8) -> Instruction {
 
 fn sound(id: u8, next: u8) -> Instruction {
     prim(SOUND, [id, 0, 0, 0, 0, 0, 0, 0], next, next)
-}
-
-fn tree(id: u16, args: u8, locals: u16, instructions: Vec<Instruction>) -> BhavChunk {
-    BhavChunk {
-        id,
-        label: format!("Tree{id}"),
-        format: 0x8002,
-        kind: 0,
-        args,
-        locals,
-        revision: 0,
-        instructions,
-        trailing: Vec::new(),
-    }
 }
 
 /// The same program laid out differently: node 0 stays the entry, and the other nodes
@@ -129,13 +92,6 @@ fn strict() -> LiveOptions {
     LiveOptions::default()
 }
 
-fn behavioral() -> LiveOptions {
-    LiveOptions {
-        behavioral: true,
-        ..LiveOptions::default()
-    }
-}
-
 fn live(a: &BhavChunk, b: &BhavChunk, opts: &LiveOptions) -> EquivResult {
     let ctx = LiveContext::default();
     check_bhav_live_equivalent(a, &ctx, b, &ctx, opts)
@@ -144,14 +100,6 @@ fn live(a: &BhavChunk, b: &BhavChunk, opts: &LiveOptions) -> EquivResult {
 fn combined(a: &BhavChunk, b: &BhavChunk, opts: &LiveOptions) -> EquivResult {
     let ctx = LiveContext::default();
     check_bhav_equivalent_combined(a, &ctx, b, &ctx, &EquivOptions::default(), opts).1
-}
-
-#[track_caller]
-fn assert_equivalent(result: &EquivResult) {
-    assert!(
-        matches!(result, EquivResult::Equivalent { .. }),
-        "expected Equivalent, got {result:?}"
-    );
 }
 
 #[track_caller]

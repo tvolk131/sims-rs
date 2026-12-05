@@ -6,21 +6,16 @@
 //!
 //! Every object, identifier, string and GUID (`0x7E21_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, lint, of_rule};
 use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
 use sims_antics::v2::lint::{
     ALWAYS_RETURNS_CONST, Applicability, IF_SAME_THEN_ELSE, LINT_RULES, LintDiagnostic, LintInput,
-    NEEDLESS_RETURN, SEPARATE_LET_INIT, fix_v2_input, is_advisory_rule, lint_v2_source,
+    NEEDLESS_RETURN, SEPARATE_LET_INIT, fix_v2_input, is_advisory_rule,
 };
 use sims_antics::v2::{PackResolverConfig, compile_v2_source, expand_v2_source_to_objects};
 use sims_antics::verify::LibraryPrivateCallers;
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_21.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-        .iff_bytes
-}
 
 fn compile_err(src: &str) -> String {
     compile_v2_source("v2_21.antics", src, &PackResolverConfig::default())
@@ -51,20 +46,12 @@ fn input(source: &str) -> LintInput {
     }
 }
 
-fn lint(src: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(src, "v2_21.antics").expect("lint")
-}
-
-fn of_rule<'a>(diags: &'a [LintDiagnostic], rule: &str) -> Vec<&'a LintDiagnostic> {
-    diags.iter().filter(|d| d.rule == rule).collect()
-}
-
 /// `lint --fix` on `src`: the fixed text, which builds the same bytes and a second run leaves.
 fn fix(src: &str) -> String {
     let fixed = fix_v2_input(&input(src)).expect("fix").fixed_source;
     assert_eq!(
-        compile(src),
-        compile(&fixed),
+        compile_bytes(src),
+        compile_bytes(&fixed),
         "the fixes keep the bytes:\n{fixed}"
     );
     let again = fix_v2_input(&input(&fixed)).expect("fix again");
@@ -79,7 +66,7 @@ fn fix(src: &str) -> String {
 /// Lifts the object `src` compiles to, every tree proven, the text formatted and clean of all
 /// but the advisory rules.
 fn lift(src: &str, behavioral: bool, audited: bool) -> String {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     let options = DecompileV2Options {
         behavioral,
         library_private_callers: LibraryPrivateCallers {
@@ -203,7 +190,7 @@ fn needless_return_keeps_returns_the_build_or_the_body_needs() {
         "    #[bhav(id = 4300)]\n    fn valued(&mut self) -> bool {\n        self.n = 1;\n        return true;\n    }",
     ] {
         let src = object("", members);
-        compile(&src);
+        compile_bytes(&src);
         let diags = lint(&src);
         assert!(
             of_rule(&diags, NEEDLESS_RETURN).is_empty(),
@@ -264,7 +251,7 @@ fn a_run_whose_value_reads_a_later_declaration_or_is_out_of_order_does_not_fold_
         "    #[bhav(id = 4300, locals = 2)]\n    fn work(&mut self) {\n        let a: i16;\n        let b: i16;\n        b = self.n;\n        a = self.m;\n        self.m = a + b;\n    }",
     );
     for src in [reads_later, out_of_order] {
-        compile(&src);
+        compile_bytes(&src);
         let diags = lint(&src);
         assert!(
             of_rule(&diags, SEPARATE_LET_INIT)
@@ -308,7 +295,7 @@ fn a_run_whose_earlier_value_needs_a_scratch_local_is_not_machine_applicable() {
 
 /// `src` has one `separate_let_init` finding, `MaybeIncorrect`, which `lint --fix` leaves.
 fn assert_fold_offered_only(src: &str) {
-    compile(src);
+    compile_bytes(src);
     let diags = lint(src);
     let found = of_rule(&diags, SEPARATE_LET_INIT);
     assert_eq!(found.len(), 1, "{diags:#?}");
@@ -433,7 +420,7 @@ fn a_condition_with_a_block_of_its_own_is_not_scanned() {
         "",
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        if if self.n > 0 { 1 } else { 1 } == 1 {\n            self.m = 1;\n        } else {\n            self.m = 2;\n        }\n    }",
     );
-    compile(&src);
+    compile_bytes(&src);
     let diags = lint(&src);
     assert!(of_rule(&diags, IF_SAME_THEN_ELSE).is_empty(), "{diags:#?}");
 }
@@ -609,8 +596,8 @@ fn an_if_assigned_to_a_place_writes_each_branch_in_place() {
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        let k: i16 = self.n;\n        if k > 5 {\n            self.m = 2;\n        } else if k > 0 {\n            self.m = 1;\n        } else {\n            self.m = 0;\n        }\n        if self.m == 2 {\n            self.n += 10;\n        } else {\n            self.n += 20;\n        }\n    }",
     );
     assert_eq!(
-        compile(&expr),
-        compile(&stmt),
+        compile_bytes(&expr),
+        compile_bytes(&stmt),
         "no temporary, the same bytes"
     );
     let air = expand_air(&expr);
@@ -640,7 +627,7 @@ fn an_if_assigned_where_the_copy_is_observable_keeps_its_temporary() {
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.m = if self.n == 0 { 1 } else { 2 };\n    }",
     ] {
         let src = object("", members);
-        compile(&src);
+        compile_bytes(&src);
         let air = expand_air(&src);
         assert!(air.contains("__ifv"), "{members}\n{air}");
     }
@@ -684,7 +671,7 @@ fn if_expression_checks_are_kept() {
     ));
     assert!(err.contains('a'), "{err}");
     // A local assigned from an `if` is set on every path.
-    compile(&object(
+    compile_bytes(&object(
         "",
         "    #[bhav(id = 4300, locals = 1)]\n    fn work(&mut self) {\n        let a: i16;\n        a = if self.n > 0 { 1 } else { 2 };\n        self.m = a;\n    }",
     ));
@@ -699,5 +686,5 @@ fn if_expressions_format_and_round_trip() {
     let formatted = format_v2_source(&src).expect("fmt");
     assert!(is_v2_formatted(&formatted).expect("is formatted"));
     assert_eq!(format_v2_source(&formatted).expect("fmt again"), formatted);
-    assert_eq!(compile(&src), compile(&formatted));
+    assert_eq!(compile_bytes(&src), compile_bytes(&formatted));
 }

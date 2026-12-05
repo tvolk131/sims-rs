@@ -5,54 +5,8 @@
 //! (`f(temps)`). Each is lifted in strict and in behavioral mode. Every object is synthetic
 //! (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report, lint_v2_source,
-};
-use sims_formats::iff::Iff;
-
-fn compile(source: &str) -> Iff {
-    let object = compile_v2_source("wave2.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
-
-/// Lifts `source`'s object in strict or behavioral mode: every tree proven, the text compiles
-/// again and lints clean.
-fn lift(source: &str, behavioral: bool) -> String {
-    let options = DecompileV2Options {
-        behavioral,
-        ..DecompileV2Options::default()
-    };
-    let report = decompile_iff_to_v2_report(&compile(source), &options).expect("lift");
-    assert!(report.compiled);
-    assert!(
-        report
-            .trees
-            .iter()
-            .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
-        "{:?}\n{}",
-        report.trees,
-        report.source
-    );
-    compile(&report.source);
-    let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_advisory(lints);
-    assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
-    report.source
-}
-
-fn has(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
-    }
-}
-
-fn lacks(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(!lifted.contains(s), "unexpected {s:?} in:\n{lifted}");
-    }
-}
+use crate::v2_helpers::lift_source;
+use crate::v2_helpers::{has, lacks};
 
 /// The text of tree `id`, from its attribute to the next tree's.
 fn tree(lifted: &str, id: u16) -> &str {
@@ -87,7 +41,7 @@ fn failed_calls_returning_error_lift_as_try() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         let work = tree(&lifted, 4301);
         assert_eq!(work.matches("()?;").count(), 2, "{work}");
         lacks(work, &["panic!();"]);
@@ -124,13 +78,13 @@ fn same_arms_join_with_or_and_shared_tails_move_after_the_chain() {
 }"#;
     // Behavioral mode does not compare node numbers, so one copy of each joined body is
     // proven the same as the original's two.
-    let lifted = lift(source, true);
+    let lifted = lift_source(source, true);
     let weave = tree(&lifted, 4300);
     has(weave, &["if temp[0] == 1 || temp[0] == 7 {"]);
     assert_eq!(weave.matches("temp[4] = 8;").count(), 1, "{weave}");
     assert_eq!(weave.matches("temp[1] = 5;").count(), 1, "{weave}");
     // Strict mode keeps whichever spelling it proves.
-    lift(source, false);
+    lift_source(source, false);
 }
 
 #[test]
@@ -148,7 +102,7 @@ fn remove_object_lifts_as_remove() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         has(
             &lifted,
             &["stack_obj.remove(2);", "if !stack_obj.remove() {"],
@@ -173,7 +127,7 @@ fn set_to_next_writes_locals_params_and_temps() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         has(
             &lifted,
             &[
@@ -198,7 +152,7 @@ fn find_best_object_lifts_as_a_condition() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         has(&lifted, &["if find_best_object(cook) {"]);
         lacks(&lifted, &["raw"]);
     }
@@ -218,7 +172,7 @@ fn definition_and_job_cells_lift_by_name() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         has(
             &lifted,
             &[
@@ -257,7 +211,7 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
     // Both modes pass the temps through (`f(temps)`, v2.8): the native call, which stages
     // nothing and gives the frame no local.
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         let heat = tree(&lifted, 4301);
         // v2.34: a behavioral header leaves out the local count the body gives; the
         // argument count, which no parameter gives, stays.
@@ -285,7 +239,7 @@ fn set_to_next_into_a_local_declares_the_local() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         has(
             &lifted,
             &[
@@ -313,7 +267,7 @@ fn function_cells_v2_cannot_name_stay_scoped() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         has(&lifted, &["stack_obj.has_function[255]"]);
         lacks(&lifted, &["has_function[256]"]);
     }
@@ -344,11 +298,11 @@ fn shared_tails_keep_the_comments_before_them() {
 }"#;
     for behavioral in [false, true] {
         // `lift` checks the text lints clean: each loop keeps its `allow`.
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         let halt = tree(&lifted, 4301);
         assert_eq!(halt.matches("breakpoint(1);").count(), 2, "{halt}");
     }
-    let lifted = lift(source, true);
+    let lifted = lift_source(source, true);
     let trap = tree(&lifted, 4300);
     assert_eq!(trap.matches("breakpoint(1);").count(), 1, "{trap}");
 }
@@ -385,7 +339,7 @@ fn function_cells_tested_above_zero_stay_scoped_and_cost_nothing_else() {
     }
 }"#;
     for behavioral in [false, true] {
-        let lifted = lift(source, behavioral);
+        let lifted = lift_source(source, behavioral);
         let go = tree(&lifted, 4300);
         lacks(go, &["has_function"]);
         assert!(go.matches("raw {").count() <= 1, "{go}");
@@ -409,12 +363,12 @@ fn for_loop_cursors_are_not_builtin_locals() {
 }"#;
     // Strict mode keeps the header; behavioral mode may give the cursor its own words
     // instead of dropping the pins on the saved object's.
-    let strict = lift(source, false);
+    let strict = lift_source(source, false);
     has(
         tree(&strict, 4300),
         &["temp[1] = self.slot[3];", "locals = 2,"],
     );
-    let behavioral = lift(source, true);
+    let behavioral = lift_source(source, true);
     has(tree(&behavioral, 4300), &["temp[1] = self.slot[3];"]);
 }
 
@@ -438,7 +392,7 @@ fn a_raw_self_loop_keeps_its_comment_without_an_allow() {
     }
 }"#;
     // `lift` checks the text lints clean. Strict mode keeps the whole tree raw.
-    let lifted = lift(source, true);
+    let lifted = lift_source(source, true);
     let trap = tree(&lifted, 4300);
     assert!(trap.contains("loops on itself\n"), "{trap}");
     assert!(trap.contains("loop {\n"), "{trap}");

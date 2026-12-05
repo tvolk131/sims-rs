@@ -6,58 +6,12 @@
 //! `make_new_character` and `drop_onto`. Each is lifted in strict and in behavioral mode. Every
 //! object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report, lint_v2_source,
-};
-use sims_formats::iff::Iff;
-
-fn compile(source: &str) -> Iff {
-    let object = compile_v2_source("wave3.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
-
-/// Lifts `source`'s object in strict or behavioral mode: every tree proven, the text compiles
-/// again and lints clean under every rule.
-fn lift(source: &str, behavioral: bool) -> String {
-    let options = DecompileV2Options {
-        behavioral,
-        ..DecompileV2Options::default()
-    };
-    let report = decompile_iff_to_v2_report(&compile(source), &options).expect("lift");
-    assert!(report.compiled);
-    assert!(
-        report
-            .trees
-            .iter()
-            .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
-        "{:?}\n{}",
-        report.trees,
-        report.source
-    );
-    compile(&report.source);
-    let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_advisory(lints);
-    assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
-    report.source
-}
+use crate::v2_helpers::lift_source;
+use crate::v2_helpers::{has, lacks};
 
 /// Both modes, which must agree on every spelling checked here.
 fn lift_both(source: &str) -> [String; 2] {
-    [lift(source, false), lift(source, true)]
-}
-
-fn has(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
-    }
-}
-
-fn lacks(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(!lifted.contains(s), "unexpected {s:?} in:\n{lifted}");
-    }
+    [lift_source(source, false), lift_source(source, true)]
 }
 
 #[test]

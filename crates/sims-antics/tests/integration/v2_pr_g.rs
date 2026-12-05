@@ -1,27 +1,8 @@
 //! `.antics` v2 PR G: pilot bugfixes, zero-cost lowering, and missing builtins. All sources are
 //! synthetic.
 
+use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
-
-fn expand(name: &str, src: &str) -> String {
-    let cfg = PackResolverConfig::default();
-    compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let cfg = PackResolverConfig::default();
-    let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
-}
 
 /// A synthetic object with one routing slot (`front`, routing ordinal 0) around `members`.
 fn obj(members: &str) -> String {
@@ -135,7 +116,7 @@ fn v1_builtin_arguments_are_strict() {
             "duplicate 'CreateObject::flags()'",
         ),
     ] {
-        expect_err(name, &sim_tree(body), needle);
+        expect_err_named(name, &sim_tree(body), needle);
     }
 }
 
@@ -225,12 +206,12 @@ fn empty_frame_tree_has_zero_nodes_and_plain_braces_still_return_true() {
     assert_eq!(nodes(4201), 1);
     assert_eq!(nodes(4202), 0);
 
-    expect_err(
+    expect_err_named(
         "empty_body.antics",
         &obj("    #[bhav(empty)] fn t(&mut self) { self.n = 1; }"),
         "'empty' fn 't' has no nodes, so its body must be '{}'",
     );
-    expect_err(
+    expect_err_named(
         "empty_dup.antics",
         &obj("    #[bhav(empty, empty)] fn t(&mut self) {}"),
         "duplicate header field 'empty'",
@@ -341,7 +322,7 @@ fn tier2_primitives_lower_to_their_opcodes() {
             "play_sound target must be 'self', 'sim', 'stack_obj', or a literal bool",
         ),
     ] {
-        expect_err(name, &sim_tree(body), needle);
+        expect_err_named(name, &sim_tree(body), needle);
     }
 }
 
@@ -384,7 +365,7 @@ fn tier2_sim_and_handle_fields() {
             "unknown personality trait 'grumpy'",
         ),
     ] {
-        expect_err(name, &sim_tree(body), needle);
+        expect_err_named(name, &sim_tree(body), needle);
     }
 }
 
@@ -411,7 +392,7 @@ fn tier2_job_data_reads_scope_33_through_the_temps() {
     let before = &air[..at];
     let copy = before.rfind("= temp[0];").expect("level copied first");
     assert!(before[copy..].contains("temp[0] := 1;"), "{air}");
-    expect_err(
+    expect_err_named(
         "job_named.antics",
         &sim_tree("self.n = job_data(career: 1, level: 0, row: 1);"),
         "named call argument 'career: ...' is not supported",
@@ -459,7 +440,7 @@ fn tier2_distance_to_measures_to_the_stack_object() {
             "distance_to temp",
         ),
     ] {
-        expect_err(name, &sim_tree(body), needle);
+        expect_err_named(name, &sim_tree(body), needle);
     }
 }
 
@@ -521,7 +502,7 @@ fn tier3_local_slot_reads_pin_the_layout() {
             "cannot share a tree",
         ),
     ] {
-        expect_err(name, &sim_tree(body), needle);
+        expect_err_named(name, &sim_tree(body), needle);
     }
 }
 
@@ -554,7 +535,7 @@ fn tier3_const_patterns_match_their_value() {
             "unexpected identifier pattern 'nothing'",
         ),
     ] {
-        expect_err(name, &obj(members), needle);
+        expect_err_named(name, &obj(members), needle);
     }
 }
 
@@ -573,7 +554,7 @@ fn tier3_match_arms_without_braces() {
     assert!(air.contains("stack.attr[0] := 5;"), "{air}");
     assert!(air.contains("stack.attr[0] += 1;"), "{air}");
     assert!(air.contains("stack.attr[0] := 0;"), "{air}");
-    expect_err(
+    expect_err_named(
         "short_arm_missing_comma.antics",
         &obj(
             "    #[bhav] fn t(&mut self) { match self.n { 0 => self.n = 1 1 => self.n = 2, _ => {} } }",
@@ -618,7 +599,7 @@ fn review_operands_are_read_where_the_source_reads_them() {
     assert!(air.contains("if !") && air.contains(" > 0 {"), "{air}");
     assert!(!air.contains("<= 0"), "{air}");
 
-    expect_err(
+    expect_err_named(
         "sound_ff.antics",
         &sim_tree("PlaySound::new(66).on(stack_obj).flags(0xfd).play();"),
         "encode as 0xFF",

@@ -5,26 +5,13 @@
 //!
 //! Every object, identifier and GUID (`0x7E24_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, fixed, lint, of, try_compile};
 use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
-use sims_antics::v2::lint::{
-    LINT_RULES, LintDiagnostic, LintInput, fix_v2_input, is_advisory_rule, lint_v2_source,
-};
-use sims_antics::v2::{PackResolverConfig, compile_v2_source};
+use sims_antics::v2::lint::{LINT_RULES, is_advisory_rule};
 use sims_formats::iff::Iff;
 
 const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
-
-fn try_compile(src: &str) -> Result<Vec<u8>, String> {
-    compile_v2_source("v2_24.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .map_err(|e| e.to_string())
-}
-
-fn compile(src: &str) -> Vec<u8> {
-    try_compile(src)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
 
 /// An object with `members` in it.
 fn object(members: &str) -> String {
@@ -71,7 +58,11 @@ fn a_draw_into_a_place_builds_the_statement_bytes() {
         let value = tree(&format!(
             "{decl}        {place} = random({range})?;\n{tail}"
         ));
-        assert_eq!(compile(&stmt), compile(&value), "{place} {range}");
+        assert_eq!(
+            compile_bytes(&stmt),
+            compile_bytes(&value),
+            "{place} {range}"
+        );
     }
     // A parameter word.
     let with_param = |body: &str| {
@@ -80,8 +71,8 @@ fn a_draw_into_a_place_builds_the_statement_bytes() {
         ))
     };
     assert_eq!(
-        compile(&with_param("        random(&mut a, 9)?;")),
-        compile(&with_param("        a = random(9)?;"))
+        compile_bytes(&with_param("        random(&mut a, 9)?;")),
+        compile_bytes(&with_param("        a = random(9)?;"))
     );
 }
 
@@ -98,12 +89,12 @@ fn the_plain_value_keeps_its_fresh_local() {
         let value = tree(&format!(
             "        {place} = random(7);\n        self.m = 1;"
         ));
-        assert_ne!(compile(&stmt), compile(&value), "{place}");
+        assert_ne!(compile_bytes(&stmt), compile_bytes(&value), "{place}");
     }
     // A motive keeps the assignment's clamp: the draw does not store there itself.
     let stmt = interaction("            random(&mut sim.motive.energy, 200);");
     let value = interaction("            sim.motive.energy = random(200);");
-    assert_ne!(compile(&stmt), compile(&value));
+    assert_ne!(compile_bytes(&stmt), compile_bytes(&value));
 }
 
 /// A cell the Random Number node stores by its own rules (a motive, a personality or skill
@@ -115,7 +106,7 @@ fn a_draw_into_an_engine_cell_is_refused() {
         "sim.personality.nice",
         "sim.skill.body",
     ] {
-        compile(&interaction(&format!(
+        compile_bytes(&interaction(&format!(
             "            random(&mut {place}, 10)?;"
         )));
         let err = try_compile(&interaction(&format!("            {place} = random(10)?;")))
@@ -143,11 +134,15 @@ fn a_let_draw_builds_the_uninit_let_and_statement_bytes() {
             "        {attr}let r: i16;\n        random(&mut r, 6)?;\n{tail}"
         ));
         let value = tree(&format!("        {attr}let r{ann} = random(6)?;\n{tail}"));
-        assert_eq!(compile(&stmt), compile(&value), "{attr}{ann}");
+        assert_eq!(compile_bytes(&stmt), compile_bytes(&value), "{attr}{ann}");
         let assigned = tree(&format!(
             "        {attr}let r: i16;\n        r = random(6)?;\n{tail}"
         ));
-        assert_eq!(compile(&stmt), compile(&assigned), "{attr}{ann}");
+        assert_eq!(
+            compile_bytes(&stmt),
+            compile_bytes(&assigned),
+            "{attr}{ann}"
+        );
     }
 }
 
@@ -205,7 +200,7 @@ fn the_plain_value_form_still_draws_into_a_fresh_local_elsewhere() {
         "        if random(3) == 0 {\n            self.m = 1;\n        }",
         "        let r = 2;\n        let r = random(r);\n        self.m = r;",
     ] {
-        compile(&tree(body));
+        compile_bytes(&tree(body));
     }
 }
 
@@ -215,10 +210,10 @@ fn a_user_random_shadows_the_draw() {
     let src = object(
         "    fn random(x: i16) -> i16 {\n        x + 1\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.n = random(4);\n        let r = random(5);\n        self.m = r;\n    }",
     );
-    let bytes = compile(&src);
+    let bytes = compile_bytes(&src);
     let drawn =
         tree("        self.n = random(4);\n        let r = random(5);\n        self.m = r;");
-    assert_ne!(bytes, compile(&drawn));
+    assert_ne!(bytes, compile_bytes(&drawn));
 }
 
 /// A range naming a constant or enum variant spelled like the binding does not read it.
@@ -234,7 +229,7 @@ fn a_path_range_is_not_the_binding() {
             "        let limit: i16;\n        random(&mut limit, Range::limit as i16)?;\n        self.m = limit;"
         )
     );
-    assert_eq!(compile(&src), compile(&stmt));
+    assert_eq!(compile_bytes(&src), compile_bytes(&stmt));
 }
 
 // ---- fmt ----
@@ -256,25 +251,6 @@ fn the_value_form_is_formatted_as_written() {
 }
 
 // ---- prefer_random_value ----
-
-fn lint(src: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(src, "v2_24.antics").unwrap_or_else(|e| panic!("lint: {e}\n{src}"))
-}
-
-fn of_rule(src: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(src).into_iter().filter(|d| d.rule == rule).collect()
-}
-
-/// `lint --fix` on `src`.
-fn fixed(src: &str) -> String {
-    let input = LintInput {
-        name: "v2_24.antics".to_owned(),
-        source: src.to_owned(),
-        path: None,
-        pack_dir: None,
-    };
-    fix_v2_input(&input).expect("fix").fixed_source
-}
 
 #[test]
 fn prefer_random_value_is_registered_and_gated() {
@@ -300,13 +276,13 @@ fn a_statement_draw_is_written_as_a_value() {
         ),
     ] {
         let src = tree(&format!("        {stmt}\n        self.m = 1;"));
-        let found = of_rule(&src, PREFER_RANDOM_VALUE);
+        let found = of(&src, PREFER_RANDOM_VALUE);
         assert_eq!(found.len(), 1, "{stmt}\n{found:#?}");
         assert_eq!(found[0].suggestion.as_deref(), Some(value), "{found:#?}");
         let after = fixed(&src);
         assert!(after.contains(&format!("        {value}\n")), "{after}");
-        assert_eq!(compile(&src), compile(&after), "{stmt}");
-        assert!(of_rule(&after, PREFER_RANDOM_VALUE).is_empty(), "{after}");
+        assert_eq!(compile_bytes(&src), compile_bytes(&after), "{stmt}");
+        assert!(of(&after, PREFER_RANDOM_VALUE).is_empty(), "{after}");
     }
 }
 
@@ -322,7 +298,7 @@ fn a_declared_draw_folds_into_its_let() {
             after.contains(&format!("        {attr}let r: i16 = random(6)?;\n")),
             "{after}"
         );
-        assert_eq!(compile(&src), compile(&after), "{attr}");
+        assert_eq!(compile_bytes(&src), compile_bytes(&after), "{attr}");
         let left: Vec<_> = lint(&after)
             .into_iter()
             .filter(|d| !is_advisory_rule(d.rule))
@@ -346,15 +322,15 @@ fn other_draws_are_not_reported() {
         "        random(&mut stack_obj.data[3], 4)?;",
     ] {
         let src = tree(body);
-        compile(&src);
-        assert!(of_rule(&src, PREFER_RANDOM_VALUE).is_empty(), "{src}");
+        compile_bytes(&src);
+        assert!(of(&src, PREFER_RANDOM_VALUE).is_empty(), "{src}");
     }
     // A user `random` is not the draw.
     let src = object(
         "    fn random(x: &mut i16, n: i16) {\n        *x = n;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        let mut r: i16 = 0;\n        random(&mut r, 6);\n        self.m = r;\n    }",
     );
-    compile(&src);
-    assert!(of_rule(&src, PREFER_RANDOM_VALUE).is_empty(), "{src}");
+    compile_bytes(&src);
+    assert!(of(&src, PREFER_RANDOM_VALUE).is_empty(), "{src}");
 }
 
 // ---- the lift ----
@@ -362,7 +338,7 @@ fn other_draws_are_not_reported() {
 /// Lifts the object `src` compiles to: every tree proven (strict: identical and the same
 /// bytes), formatted, and clean of all but the advisory rules.
 fn lift(src: &str, behavioral: bool) -> String {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
@@ -392,9 +368,9 @@ fn lift(src: &str, behavioral: bool) -> String {
         .filter(|d| !is_advisory_rule(d.rule))
         .collect();
     assert!(lints.is_empty(), "{lints:#?}\n{}", report.source);
-    let rebuilt = compile(&report.source);
+    let rebuilt = compile_bytes(&report.source);
     if !behavioral {
-        assert_eq!(rebuilt, compile(src), "{}", report.source);
+        assert_eq!(rebuilt, compile_bytes(src), "{}", report.source);
     }
     report.source
 }
@@ -444,8 +420,8 @@ fn a_draw_into_a_saved_self_local_builds_the_statement_bytes() {
         ))
     };
     assert_eq!(
-        compile(&with("random(&mut saved, 2)?;")),
-        compile(&with("saved = random(2)?;"))
+        compile_bytes(&with("random(&mut saved, 2)?;")),
+        compile_bytes(&with("saved = random(2)?;"))
     );
 }
 
@@ -462,8 +438,8 @@ fn ranges_with_scratch_or_a_shadowed_object_are_refused() {
     }
     // `-3` is one literal word.
     assert_eq!(
-        compile(&tree("        random(&mut temp[0], -3)?;")),
-        compile(&tree("        temp[0] = random(-3)?;"))
+        compile_bytes(&tree("        random(&mut temp[0], -3)?;")),
+        compile_bytes(&tree("        temp[0] = random(-3)?;"))
     );
 }
 
@@ -475,7 +451,7 @@ fn a_defer_reading_the_drawn_local_sees_it_written() {
         let src = tree(&format!(
             "        let a: i16;\n        defer {{\n            self.m = a;\n        }}\n        {draw}"
         ));
-        compile(&src);
+        compile_bytes(&src);
         let reads: Vec<_> = lint(&src)
             .into_iter()
             .filter(|d| d.rule == "uninitialized_local_read")

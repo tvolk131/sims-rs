@@ -3,6 +3,8 @@
 //! turns one tree into another, and `light` names object data word 51. All sources are
 //! synthetic.
 
+use crate::equiv_helpers::behavioral;
+use crate::v2_helpers::{compile_object, expect_err};
 use sims_antics::ir::BhavChunk;
 use sims_antics::node_order::match_node_order;
 use sims_antics::v2::lint::lint_v2_source;
@@ -12,20 +14,6 @@ use sims_antics::{
     check_bhav_equivalent_combined, compile_air, compile_v2_source,
 };
 use sims_formats::behavior::Instruction;
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("step2.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("step2.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
 
 fn tree(c: &CompiledObject, id: u16) -> &BhavChunk {
     c.behaviors
@@ -126,13 +114,6 @@ const DUPLICATED_ARMS: &str = "
             }
         }";
 
-fn behavioral() -> LiveOptions {
-    LiveOptions {
-        behavioral: true,
-        ..LiveOptions::default()
-    }
-}
-
 #[track_caller]
 fn assert_equivalent(a: &BhavChunk, b: &BhavChunk, opts: &LiveOptions) {
     let ctx = LiveContext::default();
@@ -146,8 +127,8 @@ fn assert_equivalent(a: &BhavChunk, b: &BhavChunk, opts: &LiveOptions) {
 
 #[test]
 fn share_tails_merges_duplicated_arms_and_loops() {
-    let plain = compile(&obj_with("", "", DUPLICATED_ARMS));
-    let shared = compile(&obj_with(", share_tails", "", DUPLICATED_ARMS));
+    let plain = compile_object(&obj_with("", "", DUPLICATED_ARMS));
+    let shared = compile_object(&obj_with(", share_tails", "", DUPLICATED_ARMS));
     let (p, s) = (tree(&plain, 4200), tree(&shared, 4200));
     // Each arm keeps its own first store; the three loops and tails become one.
     assert!(
@@ -167,24 +148,24 @@ fn share_tails_merges_duplicated_arms_and_loops() {
 fn share_tails_is_opt_in_and_keeps_distinct_nodes() {
     // The other trees of the object build the same bytes.
     let other = "#[bhav(id = 4201)] fn u(&mut self) { self.n = 1; self.n = 1; }";
-    let plain = compile(&obj_with("", other, DUPLICATED_ARMS));
-    let shared = compile(&obj_with(", share_tails", other, DUPLICATED_ARMS));
+    let plain = compile_object(&obj_with("", other, DUPLICATED_ARMS));
+    let shared = compile_object(&obj_with(", share_tails", other, DUPLICATED_ARMS));
     assert_eq!(
         nodes(&tree(&plain, 4201).instructions),
         nodes(&tree(&shared, 4201).instructions)
     );
     // A chain of equal stores is not merged: each store runs once more.
     let body = "self.n += 1; self.n += 1; self.n += 1; self.n > 2";
-    let plain = compile(&obj_with("", "", body));
-    let shared = compile(&obj_with(", share_tails", "", body));
+    let plain = compile_object(&obj_with("", "", body));
+    let shared = compile_object(&obj_with(", share_tails", "", body));
     assert_eq!(
         nodes(&tree(&plain, 4200).instructions),
         nodes(&tree(&shared, 4200).instructions)
     );
     // Arms that return differently stay apart.
     let body = "if x == 1 { self.n = 2; return true; } self.n = 2; false";
-    let plain = compile(&obj_with("", "", body));
-    let shared = compile(&obj_with(", share_tails", "", body));
+    let plain = compile_object(&obj_with("", "", body));
+    let shared = compile_object(&obj_with(", share_tails", "", body));
     assert_eq!(
         tree(&plain, 4200).instructions.len(),
         tree(&shared, 4200).instructions.len()
@@ -194,7 +175,7 @@ fn share_tails_is_opt_in_and_keeps_distinct_nodes() {
 /// Pins `body`'s tree to a reversed node order, written as `node_order`, and checks the
 /// build is exactly the reversed tree. `extra` goes in the `#[bhav(..)]` before it.
 fn pins(case: &str, extra: &str, items: &str, body: &str) {
-    let plain = compile(&obj_with(extra, items, body));
+    let plain = compile_object(&obj_with(extra, items, body));
     let p = &tree(&plain, 4200).instructions;
     assert!(p.len() > 2, "{case}: a tree to reorder");
     let order = reversed_order(p.len());
@@ -204,7 +185,7 @@ fn pins(case: &str, extra: &str, items: &str, body: &str) {
         Some(order.clone()),
         "{case}: the order is found"
     );
-    let pinned = compile(&obj_with(
+    let pinned = compile_object(&obj_with(
         &format!("{extra}, node_order = [{}]", list(&order)),
         items,
         body,
@@ -215,7 +196,7 @@ fn pins(case: &str, extra: &str, items: &str, body: &str) {
     assert_equivalent(tree(&plain, 4200), t, &behavioral());
     // The identity order builds the plain bytes.
     let identity: Vec<u16> = (0..p.len() as u16).collect();
-    let same = compile(&obj_with(
+    let same = compile_object(&obj_with(
         &format!("{extra}, node_order = [{}]", list(&identity)),
         items,
         body,
@@ -266,10 +247,10 @@ fn node_order_applies_to_lifecycle_trees_and_air() {
     let src = obj(
         "impl Object { #[bhav(id = 4210)] fn init(&mut self) { if self.n == 1 { self.m = 2; } self.m = 1; } }",
     );
-    let plain = compile(&src);
+    let plain = compile_object(&src);
     let p = &tree(&plain, 4210).instructions;
     let order = reversed_order(p.len());
-    let pinned = compile(&src.replace(
+    let pinned = compile_object(&src.replace(
         "#[bhav(id = 4210)]",
         &format!("#[bhav(id = 4210, node_order = [{}])]", list(&order)),
     ));
@@ -315,7 +296,7 @@ fn node_order_applies_to_lifecycle_trees_and_air() {
 #[test]
 fn node_order_is_checked() {
     let body = "if x == 1 { self.n = 2; } self.n > 1";
-    let len = tree(&compile(&obj_with("", "", body)), 4200)
+    let len = tree(&compile_object(&obj_with("", "", body)), 4200)
         .instructions
         .len();
     assert!(len >= 3);
@@ -359,14 +340,14 @@ fn node_order_is_checked() {
         "#[bhav(id = 4200)] #[frame(share_tails, node_order = [{}])] fn t(&mut self, x: i16) -> bool {{ {body} }}",
         list(&all)
     ));
-    compile(&framed);
+    compile_object(&framed);
 }
 
 #[test]
 fn indexed_trees_keep_their_nodes_in_place() {
     // An indexed tree (kind 4) enters at the node its first argument names.
     let body = "if x == 1 { self.n = 2; return true; } self.n = 2; true";
-    let plain = compile(&obj_with(", kind = 4", "", body));
+    let plain = compile_object(&obj_with(", kind = 4", "", body));
     let len = tree(&plain, 4200).instructions.len();
     expect_err(
         &obj_with(", kind = 4, share_tails", "", body),
@@ -383,7 +364,7 @@ fn indexed_trees_keep_their_nodes_in_place() {
     // Nothing moves: both are accepted and build the same bytes.
     let identity: Vec<u16> = (0..len as u16).collect();
     let body_apart = "if x == 1 { self.n = 2; return true; } self.m = 3; false";
-    let kept = compile(&obj_with(
+    let kept = compile_object(&obj_with(
         &format!(
             ", kind = 4, share_tails, node_order = [{}]",
             list(&identity)
@@ -391,7 +372,7 @@ fn indexed_trees_keep_their_nodes_in_place() {
         "",
         body_apart,
     ));
-    let apart = compile(&obj_with(", kind = 4", "", body_apart));
+    let apart = compile_object(&obj_with(", kind = 4", "", body_apart));
     assert_eq!(
         nodes(&tree(&kept, 4200).instructions),
         nodes(&tree(&apart, 4200).instructions)
@@ -400,7 +381,7 @@ fn indexed_trees_keep_their_nodes_in_place() {
 
 #[test]
 fn match_node_order_needs_the_same_graph() {
-    let c = compile(&obj_with("", "", DUPLICATED_ARMS));
+    let c = compile_object(&obj_with("", "", DUPLICATED_ARMS));
     let p = &tree(&c, 4200).instructions;
     // Another length, an operand, or a return.
     assert_eq!(match_node_order(p, &p[..p.len() - 1]), None);
@@ -456,7 +437,7 @@ fn share_tails_closes_frame_headroom() {
         .collect();
     let body = format!("{arms} false");
     let plain = obj_with("", "", &body);
-    let p = tree(&compile(&plain), 4200).instructions.len();
+    let p = tree(&compile_object(&plain), 4200).instructions.len();
     assert!(p > 200, "{p} nodes");
     let found = lint_v2_source(&plain, "step2.antics").expect("lint");
     assert!(
@@ -464,7 +445,7 @@ fn share_tails_closes_frame_headroom() {
         "{found:#?}"
     );
     let shared = obj_with(", share_tails", "", &body);
-    let s = tree(&compile(&shared), 4200).instructions.len();
+    let s = tree(&compile_object(&shared), 4200).instructions.len();
     assert!(s < 80, "{s} nodes");
     let found = lint_v2_source(&shared, "step2.antics").expect("lint");
     assert!(
@@ -478,7 +459,7 @@ fn share_tails_closes_frame_headroom() {
         .collect();
     let body = format!("{arms} false");
     expect_err(&obj_with("", "", &body), "exceeds maximum of 251");
-    let s = tree(&compile(&obj_with(", share_tails", "", &body)), 4200)
+    let s = tree(&compile_object(&obj_with(", share_tails", "", &body)), 4200)
         .instructions
         .len();
     assert!(s < 100, "{s} nodes");
@@ -491,7 +472,7 @@ fn rewrites_keep_calls_that_read_the_nodes_after_them() {
     const WIDE: &str = "#[bhav(id = 4201, args = 6)] fn wide(&mut self, a: i16) -> bool { true }";
     let src = |attrs: &str, body: &str| format!("{EXTERNS}\n{}", obj_with(attrs, WIDE, body));
     let wide_body = "if self.wide(1) { self.n = 1; } true";
-    compile(&src("", wide_body));
+    compile_object(&src("", wide_body));
     expect_err(
         &src(", share_tails", wide_body),
         "fn 't' has 'share_tails', which moves nodes, but this call passes its arguments inline \
@@ -502,7 +483,7 @@ fn rewrites_keep_calls_that_read_the_nodes_after_them() {
         "has 'node_order'",
     );
     // Through temps (more than four arguments, or none) the callee reads no node: fine.
-    compile(&src(
+    compile_object(&src(
         ", share_tails",
         "if self.wide(temp[0]) { self.n = 1; } true",
     ));
@@ -519,7 +500,7 @@ fn rewrites_keep_calls_that_read_the_nodes_after_them() {
     .air_source;
     let header = air.lines().find(|l| l.contains("\"t\"")).expect("tree t");
     assert!(header.contains("narrow_callees: [290]"), "{header}");
-    compile(&narrow);
+    compile_object(&narrow);
 
     // A raw block's inline call is listed by its callee's signature; one to a wide or
     // undeclared callee is refused by the `.air` compiler.
@@ -529,10 +510,10 @@ fn rewrites_keep_calls_that_read_the_nodes_after_them() {
             &format!("raw {{ if call {call} {{ my.attr[0] := 1; }} }} true"),
         )
     };
-    compile(&raw("290(1, 2)"));
+    compile_object(&raw("290(1, 2)"));
     expect_err(&raw("4201(1)"), "calls tree 4201 with inline arguments");
     expect_err(&raw("300(1)"), "calls tree 300 with inline arguments");
-    compile(&raw("300(temps)"));
+    compile_object(&raw("300(temps)"));
 
     // `.air` refuses an unlisted inline call, and takes a listed one or a `temps` call.
     let air = |header: &str, call: &str| {
@@ -567,7 +548,7 @@ fn review_round_1_rewrite_soundness() {
         &inferred,
         "calls tree 4201 with inline arguments, and its frame holds 5",
     );
-    compile(&inferred.replace(", node_order = [0, 2, 1, 3]", ""));
+    compile_object(&inferred.replace(", node_order = [0, 2, 1, 3]", ""));
 
     // Two declarations of one id that disagree on its frame grant nothing, typed or raw, and
     // a discarded typed call grants nothing either.
@@ -684,17 +665,17 @@ fn review_round_2_callee_libraries_and_frames() {
         &semi("raw { call 8192(1); } true"),
         "calls tree 8192 with inline arguments",
     );
-    compile(&semi("raw { call 8192(temps); } true"));
+    compile_object(&semi("raw { call 8192(temps); } true"));
 }
 
 #[test]
 fn light_names_object_data_word_51() {
     let same = |a: &str, b: &str| {
         let (x, y) = (
-            compile(&obj(&format!(
+            compile_object(&obj(&format!(
                 "#[bhav(id = 4220)] fn t(&mut self) {{ {a} }}"
             ))),
-            compile(&obj(&format!(
+            compile_object(&obj(&format!(
                 "#[bhav(id = 4220)] fn t(&mut self) {{ {b} }}"
             ))),
         );
@@ -710,10 +691,10 @@ fn light_names_object_data_word_51() {
         "for o in lot.objects() { o.data[51] = 0; }",
     );
     // A state of the same name still wins on `self`.
-    let x = compile(&obj(
+    let x = compile_object(&obj(
         "state light: i16;\n    #[bhav(id = 4220)] fn t(&mut self) { self.light = 3; }",
     ));
-    let y = compile(&obj(
+    let y = compile_object(&obj(
         "state light: i16;\n    #[bhav(id = 4220)] fn t(&mut self) { self.data[51] = 3; }",
     ));
     assert_ne!(x.iff_bytes, y.iff_bytes);

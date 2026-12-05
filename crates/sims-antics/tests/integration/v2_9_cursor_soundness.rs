@@ -2,19 +2,11 @@
 //! move, and in-place stores into such a cell whose operand may move the cursor. All sources
 //! and names are synthetic. See `docs/decisions/20261130-antics-cursor-soundness.md`.
 
+use crate::v2_helpers::expect_err;
 use sims_antics::compile_v2_source;
 use sims_antics::v2::PackResolverConfig;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v29c.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
 
 /// The `.air` body of tree 4200 (its lines up to the closing brace); also checks the object
 /// builds.

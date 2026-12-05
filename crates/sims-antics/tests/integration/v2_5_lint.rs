@@ -5,8 +5,9 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261126-antics-v2-5-lint.md`.
 
+use crate::v2_helpers::{compile_bytes, none, one, position};
 use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
+use sims_antics::v2::lint::LintDiagnostic;
 
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
@@ -30,51 +31,10 @@ fn tree(uses: &str, attr: &str, params: &str, body: &str) -> String {
     )
 }
 
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics")
-        .unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
 fn try_iff(source: &str) -> Option<Vec<u8>> {
     sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
         .ok()
         .map(|c| c.iff_bytes)
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
-}
-
-/// The 1-based line and column of the first occurrence of `needle` in `source`.
-fn position(source: &str, needle: &str) -> (usize, usize) {
-    source
-        .lines()
-        .enumerate()
-        .find_map(|(i, l)| l.find(needle).map(|c| (i + 1, c + 1)))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
 }
 
 /// A body the backend pass rewrites (it forwards `a` into `b`), so a kept layout shows.
@@ -118,7 +78,7 @@ fn a_wide_or_unknown_local_declaration_of_a_std_id_is_not_a_duplicate() {
         none(&source, "duplicate_std_global");
         // The declaration vetoes the tree's narrow frame, so the call keeps the layout: dropping
         // it for the std declaration would change the bytes.
-        assert_ne!(iff(&source), iff(&std_280()), "{frame}");
+        assert_ne!(compile_bytes(&source), compile_bytes(&std_280()), "{frame}");
     }
 }
 
@@ -131,7 +91,7 @@ fn a_local_declaration_of_the_std_width_is_still_a_duplicate() {
         ));
         let d = one(&source, "duplicate_std_global");
         assert!(d.message.contains("globals::idle_ticks"), "{d:#?}");
-        assert_eq!(iff(&source), iff(&std_280()), "{frame}");
+        assert_eq!(compile_bytes(&source), compile_bytes(&std_280()), "{frame}");
     }
     // A narrow width other than the std one is another ABI: not the std declaration.
     let source = local_280("#[id(280)] #[frame(args = 2)] fn wait_ticks(n: i16) -> Result;");
@@ -158,11 +118,11 @@ fn needs_pin(source: &str, raw: &str, native: &str, attr: &str, pinned_attr: &st
     assert_eq!((d.line, d.column), position(source, raw), "{d:#?}");
     let help = d.help.as_deref().unwrap_or_default();
     assert!(help.contains(PIN_HELP), "{help}\n{source}");
-    let original = iff(source);
+    let original = compile_bytes(source);
     let plain = rewrite(source, raw, native, attr, attr);
     assert_ne!(try_iff(&plain), Some(original.clone()), "{plain}");
     let pinned = rewrite(source, raw, native, attr, pinned_attr);
-    assert_eq!(iff(&pinned), original, "{pinned}");
+    assert_eq!(compile_bytes(&pinned), original, "{pinned}");
     none(&pinned, "manual_raw_has_builtin");
 }
 
@@ -231,7 +191,7 @@ fn a_native_form_that_builds_alike_needs_no_pin() {
     let help = d.help.as_deref().unwrap_or_default();
     assert_eq!(help, "use remove_object(me, 3)");
     let plain = source.replacen(raw, "remove_object(me, 3);", 1);
-    assert_eq!(iff(&plain), iff(&source));
+    assert_eq!(compile_bytes(&plain), compile_bytes(&source));
 }
 
 #[test]
@@ -257,7 +217,7 @@ fn no_pin_is_offered_where_it_cannot_be_written_or_tried() {
             ),
         ),
     ] {
-        iff(&source);
+        compile_bytes(&source);
         let d = one(&source, "manual_raw_has_builtin");
         let help = d.help.as_deref().unwrap_or_default();
         assert!(!help.contains("keep_layout"), "{help}\n{source}");
@@ -269,7 +229,7 @@ fn no_pin_is_offered_where_it_cannot_be_written_or_tried() {
         "",
         &format!("{BODY}\n        raw {{ set_to_next(person, dest: temp[0]); }}"),
     );
-    iff(&source);
+    compile_bytes(&source);
     let d = one(&source, "manual_raw_has_builtin");
     assert_eq!(
         d.help.as_deref(),
@@ -316,8 +276,8 @@ fn if_let_rewrite(source: &str, at: &str, want: &str, fixed: &str) {
     assert_eq!(d.suggestion.as_deref(), Some(want), "{d:#?}");
     assert_eq!((d.line, d.column), position(source, at), "{d:#?}");
     assert_eq!(
-        iff(source),
-        iff(fixed),
+        compile_bytes(source),
+        compile_bytes(fixed),
         "rewrite builds other bytes:\n{fixed}"
     );
     none(fixed, "prefer_if_let");
@@ -385,7 +345,7 @@ fn a_fixed_frame_that_must_keep_the_copy_has_no_finding() {
             &format!("        Dialog::ok(\"T\", \"Value: $Local:0\").show();\n{manual}"),
         ),
     ] {
-        iff(&source);
+        compile_bytes(&source);
         none(&source, "prefer_if_let");
     }
 }
@@ -438,7 +398,11 @@ fn a_pack_file_is_checked_against_the_text_the_linter_read() {
         &format!("{BODY}\n        if false {{\n            {raw}\n        }}"),
     );
     let pinned = rewrite(&source, raw, "remove_object(me, 3);", PROBE, PROBE_PINNED);
-    assert_ne!(iff(&source), iff(&pinned), "the pin must change the build");
+    assert_ne!(
+        compile_bytes(&source),
+        compile_bytes(&pinned),
+        "the pin must change the build"
+    );
     // On disk the file is already the pinned rewrite; the linter was handed the original.
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("v2_5_lint")

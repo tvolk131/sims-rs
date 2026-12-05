@@ -3,20 +3,14 @@
 //! `for` loop is not written when its body names the cursor local through a primitive's
 //! `local:` field. Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_iff;
 use sims_antics::encode::encode_string_table;
 use sims_antics::ir::{StringEntry, StringFormat, StringTableChunk};
 use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, lint_v2_source,
+    DecompileV2Options, DecompileV2Report, TreeCheck, TreeStyle, decompile_iff_to_v2_report,
+    lint_v2_source,
 };
 use sims_formats::iff::{ChunkData, Iff, write as write_iff};
-
-fn build(source: &str) -> Iff {
-    let object = compile_v2_source("step1.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
 
 /// `iff`'s chunks, with `edit` applied to each, plus `extra`.
 fn rewrite(iff: &Iff, edit: impl Fn(&mut ChunkData), extra: Vec<ChunkData>) -> Iff {
@@ -67,7 +61,7 @@ fn a_tree_showing_a_string_v2_cannot_write_keeps_its_idioms() {
     // the rebuilt object has no table 300. The tree's code is proven: it stays idiomatic
     // and its check says why it is not proven as a whole. Before v2.7 it went raw, and
     // was no more proven there.
-    let iff = build(
+    let iff = compile_iff(
         "object \"V2.7 Lift String Gap\" {\n    guid: 0x7E00_0271;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            show_string(300, 1);\n        }\n        self.n = 1;\n    }\n}",
     );
     let table = StringTableChunk::new(
@@ -106,7 +100,7 @@ fn a_tree_showing_a_string_v2_cannot_write_keeps_its_idioms() {
 fn a_tree_playing_a_sound_v2_cannot_name_keeps_its_idioms() {
     // The FWAV's event name is a path, which `fwav(N, wav: ..)` does not spell, so the
     // rebuilt object plays another event.
-    let iff = build(
+    let iff = compile_iff(
         "object \"V2.7 Lift Sound Gap\" {\n    guid: 0x7E00_0272;\n    state n: i16;\n    const chime: Sound = Sound::fwav(0, \"fable_chime\");\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            play_sound(chime);\n        }\n        self.n = 1;\n    }\n}",
     );
     let iff = rewrite(
@@ -132,7 +126,7 @@ fn a_loop_whose_body_reads_its_cursor_through_a_local_field_is_not_a_for_loop() 
     // Written `for p in lot.sims()`, the loop would get a cursor slot of its own, and the
     // relationship would read local 1, which nothing writes. Before v2.7 the lift wrote
     // the `for`, the checker found the paths apart, and the tree went raw.
-    let iff = build(
+    let iff = compile_iff(
         "object \"V2.7 Lift Cursor Field\" {\n    guid: 0x7E00_0273;\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: Sim) {\n        raw {\n            local[1] := 0;\n            while set_to_next(1, guid: 0x00000000, dest: local[1]) {\n                relationship(column: 0, dir: 3, flags: 4, value: 0, local: 1);\n            }\n        }\n    }\n}",
     );
     let report = lift(&iff);
@@ -149,7 +143,7 @@ fn a_loop_whose_body_reads_its_cursor_through_a_local_field_is_not_a_for_loop() 
 /// Lifts `source`'s object in both modes, asserting tree 4200 is proven and idiomatic, and
 /// returns the behavioral text.
 fn lift_proven_both(source: &str) -> String {
-    let iff = build(source);
+    let iff = compile_iff(source);
     let mut text = String::new();
     for behavioral in [true, false] {
         let options = DecompileV2Options {

@@ -7,8 +7,10 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261129-antics-v2-7-lint-prep.md`.
 
+use crate::v2_helpers::compile_each;
+use crate::v2_helpers::{lint, none, of, position};
 use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
+use sims_antics::v2::lint::LintDiagnostic;
 
 const RULE: &str = "manual_raw_has_builtin";
 const LOCAL_HELP: &str = "v2 reads and writes `local[N]` natively";
@@ -38,47 +40,6 @@ fn interaction(body: &str) -> String {
     ))
 }
 
-fn all(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    all(source).into_iter().filter(|d| d.rule == rule).collect()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-/// The bytes of every object `source` declares, in order.
-fn iff(source: &str) -> Vec<Vec<u8>> {
-    sims_antics::v2::expand_v2_source_to_objects(
-        "probe.antics",
-        source,
-        &PackResolverConfig::default(),
-    )
-    .and_then(|objects| {
-        objects
-            .into_iter()
-            .map(|o| sims_antics::v2::compile_expanded_v2_object(o).map(|c| c.iff_bytes))
-            .collect()
-    })
-    .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-}
-
-/// The 1-based line and column of the first occurrence of `needle` in `source`.
-fn position(source: &str, needle: &str) -> (usize, usize) {
-    source
-        .lines()
-        .enumerate()
-        .find_map(|(i, l)| l.find(needle).map(|c| (i + 1, c + 1)))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-}
-
 /// The statements a `local[N]` finding's help writes the block as.
 fn written(d: &LintDiagnostic) -> String {
     let help = d.help.as_deref().unwrap_or_default();
@@ -105,7 +66,11 @@ fn stands(source: &str, raw: &str, native: &str) -> String {
     );
     assert_eq!(source.matches(raw).count(), 1, "{raw:?}");
     let rewritten = source.replacen(raw, native, 1);
-    assert_eq!(iff(&rewritten), iff(source), "{rewritten}");
+    assert_eq!(
+        compile_each(&rewritten),
+        compile_each(source),
+        "{rewritten}"
+    );
     none(&rewritten, RULE);
     rewritten
 }
@@ -271,7 +236,7 @@ fn a_cell_line_without_a_local_stands_only_in_a_local_block() {
         "raw { stack.attr[1] := temp[0]; }",
     ] {
         let source = tree(&format!("        {raw}"));
-        iff(&source);
+        compile_each(&source);
         none(&source, RULE);
     }
 }
@@ -376,7 +341,7 @@ fn local_blocks_of_many_objects_all_stand_past_eight() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let original = iff(&source);
+    let original = compile_each(&source);
     let found = of(&source, RULE);
     assert_eq!(found.len(), 12, "{found:#?}");
     for k in 0..12 {
@@ -386,7 +351,7 @@ fn local_blocks_of_many_objects_all_stand_past_eight() {
             .unwrap_or_else(|| panic!("{k}: {found:#?}"));
         // Each finding stands alone, not only with the others of its round.
         let alone = source.replacen(&raw(k), &written(d), 1);
-        assert_eq!(iff(&alone), original, "{alone}");
+        assert_eq!(compile_each(&alone), original, "{alone}");
     }
 }
 
@@ -408,8 +373,8 @@ fn local_blocks_of_one_object_stand_one_round_each_then_on_the_budget() {
         })
         .collect();
     let source = obj(&blocks.join("\n"));
-    let original = iff(&source);
-    let found = all(&source);
+    let original = compile_each(&source);
+    let found = lint(&source);
     let reported: Vec<_> = found.iter().filter(|d| d.rule == RULE).collect();
     assert_eq!(reported.len(), 16, "{found:#?}");
     for d in &reported {
@@ -417,7 +382,7 @@ fn local_blocks_of_one_object_stand_one_round_each_then_on_the_budget() {
         let raw = line.trim();
         let alone = source.replacen(raw, &written(d), 1);
         assert_ne!(alone, source, "{raw}");
-        assert_eq!(iff(&alone), original, "{alone}");
+        assert_eq!(compile_each(&alone), original, "{alone}");
     }
     none(&source, "stale_lint_allow");
 }
@@ -440,7 +405,7 @@ fn local_candidates_never_take_the_pin_advice_s_budget() {
         "    #[bhav(label = \"P\")] fn probe(&mut self) {{\n{body}\n        {anchor}\n    }}"
     ));
     let source = obj(&members.join("\n"));
-    iff(&source);
+    compile_each(&source);
     let found = of(&source, RULE);
     assert_eq!(found.len(), 10, "{found:#?}");
     let d = found
