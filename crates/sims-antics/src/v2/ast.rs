@@ -51,7 +51,7 @@ pub enum AbiParamSlot {
     Temp(u8),
     /// `#[stack_obj] o: Object`: the object the caller's cursor holds at the call, which the
     /// callee is entered with (a frame inherits its caller's stack object). It takes no word:
-    /// [`crate::v2::cursor`] removes it, and its argument, before lowering.
+    /// the compiler's cursor desugar removes it, and its argument, before lowering.
     StackObj,
 }
 

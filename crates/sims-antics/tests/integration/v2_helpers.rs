@@ -325,7 +325,10 @@ pub fn lift_report(iff: &Iff, behavioral: bool) -> DecompileV2Report {
 #[track_caller]
 pub fn has(lifted: &str, spellings: &[&str]) {
     for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
+        assert!(
+            crate::common::spells(lifted, s),
+            "missing {s:?} in:\n{lifted}"
+        );
     }
 }
 
@@ -385,7 +388,7 @@ pub fn lifts_to(src: &str, want: &[&str]) {
             report.trees
         );
         for w in want {
-            assert!(lifted.contains(w), "missing {w:?}:\n{lifted}");
+            assert!(crate::common::spells(lifted, w), "missing {w:?}:\n{lifted}");
         }
         assert!(!lifted.contains("raw {"), "{lifted}");
         compile_bytes(lifted);

@@ -538,7 +538,7 @@ object "Fable Step Two" {
                 "stack_obj.wall_placement.clear(WallPlacement::NoCorner);",
             ] {
                 assert!(
-                    report.source.contains(want),
+                    crate::common::spells(&report.source, want),
                     "missing {want:?} in:\n{}",
                     report.source
                 );

@@ -34,6 +34,10 @@ enum Holder {
     Named(String),
 }
 
+/// A call of a tree in a body: the callee, the call's span, and where a `#[stack_obj]`
+/// argument would go (its byte offset, and whether a `, ` goes before it).
+type NotedCall = (String, Span, Option<(usize, bool)>);
+
 /// A call of one of the file's trees: where a `#[stack_obj]` argument would go.
 struct CallSite {
     callee: String,
@@ -396,10 +400,11 @@ impl FileLinter<'_> {
             && open
                 .as_ref()
                 .is_some_and(|(_, _, until)| *until + 1 == from);
-        if !chained && let Some((at, edits, _)) = open.take() {
-            if !edits.is_empty() {
-                w.proposals.push((at, edits));
-            }
+        if !chained
+            && let Some((at, edits, _)) = open.take()
+            && !edits.is_empty()
+        {
+            w.proposals.push((at, edits));
         }
         let Some(holder) = holder else {
             return;
@@ -409,11 +414,11 @@ impl FileLinter<'_> {
         let end_value = end
             .and_then(|s| match s {
                 V2Stmt::Assign {
-                    target,
+                    target: V2Expr::Ident(_, n),
                     op: V2AssignOp::Set,
                     value,
                     ..
-                } if matches!(target, V2Expr::Ident(_, n) if n == CURSOR) => Some(value),
+                } if n == CURSOR => Some(value),
                 V2Stmt::Let { init, .. } if handle_let_name(s).is_some() => Some(init),
                 _ => None,
             })
@@ -637,12 +642,7 @@ impl FileLinter<'_> {
 
     /// The calls of `trees` in `e` (closure bodies included), each with where a
     /// `#[stack_obj]` argument would go.
-    fn tree_calls(
-        &self,
-        e: &V2Expr,
-        trees: &BTreeSet<String>,
-        out: &mut Vec<(String, Span, Option<(usize, bool)>)>,
-    ) {
+    fn tree_calls(&self, e: &V2Expr, trees: &BTreeSet<String>, out: &mut Vec<NotedCall>) {
         walk_expr(e, &mut |x| match x {
             V2Expr::Call { callee, .. } => {
                 if let V2Expr::Ident(at, n) = callee.as_ref()
