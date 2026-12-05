@@ -8,6 +8,10 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
+        // The capability check reads the whole object: a file declaring contexts is built whole.
+        if crate::v2::lower::capabilities::declares_contexts(trial_text) {
+            return IncrementalOutcome::Fallback;
+        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };

@@ -699,7 +699,7 @@ fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
         assert!(
             report
                 .source
-                .contains("fn can_use(&self, sim: Sim) -> bool {"),
+                .contains("fn can_use(&self, sim: &Sim) -> bool {"),
             "expected explicit -> bool on TTAB guard:\n{}",
             report.source
         );

@@ -1212,7 +1212,7 @@ fn round1_review_regressions_exhaustive() {
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(report.compiled, "{}", report.source);
     assert!(
-        report.source.contains("context = inherit"),
+        report.source.contains("fn shared(me: &mut Actor)"),
         "{}",
         report.source
     );
@@ -1222,7 +1222,9 @@ fn round1_review_regressions_exhaustive() {
         report.source
     );
     assert!(
-        report.source.contains("fn sim_caller(&mut self, sim: Sim)"),
+        report
+            .source
+            .contains("fn sim_caller(&mut self, sim: &mut Sim)"),
         "{}",
         report.source
     );

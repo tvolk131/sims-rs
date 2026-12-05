@@ -300,7 +300,7 @@ fn an_inherit_tree_names_its_runners_temp_indexed_and_fame_words() {
         has(
             &lifted,
             &[
-                "context = inherit",
+                "(me: &",
                 "temp[1] = me.person[temp[3]];",
                 "temp[2] = me.fame;",
                 "temp[4] = stack_obj.fame;",
@@ -363,11 +363,7 @@ fn an_inherit_tree_tests_its_runner_s_type_through_me_id() {
     for lifted in lift_both(source) {
         has(
             &lifted,
-            &[
-                "context = inherit",
-                "temp[1] = me.person[temp[3]];",
-                "me.id.is_type(",
-            ],
+            &["(me: &", "temp[1] = me.person[temp[3]];", "me.id.is_type("],
         );
         lacks(&lifted, &["raw {", "data[11].is_type"]);
     }

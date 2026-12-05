@@ -420,6 +420,9 @@ impl FileLinter<'_> {
                 }
             }
         }
+        if !template {
+            self.explicit_contexts(members);
+        }
         for m in members {
             match m {
                 ObjectMember::Fn(f) => self.lint_fn(f),

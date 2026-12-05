@@ -258,6 +258,63 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// `args` past the callee's context arguments (v3 Stage 1), which come first (after the
+    /// Sim) and name the caller's context as written: `me` (or, in a Sim tree, its Sim) for
+    /// `me: &Actor`, and `lot` / `world` / `neighborhood` / `advert` for the others. They take
+    /// no frame word; whether the caller may pass them is [`capabilities`]' check.
+    ///
+    /// [`capabilities`]: super::capabilities
+    fn strip_context_args<'c>(
+        &self,
+        sig: &CallableSig,
+        args: &'c [CallArg],
+        span: Span,
+    ) -> Result<&'c [CallArg]> {
+        let k = sig.ctx.contexts.len();
+        if k == 0 {
+            return Ok(args);
+        }
+        let names = || {
+            sig.ctx
+                .contexts
+                .iter()
+                .map(|c| c.cap.param_name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if args.len() < k {
+            return Err(Error::at(
+                span,
+                format!(
+                    "{} takes its context arguments first: pass '{}'",
+                    sig.display,
+                    names()
+                ),
+            ));
+        }
+        for (cp, a) in sig.ctx.contexts.iter().zip(args) {
+            let want = cp.cap.param_name();
+            let ok = match &a.value {
+                V2Expr::Ident(_, n) if cp.cap == Capability::Actor => {
+                    self.is_frame_me(n) || self.is_sim_ident(n)
+                }
+                V2Expr::Ident(_, n) => n == want && self.lookup_var(n).is_none(),
+                _ => false,
+            };
+            if !ok {
+                return Err(Error::at(
+                    a.span,
+                    format!(
+                        "{} takes the caller's '{want}' here (its context arguments come first: '{}')",
+                        sig.display,
+                        names()
+                    ),
+                ));
+            }
+        }
+        Ok(&args[k..])
+    }
+
     /// Evaluates call arguments, writes `#[temp(N)]` / `call(temps)` operands, and returns the
     /// `.air` call text (`call ID`, `call ID(1, 2)`, or `call ID(temps)`).
     pub(super) fn prepare_callable_call(
@@ -385,6 +442,7 @@ impl<'a> TreeLowerer<'a> {
             }
             CallContext::Inherit | CallContext::ObjectSelf | CallContext::Extern => {}
         }
+        args = self.strip_context_args(sig, args, span)?;
 
         // `f(temps)` passes the caller's temps through as the arguments, whatever the callee's
         // parameters: the native `call ID(temps)` with nothing staged and no locals copied. The

@@ -399,6 +399,9 @@ impl FileLinter<'_> {
                 self.collapsible_chain(s);
             }
             self.collapsible_if(s);
+            if !follows && i + 1 == list.len() {
+                self.hoist_common_tail(s);
+            }
             self.lint_stmt(s);
             self.redundant_bool_return(list, i);
             self.negated_comparison(list, i);

@@ -216,7 +216,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "debit_funds(5);",
         "random(&mut temp[2], 10);",
         "label = \"Can_TurnOn\"",
-        "fn can_turn_on(&self, sim: Sim) -> bool {",
+        "fn can_turn_on(&self, sim: &Sim) -> bool {",
         "sim.motive.room += SynthLampTuning::e0;",
         "guid: 0x7E00_0001;",
         "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
@@ -330,7 +330,7 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
     // calls it: it is written for either context.
     assert!(
         source.contains(
-            "#[bhav(id = 4302, label = \"Census\", args = 0, locals = 0, format = 0x8002, revision = 0, context = inherit)]\n"
+            "#[bhav(id = 4302, label = \"Census\", args = 0, locals = 0, format = 0x8002, revision = 0)]\n    fn census(me: &Actor, lot: &Lot) {"
         ),
         "{source}"
     );

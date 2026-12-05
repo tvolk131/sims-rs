@@ -1,0 +1,489 @@
+//! Integration tests for `.antics` v3.0 Stage 1: explicit capability context parameters
+//! (`&Lot`, `&mut World`, ..), `me: &mut Actor` / `sim: &mut Sim` parameters,
+//! `hoist_common_tail` with the polarity-aware `else` guard collapse, and Rust range patterns
+//! in `match` with the `<` / `<=` ladder collapse.
+//!
+//! Every object, identifier and GUID (`0x7E38_xxxx`) here is synthetic.
+
+use crate::v2_helpers::{air, compile_bytes, compile_err, of};
+use sims_antics::v2::fmt::is_v2_formatted;
+use sims_antics::v2::lint::{
+    COLLAPSIBLE_IF_CHAIN, EXPLICIT_CONTEXTS, HOIST_COMMON_TAIL, LintDiagnostic, apply_fix_plan,
+    lint_v2_explicit_contexts,
+};
+
+/// An object holding `items`.
+fn object(items: &str) -> String {
+    format!(
+        "object \"Synth Kettle\" {{\n    guid: 0x7E38_0001;\n    price: 10;\n    state heat: i16 = 0;\n\n{items}}}\n"
+    )
+}
+
+/// `act` (tree 4300, `-> bool`) holding `body`.
+fn act(body: &str) -> String {
+    object(&format!(
+        "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n"
+    ))
+}
+
+/// `src` with every `rule` fix applied; the fixed text builds the bytes `src` does, and is
+/// formatted and lint clean of `rule`.
+fn fixed(src: &str, rule: &str) -> (Vec<LintDiagnostic>, String) {
+    let found = of(src, rule);
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    assert_eq!(fixes.len(), found.len(), "{found:#?}");
+    let out = apply_fix_plan(src, &fixes).expect("apply").source;
+    assert_eq!(compile_bytes(&out), compile_bytes(src), "{out}");
+    assert!(is_v2_formatted(&out).expect("fmt"), "{out}");
+    assert!(of(&out, rule).is_empty(), "{out}");
+    (found, out)
+}
+
+// --- item 3: `hoist_common_tail` ----------------------------------------------------------------
+
+/// A helper tree `f` (4301) next to `act`.
+const HELPER: &str = "    #[bhav(id = 4301)]\n    fn f(&mut self) -> bool {\n        temp[3] = 1;\n        true\n    }\n";
+
+/// `act` holding `body`, with the helper `f`.
+fn act_f(body: &str) -> String {
+    object(&format!(
+        "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n\n{HELPER}"
+    ))
+}
+
+#[test]
+fn a_tail_if_chain_hoists_its_common_return() {
+    let src = act_f(
+        "        if temp[0] == 1 {\n            temp[1] = 1;\n            return true;\n        } else if temp[0] == 2 {\n            let _ = self.f();\n            return true;\n        } else {\n            return true;\n        }\n",
+    );
+    let (found, out) = fixed(&src, HOIST_COMMON_TAIL);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        out,
+        act_f(
+            "        if temp[0] == 1 {\n            temp[1] = 1;\n        } else if temp[0] == 2 {\n            let _ = self.f();\n        }\n        return true;\n"
+        )
+    );
+}
+
+#[test]
+fn a_tail_match_hoists_its_bare_tail() {
+    let src = act_f(
+        "        match temp[0] {\n            ..5 => {\n                temp[1] = 1;\n                true\n            }\n            5..10 => {\n                let _ = self.f();\n                true\n            }\n            _ => {\n                true\n            }\n        }\n",
+    );
+    let (_, out) = fixed(&src, HOIST_COMMON_TAIL);
+    assert_eq!(
+        out,
+        act_f(
+            "        match temp[0] {\n            ..5 => {\n                temp[1] = 1;\n            }\n            5..10 => {\n                let _ = self.f();\n            }\n            _ => {}\n        }\n        true\n"
+        )
+    );
+}
+
+#[test]
+fn a_chain_with_code_after_it_or_differing_tails_stays() {
+    // Not the tail: what follows would become reachable.
+    let mid = act_f(
+        "        loop {\n            if temp[0] == 1 {\n                temp[1] = 1;\n                return true;\n            } else {\n                temp[1] = 2;\n                return true;\n            }\n        }\n",
+    );
+    assert!(of(&mid, HOIST_COMMON_TAIL).is_empty());
+    let differing = act_f(
+        "        if temp[0] == 1 {\n            temp[1] = 1;\n            return true;\n        } else {\n            temp[1] = 2;\n            return false;\n        }\n",
+    );
+    assert!(of(&differing, HOIST_COMMON_TAIL).is_empty());
+    // No `else`: the fall-through path ends elsewhere.
+    let open = act_f(
+        "        if temp[0] == 1 {\n            temp[1] = 1;\n            return true;\n        }\n        true\n",
+    );
+    assert!(of(&open, HOIST_COMMON_TAIL).is_empty());
+    // A `match` with no `_` arm.
+    let partial = act_f(
+        "        match temp[0] {\n            1 => {\n                temp[1] = 1;\n                return true;\n            }\n            2 => {\n                temp[1] = 2;\n                return true;\n            }\n        }\n        true\n",
+    );
+    assert!(of(&partial, HOIST_COMMON_TAIL).is_empty());
+}
+
+// --- item 4: range patterns -------------------------------------------------------------------
+
+/// A `<` ladder on `temp[0]` with arms `a..`, the `match` with half-open arms.
+const LT_LADDER: &str = "        if temp[0] < 5 {\n            temp[1] = 1;\n        } else if temp[0] < 10 {\n            temp[1] = 2;\n        } else if temp[0] < 15 {\n            temp[1] = 3;\n        } else if temp[0] < 20 {\n            temp[1] = 4;\n        }\n        true\n";
+const LT_MATCH: &str = "        match temp[0] {\n            ..5 => {\n                temp[1] = 1;\n            }\n            5..10 => {\n                temp[1] = 2;\n            }\n            10..15 => {\n                temp[1] = 3;\n            }\n            15..20 => {\n                temp[1] = 4;\n            }\n            _ => {}\n        }\n        true\n";
+
+#[test]
+fn half_open_range_arms_build_the_lt_ladder() {
+    assert_eq!(
+        compile_bytes(&act(LT_MATCH)),
+        compile_bytes(&act(LT_LADDER))
+    );
+    let a = air(&act(LT_MATCH));
+    assert!(a.contains("< 10"), "{a}");
+    assert!(!a.contains("in_range"), "{a}");
+}
+
+#[test]
+fn inclusive_range_arms_build_the_le_ladder() {
+    let ladder = act(
+        "        if temp[0] <= 5 {\n            temp[1] = 1;\n        } else if temp[0] <= 10 {\n            temp[1] = 2;\n        } else {\n            temp[1] = 3;\n        }\n        true\n",
+    );
+    let m = act(
+        "        match temp[0] {\n            ..=5 => {\n                temp[1] = 1;\n            }\n            6..=10 => {\n                temp[1] = 2;\n            }\n            _ => {\n                temp[1] = 3;\n            }\n        }\n        true\n",
+    );
+    assert_eq!(compile_bytes(&m), compile_bytes(&ladder));
+}
+
+#[test]
+fn negative_range_ends_keep_their_signed_tests() {
+    let ladder = act(
+        "        if temp[0] < -10 {\n            temp[1] = 1;\n        } else if temp[0] < 0 {\n            temp[1] = 2;\n        } else if temp[0] <= 7 {\n            temp[1] = 3;\n        }\n        true\n",
+    );
+    let m = act(
+        "        match temp[0] {\n            ..-10 => {\n                temp[1] = 1;\n            }\n            -10..0 => {\n                temp[1] = 2;\n            }\n            0..=7 => {\n                temp[1] = 3;\n            }\n            _ => {}\n        }\n        true\n",
+    );
+    assert_eq!(compile_bytes(&m), compile_bytes(&ladder));
+}
+
+#[test]
+fn a_range_with_uncovered_values_below_tests_both_ends() {
+    // `5..10` with nothing below it: both ends are tested, as before.
+    let m = act(
+        "        match temp[0] {\n            5..10 => {\n                temp[1] = 2;\n            }\n            _ => {}\n        }\n        true\n",
+    );
+    let a = air(&m);
+    assert!(a.contains(">= 5") && a.contains("<= 9"), "{a}");
+}
+
+#[test]
+fn open_start_range_errors() {
+    let e = compile_err(&act(
+        "        match temp[0] {\n            ..5 => {}\n            ..=3 => {}\n            _ => {}\n        }\n        true\n",
+    ));
+    assert!(e.contains("overlaps"), "{e}");
+    let e = compile_err(&act(
+        "        match temp[0] {\n            ..-32768 => {}\n            _ => {}\n        }\n        true\n",
+    ));
+    assert!(e.contains("out of i16 range") || e.contains("empty"), "{e}");
+}
+
+#[test]
+fn a_lt_ladder_collapses_to_half_open_arms() {
+    let (found, out) = fixed(&act(LT_LADDER), COLLAPSIBLE_IF_CHAIN);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].message.contains("rising bounds"), "{found:#?}");
+    assert_eq!(out, act(LT_MATCH));
+}
+
+#[test]
+fn a_le_ladder_with_an_else_collapses_to_inclusive_arms() {
+    let src = act(
+        "        if temp[0] <= 5 {\n            temp[1] = 1;\n        } else if temp[0] <= 10 {\n            temp[1] = 2;\n        } else if temp[0] <= 20 {\n            temp[1] = 3;\n        } else {\n            temp[1] = 4;\n        }\n        true\n",
+    );
+    let (_, out) = fixed(&src, COLLAPSIBLE_IF_CHAIN);
+    assert!(out.contains("..=5 => {"), "{out}");
+    assert!(out.contains("6..=10 => {"), "{out}");
+    assert!(out.contains("11..=20 => {"), "{out}");
+    assert!(
+        out.contains("_ => {\n                temp[1] = 4;"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_ladder_guarded_fallback_is_its_last_rung() {
+    let src = act(
+        "        if temp[0] < 5 {\n            temp[1] = 1;\n        } else if temp[0] < 10 {\n            temp[1] = 2;\n        } else {\n            if !(temp[0] < 15) {\n                return false;\n            }\n            temp[1] = 3;\n        }\n        true\n",
+    );
+    let (_, out) = fixed(&src, COLLAPSIBLE_IF_CHAIN);
+    assert!(
+        out.contains("10..15 => {\n                temp[1] = 3;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("_ => {\n                return false;"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_ladder_that_does_not_rise_or_mixes_places_stays() {
+    // A bound below the one before it leaves an empty rung.
+    let falling = act(
+        "        if temp[0] < 10 {\n            temp[1] = 1;\n        } else if temp[0] < 5 {\n            temp[1] = 2;\n        } else if temp[0] < 15 {\n            temp[1] = 3;\n        }\n        true\n",
+    );
+    assert!(of(&falling, COLLAPSIBLE_IF_CHAIN).is_empty());
+    let mixed = act(
+        "        if temp[0] < 5 {\n            temp[1] = 1;\n        } else if temp[2] < 10 {\n            temp[1] = 2;\n        } else if temp[0] < 15 {\n            temp[1] = 3;\n        }\n        true\n",
+    );
+    assert!(of(&mixed, COLLAPSIBLE_IF_CHAIN).is_empty());
+    // Two rungs are an `if` / `else if`.
+    let short = act(
+        "        if temp[0] < 5 {\n            temp[1] = 1;\n        } else if temp[0] < 10 {\n            temp[1] = 2;\n        }\n        true\n",
+    );
+    assert!(of(&short, COLLAPSIBLE_IF_CHAIN).is_empty());
+}
+
+// --- items 1 and 2: explicit capability contexts, `me` and `sim` parameters --------------------
+
+/// An object with `act` (4300) and the tree `g` (4301), each with the signature tail and body
+/// given (`act` is an object tree, `g` whatever its signature makes it).
+fn pair(act_sig: &str, act_body: &str, g_head: &str, g_body: &str) -> String {
+    object(&format!(
+        "    #[bhav(id = 4300)]\n    fn act(&mut self{act_sig}) -> bool {{\n{act_body}    }}\n\n    {g_head}\n    fn g{g_body}    }}\n"
+    ))
+}
+
+#[test]
+fn context_parameters_take_no_frame_word() {
+    let v2 = pair(
+        "",
+        "        let _ = g();\n        temp[1] = world.hour;\n        true\n",
+        "#[bhav(id = 4301, context = inherit)]",
+        "() -> bool {\n        temp[0] = world.hour;\n        true\n",
+    );
+    let v3 = pair(
+        ", world: &World",
+        "        let _ = g(me, world);\n        temp[1] = world.hour;\n        true\n",
+        "#[bhav(id = 4301)]",
+        "(me: &Actor, world: &World) -> bool {\n        temp[0] = world.hour;\n        true\n",
+    );
+    assert_eq!(compile_bytes(&v3), compile_bytes(&v2));
+    assert_eq!(air(&v3), air(&v2));
+}
+
+#[test]
+fn a_mut_me_runs_as_its_callers_runner_like_context_inherit() {
+    let body = "        let _ = g(me);\n        true\n";
+    let g_body = "        remove_object(stack_obj);\n        true\n";
+    let v3 = pair(
+        ", lot: &mut Lot",
+        "        let _ = g(me, lot);\n        true\n",
+        "#[bhav(id = 4301)]",
+        &format!("(me: &mut Actor, lot: &mut Lot) -> bool {{\n{g_body}"),
+    );
+    let v2 = pair(
+        "",
+        &body.replace("g(me)", "g()"),
+        "#[bhav(id = 4301, context = inherit)]",
+        &format!("() -> bool {{\n{g_body}"),
+    );
+    assert_eq!(compile_bytes(&v3), compile_bytes(&v2));
+}
+
+#[test]
+fn a_read_only_me_refuses_what_changes_the_runner() {
+    let src = pair(
+        "",
+        "        let _ = g(me);\n        true\n",
+        "#[bhav(id = 4301)]",
+        "(me: &Actor) -> bool {\n        globals::release_stack_object(20)?;\n        true\n",
+    );
+    let err = compile_err(&src);
+    assert!(err.contains("declare 'me: &mut Actor'"), "{err}");
+}
+
+#[test]
+fn a_read_only_world_refuses_a_write() {
+    let src = act("        world.hour = 1;\n        true\n")
+        .replace("(&mut self)", "(&mut self, world: &World)");
+    let err = compile_err(&src);
+    assert!(err.contains("declare 'world: &mut World'"), "{err}");
+}
+
+#[test]
+fn an_explicit_signature_declares_every_context_it_reaches() {
+    let src = act("        temp[0] = world.hour;\n        for _ in lot.sims() {\n            temp[1] = 1;\n        }\n        true\n")
+        .replace("(&mut self)", "(&mut self, world: &World)");
+    let err = compile_err(&src);
+    assert!(err.contains("add 'lot: &Lot'"), "{err}");
+}
+
+#[test]
+fn a_stack_obj_call_reaches_what_its_tree_reaches() {
+    let src = object(concat!(
+        "    #[bhav(id = 4300)]\n",
+        "    fn vary(&mut self, sim: Sim) {\n",
+        "        advert.delta[1] = 2;\n",
+        "    }\n\n",
+        "    #[bhav(id = 4301)]\n",
+        "    fn watch(&mut self, sim: Sim, lot: &Lot) -> bool {\n",
+        "        stack_obj.vary(sim);\n",
+        "        true\n",
+        "    }\n",
+    ));
+    let err = compile_err(&src);
+    assert!(err.contains("tree 'watch' changes the advert"), "{err}");
+}
+
+#[test]
+fn a_caller_needs_what_its_callee_declares() {
+    let src = pair(
+        ", world: &World",
+        "        let _ = g(me, world);\n        true\n",
+        "#[bhav(id = 4301)]",
+        "(me: &Actor, world: &mut World) -> bool {\n        world.hour = 1;\n        true\n",
+    );
+    let err = compile_err(&src);
+    assert!(err.contains("tree 'act' changes the world"), "{err}");
+    assert!(err.contains("declare 'world: &mut World'"), "{err}");
+}
+
+#[test]
+fn context_arguments_name_the_callers_context() {
+    let src = pair(
+        "",
+        "        let _ = g(me, temp[0]);\n        true\n",
+        "#[bhav(id = 4301)]",
+        "(me: &Actor, world: &World) -> bool {\n        temp[0] = world.hour;\n        true\n",
+    );
+    let err = compile_err(&src);
+    assert!(err.contains("takes the caller's 'world' here"), "{err}");
+    let short = pair(
+        "",
+        "        let _ = g();\n        true\n",
+        "#[bhav(id = 4301)]",
+        "(me: &Actor) -> bool {\n        true\n",
+    );
+    let err = compile_err(&short);
+    assert!(
+        err.contains("takes its context arguments first: pass 'me'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn sim_references_are_the_sim_parameter() {
+    let tree = |sim: &str, store: &str| {
+        object(&format!(
+            "    #[bhav(id = 4300)]\n    fn poke(&self, sim: {sim}) -> bool {{\n{store}        sim.motive.energy < 50\n    }}\n"
+        ))
+    };
+    let store = "        sim.motive.energy = 10;\n";
+    assert_eq!(
+        compile_bytes(&tree("&mut Sim", store)),
+        compile_bytes(&tree("Sim", store))
+    );
+    assert_eq!(
+        compile_bytes(&tree("&Sim", "")),
+        compile_bytes(&tree("Sim", ""))
+    );
+    let err = compile_err(&tree("&Sim", store));
+    assert!(err.contains("declare 'sim: &mut Sim'"), "{err}");
+}
+
+#[test]
+fn guards_run_handlers_and_hooks_take_contexts() {
+    let with = |guard: &str, run: &str, hook: &str| {
+        object(&format!(
+            "    impl Object {{\n        fn run(&mut self{hook}) {{\n            temp[0] = world.hour;\n        }}\n    }}\n\n    interaction \"Poke\" {{\n        autonomy: 30,\n        guard(&self{guard}) => sim.motive.energy < 50,\n        run(&mut self{run}) {{\n            temp[0] = world.hour;\n        }}\n    }}\n"
+        ))
+    };
+    let v2 = with(", sim", ", sim", "");
+    let v3 = with(
+        ", sim: &Sim",
+        ", sim: &mut Sim, world: &World",
+        ", world: &World",
+    );
+    assert_eq!(compile_bytes(&v3), compile_bytes(&v2));
+    let err = compile_err(&with(", sim", ", sim, lot: &Lot", ""));
+    assert!(err.contains("add 'world: &World'"), "{err}");
+}
+
+#[test]
+fn context_parameter_spellings_are_checked() {
+    for (sig, msg) in [
+        (
+            "(me: &Actor, sim: Sim)",
+            "is only allowed as the first parameter",
+        ),
+        ("(&self, me: &Actor)", "takes no receiver or Sim parameter"),
+        ("(&self, x: &Lot)", "always named 'lot'"),
+        ("(&self, lot: &World)", "write 'lot: &Lot'"),
+        (
+            "(&self, x: i16, lot: &Lot)",
+            "must come before the value parameters",
+        ),
+        (
+            "(&self, lot: &Lot, lot: &Lot)",
+            "duplicate context parameter 'lot'",
+        ),
+    ] {
+        let src = object(&format!(
+            "    #[bhav(id = 4300)]\n    fn t{sig} -> bool {{\n        true\n    }}\n"
+        ));
+        let err = compile_err(&src);
+        assert!(err.contains(msg), "{sig}: {err}");
+    }
+    let both = object(
+        "    #[bhav(id = 4300, context = inherit)]\n    fn t(me: &Actor) -> bool {\n        true\n    }\n",
+    );
+    assert!(compile_err(&both).contains("drop 'context = inherit'"));
+}
+
+// --- the lift's `explicit_contexts` rewrite ------------------------------------------------------
+
+/// A v2 object: an inherit tree reaching the world and changing the lot, an object tree and a
+/// Sim tree calling it, and a `run` hook reading the world.
+fn ambient_object() -> String {
+    object(concat!(
+        "    impl Object {\n",
+        "        fn run(&mut self) {\n",
+        "            temp[0] = world.hour;\n",
+        "        }\n",
+        "    }\n\n",
+        "    #[bhav(id = 4300, context = inherit)]\n",
+        "    fn g(x: i16) -> bool {\n",
+        "        temp[0] = world.hour + x;\n",
+        "        remove_object(stack_obj);\n",
+        "        true\n",
+        "    }\n\n",
+        "    #[bhav(id = 4301)]\n",
+        "    fn act(&mut self) -> bool {\n",
+        "        let _ = g(1);\n",
+        "        true\n",
+        "    }\n\n",
+        "    #[bhav(id = 4302)]\n",
+        "    fn poke(&mut self, sim: Sim) -> bool {\n",
+        "        let _ = g(2);\n",
+        "        sim.motive.energy < 50\n",
+        "    }\n\n",
+        "    #[bhav(id = 4303)]\n",
+        "    fn peek(&self, sim: Sim) -> bool {\n",
+        "        sim.motive.energy < 50\n",
+        "    }\n",
+    ))
+}
+
+#[test]
+fn the_lift_declares_each_units_contexts_and_passes_them_at_its_calls() {
+    let src = ambient_object();
+    let found: Vec<LintDiagnostic> = lint_v2_explicit_contexts(&src, "synth.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == EXPLICIT_CONTEXTS)
+        .collect();
+    assert_eq!(found.len(), 1, "one proposal per object: {found:#?}");
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert_eq!(compile_bytes(&out), compile_bytes(&src), "{out}");
+    assert!(is_v2_formatted(&out).expect("fmt"), "{out}");
+    for want in [
+        "fn run(&mut self, world: &World) {",
+        "#[bhav(id = 4300)]\n    fn g(me: &mut Actor, lot: &mut Lot, world: &World, x: i16) -> bool {",
+        "fn act(&mut self, lot: &mut Lot, world: &World) -> bool {\n        let _ = g(me, lot, world, 1);",
+        "fn poke(&mut self, sim: &mut Sim, lot: &mut Lot, world: &World) -> bool {\n        let _ = g(sim, lot, world, 2);",
+        "fn peek(&self, sim: &Sim) -> bool {",
+    ] {
+        assert!(out.contains(want), "missing `{want}` in:\n{out}");
+    }
+    // Rewritten, the object proposes nothing more.
+    let again: Vec<LintDiagnostic> = lint_v2_explicit_contexts(&out, "synth.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == EXPLICIT_CONTEXTS)
+        .collect();
+    assert!(again.is_empty(), "{again:#?}");
+}
+
+#[test]
+fn lint_never_reports_the_lifts_explicit_contexts() {
+    assert!(of(&ambient_object(), EXPLICIT_CONTEXTS).is_empty());
+}

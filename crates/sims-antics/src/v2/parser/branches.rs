@@ -483,26 +483,40 @@ impl Parser {
                     Ok(MatchPattern::Ident(span, first))
                 }
             }
+            // `..hi` / `..=hi`: every value below (or up to) `hi`.
+            TokenKind::DotDot | TokenKind::DotDotEq => {
+                let inclusive = self.bump().kind == TokenKind::DotDotEq;
+                self.range_pattern_end(span, i16::MIN, inclusive)
+            }
             TokenKind::Int(_) | TokenKind::Minus | TokenKind::Plus => {
                 let val = self.expect_i16("match integer pattern")?;
                 let inclusive = self.eat(&TokenKind::DotDotEq);
                 if !inclusive && !self.eat(&TokenKind::DotDot) {
                     return Ok(MatchPattern::Int(span, val));
                 }
-                let (hi, hspan) = self.parse_signed_int("range pattern end")?;
-                let hi = if inclusive { hi } else { hi - 1 };
-                let hi = i16::try_from(hi).map_err(|_| {
-                    Error::at(hspan, format!("range pattern end {hi} out of i16 range"))
-                })?;
-                if hi < val {
-                    return Err(Error::at(span, "empty range pattern"));
-                }
-                Ok(MatchPattern::Range(span, val, hi))
+                self.range_pattern_end(span, val, inclusive)
             }
             other => Err(Error::at(
                 span,
                 format!("expected match pattern, found {other:?}"),
             )),
         }
+    }
+
+    /// The end of a range pattern starting at `lo` (`i16::MIN` for `..hi`), after its `..` or
+    /// `..=`: the pattern, stored inclusive.
+    fn range_pattern_end(&mut self, span: Span, lo: i16, inclusive: bool) -> Result<MatchPattern> {
+        let (hi, hspan) = self.parse_signed_int("range pattern end")?;
+        let (hi, end) = if inclusive {
+            (hi, RangeEnd::Inclusive)
+        } else {
+            (hi - 1, RangeEnd::Exclusive)
+        };
+        let hi = i16::try_from(hi)
+            .map_err(|_| Error::at(hspan, format!("range pattern end {hi} out of i16 range")))?;
+        if hi < lo {
+            return Err(Error::at(span, "empty range pattern"));
+        }
+        Ok(MatchPattern::Range(span, lo, hi, end))
     }
 }

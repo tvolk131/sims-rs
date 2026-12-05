@@ -405,8 +405,77 @@ impl Parser {
         })
     }
 
+    /// A zero-slot context parameter `name: &[mut] Type` (v3 Stage 1), when the next tokens
+    /// are one: a context name (`me`, `lot`, `world`, `neighborhood`, `advert`), `:` and `&`.
+    pub(super) fn try_parse_context_param(&mut self) -> Result<Option<ContextParam>> {
+        let TokenKind::Ident(name) = &self.peek().kind else {
+            return Ok(None);
+        };
+        let Some(cap) = Capability::from_param_name(name) else {
+            return Ok(None);
+        };
+        if self.peek_at(1).kind != TokenKind::Colon || self.peek_at(2).kind != TokenKind::Amp {
+            return Ok(None);
+        }
+        let span = self.span();
+        self.bump(); // name
+        self.bump(); // ':'
+        self.bump(); // '&'
+        let mutable = self.eat_ident("mut");
+        let (ty, tspan) = self.expect_ident("context type")?;
+        if Capability::from_type_name(&ty) != Some(cap) {
+            let (n, t) = (cap.param_name(), cap.type_name());
+            return Err(Error::at(
+                tspan,
+                format!("'{n}' is the {t} context parameter: write '{n}: &{t}' or '{n}: &mut {t}'"),
+            ));
+        }
+        Ok(Some(ContextParam { span, cap, mutable }))
+    }
+
+    /// `&Sim` / `&mut Sim` after a Sim parameter's `:`, consumed.
+    pub(super) fn try_parse_sim_ref(&mut self) -> Option<SimAccess> {
+        if self.peek().kind != TokenKind::Amp {
+            return None;
+        }
+        let is = |p: &Self, k: usize, w: &str| matches!(&p.peek_at(k).kind, TokenKind::Ident(s) if s == w);
+        if is(self, 1, "Sim") {
+            self.bump();
+            self.bump();
+            Some(SimAccess::Ref)
+        } else if is(self, 1, "mut") && is(self, 2, "Sim") {
+            self.bump();
+            self.bump();
+            self.bump();
+            Some(SimAccess::MutRef)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn parse_type(&mut self) -> Result<V2Type> {
         let span = self.span();
+        let after_amp =
+            usize::from(matches!(&self.peek_at(1).kind, TokenKind::Ident(s) if s == "mut"));
+        if self.peek().kind == TokenKind::Amp
+            && let TokenKind::Ident(ty) = &self.peek_at(1 + after_amp).kind
+        {
+            if ty == "Sim" {
+                return Err(Error::at(
+                    span,
+                    "'&Sim' / '&mut Sim' is only the type of a tree's Sim parameter ('sim: &Sim')",
+                ));
+            }
+            if let Some(cap) = Capability::from_type_name(ty) {
+                let (n, t) = (cap.param_name(), cap.type_name());
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'&{t}' is the type of a context parameter, which is always named '{n}' ('{n}: &{t}')"
+                    ),
+                ));
+            }
+        }
         if self.eat(&TokenKind::Amp) {
             if !self.eat_ident("mut") {
                 return Err(Error::at(

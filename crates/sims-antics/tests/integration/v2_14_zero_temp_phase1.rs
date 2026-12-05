@@ -1307,7 +1307,9 @@ fn round2_review_regressions() {
     );
     assert!(
         obj_stack_lifted.source.contains("fn init(&mut self)")
-            && obj_stack_lifted.source.contains("fn run(&mut self)")
+            && obj_stack_lifted
+                .source
+                .contains("fn run(&mut self, lot: &Lot)")
             && obj_stack_lifted.source.contains("fn reset(&mut self)"),
         "expected &mut self on all three hooks:\n{}",
         obj_stack_lifted.source

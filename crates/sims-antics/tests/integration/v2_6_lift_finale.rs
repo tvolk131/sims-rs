@@ -203,7 +203,7 @@ fn an_inherit_tree_measures_from_me() {
     );
     assert!(!gauge.contains("raw {"), "{}", report.source);
     assert!(
-        report.source.contains("context = inherit"),
+        report.source.contains("fn gauge(me: &mut Actor)"),
         "{}",
         report.source
     );

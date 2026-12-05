@@ -453,6 +453,7 @@ pub(super) fn lower_object_with(
                             owner_module: owner_mod.to_owned(),
                             span: b.span,
                             receiver: b.receiver,
+                            ctx: b.ctx.clone(),
                             returns_bool: b.returns_bool,
                             stmts: b.body.clone(),
                         };
@@ -1363,11 +1364,30 @@ pub(super) fn lower_object_with(
                         ResolvedReturnAbi::Void
                     },
                     frame_args: Some(args),
+                    ctx: ContextSig::default(),
                 })
             };
             env.lifecycle_trees.insert(name, entry);
         }
         env
+    };
+
+    // 7b. Explicit capability contexts (v3 Stage 1): every unit declares enough of what it
+    // reaches; the needs found are kept for the lifter.
+    let context_needs = {
+        let mut hooks: Vec<(&'static str, &OwnedStmtBlock)> = Vec::new();
+        for (name, blocks) in [
+            ("init", &init_blocks),
+            ("load", &load_blocks),
+            ("reset", &reset_blocks),
+            ("cleanup", &cleanup_blocks),
+        ] {
+            hooks.extend(blocks.iter().map(|b| (name, b)));
+        }
+        if let Some(b) = &main_block {
+            hooks.push(("run", b));
+        }
+        capabilities::check_object(&env, &tree_members, &interactions, &functionals, &hooks)?
     };
 
     // 8. Validate definite initialization of object-local helper methods, then emit all trees
@@ -1817,6 +1837,7 @@ pub(super) fn lower_object_with(
                     receiver: SelfReceiver::Ref,
                     sim_binding: inter.decl.sim_binding.clone(),
                     autonomous_binding: None,
+                    ctx: ContextSig::default(),
                     kind: GuardBody::Expr(not_locked),
                 },
                 Some(existing) => match &existing.kind {
@@ -1836,6 +1857,7 @@ pub(super) fn lower_object_with(
                             receiver: existing.receiver,
                             sim_binding: existing.sim_binding.clone(),
                             autonomous_binding: existing.autonomous_binding.clone(),
+                            ctx: existing.ctx.clone(),
                             kind: GuardBody::Expr(combined),
                         }
                     }
@@ -1857,6 +1879,7 @@ pub(super) fn lower_object_with(
                             receiver: existing.receiver,
                             sim_binding: existing.sim_binding.clone(),
                             autonomous_binding: existing.autonomous_binding.clone(),
+                            ctx: existing.ctx.clone(),
                             kind: GuardBody::Block(body),
                         }
                     }
@@ -2334,6 +2357,7 @@ pub(super) fn lower_object_with(
             variants,
             shared_sound_names,
             self_attr_indices: env.self_attr_indices.into_inner(),
+            context_needs,
             quiet_negations: negations
                 .iter()
                 .filter(|&(_, &quiet)| quiet && !judged_extern_read)

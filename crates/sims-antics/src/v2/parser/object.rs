@@ -341,7 +341,30 @@ impl Parser {
                     ));
                 }
             };
-            let _ = self.eat(&TokenKind::Comma);
+            let mut ctx = ContextSig::default();
+            while self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+                let Some(cp) = self.try_parse_context_param()? else {
+                    return Err(Error::at(
+                        self.span(),
+                        format!(
+                            "lifecycle hook '{name}' takes only '&self' or '&mut self' and context parameters ('lot: &Lot', 'world: &mut World', ..)"
+                        ),
+                    ));
+                };
+                if cp.cap == Capability::Actor {
+                    return Err(Error::at(
+                        cp.span,
+                        format!("lifecycle hook '{name}' runs as its object, so it takes no 'me'"),
+                    ));
+                }
+                if ctx.get(cp.cap).is_some() {
+                    return Err(Error::at(
+                        cp.span,
+                        format!("duplicate context parameter '{}'", cp.cap.param_name()),
+                    ));
+                }
+                ctx.contexts.push(cp);
+            }
             if !self.eat(&TokenKind::RParen) {
                 return Err(Error::at(
                     self.span(),
@@ -372,6 +395,7 @@ impl Parser {
                 span: kw_span,
                 kind,
                 receiver,
+                ctx,
                 returns_bool,
                 pinned_id,
                 frame,

@@ -187,6 +187,7 @@ pub(super) fn resolve_tree_sigs(
             d.span,
         )?;
         sig.receiver = d.receiver;
+        sig.ctx = d.ctx.clone();
         let positional = sig
             .params
             .iter()

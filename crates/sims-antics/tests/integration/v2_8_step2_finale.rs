@@ -188,7 +188,7 @@ fn a_sim_tree_keeps_its_init_call() {
     for behavioral in [false, true] {
         let report = lift_report(&iff, behavioral);
         let again = function(&report.source, "again");
-        assert!(again.contains("sim: Sim)"), "{again}");
+        assert!(again.contains("sim: &mut Sim)"), "{again}");
         assert!(!again.contains("self.init()"), "{again}");
     }
 }

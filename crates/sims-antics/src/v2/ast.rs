@@ -198,6 +198,148 @@ impl SelfReceiver {
     }
 }
 
+/// A capability a tree may be handed as a zero-slot context parameter (v3 Stage 1): it names
+/// state the tree reads or writes beyond its own frame and object, and costs no frame word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Capability {
+    /// `me: &Actor`: whoever runs the frame (a `context = inherit` tree's runner).
+    Actor,
+    /// `lot: &Lot`: the lot's people and objects (`lot.sims()`, creating or removing objects).
+    Lot,
+    /// `world: &World`: the engine globals (`world.hour`, `global[N]`).
+    World,
+    /// `neighborhood: &Neighborhood`: the neighborhood words (`neighborhood.data[N]`).
+    Neighborhood,
+    /// `advert: &Advert`: the advertisement being scored (`advert.delta[m]`).
+    Advert,
+}
+
+impl Capability {
+    /// Every capability, in the canonical parameter order.
+    pub const ALL: [Self; 5] = [
+        Self::Actor,
+        Self::Lot,
+        Self::World,
+        Self::Neighborhood,
+        Self::Advert,
+    ];
+
+    /// The type a context parameter names (`Actor`, `Lot`, ...).
+    #[must_use]
+    pub const fn type_name(self) -> &'static str {
+        match self {
+            Self::Actor => "Actor",
+            Self::Lot => "Lot",
+            Self::World => "World",
+            Self::Neighborhood => "Neighborhood",
+            Self::Advert => "Advert",
+        }
+    }
+
+    /// The one name a context parameter of this type takes (`me`, `lot`, ...), which is also
+    /// the ambient name callers pass for it.
+    #[must_use]
+    pub const fn param_name(self) -> &'static str {
+        match self {
+            Self::Actor => "me",
+            Self::Lot => "lot",
+            Self::World => "world",
+            Self::Neighborhood => "neighborhood",
+            Self::Advert => "advert",
+        }
+    }
+
+    /// The capability whose parameter is `name`.
+    #[must_use]
+    pub fn from_param_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.param_name() == name)
+    }
+
+    /// The capability whose type is `name`.
+    #[must_use]
+    pub fn from_type_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.type_name() == name)
+    }
+
+    /// This capability's bit in a [`CapSet`].
+    #[must_use]
+    pub const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// A set of [`Capability`]s, one bit each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
+pub struct CapSet(pub u8);
+
+impl CapSet {
+    #[must_use]
+    pub const fn has(self, cap: Capability) -> bool {
+        self.0 & cap.bit() != 0
+    }
+
+    pub fn insert(&mut self, cap: Capability) {
+        self.0 |= cap.bit();
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The members, in canonical order.
+    pub fn iter(self) -> impl Iterator<Item = Capability> {
+        Capability::ALL.into_iter().filter(move |c| self.has(*c))
+    }
+}
+
+/// One zero-slot context parameter as written (`lot: &Lot`, `world: &mut World`, `me: &Actor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextParam {
+    pub span: Span,
+    pub cap: Capability,
+    pub mutable: bool,
+}
+
+/// How a Sim parameter is written: `sim: Sim` (v2, unchecked), `sim: &Sim` (read-only) or
+/// `sim: &mut Sim`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SimAccess {
+    #[default]
+    Value,
+    Ref,
+    MutRef,
+}
+
+/// The explicit contexts of a tree's signature (v3 Stage 1): how its Sim parameter is written
+/// and the context parameters it declares, in order. All of it is compile-time only: the
+/// compiled tree is the same with or without it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContextSig {
+    pub sim_access: SimAccess,
+    pub contexts: Vec<ContextParam>,
+}
+
+impl ContextSig {
+    /// The declared context parameter for `cap`.
+    #[must_use]
+    pub fn get(&self, cap: Capability) -> Option<&ContextParam> {
+        self.contexts.iter().find(|c| c.cap == cap)
+    }
+
+    /// Whether the signature opts into explicit checking of the lot, world, neighborhood and
+    /// advertisement contexts (it declares at least one of them).
+    #[must_use]
+    pub fn explicit_ambient(&self) -> bool {
+        self.contexts.iter().any(|c| c.cap != Capability::Actor)
+    }
+}
+
 /// Standalone non-inlined BHAV (`#[bhav(...)] fn ident(&mut self, ...) [-> Abi] { ... }`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeMemberDecl {
@@ -213,6 +355,8 @@ pub struct TreeMemberDecl {
     pub sim_binding: Option<String>,
     /// `#[context(inherit)]` lets callers supply either frame context unchanged.
     pub inherit_context: bool,
+    /// The signature's explicit contexts (`sim: &Sim`, `me: &mut Actor`, `lot: &Lot`, ...).
+    pub ctx: ContextSig,
     pub params: Vec<AbiParam>,
     pub ret: ReturnAbi,
     pub body: Vec<V2Stmt>,
@@ -638,6 +782,8 @@ pub struct LifecycleBlock {
     pub span: Span,
     pub kind: LifecycleKind,
     pub receiver: SelfReceiver,
+    /// The hook's context parameters (`fn run(&mut self, world: &World)`).
+    pub ctx: ContextSig,
     pub returns_bool: bool,
     pub pinned_id: Option<u16>,
     /// `#[frame(...)]`: the lifecycle tree's BHAV header, as on a standalone `#[bhav] fn`.
@@ -659,6 +805,8 @@ pub struct FunctionalDecl {
     pub guard: Option<GuardDecl>,
     pub run_receiver: SelfReceiver,
     pub sim_binding: String,
+    /// The `run` handler's explicit contexts (`run(&mut self, sim: &mut Sim, lot: &Lot)`).
+    pub run_ctx: ContextSig,
     pub body: Vec<V2Stmt>,
 }
 
@@ -687,6 +835,8 @@ pub struct GuardDecl {
     pub sim_binding: String,
     /// Optional 2nd parameter (`guard(&self, sim, is_autonomous)`) on `interaction` guards.
     pub autonomous_binding: Option<String>,
+    /// The guard's explicit contexts (`guard(&self, sim: &Sim, world: &World)`).
+    pub ctx: ContextSig,
     pub kind: GuardBody,
 }
 
@@ -715,6 +865,8 @@ pub struct InteractionDecl {
     pub guard: Option<GuardDecl>,
     pub run_receiver: SelfReceiver,
     pub sim_binding: String,
+    /// The `run` handler's explicit contexts (`run(&mut self, sim: &mut Sim, lot: &Lot)`).
+    pub run_ctx: ContextSig,
     pub run_body: Vec<V2Stmt>,
 }
 
@@ -924,11 +1076,22 @@ pub enum MatchPattern {
     Ident(Span, String),
     Int(Span, i16),
     Path(Span, Vec<String>),
-    /// `lo..hi` / `lo..=hi` on an `i16` scrutinee (stored inclusive: `lo..=hi`).
-    Range(Span, i16, i16),
+    /// `lo..hi` / `lo..=hi` / `..hi` / `..=hi` on an `i16` scrutinee, stored inclusive
+    /// (`lo..=hi`; an open start is `i16::MIN`), with the end as written: `..hi` tests
+    /// `< hi` and `..=hi` tests `<= hi`, as the `if` ladder it stands for does.
+    Range(Span, i16, i16, RangeEnd),
     /// `A | B | ..`: matches when any alternative does. Flat (no nested `Or`), at least two
     /// alternatives, none of them `_`.
     Or(Span, Vec<MatchPattern>),
+}
+
+/// How a range pattern's end was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeEnd {
+    /// `..=hi`: its test is `<= hi`.
+    Inclusive,
+    /// `..hi`: its test is `< hi`.
+    Exclusive,
 }
 
 /// Built-in loop iteration sources for `for obj in ...`.
