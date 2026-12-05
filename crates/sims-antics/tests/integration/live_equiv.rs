@@ -1,6 +1,7 @@
 //! Live-output equivalence (`check_bhav_live_equivalent`), the combined lockstep→live
 //! checker, and the whole-file `verify-equiv` checker.
 
+use crate::equiv_helpers::{assert_equivalent, assert_inconclusive, expr, prim, tree};
 use sims_antics::encode::encode_bhav;
 use sims_antics::ir::BhavChunk;
 use sims_antics::{
@@ -41,44 +42,6 @@ const ADD: u8 = 3;
 const SET: u8 = 5;
 const DIV: u8 = 7;
 
-fn expr(lhs: (u8, i16), op: u8, rhs: (u8, i16), on_true: u8, on_false: u8) -> Instruction {
-    let mut operands = [0u8; 8];
-    operands[0..2].copy_from_slice(&lhs.1.to_le_bytes());
-    operands[2..4].copy_from_slice(&rhs.1.to_le_bytes());
-    operands[5] = op;
-    operands[6] = lhs.0;
-    operands[7] = rhs.0;
-    Instruction {
-        opcode: 2,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn prim(opcode: u16, operands: [u8; 8], on_true: u8, on_false: u8) -> Instruction {
-    Instruction {
-        opcode,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn tree(id: u16, args: u8, locals: u16, instructions: Vec<Instruction>) -> BhavChunk {
-    BhavChunk {
-        id,
-        label: format!("Tree{id}"),
-        format: 0x8002,
-        kind: 0,
-        args,
-        locals,
-        revision: 0,
-        instructions,
-        trailing: Vec::new(),
-    }
-}
-
 fn air(src: &str, id: u16) -> BhavChunk {
     compile_air(src).expect("compile .air").behaviors[&id].clone()
 }
@@ -92,26 +55,10 @@ fn live_with(a: &BhavChunk, b: &BhavChunk, ctx: &LiveContext, opts: &LiveOptions
 }
 
 #[track_caller]
-fn assert_equivalent(result: &EquivResult) {
-    assert!(
-        matches!(result, EquivResult::Equivalent { .. }),
-        "expected Equivalent, got {result:?}"
-    );
-}
-
-#[track_caller]
 fn assert_counterexample(result: &EquivResult) {
     assert!(
         matches!(result, EquivResult::Counterexample { .. }),
         "expected Counterexample, got {result:?}"
-    );
-}
-
-#[track_caller]
-fn assert_inconclusive(result: &EquivResult) {
-    assert!(
-        matches!(result, EquivResult::Inconclusive { .. }),
-        "expected Inconclusive, got {result:?}"
     );
 }
 

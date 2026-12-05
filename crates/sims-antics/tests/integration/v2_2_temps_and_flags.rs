@@ -3,6 +3,7 @@
 //! `#[ret(temp = N)] -> Option<T>` return ABI (a true/false answer that carries a value).
 //! All sources are synthetic.
 
+use crate::v2_helpers::{air_named, expect_err_named};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
@@ -10,24 +11,6 @@ fn iff(name: &str, src: &str) -> Vec<u8> {
     compile_v2_source(name, src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
         .iff_bytes
-}
-
-fn air(name: &str, src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let err = compile_v2_source(name, src, &PackResolverConfig::default())
-        .expect_err(&format!("{name} must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
 }
 
 /// The `.air` body of tree `t`, its lines trimmed, without the header and closing brace.
@@ -44,7 +27,7 @@ fn tree_t(air: &str) -> Vec<String> {
 /// Tree `t`'s node count and frame locals in the compiled `.iff` (`t` is the object's first
 /// `#[bhav] fn`, so it gets the first id after Init and Main).
 fn t_frame(src: &str) -> (usize, u16) {
-    let a = air("frame.antics", src);
+    let a = air_named("frame.antics", src);
     assert!(a.contains("tree 4098 \"t\""), "t must be tree 4098:\n{a}");
     let compiled = compile_v2_source("frame.antics", src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"));
@@ -84,8 +67,8 @@ fn same_iff(case: &str, uses: &str, items: &str, a: &str, b: &str) {
     assert!(
         ia == ib,
         "{case}: .iff bytes differ\n--- a\n{:#?}\n--- b\n{:#?}",
-        tree_t(&air("a.antics", &sa)),
-        tree_t(&air("b.antics", &sb)),
+        tree_t(&air_named("a.antics", &sa)),
+        tree_t(&air_named("b.antics", &sb)),
     );
 }
 
@@ -179,7 +162,7 @@ fn flag_lists_lower_exactly_as_the_union_forms() {
         same_iff(&format!("case {i}: {list}"), FLAGS, "", list, union);
     }
     // One flag is one bit operation; several are one mask operation.
-    let a = tree_t(&air(
+    let a = tree_t(&air_named(
         "nodes.antics",
         &obj(
             FLAGS,
@@ -220,7 +203,7 @@ fn flag_lists_work_on_mut_refs_and_declared_bitflags() {
 #[test]
 fn flag_list_misuse_is_refused() {
     let bad = |name: &str, body: &str, needle: &str| {
-        expect_err(name, &obj(FLAGS, "", body), needle);
+        expect_err_named(name, &obj(FLAGS, "", body), needle);
     };
     bad(
         "empty_set",
@@ -326,7 +309,7 @@ fn staged(body: &str) -> (Vec<String>, usize, u16) {
     // call staged in place that would leave no frame word at all takes the copying form.
     let src = obj(EXTERNS, "", body).replace("fn t(&mut self)", "fn t(&mut self, x: i16)");
     let (nodes, locals) = t_frame(&src);
-    (tree_t(&air("staged.antics", &src)), nodes, locals)
+    (tree_t(&air_named("staged.antics", &src)), nodes, locals)
 }
 
 #[test]
@@ -359,7 +342,7 @@ object "Temps And Flags" {{
 "#
     );
     assert_eq!(
-        tree_t(&air("locals0.antics", &src)),
+        tree_t(&air_named("locals0.antics", &src)),
         lines(&[
             "temp[2] := temp[2];",
             "if call 291(temps) {",
@@ -495,7 +478,7 @@ fn constant_arguments_keep_the_literal_call() {
 fn std_globals_called_with_staged_temps_pass_the_temp_as_it_is() {
     // The trees the originals call in temps mode: the argument already in `temp[0]` is passed
     // as it is, with no copy; its store stays as the staging's final Expression.
-    let t = tree_t(&air(
+    let t = tree_t(&air_named(
         "wants_fun.antics",
         &obj(
             "use std::globals::*;",
@@ -597,7 +580,7 @@ fn option_trees_return_some_and_none() {
     // A local tree declares the ABI too: `Some(v)` stores the value and exits true, `None`
     // exits false.
     let items = "#[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {\n        if x < 2 { return None; }\n        Some(x / 2)\n    }";
-    let a = air(
+    let a = air_named(
         "tree.antics",
         &obj(
             "",
@@ -648,7 +631,7 @@ fn a_bool_declaration_of_an_option_tree_still_merges() {
         "if globals::find_companion() { self.n = temp[0]; } if globals::take_elapsed_periods(5) { self.n = 1; }",
     );
     // One name keeps one meaning.
-    expect_err(
+    expect_err_named(
         "same_name.antics",
         &obj(
             GLOBALS,
@@ -662,7 +645,7 @@ fn a_bool_declaration_of_an_option_tree_still_merges() {
 #[test]
 fn option_misuse_is_refused() {
     let bad = |name: &str, items: &str, body: &str, needle: &str| {
-        expect_err(name, &obj(GLOBALS, items, body), needle);
+        expect_err_named(name, &obj(GLOBALS, items, body), needle);
     };
     bad(
         "value.antics",
@@ -704,7 +687,7 @@ fn option_misuse_is_refused() {
 
 /// The lines of tree `name` in `src`'s `.air`, trimmed.
 fn tree_named(src: &str, name: &str) -> Vec<String> {
-    let text = air("tree.antics", src);
+    let text = air_named("tree.antics", src);
     let head = format!("\"{name}\" ");
     text.lines()
         .skip_while(|l| !(l.starts_with("tree ") && l.contains(&head)))
@@ -788,7 +771,7 @@ fn a_temp_loop_counter_staged_into_itself_is_still_written() {
         }
     }
 }"#;
-    expect_err("loop.antics", src, "writes its counter 'temp[0]'");
+    expect_err_named("loop.antics", src, "writes its counter 'temp[0]'");
     // The same call in an inline helper's captured branch.
     let src = r#"object "Loop" {
     guid: 0x7F40_02A3;
@@ -802,7 +785,7 @@ fn a_temp_loop_counter_staged_into_itself_is_still_written() {
         }
     }
 }"#;
-    expect_err("loop-inline.antics", src, "writes its counter 'temp[0]'");
+    expect_err_named("loop-inline.antics", src, "writes its counter 'temp[0]'");
 }
 
 #[test]
@@ -819,7 +802,7 @@ object "Merge" {
         self.n = n;
     }
 }"#;
-    expect_err("merge.antics", src, "calls tree 282 two ways");
+    expect_err_named("merge.antics", src, "calls tree 282 two ways");
 }
 
 #[test]
@@ -833,7 +816,7 @@ fn flag_lists_share_the_nesting_limit() {
         )
     };
     let _ = iff("ok.antics", &list(300));
-    expect_err("long.antics", &list(301), "lists more than 300 flags");
+    expect_err_named("long.antics", &list(301), "lists more than 300 flags");
 }
 
 #[test]

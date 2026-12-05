@@ -2,18 +2,8 @@
 //! `#[context(inherit)]` check, `self` before the first cursor move, `push_interaction` on an
 //! `#[slot]` handle and `job_data` comparisons. All sources are synthetic.
 
-use sims_antics::{PackResolverConfig, compile_v2_source, v2};
-
-fn expand(name: &str, src: &str) -> String {
-    let cfg = PackResolverConfig::default();
-    compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
-    v2::expand_v2_source_to_objects(name, src, &cfg)
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
+use crate::v2_helpers::expand;
+use sims_antics::{PackResolverConfig, compile_v2_source};
 
 /// A synthetic object with the strings table `notes` (the `msg` string is `message`) around
 /// `members`.

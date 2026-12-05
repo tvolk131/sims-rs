@@ -5,18 +5,10 @@
 //!
 //! Every object, identifier and GUID (`0x7E32_xxxx`) here is synthetic.
 
+use crate::v2_helpers::compile_bytes;
 use sims_antics::v2::lint::lint_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, compile_v2_source,
-    decompile_iff_to_v2_report,
-};
+use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_32.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
 
 /// An object holding `trees`.
 fn object(trees: &str) -> String {
@@ -27,7 +19,7 @@ fn object(trees: &str) -> String {
 
 /// Lifts `src` in `mode` (`true` is behavioral).
 fn lift(src: &str, behavioral: bool) -> sims_antics::v2::DecompileV2Report {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
@@ -63,7 +55,7 @@ fn lifts_in(src: &str, modes: &[bool], want: &[&str], not: &[&str]) {
             assert!(!lifted.contains(n), "unexpected {n:?}:\n{lifted}");
         }
         assert!(!lifted.contains("raw {"), "{lifted}");
-        compile(lifted);
+        compile_bytes(lifted);
         let lints = lint_v2_source(lifted, "lifted.antics").expect("lint");
         let lints = crate::common::without_advisory(lints);
         assert!(lints.is_empty(), "{lints:?}\n{lifted}");

@@ -7,18 +7,13 @@
 //! builds fewer nodes. Every object is synthetic (GUIDs in the clean-room 0x7E00_xxxx
 //! range).
 
+use crate::v2_helpers::{compile_bytes, has, lacks};
 use sims_antics::compile_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, DecompiledTree, PackResolverConfig, TreeCheck, TreeStyle,
     decompile_iff_to_v2_report, lint_v2_source,
 };
 use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Vec<u8> {
-    compile_v2_source("leap.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"))
-        .iff_bytes
-}
 
 fn nodes_of(source: &str, id: u16) -> usize {
     compile_v2_source("leap.antics", source, &PackResolverConfig::default())
@@ -35,7 +30,7 @@ fn lift(source: &str, behavioral: bool) -> (String, Vec<DecompiledTree>) {
         behavioral,
         ..DecompileV2Options::default()
     };
-    let iff = Iff::parse(build(source)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled);
     assert!(
@@ -67,18 +62,6 @@ fn idiomatic_and_identical(trees: &[DecompiledTree], id: u16, lifted: &str) {
     assert_eq!(t.style, TreeStyle::Idiomatic, "{lifted}");
     assert_eq!(t.raw_statements, 0, "{lifted}");
     assert!(matches!(t.check, TreeCheck::Identical), "{t:?}\n{lifted}");
-}
-
-fn has(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
-    }
-}
-
-fn lacks(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(!lifted.contains(s), "unexpected {s:?} in:\n{lifted}");
-    }
 }
 
 /// An object holding one tree `t` (4300) with `attrs` in its header, and argument `x` when
@@ -242,7 +225,7 @@ object "Fable Leap Option" {
         )
         .replace("};", "}")
         .replace("companion;", "temp[0];");
-    assert_eq!(build(&older), build(&lifted), "{older}");
+    assert_eq!(compile_bytes(&older), compile_bytes(&lifted), "{older}");
 }
 
 #[test]

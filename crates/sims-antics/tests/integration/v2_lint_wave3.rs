@@ -8,8 +8,9 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261125-antics-v2-lint-wave3.md`.
 
-use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LINT_RULES, LintDiagnostic, Severity, lint_v2_source};
+use crate::v2_helpers::{compile_bytes, line_of, none, of, one};
+use crate::v2_helpers::{import_of, rewrites, rewrites_in};
+use sims_antics::v2::lint::{LINT_RULES, Severity};
 
 const PREAMBLE: &str = "extern mod lib {\n    #[id(300)] fn must() -> Result;\n    #[id(310)] fn probe_bool() -> bool;\n}\n";
 
@@ -34,94 +35,6 @@ fn sim_tree(uses: &str, body: &str) -> String {
         uses,
         &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"),
     )
-}
-
-fn lint(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(source)
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
-}
-
-/// The 1-based line of the first line of `source` containing `needle`.
-fn line_of(source: &str, needle: &str) -> usize {
-    source
-        .lines()
-        .position(|l| l.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-        + 1
-}
-
-/// The `use` line a finding's help asks for, if any.
-fn import_of(d: &LintDiagnostic) -> Option<String> {
-    let help = d.help.as_deref()?;
-    let at = help.find("add `use ")?;
-    let rest = &help[at + 5..];
-    Some(rest[..rest.find('`')?].to_owned())
-}
-
-/// Asserts that `source` has exactly one `rule` finding, on the first line of `original`,
-/// whose suggestion is `want`, and that writing it in place of `original` (with the `use`
-/// line its help names) builds the same bytes. Returns the rewritten source.
-fn rewrites(source: &str, rule: &str, original: &str, want: &str) -> String {
-    rewrites_in(source, rule, original, original, want)
-}
-
-/// [`rewrites`] where the finding replaces `original` within the unique text `context`.
-fn rewrites_in(source: &str, rule: &str, context: &str, original: &str, want: &str) -> String {
-    let d = one(source, rule);
-    assert_eq!(d.suggestion.as_deref(), Some(want), "{d:#?}");
-    let first = context.lines().next().unwrap_or(context);
-    assert_eq!(d.line, line_of(source, first), "{d:#?}");
-    assert_eq!(d.severity, Severity::Warning);
-    assert_eq!(
-        source.matches(context).count(),
-        1,
-        "{context:?} must be unique"
-    );
-    assert_eq!(
-        context.matches(original).count(),
-        1,
-        "{original:?} in {context:?}"
-    );
-    let mut fixed = source.replacen(context, &context.replacen(original, want, 1), 1);
-    if let Some(line) = import_of(&d) {
-        fixed = format!("{line}\n{fixed}");
-    }
-    assert_eq!(
-        iff(source),
-        iff(&fixed),
-        "rewrite builds other bytes:\n{fixed}"
-    );
-    fixed
 }
 
 #[test]
@@ -212,7 +125,7 @@ fn flag_words_in_arithmetic_are_named_together() {
         fixed.contains("temp[0] = self.flags + self.allowed_heights + self.placement;"),
         "{fixed}"
     );
-    assert_eq!(iff(&source), iff(&fixed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
 }
 
 #[test]
@@ -225,7 +138,7 @@ fn suggestions_that_build_only_apart_are_not_all_kept() {
     );
     let (n, fixed) = apply_all(&source, "untyped_engine_field");
     assert_eq!(n, 1, "{fixed}");
-    assert_eq!(iff(&source), iff(&fixed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
     // Words of one type still pair up.
     let source = tree(
         "",
@@ -233,7 +146,7 @@ fn suggestions_that_build_only_apart_are_not_all_kept() {
     );
     let (n, fixed) = apply_all(&source, "untyped_engine_field");
     assert_eq!(n, 2, "{fixed}");
-    assert_eq!(iff(&source), iff(&fixed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
 }
 
 #[test]
@@ -427,7 +340,7 @@ fn flag_bits_by_word_number_and_by_name() {
         // The statement's own word may also be untyped; rewrite the bit alone.
         let fixed = source.replacen(stmt, &stmt.replacen(original, &format!("{want});"), 1), 1);
         assert_eq!(d.suggestion.as_deref(), Some(want));
-        assert_eq!(iff(&source), iff(&fixed));
+        assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
     }
 }
 
@@ -538,7 +451,7 @@ fn budget_categories_and_refresh_operands() {
         "refresh(RefreshTarget::StackObject, RefreshMode::RecountRoom)",
         1,
     );
-    assert_eq!(iff(&source), iff(&fixed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
     // The method form's mode.
     let source = tree("use std::engine::*;\n", "        self.refresh(0);");
     rewrites_in(
@@ -838,10 +751,10 @@ fn no_rewrite_in_code_built_elsewhere() {
     let source = format!(
         "{PREAMBLE}pub fn helper() {{\n    temp[0] = stack_obj.data[41];\n}}\nobject \"Synth Probe\" {{\n    guid: 0x7E00_0300;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        helper();\n    }}\n}}\n"
     );
-    iff(&source);
+    compile_bytes(&source);
     none(&source, "untyped_engine_field");
     let source = "template Base {\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        temp[0] = stack_obj.data[41];\n    }\n}\nobject \"Synth Probe\" from Base {\n    guid: 0x7E00_0300;\n    price: 1;\n}\n";
-    iff(source);
+    compile_bytes(source);
     none(source, "untyped_engine_field");
 }
 

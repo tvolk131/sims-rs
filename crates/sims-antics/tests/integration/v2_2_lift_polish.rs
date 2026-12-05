@@ -4,17 +4,9 @@
 //! object builds the same bytes. Every object is synthetic (GUIDs in the clean-room
 //! 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report, lint_v2_source,
-};
+use crate::v2_helpers::{compile_bytes, has, lacks};
+use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, lint_v2_source};
 use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Vec<u8> {
-    compile_v2_source("polish.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"))
-        .iff_bytes
-}
 
 /// Lifts `source`'s object: every tree proven, the text builds the same bytes as the
 /// original and lints clean.
@@ -23,7 +15,7 @@ fn lift(source: &str, behavioral: bool) -> String {
         behavioral,
         ..DecompileV2Options::default()
     };
-    let original = build(source);
+    let original = compile_bytes(source);
     let iff = Iff::parse(original).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled);
@@ -46,18 +38,6 @@ fn lift_both(source: &str) -> [String; 2] {
     [lift(source, false), lift(source, true)]
 }
 
-fn has(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(lifted.contains(s), "missing {s:?} in:\n{lifted}");
-    }
-}
-
-fn lacks(lifted: &str, spellings: &[&str]) {
-    for s in spellings {
-        assert!(!lifted.contains(s), "unexpected {s:?} in:\n{lifted}");
-    }
-}
-
 /// `lifted` with each `(new, old)` pair written back in the older spelling builds the same
 /// bytes.
 fn same_bytes_as(lifted: &str, older: &[(&str, &str)]) {
@@ -66,7 +46,7 @@ fn same_bytes_as(lifted: &str, older: &[(&str, &str)]) {
         assert!(text.contains(new), "missing {new:?} in:\n{lifted}");
         text = text.replace(new, old);
     }
-    assert_eq!(build(&text), build(lifted), "{text}");
+    assert_eq!(compile_bytes(&text), compile_bytes(lifted), "{text}");
 }
 
 #[test]

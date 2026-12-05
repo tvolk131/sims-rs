@@ -3,14 +3,13 @@
 //! `--v2-enum-domains`. Each rule has a case it proves and adversarial cases it must
 //! not. Every tree and string here is synthetic.
 
-use sims_antics::encode::encode_bhav;
-use sims_antics::ir::BhavChunk;
-use sims_antics::{
-    EquivResult, IffEquivOptions, LiveContext, LiveOptions, ResourceVerdict,
-    check_bhav_live_equivalent, check_iff_equivalent,
+use crate::equiv_helpers::{
+    assert_equivalent, assert_not_equivalent, behavioral, bhav_chunk, budget_from, check, expr,
+    file, live_with, prim, tree, verdict_of,
 };
-use sims_formats::behavior::Instruction;
-use sims_formats::iff::{ChunkData, write as write_iff};
+use sims_antics::ir::BhavChunk;
+use sims_antics::{LiveContext, LiveOptions, ResourceVerdict, check_bhav_live_equivalent};
+use sims_formats::iff::ChunkData;
 
 const T: u8 = 0xFE;
 const F: u8 = 0xFF;
@@ -23,82 +22,6 @@ const ATTR: u8 = 0;
 const EQ: u8 = 2;
 const ADD: u8 = 3;
 const SET: u8 = 5;
-
-fn expr(lhs: (u8, i16), op: u8, rhs: (u8, i16), on_true: u8, on_false: u8) -> Instruction {
-    let mut operands = [0u8; 8];
-    operands[0..2].copy_from_slice(&lhs.1.to_le_bytes());
-    operands[2..4].copy_from_slice(&rhs.1.to_le_bytes());
-    operands[5] = op;
-    operands[6] = lhs.0;
-    operands[7] = rhs.0;
-    Instruction {
-        opcode: 2,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn prim(opcode: u16, operands: [u8; 8], on_true: u8, on_false: u8) -> Instruction {
-    Instruction {
-        opcode,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn tree(id: u16, args: u8, locals: u16, instructions: Vec<Instruction>) -> BhavChunk {
-    BhavChunk {
-        id,
-        label: format!("Tree{id}"),
-        format: 0x8002,
-        kind: 0,
-        args,
-        locals,
-        revision: 0,
-        instructions,
-        trailing: Vec::new(),
-    }
-}
-
-fn live_with(a: &BhavChunk, b: &BhavChunk, opts: &LiveOptions) -> EquivResult {
-    let ctx = LiveContext::default();
-    check_bhav_live_equivalent(a, &ctx, b, &ctx, opts)
-}
-
-fn behavioral() -> LiveOptions {
-    LiveOptions {
-        behavioral: true,
-        ..LiveOptions::default()
-    }
-}
-
-#[track_caller]
-fn assert_equivalent(result: &EquivResult) {
-    assert!(
-        matches!(result, EquivResult::Equivalent { .. }),
-        "expected Equivalent, got {result:?}"
-    );
-}
-
-#[track_caller]
-fn assert_not_equivalent(result: &EquivResult) {
-    assert!(
-        !matches!(result, EquivResult::Equivalent { .. }),
-        "expected a non-Equivalent verdict, got {result:?}"
-    );
-}
-
-fn bhav_chunk(bhav: &BhavChunk) -> ChunkData {
-    ChunkData {
-        tag: *b"BHAV",
-        id: bhav.id,
-        flags: 0x10,
-        label: bhav.label.clone(),
-        data: encode_bhav(bhav).expect("encode_bhav"),
-    }
-}
 
 /// A version -3 string table of US English strings, read by index (flag 0x10).
 fn strings(id: u16, texts: &[&str]) -> ChunkData {
@@ -119,37 +42,9 @@ fn strings(id: u16, texts: &[&str]) -> ChunkData {
     }
 }
 
-fn file(chunks: Vec<ChunkData>) -> Vec<u8> {
-    write_iff(&chunks).expect("write")
-}
-
-fn verdict_of(report: &sims_antics::IffEquivReport, id: u16) -> &ResourceVerdict {
-    &report
-        .resources
-        .iter()
-        .find(|r| r.id == id)
-        .unwrap_or_else(|| panic!("no resource #{id}: {report:#?}"))
-        .verdict
-}
-
-fn check(a: &[u8], b: &[u8], live: LiveOptions) -> sims_antics::IffEquivReport {
-    let opts = IffEquivOptions {
-        live,
-        ..IffEquivOptions::default()
-    };
-    check_iff_equivalent(a, b, &opts).expect("check")
-}
-
 // ----------------------------------------------------------------------------
 // Local-slot renaming inside cut-point proofs
 // ----------------------------------------------------------------------------
-
-/// Alter Budget (25) by `local[slot]`.
-fn budget_from(slot: i16) -> [u8; 8] {
-    let mut ops = [2, 0, 0, 0, 0, 0, 0, 0];
-    ops[2..4].copy_from_slice(&slot.to_le_bytes());
-    ops
-}
 
 /// A loop with no bound the checker can see: count `local[counter]` from 0 up to
 /// `param[0]`, altering the budget by `local[read]` each time round. Path enumeration

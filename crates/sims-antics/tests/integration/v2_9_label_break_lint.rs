@@ -4,6 +4,7 @@
 //! follows it. All sources are synthetic. See
 //! `docs/decisions/20261130-antics-indexed-tail-and-label-lint.md`.
 
+use crate::v2_helpers::line_of;
 use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
 
 /// A synthetic object whose tree `probe` runs `body` (the states are used elsewhere, so
@@ -49,15 +50,6 @@ fn uninit_lines(source: &str) -> Vec<usize> {
         .iter()
         .map(|d| d.line)
         .collect()
-}
-
-/// The 1-based line of the first line of `source` holding `needle`.
-fn line_of(source: &str, needle: &str) -> usize {
-    source
-        .lines()
-        .position(|l| l.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-        + 1
 }
 
 const UNINIT: &str = "uninitialized_local_read";

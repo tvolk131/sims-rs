@@ -3,9 +3,10 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). Each rule
 //! has at least one positive and one negative case.
 
+use crate::v2_helpers::{line_of, lint, none, of, one};
 use sims_antics::v2::lint::{
-    ENUM_WILDCARD_ALL_COVERED, LINT_RULES, LintDiagnostic, LintInput, Severity,
-    diagnostics_to_json, lint_v2_paths, lint_v2_source, lint_v2_sources, render_diagnostic,
+    ENUM_WILDCARD_ALL_COVERED, LINT_RULES, LintInput, Severity, diagnostics_to_json, lint_v2_paths,
+    lint_v2_source, lint_v2_sources, render_diagnostic,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,42 +43,4 @@ fn sim_tree(body: &str) -> String {
     obj(&format!(
         "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
-}
-
-fn lint(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(source)
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-/// The 1-based line of the first line of `source` containing `needle`.
-fn line_of(source: &str, needle: &str) -> usize {
-    source
-        .lines()
-        .position(|l| l.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-        + 1
 }

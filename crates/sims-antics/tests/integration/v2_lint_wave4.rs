@@ -9,8 +9,8 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261125-antics-v2-lint-wave4.md`.
 
-use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, Severity, lint_v2_source};
+use crate::v2_helpers::{compile_bytes, lint, none, one};
+use sims_antics::v2::lint::Severity;
 
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
@@ -37,41 +37,6 @@ fn sim_tree(body: &str) -> String {
     )
 }
 
-fn lint(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(source)
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
-}
-
 const RAW_RULE: &str = "manual_raw_has_builtin";
 
 /// `raw { <raw> }` in a tree built by `wrap` gets one `manual_raw_has_builtin` hint whose help
@@ -87,7 +52,11 @@ fn same_as_raw(wrap: fn(&str) -> String, raw: &str, help: &str, v2: &str) {
     );
     assert_eq!(d.suggestion, None);
     let v2_src = wrap(&format!("        {v2}"));
-    assert_eq!(iff(&raw_src), iff(&v2_src), "{raw} vs {v2}");
+    assert_eq!(
+        compile_bytes(&raw_src),
+        compile_bytes(&v2_src),
+        "{raw} vs {v2}"
+    );
     none(&v2_src, RAW_RULE);
 }
 
@@ -106,7 +75,7 @@ fn std_glob_helpers_are_the_files_functions() {
         "use std::math::*;\nuse std::motives::*;\nuse std::budget::*;\nuse std::engine::BudgetCategory;\n",
         "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        temp[0] = clamp(max(min(temp[1], 4), 0), 0, abs(temp[2]));\n        if chance_percent(50) && try_charge(sim, 5, BudgetCategory::Buy) {\n            temp[3] = 1;\n        }\n    }",
     );
-    iff(&source);
+    compile_bytes(&source);
     let found = lint(&source);
     let found = crate::common::without_advisory(found);
     assert!(found.is_empty(), "{found:#?}");
@@ -132,7 +101,7 @@ fn person_word_81_is_fame() {
         let d = one(&source, "untyped_engine_field");
         assert_eq!(d.suggestion.as_deref(), Some(want), "{d:#?}");
         let fixed = source.replacen(original, want, 1);
-        assert_eq!(iff(&source), iff(&fixed), "{fixed}");
+        assert_eq!(compile_bytes(&source), compile_bytes(&fixed), "{fixed}");
     }
 }
 

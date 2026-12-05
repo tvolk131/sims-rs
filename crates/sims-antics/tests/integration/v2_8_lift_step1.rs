@@ -1,31 +1,8 @@
 //! `lift --v2` (v2.8 Step 1): readability quick wins in the lifter. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, lint_v2_source,
-};
-use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Iff {
-    let object = compile_v2_source("step1.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
-
-fn lift(iff: &Iff, behavioral: bool) -> DecompileV2Report {
-    let options = DecompileV2Options {
-        behavioral,
-        ..DecompileV2Options::default()
-    };
-    let report = decompile_iff_to_v2_report(iff, &options).expect("lift");
-    assert!(report.compiled, "{}", report.source);
-    let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_advisory(lints);
-    assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
-    report
-}
+use crate::v2_helpers::{compile_iff, lift_report};
+use sims_antics::v2::{DecompileV2Report, TreeCheck, TreeStyle};
 
 fn check(report: &DecompileV2Report, id: u16) -> &TreeCheck {
     let t = report
@@ -72,8 +49,8 @@ const PADS: &str = r#"object "V2.8 Step1 Pads" {
 
 #[test]
 fn behavioral_mode_leaves_out_pad_bytes_where_they_buy_no_identity() {
-    let iff = build(PADS);
-    let report = lift(&iff, true);
+    let iff = compile_iff(PADS);
+    let report = lift_report(&iff, true);
     assert!(
         matches!(check(&report, 4300), TreeCheck::Equivalent),
         "{}",
@@ -87,8 +64,8 @@ fn behavioral_mode_leaves_out_pad_bytes_where_they_buy_no_identity() {
 
 #[test]
 fn behavioral_mode_keeps_pad_bytes_that_make_a_tree_identical() {
-    let iff = build(PADS);
-    let report = lift(&iff, true);
+    let iff = compile_iff(PADS);
+    let report = lift_report(&iff, true);
     assert!(
         matches!(check(&report, 4301), TreeCheck::Identical),
         "{}",
@@ -101,8 +78,8 @@ fn behavioral_mode_keeps_pad_bytes_that_make_a_tree_identical() {
 
 #[test]
 fn strict_mode_keeps_every_pad_byte() {
-    let iff = build(PADS);
-    let report = lift(&iff, false);
+    let iff = compile_iff(PADS);
+    let report = lift_report(&iff, false);
     for (id, name) in [(4300, "split"), (4301, "plain")] {
         assert!(
             matches!(
@@ -119,7 +96,7 @@ fn strict_mode_keeps_every_pad_byte() {
 
 #[test]
 fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
-    let iff = build(
+    let iff = compile_iff(
         r#"object "V2.8 Step1 Breakpoint Pads" {
     guid: 0x7E00_0411;
     #[bhav(id = 4300, locals = 0)]
@@ -137,7 +114,7 @@ fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
     }
 }"#,
     );
-    let report = lift(&iff, true);
+    let report = lift_report(&iff, true);
     let check = check(&report, 4300);
     let split = function(&report.source, "split");
     assert!(
@@ -158,7 +135,7 @@ fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
 /// tree was identical.
 #[test]
 fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes() {
-    let iff = build(
+    let iff = compile_iff(
         r#"object "V2.8 Step1 Late Pads" {
     guid: 0x7E00_0412;
     #[bhav(id = 4300, locals = 10)]
@@ -178,7 +155,7 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
     }
 }"#,
     );
-    let report = lift(&iff, true);
+    let report = lift_report(&iff, true);
     assert!(
         matches!(check(&report, 4300), TreeCheck::Identical),
         "{}",
@@ -196,7 +173,7 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
 /// still keeps its `pad4:` byte, since that build must be the converged bytes.
 #[test]
 fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_left_out() {
-    let iff = build(
+    let iff = compile_iff(
         r#"object "V2.8 Step1 Settled Pads" {
     guid: 0x7E00_0413;
     #[bhav(id = 4300, locals = 10)]
@@ -216,7 +193,7 @@ fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_lef
     }
 }"#,
     );
-    let report = lift(&iff, true);
+    let report = lift_report(&iff, true);
     assert!(
         matches!(check(&report, 4300), TreeCheck::Equivalent),
         "{}",
@@ -239,7 +216,7 @@ fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_lef
 /// spelling given later would leave the pad out and not rebuild the same bytes.
 #[test]
 fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
-    let iff = build(
+    let iff = compile_iff(
         r#"object "V2.8 Step1 Discarded Pads" {
     guid: 0x7E00_0414;
     #[bhav(id = 4300, locals = 10)]
@@ -263,7 +240,7 @@ fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
     }
 }"#,
     );
-    let report = lift(&iff, true);
+    let report = lift_report(&iff, true);
     check(&report, 4300);
     let tree = report.trees.iter().find(|t| t.id == 4300).expect("tree");
     assert_eq!(tree.raw_statements, 0, "{}", report.source);

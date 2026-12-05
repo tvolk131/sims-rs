@@ -3,19 +3,15 @@
 //! that find it, and in-place call staging kept off where a sibling tree's text may read the
 //! frame words it changes. All sources are synthetic.
 
+use crate::v2_helpers::{compile_object, expect_err};
 use sims_antics::node_order::{
     TreePin, match_tree_pin, match_tree_pin_compiled, wants_dead_false_error, with_dead_false_error,
 };
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
-use sims_antics::{CompiledObject, PackResolverConfig, compile_air, compile_v2_source};
+use sims_antics::{PackResolverConfig, compile_air};
 use sims_formats::behavior::Instruction;
 
 const ERROR: u8 = 0xFD;
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("v24df.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
 
 fn air(src: &str) -> String {
     sims_antics::v2::expand_v2_source_to_objects(
@@ -26,15 +22,6 @@ fn air(src: &str) -> String {
     .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
     .remove(0)
     .air_source
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v24df.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
 }
 
 type Node = (u16, u8, u8, [u8; 8]);
@@ -54,7 +41,7 @@ fn object(fields: &str, body: &str) -> String {
 }
 
 fn tree(fields: &str, body: &str) -> Vec<Instruction> {
-    compile(&object(fields, body)).behaviors[&4200]
+    compile_object(&object(fields, body)).behaviors[&4200]
         .instructions
         .clone()
 }
@@ -301,14 +288,14 @@ mod dead_false {
             )
         };
         let wide = "        self.wide(sim, 1); temp[1] = 1;";
-        compile(&src("", wide));
+        compile_object(&src("", wide));
         expect_err(
             &src(", dead_false = error", wide),
             "fn 't' has 'dead_false', which rewrites false branches, but this call passes its \
              arguments inline to tree 'wide', whose frame holds 6 arguments",
         );
         // Through temps the callee reads no node.
-        compile(&src(
+        compile_object(&src(
             ", dead_false = error",
             "        self.wide(sim, temp[0]); temp[1] = 1;",
         ));
@@ -338,7 +325,7 @@ mod dead_false {
             "subroutine(290, 1, 2);",
             "subroutine 290(1, 2);",
         ] {
-            compile(&object(
+            compile_object(&object(
                 ", dead_false = error",
                 &format!("        raw {{ {call} }} temp[1] = 1;"),
             ));
@@ -362,7 +349,7 @@ mod staging_text_guard {
     #[test]
     fn a_sibling_tree_that_shows_frame_words_keeps_the_copying_form() {
         // Alone, the call stages in place: no frame word.
-        let alone = compile(&staging_object(PRODUCE));
+        let alone = compile_object(&staging_object(PRODUCE));
         assert_eq!(alone.behaviors[&4200].locals, 0);
         // A sibling tree's dialog shows `$Local:0`, a word of its own frame that holds what the
         // last frame left there: `produce`'s staging must leave what the copying form does.
@@ -370,7 +357,7 @@ mod staging_text_guard {
             "{PRODUCE}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ Dialog::ok(\"T\", \"Value: $Local:0\").show(); }}"
         ));
         let text = air(&shown);
-        let c = compile(&shown);
+        let c = compile_object(&shown);
         assert!(
             c.behaviors[&4200].locals > 0,
             "staged in place beside text that names frame words:\n{text}"
@@ -380,7 +367,7 @@ mod staging_text_guard {
             &shown.replace("(id = 4200)", "(id = 4200, locals = 0)"),
             "declares 0 locals but requires at least 2",
         );
-        compile(&staging_object(
+        compile_object(&staging_object(
             &PRODUCE.replace("(id = 4200)", "(id = 4200, locals = 0)"),
         ));
     }
@@ -392,12 +379,12 @@ mod staging_text_guard {
         let unused = staging_object(&format!(
             "    #[strings(id = 301, label = \"Unused\")]\n    const UNUSED: &[&str] = &[\"$Local:0\"];\n{PRODUCE}"
         ));
-        let c = compile(&unused);
+        let c = compile_object(&unused);
         assert_eq!(
             nodes(&c.behaviors[&4200].instructions),
-            nodes(&compile(&staging_object(PRODUCE)).behaviors[&4200].instructions)
+            nodes(&compile_object(&staging_object(PRODUCE)).behaviors[&4200].instructions)
         );
         assert_eq!(c.behaviors[&4200].locals, 0);
-        compile(&unused.replace("(id = 4200)", "(id = 4200, locals = 0)"));
+        compile_object(&unused.replace("(id = 4200)", "(id = 4200, locals = 0)"));
     }
 }

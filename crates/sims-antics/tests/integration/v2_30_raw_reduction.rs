@@ -5,86 +5,19 @@
 //!
 //! Every object, identifier and GUID (`0x7E30_xxxx`) here is synthetic.
 
-use sims_antics::v2::lint::lint_v2_source;
+use crate::v2_helpers::compile_bytes;
+use crate::v2_helpers::{keeps_raw, lifts_to};
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, compile_v2_source,
     decompile_iff_to_v2_report,
 };
 use sims_formats::iff::Iff;
 
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_30.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
-
 /// An object whose tree 4300 runs `body`.
 fn object(body: &str) -> String {
     format!(
         "object \"Synth Lab\" {{\n    guid: 0x7E30_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state level: i16 = 0;\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self) {{\n{body}\n    }}\n}}\n"
     )
-}
-
-/// Lifts `src` in both modes: every tree is proven identical, the text has no `raw { }` and
-/// holds each of `want`, and it builds and lints clean.
-fn lifts_to(src: &str, want: &[&str]) {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
-    for behavioral in [false, true] {
-        let options = DecompileV2Options {
-            behavioral,
-            ..DecompileV2Options::default()
-        };
-        let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
-        assert!(report.compiled);
-        let lifted = &report.source;
-        assert!(
-            report
-                .trees
-                .iter()
-                .all(|t| matches!(t.check, TreeCheck::Identical)),
-            "{:?}\n{lifted}",
-            report.trees
-        );
-        for w in want {
-            assert!(lifted.contains(w), "missing {w:?}:\n{lifted}");
-        }
-        assert!(!lifted.contains("raw {"), "{lifted}");
-        compile(lifted);
-        let lints = lint_v2_source(lifted, "lifted.antics").expect("lint");
-        let lints = crate::common::without_advisory(lints);
-        assert!(lints.is_empty(), "{lints:?}\n{lifted}");
-    }
-}
-
-/// Lifts `src` unchecked (every spelling on) and in both checked modes: `kept` stays a raw
-/// line, and every checked tree is proven identical.
-fn keeps_raw(src: &str, kept: &str) {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
-    let unchecked = DecompileV2Options {
-        validate: false,
-        ..DecompileV2Options::default()
-    };
-    let lifted = decompile_iff_to_v2_report(&iff, &unchecked)
-        .expect("lift")
-        .source;
-    assert!(lifted.contains(kept), "missing {kept:?}:\n{lifted}");
-    for behavioral in [false, true] {
-        let options = DecompileV2Options {
-            behavioral,
-            ..DecompileV2Options::default()
-        };
-        let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
-        let lifted = &report.source;
-        assert!(
-            report
-                .trees
-                .iter()
-                .all(|t| matches!(t.check, TreeCheck::Identical)),
-            "{:?}\n{lifted}",
-            report.trees
-        );
-        assert!(lifted.contains(kept), "missing {kept:?}:\n{lifted}");
-    }
 }
 
 /// A local that only ever holds a handle, read by type tests, is declared `ObjectId`.
@@ -148,8 +81,8 @@ fn the_ui_effect_builder_is_the_raw_node() {
         ),
     ] {
         assert_eq!(
-            compile(&object(&format!("        {spelled};"))),
-            compile(&object(&format!(
+            compile_bytes(&object(&format!("        {spelled};"))),
+            compile_bytes(&object(&format!(
                 "        raw {{\n            {raw};\n        }}"
             ))),
             "{spelled}"
@@ -239,7 +172,7 @@ fn a_numeric_local_leaves_another_handle_local_an_object() {
         let src = object(&format!(
             "        raw {{\n            local[0] := stack_obj;\n            local[1] := stack_obj;\n            test_object_type(0x7E30_0002, local[0]);\n            test_object_type(0x7E30_0003, local[1]);\n            {use_}\n        }}\n        self.mood = 1;"
         ));
-        let iff = Iff::parse(compile(&src)).expect("parse IFF");
+        let iff = Iff::parse(compile_bytes(&src)).expect("parse IFF");
         for (behavioral, validate) in [(false, false), (false, true), (true, true)] {
             let options = DecompileV2Options {
                 behavioral,
@@ -263,7 +196,7 @@ fn a_numeric_local_leaves_another_handle_local_an_object() {
                     "{:?}\n{lifted}",
                     report.trees
                 );
-                compile(lifted);
+                compile_bytes(lifted);
             }
         }
     }
@@ -280,7 +213,7 @@ fn a_handle_field_leaves_a_handle_local_an_object() {
         let src = object(&format!(
             "        raw {{\n            local[0] := stack_obj;\n            test_object_type(0x7E30_0002, local[0]);\n            {use_}\n        }}\n        self.mood = 1;"
         ));
-        let iff = Iff::parse(compile(&src)).expect("parse IFF");
+        let iff = Iff::parse(compile_bytes(&src)).expect("parse IFF");
         for (behavioral, validate) in [(false, false), (false, true), (true, true)] {
             let options = DecompileV2Options {
                 behavioral,
@@ -303,7 +236,7 @@ fn a_handle_field_leaves_a_handle_local_an_object() {
                     "{:?}\n{lifted}",
                     report.trees
                 );
-                compile(lifted);
+                compile_bytes(lifted);
             }
         }
     }

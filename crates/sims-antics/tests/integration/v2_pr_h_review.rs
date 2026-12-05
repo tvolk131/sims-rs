@@ -1,27 +1,8 @@
 //! `.antics` v2 PR H: regressions found by review. Each test pins one soundness rule. All sources
 //! are synthetic.
 
+use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
-
-fn expand(name: &str, src: &str) -> String {
-    let cfg = PackResolverConfig::default();
-    compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let cfg = PackResolverConfig::default();
-    let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
-}
 
 /// Tree 4300's nodes as `(opcode, operands, true exit, false exit)`, and its local count.
 type Node = (u16, [u8; 8], u8, u8);
@@ -173,7 +154,7 @@ fn multiline_numeric_targets_keep_the_entry_save() {
 /// variable cannot take its slot.
 #[test]
 fn shadowed_slots_captured_by_a_defer_stay_occupied() {
-    expect_err(
+    expect_err_named(
         "slot_defer.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
@@ -303,7 +284,7 @@ fn for_else_keeps_the_last_result_for_its_exhaustion_block() {
 /// cannot be assigned or borrowed.
 #[test]
 fn const_bindings_yield_only_stable_operands() {
-    expect_err(
+    expect_err_named(
         "yield_var.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
@@ -313,7 +294,7 @@ fn const_bindings_yield_only_stable_operands() {
     }"#),
         "'y' is a variable",
     );
-    expect_err(
+    expect_err_named(
         "yield_stack_obj.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
@@ -322,7 +303,7 @@ fn const_bindings_yield_only_stable_operands() {
     }"#),
         "stack_obj",
     );
-    expect_err(
+    expect_err_named(
         "write_through.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
@@ -493,7 +474,7 @@ fn pinned_stores_survive_and_fit_the_frame() {
     fn read(&mut self) { #[slot(10)] let x: i16; temp[0] = x; }"#),
     );
     assert!(tree(&air, "seed").contains("local[10] := 17;"), "{air}");
-    expect_err(
+    expect_err_named(
         "pin_frame.antics",
         &obj("    #[bhav(locals = 3)] fn a(&mut self) { #[slot(3)] let x: i16; temp[0] = x; }"),
         "gives the tree 3 local word(s)",
@@ -598,7 +579,7 @@ fn bool_helpers_with_defers_branch_on_a_saved_flag() {
 /// name passed to a call is a read (not a write).
 #[test]
 fn const_regions_tell_reads_from_writes() {
-    expect_err(
+    expect_err_named(
         "region_field.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
@@ -898,7 +879,7 @@ fn exhaustion_restores_follow_writes_and_paths() {
 /// cursor a `for ... else` moved: the raw jump would skip it.
 #[test]
 fn raw_loop_exits_cannot_skip_loop_work() {
-    expect_err(
+    expect_err_named(
         "raw_break.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self, sim: Sim) {
@@ -1035,7 +1016,7 @@ fn raw_loop_exits_are_judged_per_edge() {
     }"#,
         "temp[2] := stack_obj;",
     ));
-    expect_err(
+    expect_err_named(
         "repeat_continue.antics",
         &obj("    #[bhav] fn a(&mut self) { for _ in 0..2 { raw { temp[0] := 1; continue; } } }"),
         "cannot break/continue out of a loop whose exits do work",
@@ -1110,14 +1091,14 @@ fn air_constants_follow_each_operands_direction() {
 #[test]
 fn raw_constants_belong_to_one_block() {
     const SHARED: &str = "a raw constant's name appears only in its own block";
-    expect_err(
+    expect_err_named(
         "label_shared.antics",
         &obj(
             "    #[bhav] fn a(&mut self) { raw { const K = 2; temp[0] := K; } raw { K: temp[1] := 3; } }",
         ),
         SHARED,
     );
-    expect_err(
+    expect_err_named(
         "pad_shared.antics",
         &obj("    #[bhav] fn a(&mut self) { raw { const K = 0; } raw { pad(K: 0xA0); } }"),
         SHARED,
@@ -1133,7 +1114,7 @@ fn raw_constants_belong_to_one_block() {
     nodes(&obj(
         "    #[bhav(id = 4300)] fn a(&mut self) { raw { const: temp[0] := 1; } }",
     ));
-    expect_err(
+    expect_err_named(
         "dotted_shared.antics",
         &obj(r#"    #[bcon(id = 4097, label = "Tuning")]
     mod Tuning { const valid: i16 = 25; }
@@ -1144,7 +1125,7 @@ fn raw_constants_belong_to_one_block() {
     }"#),
         SHARED,
     );
-    expect_err(
+    expect_err_named(
         "text_op_shared.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
@@ -1153,21 +1134,21 @@ fn raw_constants_belong_to_one_block() {
     }"#),
         SHARED,
     );
-    expect_err(
+    expect_err_named(
         "redeclared.antics",
         &obj(
             "    #[bhav] fn a(&mut self) { raw { const K = 1; } raw { const K = 1; temp[0] := K; } }",
         ),
         SHARED,
     );
-    expect_err(
+    expect_err_named(
         "discarded_redeclared.antics",
         &obj(
             "    #[bhav] fn a(&mut self) { raw { const K = 1; } if false { raw { const K = 2; } } }",
         ),
         SHARED,
     );
-    expect_err(
+    expect_err_named(
         "split.antics",
         &obj("    #[bhav] fn a(&mut self) { raw { const K = 9 } raw { ; temp[0] := 1; } }"),
         "must end with ';' in its own raw block",

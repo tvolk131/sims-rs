@@ -6,8 +6,8 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261125-antics-v2-lint-collapsible-else-if.md`.
 
-use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, Severity, lint_v2_source};
+use crate::v2_helpers::{compile_bytes, none, of};
+use sims_antics::v2::lint::Severity;
 
 const RULE: &str = "collapsible_else_if";
 
@@ -16,31 +16,6 @@ fn tree(body: &str) -> String {
     format!(
         "object \"Synth Probe\" {{\n    guid: 0x7E00_0500;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n{body}\n    }}\n}}\n"
     )
-}
-
-fn lint(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(source)
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
 }
 
 /// `body` gets a `collapsible_else_if` at each `(line, column)` in `at` (1-based, in
@@ -61,7 +36,11 @@ fn collapses(body: &str, at: &[(usize, usize)], collapsed: &str) {
     }
     let fixed = tree(collapsed);
     none(&fixed, RULE);
-    assert_eq!(iff(&source), iff(&fixed), "{source}\nvs\n{fixed}");
+    assert_eq!(
+        compile_bytes(&source),
+        compile_bytes(&fixed),
+        "{source}\nvs\n{fixed}"
+    );
 }
 
 // --- reported ------------------------------------------------------------------------------
@@ -378,7 +357,7 @@ fn a_file_naming_a_local_else_is_left_alone() {
         temp[1] = else;",
     ] {
         let source = tree(body);
-        iff(&source);
+        compile_bytes(&source);
         none(&source, RULE);
     }
 }

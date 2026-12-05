@@ -11,25 +11,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::v2_helpers::{compile_bytes, compile_err, lint, of_rule};
 use sims_antics::v2::lint::{
     DIRECT_TEMP_ACCESS, LintDiagnostic, LintInput, PREFER_STD_REL, PREFER_STD_RNG, PREFER_STD_SIM,
     PURITY_RULES, RAW_STACK_OBJ, apply_fix_plan, fix_v2_input, is_purity_rule,
-    lint_v2_behavioral_idioms, lint_v2_source,
+    lint_v2_behavioral_idioms,
 };
 use sims_antics::v2::{PackResolverConfig, compile_v2_source};
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_20.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-        .iff_bytes
-}
-
-fn compile_err(src: &str) -> String {
-    match compile_v2_source("v2_20.antics", src, &PackResolverConfig::default()) {
-        Ok(_) => panic!("expected a compile error\n--- source ---\n{src}"),
-        Err(e) => e.to_string(),
-    }
-}
 
 /// An object with `uses` above it and `members` in it.
 fn object(uses: &str, members: &str) -> String {
@@ -52,14 +40,6 @@ fn input(name: &str, source: &str) -> LintInput {
         path: None,
         pack_dir: None,
     }
-}
-
-fn of_rule<'a>(diags: &'a [LintDiagnostic], rule: &str) -> Vec<&'a LintDiagnostic> {
-    diags.iter().filter(|d| d.rule == rule).collect()
-}
-
-fn lint(src: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(src, "purity.antics").expect("lint")
 }
 
 /// `(line, column, message)` of each diagnostic of `rule`.
@@ -92,7 +72,7 @@ fn purity_lints_report_each_place_and_tell_writes_from_reads() {
             "        temp[0] = 1;\n        self.n = temp[1];\n        random(&mut temp[2], 3);\n        stack_obj = sim;\n        self.n = stack_obj.age;\n",
         ),
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     let diags = lint(&src);
     assert_eq!(
         places(&diags, DIRECT_TEMP_ACCESS),
@@ -128,7 +108,7 @@ fn purity_lints_stay_quiet_without_temps_or_the_cursor() {
             "        let a: i16 = 1;\n        self.n = a + sim.age;\n        for o in lot.objects() {\n            self.n = o.age;\n        }\n",
         ),
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     let diags = lint(&src);
     assert!(diags.iter().all(|d| !is_purity_rule(d.rule)), "{diags:#?}");
 }
@@ -141,7 +121,7 @@ fn a_raw_block_is_the_escape_hatch() {
             "        raw {\n            expr(temp[0] := 1);\n            expr(stack_obj := temp[0]);\n        }\n",
         ),
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     let diags = lint(&src);
     assert!(diags.iter().all(|d| !is_purity_rule(d.rule)), "{diags:#?}");
 }
@@ -154,7 +134,7 @@ fn an_allow_directive_suppresses_each_rule() {
             "        // antics-lint: allow(direct_temp_access)\n        temp[0] = 1;\n        // antics-lint: allow(raw_stack_obj)\n        stack_obj = sim;\n        temp[1] = 2;\n",
         ),
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     let diags = lint(&src);
     assert_eq!(
         places(&diags, DIRECT_TEMP_ACCESS),
@@ -164,7 +144,7 @@ fn an_allow_directive_suppresses_each_rule() {
     assert!(of_rule(&diags, RAW_STACK_OBJ).is_empty(), "{diags:#?}");
     // A whole-file allow.
     let file = format!("//! antics-lint: allow(direct_temp_access, raw_stack_obj)\n{src}");
-    let _ = compile(&file);
+    let _ = compile_bytes(&file);
     let diags = lint(&file);
     assert!(diags.iter().all(|d| !is_purity_rule(d.rule)), "{diags:#?}");
 }
@@ -177,7 +157,7 @@ fn an_inlined_std_body_is_never_reported_only_its_argument() {
         "use std::sim::is_child;\n\n",
         &sim_tree("        if is_child(stack_obj) {\n            self.n = 1;\n        }\n"),
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     let diags = lint(&src);
     assert_eq!(
         places(&diags, RAW_STACK_OBJ),
@@ -189,7 +169,7 @@ fn an_inlined_std_body_is_never_reported_only_its_argument() {
         "",
         "    fn bump() {\n        temp[3] = 1;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        bump();\n    }",
     );
-    let _ = compile(&user);
+    let _ = compile_bytes(&user);
     let diags = lint(&user);
     assert_eq!(
         places(&diags, DIRECT_TEMP_ACCESS),
@@ -204,7 +184,7 @@ fn prefer_std_rng_offers_a_temp_draw_the_code_in_view_leaves_unread() {
         "",
         "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        random(&mut temp[0], 3);\n        if temp[0] == 0 {\n            self.n = 1;\n        }\n        temp[0] = 5;\n        self.n = temp[0];\n    }",
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     // Never plain `lint`: the rewrite builds other bytes.
     assert!(of_rule(&lint(&src), PREFER_STD_RNG).is_empty());
     let found = lint_v2_behavioral_idioms(&src, "rng.antics").expect("idioms");
@@ -220,7 +200,7 @@ fn prefer_std_rng_offers_a_temp_draw_the_code_in_view_leaves_unread() {
     let plan = apply_fix_plan(&src, &fixes).expect("apply");
     assert!(plan.source.contains("if one_in(3) {"), "{}", plan.source);
     assert!(!plan.source.contains("random("), "{}", plan.source);
-    let _ = compile(&plan.source);
+    let _ = compile_bytes(&plan.source);
 
     // Not offered: the drawn temp read again before a whole write, or in the test's branches,
     // or read twice by the test.
@@ -234,7 +214,7 @@ fn prefer_std_rng_offers_a_temp_draw_the_code_in_view_leaves_unread() {
             "",
             &format!("    #[bhav(id = 4300)]\n    fn roll(&mut self) {{\n        {body}\n    }}"),
         );
-        let _ = compile(&kept);
+        let _ = compile_bytes(&kept);
         let found = lint_v2_behavioral_idioms(&kept, "kept.antics").expect("idioms");
         assert!(
             of_rule(&found, PREFER_STD_RNG).is_empty(),
@@ -268,7 +248,11 @@ fn std_sim_takes_a_loop_handle_and_the_stack_objects_neighbor_record() {
                 "        if {inline} {{\n            self.n = 1;\n        }}\n"
             )),
         );
-        assert_eq!(compile(&with), compile(&without), "{helper} vs {inline}");
+        assert_eq!(
+            compile_bytes(&with),
+            compile_bytes(&without),
+            "{helper} vs {inline}"
+        );
     }
     let looped = |test: &str| {
         sim_tree(&format!(
@@ -276,8 +260,8 @@ fn std_sim_takes_a_loop_handle_and_the_stack_objects_neighbor_record() {
         ))
     };
     assert_eq!(
-        compile(&object("use std::sim::is_pet;\n\n", &looped("is_pet(p)"))),
-        compile(&object("", &looped("p.kind > 1")))
+        compile_bytes(&object("use std::sim::is_pet;\n\n", &looped("is_pet(p)"))),
+        compile_bytes(&object("", &looped("p.kind > 1")))
     );
     // A helper that reads a word a neighbor record does not have is no neighbor reader.
     let err = compile_err(&object(
@@ -310,7 +294,11 @@ fn prefer_std_sim_rewrites_foreign_handles_where_the_bytes_hold() {
     let fixed = fix_v2_input(&input("foreign.antics", &src)).expect("fix");
     let out = &fixed.fixed_source;
     assert!(out.contains("use std::sim::{is_adult, is_child};"), "{out}");
-    assert_eq!(compile(&src), compile(out), "the fixes keep the bytes");
+    assert_eq!(
+        compile_bytes(&src),
+        compile_bytes(out),
+        "the fixes keep the bytes"
+    );
     let again = fix_v2_input(&input("foreign.antics", out)).expect("fix again");
     assert!(!again.changed, "{}", again.fixed_source);
 }
@@ -376,7 +364,11 @@ fn std_rel_try_helpers_build_the_chain_they_name_and_init_their_out_value() {
         };
         let with = object(&format!("use std::rel::{helper};\n\n"), &body(helper));
         let without = object("", &body(chain));
-        assert_eq!(compile(&with), compile(&without), "{helper} vs {chain}");
+        assert_eq!(
+            compile_bytes(&with),
+            compile_bytes(&without),
+            "{helper} vs {chain}"
+        );
     }
     // Read on a path the call may not have written: still an unset local.
     let err = compile_err(&object(
@@ -406,7 +398,7 @@ fn prefer_std_rel_names_the_plain_reads_and_leaves_the_rest() {
             "        let x: i16;\n        if Rel::from_me().column(1).try_get(&mut x) {\n            self.n = x;\n        }\n        if !Rel::to_me().try_get(&mut self.n) {\n            return false;\n        }\n        if Rel::to_me().column(RelColumn::Lifetime).try_get(&mut temp[0]) {\n            self.n = temp[0];\n        }\n        if Rel::from_me().try_get(&mut temp[1]) {\n            self.n = temp[1];\n        }\n",
         ),
     );
-    let _ = compile(&src);
+    let _ = compile_bytes(&src);
     let diags = lint(&src);
     let found: Vec<&str> = of_rule(&diags, PREFER_STD_REL)
         .iter()
@@ -431,7 +423,11 @@ fn prefer_std_rel_names_the_plain_reads_and_leaves_the_rest() {
         "{out}"
     );
     assert!(!out.contains("try_get"), "{out}");
-    assert_eq!(compile(&src), compile(out), "the fixes keep the bytes");
+    assert_eq!(
+        compile_bytes(&src),
+        compile_bytes(out),
+        "the fixes keep the bytes"
+    );
     let again = fix_v2_input(&input("rel.antics", out)).expect("fix again");
     assert!(!again.changed, "{}", again.fixed_source);
 
@@ -441,7 +437,7 @@ fn prefer_std_rel_names_the_plain_reads_and_leaves_the_rest() {
         "        if Rel::from_me().neighborhood().try_get(&mut temp[0]) {\n            self.n = temp[0];\n        }\n",
     ] {
         let quiet = object("", &sim_tree(body));
-        let _ = compile(&quiet);
+        let _ = compile_bytes(&quiet);
         let diags = lint(&quiet);
         assert!(
             of_rule(&diags, PREFER_STD_REL).is_empty(),
@@ -452,7 +448,7 @@ fn prefer_std_rel_names_the_plain_reads_and_leaves_the_rest() {
         "",
         "    fn try_daily(v: &mut i16) -> bool {\n        *v = 1;\n        return true;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        if Rel::from_me().try_get(&mut temp[0]) {\n            self.n = temp[0];\n        }\n        let _ = try_daily(&mut self.n);\n    }",
     );
-    let _ = compile(&shadowed);
+    let _ = compile_bytes(&shadowed);
     let diags = lint(&shadowed);
     assert!(of_rule(&diags, PREFER_STD_REL).is_empty(), "{diags:#?}");
 }
@@ -504,7 +500,7 @@ fn std_rel_try_aliases_and_unused_locals_agree_with_the_compiler() {
                 "        let x: i16;\n        if {call}(&mut x) {{\n            self.n = 1;\n        }}\n"
             )),
         );
-        compile(&src);
+        compile_bytes(&src);
         let diags = lint(&src);
         assert_eq!(of_rule(&diags, "unused_decl").len(), 1, "{call}: {diags:?}");
         assert!(
@@ -575,7 +571,7 @@ fn only_the_built_in_std_rel_helpers_skip_the_out_values_init() {
     );
     if let Ok(out) = compile_v2_source("v2_20.antics", &src, &config) {
         // A resolver that ignores a virtual `std` module builds the built-in helper.
-        assert_eq!(out.iff_bytes, compile(&src));
+        assert_eq!(out.iff_bytes, compile_bytes(&src));
     } else {
         let err = compile_v2_source("v2_20.antics", &src, &config)
             .err()
@@ -615,7 +611,7 @@ fn std_rel_try_names_are_judged_in_each_bodys_scope() {
             )
         )
     );
-    compile(&src);
+    compile_bytes(&src);
     assert!(of_rule(&lint(&src), "uninitialized_local_read").is_empty());
     // The extended template's helper (another file of the pack) takes the name.
     let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -690,10 +686,10 @@ fn prefer_std_rel_takes_rel_column_only_from_std_engine() {
         "enum RelColumn {{\n    Daily = 2,\n}}\n\n{}",
         object("", &body)
     );
-    compile(&own);
+    compile_bytes(&own);
     assert!(of_rule(&lint(&own), PREFER_STD_REL).is_empty());
     let engine = object("use std::engine::RelColumn;\n\n", &body);
-    compile(&engine);
+    compile_bytes(&engine);
     assert_eq!(of_rule(&lint(&engine), PREFER_STD_REL).len(), 1);
 }
 
@@ -707,7 +703,7 @@ fn a_temp_binding_hides_only_the_bare_name() {
             "        let temp: i16 = 3;\n        temp[0] = temp;\n        self.n = temp[0];\n",
         ),
     );
-    compile(&src);
+    compile_bytes(&src);
     let diags = lint(&src);
     assert_eq!(
         places(&diags, DIRECT_TEMP_ACCESS)
@@ -723,6 +719,6 @@ fn a_temp_binding_hides_only_the_bare_name() {
         "",
         "    #[bhav(id = 4300)]\n    fn probe(&mut self, temp: Sim) -> bool {\n        self.n = temp.age;\n        return true;\n    }",
     );
-    compile(&param);
+    compile_bytes(&param);
     assert!(of_rule(&lint(&param), DIRECT_TEMP_ACCESS).is_empty());
 }

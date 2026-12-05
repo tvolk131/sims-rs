@@ -8,8 +8,8 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261125-antics-v2-2-lint-polish.md`.
 
-use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, Severity, lint_v2_source};
+use crate::v2_helpers::{compile_bytes, line_of, none, of, one};
+use sims_antics::v2::lint::Severity;
 use sims_antics::{IffEquivOptions, IffVerdict, LiveOptions, check_iff_equivalent};
 
 /// A synthetic object with `uses` before it and `members` in it.
@@ -35,50 +35,6 @@ fn sim_tree(uses: &str, body: &str) -> String {
     )
 }
 
-fn lint(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint(source)
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-fn one(source: &str, rule: &str) -> LintDiagnostic {
-    let found = of(source, rule);
-    assert_eq!(
-        found.len(),
-        1,
-        "expected one {rule} in\n{source}\ngot {found:#?}"
-    );
-    found.into_iter().next().unwrap()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-fn iff(source: &str) -> Vec<u8> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-        .iff_bytes
-}
-
-/// The 1-based line of the first line of `source` containing `needle`.
-fn line_of(source: &str, needle: &str) -> usize {
-    source
-        .lines()
-        .position(|l| l.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
-        + 1
-}
-
 /// Asserts that `source` has exactly one `rule` finding, on the line of `original`, whose
 /// suggestion is `want`, and that writing it in place of the unique text `original`
 /// builds the same bytes. Returns the rewritten source.
@@ -94,8 +50,8 @@ fn rewrites(source: &str, rule: &str, original: &str, want: &str) -> String {
     );
     let fixed = source.replacen(original, want, 1);
     assert_eq!(
-        iff(source),
-        iff(&fixed),
+        compile_bytes(source),
+        compile_bytes(&fixed),
         "rewrite builds other bytes:\n{fixed}"
     );
     fixed
@@ -242,7 +198,7 @@ fn every_cell_of_one_statement_takes_its_name() {
         .replacen("sim.person[10]", "sim.skill.cooking", 1)
         .replacen("sim.person[7]", "sim.personality.neat", 1)
         .replacen("stack_obj.person[3]", "stack_obj.personality.active", 1);
-    assert_eq!(iff(&source), iff(&fixed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&fixed));
 }
 
 #[test]
@@ -459,7 +415,7 @@ fn a_flag_method_and_its_constant_are_one_rewrite_each() {
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(d.suggestion.as_deref(), Some("ObjectFlags::InUse"));
     let typed = source.replacen(".set_bit(6)", ".set_bit(ObjectFlags::InUse)", 1);
-    assert_eq!(iff(&source), iff(&typed));
+    assert_eq!(compile_bytes(&source), compile_bytes(&typed));
     rewrites(
         &typed,
         "prefer_method_syntax",
@@ -679,7 +635,7 @@ fn verdict(a: &str, b: &str, observe_last_result: bool) -> IffVerdict {
         tree: Some(4098),
         ..IffEquivOptions::default()
     };
-    check_iff_equivalent(&iff(a), &iff(b), &opts)
+    check_iff_equivalent(&compile_bytes(a), &compile_bytes(b), &opts)
         .expect("check")
         .verdict()
 }

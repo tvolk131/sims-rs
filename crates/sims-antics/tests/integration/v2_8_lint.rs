@@ -8,8 +8,9 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261129-antics-v2-8-lint-sync.md`.
 
-use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
+use crate::v2_helpers::compile_each;
+use crate::v2_helpers::{lint, none, of, position};
+use sims_antics::v2::lint::LintDiagnostic;
 
 const FIELD: &str = "untyped_engine_field";
 const CONSTANT: &str = "untyped_engine_constant";
@@ -39,47 +40,6 @@ fn interaction(body: &str) -> String {
     obj(&format!(
         "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
     ))
-}
-
-fn all(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    all(source).into_iter().filter(|d| d.rule == rule).collect()
-}
-
-fn none(source: &str, rule: &str) {
-    let found = of(source, rule);
-    assert!(
-        found.is_empty(),
-        "unexpected {rule} in\n{source}\n{found:#?}"
-    );
-}
-
-/// The bytes of every object `source` declares, in order.
-fn iff(source: &str) -> Vec<Vec<u8>> {
-    sims_antics::v2::expand_v2_source_to_objects(
-        "probe.antics",
-        source,
-        &PackResolverConfig::default(),
-    )
-    .and_then(|objects| {
-        objects
-            .into_iter()
-            .map(|o| sims_antics::v2::compile_expanded_v2_object(o).map(|c| c.iff_bytes))
-            .collect()
-    })
-    .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-}
-
-/// The 1-based line and column of the first occurrence of `needle` in `source`.
-fn position(source: &str, needle: &str) -> (usize, usize) {
-    source
-        .lines()
-        .enumerate()
-        .find_map(|(i, l)| l.find(needle).map(|c| (i + 1, c + 1)))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
 }
 
 /// Asserts `source` has a `rule` finding at `raw` suggesting `typed`, and that writing it
@@ -117,7 +77,11 @@ fn stands_in(
         Some(line) => format!("{line}\n\n{rewritten}"),
         None => rewritten,
     };
-    assert_eq!(iff(&rewritten), iff(source), "{rewritten}");
+    assert_eq!(
+        compile_each(&rewritten),
+        compile_each(source),
+        "{rewritten}"
+    );
     let (line, column) = position(&rewritten, &context.replacen(raw, typed, 1));
     let at = (line, column + context.find(raw).expect("raw in context"));
     assert!(
@@ -564,7 +528,7 @@ fn a_create_object_mode_name_reads_no_binding() {
         );
         // Removing the binding builds the same object.
         let without = source.replacen(&format!("        let {mode}: i16;\n"), "", 1);
-        assert_eq!(iff(&without), iff(&source), "{without}");
+        assert_eq!(compile_each(&without), compile_each(&source), "{without}");
     }
 }
 
@@ -656,7 +620,7 @@ fn init_and_main_calls_lint_clean() {
     let source = obj(
         "    impl Object {\n        fn init(&mut self) {\n            self.n = 0;\n        }\n\n        fn run(&mut self) {\n            self.m = 0;\n        }\n    }\n    #[bhav] fn probe(&mut self) {\n        self.init();\n        self.run();\n        self.n = 1;\n    }",
     );
-    let found = all(&source);
+    let found = lint(&source);
     assert!(
         found
             .iter()

@@ -2,39 +2,16 @@
 //! labelled loops and blocks, irreducible flow after node splitting. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
-use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, lint_v2_source,
-};
-use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Iff {
-    let object = compile_v2_source("step3.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
-
-fn lift(iff: &Iff, behavioral: bool) -> DecompileV2Report {
-    let options = DecompileV2Options {
-        behavioral,
-        ..DecompileV2Options::default()
-    };
-    let report = decompile_iff_to_v2_report(iff, &options).expect("lift");
-    assert!(report.compiled, "{}", report.source);
-    let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_advisory(lints);
-    assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
-    report
-}
+use crate::v2_helpers::{compile_iff, lift_report};
+use sims_antics::v2::{TreeCheck, TreeStyle};
 
 /// Lifts tree 4300 of `source` in both modes, asserting it is proven and idiomatic, and
 /// returns the behavioral text.
 fn lift_proven(source: &str) -> String {
-    let iff = build(source);
+    let iff = compile_iff(source);
     let mut text = String::new();
     for behavioral in [true, false] {
-        let report = lift(&iff, behavioral);
+        let report = lift_report(&iff, behavioral);
         let t = report
             .trees
             .iter()

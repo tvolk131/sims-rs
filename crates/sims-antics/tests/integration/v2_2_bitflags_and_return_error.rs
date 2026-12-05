@@ -3,6 +3,7 @@
 //! spelling of the error exit (`return error;` returns a value named `error`).
 //! All sources are synthetic.
 
+use crate::v2_helpers::{air_named, expect_err_named};
 use sims_antics::v2::lint::lint_v2_source;
 use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics::{PackResolverConfig, compile_v2_source};
@@ -12,24 +13,6 @@ fn iff(name: &str, src: &str) -> Vec<u8> {
     compile_v2_source(name, src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
         .iff_bytes
-}
-
-fn air(name: &str, src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let err = compile_v2_source(name, src, &PackResolverConfig::default())
-        .expect_err(&format!("{name} must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
 }
 
 /// The `.air` body of tree `t`, its lines trimmed, without the header and closing brace.
@@ -77,8 +60,8 @@ fn same_bytes(case: &str, a: &str, b: &str) {
     assert!(
         iff("a.antics", a) == iff("b.antics", b),
         "{case}: .iff bytes differ\n--- a\n{:#?}\n--- b\n{:#?}",
-        tree_t(&air("a.antics", a)),
-        tree_t(&air("b.antics", b)),
+        tree_t(&air_named("a.antics", a)),
+        tree_t(&air_named("b.antics", b)),
     );
 }
 
@@ -185,18 +168,18 @@ mod wall_placement {
     /// Like every typed engine word, it refuses a flag of another type.
     #[test]
     fn refuses_another_flag_type() {
-        expect_err(
+        expect_err_named(
             "other type.antics",
             &obj("", "self.wall_placement.set_bit(WallAdjacency::WallFront);"),
             "type mismatch: expected bitflags 'WallPlacement', found 'WallAdjacency'",
         );
-        expect_err(
+        expect_err_named(
             "other method.antics",
             &obj("", "self.wall_placement.set(ObjectFlags::InTheWay);"),
             "WallPlacement",
         );
         // Written by number, the word is an `i16`: no methods.
-        expect_err(
+        expect_err_named(
             "by number.antics",
             &obj("", "self.data[13].set(WallPlacement::NoCorner);"),
             "requires a bitflags target, found 'i16'",
@@ -253,7 +236,7 @@ mod expansions {
 
     #[test]
     fn keeps_every_i16_use() {
-        let a = air(
+        let a = air_named(
             "compat.antics",
             &format!(
                 r#"{USES}
@@ -294,7 +277,7 @@ object "Step Two" {{
 
     #[test]
     fn refuses_another_flag_type() {
-        expect_err(
+        expect_err_named(
             "other type.antics",
             &obj(
                 "",
@@ -302,7 +285,7 @@ object "Step Two" {{
             ),
             "type mismatch: expected bitflags 'Expansions', found 'WallPlacement'",
         );
-        expect_err(
+        expect_err_named(
             "other method.antics",
             &obj("", "world.expansions.set(WallPlacement::NoCorner);"),
             "Expansions",
@@ -323,9 +306,9 @@ mod former_i16_uses {
     fn same_as_untyped(case: &str, body: &str) {
         let wall = |w: &str| obj(ITEMS, &body.replace('W', w));
         same_bytes(case, &wall("self.wall_placement"), &wall("self.data[13]"));
-        let typed = air("typed.antics", &wall("world.expansions"));
+        let typed = air_named("typed.antics", &wall("world.expansions"));
         let untyped =
-            air("untyped.antics", &wall("global[19]")).replace("global[19]", "global[20]");
+            air_named("untyped.antics", &wall("global[19]")).replace("global[19]", "global[20]");
         assert_eq!(typed, untyped, "{case}");
     }
 
@@ -340,17 +323,17 @@ mod former_i16_uses {
     #[test]
     fn a_runtime_bit_number_from_the_words_is_refused() {
         for w in ["self.wall_placement", "world.expansions"] {
-            expect_err(
+            expect_err_named(
                 "index.antics",
                 &obj("", &format!("temp[0].set_bit({w});")),
                 "takes a single flag constant or an i16 bit number",
             );
-            expect_err(
+            expect_err_named(
                 "local.antics",
                 &obj("", &format!("let w = {w}; temp[0].clear_bit(w);")),
                 "takes a single flag constant or an i16 bit number",
             );
-            expect_err(
+            expect_err_named(
                 "test.antics",
                 &obj("", &format!("if temp[0].has_bit({w}) {{ self.n = 1; }}")),
                 "'.has_bit(...)' requires matching bitflags or i16 operands",
@@ -367,7 +350,7 @@ mod former_i16_uses {
                 format!("let w = if self.n > 0 {{ {w} }} else {{ 0 }}; self.n = w;"),
                 format!("let w = match self.n {{ 1 => {w}, _ => 0, }}; self.n = w;"),
             ] {
-                expect_err("branch.antics", &obj("", &body), "have different types");
+                expect_err_named("branch.antics", &obj("", &body), "have different types");
             }
         }
     }
@@ -420,7 +403,7 @@ mod former_i16_uses {
                 ),
                 (format!("{w} = {other};"), "cannot assign"),
             ] {
-                expect_err("mix.antics", &obj("", &body), needle);
+                expect_err_named("mix.antics", &obj("", &body), needle);
             }
         }
     }
@@ -449,7 +432,7 @@ mod former_i16_uses {
             iff("bound.antics", &bound),
             iff("renamed.antics", &renamed),
             "{}",
-            air("bound.antics", &bound)
+            air_named("bound.antics", &bound)
         );
     }
 }
@@ -571,17 +554,17 @@ mod return_error {
 
     #[test]
     fn without_a_binding_names_panic() {
-        expect_err(
+        expect_err_named(
             "statement.antics",
             &obj("", "if self.n == 1 { return error; } self.n = 2;"),
             HINT,
         );
-        expect_err(
+        expect_err_named(
             "match arm.antics",
             &obj("", "match self.n { 1 => return error, _ => self.n = 3, }"),
             HINT,
         );
-        expect_err(
+        expect_err_named(
             "bool tree.antics",
             r#"object "Step Two" {
     guid: 0x7F40_02B0;
@@ -590,7 +573,7 @@ mod return_error {
 "#,
             HINT,
         );
-        expect_err(
+        expect_err_named(
             "inline helper.antics",
             &obj(
                 "fn check(v: i16) { if v == 1 { return error; } }",
@@ -612,7 +595,7 @@ mod return_error {
 "#
             )
         };
-        let a = air("bound.antics", &tree("let error = true; return error;"));
+        let a = air_named("bound.antics", &tree("let error = true; return error;"));
         let t = tree_t(&a);
         assert!(!t.iter().any(|l| l == "return error;"), "{t:#?}");
         same_bytes(
@@ -621,7 +604,7 @@ mod return_error {
             &tree("let e = true; return e;"),
         );
         // A parameter named `error`, and an `i16` value.
-        let a = air(
+        let a = air_named(
             "param.antics",
             r#"object "Step Two" {
     guid: 0x7F40_02B0;
@@ -636,7 +619,7 @@ mod return_error {
     /// A `const error` alone never made `return error;` a return: it was the error exit.
     #[test]
     fn a_const_named_error_is_refused() {
-        expect_err(
+        expect_err_named(
             "const.antics",
             r#"object "Step Two" {
     guid: 0x7F40_02B0;
@@ -647,7 +630,7 @@ mod return_error {
             "'return error;' names only the const 'error', and was the error exit before v2.2",
         );
         // Not through an inline helper's tail either.
-        expect_err(
+        expect_err_named(
             "inline tail.antics",
             &obj(
                 "fn check() -> bool { return error; }",
@@ -655,7 +638,7 @@ mod return_error {
             ),
             HINT,
         );
-        expect_err(
+        expect_err_named(
             "short circuit.antics",
             &obj(
                 "fn check() -> bool { return error; }",
@@ -697,7 +680,7 @@ mod return_error {
 
     #[test]
     fn raw_air_keeps_its_own_return_error() {
-        let a = air(
+        let a = air_named(
             "raw.antics",
             &obj("", "raw { if temp[0] == 1 { return error; } } self.n = 2;"),
         );
@@ -706,7 +689,7 @@ mod return_error {
 
     #[test]
     fn panic_and_question_mark_are_the_exit() {
-        let a = air("panic.antics", &obj("", "if self.n == 1 { panic!(); }"));
+        let a = air_named("panic.antics", &obj("", "if self.n == 1 { panic!(); }"));
         assert!(tree_t(&a).iter().any(|l| l == "return error;"), "{a}");
         // A binding named `error` changes neither.
         same_iff(
@@ -714,7 +697,7 @@ mod return_error {
             "let error = 3; self.n = error; if self.n == 1 { panic!(); }",
             "let e = 3; self.n = e; if self.n == 1 { panic!(); }",
         );
-        expect_err(
+        expect_err_named(
             "try in defer.antics",
             &obj("", "defer { (self.n > 1)?; } self.n = 2;"),
             "'?' cannot exit out of a 'defer' block",

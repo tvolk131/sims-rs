@@ -4,47 +4,14 @@
 //! check without a read ([`check_v2_file`]) and the renamed `std::globals` entries. All
 //! sources and library names are synthetic.
 
+use crate::v2_helpers::{air, compile_object, expect_err, tree_lines};
 use sims_antics::node_order::{
     DeadNode, QuarantinedPin, dead_nodes_block, match_tree_pin_quarantined, split_dead_nodes,
 };
 use sims_antics::v2::loader::check_v2_file;
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
-use sims_antics::{CompiledObject, PackResolverConfig, compile_air, compile_v2_source};
+use sims_antics::{CompiledObject, compile_air};
 use sims_formats::behavior::Instruction;
-
-fn compile(src: &str) -> CompiledObject {
-    compile_v2_source("v26.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
-}
-
-fn expect_err(src: &str, needle: &str) {
-    let err = compile_v2_source("v26.antics", src, &PackResolverConfig::default())
-        .expect_err(&format!("must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "expected '{needle}' in: {err}"
-    );
-}
-
-fn air(src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects("v26.antics", src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
-        .remove(0)
-        .air_source
-}
-
-/// The `.air` lines of tree `name` (header included), trimmed.
-fn tree_lines(air: &str, name: &str) -> Vec<String> {
-    let at = air
-        .find(&format!("\"{name}\""))
-        .unwrap_or_else(|| panic!("tree {name} in .air:\n{air}"));
-    let start = air[..at].rfind('\n').map_or(0, |i| i + 1);
-    air[start..]
-        .lines()
-        .take_while(|l| *l != "}")
-        .map(|l| l.trim().to_owned())
-        .collect()
-}
 
 type Node = (u16, u8, u8, [u8; 8]);
 
@@ -99,7 +66,7 @@ mod local_writes {
             lines.iter().any(|l| l.starts_with("let ")),
             "a named local stays named for .air to place: {lines:#?}"
         );
-        let c = compile(&obj("", "", body));
+        let c = compile_object(&obj("", "", body));
         assert!(
             c.behaviors[&4200].locals >= 4,
             "x takes the word after local[2]"
@@ -139,12 +106,12 @@ mod local_writes {
     /// the value is built apart and stored last.
     #[test]
     fn a_slot_binding_reads_its_word_before_writing_it() {
-        let init = compile(&obj(
+        let init = compile_object(&obj(
             "",
             "",
             "local[0] = 7; #[slot(0)] let x = 1 + local[0]; self.n = x;",
         ));
-        let temp = compile(&obj(
+        let temp = compile_object(&obj(
             "",
             "",
             "local[0] = 7; let r = 1 + local[0]; #[slot(0)] let x = r; self.n = x;",
@@ -189,7 +156,7 @@ mod local_writes {
     #[test]
     fn set_to_next_writes_a_local_word() {
         let body = "local[1] = 0; if SetToNext::person().step(&mut local[1]) { self.n = 1; }";
-        compile(&obj("", "", body));
+        compile_object(&obj("", "", body));
     }
 
     #[test]
@@ -197,9 +164,9 @@ mod local_writes {
         // The backend pass forwards `a` into `b` when nothing keeps the layout; a `local[N]`
         // write keeps it, as a read did.
         const BODY: &str = "let a = self.n; let b = a + 1; self.m = b;";
-        let plain = compile(&obj("", "", BODY));
-        let written = compile(&obj("", "", &format!("{BODY} local[0] = 1;")));
-        let pinned = compile(&obj("", ", keep_layout", &format!("{BODY} local[0] = 1;")));
+        let plain = compile_object(&obj("", "", BODY));
+        let written = compile_object(&obj("", "", &format!("{BODY} local[0] = 1;")));
+        let pinned = compile_object(&obj("", ", keep_layout", &format!("{BODY} local[0] = 1;")));
         assert_eq!(
             as_nodes(&instructions(&written, 4200)),
             as_nodes(&instructions(&pinned, 4200)),
@@ -245,8 +212,8 @@ mod identical_arms {
     #[test]
     fn keep_layout_keeps_both_arms() {
         let body = "if self.n == 1 { self.m = 2; } else { self.m = 2; } self.n = 0;";
-        let merged = compile(&obj("", "", body));
-        let kept = compile(&obj("", ", keep_layout", body));
+        let merged = compile_object(&obj("", "", body));
+        let kept = compile_object(&obj("", ", keep_layout", body));
         assert!(
             instructions(&kept, 4200).len() > instructions(&merged, 4200).len(),
             "kept {:?} merged {:?}",
@@ -272,8 +239,8 @@ mod dead_nodes {
 
     #[test]
     fn go_back_at_their_numbers() {
-        let plain = instructions(&compile(&obj("", "", BODY)), 4200);
-        let built = instructions(&compile(&with_dead("", ENTRIES)), 4200);
+        let plain = instructions(&compile_object(&obj("", "", BODY)), 4200);
+        let built = instructions(&compile_object(&with_dead("", ENTRIES)), 4200);
         assert_eq!(built.len(), plain.len() + 2);
         let (live, dead) = split_dead_nodes(&built).expect("splits");
         assert_eq!(
@@ -308,7 +275,7 @@ mod dead_nodes {
 
     #[test]
     fn the_quarantined_pin_rebuilds_the_original() {
-        let plain = instructions(&compile(&obj("", "", BODY)), 4200);
+        let plain = instructions(&compile_object(&obj("", "", BODY)), 4200);
         let count = plain.len();
         // An original with its nodes renumbered and two dead nodes among them.
         let order: Vec<String> = std::iter::once(0)
@@ -316,7 +283,7 @@ mod dead_nodes {
             .map(|n| n.to_string())
             .collect();
         let original = instructions(
-            &compile(&with_dead(
+            &compile_object(&with_dead(
                 &format!(", node_order = [{}]", order.join(", ")),
                 ENTRIES,
             )),
@@ -330,7 +297,7 @@ mod dead_nodes {
         let block = dead_nodes_block(&dead_nodes, "    ");
         let src = obj("", &pin.bhav_fields(), &format!("{BODY}\n{block}"));
         assert_eq!(
-            as_nodes(&instructions(&compile(&src), 4200)),
+            as_nodes(&instructions(&compile_object(&src), 4200)),
             as_nodes(&original),
             "{src}"
         );
@@ -341,7 +308,7 @@ mod dead_nodes {
         assert!(alone.dead_nodes.is_empty());
         assert_eq!(alone.pin, Some(pin));
         // The reached nodes as compiled: only the dead nodes to put back.
-        let plain_dead = instructions(&compile(&with_dead("", ENTRIES)), 4200);
+        let plain_dead = instructions(&compile_object(&with_dead("", ENTRIES)), 4200);
         let q = match_tree_pin_quarantined(&plain, &plain_dead).expect("dead nodes");
         assert_eq!(q.pin, None);
         assert_eq!(q.dead_nodes.len(), 2);
@@ -431,12 +398,12 @@ mod dead_nodes {
             "object \"V2.6 Probe\" {{\n    guid: 0x7F40_0600;\n    state n: i16;\n    \
              #[bhav(id = 4200)] fn t(&mut self) -> bool {{ self.n == 1 {ONE} }}\n}}\n"
         );
-        let tail = instructions(&compile(&src), 4200);
+        let tail = instructions(&compile_object(&src), 4200);
         let ret = src.replace("self.n == 1 dead_nodes", "return self.n == 1; dead_nodes");
         assert_ne!(ret, src);
         assert_eq!(
             as_nodes(&tail),
-            as_nodes(&instructions(&compile(&ret), 4200))
+            as_nodes(&instructions(&compile_object(&ret), 4200))
         );
     }
 
@@ -489,8 +456,8 @@ mod dead_nodes {
         let src = obj("", "", &format!("panic!() {ONE}"));
         let semi = obj("", "", &format!("panic!(); {ONE}"));
         assert_eq!(
-            as_nodes(&instructions(&compile(&src), 4200)),
-            as_nodes(&instructions(&compile(&semi), 4200))
+            as_nodes(&instructions(&compile_object(&src), 4200)),
+            as_nodes(&instructions(&compile_object(&semi), 4200))
         );
     }
 
@@ -586,7 +553,8 @@ mod dead_nodes {
         assert!(is_v2_formatted(&formatted).expect("checks"));
         assert_eq!(format_v2_source(&formatted).expect("formats"), formatted);
         // The printed block is formatted as it stands.
-        let (_, dead) = split_dead_nodes(&instructions(&compile(&messy), 4200)).expect("splits");
+        let (_, dead) =
+            split_dead_nodes(&instructions(&compile_object(&messy), 4200)).expect("splits");
         let printed = obj(
             "",
             "",
@@ -644,7 +612,7 @@ mod renamed_globals {
                 "use std::globals::*;\n{}",
                 obj("", "", &format!("let _ = globals::{call};"))
             );
-            compile(&src);
+            compile_object(&src);
         }
     }
 }

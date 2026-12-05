@@ -3,25 +3,14 @@
 //! branches (or an inline `if` / `match` operand), and the lint still credits each arm's slot.
 //! Every object, tree, GUID (`0x7E00_xxxx`), and string is synthetic.
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_iff;
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
     format_v2_source, lint_v2_source,
 };
-use sims_formats::iff::Iff;
-
-fn compile(source: &str) -> Iff {
-    let object = compile_v2_source(
-        "const_branch.antics",
-        source,
-        &PackResolverConfig::default(),
-    )
-    .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
 
 fn lift_with(source: &str, behavioral: bool) -> String {
-    let iff = compile(source);
+    let iff = compile_iff(source);
     let opts = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
@@ -42,7 +31,7 @@ fn lift_with(source: &str, behavioral: bool) -> String {
         report.source
     );
     // Recompiles cleanly and lints with zero warnings.
-    compile(&report.source);
+    compile_iff(&report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
     let lints = crate::common::without_advisory(lints);
     assert!(

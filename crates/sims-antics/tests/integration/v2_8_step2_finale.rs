@@ -1,31 +1,12 @@
 //! `lift --v2` (v2.8 Step 2 finale): the lift writes #541's spellings. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
+use crate::v2_helpers::{compile_iff, lift_report};
 use sims_antics::compile_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, lint_v2_source,
+    decompile_iff_to_v2_report,
 };
-use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Iff {
-    let object = compile_v2_source("finale.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"));
-    Iff::parse(object.iff_bytes).expect("parse IFF")
-}
-
-fn lift(iff: &Iff, behavioral: bool) -> DecompileV2Report {
-    let options = DecompileV2Options {
-        behavioral,
-        ..DecompileV2Options::default()
-    };
-    let report = decompile_iff_to_v2_report(iff, &options).expect("lift");
-    assert!(report.compiled, "{}", report.source);
-    let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
-    let lints = crate::common::without_advisory(lints);
-    assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
-    report
-}
 
 fn check(report: &DecompileV2Report, id: u16) -> &TreeCheck {
     let t = report
@@ -39,14 +20,14 @@ fn check(report: &DecompileV2Report, id: u16) -> &TreeCheck {
 
 /// Lifts `source` in both modes; strict mode must rebuild tree `id` byte for byte.
 fn both(source: &str, id: u16) -> [DecompileV2Report; 2] {
-    let iff = build(source);
-    let strict = lift(&iff, false);
+    let iff = compile_iff(source);
+    let strict = lift_report(&iff, false);
     assert!(
         matches!(check(&strict, id), TreeCheck::Identical),
         "{}",
         strict.source
     );
-    let behavioral = lift(&iff, true);
+    let behavioral = lift_report(&iff, true);
     assert!(
         matches!(
             check(&behavioral, id),
@@ -166,9 +147,9 @@ fn a_call_of_the_init_block_is_init() {
 #[test]
 fn a_kind_4_init_block_keeps_its_call() {
     let source = LIFECYCLE.replace("KIND", ", kind = 4");
-    let iff = build(&source);
+    let iff = compile_iff(&source);
     for behavioral in [false, true] {
-        let report = lift(&iff, behavioral);
+        let report = lift_report(&iff, behavioral);
         assert!(
             !function(&report.source, "again").contains("init()"),
             "{}",
@@ -203,9 +184,9 @@ fn a_sim_tree_keeps_its_init_call() {
         "#[bhav(id = 4300)] fn again(&mut self, sim: Sim) {\n        sim.person[40] = 1;\n        raw {",
     );
     assert!(source.contains("again(&mut self, sim: Sim)"));
-    let iff = build(&source);
+    let iff = compile_iff(&source);
     for behavioral in [false, true] {
-        let report = lift(&iff, behavioral);
+        let report = lift_report(&iff, behavioral);
         let again = function(&report.source, "again");
         assert!(again.contains("sim: Sim)"), "{again}");
         assert!(!again.contains("self.init()"), "{again}");
@@ -255,9 +236,9 @@ fn a_type_attribute_is_never_borrowed() {
         raw { if scope(37, 1) inc_lt 5 { my.attr[0] := 1; } }
     }
 }"#;
-    let iff = build(source);
+    let iff = compile_iff(source);
     for behavioral in [false, true] {
-        let report = lift(&iff, behavioral);
+        let report = lift_report(&iff, behavioral);
         assert!(
             !report.source.contains("&mut stack_obj.type_attr"),
             "{}",
@@ -278,7 +259,7 @@ fn a_type_attribute_is_never_an_is_type_receiver() {
         raw { if test_object_type(0x7E00_0499, scope(37, 0)) { my.attr[0] := 1; } }
     }
 }"#;
-    let iff = build(source);
+    let iff = compile_iff(source);
     for behavioral in [false, true] {
         // Unchecked, so the spelling itself must compile: no rebuild check falls back.
         let options = DecompileV2Options {

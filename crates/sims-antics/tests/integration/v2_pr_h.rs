@@ -1,27 +1,8 @@
 //! `.antics` v2 PR H: pilot regressions, block constants and inline operand splits, and
 //! raw-eliminating features. All sources are synthetic.
 
+use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
-
-fn expand(name: &str, src: &str) -> String {
-    let cfg = PackResolverConfig::default();
-    compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let cfg = PackResolverConfig::default();
-    let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
-}
 
 /// A synthetic object with one routing slot (`front`, routing ordinal 0) around `members`.
 fn obj(members: &str) -> String {
@@ -267,7 +248,7 @@ fn relationship_value_takes_cells_and_constants() {
             "is read-only",
         ),
     ] {
-        expect_err(
+        expect_err_named(
             name,
             &obj(&format!(
                 "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
@@ -399,7 +380,7 @@ fn block_consts_take_compile_time_values_only() {
             "must be a statement of a '{ ... }' block",
         ),
     ] {
-        expect_err(
+        expect_err_named(
             name,
             &obj(&format!(
                 "    #[bhav] fn t(&mut self, k: i16) -> bool {{ {body} return true; }}"
@@ -650,7 +631,7 @@ fn slot_lets_share_words_with_raw_and_text() {
 
 #[test]
 fn slot_lets_reject_unsound_pins() {
-    expect_err(
+    expect_err_named(
         "slot_twice.antics",
         &obj(r#"    #[bhav]
     fn t(&mut self) {
@@ -661,7 +642,7 @@ fn slot_lets_reject_unsound_pins() {
 "#),
         "local slot 1 already holds 'a'",
     );
-    expect_err(
+    expect_err_named(
         "slot_inline.antics",
         &obj(r#"    fn helper() -> i16 {
         #[slot(1)] let a = 1;
@@ -672,7 +653,7 @@ fn slot_lets_reject_unsound_pins() {
 "#),
         "not allowed in an inlined helper",
     );
-    expect_err(
+    expect_err_named(
         "slot_push.antics",
         &obj(r#"    #[bhav]
     fn go_run(&mut self, sim: Sim) {
@@ -685,12 +666,12 @@ fn slot_lets_reject_unsound_pins() {
 "#),
         "cannot share a tree with '#[slot(N)] let'",
     );
-    expect_err(
+    expect_err_named(
         "slot_range.antics",
         &obj("    #[bhav] fn t(&mut self) { #[slot(300)] let a = 1; self.n = a; }\n"),
         "out of range",
     );
-    expect_err(
+    expect_err_named(
         "slot_some.antics",
         &obj(
             "    #[bhav] fn t(&mut self) { #[slot(1)] let Some(x) = find(PROBE) else { return; } }\n",
@@ -773,17 +754,17 @@ fn lifecycle_blocks_take_frames() {
 
 #[test]
 fn lifecycle_frames_are_checked() {
-    expect_err(
+    expect_err_named(
         "lifeempty.antics",
         &obj("    impl Object { #[frame(empty)] fn run(&mut self) { } }\n"),
         "'empty' is only allowed on a standalone '#[bhav] fn'",
     );
-    expect_err(
+    expect_err_named(
         "lifeparam.antics",
         &obj("    impl Object { fn run(&mut self) { self.n = param[0]; } }\n"),
         "param",
     );
-    expect_err(
+    expect_err_named(
         "lifeconst.antics",
         &obj("    #[frame(locals = 1)] const K = 1;\n"),
         "'#[frame]' is not allowed on 'const'",

@@ -1095,7 +1095,7 @@ impl ObjectManifest {
     }
 }
 
-fn opt_bool(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<bool>> {
+pub(crate) fn opt_bool(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<bool>> {
     match t.get(key) {
         None => Ok(None),
         Some(TomlValue::Bool(b)) => Ok(Some(*b)),
@@ -1150,11 +1150,11 @@ fn get_table<'a>(
     }
 }
 
-fn req_str(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<String> {
+pub(crate) fn req_str(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<String> {
     opt_str(t, key).ok_or_else(|| Error::new(format!("missing required string key '{key}'")))
 }
 
-fn opt_str(t: &BTreeMap<String, TomlValue>, key: &str) -> Option<String> {
+pub(crate) fn opt_str(t: &BTreeMap<String, TomlValue>, key: &str) -> Option<String> {
     match t.get(key) {
         Some(TomlValue::String(s)) => Some(s.clone()),
         _ => None,
@@ -1186,11 +1186,11 @@ fn req_i16_array(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Vec<i16>>
     }
 }
 
-fn req_u16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<u16> {
+pub(crate) fn req_u16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<u16> {
     opt_u16(t, key)?.ok_or_else(|| Error::new(format!("missing required u16 key '{key}'")))
 }
 
-fn opt_u16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<u16>> {
+pub(crate) fn opt_u16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<u16>> {
     match t.get(key) {
         None => Ok(None),
         Some(TomlValue::Int(v)) => u16::try_from(*v)
@@ -1200,7 +1200,7 @@ fn opt_u16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<u16>> {
     }
 }
 
-fn opt_i16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<i16>> {
+pub(crate) fn opt_i16(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<i16>> {
     match t.get(key) {
         None => Ok(None),
         Some(TomlValue::Int(v)) => i16::try_from(*v)
@@ -1224,7 +1224,7 @@ fn opt_u32(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<u32>> {
     }
 }
 
-fn opt_i32(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<i32>> {
+pub(crate) fn opt_i32(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<Option<i32>> {
     match t.get(key) {
         None => Ok(None),
         Some(TomlValue::Int(v)) => i32::try_from(*v)

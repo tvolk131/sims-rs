@@ -7,26 +7,16 @@
 //!
 //! Every object, identifier and GUID (`0x7E25_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, try_compile};
+use sims_antics::v2::PackResolverConfig;
 use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics::v2::lint::{
     LINT_RULES, LintDiagnostic, LintInput, fix_v2_input, is_advisory_rule, lint_v2_source,
 };
-use sims_antics::v2::{PackResolverConfig, compile_v2_source};
 use sims_formats::iff::Iff;
 
 const MANUAL_RANGE_LOOP: &str = "manual_range_loop";
-
-fn try_compile(src: &str) -> Result<Vec<u8>, String> {
-    compile_v2_source("v2_25.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .map_err(|e| e.to_string())
-}
-
-fn compile(src: &str) -> Vec<u8> {
-    try_compile(src)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
 
 fn compile_err(src: &str) -> String {
     match try_compile(src) {
@@ -100,7 +90,11 @@ fn each_literal_range_builds_the_hand_written_loop() {
             "        let mut i: i16;\n{}{tail}",
             manual("i", first, body, step, bound)
         ));
-        assert_eq!(compile(&sugar), compile(&hand), "for i in {range}");
+        assert_eq!(
+            compile_bytes(&sugar),
+            compile_bytes(&hand),
+            "for i in {range}"
+        );
         // In a temp, with the binding reading it.
         let sugar = tree(&format!(
             "        #[temp(3)]\n        for i in {range} {{\n{body}        }}\n{tail}"
@@ -116,8 +110,8 @@ fn each_literal_range_builds_the_hand_written_loop() {
             )
         ));
         assert_eq!(
-            compile(&sugar),
-            compile(&hand),
+            compile_bytes(&sugar),
+            compile_bytes(&hand),
             "#[temp(3)] for i in {range}"
         );
     }
@@ -226,7 +220,7 @@ fn the_lint_writes_each_counter_that_only_counts() {
             !out.contains("inc_lt(") && !out.contains("dec_gt("),
             "{out}"
         );
-        assert_eq!(compile(&out), compile(&src), "{out}");
+        assert_eq!(compile_bytes(&out), compile_bytes(&src), "{out}");
         let left: Vec<_> = lints(&out)
             .into_iter()
             .filter(|d| !is_advisory_rule(d.rule))
@@ -325,13 +319,13 @@ fn the_lint_reports_only_what_builds_the_same_bytes() {
             "        for i in 0..4 {\n            self.m += i;\n        }\n",
         );
     assert!(moved.contains("for i in 0..4"), "{moved}");
-    assert_ne!(compile(&moved), compile(&src), "{moved}");
+    assert_ne!(compile_bytes(&moved), compile_bytes(&src), "{moved}");
 }
 
 // ---- the lift ----
 
 fn lift(src: &str, behavioral: bool) -> String {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
@@ -361,9 +355,9 @@ fn lift(src: &str, behavioral: bool) -> String {
         .filter(|d| !is_advisory_rule(d.rule))
         .collect();
     assert!(left.is_empty(), "{left:#?}\n{}", report.source);
-    let rebuilt = compile(&report.source);
+    let rebuilt = compile_bytes(&report.source);
     if !behavioral {
-        assert_eq!(rebuilt, compile(src), "{}", report.source);
+        assert_eq!(rebuilt, compile_bytes(src), "{}", report.source);
     }
     report.source
 }
@@ -410,7 +404,7 @@ fn a_draw_into_a_saved_self_local_forgets_it_held_self() {
             "    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: Sim) {{\n        self.m = 1;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: Sim) {{\n        let mut x: i16 = self;\n        {write}\n        stack_obj = x;\n        self.callee(actor);\n    }}"
         ))
     };
-    compile(&with("x = self;"));
+    compile_bytes(&with("x = self;"));
     let overwritten = compile_err(&with("x = 7;"));
     assert!(
         overwritten.contains("after 'stack_obj' moved"),
@@ -509,7 +503,7 @@ fn the_lint_leaves_a_temp_counter_a_defer_jump_or_closure_sees() {
     ];
     for (live, dead) in &cases {
         let (live, dead) = (sim_tree(live), sim_tree(dead));
-        compile(&live);
+        compile_bytes(&live);
         assert_eq!(rule_hits(&live, "manual_range_loop"), 0, "{live}");
         assert_eq!(rule_hits(&dead, "manual_range_loop"), 1, "{dead}");
     }
@@ -521,7 +515,7 @@ fn the_lint_leaves_a_temp_counter_a_defer_jump_or_closure_sees() {
             1
         )
     ));
-    compile(&outer);
+    compile_bytes(&outer);
     assert_eq!(rule_hits(&outer, "manual_range_loop"), 0, "{outer}");
 }
 
@@ -548,7 +542,7 @@ fn the_lint_leaves_counters_a_loop_exit_or_numbered_word_sees() {
         )
     ));
     for src in [&while_exit, &labelled] {
-        compile(src);
+        compile_bytes(src);
         assert_eq!(rule_hits(src, "manual_range_loop"), 0, "{src}");
     }
     let numbered = |read: &str| {
@@ -558,7 +552,7 @@ fn the_lint_leaves_counters_a_loop_exit_or_numbered_word_sees() {
         ))
     };
     let candidates = |src: &str| {
-        compile(src);
+        compile_bytes(src);
         sims_antics::v2::lint::lint_v2_behavioral_idioms(src, "v2_25.antics")
             .expect("lint runs")
             .into_iter()
@@ -581,13 +575,13 @@ fn the_lint_names_the_binding_past_a_closure_parameter() {
     let temp = sim_tree(
         "        temp[2] = 0;\n        loop {\n            self.m += temp[2];\n            Anim::new(1).events(2).play_events(|i| {\n                self.n += 1;\n            });\n            if !inc_lt(&mut temp[2], 3) {\n                break;\n            }\n        }\n",
     );
-    compile(&temp);
+    compile_bytes(&temp);
     assert_eq!(rule_hits(&temp, "manual_range_loop"), 1, "{temp}");
     let out = fixed(&temp);
     assert!(out.contains("for j in 0..3 {"), "{out}");
     let local = sim_tree(
         "        Anim::new(1).events(2).play_events(|event| {\n            self.n += 1;\n        });\n        let mut k: i16 = 0;\n        loop {\n            self.m += k;\n            if !inc_lt(&mut k, 3) {\n                break;\n            }\n        }\n",
     );
-    compile(&local);
+    compile_bytes(&local);
     assert_eq!(rule_hits(&local, "manual_range_loop"), 1, "{local}");
 }

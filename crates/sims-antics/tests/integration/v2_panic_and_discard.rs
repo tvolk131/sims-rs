@@ -1,6 +1,7 @@
 //! `.antics` v2.1 Rust-idiom polish: `panic!()` (the SimAntics error exit, its one spelling
 //! since v2.2 step 2) and `let _ = expr;` (evaluate and discard). All sources are synthetic.
 
+use crate::v2_helpers::{air_named, expect_err_named};
 use sims_antics::v2::{format_v2_source, is_v2_formatted};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
@@ -8,24 +9,6 @@ fn iff(name: &str, src: &str) -> Vec<u8> {
     compile_v2_source(name, src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("{name} must compile: {e}\n{src}"))
         .iff_bytes
-}
-
-fn air(name: &str, src: &str) -> String {
-    sims_antics::v2::expand_v2_source_to_objects(name, src, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
-        .into_iter()
-        .next()
-        .expect("one object")
-        .air_source
-}
-
-fn expect_err(name: &str, src: &str, needle: &str) {
-    let err = compile_v2_source(name, src, &PackResolverConfig::default())
-        .expect_err(&format!("{name} must fail:\n{src}"));
-    assert!(
-        err.message.contains(needle),
-        "{name}: expected '{needle}' in: {err}"
-    );
 }
 
 /// The `.air` of the object's tree `t` (from its header to the end).
@@ -55,8 +38,8 @@ fn same_iff(case: &str, uses: &str, items: &str, a: &str, b: &str) {
     assert!(
         ia == ib,
         "{case}: .iff bytes differ\n--- a\n{}\n--- b\n{}",
-        tree_t(&air("a.antics", &sa)),
-        tree_t(&air("b.antics", &sb)),
+        tree_t(&air_named("a.antics", &sa)),
+        tree_t(&air_named("b.antics", &sb)),
     );
 }
 
@@ -67,7 +50,7 @@ mod panic_macro {
     fn exits(case: &str, body: &str) {
         let src = sim_obj("", "", body);
         iff("exit.antics", &src);
-        let air = air("exit.antics", &src);
+        let air = air_named("exit.antics", &src);
         assert!(tree_t(&air).contains("return error;"), "{case}\n{air}");
     }
 
@@ -147,7 +130,7 @@ mod panic_macro {
             "fn check(v: i16) { if v == 1 { panic!(); } }",
             "check(self.n); self.n = 2;",
         );
-        let air = air("a.antics", &a);
+        let air = air_named("a.antics", &a);
         assert!(tree_t(&air).contains("return error;"), "{air}");
     }
 
@@ -163,9 +146,9 @@ mod panic_macro {
 "#
             )
         };
-        let panics = air("p.antics", &tree("let error = 3; panic!();"));
+        let panics = air_named("p.antics", &tree("let error = 3; panic!();"));
         assert!(tree_t(&panics).contains("return error;"), "{panics}");
-        let returns = air("r.antics", &tree("let error = 3; return error;"));
+        let returns = air_named("r.antics", &tree("let error = 3; return error;"));
         assert!(!tree_t(&returns).contains("return error;"), "{returns}");
         assert_eq!(
             iff("p.antics", &tree("let error = 3; panic!();")),
@@ -176,30 +159,30 @@ mod panic_macro {
     #[test]
     fn rejects_arguments_defer_and_value_position() {
         for args in ["1", "\"oops\"", "self.n"] {
-            expect_err(
+            expect_err_named(
                 "args.antics",
                 &sim_obj("", "", &format!("panic!({args});")),
                 "'panic!()' takes no arguments: the SimAntics error exit (253) carries no message",
             );
         }
-        expect_err(
+        expect_err_named(
             "defer.antics",
             &sim_obj("", "", "defer { panic!(); } self.n = 1;"),
             "'panic!()' cannot exit out of a 'defer' block",
         );
-        expect_err(
+        expect_err_named(
             "value.antics",
             &sim_obj("", "", "let x = panic!(); self.n = x;"),
             "'panic!()' is not a value",
         );
-        expect_err(
+        expect_err_named(
             "missing semicolon.antics",
             &sim_obj("", "", "panic!() self.n = 1;"),
             "expected ';'",
         );
         // `return error;` is no error exit any more: with no `error` in scope it names
         // `panic!()`.
-        expect_err(
+        expect_err_named(
             "return error.antics",
             &sim_obj("", "", "if self.n == 1 { return error; }"),
             "'return error;' is no longer the error exit; write 'panic!();'",
@@ -351,13 +334,13 @@ mod discard_let {
             ("divisor + 1", "bcon.divisor"),
         ] {
             let items = "const divisor: i16 = 2;";
-            let a = air(
+            let a = air_named(
                 "eval.antics",
                 &sim_obj("", items, &format!("let _ = {expr};")),
             );
             let t = tree_t(&a);
             assert!(t.contains(want), "{expr}: missing `{want}` in:\n{t}");
-            let named = air(
+            let named = air_named(
                 "named.antics",
                 &sim_obj("", items, &format!("let y = {expr};")),
             );
@@ -438,7 +421,7 @@ mod discard_let {
              let _ = stack_obj.run_functional(4); let _ = self.noop(); let _ = 1; \
              let _ = 2; let _ = sim;",
         );
-        let air = air("noloc.antics", &src);
+        let air = air_named("noloc.antics", &src);
         let t = tree_t(&air);
         assert!(!t.contains("__v__"), "{t}");
         assert!(!t.contains("let "), "{t}");
@@ -452,14 +435,14 @@ mod discard_let {
             "fn bump() -> i16 { temp[3] = 11; 7 }",
             "let _ = bump() + bump(); self.n = 9;",
         );
-        let a = air("calls.antics", &src);
+        let a = air_named("calls.antics", &src);
         assert_eq!(tree_t(&a).matches("temp[3] := 11;").count(), 2, "{a}");
         let src = sim_obj(
             "",
             "fn bump() -> i16 { temp[3] = 11; 7 }",
             "let _ = if self.n == 1 { bump() } else { 2 }; self.n = 9;",
         );
-        let a = air("if.antics", &src);
+        let a = air_named("if.antics", &src);
         assert_eq!(tree_t(&a).matches("temp[3] := 11;").count(), 1, "{a}");
     }
 
@@ -513,7 +496,7 @@ mod discard_let {
             "let _ = (Anim::new(3).step()); temp[0] = 9;",
             "(Anim::new(3).step()); temp[0] = 9;",
         );
-        let waits = air("w.antics", &sim_obj("", "", "let _ = Anim::new(3).play();"));
+        let waits = air_named("w.antics", &sim_obj("", "", "let _ = Anim::new(3).play();"));
         assert!(tree_t(&waits).contains("while !animate("), "{waits}");
     }
 
@@ -531,22 +514,22 @@ mod discard_let {
 
     #[test]
     fn underscore_binds_nothing() {
-        expect_err(
+        expect_err_named(
             "mut.antics",
             &sim_obj("", "", "let mut _ = 1;"),
             "'let mut _' has nothing to mutate",
         );
-        expect_err(
+        expect_err_named(
             "typed.antics",
             &sim_obj("", "", "let _: i16 = 1;"),
             "'let _' takes no type",
         );
-        expect_err(
+        expect_err_named(
             "uninit.antics",
             &sim_obj("", "", "let _;"),
             "'let _' needs a value to discard",
         );
-        expect_err(
+        expect_err_named(
             "slot.antics",
             &sim_obj("", "", "#[slot(0)] let _ = 1;"),
             "'let _' binds no variable, so it has no slot to place",
@@ -562,7 +545,7 @@ mod discard_let {
             "let _ = self.ok(); if _ { self.n = 1; }",
             "let _ = self.val() + 1; self.n = _ + 1;",
         ] {
-            expect_err(
+            expect_err_named(
                 "read.antics",
                 &sim_obj("", HELPERS, read),
                 "'_' is not a value",
@@ -572,17 +555,17 @@ mod discard_let {
 
     #[test]
     fn errors_match_the_plain_forms() {
-        expect_err(
+        expect_err_named(
             "unknown fn.antics",
             &sim_obj("", "", "let _ = no_such_fn();"),
             "unknown function 'no_such_fn'",
         );
-        expect_err(
+        expect_err_named(
             "unknown name.antics",
             &sim_obj("", "", "let _ = no_such_name;"),
             "unknown identifier 'no_such_name'",
         );
-        expect_err(
+        expect_err_named(
             "unknown name in call.antics",
             &sim_obj(EXTERN, "", "let _ = g::try_light(no_such_name);"),
             "no_such_name",

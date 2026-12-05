@@ -5,18 +5,12 @@
 //!
 //! Every object, identifier and GUID (`0x7E34_xxxx`) here is synthetic.
 
+use crate::v2_helpers::compile_bytes;
 use sims_antics::v2::lint::{NEVER_LOOP, apply_fix_plan, lint_v2_source};
 use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, compile_v2_source,
-    decompile_iff_to_v2_report,
+    DecompileV2Options, DecompileV2Report, TreeCheck, decompile_iff_to_v2_report,
 };
 use sims_formats::iff::Iff;
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_34.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
 
 /// An object holding `trees`.
 fn object(trees: &str) -> String {
@@ -26,7 +20,7 @@ fn object(trees: &str) -> String {
 }
 
 fn lift(src: &str, behavioral: bool) -> DecompileV2Report {
-    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(src)).expect("parse IFF");
     let options = DecompileV2Options {
         behavioral,
         ..DecompileV2Options::default()
@@ -42,7 +36,7 @@ fn never_loop_fixed(src: &str) -> (Vec<String>, String) {
     let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
     assert_eq!(fixes.len(), found.len(), "{found:#?}");
     let out = apply_fix_plan(src, &fixes).expect("apply").source;
-    assert_eq!(compile(&out), compile(src), "{out}");
+    assert_eq!(compile_bytes(&out), compile_bytes(src), "{out}");
     (found.iter().map(|d| d.message.clone()).collect(), out)
 }
 
@@ -174,7 +168,7 @@ fn behavioral_lift_writes_plain_trees() {
     for not in ["format", "revision", "locals", "#[slot(0)] let", "loop {"] {
         assert!(!tree.contains(not), "unexpected {not:?}:\n{lifted}");
     }
-    compile(lifted);
+    compile_bytes(lifted);
     let lints = lint_v2_source(lifted, "lifted.antics").expect("lint");
     let lints = crate::common::without_advisory(lints);
     assert!(lints.is_empty(), "{lints:?}\n{lifted}");
@@ -195,7 +189,7 @@ fn strict_lift_keeps_its_headers() {
     );
     assert!(lifted.contains("locals = 1"), "{lifted}");
     assert!(lifted.contains("#[slot(0)] let"), "{lifted}");
-    assert_eq!(compile(lifted), compile(&src));
+    assert_eq!(compile_bytes(lifted), compile_bytes(&src));
 }
 
 #[test]
@@ -231,5 +225,5 @@ fn behavioral_headers_keep_revisions_and_wide_frames() {
         "{}",
         strict.source
     );
-    assert_eq!(compile(&strict.source), compile(&src));
+    assert_eq!(compile_bytes(&strict.source), compile_bytes(&src));
 }

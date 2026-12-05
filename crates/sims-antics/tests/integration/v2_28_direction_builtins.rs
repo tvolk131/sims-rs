@@ -4,23 +4,13 @@
 //!
 //! Every object, identifier and GUID (`0x7E28_xxxx`) here is synthetic.
 
+use crate::v2_helpers::{compile_bytes, try_compile};
 use sims_antics::v2::lint::lint_v2_source;
 use sims_antics::v2::{
-    DecompileV2Options, PackResolverConfig, TreeCheck, compile_v2_source,
-    decompile_iff_to_v2_report, expand_v2_source_to_objects,
+    DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
+    expand_v2_source_to_objects,
 };
 use sims_formats::iff::Iff;
-
-fn try_compile(src: &str) -> Result<Vec<u8>, String> {
-    compile_v2_source("v2_28.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .map_err(|e| e.to_string())
-}
-
-fn compile(src: &str) -> Vec<u8> {
-    try_compile(src)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
 
 /// The `.air` of the object's tree 4300.
 fn air(src: &str) -> String {
@@ -237,13 +227,13 @@ fn a_user_function_shadows_the_builtins() {
 #[test]
 fn a_user_tree_shadows_the_builtins() {
     let src = "object \"Synth Compat\" {\n    guid: 0x7E28_0007;\n    price: 10;\n    fn touch(out: &mut i16) {\n        direction_to(1);\n        *out = 7;\n    }\n    #[bhav(id = 4300, locals = 0, keep_layout)]\n    fn work(&mut self) {\n        touch(&mut stack_obj.attr[0]);\n    }\n    #[bhav(id = 4301, context = inherit, label = \"Predicate\")]\n    fn direction_to(n: i16) -> bool {\n        return n > 0;\n    }\n}\n";
-    compile(src);
+    compile_bytes(src);
 }
 
 /// A `#[temp]` loop counter may be the `from` a measure reads.
 #[test]
 fn a_temp_counter_may_be_the_from() {
-    compile(&object(
+    compile_bytes(&object(
         "        #[temp(3)]\n        for object_id in 1..4 {\n            temp[0] = direction_from(object_id, stack_obj);\n            temp[1] = Distance::to(stack_obj).from(object_id).get();\n        }",
     ));
 }
@@ -270,7 +260,7 @@ fn the_lift_spells_the_node_as_the_builtins() {
     let src = object(
         "        raw {\n            get_direction_to(temp[0]);\n            get_direction_to(local[1], from: my.data[11]);\n            get_direction_to(temp[1], from: local[0]);\n            get_direction_to(my.attr[0], from: temp[2]);\n        }\n        if temp[0] == temp[1] {\n            self.heading += local[1];\n        }",
     );
-    let iff = Iff::parse(compile(&src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(&src)).expect("parse IFF");
     for behavioral in [false, true] {
         let options = DecompileV2Options {
             behavioral,
@@ -297,7 +287,7 @@ fn the_lift_spells_the_node_as_the_builtins() {
             assert!(lifted.contains(want), "missing {want:?}:\n{lifted}");
         }
         assert!(!lifted.contains("raw {"), "{lifted}");
-        compile(lifted);
+        compile_bytes(lifted);
         let lints = lint_v2_source(lifted, "lifted.antics").expect("lint");
         let lints = crate::common::without_advisory(lints);
         assert!(lints.is_empty(), "{lints:?}\n{lifted}");
@@ -310,7 +300,7 @@ fn the_lift_spells_the_node_as_the_builtins() {
 fn the_lift_keeps_a_global_from_raw() {
     let src =
         object("        raw {\n            get_direction_to(temp[0], from: global[7]);\n        }");
-    let iff = Iff::parse(compile(&src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(&src)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
     assert!(
         report
@@ -370,7 +360,7 @@ fn the_lift_spells_a_distance_from_an_id_word() {
     let src = object(
         "        raw {\n            local[1] := my.id;\n            get_distance_to(temp[0], from: local[1]);\n        }\n        self.heading = temp[0];\n        raw {\n            get_distance_to(temp[0], from: my.data[6]);\n        }\n        self.heading += temp[0];",
     );
-    let iff = Iff::parse(compile(&src)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(&src)).expect("parse IFF");
     for behavioral in [false, true] {
         let options = DecompileV2Options {
             behavioral,
@@ -403,6 +393,6 @@ fn the_lift_spells_a_distance_from_an_id_word() {
                 "{lifted}"
             );
         }
-        compile(lifted);
+        compile_bytes(lifted);
     }
 }

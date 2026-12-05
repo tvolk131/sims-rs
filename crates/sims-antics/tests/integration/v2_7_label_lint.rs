@@ -5,8 +5,10 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261129-antics-v2-7-label-lint.md`.
 
+use crate::v2_helpers::compile_each;
+use crate::v2_helpers::{of, position};
 use sims_antics::v2::PackResolverConfig;
-use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
+use sims_antics::v2::lint::LintDiagnostic;
 
 const UNUSED_LABEL: &str = "unused_label";
 
@@ -25,17 +27,9 @@ fn tree(body: &str) -> String {
     ))
 }
 
-fn all(source: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(source, "probe.antics").unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
-}
-
-fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
-    all(source).into_iter().filter(|d| d.rule == rule).collect()
-}
-
 /// Asserts `source` builds and has no finding of `rule`.
 fn none(source: &str, rule: &str) {
-    iff(source);
+    compile_each(source);
     let found = of(source, rule);
     assert!(
         found.is_empty(),
@@ -53,7 +47,7 @@ fn one(source: &str, rule: &str, needle: &str) -> LintDiagnostic {
             "expected uninitialized_local_read compile error:\n{source}"
         );
     } else {
-        iff(source);
+        compile_each(source);
     }
     let found = of(source, rule);
     assert_eq!(found.len(), 1, "{rule} in\n{source}\n{found:#?}");
@@ -63,31 +57,6 @@ fn one(source: &str, rule: &str, needle: &str) -> LintDiagnostic {
         "{source}\n{found:#?}"
     );
     found.into_iter().next().unwrap()
-}
-
-/// The bytes of every object `source` declares, in order.
-fn iff(source: &str) -> Vec<Vec<u8>> {
-    sims_antics::v2::expand_v2_source_to_objects(
-        "probe.antics",
-        source,
-        &PackResolverConfig::default(),
-    )
-    .and_then(|objects| {
-        objects
-            .into_iter()
-            .map(|o| sims_antics::v2::compile_expanded_v2_object(o).map(|c| c.iff_bytes))
-            .collect()
-    })
-    .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"))
-}
-
-/// The 1-based line and column of the first occurrence of `needle` in `source`.
-fn position(source: &str, needle: &str) -> (usize, usize) {
-    source
-        .lines()
-        .enumerate()
-        .find_map(|(i, l)| l.find(needle).map(|c| (i + 1, c + 1)))
-        .unwrap_or_else(|| panic!("{needle:?} not in source"))
 }
 
 // --- the walks see inside `'b: { .. }` -------------------------------------------------------
@@ -159,7 +128,7 @@ fn a_raw_block_inside_a_labelled_block_is_linted() {
     let help = d.help.unwrap_or_default();
     assert!(help.contains("`local[0] = 7;`"), "{help}");
     let rewritten = source.replacen(raw, "local[0] = 7;", 1);
-    assert_eq!(iff(&rewritten), iff(&source));
+    assert_eq!(compile_each(&rewritten), compile_each(&source));
     none(&rewritten, "manual_raw_has_builtin");
 }
 
@@ -321,7 +290,7 @@ fn an_unused_loop_label_is_reported_and_dropping_it_changes_no_byte() {
             "{d:#?}"
         );
         let unlabelled = tree(&format!("        {plain}"));
-        assert_eq!(iff(&unlabelled), iff(&source), "{source}");
+        assert_eq!(compile_each(&unlabelled), compile_each(&source), "{source}");
         none(&unlabelled, UNUSED_LABEL);
     }
 }
@@ -339,7 +308,7 @@ fn an_unused_block_label_proposes_unwrapping_only_when_safe() {
         "{d:#?}"
     );
     let unwrapped = tree(&format!("        {body}"));
-    assert_eq!(iff(&unwrapped), iff(&source));
+    assert_eq!(compile_each(&unwrapped), compile_each(&source));
     // A block that scopes a binding: unwrapping is proposed only when it builds the same
     // bytes, and the help says the names stay in scope.
     for inner in [
@@ -353,7 +322,7 @@ fn an_unused_block_label_proposes_unwrapping_only_when_safe() {
         let unwrapped = tree(&format!("        {inner}\n        self.n += 1;"));
         if help.starts_with("unwrap the block") {
             assert!(help.ends_with("stays in scope after it"), "{help}");
-            assert_eq!(iff(&unwrapped), iff(&source), "{inner}");
+            assert_eq!(compile_each(&unwrapped), compile_each(&source), "{inner}");
         } else {
             assert!(
                 help.starts_with("the block ends the scope of what it declares"),
@@ -419,7 +388,11 @@ fn a_bool_return_inside_a_labelled_block_folds_to_the_same_bytes() {
     let d = one(&source, "redundant_bool_return", "if stack_obj");
     let fixed = d.suggestion.expect("a suggestion");
     let rewritten = source.replacen(flagged, &fixed, 1);
-    assert_eq!(iff(&rewritten), iff(&source), "{rewritten}");
+    assert_eq!(
+        compile_each(&rewritten),
+        compile_each(&source),
+        "{rewritten}"
+    );
 }
 
 #[test]
@@ -479,7 +452,7 @@ fn a_block_that_runs_a_defer_is_never_proposed_for_unwrapping() {
         self.n = 1;
         self.m = 2;",
     );
-    assert_ne!(iff(&unwrapped), iff(&source));
+    assert_ne!(compile_each(&unwrapped), compile_each(&source));
 }
 
 #[test]
@@ -634,7 +607,7 @@ fn a_block_that_declares_is_proposed_for_unwrapping_only_when_it_builds_the_same
     let unwrapped = tree(
         "        let y = self.n + 1;\n        let y = self.m;\n        self.n = y;\n        self.m = y;",
     );
-    assert_ne!(iff(&unwrapped), iff(&source));
+    assert_ne!(compile_each(&unwrapped), compile_each(&source));
     // With nothing after it to take the word, it builds the same bytes, and the help says so.
     let source = tree(
         "        'b: {\n            let y = self.m;\n            self.n = y;\n        }\n        self.m = 3;",

@@ -6,24 +6,12 @@
 //!
 //! Every object, identifier and GUID (`0x7E36_xxxx`) here is synthetic.
 
+use crate::v2_helpers::fix_rule;
+use crate::v2_helpers::{compile_bytes, compile_err, of};
 use sims_antics::v2::lint::{
-    COLLAPSIBLE_IF_CHAIN, LintDiagnostic, NEGATED_COMPARISON, NEVER_LOOP, PREFER_POSITIONAL_PARAM,
-    UNTYPED_ENGINE_FIELD, apply_fix_plan, lint_v2_source,
+    COLLAPSIBLE_IF_CHAIN, NEGATED_COMPARISON, NEVER_LOOP, PREFER_POSITIONAL_PARAM,
+    UNTYPED_ENGINE_FIELD, apply_fix_plan,
 };
-use sims_antics::v2::{PackResolverConfig, compile_v2_source};
-
-fn compile(src: &str) -> Vec<u8> {
-    compile_v2_source("v2_36.antics", src, &PackResolverConfig::default())
-        .map(|c| c.iff_bytes)
-        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
-}
-
-fn compile_err(src: &str) -> String {
-    match compile_v2_source("v2_36.antics", src, &PackResolverConfig::default()) {
-        Ok(_) => panic!("expected a compile error\n--- source ---\n{src}"),
-        Err(e) => e.to_string(),
-    }
-}
 
 /// An object holding `items` (trees and tables).
 fn object(items: &str) -> String {
@@ -39,33 +27,14 @@ fn act(body: &str) -> String {
     ))
 }
 
-/// The `rule` diagnostics of `src`.
-fn findings(src: &str, rule: &str) -> Vec<LintDiagnostic> {
-    lint_v2_source(src, "v2_36.antics")
-        .expect("lint")
-        .into_iter()
-        .filter(|d| d.rule == rule)
-        .collect()
-}
-
-/// `src` with every `rule` fix applied; the fixed text builds the bytes `src` does.
-fn fixed(src: &str, rule: &str) -> (Vec<LintDiagnostic>, String) {
-    let found = findings(src, rule);
-    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
-    assert_eq!(fixes.len(), found.len(), "{found:#?}");
-    let out = apply_fix_plan(src, &fixes).expect("apply").source;
-    assert_eq!(compile(&out), compile(src), "{out}");
-    (found, out)
-}
-
 /// `src` with its one `rule` fix applied, where the fix keeps what the tree does but not its
 /// bytes (a flipped compare is another node).
 fn flipped(src: &str, rule: &str) -> String {
-    let found = findings(src, rule);
+    let found = of(src, rule);
     assert_eq!(found.len(), 1, "{found:#?}");
     let fix = found[0].fix.as_ref().expect("fix");
     let out = apply_fix_plan(src, &[fix]).expect("apply").source;
-    compile(&out);
+    compile_bytes(&out);
     out
 }
 
@@ -74,10 +43,10 @@ fn flipped(src: &str, rule: &str) -> String {
 #[test]
 fn a_block_const_is_a_compile_time_value() {
     assert_eq!(
-        compile(&act(
+        compile_bytes(&act(
             "        const STEP: i16 = 3;\n        temp[0] = STEP;\n"
         )),
-        compile(&act("        temp[0] = 3;\n")),
+        compile_bytes(&act("        temp[0] = 3;\n")),
     );
     let err = compile_err(&act(
         "        const STEP: i16 = temp[1];\n        temp[0] = STEP;\n",
@@ -105,15 +74,15 @@ fn a_flag_operation_on_a_word_bit_may_trap() {
     let may_trap = act(
         "        if !(temp[0] > 0) {\n            temp[1] = 1;\n        } else {\n            temp[1].set_bit(temp[2]);\n        }\n        temp[3] = 1;\n",
     );
-    assert!(findings(&may_trap, NEGATED_COMPARISON).is_empty());
+    assert!(of(&may_trap, NEGATED_COMPARISON).is_empty());
     let literal = act(
         "        if !(temp[0] > 0) {\n            temp[1] = 1;\n        } else {\n            temp[1].set_bit(3);\n        }\n        temp[3] = 1;\n",
     );
-    assert_eq!(findings(&literal, NEGATED_COMPARISON).len(), 1);
+    assert_eq!(of(&literal, NEGATED_COMPARISON).len(), 1);
     let tested = act(
         "        if !(temp[0] > 0) {\n            temp[1] = 1;\n        }\n        if temp[1].has_bit(temp[2]) {\n            sleep(1);\n        }\n",
     );
-    assert!(findings(&tested, NEGATED_COMPARISON).is_empty());
+    assert!(of(&tested, NEGATED_COMPARISON).is_empty());
 }
 
 // --- item 3: `if` chains as `match` --------------------------------------------------------
@@ -129,12 +98,12 @@ fn an_if_chain_on_one_place_is_a_match() {
     ));
     // The outer chain and the one in its third arm are both found; the lift takes them in
     // rounds, the outer one first.
-    let found = findings(&src, COLLAPSIBLE_IF_CHAIN);
+    let found = of(&src, COLLAPSIBLE_IF_CHAIN);
     assert_eq!(found.len(), 2, "{found:#?}");
     let out = apply_fix_plan(&src, &[found[0].fix.as_ref().expect("fix")])
         .expect("apply")
         .source;
-    assert_eq!(compile(&out), compile(&src), "{out}");
+    assert_eq!(compile_bytes(&out), compile_bytes(&src), "{out}");
     assert!(out.contains("match temp[0] {"), "{out}");
     // A tail that tests something else is the `match`'s fallback.
     assert!(
@@ -142,7 +111,7 @@ fn an_if_chain_on_one_place_is_a_match() {
         "{out}"
     );
     // The fix applies in rounds, so the chain in an arm follows.
-    let (_, twice) = fixed(&out, COLLAPSIBLE_IF_CHAIN);
+    let (_, twice) = fix_rule(&out, COLLAPSIBLE_IF_CHAIN);
     assert!(twice.contains("match temp[1] {"), "{twice}");
 }
 
@@ -162,7 +131,7 @@ fn a_fallback_guarding_the_next_value_is_its_arm() {
         "        true\n",
         "    }\n",
     ));
-    let (found, out) = fixed(&src, COLLAPSIBLE_IF_CHAIN);
+    let (found, out) = fix_rule(&src, COLLAPSIBLE_IF_CHAIN);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(
         out.contains(concat!(
@@ -187,8 +156,8 @@ fn bcon_entries_are_match_patterns() {
         "            Steps::e2 => {\n                self.mood = 3;\n            }\n",
         "            _ => {}\n        }\n",
     ));
-    assert_eq!(compile(&chain), compile(&matched));
-    let (_, out) = fixed(&chain, COLLAPSIBLE_IF_CHAIN);
+    assert_eq!(compile_bytes(&chain), compile_bytes(&matched));
+    let (_, out) = fix_rule(&chain, COLLAPSIBLE_IF_CHAIN);
     assert!(out.contains("Steps::e1 => {"), "{out}");
     // One entry twice is refused, as one literal twice is.
     let twice = act(
@@ -209,14 +178,14 @@ fn enum_chains_follow_what_the_match_builds() {
         "        } else if self.mode == Mode::Low {\n            sleep(2);\n",
         "        } else if self.mode == Mode::High {\n            sleep(3);\n        }\n",
     ));
-    assert!(findings(&every, COLLAPSIBLE_IF_CHAIN).is_empty());
+    assert!(of(&every, COLLAPSIBLE_IF_CHAIN).is_empty());
     // An open engine enum's `match` takes `_ => {}`.
     let open = act(concat!(
         "        if self.facing == Direction::North {\n            sleep(1);\n",
         "        } else if self.facing == Direction::East {\n            sleep(2);\n",
         "        } else if self.facing == Direction::South {\n            sleep(3);\n        }\n",
     ));
-    let (_, out) = fixed(&open, COLLAPSIBLE_IF_CHAIN);
+    let (_, out) = fix_rule(&open, COLLAPSIBLE_IF_CHAIN);
     assert!(
         out.contains("match self.facing {") && out.contains("_ => {}"),
         "{out}"
@@ -235,7 +204,7 @@ fn a_loop_its_match_arms_leave_never_loops() {
         "        }\n",
         "        self.mood += 1;\n",
     ));
-    let (found, out) = fixed(&src, NEVER_LOOP);
+    let (found, out) = fix_rule(&src, NEVER_LOOP);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(!out.contains("loop {") && !out.contains("break;"), "{out}");
 }
@@ -266,7 +235,7 @@ fn param_bindings_become_positional_parameters() {
         "        self.tally();\n",
         "    }\n",
     ));
-    let (found, out) = fixed(&src, PREFER_POSITIONAL_PARAM);
+    let (found, out) = fix_rule(&src, PREFER_POSITIONAL_PARAM);
     assert_eq!(found.len(), 2, "{found:#?}");
     for want in [
         "fn tally(&mut self, mut count: i16, _: i16, step: i16) {",
@@ -289,7 +258,7 @@ fn a_nested_binding_or_a_short_pin_stays() {
         "        if self.mood > 0 {\n            #[param(0)] let count: i16;\n            self.mood = count;\n        }\n",
         "    }\n",
     ));
-    assert!(findings(&nested, PREFER_POSITIONAL_PARAM).is_empty());
+    assert!(of(&nested, PREFER_POSITIONAL_PARAM).is_empty());
     let short = object(concat!(
         "    #[bhav(id = 4301, args = 1)]\n",
         "    fn tally(&mut self) {\n",
@@ -297,7 +266,7 @@ fn a_nested_binding_or_a_short_pin_stays() {
         "        self.mood = count;\n",
         "    }\n",
     ));
-    assert!(findings(&short, PREFER_POSITIONAL_PARAM).is_empty());
+    assert!(of(&short, PREFER_POSITIONAL_PARAM).is_empty());
 }
 
 #[test]
@@ -315,7 +284,7 @@ fn several_unused_parameters_may_be_underscores() {
         "        self.mood = step;\n",
         "    }\n",
     ));
-    assert_eq!(compile(&src), compile(&bound));
+    assert_eq!(compile_bytes(&src), compile_bytes(&bound));
     let dup = object(
         "    #[bhav(id = 4301)]\n    fn tally(&mut self, step: i16, step: i16) {\n        self.mood = step;\n    }\n",
     );
@@ -364,8 +333,8 @@ fn the_new_engine_words_name_their_cells() {
         ),
     ] {
         assert_eq!(
-            compile(&tree(named)),
-            compile(&tree(numbered)),
+            compile_bytes(&tree(named)),
+            compile_bytes(&tree(numbered)),
             "{named} / {numbered}"
         );
     }
@@ -375,7 +344,7 @@ fn the_new_engine_words_name_their_cells() {
         "        temp[1] = sim.person[80];\n",
         "        temp[2] = stack_obj.definition[65];"
     ));
-    let (found, out) = fixed(&numbered, UNTYPED_ENGINE_FIELD);
+    let (found, out) = fix_rule(&numbered, UNTYPED_ENGINE_FIELD);
     assert_eq!(found.len(), 3, "{found:#?}");
     for want in [
         "temp[0] = self.year_made;",
@@ -402,11 +371,11 @@ fn a_negation_under_a_pending_defer_is_not_quiet() {
     let plain = act(
         "        loop {\n            if !(temp[0] > 0) {\n                break;\n            }\n            temp[0] = 0;\n        }\n        temp[1] = 1;\n",
     );
-    assert_eq!(findings(&plain, NEGATED_COMPARISON).len(), 1);
+    assert_eq!(of(&plain, NEGATED_COMPARISON).len(), 1);
     let deferred = act(
         "        loop {\n            defer {\n                sleep(1);\n            }\n            if !(temp[0] > 0) {\n                break;\n            }\n            temp[0] = 0;\n        }\n        temp[1] = 1;\n",
     );
-    assert!(findings(&deferred, NEGATED_COMPARISON).is_empty());
+    assert!(of(&deferred, NEGATED_COMPARISON).is_empty());
 }
 
 #[test]
@@ -414,14 +383,14 @@ fn an_extern_bcon_read_may_fault() {
     let quiet = act(
         "        if !(temp[0] > 0) {\n            temp[1] = 1;\n        }\n        if temp[2] == Steps::e1 {\n            sleep(1);\n        }\n",
     );
-    assert_eq!(findings(&quiet, NEGATED_COMPARISON).len(), 1);
+    assert_eq!(of(&quiet, NEGATED_COMPARISON).len(), 1);
     let src = format!(
         "#[bcon]\nextern mod Ext {{\n    #[addr(16896)] const word: i16;\n}}\n\n{}",
         act(
             "        if !(temp[0] > 0) {\n            temp[1] = 1;\n        }\n        if temp[2] == Ext::word {\n            sleep(1);\n        }\n",
         )
     );
-    assert!(findings(&src, NEGATED_COMPARISON).is_empty());
+    assert!(of(&src, NEGATED_COMPARISON).is_empty());
 }
 
 #[test]
@@ -433,13 +402,13 @@ fn a_shared_helper_is_quiet_only_where_every_object_lowers_it_quiet() {
     };
     let helper = "fn shared(x: i16) {\n    temp[2] = 0;\n    if !(temp[0] > 0) {\n        temp[1] = 1;\n    }\n    if x > 0 {\n        sleep(1);\n    }\n}\n\n";
     let one = format!("{helper}{}", tree(0x7E36_0011, "temp[2]"));
-    assert_eq!(findings(&one, NEGATED_COMPARISON).len(), 1);
+    assert_eq!(of(&one, NEGATED_COMPARISON).len(), 1);
     let both = format!(
         "{helper}{}\n{}",
         tree(0x7E36_0011, "temp[2]"),
         tree(0x7E36_0012, "1")
     );
-    assert!(findings(&both, NEGATED_COMPARISON).is_empty());
+    assert!(of(&both, NEGATED_COMPARISON).is_empty());
 }
 
 #[test]
@@ -454,10 +423,10 @@ fn a_bcon_pattern_resolves_as_its_comparison_does() {
     ));
     // A constant scrutinee keeps the test of the entry's word, which is read at run time.
     assert_eq!(
-        compile(&act(
+        compile_bytes(&act(
             "        match 0 {\n            Steps::e0 => {\n                sleep(1);\n            }\n            _ => {}\n        }\n",
         )),
-        compile(&act(
+        compile_bytes(&act(
             "        if 0 == Steps::e0 {\n            sleep(1);\n        }\n"
         )),
     );
@@ -483,7 +452,7 @@ fn a_block_const_is_typed_and_scoped() {
         "        self.mood = NEXT;\n",
         "    }\n",
     ));
-    compile(&src);
+    compile_bytes(&src);
 }
 
 #[test]
@@ -494,7 +463,7 @@ fn positional_parameters_rewrite_only_their_objects_calls() {
         )
     };
     let src = format!("{}\n{}", relay(0x7E36_0021), relay(0x7E36_0022));
-    let found = findings(&src, PREFER_POSITIONAL_PARAM);
+    let found = of(&src, PREFER_POSITIONAL_PARAM);
     assert_eq!(found.len(), 2, "{found:#?}");
     let fix = found[0].fix.as_ref().expect("fix");
     let out = apply_fix_plan(&src, &[fix]).expect("apply").source;
@@ -511,11 +480,11 @@ fn a_path_is_an_enum_variant_only_where_the_enum_is_in_scope() {
             "        if !(temp[0] > 0) {\n            temp[1] = Ext::word;\n        } else {\n            temp[1] = 1;\n        }\n",
         )
     );
-    assert!(findings(&src, NEGATED_COMPARISON).is_empty());
+    assert!(of(&src, NEGATED_COMPARISON).is_empty());
     let enum_arm = act(
         "        if !(temp[0] > 0) {\n            temp[1] = 2;\n        } else {\n            temp[1] = 1;\n        }\n",
     );
-    assert_eq!(findings(&enum_arm, NEGATED_COMPARISON).len(), 1);
+    assert_eq!(of(&enum_arm, NEGATED_COMPARISON).len(), 1);
 }
 
 #[test]
@@ -526,7 +495,10 @@ fn a_bcon_arm_covers_nothing_at_compile_time() {
         ))
     };
     // Without a `_` arm the entry's test would be the fallback: it reads the word at run time.
-    assert_eq!(compile(&top("            _ => {}\n")), compile(&top("")),);
+    assert_eq!(
+        compile_bytes(&top("            _ => {}\n")),
+        compile_bytes(&top("")),
+    );
 }
 
 #[test]
@@ -545,7 +517,7 @@ fn a_block_const_names_no_register_and_keeps_its_type() {
     )));
     assert!(err.contains("declared as bool"), "{err}");
     // A `let` of a closed block is out of scope.
-    compile(&object(concat!(
+    compile_bytes(&object(concat!(
         "    const OUTER: i16 = 7;\n\n",
         "    #[bhav(id = 4300)]\n",
         "    fn act(&mut self) {\n",

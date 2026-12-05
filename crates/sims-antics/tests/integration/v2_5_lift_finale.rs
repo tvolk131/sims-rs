@@ -2,18 +2,11 @@
 //! its tree's layout is written native with `#[bhav(.., keep_layout)]`. Every object is
 //! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
 
-use sims_antics::compile_v2_source;
+use crate::v2_helpers::compile_bytes;
 use sims_antics::v2::{
-    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck,
-    decompile_iff_to_v2_report, lint_v2_source,
+    DecompileV2Options, DecompileV2Report, TreeCheck, decompile_iff_to_v2_report, lint_v2_source,
 };
 use sims_formats::iff::Iff;
-
-fn build(source: &str) -> Vec<u8> {
-    compile_v2_source("finale.antics", source, &PackResolverConfig::default())
-        .unwrap_or_else(|e| panic!("{e}\n{source}"))
-        .iff_bytes
-}
 
 fn lift(source: &str, behavioral: bool) -> DecompileV2Report {
     lift_with(source, behavioral, DecompileV2Options::default())
@@ -24,7 +17,7 @@ fn lift_with(source: &str, behavioral: bool, options: DecompileV2Options) -> Dec
         behavioral,
         ..options
     };
-    let iff = Iff::parse(build(source)).expect("parse IFF");
+    let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(report.compiled, "{}", report.source);
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
@@ -57,8 +50,8 @@ fn the_last_layout_anchor_is_written_native_with_keep_layout() {
         );
         // The pin is what keeps the layout: without it the arms' tails merge.
         assert_ne!(
-            build(lifted),
-            build(&lifted.replace(", keep_layout", "")),
+            compile_bytes(lifted),
+            compile_bytes(&lifted.replace(", keep_layout", "")),
             "{lifted}"
         );
         let behavioral = lift(&source, true);

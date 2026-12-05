@@ -3,14 +3,15 @@
 //! destination, the frame-shape rule, behavioral local renaming, fault-time last
 //! results, and `--assume-equiv`. Every tree here is synthetic.
 
-use sims_antics::encode::encode_bhav;
+use crate::equiv_helpers::{
+    assert_equivalent, assert_inconclusive, behavioral, bhav_chunk, expr, live_with, prim, tree,
+};
 use sims_antics::ir::BhavChunk;
 use sims_antics::{
-    EquivResult, IffEquivOptions, IffVerdict, LiveContext, LiveOptions, ResourceVerdict,
-    check_bhav_live_equivalent, check_iff_equivalent,
+    EquivResult, IffEquivOptions, IffVerdict, LiveOptions, ResourceVerdict, check_iff_equivalent,
 };
 use sims_formats::behavior::Instruction;
-use sims_formats::iff::{ChunkData, write as write_iff};
+use sims_formats::iff::write as write_iff;
 use std::process::Command;
 
 const T: u8 = 0xFE;
@@ -26,66 +27,8 @@ const GT: u8 = 0;
 const EQ: u8 = 2;
 const SET: u8 = 5;
 
-fn expr(lhs: (u8, i16), op: u8, rhs: (u8, i16), on_true: u8, on_false: u8) -> Instruction {
-    let mut operands = [0u8; 8];
-    operands[0..2].copy_from_slice(&lhs.1.to_le_bytes());
-    operands[2..4].copy_from_slice(&rhs.1.to_le_bytes());
-    operands[5] = op;
-    operands[6] = lhs.0;
-    operands[7] = rhs.0;
-    Instruction {
-        opcode: 2,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn prim(opcode: u16, operands: [u8; 8], on_true: u8, on_false: u8) -> Instruction {
-    Instruction {
-        opcode,
-        on_true,
-        on_false,
-        operands,
-    }
-}
-
-fn tree(id: u16, args: u8, locals: u16, instructions: Vec<Instruction>) -> BhavChunk {
-    BhavChunk {
-        id,
-        label: format!("Tree{id}"),
-        format: 0x8002,
-        kind: 0,
-        args,
-        locals,
-        revision: 0,
-        instructions,
-        trailing: Vec::new(),
-    }
-}
-
-fn live_with(a: &BhavChunk, b: &BhavChunk, opts: &LiveOptions) -> EquivResult {
-    let ctx = LiveContext::default();
-    check_bhav_live_equivalent(a, &ctx, b, &ctx, opts)
-}
-
 fn live(a: &BhavChunk, b: &BhavChunk) -> EquivResult {
     live_with(a, b, &LiveOptions::default())
-}
-
-fn behavioral() -> LiveOptions {
-    LiveOptions {
-        behavioral: true,
-        ..LiveOptions::default()
-    }
-}
-
-#[track_caller]
-fn assert_equivalent(result: &EquivResult) {
-    assert!(
-        matches!(result, EquivResult::Equivalent { .. }),
-        "expected Equivalent, got {result:?}"
-    );
 }
 
 #[track_caller]
@@ -94,14 +37,6 @@ fn assert_counterexample(result: &EquivResult) -> String {
         EquivResult::Counterexample { divergence, .. } => divergence.clone(),
         other => panic!("expected Counterexample, got {other:?}"),
     }
-}
-
-#[track_caller]
-fn assert_inconclusive(result: &EquivResult) {
-    assert!(
-        matches!(result, EquivResult::Inconclusive { .. }),
-        "expected Inconclusive, got {result:?}"
-    );
 }
 
 /// Go To Routing Slot (opcode 45): slot `number`, `source` (0 parameter, 1 own, 2 global).
@@ -526,16 +461,6 @@ fn fault_last_result_is_compared_unless_assumed_unread() {
 // ----------------------------------------------------------------------------
 // Whole file: --assume-equiv and EQUIVALENT modulo
 // ----------------------------------------------------------------------------
-
-fn bhav_chunk(bhav: &BhavChunk) -> ChunkData {
-    ChunkData {
-        tag: *b"BHAV",
-        id: bhav.id,
-        flags: 0x10,
-        label: bhav.label.clone(),
-        data: encode_bhav(bhav).expect("encode_bhav"),
-    }
-}
 
 /// Tree 4096 calls 4097 and is the same bytes in both files; 4097 is `callee` in A
 /// and `callee_b` in B.
