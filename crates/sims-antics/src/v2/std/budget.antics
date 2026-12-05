@@ -9,6 +9,6 @@ use std::engine::BudgetCategory;
 /// a second test.
 ///
 /// `category` is a compile-time operand. A number is written `BudgetCategory::from_raw(n)`.
-pub fn try_charge(sim: Sim, price: i16, category: BudgetCategory) -> bool {
+pub fn try_charge(sim: &mut Sim, price: i16, category: BudgetCategory) -> bool {
     sim.debit_funds(price, category)
 }

@@ -4,65 +4,80 @@ use crate::common::helpers::gain_skill;
 use crate::objects::open_counter::OpenOakCounter;
 use crate::objects::open_stove::OpenHearthStove;
 
-object "Open Frost Fridge" {
-    guid: 0x7F00_0020;
-    price: 550;
-    category: appliances;
-    description: "A clean-room kitchen refrigerator that checks funds and stock, then coordinates Counter prep and Stove cooking.";
-    sprite: Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
+struct OpenFrostFridge {
+    stock: i16,
+    meals_cooked: i16,
+    last_plate: ObjectId,
+}
 
-    const initial_stock: i16 = 5;
-    const meal_cost: i16 = 15;
-    const max_entry_hunger: i16 = 90;
-    const cooking_xp: i16 = 20;
-
-    state stock: i16 = initial_stock;
-    state meals_cooked: i16 = 0;
-    state last_plate: ObjectId = 0;
-
-    const door: Sound = Sound::preset("soft_thud", "open_fridge_door");
-
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
-
-    interaction "Cook Meal" {
-        autonomy: 55,
-        advertises: [hunger +75],
-        guard(&self, sim) => self.stock > 0 && sim.motive.hunger < max_entry_hunger && can_afford(meal_cost),
-        run(&mut self, sim) {
-            if self.stock <= 0 {
-                return false;
-            }
-            let Some(counter) = find_best_object::<OpenOakCounter>(prep) else {
-                return false;
-            };
-            let Some(stove) = find_best_object::<OpenHearthStove>(cook) else {
-                return false;
-            };
-            if !debit_funds(meal_cost) {
-                return false;
-            }
-            self.stock -= 1;
-            play_sound(door);
-
-            let mut committed = false;
-            defer {
-                if !committed {
-                    self.stock += 1;
-                    credit_funds(meal_cost);
-                }
-            }
-
-            let Some(prep_bonus) = counter.run_functional(prep) else {
-                return false;
-            };
-            let Some(plate) = stove.run_functional(cook, sim.skill.cooking, sim.id, 0, prep_bonus) else {
-                return false;
-            };
-
-            self.last_plate = plate;
-            self.meals_cooked += 1;
-            gain_skill(sim, Skill::Cooking, cooking_xp);
-            committed = true;
+impl Default for OpenFrostFridge {
+    fn default() -> Self {
+        Self {
+            stock: Self::INITIAL_STOCK,
+            meals_cooked: 0,
+            last_plate: 0,
         }
+    }
+}
+
+impl Object for OpenFrostFridge {
+    const NAME: &str = "Open Frost Fridge";
+    const GUID: u32 = 0x7F00_0020;
+    const PRICE: u16 = 550;
+    const CATEGORY: Category = Category::Appliances;
+    const DESCRIPTION: &str = "A clean-room kitchen refrigerator that checks funds and stock, then coordinates Counter prep and Stove cooking.";
+    const SPRITE: Sprite = Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
+}
+
+impl OpenFrostFridge {
+    const INITIAL_STOCK: i16 = 5;
+    const MEAL_COST: i16 = 15;
+    const MAX_ENTRY_HUNGER: i16 = 90;
+    const COOKING_XP: i16 = 20;
+
+    const DOOR: Sound = Sound::preset("soft_thud", "open_fridge_door");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
+
+    #[interaction("Cook Meal", autonomy = 55, advertises = [hunger +75], guard = Self::can_cook_meal)]
+    fn cook_meal(&mut self, sim: &mut Sim, lot: &Lot) {
+        if self.stock <= 0 {
+            return false;
+        }
+        let Some(counter) = find_best_object::<OpenOakCounter>(prep) else {
+            return false;
+        };
+        let Some(stove) = find_best_object::<OpenHearthStove>(cook) else {
+            return false;
+        };
+        if !debit_funds(MEAL_COST) {
+            return false;
+        }
+        self.stock -= 1;
+        play_sound(DOOR);
+
+        let mut committed = false;
+        defer {
+            if !committed {
+                self.stock += 1;
+                credit_funds(MEAL_COST);
+            }
+        }
+
+        let Some(prep_bonus) = counter.run_functional(prep) else {
+            return false;
+        };
+        let Some(plate) = stove.run_functional(cook, sim.skill.cooking, sim.id, 0, prep_bonus) else {
+            return false;
+        };
+
+        self.last_plate = plate;
+        self.meals_cooked += 1;
+        gain_skill(sim, Skill::Cooking, COOKING_XP);
+        committed = true;
+    }
+
+    fn can_cook_meal(&self, sim: &mut Sim) -> bool {
+        self.stock > 0 && sim.motive.hunger < MAX_ENTRY_HUNGER && can_afford(MEAL_COST)
     }
 }

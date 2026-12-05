@@ -4,85 +4,109 @@ use super::*;
 
 /// The second review's repros: an at-once action that queues a successor, a check that names its entry, and an action that
 /// reads a motive back after setting a change over time.
-pub(super) const REVIEW: &str = r#"object "Runner Review" {
-    guid: 0x7E00_7E04;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+pub(super) const REVIEW: &str = r#"struct RunnerReview {
+    count: i16,
+    seen: i16,
+}
 
+impl Default for RunnerReview {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            seen: 0,
+        }
+    }
+}
+
+impl Object for RunnerReview {
+    const NAME: &str = "Runner Review";
+    const GUID: u32 = 0x7E00_7E04;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl RunnerReview {
     #[strings(id = 301, label = "Runner names")]
     const RUNNER_NAMES: &[&str] = &["Displayed Only"];
-    state count: i16 = 0;
-    state seen: i16 = 0;
 
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
-        }
+    #[interaction("Zap", flags = 4)]
+    fn zap(&mut self, sim: &mut Sim) {
+        self.count += 100;
+        let target = self;
+        stack_obj = sim;
+        PushInteraction::new(1, target).priority(3).run();
     }
 
-    interaction "Zap" {
-        flags: 4,
-        run(&mut self, sim) {
-            self.count += 100;
-            let target = self;
-            stack_obj = sim;
-            PushInteraction::new(1, target).priority(3).run();
-        }
+    #[interaction("Tail")]
+    fn tail(&mut self, sim: &mut Sim) {
+        self.seen += 10;
     }
 
-    interaction "Tail" {
-        run(&mut self, sim) {
-            self.seen += 10;
-        }
+    #[interaction("Labeled", guard = Self::can_labeled)]
+    fn labeled(&mut self, sim: &mut Sim) {
+        self.seen += 20;
     }
 
-    interaction "Labeled" {
-        guard(&self, sim) {
-            action_label(301, 1);
-            return true;
-        }
-        run(&mut self, sim) {
-            self.seen += 20;
-        }
+    fn can_labeled(&self, sim: &mut Sim) -> bool {
+        action_label(301, 1);
+        return true;
     }
 
-    interaction "Relax" {
-        run(&mut self, sim) {
-            set_motive_change(fun, 30000, 100);
-            sleep(2);
-            clear_motive_changes();
-            if sim.motive.fun == 0 { self.seen = 2; } else { self.seen = 3; }
+    #[interaction("Relax")]
+    fn relax(&mut self, sim: &mut Sim) {
+        set_motive_change(fun, 30000, 100);
+        sleep(2);
+        clear_motive_changes();
+        if sim.motive.fun == 0 {
+            self.seen = 2;
+        } else {
+            self.seen = 3;
         }
     }
 }
 "#;
 
 /// A check that makes a dialog and refuses (listing the menu runs it).
-const REFUSING: &str = r#"object "Runner Refusing" {
-    guid: 0x7E00_7E05;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+const REFUSING: &str = r#"struct RunnerRefusing {
+    count: i16,
+}
 
-    state count: i16 = 0;
-
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
+impl Default for RunnerRefusing {
+    fn default() -> Self {
+        Self {
+            count: 0,
         }
     }
+}
 
-    interaction "No Entry" {
-        guard(&self, sim) {
-            Dialog::yes_no("Review", "Continue?").buttons(("Yes", "No")).inform().show();
-            return false;
+impl Object for RunnerRefusing {
+    const NAME: &str = "Runner Refusing";
+    const GUID: u32 = 0x7E00_7E05;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
         }
-        run(&mut self, sim) {
-            self.count += 1;
-        }
+    }
+}
+
+impl RunnerRefusing {
+    #[interaction("No Entry", guard = Self::can_no_entry)]
+    fn no_entry(&mut self, sim: &mut Sim) {
+        self.count += 1;
+    }
+
+    fn can_no_entry(&self, sim: &mut Sim) -> bool {
+        Dialog::yes_no("Review", "Continue?").buttons(("Yes", "No")).inform().show();
+        return false;
     }
 }
 "#;
@@ -332,27 +356,45 @@ expect = { attrs = { count = 4, 0 = 9 } }
 fn two_definitions(dir: &Path) -> (PathBuf, u32) {
     two_definitions_with(
         dir,
-        "impl Object {\n    fn run(&mut self) {\n            loop {\n                sleep(1);\n            }\n        }\n}",
+        "fn run(&mut self) {\n        loop {\n            sleep(1);\n        }\n    }",
     )
 }
 
 /// [`two_definitions`] with `main` as both definitions' Main.
 pub(super) fn two_definitions_with(dir: &Path, main: &str) -> (PathBuf, u32) {
     let a = format!(
-        r#"object "Runner Alpha" {{
-    guid: 0x7E00_7E10;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
-    state n: i16 = 0;
+        r#"struct RunnerAlpha {{
+    n: i16,
+}}
+
+impl Default for RunnerAlpha {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for RunnerAlpha {{
+    const NAME: &str = "Runner Alpha";
+    const GUID: u32 = 0x7E00_7E10;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
     {main}
-    interaction "Alpha" {{
-        guard(&mut self, sim) {{
-            if self.n == 7 {{ raw {{ call 300(); }} }}
-            return true;
+}}
+
+impl RunnerAlpha {{
+    #[interaction("Alpha", guard = Self::can_alpha)]
+    fn alpha(&mut self, sim: &mut Sim) {{
+        self.n += 1;
+    }}
+
+    fn can_alpha(&mut self, sim: &mut Sim) -> bool {{
+        if self.n == 7 {{
+            raw {{ call 300(); }}
         }}
-        run(&mut self, sim) {{
-            self.n += 1;
-        }}
+        return true;
     }}
 }}
 "#

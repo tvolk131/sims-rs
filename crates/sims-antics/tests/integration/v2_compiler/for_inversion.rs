@@ -5,83 +5,105 @@
 
 use super::*;
 
-const FOR_INVERSION_V2: &str = r#"
-object "Inverted Loops" {
-    guid: 0x7F40_0250;
-    state a: i16;
-    state b: i16;
-    state c: i16;
-    state d: i16;
-    state e: i16;
-    state f: i16;
-    state g: i16;
-    state h: i16;
-    state k: i16;
-    state t: i16;
-    state u: i16;
-    state v: i16;
-    state w: i16;
-    state x: i16;
+const FOR_INVERSION_V2: &str = r#"struct InvertedLoops {
+    a: i16,
+    b: i16,
+    c: i16,
+    d: i16,
+    e: i16,
+    f: i16,
+    g: i16,
+    h: i16,
+    k: i16,
+    t: i16,
+    u: i16,
+    v: i16,
+    w: i16,
+    x: i16,
+}
 
-    impl Object {
-        fn init(&mut self) {
-            for i in 0..5 {
-                self.a += i;
+impl Default for InvertedLoops {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+            c: 0,
+            d: 0,
+            e: 0,
+            f: 0,
+            g: 0,
+            h: 0,
+            k: 0,
+            t: 0,
+            u: 0,
+            v: 0,
+            w: 0,
+            x: 0,
+        }
+    }
+}
+
+impl Object for InvertedLoops {
+    const NAME: &str = "Inverted Loops";
+    const GUID: u32 = 0x7F40_0250;
+
+    fn init(&mut self) {
+        for i in 0..5 {
+            self.a += i;
+        }
+        for i in (0..5).rev() {
+            self.b = self.b * 2 + i;
+        }
+        for i in 1..=3 {
+            self.c += i;
+        }
+        for i in (1..=3).rev() {
+            self.d = self.d * 10 + i;
+        }
+        for i in 0..5 {
+            if i == 2 {
+                continue;
             }
-            for i in (0..5).rev() {
-                self.b = self.b * 2 + i;
+            self.e += i;
+        }
+        for i in 0..3 {
+            defer {
+                self.f += 1;
             }
-            for i in 1..=3 {
-                self.c += i;
+            if i == 1 {
+                continue;
             }
-            for i in (1..=3).rev() {
-                self.d = self.d * 10 + i;
-            }
-            for i in 0..5 {
-                if i == 2 {
-                    continue;
+            self.g += i;
+        }
+        'o: for i in 0..3 {
+            for j in 0..3 {
+                if j == 1 {
+                    continue 'o;
                 }
-                self.e += i;
+                self.h += i + 1;
             }
-            for i in 0..3 {
-                defer {
-                    self.f += 1;
-                }
-                if i == 1 {
-                    continue;
-                }
-                self.g += i;
+        }
+        'p: for i in 0..10 {
+            if i == 4 {
+                break 'p;
             }
-            'o: for i in 0..3 {
-                for j in 0..3 {
-                    if j == 1 {
-                        continue 'o;
-                    }
-                    self.h += i + 1;
-                }
-            }
-            'p: for i in 0..10 {
-                if i == 4 {
-                    break 'p;
-                }
-                self.k += 1;
-            }
-            #[temp(2)]
-            for i in 5..=7 {
-                self.t += i;
-            }
-            for i in 32760..=32767 {
-                self.u += 1;
-            }
-            for i in (-32768..-32760).rev() {
-                self.v += 1;
-            }
-            for i in 3..3 {
-                self.w = 99;
-            }
-            for i in 9..10 {
-                self.x += i;
-            }
+            self.k += 1;
+        }
+        #[temp(2)]
+        for i in 5..=7 {
+            self.t += i;
+        }
+        for i in 32760..=32767 {
+            self.u += 1;
+        }
+        for i in (-32768..-32760).rev() {
+            self.v += 1;
+        }
+        for i in 3..3 {
+            self.w = 99;
+        }
+        for i in 9..10 {
+            self.x += i;
         }
     }
 }
@@ -152,7 +174,7 @@ fn literal_for_loops_count_bottom_tested_and_run_live() {
 fn a_temp_counter_indexes_temp_scopes_directly() {
     let src = |n: u8| {
         format!(
-            "object \"Flag Sweep\" {{\n    guid: 0x7F40_0251;\n\n    impl Object {{\n        fn init(&mut self) {{\n            stack_obj = self.id;\n            #[temp({n})]\n            for i in 0..3 {{\n                stack_obj.sprite_flags[i] = 1;\n            }}\n        }}\n    }}\n}}\n"
+            "#[derive(Default)]\nstruct FlagSweep {{}}\n\nimpl Object for FlagSweep {{\n    const NAME: &str = \"Flag Sweep\";\n    const GUID: u32 = 0x7F40_0251;\n\n    fn init(&mut self) {{\n        stack_obj = self.id;\n        #[temp({n})]\n        for i in 0..3 {{\n            stack_obj.sprite_flags[i] = 1;\n        }}\n    }}\n}}\n"
         )
     };
     let cfg = PackResolverConfig::default();
@@ -170,25 +192,36 @@ fn a_temp_counter_indexes_temp_scopes_directly() {
 /// `i == 32766`); a `raw { continue; }` keeps the head-tested form it jumps into; and a
 /// `#[temp]` counter still indexes a temp-indexed scope when the loop is checked a second time
 /// (the cursor moves in its body).
-const FOR_EDGES_V2: &str = r#"
-object "Edge Loops" {
-    guid: 0x7F40_0252;
-    state a: i16;
-    state b: i16;
-    state c: i16;
+const FOR_EDGES_V2: &str = r#"struct EdgeLoops {
+    a: i16,
+    b: i16,
+    c: i16,
+}
 
-    impl Object {
-        fn init(&mut self) {
-            #[temp(2)]
-            for i in (32766..=32767).rev() {
-                self.a += 1;
-            }
-            self.b = temp[2];
-            for i in 0..3 {
-                self.c += i;
-                raw {
-                    continue;
-                }
+impl Default for EdgeLoops {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+            c: 0,
+        }
+    }
+}
+
+impl Object for EdgeLoops {
+    const NAME: &str = "Edge Loops";
+    const GUID: u32 = 0x7F40_0252;
+
+    fn init(&mut self) {
+        #[temp(2)]
+        for i in (32766..=32767).rev() {
+            self.a += 1;
+        }
+        self.b = temp[2];
+        for i in 0..3 {
+            self.c += i;
+            raw {
+                continue;
             }
         }
     }
@@ -222,7 +255,7 @@ fn edge_and_raw_continue_ranges_keep_their_old_form() {
 
 #[test]
 fn a_temp_counter_indexes_person_words_after_a_cursor_move() {
-    let src = "object \"Person Sweep\" {\n    guid: 0x7F40_0253;\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: Sim) {\n        #[temp(2)]\n        for i in 0..2 {\n            actor.person[i] = 1;\n            stack_obj = 0;\n        }\n    }\n}\n";
+    let src = "#[derive(Default)]\nstruct PersonSweep {}\n\nimpl Object for PersonSweep {\n    const NAME: &str = \"Person Sweep\";\n    const GUID: u32 = 0x7F40_0253;\n}\n\nimpl PersonSweep {\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {\n        #[temp(2)]\n        for i in 0..2 {\n            actor.person[i] = 1;\n            stack_obj = 0;\n        }\n    }\n}\n";
     let cfg = PackResolverConfig::default();
     let expanded = sims_antics::v2::expand_v2_source_to_objects("person.antics", src, &cfg)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -234,18 +267,28 @@ fn a_temp_counter_indexes_person_words_after_a_cursor_move() {
 /// step) keeps the head-tested form: inversion would move the step and retarget the branch.
 #[test]
 fn a_numbered_raw_branch_keeps_the_head_tested_form() {
-    let src = "object \"Numbered Branch\" {\n    guid: 0x7F40_0254;\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        for i in 0..2 {\n            raw {\n                expr(my.attr[0] += 1) -> true: 1, false: error;\n            }\n        }\n    }\n}\n";
+    let src = "#[derive(Default)]\nstruct NumberedBranch {}\n\nimpl Object for NumberedBranch {\n    const NAME: &str = \"Numbered Branch\";\n    const GUID: u32 = 0x7F40_0254;\n}\n\nimpl NumberedBranch {\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        for i in 0..2 {\n            raw {\n                expr(my.attr[0] += 1) -> true: 1, false: error;\n            }\n        }\n    }\n}\n";
     let cfg = PackResolverConfig::default();
     let expanded = sims_antics::v2::expand_v2_source_to_objects("numbered.antics", src, &cfg)
         .unwrap_or_else(|e| panic!("{e}"));
     let air = &expanded[0].air_source;
     assert!(air.contains("inc_lt 2 {"), "{air}");
     assert!(!air.contains("if !__v_i_0 inc_lt 2"), "{air}");
-    // The same branch inside an event closure, in a statement or a `let _ =`, pins it too.
-    for wrap in ["", "let _ = "] {
+    // The same branch inside an event loop pins it too, and inside the retired event closure
+    // in a statement or a `let _ =` (an expression only the closure form has).
+    for wrap in ["for", "", "let _ = "] {
+        let events = if wrap == "for" {
+            "for ev in Anim::new(1).event_param() {\n                raw {\n                    expr(my.attr[0] += 1) -> true: 1, false: error;\n                }\n            }".to_owned()
+        } else {
+            format!(
+                "{wrap}Anim::new(1).play_events(|ev| {{\n                raw {{\n                    expr(my.attr[0] += 1) -> true: 1, false: error;\n                }}\n            }});"
+            )
+        };
         let src = format!(
-            "object \"Numbered Branch\" {{\n    guid: 0x7F40_0254;\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {{\n        for i in 0..3 {{\n            {wrap}Anim::new(1).play_events(|ev| {{\n                raw {{\n                    expr(my.attr[0] += 1) -> true: 1, false: error;\n                }}\n            }});\n        }}\n    }}\n}}\n"
+            "#[derive(Default)]\nstruct NumberedBranch {{}}\n\nimpl Object for NumberedBranch {{\n    const NAME: &str = \"Numbered Branch\";\n    const GUID: u32 = 0x7F40_0254;\n}}\n\nimpl NumberedBranch {{\n    #[bhav(id = 4300)]\n    fn work(&mut self) {{\n        for i in 0..3 {{\n            {events}\n        }}\n    }}\n}}\n"
         );
+        // The closure forms' subject is the retired `.play_events()` lowering.
+        let _legacy = (wrap != "for").then(sims_antics::v2::legacy_syntax_scope);
         let expanded = sims_antics::v2::expand_v2_source_to_objects("numbered.antics", &src, &cfg)
             .unwrap_or_else(|e| panic!("{e}"));
         let air = &expanded[0].air_source;

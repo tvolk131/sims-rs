@@ -75,13 +75,13 @@ fn looping_bed(dir: &Path) -> (PathBuf, PathBuf) {
     }
     let bed = pack.join("objects/open-double-bed.antics");
     let src = std::fs::read_to_string(&bed).unwrap();
-    if !src.contains("\n    impl Object {") {
-        let at = src.find("\nobject \"").expect("the bed's object");
-        let open = at + src[at..].find('{').unwrap() + 1;
+    let at = src.find("\nimpl Object for ").expect("the bed's object");
+    let close = at + src[at..].find("\n}\n").unwrap() + 1;
+    if !src[at..close].contains("fn run(") {
         let text = format!(
-            "{}\n    impl Object {{\n        fn run(&mut self) {{\n            loop {{\n                sleep(1);\n            }}\n        }}\n    }}\n{}",
-            &src[..open],
-            &src[open..]
+            "{}\n    fn run(&mut self) {{\n        loop {{\n            sleep(1);\n        }}\n    }}\n{}",
+            &src[..close],
+            &src[close..]
         );
         std::fs::write(&bed, text).unwrap();
     }

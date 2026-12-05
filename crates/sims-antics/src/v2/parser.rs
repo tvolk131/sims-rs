@@ -118,6 +118,7 @@ pub(crate) fn parse_v2_object_members_at(
             arm_tails: Vec::new(),
             std_module: false,
             erase_unsafe_exprs: true,
+            unsafe_depth: 0,
             syntax: None,
             block_boundary: None,
             bare_unsafe_at: None,
@@ -231,6 +232,7 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         arm_tails: Vec::new(),
         std_module,
         erase_unsafe_exprs,
+        unsafe_depth: 0,
         syntax: None,
         block_boundary: None,
         bare_unsafe_at: None,
@@ -264,6 +266,10 @@ struct Parser {
     /// Parsing a built-in `std` module (`parse_v2_std_file`).
     std_module: bool,
     erase_unsafe_exprs: bool,
+    /// The `unsafe { }` blocks and expressions being parsed (see [`UNSAFE_PARAM_COLUMN`]).
+    ///
+    /// [`UNSAFE_PARAM_COLUMN`]: crate::v2::ast::UNSAFE_PARAM_COLUMN
+    unsafe_depth: usize,
     syntax: Option<ExprSyntaxTokens>,
     /// Depth of an expression followed by a block and the last ambiguous `unsafe` in it.
     block_boundary: Option<(usize, Option<usize>)>,
@@ -698,6 +704,19 @@ const REMOVED_STRINGS: &str = "the 'strings' keyword was removed: use '#[strings
 const REMOVED_SOUND: &str = "the 'sound' keyword was removed: use 'const NAME: Sound = Sound::preset(\"...\");' or 'const NAME: Sound = Sound::fwav(N[, wav: \"...\"]);' instead";
 const REMOVED_SLOT: &str = "the 'slot' keyword was removed: use 'const NAME: Slot = Slot::routing([x, y, z], ...);', 'const NAME: Slot = Slot::container([x, y, z], ...);', or 'const NAME: Slot = Slot { ... };' instead";
 const REMOVED_PARAM: &str = "the 'param' keyword was removed: use 'const NAME: i16 [= value];' or 'const NAME: bool [= value];' (and override in inheriting objects with 'const NAME[: Type] = value;') instead";
+/// How to migrate a file written in a form v3.0 retired, after each retired form's message.
+pub(crate) const MIGRATE_HINT: &str =
+    "('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)";
+const RETIRED_OBJECT: &str = "v3.0 retired 'object \"Name\" [from T] { .. }': declare the object as 'struct Name { fields }' with 'impl Default for Name', 'impl Object for Name { const NAME: &str = ..; const GUID: u32 = ..; .. }' and 'impl Name { methods }' (a template's 'impl T for Name') ('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)";
+const RETIRED_TEMPLATE: &str = "v3.0 retired 'template T { .. }': declare 'trait T: Object { consts and methods }' (its states are fields of each object's 'struct') ('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)";
+const RETIRED_BITFLAGS: &str = "v3.0 retired the 'bitflags' keyword: declare '#[bitflags] enum Name { Flag = bit, .. }' ('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)";
+/// The message of a by-value Sim parameter (`sim: Sim`, or a handler's bare `sim`), a form
+/// v3.0 retired.
+fn retired_sim_value(name: &str) -> String {
+    format!(
+        "v3.0 retired the by-value Sim '{name}: Sim': write '{name}: &mut Sim', or '{name}: &Sim' where it never changes its Sim {MIGRATE_HINT}"
+    )
+}
 const REMOVED_REPEAT: &str = "the 'repeat' keyword was removed: use 'for _ in 0..N { ... }' (or 'for _ in 0..N cancel_on_abort { ... }') instead";
 
 fn is_meta_field_name(name: &str) -> bool {

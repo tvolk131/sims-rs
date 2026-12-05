@@ -9,21 +9,37 @@ fn sol_r2_regressions() {
     // R2 P1-1: void helper containing `break` called inside caller's `repeat ... cancel_on_abort` must be rejected!
     let err = compile_v2_source(
         "r2_p1_1.antics",
-        r#"
-fn stop() {
+        r#"fn stop() {
     break;
 }
-object "Break Escape" {
-    guid: 0x7F32_0001;
-    state count: i16 = 0;
-    interaction "Go" {
-        run(&mut self, sim) {
-            for _ in 0..2 cancel_on_abort {
-                defer { self.count += 1; }
-                stop();
-            }
-            return true;
+
+struct BreakEscape {
+    count: i16,
+}
+
+impl Default for BreakEscape {
+    fn default() -> Self {
+        Self {
+            count: 0,
         }
+    }
+}
+
+impl Object for BreakEscape {
+    const NAME: &str = "Break Escape";
+    const GUID: u32 = 0x7F32_0001;
+}
+
+impl BreakEscape {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        for _ in 0..2 cancel_on_abort {
+            defer {
+                self.count += 1;
+            }
+            stop();
+        }
+        return true;
     }
 }
 "#,
@@ -35,20 +51,33 @@ object "Break Escape" {
     // R2 P1-2: re-entrant `with lock(self.busy)` inside `defer` registered under `with lock(self.busy)` must fail!
     let err = compile_v2_source(
         "r2_p1_2.antics",
-        r#"
-object "Defer Relock" {
-    guid: 0x7F32_0002;
-    state busy: bool = false;
-    interaction "Go" {
-        run(&mut self, sim) {
-            with lock(self.busy) {
-                defer {
-                    with lock(self.busy) {}
-                    sleep(1);
-                }
-            }
-            return true;
+        r#"struct DeferRelock {
+    busy: bool,
+}
+
+impl Default for DeferRelock {
+    fn default() -> Self {
+        Self {
+            busy: false,
         }
+    }
+}
+
+impl Object for DeferRelock {
+    const NAME: &str = "Defer Relock";
+    const GUID: u32 = 0x7F32_0002;
+}
+
+impl DeferRelock {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        with lock(self.busy) {
+            defer {
+                with lock(self.busy) {}
+                sleep(1);
+            }
+        }
+        return true;
     }
 }
 "#,
@@ -60,20 +89,33 @@ object "Defer Relock" {
     // Non-overlapping `defer { with lock(self.busy) {} }` registered OUTSIDE `with lock(self.busy)` is allowed!
     compile_v2_source(
         "r2_p1_2_ok.antics",
-        r#"
-object "Defer Relock Ok" {
-    guid: 0x7F32_0003;
-    state busy: bool = false;
-    interaction "Go" {
-        run(&mut self, sim) {
-            defer {
-                with lock(self.busy) {}
-            }
-            with lock(self.busy) {
-                sleep(1);
-            }
-            return true;
+        r#"struct DeferRelockOk {
+    busy: bool,
+}
+
+impl Default for DeferRelockOk {
+    fn default() -> Self {
+        Self {
+            busy: false,
         }
+    }
+}
+
+impl Object for DeferRelockOk {
+    const NAME: &str = "Defer Relock Ok";
+    const GUID: u32 = 0x7F32_0003;
+}
+
+impl DeferRelockOk {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        defer {
+            with lock(self.busy) {}
+        }
+        with lock(self.busy) {
+            sleep(1);
+        }
+        return true;
     }
 }
 "#,
@@ -84,17 +126,30 @@ object "Defer Relock Ok" {
     // R2 P1-3: `raw` block with explicit branch targets (`-> true: true, false: true`) or unbranched `call` under `with lock` must fail!
     let err = compile_v2_source(
         "r2_p1_3_branch.antics",
-        r#"
-object "Raw Branch" {
-    guid: 0x7F32_0004;
-    state busy: bool = false;
-    interaction "Go" {
-        run(&mut self, sim) {
-            with lock(self.busy) {
-                raw { random(temp[0], 1) -> true: true, false: true; }
-            }
-            return true;
+        r#"struct RawBranch {
+    busy: bool,
+}
+
+impl Default for RawBranch {
+    fn default() -> Self {
+        Self {
+            busy: false,
         }
+    }
+}
+
+impl Object for RawBranch {
+    const NAME: &str = "Raw Branch";
+    const GUID: u32 = 0x7F32_0004;
+}
+
+impl RawBranch {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        with lock(self.busy) {
+            raw { random(temp[0], 1) -> true: true, false: true; }
+        }
+        return true;
     }
 }
 "#,
@@ -105,17 +160,30 @@ object "Raw Branch" {
 
     let err = compile_v2_source(
         "r2_p1_3_call.antics",
-        r#"
-object "Raw Call" {
-    guid: 0x7F32_0005;
-    state busy: bool = false;
-    interaction "Go" {
-        run(&mut self, sim) {
-            with lock(self.busy) {
-                raw { call 4096(); }
-            }
-            return true;
+        r#"struct RawCall {
+    busy: bool,
+}
+
+impl Default for RawCall {
+    fn default() -> Self {
+        Self {
+            busy: false,
         }
+    }
+}
+
+impl Object for RawCall {
+    const NAME: &str = "Raw Call";
+    const GUID: u32 = 0x7F32_0005;
+}
+
+impl RawCall {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {
+        with lock(self.busy) {
+            raw { call 4096(); }
+        }
+        return true;
     }
 }
 "#,
@@ -127,24 +195,40 @@ object "Raw Call" {
     // R2 P1-4: same-module `fn tag()` + `fn bridge() { tag(); }` + object-local `fn tag() { bridge(); }` must NOT report false recursion!
     let same_mod_obj = compile_v2_source(
         "r2_p1_4.antics",
-        r#"
-fn tag(out: &mut i16) {
+        r#"fn tag(out: &mut i16) {
     *out = 55;
 }
+
 fn bridge(out: &mut i16) {
     tag(out);
 }
-object "Same Mod Non Recursive" {
-    guid: 0x7F32_0006;
-    state res: i16 = 0;
+
+struct SameModNonRecursive {
+    res: i16,
+}
+
+impl Default for SameModNonRecursive {
+    fn default() -> Self {
+        Self {
+            res: 0,
+        }
+    }
+}
+
+impl Object for SameModNonRecursive {
+    const NAME: &str = "Same Mod Non Recursive";
+    const GUID: u32 = 0x7F32_0006;
+}
+
+impl SameModNonRecursive {
     fn tag(out: &mut i16) {
         bridge(out);
     }
-    interaction "Go" {
-        run(&mut self, sim) {
-            tag(&mut self.res);
-            return true;
-        }
+
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        tag(&mut self.res);
+        return true;
     }
 }
 "#,
@@ -158,7 +242,7 @@ object "Same Mod Non Recursive" {
 
     // R2 P2-1: unbounded postfix chain rejected cleanly!
     let deep_postfix = format!(
-        "object \"Deep Postfix\" {{ guid: 0x7F32_0007; interaction \"G\" {{ run(&mut self, sim) {{ let x = self{}; return true; }} }} }}",
+        "#[derive(Default)]\nstruct DeepPostfix {{}}\n\nimpl Object for DeepPostfix {{\n    const NAME: &str = \"Deep Postfix\";\n    const GUID: u32 = 0x7F32_0007;\n}}\n\nimpl DeepPostfix {{\n    #[interaction(\"G\")]\n    fn g(&mut self, sim: &mut Sim) {{\n        let x = self{};\n        return true;\n    }}\n}}\n",
         ".a".repeat(320)
     );
     let err = compile_v2_source("deep_postfix.antics", &deep_postfix, &empty_cfg)
@@ -168,21 +252,34 @@ object "Same Mod Non Recursive" {
     // R2 P2-2: valid uses of `raw` as identifier (`while raw`, `let mut raw`, `template raw`)!
     compile_v2_source(
         "r2_p2_2.antics",
-        r#"
-template raw {
-    state ok: bool = false;
+        r#"trait raw: Object {}
+
+struct RawIdent {
+    ok: bool,
 }
-object "Raw Ident" from raw {
-    guid: 0x7F32_0008;
-    interaction "Go" {
-        run(&mut self, sim) {
-            let mut raw = true;
-            while raw {
-                raw = false;
-                break;
-            }
-            return true;
+
+impl Default for RawIdent {
+    fn default() -> Self {
+        Self {
+            ok: false,
         }
+    }
+}
+
+impl Object for RawIdent {
+    const NAME: &str = "Raw Ident";
+    const GUID: u32 = 0x7F32_0008;
+}
+
+impl raw for RawIdent {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let mut raw = true;
+        while raw {
+            raw = false;
+            break;
+        }
+        return true;
     }
 }
 "#,
@@ -193,11 +290,25 @@ object "Raw Ident" from raw {
     // R2 P2-3: `Object` and `ObjectId` helper params reject plain `i16` locals!
     let err = compile_v2_source(
         "r2_p2_3_obj.antics",
-        r#"
-fn write_obj(o: Object) { o.attr[0] = 1; }
-object "Bad Obj Arg" {
-    guid: 0x7F32_0009;
-    interaction "Go" { run(&mut self, sim) { let n: i16 = 5; write_obj(n); return true; } }
+        r#"fn write_obj(o: Object) {
+    o.attr[0] = 1;
+}
+
+#[derive(Default)]
+struct BadObjArg {}
+
+impl Object for BadObjArg {
+    const NAME: &str = "Bad Obj Arg";
+    const GUID: u32 = 0x7F32_0009;
+}
+
+impl BadObjArg {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let n: i16 = 5;
+        write_obj(n);
+        return true;
+    }
 }
 "#,
         &empty_cfg,
@@ -207,11 +318,25 @@ object "Bad Obj Arg" {
 
     let err = compile_v2_source(
         "r2_p2_3_oid.antics",
-        r#"
-fn accept_id(id: ObjectId) { let x = id; }
-object "Bad Oid Arg" {
-    guid: 0x7F32_000A;
-    interaction "Go" { run(&mut self, sim) { let n: i16 = 5; accept_id(n); return true; } }
+        r#"fn accept_id(id: ObjectId) {
+    let x = id;
+}
+
+#[derive(Default)]
+struct BadOidArg {}
+
+impl Object for BadOidArg {
+    const NAME: &str = "Bad Oid Arg";
+    const GUID: u32 = 0x7F32_000A;
+}
+
+impl BadOidArg {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let n: i16 = 5;
+        accept_id(n);
+        return true;
+    }
 }
 "#,
         &empty_cfg,
@@ -222,17 +347,37 @@ object "Bad Oid Arg" {
     // R2 P2-5: implicit tile DGRP ID skips explicit tile DGRP ID `103` without colliding!
     let mixed_dgrp = compile_v2_source(
         "r2_p2_5.antics",
-        r#"
-object "Mixed Tile DGRP" {
-    guid: 0x7F32_000B;
-    master_id: 1;
-    graphics: [
+        r#"#[derive(Default)]
+struct MixedTileDGRP {}
+
+impl Object for MixedTileDGRP {
+    const NAME: &str = "Mixed Tile DGRP";
+    const GUID: u32 = 0x7F32_000B;
+    const MASTER_ID: u16 = 1;
+    const GRAPHICS: &[Sprite] = &[
         Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
         Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
     ];
-    tiles: [
-        tile { name: "Explicit", guid: 0x7F32_000C, objd_id: 129, offset: [0, 0], lead: true, interaction_group: -1, dgrp_id: 103, shape: "cot" },
-        tile { name: "Implicit", guid: 0x7F32_000D, objd_id: 130, offset: [1, 0], lead: false, interaction_group: 1, shape: "cot" },
+    const TILES: &[Tile] = &[
+        Tile {
+            name: "Explicit",
+            guid: 0x7F32_000C,
+            objd_id: 129,
+            offset: [0, 0],
+            lead: true,
+            interaction_group: -1,
+            dgrp_id: 103,
+            shape: "cot"
+        },
+        Tile {
+            name: "Implicit",
+            guid: 0x7F32_000D,
+            objd_id: 130,
+            offset: [1, 0],
+            lead: false,
+            interaction_group: 1,
+            shape: "cot"
+        },
     ];
 }
 "#,
@@ -257,7 +402,7 @@ object "Mixed Tile DGRP" {
     let air_file = pack.join("sub/raw.air");
     std::fs::write(&air_file, "tree 4096 \"Init\" { return true; }\n").expect("write raw.air");
     let v2_file = pack.join("sub/demo.antics");
-    std::fs::write(&v2_file, "object \"Demo\" { guid: 0x7F32_0010; }\n").expect("write demo");
+    std::fs::write(&v2_file, "#[derive(Default)]\nstruct Demo {}\n\nimpl Object for Demo {\n    const NAME: &str = \"Demo\";\n    const GUID: u32 = 0x7F32_0010;\n}\n").expect("write demo");
     let demo_obj = compile_v2_object_file(&v2_file, Some(&pack)).expect("compile demo");
     let demo_iff = tmp.path().join("demo.iff");
     std::fs::write(&demo_iff, &demo_obj.iff_bytes).expect("write demo.iff");
@@ -330,7 +475,7 @@ fn macos_system_symlink_paths_work_while_user_symlinks_remain_rejected() {
     let obj_path = pack_dir.join("objects/demo.antics");
     std::fs::write(
         &obj_path,
-        "object \"Mac Demo\" {\n    guid: 0x7F33_0001;\n    state busy: bool = false;\n    interaction \"Ping\" { guard(&self, sim) => !self.busy, run(&mut self, sim) { with lock(self.busy) { sleep(1); } return true; } }\n}\n",
+        "struct MacDemo {\n    busy: bool,\n}\n\nimpl Default for MacDemo {\n    fn default() -> Self {\n        Self {\n            busy: false,\n        }\n    }\n}\n\nimpl Object for MacDemo {\n    const NAME: &str = \"Mac Demo\";\n    const GUID: u32 = 0x7F33_0001;\n}\n\nimpl MacDemo {\n    #[interaction(\"Ping\", guard = Self::can_ping)]\n    fn ping(&mut self, sim: &mut Sim) {\n        with lock(self.busy) {\n            sleep(1);\n        }\n        return true;\n    }\n\n    fn can_ping(&self, sim: &Sim) -> bool {\n        !self.busy\n    }\n}\n",
     )
     .expect("write demo.antics");
 

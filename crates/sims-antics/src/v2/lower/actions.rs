@@ -725,7 +725,7 @@ impl<'a> TreeLowerer<'a> {
                 return Err(Error::at(
                     target.span(),
                     format!(
-                        "{prim}(): a 'context = inherit' tree runs on whichever object calls it; \
+                        "{prim}(): a tree that takes 'me' runs on whichever object calls it; \
                          name 'me' or 'stack_obj'"
                     ),
                 ));

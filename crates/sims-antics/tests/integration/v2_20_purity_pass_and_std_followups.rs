@@ -22,14 +22,14 @@ use sims_antics::v2::{PackResolverConfig, compile_v2_source};
 /// An object with `uses` above it and `members` in it.
 fn object(uses: &str, members: &str) -> String {
     format!(
-        "{uses}object \"Synth Purity\" {{\n    guid: 0x7E20_0001;\n    price: 10;\n    state n: i16 = 0;\n{members}\n}}\n"
+        "{uses}struct SynthPurity {{\n    n: i16,\n}}\n\nimpl Default for SynthPurity {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthPurity {{\n    const NAME: &str = \"Synth Purity\";\n    const GUID: u32 = 0x7E20_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthPurity {{\n{members}\n}}\n"
     )
 }
 
 /// A Sim tree (`me` is the Sim) with `body` in it.
 fn sim_tree(body: &str) -> String {
     format!(
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {{\n{body}        return true;\n    }}"
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {{\n{body}        return true;\n    }}"
     )
 }
 
@@ -80,17 +80,17 @@ fn purity_lints_report_each_place_and_tell_writes_from_reads() {
     assert_eq!(
         places(&diags, DIRECT_TEMP_ACCESS),
         [
-            (7, 9, "`temp[0]` written directly".to_owned()),
-            (8, 18, "`temp[1]` read directly".to_owned()),
-            (9, 21, "`temp[2]` written directly".to_owned()),
+            (22, 9, "`temp[0]` written directly".to_owned()),
+            (23, 18, "`temp[1]` read directly".to_owned()),
+            (24, 21, "`temp[2]` written directly".to_owned()),
         ],
         "{diags:#?}"
     );
     assert_eq!(
         places(&diags, RAW_STACK_OBJ),
         [
-            (10, 9, "the `stack_obj` cursor written directly".to_owned()),
-            (11, 18, "the `stack_obj` cursor read directly".to_owned()),
+            (25, 9, "the `stack_obj` cursor written directly".to_owned()),
+            (26, 18, "the `stack_obj` cursor read directly".to_owned()),
         ],
         "{diags:#?}"
     );
@@ -109,7 +109,8 @@ fn purity_lints_stay_quiet_without_temps_or_the_cursor() {
         "",
         &sim_tree(
             "        let a: i16 = 1;\n        self.n = a + sim.age;\n        for o in lot.objects() {\n            self.n = o.age;\n        }\n",
-        ),
+        )
+        .replacen("sim: &mut Sim)", "sim: &mut Sim, lot: &Lot)", 1),
     );
     let _ = compile_bytes(&src);
     let diags = lint(&src);
@@ -141,7 +142,7 @@ fn an_allow_directive_suppresses_each_rule() {
     let diags = lint(&src);
     assert_eq!(
         places(&diags, DIRECT_TEMP_ACCESS),
-        [(11, 9, "`temp[1]` written directly".to_owned())],
+        [(26, 9, "`temp[1]` written directly".to_owned())],
         "{diags:#?}"
     );
     assert!(of_rule(&diags, RAW_STACK_OBJ).is_empty(), "{diags:#?}");
@@ -164,7 +165,7 @@ fn an_inlined_std_body_is_never_reported_only_its_argument() {
     let diags = lint(&src);
     assert_eq!(
         places(&diags, RAW_STACK_OBJ),
-        [(9, 21, "the `stack_obj` cursor read directly".to_owned())],
+        [(24, 21, "the `stack_obj` cursor read directly".to_owned())],
         "{diags:#?}"
     );
     // A user helper's body is the user's code: it is reported where it is written.
@@ -176,7 +177,7 @@ fn an_inlined_std_body_is_never_reported_only_its_argument() {
     let diags = lint(&user);
     assert_eq!(
         places(&diags, DIRECT_TEMP_ACCESS),
-        [(6, 9, "`temp[3]` written directly".to_owned())],
+        [(21, 9, "`temp[3]` written directly".to_owned())],
         "{diags:#?}"
     );
 }
@@ -261,6 +262,7 @@ fn std_sim_takes_a_loop_handle_and_the_stack_objects_neighbor_record() {
         sim_tree(&format!(
             "        for p in lot.sims() {{\n            if {test} {{\n                self.n = 1;\n            }}\n        }}\n"
         ))
+        .replacen("sim: &mut Sim)", "sim: &mut Sim, lot: &Lot)", 1)
     };
     assert_eq!(
         compile_bytes(&object("use std::sim::is_pet;\n\n", &looped("is_pet(p)"))),
@@ -282,7 +284,8 @@ fn prefer_std_sim_rewrites_foreign_handles_where_the_bytes_hold() {
         "",
         &sim_tree(
             "        if stack_obj.neighbor.age < 18 {\n            self.n = 1;\n        }\n        for p in lot.sims() {\n            if !(p.age >= 18) {\n                self.n = 2;\n            }\n        }\n",
-        ),
+        )
+        .replacen("sim: &mut Sim)", "sim: &mut Sim, lot: &Lot)", 1),
     );
     let diags = lint(&src);
     let found: Vec<&str> = of_rule(&diags, PREFER_STD_SIM)
@@ -330,7 +333,7 @@ fn run_spec(name: &str, subject: &str, spec: &str) -> String {
 /// 0, where the trees' test calls the Sim a child and the engine's code an adult.
 #[test]
 fn age_zero_parts_the_trees_test_from_the_engines() {
-    let subject = "use std::sim::{is_adult, is_adult_native, is_child, is_child_native};\n\nobject \"Synth Age Probe\" {\n    guid: 0x7E20_0002;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn child(&mut self) -> bool {\n        return is_child(stack_obj);\n    }\n\n    #[bhav(id = 4301)]\n    fn child_native(&mut self) -> bool {\n        return is_child_native(stack_obj);\n    }\n\n    #[bhav(id = 4302)]\n    fn adult(&mut self) -> bool {\n        return is_adult(stack_obj);\n    }\n\n    #[bhav(id = 4303)]\n    fn adult_native(&mut self) -> bool {\n        return is_adult_native(stack_obj);\n    }\n}\n";
+    let subject = "use std::sim::{is_adult, is_adult_native, is_child, is_child_native};\n\n#[derive(Default)]\nstruct SynthAgeProbe {}\n\nimpl Object for SynthAgeProbe {\n    const NAME: &str = \"Synth Age Probe\";\n    const GUID: u32 = 0x7E20_0002;\n    const PRICE: u16 = 10;\n}\n\nimpl SynthAgeProbe {\n    #[bhav(id = 4300)]\n    fn child(&mut self) -> bool {\n        return is_child(stack_obj);\n    }\n\n    #[bhav(id = 4301)]\n    fn child_native(&mut self) -> bool {\n        return is_child_native(stack_obj);\n    }\n\n    #[bhav(id = 4302)]\n    fn adult(&mut self) -> bool {\n        return is_adult(stack_obj);\n    }\n\n    #[bhav(id = 4303)]\n    fn adult_native(&mut self) -> bool {\n        return is_adult_native(stack_obj);\n    }\n}\n";
     let table = [
         (0, [true, false, false, true]),
         (1, [true, true, false, false]),
@@ -606,7 +609,7 @@ fn only_the_built_in_std_rel_helpers_skip_the_out_values_init() {
 fn std_rel_try_names_are_judged_in_each_bodys_scope() {
     // An unrelated template of the file: the call is `std::rel`'s for both.
     let src = format!(
-        "use std::rel::try_daily;\n\ntemplate Unrelated {{\n    fn try_daily(v: &mut i16) -> bool {{\n        return *v > 3;\n    }}\n}}\n\n{}",
+        "use std::rel::try_daily;\n\ntrait Unrelated: Object {{\n    fn try_daily(v: &mut i16) -> bool {{\n        return *v > 3;\n    }}\n}}\n\n{}",
         object(
             "",
             &sim_tree(
@@ -628,7 +631,7 @@ fn std_rel_try_names_are_judged_in_each_bodys_scope() {
     .expect("pack.toml");
     std::fs::write(
         dir.join("common/base.antics"),
-        "pub template Base {\n    fn try_daily(v: &mut i16) -> bool {\n        return *v > 3;\n    }\n}\n",
+        "pub trait Base: Object {\n    fn try_daily(v: &mut i16) -> bool {\n        return *v > 3;\n    }\n}\n",
     )
     .expect("template");
     let run = |args: &[&str]| {
@@ -648,7 +651,7 @@ fn std_rel_try_names_are_judged_in_each_bodys_scope() {
     };
     let probe = |body: &str| {
         format!(
-            "use crate::common::base::Base;\nuse std::rel::try_daily;\n\nobject \"Synth Purity\" from Base {{\n    guid: 0x7E20_0001;\n    price: 10;\n    state n: i16 = 0;\n{}\n}}\n",
+            "use crate::common::base::Base;\nuse std::rel::try_daily;\n\nstruct SynthPurity {{\n    n: i16,\n}}\n\nimpl Default for SynthPurity {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthPurity {{\n    const NAME: &str = \"Synth Purity\";\n    const GUID: u32 = 0x7E20_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl Base for SynthPurity {{\n{}\n}}\n",
             sim_tree(body)
         )
     };
@@ -714,13 +717,13 @@ fn a_temp_binding_hides_only_the_bare_name() {
             .map(|(line, _, message)| (line, message))
             .collect::<Vec<_>>(),
         [
-            (8, "`temp[0]` written directly".to_owned()),
-            (9, "`temp[0]` read directly".to_owned()),
+            (23, "`temp[0]` written directly".to_owned()),
+            (24, "`temp[0]` read directly".to_owned()),
         ]
     );
     let param = object(
         "",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, temp: Sim) -> bool {\n        self.n = temp.age;\n        return true;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, temp: &mut Sim) -> bool {\n        self.n = temp.age;\n        return true;\n    }",
     );
     compile_bytes(&param);
     assert!(of_rule(&lint(&param), DIRECT_TEMP_ACCESS).is_empty());

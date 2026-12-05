@@ -3,50 +3,65 @@
 use crate::objects::open_meal_plate::OpenMealPlate;
 use std::math::min;
 
-object "Open Hearth Stove" {
-    guid: 0x7F00_0022;
-    price: 490;
-    category: appliances;
-    description: "A clean-room kitchen range that scales meal nutrition with Cooking skill and spawns an Open Meal Plate.";
-    sprite: Sprite::procedural("stove", #DADEE4, #949CA6, #2E343C);
+struct OpenHearthStove {
+    meals_cooked: i16,
+    occupied: bool,
+}
 
-    const cook_score: i16 = 60;
-    const cook_ticks: i16 = 2;
-    const base_hunger_value: i16 = 30;
-    const skill_divisor: i16 = 20;
-    const max_nutrition: i16 = 95;
-
-    state meals_cooked: i16 = 0;
-    state occupied: bool = false;
-
-    const sizzle: Sound = Sound::preset("sizzle", "open_stove_sizzle");
-
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
-
-    functional cook(cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) -> ObjectId {
-        score: cook_score,
-        guard(&self, sim) => !self.occupied,
-        run(&mut self, sim) {
-            // One cook at a time: the stove is taken until the plate is served or the cook fails.
-            with lock(self.occupied) {
-                play_sound(sizzle);
-                sleep(cook_ticks);
-                // A Sim whose action was cancelled while the pan was on serves nothing: the
-                // fridge gives back the ingredients.
-                if sim.priority == 0 {
-                    return false;
-                }
-
-                let nutrition = min(cooking_skill / skill_divisor + base_hunger_value + prep_bonus, max_nutrition);
-
-                let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_ahead).flags(CreateFlags::IgnoreRoomAndWall).spawn() else {
-                    return false;
-                };
-                plate.nutrition = nutrition;
-                plate.is_full = true;
-                self.meals_cooked += 1;
-                return plate;
-            }
+impl Default for OpenHearthStove {
+    fn default() -> Self {
+        Self {
+            meals_cooked: 0,
+            occupied: false,
         }
+    }
+}
+
+impl Object for OpenHearthStove {
+    const NAME: &str = "Open Hearth Stove";
+    const GUID: u32 = 0x7F00_0022;
+    const PRICE: u16 = 490;
+    const CATEGORY: Category = Category::Appliances;
+    const DESCRIPTION: &str = "A clean-room kitchen range that scales meal nutrition with Cooking skill and spawns an Open Meal Plate.";
+    const SPRITE: Sprite = Sprite::procedural("stove", #DADEE4, #949CA6, #2E343C);
+}
+
+impl OpenHearthStove {
+    const COOK_SCORE: i16 = 60;
+    const COOK_TICKS: i16 = 2;
+    const BASE_HUNGER_VALUE: i16 = 30;
+    const SKILL_DIVISOR: i16 = 20;
+    const MAX_NUTRITION: i16 = 95;
+
+    const SIZZLE: Sound = Sound::preset("sizzle", "open_stove_sizzle");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
+
+    #[functional(cook, score = COOK_SCORE, guard = Self::can_cook)]
+    fn cook(&mut self, sim: &mut Sim, lot: &mut Lot, cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) -> ObjectId {
+        // One cook at a time: the stove is taken until the plate is served or the cook fails.
+        with lock(self.occupied) {
+            play_sound(SIZZLE);
+            sleep(COOK_TICKS);
+            // A Sim whose action was cancelled while the pan was on serves nothing: the
+            // fridge gives back the ingredients.
+            if sim.priority == 0 {
+                return false;
+            }
+
+            let nutrition = min(cooking_skill / SKILL_DIVISOR + BASE_HUNGER_VALUE + prep_bonus, MAX_NUTRITION);
+
+            let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_ahead).flags(CreateFlags::IgnoreRoomAndWall).spawn() else {
+                return false;
+            };
+            plate.nutrition = nutrition;
+            plate.is_full = true;
+            self.meals_cooked += 1;
+            return plate;
+        }
+    }
+
+    fn can_cook(&self, sim: &Sim) -> bool {
+        !self.occupied
     }
 }

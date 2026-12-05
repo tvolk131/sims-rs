@@ -254,6 +254,7 @@ impl Parser {
                         } else {
                             self.parse_call_args()?
                         };
+                        refuse_play_events(span, &field, &args)?;
                         expr = V2Expr::MethodCall {
                             span,
                             receiver: Box::new(expr),
@@ -267,6 +268,7 @@ impl Parser {
                         } else {
                             self.parse_call_args()?
                         };
+                        refuse_play_events(span, &field, &args)?;
                         if field == "has_bit" {
                             let [arg] = args.as_slice() else {
                                 return Err(Error::at(
@@ -343,6 +345,15 @@ impl Parser {
                     self.leave_nesting();
                     let index = index?;
                     self.expect(&TokenKind::RBracket, "']'")?;
+                    // The compile parse marks an argument word named by number inside
+                    // `unsafe { }`, whose wrapper it erases.
+                    if self.erase_unsafe_exprs
+                        && self.unsafe_depth > 0
+                        && let V2Expr::Ident(at, b) = &mut expr
+                        && b == "param"
+                    {
+                        at.column = crate::v2::ast::UNSAFE_PARAM_COLUMN;
+                    }
                     expr = V2Expr::Index {
                         span,
                         base: Box::new(expr),
@@ -541,7 +552,9 @@ impl Parser {
                         }
                         self.bump();
                         self.enter_nesting(tok.span)?;
+                        self.unsafe_depth += 1;
                         let inner = self.parse_expr();
+                        self.unsafe_depth -= 1;
                         self.leave_nesting();
                         let inner = inner?;
                         self.expect(&TokenKind::RBrace, "'}' after unsafe expression")?;
@@ -621,4 +634,22 @@ impl Parser {
         }
         Ok(V2Expr::Array(span, elems))
     }
+}
+
+/// v3.0 retired `X.play_events(|event| { .. })`: refused where it is read, so `fmt`, `lint`
+/// and a `check` that lowers nothing refuse it too, outside the legacy scope
+/// ([`crate::v2::LegacySyntaxGuard`]).
+fn refuse_play_events(span: Span, method: &str, args: &[CallArg]) -> Result<()> {
+    if method != "play_events"
+        || crate::v2::legacy_syntax_allowed()
+        || !args
+            .iter()
+            .any(|a| matches!(a.value, V2Expr::Closure { .. }))
+    {
+        return Ok(());
+    }
+    Err(Error::at(
+        span,
+        "v3.0 retired 'Anim::...play_events(|event| { .. })': loop over the animation's events with 'for event in Anim::...event_param() { .. }' ('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)",
+    ))
 }

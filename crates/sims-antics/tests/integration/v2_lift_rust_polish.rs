@@ -54,8 +54,15 @@ fn lift_both(source: &str) -> [String; 2] {
 
 #[test]
 fn an_else_holding_only_an_if_is_else_if() {
-    let source = r#"object "Fable Polish Gate" {
-    guid: 0x7E00_0170;
+    let source = r#"#[derive(Default)]
+struct FablePolishGate {}
+
+impl Object for FablePolishGate {
+    const NAME: &str = "Fable Polish Gate";
+    const GUID: u32 = 0x7E00_0170;
+}
+
+impl FablePolishGate {
     #[bhav(id = 4300)]
     fn gate(&mut self) {
         if temp[0] == 1 {
@@ -75,7 +82,8 @@ fn an_else_holding_only_an_if_is_else_if() {
             temp[3] = 7;
         }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         // Indentation aside: a behavioral lift keeps the temps in `unsafe { }`.
         let flat: String = lifted.lines().map(str::trim).collect::<Vec<_>>().join("\n");
@@ -89,9 +97,17 @@ fn an_else_holding_only_an_if_is_else_if() {
 
 #[test]
 fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
-    let source = r#"object "Fable Polish Names" {
-    guid: 0x7E00_0171;
-    const chime: Sound = Sound::fwav(0, "fable_chime");
+    let source = r#"#[derive(Default)]
+struct FablePolishNames {}
+
+impl Object for FablePolishNames {
+    const NAME: &str = "Fable Polish Names";
+    const GUID: u32 = 0x7E00_0171;
+}
+
+impl FablePolishNames {
+    const CHIME: Sound = Sound::fwav(0, "fable_chime");
+
     #[bhav(id = 4300, label = "Have A Meal")]
     fn first(&mut self) {
         if self.check_for_food() {
@@ -102,27 +118,33 @@ fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
         self.sleep_tree();
         self.chime_tree();
     }
+
     #[bhav(id = 4301, label = "Check For Food")]
     fn check_for_food(&mut self) -> bool {
         return temp[1] == 2;
     }
+
     #[bhav(id = 4302, label = "Open")]
     fn open_a(&mut self) {
         temp[2] = 1;
     }
+
     #[bhav(id = 4303, label = "Open")]
     fn open_b(&mut self) {
         temp[2] = 2;
     }
+
     #[bhav(id = 4304, label = "Sleep")]
     fn sleep_tree(&mut self) {
         temp[3] = 1;
     }
+
     #[bhav(id = 4305, label = "Fable Chime")]
     fn chime_tree(&mut self) {
-        play_sound(chime, stack_obj);
+        play_sound(CHIME, stack_obj);
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -149,23 +171,31 @@ fn motives_constants_and_imports_take_their_paths() {
     let source = r#"use std::flags::Expansions;
 use std::flags::ObjectFlags;
 
-object "Fable Polish Paths" {
-    guid: 0x7E00_0172;
+#[derive(Default)]
+struct FablePolishPaths {}
+
+impl Object for FablePolishPaths {
+    const NAME: &str = "Fable Polish Paths";
+    const GUID: u32 = 0x7E00_0172;
+}
+
+impl FablePolishPaths {
     #[bcon(id = 4096, label = "Tuning")]
     mod Tuning {
-        const e0: i16 = 5;
-        const e1: i16 = 10;
+        const E0: i16 = 5;
+        const E1: i16 = 10;
     }
+
     #[bhav(id = 4300)]
-    fn feed(&mut self, sim: Sim) {
-        sim.motive[Motive::Hunger] = Tuning::e1;
+    fn feed(&mut self, sim: &mut Sim, world: &World) {
+        sim.motive[Motive::Hunger] = Tuning::E1;
         sim.motive[2] = 1;
         stack_obj.motive[Motive::Comfort] = 3;
-        if inc_lt(&mut sim.motive[Motive::Fun], Tuning::e0) {
+        if inc_lt(&mut sim.motive[Motive::Fun], Tuning::E0) {
             temp[0] = 1;
         }
         raw {
-            temp[1] := Tuning.e0;
+            temp[1] := Tuning.E0;
         }
         if stack_obj.flags.has_bit(ObjectFlags::InUse) {
             temp[2] = 1;
@@ -174,7 +204,8 @@ object "Fable Polish Paths" {
             temp[3] = 1;
         }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -192,8 +223,15 @@ object "Fable Polish Paths" {
 
 #[test]
 fn a_negated_call_drops_its_parentheses() {
-    let source = r#"object "Fable Polish Count" {
-    guid: 0x7E00_0173;
+    let source = r#"#[derive(Default)]
+struct FablePolishCount {}
+
+impl Object for FablePolishCount {
+    const NAME: &str = "Fable Polish Count";
+    const GUID: u32 = 0x7E00_0173;
+}
+
+impl FablePolishCount {
     #[bhav(id = 4300)]
     fn count(&mut self) {
         temp[0] = 0;
@@ -201,7 +239,8 @@ fn a_negated_call_drops_its_parentheses() {
             temp[1] = 1;
         }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         lacks(&lifted, &["!(inc_lt("]);
         has(&lifted, &["!inc_lt(&mut temp[0], 6)"]);
@@ -210,8 +249,15 @@ fn a_negated_call_drops_its_parentheses() {
 
 /// A tree the lift renumbers (its nodes are out of order), so it is proven equivalent rather
 /// than identical; behavioral mode writes its negated test flipped.
-const RENUMBERED: &str = r#"object "Fable Polish Flip" {
-    guid: 0x7E00_0174;
+const RENUMBERED: &str = r#"#[derive(Default)]
+struct FablePolishFlip {}
+
+impl Object for FablePolishFlip {
+    const NAME: &str = "Fable Polish Flip";
+    const GUID: u32 = 0x7E00_0174;
+}
+
+impl FablePolishFlip {
     #[bhav(id = 4300, label = "Pick", locals = 0)]
     fn pick(&mut self) {
         raw {
@@ -223,7 +269,8 @@ const RENUMBERED: &str = r#"object "Fable Polish Flip" {
             expr(temp[1] := 2) -> true: @n1, false: error;
         }
     }
-}"#;
+}
+"#;
 
 #[test]
 fn behavioral_mode_flips_a_negation_only_where_the_tree_stays_proven() {

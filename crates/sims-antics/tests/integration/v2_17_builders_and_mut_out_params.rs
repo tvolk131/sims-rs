@@ -38,8 +38,15 @@ fn rejects_named_call_arguments_everywhere() {
         // User function call with named arg
         r#"
 fn helper(x: i16, y: i16) {}
-object "Named Call Reject 1" {
-    guid: 0x7E00_0401;
+#[derive(Default)]
+struct NamedCallReject1 {}
+
+impl Object for NamedCallReject1 {
+    const NAME: &str = "Named Call Reject 1";
+    const GUID: u32 = 0x7E00_0401;
+}
+
+impl NamedCallReject1 {
     #[bhav(id = 4096)]
     fn main(&mut self) {
         helper(1, y: 2);
@@ -48,39 +55,71 @@ object "Named Call Reject 1" {
 "#,
         // Primitive call with named arg
         r#"
-object "Named Call Reject 2" {
-    guid: 0x7E00_0402;
+#[derive(Default)]
+struct NamedCallReject2 {}
+
+impl Object for NamedCallReject2 {
+    const NAME: &str = "Named Call Reject 2";
+    const GUID: u32 = 0x7E00_0402;
+}
+
+impl NamedCallReject2 {
     #[bhav(id = 4096)]
-    fn main(&mut self, sim: Sim) {
+    fn main(&mut self, sim: &mut Sim) {
         debit_funds(10, category: 5);
     }
 }
 "#,
         // Sound::fwav with named arg
         r#"
-object "Named Call Reject 3" {
-    guid: 0x7E00_0403;
+#[derive(Default)]
+struct NamedCallReject3 {}
+
+impl Object for NamedCallReject3 {
+    const NAME: &str = "Named Call Reject 3";
+    const GUID: u32 = 0x7E00_0403;
+}
+
+impl NamedCallReject3 {
     const chime: Sound = Sound::fwav(1, wav: "bell");
 }
 "#,
         // Sprite::procedural with named arg
         r#"
-object "Named Call Reject 4" {
-    guid: 0x7E00_0404;
-    sprite: Sprite::procedural("chair", primary: #112233, accent: #445566, trim: #778899);
+#[derive(Default)]
+struct NamedCallReject4 {}
+
+impl Object for NamedCallReject4 {
+    const NAME: &str = "Named Call Reject 4";
+    const GUID: u32 = 0x7E00_0404;
+    const SPRITE: Sprite = Sprite::procedural("chair", primary: #112233, accent: #445566, trim: #778899);
 }
 "#,
         // Slot::routing with named arg
         r#"
-object "Named Call Reject 5" {
-    guid: 0x7E00_0405;
+#[derive(Default)]
+struct NamedCallReject5 {}
+
+impl Object for NamedCallReject5 {
+    const NAME: &str = "Named Call Reject 5";
+    const GUID: u32 = 0x7E00_0405;
+}
+
+impl NamedCallReject5 {
     const front: Slot = Slot::routing([0.0, -0.7, 0.0], facing: north);
 }
 "#,
         // Builder constructor with named arg
         r#"
-object "Named Call Reject 6" {
-    guid: 0x7E00_0406;
+#[derive(Default)]
+struct NamedCallReject6 {}
+
+impl Object for NamedCallReject6 {
+    const NAME: &str = "Named Call Reject 6";
+    const GUID: u32 = 0x7E00_0406;
+}
+
+impl NamedCallReject6 {
     #[bhav(id = 4096)]
     fn main(&mut self) {
         Dialog::ok(title: "Hi", message: "There").show();
@@ -100,26 +139,27 @@ object "Named Call Reject 6" {
 
 #[test]
 fn all_nineteen_noun_builders_and_typed_flags_compile() {
-    let src = r#"
-use std::engine::{
-    AnimTable, BudgetCategory, BurnMode, CreateMode, DialogKind, GenericRoutine, InventoryOp,
-    LookMode, NamedTreeMode, RefreshMode, RelColumn, RelFacing, RelLocation, Species,
-};
-use std::flags::{
-    AnimFlags, BurnFlags, CreateFlags, FindBestFlags, FindLocationFlags, GoToRelFlags,
-    RemoveFlags, RouteFlags, SnapFlags, SpecialEffectFlags,
-};
+    let src = r#"use std::engine::{AnimTable, BudgetCategory, BurnMode, CreateMode, DialogKind, GenericRoutine, InventoryOp, LookMode, NamedTreeMode, RefreshMode, RelColumn, RelFacing, RelLocation, Species, };
+use std::flags::{AnimFlags, BurnFlags, CreateFlags, FindBestFlags, FindLocationFlags, GoToRelFlags, RemoveFlags, RouteFlags, SnapFlags, SpecialEffectFlags, };
 
-object "All Builders Showcase" {
-    guid: 0x7E00_0410;
-    sprite: Sprite::procedural("chair", #112233, #445566, #778899);
+#[derive(Default)]
+struct AllBuildersShowcase {}
 
-    const ding: Sound = Sound::fwav(1, "ding");
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(south).sitting();
+impl Object for AllBuildersShowcase {
+    const NAME: &str = "All Builders Showcase";
+    const GUID: u32 = 0x7E00_0410;
+    const SPRITE: Sprite = Sprite::procedural("chair", #112233, #445566, #778899);
+}
+
+impl AllBuildersShowcase {
+    const DING: Sound = Sound::fwav(1, "ding");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(south).sitting();
+
     const OTHER = 0x7E00_0411;
 
     #[bhav(id = 4096)]
-    fn exercise(&mut self, sim: Sim, slot_p: i16) -> bool {
+    fn exercise(&mut self, sim: &mut Sim, lot: &mut Lot, slot_p: i16) -> bool {
         let mut ev: i16 = 0;
         let mut cur: ObjectId = 0;
         let mut rel_val: i16 = 0;
@@ -128,30 +168,27 @@ object "All Builders Showcase" {
         // 1. Anim
         Anim::new(1).table(AnimTable::Object).flags(AnimFlags::Interruptible).events(2).play();
         Anim::new(2).play(&mut ev);
-        Anim::new(3).play_events(|e| {
+        for e in Anim::new(3).event_param() {
             if e == 1 {
-                play_sound(ding);
+                play_sound(DING);
             }
-        });
+        }
         let _ = Anim::new(4).step(&mut ev);
 
         // 2. Route
-        let _ = Route::to(front).flags(RouteFlags::Exact).run();
+        let _ = Route::to(FRONT).flags(RouteFlags::Exact).run();
         let _ = Route::to_global(1).run();
         let _ = Route::to_param(0).run();
 
         // 3. Snap
-        let _ = Snap::to(front).flags(SnapFlags::AskToMove | SnapFlags::CheckWalls).run();
+        let _ = Snap::to(FRONT).flags(SnapFlags::AskToMove | SnapFlags::CheckWalls).run();
         let _ = Snap::to_global(1).run();
         let _ = Snap::to_param(0).run();
         let _ = Snap::into_container().run();
         let _ = Snap::in_front().run();
 
         // 4. GoToRelative
-        let _ = GoToRelative::at(RelLocation::InFront)
-            .facing(RelFacing::SameDirection)
-            .options(GoToRelFlags::Exact)
-            .run();
+        let _ = GoToRelative::at(RelLocation::InFront).facing(RelFacing::SameDirection).options(GoToRelFlags::Exact).run();
         let _ = GoToRelative::in_front().run();
         let _ = GoToRelative::behind().run();
         let _ = GoToRelative::anywhere_near().run();
@@ -176,7 +213,7 @@ object "All Builders Showcase" {
         };
 
         // 8. PlaySound
-        PlaySound::new(ding).on(stack_obj).flags(1).pad(3, 0x01).play();
+        PlaySound::new(DING).on(stack_obj).flags(1).pad(3, 0x01).play();
 
         // 9. SetToNext
         let _ = SetToNext::all().step();
@@ -276,11 +313,17 @@ fn requires_mut_ref_on_all_out_params() {
     ];
     for (stmt, needle) in cases {
         let src = format!(
-            r#"
-object "Mut Out Reject" {{
-    guid: 0x7E00_0420;
+            r#"#[derive(Default)]
+struct MutOutReject {{}}
+
+impl Object for MutOutReject {{
+    const NAME: &str = "Mut Out Reject";
+    const GUID: u32 = 0x7E00_0420;
+}}
+
+impl MutOutReject {{
     #[bhav(id = 4096)]
-    fn main(&mut self, sim: Sim) {{
+    fn main(&mut self, sim: &mut Sim, lot: &Lot) {{
         let mut x: i16 = 0;
         let mut c: ObjectId = 0;
         {stmt}
@@ -300,25 +343,31 @@ object "Mut Out Reject" {{
 
 #[test]
 fn prelude_verbs_match_builder_bytes_including_inside_cancel_on_abort() {
-    let builder_src = r#"
-object "Prelude Parity" {
-    guid: 0x7E00_0430;
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+    let builder_src = r#"#[derive(Default)]
+struct PreludeParity {}
+
+impl Object for PreludeParity {
+    const NAME: &str = "Prelude Parity";
+    const GUID: u32 = 0x7E00_0430;
+}
+
+impl PreludeParity {
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) -> bool {
-        if !Route::to(front).run() {
+    fn act(&mut self, sim: &mut Sim) -> bool {
+        if !Route::to(FRONT).run() {
             return false;
         }
-        if !Snap::to(front).run() {
+        if !Snap::to(FRONT).run() {
             return false;
         }
         Anim::new(3).play();
         for _ in 0..2 cancel_on_abort {
-            if !Route::to(front).run() {
+            if !Route::to(FRONT).run() {
                 break;
             }
-            if !Snap::to(front).run() {
+            if !Snap::to(FRONT).run() {
                 break;
             }
             Anim::new(4).play();
@@ -327,25 +376,31 @@ object "Prelude Parity" {
     }
 }
 "#;
-    let prelude_src = r#"
-object "Prelude Parity" {
-    guid: 0x7E00_0430;
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+    let prelude_src = r#"#[derive(Default)]
+struct PreludeParity {}
+
+impl Object for PreludeParity {
+    const NAME: &str = "Prelude Parity";
+    const GUID: u32 = 0x7E00_0430;
+}
+
+impl PreludeParity {
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) -> bool {
-        if !route_to(front) {
+    fn act(&mut self, sim: &mut Sim) -> bool {
+        if !route_to(FRONT) {
             return false;
         }
-        if !snap(front) {
+        if !snap(FRONT) {
             return false;
         }
         animate(3);
         for _ in 0..2 cancel_on_abort {
-            if !route_to(front) {
+            if !route_to(FRONT) {
                 break;
             }
-            if !snap(front) {
+            if !snap(FRONT) {
                 break;
             }
             animate(4);
@@ -364,16 +419,23 @@ object "Prelude Parity" {
 
 #[test]
 fn prelude_shorthand_lint_and_fix_and_shadowing() {
-    let src = r#"object "Shorthand Lint" {
-    guid: 0x7E00_0431;
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+    let src = r#"#[derive(Default)]
+struct ShorthandLint {}
+
+impl Object for ShorthandLint {
+    const NAME: &str = "Shorthand Lint";
+    const GUID: u32 = 0x7E00_0431;
+}
+
+impl ShorthandLint {
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) -> bool {
-        if !Route::to(front).run() {
+    fn act(&mut self, sim: &mut Sim) -> bool {
+        if !Route::to(FRONT).run() {
             return false;
         }
-        if !Snap::to(front).run() {
+        if !Snap::to(FRONT).run() {
             return false;
         }
         Anim::new(5).play();
@@ -381,8 +443,8 @@ fn prelude_shorthand_lint_and_fix_and_shadowing() {
         let mut ev: i16 = 0;
         Anim::new(6).play(&mut ev);
         Anim::new(7).table(1).play();
-        let _ = Route::to(front).flags(1).run();
-        let _ = Snap::to(front).flags(1).run();
+        let _ = Route::to(FRONT).flags(1).run();
+        let _ = Snap::to(FRONT).flags(1).run();
         temp[0] = ev;
         return true;
     }
@@ -418,11 +480,11 @@ fn prelude_shorthand_lint_and_fix_and_shadowing() {
         .collect();
     let applied = apply_fix_plan_raw(src, &fixes).expect("apply fix ok");
     assert!(
-        applied.source.contains("route_to(front)"),
+        applied.source.contains("route_to(FRONT)"),
         "{}",
         applied.source
     );
-    assert!(applied.source.contains("snap(front)"), "{}", applied.source);
+    assert!(applied.source.contains("snap(FRONT)"), "{}", applied.source);
     assert!(applied.source.contains("animate(5);"), "{}", applied.source);
     assert_eq!(
         compile_ok(&applied.source),
@@ -434,27 +496,36 @@ fn prelude_shorthand_lint_and_fix_and_shadowing() {
     let shadowed = r#"fn animate(x: i16) {
     temp[0] = x;
 }
+
 fn route_to(x: i16) -> bool {
     temp[1] = x;
     true
 }
+
 fn snap(x: i16) -> bool {
     temp[2] = x;
     true
 }
 
-object "Shadowed Prelude" {
-    guid: 0x7E00_0432;
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+#[derive(Default)]
+struct ShadowedPrelude {}
+
+impl Object for ShadowedPrelude {
+    const NAME: &str = "Shadowed Prelude";
+    const GUID: u32 = 0x7E00_0432;
+}
+
+impl ShadowedPrelude {
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096)]
-    fn act(&mut self, sim: Sim) {
+    fn act(&mut self, sim: &mut Sim) {
         animate(1);
         let _ = route_to(2);
         let _ = snap(3);
         Anim::new(4).play();
-        let _ = Route::to(front).run();
-        let _ = Snap::to(front).run();
+        let _ = Route::to(FRONT).run();
+        let _ = Snap::to(FRONT).run();
     }
 }
 "#;
@@ -473,17 +544,23 @@ object "Shadowed Prelude" {
 
 #[test]
 fn lifter_emits_builders_mut_out_params_and_prelude_shorthands() {
-    let src = r#"
-object "Lift Roundtrip Builders" {
-    guid: 0x7E00_0440;
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+    let src = r#"#[derive(Default)]
+struct LiftRoundtripBuilders {}
+
+impl Object for LiftRoundtripBuilders {
+    const NAME: &str = "Lift Roundtrip Builders";
+    const GUID: u32 = 0x7E00_0440;
+}
+
+impl LiftRoundtripBuilders {
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[bhav(id = 4096, locals = 2)]
-    fn act(&mut self, sim: Sim) -> bool {
-        if !route_to(front) {
+    fn act(&mut self, sim: &mut Sim) -> bool {
+        if !route_to(FRONT) {
             return false;
         }
-        if !snap(front) {
+        if !snap(FRONT) {
             return false;
         }
         animate(7);
@@ -540,16 +617,31 @@ fn round1_review_p1_and_p2_regressions() {
     // P1-1a: `distance_to(&mut stack_obj.attr[0], select(other, entry))` snapshots the borrowed
     // stack_obj handle BEFORE `select` moves `stack_obj` to `entry`, so it writes to `other`,
     // never to `entry` (even under `&self`).
-    let src_p1_1a = r#"
-fn select(ret: ObjectId, move_to: ObjectId) -> ObjectId {
+    let src_p1_1a = r#"fn select(ret: ObjectId, move_to: ObjectId) -> ObjectId {
     stack_obj = move_to;
     ret
 }
-object "Dist Alias Probe" {
-    guid: 0x7E00_0451;
-    state n: i16;
+
+struct DistAliasProbe {
+    n: i16,
+}
+
+impl Default for DistAliasProbe {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for DistAliasProbe {
+    const NAME: &str = "Dist Alias Probe";
+    const GUID: u32 = 0x7E00_0451;
+}
+
+impl DistAliasProbe {
     #[bhav(id = 4096)]
-    fn check(&self, sim: Sim) {
+    fn check(&self, sim: &mut Sim) {
         let entry: ObjectId = self;
         let other: ObjectId = sim;
         stack_obj = other;
@@ -571,11 +663,17 @@ object "Dist Alias Probe" {
     // P1-1b: `distance_to(&mut sim.person[temp[0]], stack_obj)` rejects temp-indexed destination
     // because `get_distance_to` overwrites `temp[0]` before the store.
     let err_p1_1b = compile_err(
-        r#"
-object "Dist Temp Index Probe" {
-    guid: 0x7E00_0452;
+        r#"#[derive(Default)]
+struct DistTempIndexProbe {}
+
+impl Object for DistTempIndexProbe {
+    const NAME: &str = "Dist Temp Index Probe";
+    const GUID: u32 = 0x7E00_0452;
+}
+
+impl DistTempIndexProbe {
     #[bhav(id = 4096)]
-    fn check(&mut self, sim: Sim) {
+    fn check(&mut self, sim: &mut Sim) {
         distance_to(&mut sim.person[temp[0]], stack_obj);
     }
 }
@@ -592,11 +690,17 @@ object "Dist Temp Index Probe" {
     // (fail-if-missing) on all Rel forms so getters cannot silently write or alter missing-row
     // behavior.
     let err_rel_write = compile_err(
-        r#"
-object "Rel Flag Write" {
-    guid: 0x7E00_0453;
+        r#"#[derive(Default)]
+struct RelFlagWrite {}
+
+impl Object for RelFlagWrite {
+    const NAME: &str = "Rel Flag Write";
+    const GUID: u32 = 0x7E00_0453;
+}
+
+impl RelFlagWrite {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) {
+    fn probe(&mut self, sim: &mut Sim) {
         let mut score: i16 = 0;
         Rel::from_me().flags(4).get(&mut score);
     }
@@ -608,11 +712,17 @@ object "Rel Flag Write" {
         "expected 0x04 write-bit refusal, got: {err_rel_write}"
     );
     let err_rel_missing = compile_err(
-        r#"
-object "Rel Flag Missing" {
-    guid: 0x7E00_0454;
+        r#"#[derive(Default)]
+struct RelFlagMissing {}
+
+impl Object for RelFlagMissing {
+    const NAME: &str = "Rel Flag Missing";
+    const GUID: u32 = 0x7E00_0454;
+}
+
+impl RelFlagMissing {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) {
+    fn probe(&mut self, sim: &mut Sim) {
         let mut score: i16 = 0;
         Rel::from_me().flags(1).get(&mut score);
     }
@@ -626,13 +736,28 @@ object "Rel Flag Missing" {
 
     // P1-3: `PlaySound::new(ding).on(self).play()` inside positive and negated conditions saves
     // and restores `stack_obj` around `__self_obj` when the Sim tree moves `stack_obj`.
-    let src_p1_3 = r#"
-object "PlaySound Cond Probe" {
-    guid: 0x7E00_0455;
-    state n: i16;
+    let src_p1_3 = r#"struct PlaySoundCondProbe {
+    n: i16,
+}
+
+impl Default for PlaySoundCondProbe {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for PlaySoundCondProbe {
+    const NAME: &str = "PlaySound Cond Probe";
+    const GUID: u32 = 0x7E00_0455;
+}
+
+impl PlaySoundCondProbe {
     const ding: Sound = Sound::preset("ui_click");
+
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) {
+    fn probe(&mut self, sim: &mut Sim, lot: &Lot) {
         SetToNext::all().step();
         if PlaySound::new(ding).on(self).play() {
             self.n = 1;
@@ -658,14 +783,20 @@ object "PlaySound Cond Probe" {
 
     // P1-4: `let _ = Anim::...play_events(|event| { SetToNext::all().step(); });` tracks cursor
     // movement inside the closure body so a following `self.graphic = 1;` writes to `__self_obj`.
-    let src_p1_4 = r#"
-object "Discard Closure Cursor Probe" {
-    guid: 0x7E00_0456;
+    let src_p1_4 = r#"#[derive(Default)]
+struct DiscardClosureCursorProbe {}
+
+impl Object for DiscardClosureCursorProbe {
+    const NAME: &str = "Discard Closure Cursor Probe";
+    const GUID: u32 = 0x7E00_0456;
+}
+
+impl DiscardClosureCursorProbe {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) {
-        let _ = Anim::new(1).table(1).play_events(|event| {
+    fn probe(&mut self, sim: &mut Sim, lot: &Lot) {
+        for event in Anim::new(1).table(1).event_param() {
             SetToNext::all().step();
-        });
+        }
         self.graphic = 1;
     }
 }
@@ -685,11 +816,17 @@ object "Discard Closure Cursor Probe" {
     // P2-1: `Rel::legacy().get(&mut score)` rejects immutable named BHAV parameter `score`, while
     // the same call on `mut score` compiles cleanly.
     let err_p2_1 = compile_err(
-        r#"
-object "Legacy Rel Param Mut" {
-    guid: 0x7E00_0457;
+        r#"#[derive(Default)]
+struct LegacyRelParamMut {}
+
+impl Object for LegacyRelParamMut {
+    const NAME: &str = "Legacy Rel Param Mut";
+    const GUID: u32 = 0x7E00_0457;
+}
+
+impl LegacyRelParamMut {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim, score: i16) {
+    fn probe(&mut self, sim: &mut Sim, score: i16) {
         Rel::from_me().legacy().get(&mut score);
     }
 }
@@ -700,11 +837,17 @@ object "Legacy Rel Param Mut" {
         "expected immutable named param refusal, got: {err_p2_1}"
     );
     compile_ok(
-        r#"
-object "Legacy Rel Explicit Param" {
-    guid: 0x7E00_0458;
+        r#"#[derive(Default)]
+struct LegacyRelExplicitParam {}
+
+impl Object for LegacyRelExplicitParam {
+    const NAME: &str = "Legacy Rel Explicit Param";
+    const GUID: u32 = 0x7E00_0458;
+}
+
+impl LegacyRelExplicitParam {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim, mut score: i16) {
+    fn probe(&mut self, sim: &mut Sim, mut score: i16) {
         Rel::from_me().legacy().get(&mut score);
     }
 }
@@ -713,14 +856,29 @@ object "Legacy Rel Explicit Param" {
 
     // P2-2: A user BHAV named `route_to` shadows `std::prelude::route_to` during specialization
     // too, so argument evaluation order is preserved (arg 0 evaluated before arg 1's `if`).
-    let src_p2_2 = r#"
-object "Shadow Prelude Bhav" {
-    guid: 0x7E00_0459;
-    #[bhav(id = 4100, context = inherit)]
-    fn route_to(a: i16, b: i16) {}
+    let src_p2_2 = r#"#[derive(Default)]
+struct ShadowPreludeBhav {}
+
+impl Object for ShadowPreludeBhav {
+    const NAME: &str = "Shadow Prelude Bhav";
+    const GUID: u32 = 0x7E00_0459;
+}
+
+impl ShadowPreludeBhav {
+    #[bhav(id = 4100)]
+    fn route_to(me: &mut Actor, a: i16, b: i16) {}
+
     #[bhav(id = 4096)]
     fn caller(&mut self) {
-        route_to(1 / temp[0], if stack_obj.attr[2] > 0 { 1 } else { 2 });
+        route_to(
+            me,
+            1 / temp[0],
+            if stack_obj.attr[2] > 0 {
+                1
+            } else {
+                2
+            }
+        );
     }
 }
 "#;
@@ -740,11 +898,17 @@ object "Shadow Prelude Bhav" {
     );
 
     // P2-3: `Rel::get(&mut x)` initializes `x`; `if Rel::try_get(&mut x) {}` does not.
-    let rel_get_src = r#"
-object "Rel Init Get" {
-    guid: 0x7E00_045A;
+    let rel_get_src = r#"#[derive(Default)]
+struct RelInitGet {}
+
+impl Object for RelInitGet {
+    const NAME: &str = "Rel Init Get";
+    const GUID: u32 = 0x7E00_045A;
+}
+
+impl RelInitGet {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) -> bool {
+    fn probe(&mut self, sim: &mut Sim) -> bool {
         let x: i16;
         Rel::from_me().get(&mut x);
         x > 0
@@ -758,11 +922,17 @@ object "Rel Init Get" {
             .any(|d| d.rule == "uninitialized_local_read"),
         "Rel::get(&mut x) always writes x on normal exit: {diags_get:?}"
     );
-    let rel_try_join_src = r#"
-object "Rel Init Try Join" {
-    guid: 0x7E00_045B;
+    let rel_try_join_src = r#"#[derive(Default)]
+struct RelInitTryJoin {}
+
+impl Object for RelInitTryJoin {
+    const NAME: &str = "Rel Init Try Join";
+    const GUID: u32 = 0x7E00_045B;
+}
+
+impl RelInitTryJoin {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) -> bool {
+    fn probe(&mut self, sim: &mut Sim) -> bool {
         let x: i16;
         if Rel::from_me().try_get(&mut x) {}
         x > 0
@@ -780,20 +950,25 @@ object "Rel Init Try Join" {
     // P2-4: Zero-temp behavioral rewrite of `random(&mut temp[0], 5); dst = temp[0];` with a
     // tracked local destination emits `random(&mut dst, 5)` (not removed `random_into`) and
     // compiles + proves equivalent.
-    let src_p2_4 = r#"
-object "ZeroTemp Random Local" {
-    guid: 0x7E00_045C;
-    interaction "Roll" {
-        run(&mut self, sim) {
-            #[slot(0)] let dst: i16 = 0;
-            random(&mut temp[0], 5)?;
-            dst = temp[0];
-            temp[0] = 0;
-            if dst > 2 {
-                return true;
-            }
-            return false;
+    let src_p2_4 = r#"#[derive(Default)]
+struct ZeroTempRandomLocal {}
+
+impl Object for ZeroTempRandomLocal {
+    const NAME: &str = "ZeroTemp Random Local";
+    const GUID: u32 = 0x7E00_045C;
+}
+
+impl ZeroTempRandomLocal {
+    #[interaction("Roll")]
+    fn roll(&mut self, sim: &mut Sim) {
+        #[slot(0)] let dst: i16 = 0;
+        random(&mut temp[0], 5)?;
+        dst = temp[0];
+        temp[0] = 0;
+        if dst > 2 {
+            return true;
         }
+        return false;
     }
 }
 "#;
@@ -827,12 +1002,26 @@ object "ZeroTemp Random Local" {
 
     // P2-5: `Reach::new(0).run()` works both as an `if` condition and as a `bool` binding.
     compile_ok(
-        r#"
-object "Reach Cond Probe" {
-    guid: 0x7E00_045D;
-    state n: i16;
+        r#"struct ReachCondProbe {
+    n: i16,
+}
+
+impl Default for ReachCondProbe {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for ReachCondProbe {
+    const NAME: &str = "Reach Cond Probe";
+    const GUID: u32 = 0x7E00_045D;
+}
+
+impl ReachCondProbe {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) {
+    fn probe(&mut self, sim: &mut Sim) {
         if Reach::new(0).run() {
             self.n = 1;
         }
@@ -852,14 +1041,20 @@ fn round2_review_p1_and_p2_regressions() {
     // rechecks widened cursor facts on a second event iteration.
     // Case A: zero-event clip skips handler -> `stack_obj` still aliases `&self` after loop.
     let err_zero_ev = compile_err(
-        r#"
-object "Anim Zero Event Cursor" {
-    guid: 0x7E00_0460;
+        r#"#[derive(Default)]
+struct AnimZeroEventCursor {}
+
+impl Object for AnimZeroEventCursor {
+    const NAME: &str = "Anim Zero Event Cursor";
+    const GUID: u32 = 0x7E00_0460;
+}
+
+impl AnimZeroEventCursor {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim) {
-        let _ = Anim::new(0).play_events(|_ev| {
+    fn probe(&self, sim: &mut Sim) {
+        for _ev in Anim::new(0).event_param() {
             stack_obj = sim;
-        });
+        }
         stack_obj.attr[0] = 1;
     }
 }
@@ -873,16 +1068,22 @@ object "Anim Zero Event Cursor" {
     // Case B: handler starts with foreign cursor, mutates `stack_obj`, then restores `stack_obj = self`
     // -> second event iteration would mutate `&self`!
     let err_second_ev = compile_err(
-        r#"
-object "Anim Second Event Cursor" {
-    guid: 0x7E00_0461;
+        r#"#[derive(Default)]
+struct AnimSecondEventCursor {}
+
+impl Object for AnimSecondEventCursor {
+    const NAME: &str = "Anim Second Event Cursor";
+    const GUID: u32 = 0x7E00_0461;
+}
+
+impl AnimSecondEventCursor {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim) {
+    fn probe(&self, sim: &mut Sim) {
         stack_obj = sim;
-        Anim::new(1).events(2).play_events(|_ev| {
+        for _ev in Anim::new(1).events(2).event_param() {
             stack_obj.attr[0] = 1;
             stack_obj = self;
-        });
+        }
     }
 }
 "#,
@@ -895,7 +1096,7 @@ object "Anim Second Event Cursor" {
     // R2-P2-1: Relationship initialization analysis across short-circuit `&&`/`||` and stored flags.
     let lint_has_uninit = |body: &str| {
         let src = format!(
-            "object \"Rel Init Probe\" {{\n    guid: 0x7E00_0462;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
+            "#[derive(Default)]\nstruct RelInitProbe {{}}\n\nimpl Object for RelInitProbe {{\n    const NAME: &str = \"Rel Init Probe\";\n    const GUID: u32 = 0x7E00_0462;\n}}\n\nimpl RelInitProbe {{\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "rel_init.antics")
             .expect("lint ok")
@@ -955,7 +1156,7 @@ object "Anim Second Event Cursor" {
     // R2-P2-2: Animation event writes and closure bodies are conditional.
     assert!(
         lint_has_uninit(
-            "        let x: i16;\n        let _ = Anim::new(0).play_events(|_ev| {\n            x = 1;\n        });\n        x > 0"
+            "        let x: i16;\n        for _ev in Anim::new(0).event_param() {\n            x = 1;\n        }\n        x > 0"
         ),
         "play_events closure write must not suppress uninitialized_local_read"
     );
@@ -981,30 +1182,38 @@ object "Anim Second Event Cursor" {
     // R2-P2-3: Receiver-taking `#[bhav]` methods named `route_to`/`animate`/`snap` leave bare
     // `std::prelude` calls reachable while `self.<method>(...)` still calls the BHAV.
     let air_r2_p2_3 = lower_air(
-        r#"
-object "Method Prelude Coexist" {
-    guid: 0x7E00_0463;
+        r#"#[derive(Default)]
+struct MethodPreludeCoexist {}
+
+impl Object for MethodPreludeCoexist {
+    const NAME: &str = "Method Prelude Coexist";
+    const GUID: u32 = 0x7E00_0463;
+}
+
+impl MethodPreludeCoexist {
     #[bhav(id = 4096)]
-    fn route_to(&self, sim: Sim) -> bool {
+    fn route_to(&self, sim: &mut Sim) -> bool {
         true
     }
+
     #[bhav(id = 4097)]
-    fn animate(&self, sim: Sim) -> bool {
+    fn animate(&self, sim: &mut Sim) -> bool {
         true
     }
+
     #[bhav(id = 4098)]
-    fn snap(&self, sim: Sim) -> bool {
+    fn snap(&self, sim: &mut Sim) -> bool {
         true
     }
-    interaction "Use Both" {
-        run(&mut self, sim) {
-            route_to(0)?;
-            animate(1);
-            snap(0)?;
-            let _ = self.route_to(sim);
-            let _ = self.animate(sim);
-            let _ = self.snap(sim);
-        }
+
+    #[interaction("Use Both")]
+    fn use_both(&mut self, sim: &mut Sim) {
+        route_to(0)?;
+        animate(1);
+        snap(0)?;
+        let _ = self.route_to(sim);
+        let _ = self.animate(sim);
+        let _ = self.snap(sim);
     }
 }
 "#,
@@ -1030,12 +1239,26 @@ object "Method Prelude Coexist" {
 
     // R2-P2-4: Two-argument `random(&mut x, n)` works in bool value position.
     let air_r2_p2_4 = lower_air(
-        r#"
-object "Random Two Arg Value" {
-    guid: 0x7E00_0464;
-    state n: i16;
+        r#"struct RandomTwoArgValue {
+    n: i16,
+}
+
+impl Default for RandomTwoArgValue {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for RandomTwoArgValue {
+    const NAME: &str = "Random Two Arg Value";
+    const GUID: u32 = 0x7E00_0464;
+}
+
+impl RandomTwoArgValue {
     #[bhav(id = 4096)]
-    fn probe(&mut self, sim: Sim) {
+    fn probe(&mut self, sim: &mut Sim) {
         let x: i16 = 0;
         let ok: bool = random(&mut x, 5);
         if ok {
@@ -1053,11 +1276,17 @@ object "Random Two Arg Value" {
     // R2-P2-5: `Rel::legacy()` rejects `.local(...)`, while `Rel::between(stack_obj, who).legacy()`
     // still compiles.
     let err_legacy_local = compile_err(
-        r#"
-object "Legacy Rel Local Reject" {
-    guid: 0x7E00_0465;
+        r#"#[derive(Default)]
+struct LegacyRelLocalReject {}
+
+impl Object for LegacyRelLocalReject {
+    const NAME: &str = "Legacy Rel Local Reject";
+    const GUID: u32 = 0x7E00_0465;
+}
+
+impl LegacyRelLocalReject {
     #[bhav(id = 4096, args = 1)]
-    fn probe(&mut self, sim: Sim, mut out: i16) {
+    fn probe(&mut self, sim: &mut Sim, mut out: i16) {
         Rel::from_me().local(unknown_var).legacy().get(&mut out);
     }
 }
@@ -1068,11 +1297,17 @@ object "Legacy Rel Local Reject" {
         "expected Rel::legacy() to reject .local(): {err_legacy_local}"
     );
     compile_ok(
-        r#"
-object "Legacy Rel Between Ok" {
-    guid: 0x7E00_0466;
+        r#"#[derive(Default)]
+struct LegacyRelBetweenOk {}
+
+impl Object for LegacyRelBetweenOk {
+    const NAME: &str = "Legacy Rel Between Ok";
+    const GUID: u32 = 0x7E00_0466;
+}
+
+impl LegacyRelBetweenOk {
     #[bhav(id = 4096, args = 2)]
-    fn probe(&mut self, sim: Sim, who: i16, mut out: i16) {
+    fn probe(&mut self, sim: &mut Sim, who: i16, mut out: i16) {
         Rel::between(stack_obj, who).legacy().get(&mut out);
     }
 }
@@ -1085,19 +1320,25 @@ fn round3_review_p1_and_p2_regressions() {
     // R3-P1: Animation handler `break` and `continue` propagate cursor facts past later
     // `stack_obj = sim;` reassignments (both after loop exit and on the next event iteration).
     let err_break = compile_err(
-        r#"
-object "Anim Break Cursor" {
-    guid: 0x7E00_0470;
+        r#"#[derive(Default)]
+struct AnimBreakCursor {}
+
+impl Object for AnimBreakCursor {
+    const NAME: &str = "Anim Break Cursor";
+    const GUID: u32 = 0x7E00_0470;
+}
+
+impl AnimBreakCursor {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool) {
+    fn probe(&self, sim: &mut Sim, cond: bool) {
         stack_obj = sim;
-        Anim::new(1).events(2).play_events(|_ev| {
+        for _ev in Anim::new(1).events(2).event_param() {
             if cond {
                 stack_obj = self;
                 break;
             }
             stack_obj = sim;
-        });
+        }
         stack_obj.attr[0] = 1;
     }
 }
@@ -1109,20 +1350,26 @@ object "Anim Break Cursor" {
     );
 
     let err_continue = compile_err(
-        r#"
-object "Anim Continue Cursor" {
-    guid: 0x7E00_0471;
+        r#"#[derive(Default)]
+struct AnimContinueCursor {}
+
+impl Object for AnimContinueCursor {
+    const NAME: &str = "Anim Continue Cursor";
+    const GUID: u32 = 0x7E00_0471;
+}
+
+impl AnimContinueCursor {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool) {
+    fn probe(&self, sim: &mut Sim, cond: bool) {
         stack_obj = sim;
-        Anim::new(1).events(2).play_events(|_ev| {
+        for _ev in Anim::new(1).events(2).event_param() {
             stack_obj.attr[0] = 1;
             if cond {
                 stack_obj = self;
                 continue;
             }
             stack_obj = sim;
-        });
+        }
     }
 }
 "#,
@@ -1135,7 +1382,7 @@ object "Anim Continue Cursor" {
     // R3-P2-1, R3-P2-2, R3-P2-3: Lint definite-init regressions.
     let lint_has_uninit = |extra: &str, body: &str| {
         let src = format!(
-            "{extra}\nobject \"R3 Lint Probe\" {{\n    guid: 0x7E00_0472;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
+            "{extra}\n#[derive(Default)]\nstruct R3LintProbe {{}}\n\nimpl Object for R3LintProbe {{\n    const NAME: &str = \"R3 Lint Probe\";\n    const GUID: u32 = 0x7E00_0472;\n}}\n\nimpl R3LintProbe {{\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "r3_lint.antics")
             .expect("lint ok")
@@ -1156,7 +1403,7 @@ object "Anim Continue Cursor" {
     assert!(
         lint_has_uninit(
             "",
-            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        Anim::new(1).events(2).play_events(|_ev| {\n            if ok {\n                sim.person[1] = x;\n            }\n            ok = true;\n        });\n        false"
+            "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        for _ev in Anim::new(1).events(2).event_param() {\n            if ok {\n                sim.person[1] = x;\n            }\n            ok = true;\n        }\n        false"
         ),
         "mutating ok inside play_events closure must invalidate ok across iterations"
     );
@@ -1188,6 +1435,9 @@ object "Anim Continue Cursor" {
         ),
         "reading x after Anim::play(&mut x) must warn"
     );
+    // The two-argument handler has no v3.0 spelling; the lift's lints read it in the legacy
+    // scope.
+    let legacy = sims_antics::v2::legacy_syntax_scope();
     assert!(
         lint_has_uninit(
             "",
@@ -1195,6 +1445,7 @@ object "Anim Continue Cursor" {
         ),
         "reading x after Anim::play_events(&mut x, ..) must warn"
     );
+    drop(legacy);
 }
 
 #[test]
@@ -1202,18 +1453,24 @@ fn round4_review_p1_p2_and_p3_regressions() {
     // R4-P1-1: Discarded jumps (`if false { stack_obj = self; break/continue; }`) do not leak
     // cursor facts into enclosing anim handlers, labelled blocks, or `while` loops.
     compile_ok(
-        r#"
-object "Discarded Jumps Clean" {
-    guid: 0x7E00_0475;
+        r#"#[derive(Default)]
+struct DiscardedJumpsClean {}
+
+impl Object for DiscardedJumpsClean {
+    const NAME: &str = "Discarded Jumps Clean";
+    const GUID: u32 = 0x7E00_0475;
+}
+
+impl DiscardedJumpsClean {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool) {
+    fn probe(&self, sim: &mut Sim, cond: bool) {
         stack_obj = sim;
-        Anim::new(1).events(2).play_events(|_ev| {
+        for _ev in Anim::new(1).events(2).event_param() {
             if false {
                 stack_obj = self;
                 break;
             }
-        });
+        }
         stack_obj.attr[0] = 1;
         'b: {
             if false {
@@ -1238,11 +1495,17 @@ object "Discarded Jumps Clean" {
 
     // R4-P1-2: Range loops propagate live `break` and `continue` cursor facts.
     let err_range_break = compile_err(
-        r#"
-object "Range Break Cursor" {
-    guid: 0x7E00_0476;
+        r#"#[derive(Default)]
+struct RangeBreakCursor {}
+
+impl Object for RangeBreakCursor {
+    const NAME: &str = "Range Break Cursor";
+    const GUID: u32 = 0x7E00_0476;
+}
+
+impl RangeBreakCursor {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool) {
+    fn probe(&self, sim: &mut Sim, cond: bool) {
         stack_obj = sim;
         for _i in 0..3 {
             if cond {
@@ -1262,11 +1525,17 @@ object "Range Break Cursor" {
     );
 
     let err_range_continue = compile_err(
-        r#"
-object "Range Continue Cursor" {
-    guid: 0x7E00_0477;
+        r#"#[derive(Default)]
+struct RangeContinueCursor {}
+
+impl Object for RangeContinueCursor {
+    const NAME: &str = "Range Continue Cursor";
+    const GUID: u32 = 0x7E00_0477;
+}
+
+impl RangeContinueCursor {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool) {
+    fn probe(&self, sim: &mut Sim, cond: bool) {
         stack_obj = sim;
         for _i in 0..3 {
             stack_obj.attr[0] = 1;
@@ -1287,7 +1556,7 @@ object "Range Continue Cursor" {
 
     let lint_has_uninit = |extra: &str, body: &str| {
         let src = format!(
-            "{extra}\nobject \"R4 Lint Probe\" {{\n    guid: 0x7E00_0478;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+            "{extra}\n#[derive(Default)]\nstruct R4LintProbe {{}}\n\nimpl Object for R4LintProbe {{\n    const NAME: &str = \"R4 Lint Probe\";\n    const GUID: u32 = 0x7E00_0478;\n}}\n\nimpl R4LintProbe {{\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "r4_lint.antics")
             .expect("lint ok")
@@ -1382,11 +1651,17 @@ fn round5_review_p1_and_p2_regressions() {
     // R5-P1-1: Loop recheck preserves live jumps to nested labelled blocks created inside the
     // recheck while still isolating enclosing scopes during `if false`.
     let err_nested_break = compile_err(
-        r#"
-object "Recheck Nested Label Break" {
-    guid: 0x7E00_0480;
+        r#"#[derive(Default)]
+struct RecheckNestedLabelBreak {}
+
+impl Object for RecheckNestedLabelBreak {
+    const NAME: &str = "Recheck Nested Label Break";
+    const GUID: u32 = 0x7E00_0480;
+}
+
+impl RecheckNestedLabelBreak {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool, flag: bool) {
+    fn probe(&self, sim: &mut Sim, cond: bool, flag: bool) {
         stack_obj = sim;
         while cond {
             'inner: {
@@ -1414,11 +1689,17 @@ object "Recheck Nested Label Break" {
     // R5-P1-2: `for ... else` separates exhaustion (`else`) cursor state from `break` cursor state.
     // Case A: `break` carrying `stack_obj = self` does NOT poison `else` (which only runs on exhaustion).
     compile_ok(
-        r#"
-object "ForElse Break Safe Else" {
-    guid: 0x7E00_0481;
+        r#"#[derive(Default)]
+struct ForElseBreakSafeElse {}
+
+impl Object for ForElseBreakSafeElse {
+    const NAME: &str = "ForElse Break Safe Else";
+    const GUID: u32 = 0x7E00_0481;
+}
+
+impl ForElseBreakSafeElse {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool) {
         stack_obj = sim;
         for _o in lot.objects() {
             if cond {
@@ -1434,11 +1715,17 @@ object "ForElse Break Safe Else" {
     );
     // Case B: `stack_obj = sim;` in `else` does NOT erase a `break` carrying `stack_obj = self`.
     let err_forelse_after = compile_err(
-        r#"
-object "ForElse Break Unsafe After" {
-    guid: 0x7E00_0482;
+        r#"#[derive(Default)]
+struct ForElseBreakUnsafeAfter {}
+
+impl Object for ForElseBreakUnsafeAfter {
+    const NAME: &str = "ForElse Break Unsafe After";
+    const GUID: u32 = 0x7E00_0482;
+}
+
+impl ForElseBreakUnsafeAfter {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: Sim, cond: bool) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool) {
         stack_obj = sim;
         for _o in lot.objects() {
             if cond {
@@ -1460,7 +1747,7 @@ object "ForElse Break Unsafe After" {
 
     let lint_has_uninit = |extra: &str, body: &str| {
         let src = format!(
-            "{extra}\nobject \"R5 Lint Probe\" {{\n    guid: 0x7E00_0483;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+            "{extra}\n#[derive(Default)]\nstruct R5LintProbe {{}}\n\nimpl Object for R5LintProbe {{\n    const NAME: &str = \"R5 Lint Probe\";\n    const GUID: u32 = 0x7E00_0483;\n}}\n\nimpl R5LintProbe {{\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "r5_lint.antics")
             .expect("lint ok")
@@ -1568,13 +1855,27 @@ object "ForElse Break Unsafe After" {
 fn round6_review_p1_and_p2_regressions() {
     // R6-P1a: `for ... else` second-iteration `break` carrying `stack_obj = self` must still be
     // rejected after a diverging `else` on `&self`.
-    let for_second_iter_break = r#"
-object "Synth R6 For Second Iter Break" {
-    guid: 0x7E17_0060;
-    price: 1;
-    state v: i16;
+    let for_second_iter_break = r#"struct SynthR6ForSecondIterBreak {
+    v: i16,
+}
+
+impl Default for SynthR6ForSecondIterBreak {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR6ForSecondIterBreak {
+    const NAME: &str = "Synth R6 For Second Iter Break";
+    const GUID: u32 = 0x7E17_0060;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR6ForSecondIterBreak {
     #[bhav]
-    fn probe(&self, sim: Sim) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         let again = false;
@@ -1599,13 +1900,27 @@ object "Synth R6 For Second Iter Break" {
 
     // R6-P1b: Second-iteration `break 'outer` inside a loop recheck must propagate its widened
     // `stack_obj = self` cursor fact to `'outer`.
-    let outer_second_iter_break = r#"
-object "Synth R6 Outer Second Iter Break" {
-    guid: 0x7E17_0061;
-    price: 1;
-    state v: i16;
+    let outer_second_iter_break = r#"struct SynthR6OuterSecondIterBreak {
+    v: i16,
+}
+
+impl Default for SynthR6OuterSecondIterBreak {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR6OuterSecondIterBreak {
+    const NAME: &str = "Synth R6 Outer Second Iter Break";
+    const GUID: u32 = 0x7E17_0061;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR6OuterSecondIterBreak {
     #[bhav]
-    fn probe(&self, sim: Sim) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         let again = false;
@@ -1631,13 +1946,27 @@ object "Synth R6 Outer Second Iter Break" {
 
     // R6-P1c: Exhaustive `match` whose arms all `break` leaves the `for` body, so its dead
     // post-match state does not leak into `else`.
-    let match_all_break_else_safe = r#"
-object "Synth R6 Match Break Else Safe" {
-    guid: 0x7E17_0062;
-    price: 1;
-    state v: i16;
+    let match_all_break_else_safe = r#"struct SynthR6MatchBreakElseSafe {
+    v: i16,
+}
+
+impl Default for SynthR6MatchBreakElseSafe {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR6MatchBreakElseSafe {
+    const NAME: &str = "Synth R6 Match Break Else Safe";
+    const GUID: u32 = 0x7E17_0062;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR6MatchBreakElseSafe {
     #[bhav]
-    fn probe(&self, sim: Sim, tag: i16) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, tag: i16) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         for _o in lot.objects() {
@@ -1661,7 +1990,7 @@ object "Synth R6 Match Break Else Safe" {
 
     let lint_has_uninit = |extra: &str, body: &str| -> bool {
         let src = format!(
-            "object \"Synth R6 Lint\" {{\n    guid: 0x7E17_0063;\n    price: 1;\n    state v: i16;\n{extra}\n    #[bhav]\n    fn probe(&mut self, sim: Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+            "struct SynthR6Lint {{\n    v: i16,\n}}\n\nimpl Default for SynthR6Lint {{\n    fn default() -> Self {{\n        Self {{\n            v: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthR6Lint {{\n    const NAME: &str = \"Synth R6 Lint\";\n    const GUID: u32 = 0x7E17_0063;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthR6Lint {{\n{extra}\n\n    #[bhav]\n    fn probe(&mut self, sim: &mut Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "r6_lint.antics")
             .expect("lint ok")
@@ -1712,13 +2041,27 @@ object "Synth R6 Match Break Else Safe" {
 fn round7_review_p1_and_p2_regressions() {
     // R7-P1-1: `while` condition evaluating `SetToNext::all().step(&mut stack_obj)` carries its
     // cursor state onto the false-exit path even when the loop body always returns.
-    let while_cond_exit = r#"
-object "Synth R7 While Cond Exit" {
-    guid: 0x7E17_0070;
-    price: 1;
-    state v: i16;
+    let while_cond_exit = r#"struct SynthR7WhileCondExit {
+    v: i16,
+}
+
+impl Default for SynthR7WhileCondExit {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR7WhileCondExit {
+    const NAME: &str = "Synth R7 While Cond Exit";
+    const GUID: u32 = 0x7E17_0070;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR7WhileCondExit {
     #[bhav]
-    fn probe(&self, sim: Sim, ready: bool) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, ready: bool) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         while ready && !SetToNext::all().step(&mut stack_obj) {
@@ -1736,13 +2079,27 @@ object "Synth R7 While Cond Exit" {
 
     // R7-P1-2a: Nested loop recheck inside a live outer loop recheck must run and propagate
     // `break 'outer` cursor state out of `'outer`.
-    let nested_loop_recheck = r#"
-object "Synth R7 Nested Loop Recheck" {
-    guid: 0x7E17_0071;
-    price: 1;
-    state v: i16;
+    let nested_loop_recheck = r#"struct SynthR7NestedLoopRecheck {
+    v: i16,
+}
+
+impl Default for SynthR7NestedLoopRecheck {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR7NestedLoopRecheck {
+    const NAME: &str = "Synth R7 Nested Loop Recheck";
+    const GUID: u32 = 0x7E17_0071;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR7NestedLoopRecheck {
     #[bhav]
-    fn probe(&self, sim: Sim) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         'outer: {
@@ -1773,13 +2130,27 @@ object "Synth R7 Nested Loop Recheck" {
 
     // R7-P1-2b: Pre-existing local widened to self-alias during a live loop recheck must retain
     // its self-alias fact after the loop.
-    let outer_local_alias_recheck = r#"
-object "Synth R7 Outer Local Alias Recheck" {
-    guid: 0x7E17_0072;
-    price: 1;
-    state v: i16;
+    let outer_local_alias_recheck = r#"struct SynthR7OuterLocalAliasRecheck {
+    v: i16,
+}
+
+impl Default for SynthR7OuterLocalAliasRecheck {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR7OuterLocalAliasRecheck {
+    const NAME: &str = "Synth R7 Outer Local Alias Recheck";
+    const GUID: u32 = 0x7E17_0072;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR7OuterLocalAliasRecheck {
     #[bhav]
-    fn probe(&self, sim: Sim) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         let saved = sim;
@@ -1800,13 +2171,27 @@ object "Synth R7 Outer Local Alias Recheck" {
 
     // R7-P2-2: Exhaustive full `i16` range match (`-32768..=32767`) whose arms all `break`
     // leaves the `for` body and does not poison `else`.
-    let full_i16_range_match_else_safe = r#"
-object "Synth R7 Full I16 Match Else" {
-    guid: 0x7E17_0073;
-    price: 1;
-    state v: i16;
+    let full_i16_range_match_else_safe = r#"struct SynthR7FullI16MatchElse {
+    v: i16,
+}
+
+impl Default for SynthR7FullI16MatchElse {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR7FullI16MatchElse {
+    const NAME: &str = "Synth R7 Full I16 Match Else";
+    const GUID: u32 = 0x7E17_0073;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR7FullI16MatchElse {
     #[bhav]
-    fn probe(&self, sim: Sim, tag: i16) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, tag: i16) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         for _o in lot.objects() {
@@ -1827,13 +2212,27 @@ object "Synth R7 Full I16 Match Else" {
     // R7-P2-1: Unconditional deferred write covers `break` in `for ... else` (so reading `x`
     // after the loop is initialized), while an uninitialized deferred read before a deferred
     // write is NOT masked by the later write (hard definite-init soundness).
-    let defer_write_covers_break = r#"
-object "Synth R7 Defer Write Covers Break" {
-    guid: 0x7E17_0074;
-    price: 1;
-    state v: i16;
+    let defer_write_covers_break = r#"struct SynthR7DeferWriteCoversBreak {
+    v: i16,
+}
+
+impl Default for SynthR7DeferWriteCoversBreak {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR7DeferWriteCoversBreak {
+    const NAME: &str = "Synth R7 Defer Write Covers Break";
+    const GUID: u32 = 0x7E17_0074;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR7DeferWriteCoversBreak {
     #[bhav]
-    fn probe(&mut self, sim: Sim, ready: bool) -> bool {
+    fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
         for _o in lot.objects() {
             defer {
@@ -1860,13 +2259,27 @@ object "Synth R7 Defer Write Covers Break" {
         "deferred unconditional write must cover break: {diags:?}"
     );
 
-    let defer_read_before_write = r#"
-object "Synth R7 Defer Read Before Write" {
-    guid: 0x7E17_0075;
-    price: 1;
-    state v: i16;
+    let defer_read_before_write = r#"struct SynthR7DeferReadBeforeWrite {
+    v: i16,
+}
+
+impl Default for SynthR7DeferReadBeforeWrite {
+    fn default() -> Self {
+        Self {
+            v: 0,
+        }
+    }
+}
+
+impl Object for SynthR7DeferReadBeforeWrite {
+    const NAME: &str = "Synth R7 Defer Read Before Write";
+    const GUID: u32 = 0x7E17_0075;
+    const PRICE: u16 = 1;
+}
+
+impl SynthR7DeferReadBeforeWrite {
     #[bhav]
-    fn probe(&mut self, sim: Sim, ready: bool) -> bool {
+    fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
         for _o in lot.objects() {
             defer {

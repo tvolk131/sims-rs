@@ -145,9 +145,17 @@ fn lift_v2_batch_matches_single_file_for_loose_iff_and_far_member() {
     };
     let obj_a = compile_v2(
         "a.antics",
-        r#"object "BatchLampA" {
-    guid: 0x0010_0101;
-    #[slot(0)] state lit: i16;
+        r#"#[derive(Default)]
+struct BatchLampA {
+    lit: i16,
+}
+
+impl Object for BatchLampA {
+    const NAME: &str = "BatchLampA";
+    const GUID: u32 = 0x0010_0101;
+}
+
+impl BatchLampA {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn toggle(&mut self) {
         self.lit = 1;
@@ -158,9 +166,17 @@ fn lift_v2_batch_matches_single_file_for_loose_iff_and_far_member() {
     );
     let obj_b = compile_v2(
         "b.antics",
-        r#"object "BatchLampB" {
-    guid: 0x0010_0102;
-    #[slot(0)] state lit: i16;
+        r#"#[derive(Default)]
+struct BatchLampB {
+    lit: i16,
+}
+
+impl Object for BatchLampB {
+    const NAME: &str = "BatchLampB";
+    const GUID: u32 = 0x0010_0102;
+}
+
+impl BatchLampB {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn toggle(&mut self) {
         self.lit = 2;
@@ -347,19 +363,37 @@ fn lift_v2_batch_rejects_output_overwriting_input_and_case_alias_duplicates() {
     let dir = TestTempDir::new("lift-v2-batch-collisions");
     let obj_a = test_compile_v2(
         "a.antics",
-        r#"object "BatchCollideA" {
-    guid: 0x0012_4001;
+        r#"#[derive(Default)]
+struct BatchCollideA {}
+
+impl Object for BatchCollideA {
+    const NAME: &str = "BatchCollideA";
+    const GUID: u32 = 0x0012_4001;
+}
+
+impl BatchCollideA {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
-    fn act(&mut self) { return; }
+    fn act(&mut self) {
+        return;
+    }
 }
 "#,
     );
     let obj_b = test_compile_v2(
         "b.antics",
-        r#"object "BatchCollideB" {
-    guid: 0x0012_4002;
+        r#"#[derive(Default)]
+struct BatchCollideB {}
+
+impl Object for BatchCollideB {
+    const NAME: &str = "BatchCollideB";
+    const GUID: u32 = 0x0012_4002;
+}
+
+impl BatchCollideB {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
-    fn act(&mut self) { return; }
+    fn act(&mut self) {
+        return;
+    }
 }
 "#,
     );

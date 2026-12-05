@@ -16,7 +16,9 @@ const PAIR: &str = r#"
 "#;
 
 fn object(items: &str) -> String {
-    format!("object \"Vellum Gauge\" {{ guid: 0x7E38_0201; state word: i16 = 0; {items} }}")
+    format!(
+        "#[derive(Default)] struct VellumGauge {{ word: i16 }} impl Object for VellumGauge {{ const NAME: &str = \"Vellum Gauge\"; const GUID: u32 = 0x7E38_0201; }} impl VellumGauge {{ {items} }}"
+    )
 }
 
 fn caller(body: &str) -> String {
@@ -266,23 +268,25 @@ fn behavioral_lift_adopts_a_verified_tuple() {
 fn tuple_method_can_restore_an_explicit_cursor() {
     let src = object(
         r#"
-        #[bhav(id = 4301)]
-        #[ret(temp = [2, 5])]
-        fn pair(&self, actor: Sim) -> Option<(i16, i16)> {
-            if actor.age as i16 == 0 { return None; }
-            return Some((actor.age as i16, 15));
+    #[bhav(id = 4301)]
+    #[ret(temp = [2, 5])]
+    fn pair(&self, actor: &mut Sim) -> Option<(i16, i16)> {
+        if actor.age as i16 == 0 {
+            return None;
         }
-        #[bhav(id = 4300)]
-        fn probe(&mut self, actor: Sim) -> bool {
-            let _ = SetToNext::all().step();
-            if let Some((a, b)) = self.pair(actor) {
-                stack_obj.attr[0] = a + b;
-            } else {
-                stack_obj.attr[0] = 0;
-            }
-            return true;
+        return Some((actor.age as i16, 15));
+    }
+
+    #[bhav(id = 4300)]
+    fn probe(&mut self, actor: &mut Sim, lot: &Lot) -> bool {
+        let _ = SetToNext::all().step();
+        if let Some((a, b)) = self.pair(actor) {
+            stack_obj.attr[0] = a + b;
+        } else {
+            stack_obj.attr[0] = 0;
         }
-        "#,
+        return true;
+    }"#,
     );
     let lowered = air(&src);
     assert!(lowered.contains("__pre_stack_obj_"), "{lowered}");

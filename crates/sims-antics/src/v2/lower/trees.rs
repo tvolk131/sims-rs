@@ -22,7 +22,7 @@ pub(super) fn emit_standalone_tree(
         *env.dialog_strings.borrow_mut() = strings;
         let context_error = || {
             format!(
-                "'context = inherit' fn '{}' depends on the caller's context (use explicit 'me' cells or 'stack_obj')",
+                "fn '{}', which takes 'me', depends on the caller's context (use explicit 'me' cells or 'stack_obj')",
                 t.decl.ident
             )
         };

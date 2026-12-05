@@ -28,7 +28,7 @@ fn compile_err(src: &str) -> String {
 /// An object with `members` in it.
 fn object(members: &str) -> String {
     format!(
-        "object \"Synth Loops\" {{\n    guid: 0x7E25_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+        "struct SynthLoops {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthLoops {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLoops {{\n    const NAME: &str = \"Synth Loops\";\n    const GUID: u32 = 0x7E25_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLoops {{\n{members}\n}}\n"
     )
 }
 
@@ -401,7 +401,7 @@ fn the_lift_writes_range_loops() {
 fn a_draw_into_a_saved_self_local_forgets_it_held_self() {
     let with = |write: &str| {
         object(&format!(
-            "    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: Sim) {{\n        self.m = 1;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: Sim) {{\n        let mut x: i16 = self;\n        {write}\n        stack_obj = x;\n        self.callee(actor);\n    }}"
+            "    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: &mut Sim) {{\n        self.m = 1;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {{\n        let mut x: i16 = self;\n        {write}\n        stack_obj = x;\n        self.callee(actor);\n    }}"
         ))
     };
     compile_bytes(&with("x = self;"));
@@ -476,7 +476,7 @@ fn the_lift_folds_the_let_a_counter_leaves_alone() {
 fn the_lint_leaves_a_temp_counter_a_defer_jump_or_closure_sees() {
     let sim_tree = |body: &str| {
         object(&format!(
-            "    #[bhav(id = 4300)]\n    fn work(&mut self, actor: Sim) {{\n{body}    }}"
+            "    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {{\n{body}    }}"
         ))
     };
     let counted = |inner: &str| {
@@ -485,23 +485,30 @@ fn the_lint_leaves_a_temp_counter_a_defer_jump_or_closure_sees() {
         )
     };
     let plain = counted("            self.n += temp[2];\n");
+    // The event closure (`.play_events(|i| { .. })`) is a retired form: v3.0 writes the
+    // loop `for i in Anim::..event_param() { .. }`, which holds no closure. The lift runs
+    // this lint on its own text in that legacy spelling, so the case is held in its scope.
     let cases = [
         (
             format!("        defer {{\n            self.n = temp[2];\n        }}\n{plain}"),
             plain.clone(),
+            false,
         ),
         (
             counted("            defer {\n                self.n += temp[2];\n            }\n"),
             plain.clone(),
+            false,
         ),
         (
             counted(
                 "            Anim::new(1).events(2).play_events(|i| {\n                self.n += temp[2];\n            });\n",
             ),
             plain.clone(),
+            true,
         ),
     ];
-    for (live, dead) in &cases {
+    for (live, dead, legacy) in &cases {
+        let _legacy = legacy.then(sims_antics::v2::legacy_syntax_scope);
         let (live, dead) = (sim_tree(live), sim_tree(dead));
         compile_bytes(&live);
         assert_eq!(rule_hits(&live, "manual_range_loop"), 0, "{live}");
@@ -569,18 +576,18 @@ fn the_lint_leaves_counters_a_loop_exit_or_numbered_word_sees() {
 fn the_lint_names_the_binding_past_a_closure_parameter() {
     let sim_tree = |body: &str| {
         object(&format!(
-            "    #[bhav(id = 4300)]\n    fn work(&mut self, actor: Sim) {{\n{body}    }}"
+            "    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {{\n{body}    }}"
         ))
     };
     let temp = sim_tree(
-        "        temp[2] = 0;\n        loop {\n            self.m += temp[2];\n            Anim::new(1).events(2).play_events(|i| {\n                self.n += 1;\n            });\n            if !inc_lt(&mut temp[2], 3) {\n                break;\n            }\n        }\n",
+        "        temp[2] = 0;\n        loop {\n            self.m += temp[2];\n            for i in Anim::new(1).events(2).event_param() {\n                self.n += 1;\n            }\n            if !inc_lt(&mut temp[2], 3) {\n                break;\n            }\n        }\n",
     );
     compile_bytes(&temp);
     assert_eq!(rule_hits(&temp, "manual_range_loop"), 1, "{temp}");
     let out = fixed(&temp);
     assert!(out.contains("for j in 0..3 {"), "{out}");
     let local = sim_tree(
-        "        Anim::new(1).events(2).play_events(|event| {\n            self.n += 1;\n        });\n        let mut k: i16 = 0;\n        loop {\n            self.m += k;\n            if !inc_lt(&mut k, 3) {\n                break;\n            }\n        }\n",
+        "        for event in Anim::new(1).events(2).event_param() {\n            self.n += 1;\n        }\n        let mut k: i16 = 0;\n        loop {\n            self.m += k;\n            if !inc_lt(&mut k, 3) {\n                break;\n            }\n        }\n",
     );
     compile_bytes(&local);
     assert_eq!(rule_hits(&local, "manual_range_loop"), 1, "{local}");

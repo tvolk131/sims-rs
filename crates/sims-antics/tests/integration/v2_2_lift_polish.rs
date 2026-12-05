@@ -5,7 +5,9 @@
 //! 0x7E00_xxxx range).
 
 use crate::v2_helpers::{compile_bytes, has, lacks};
-use sims_antics::v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, lint_v2_source};
+use sims_antics::v2::{
+    DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, legacy_syntax_scope, lint_v2_source,
+};
 use sims_formats::iff::Iff;
 
 /// Lifts `source`'s object: every tree proven, the text builds the same bytes as the
@@ -51,10 +53,17 @@ fn same_bytes_as(lifted: &str, older: &[(&str, &str)]) {
 
 #[test]
 fn motives_and_skills_are_written_by_name() {
-    let source = r#"object "Fable Polish Cells" {
-    guid: 0x7E00_0179;
+    let source = r#"#[derive(Default)]
+struct FablePolishCells {}
+
+impl Object for FablePolishCells {
+    const NAME: &str = "Fable Polish Cells";
+    const GUID: u32 = 0x7E00_0179;
+}
+
+impl FablePolishCells {
     #[bhav(id = 4300, label = "Read", locals = 0)]
-    fn read(&mut self, sim: Sim) {
+    fn read(&mut self, sim: &mut Sim) {
         raw {
             temp[0] := my.motive[7];
             temp[1] := my.person[10];
@@ -63,7 +72,8 @@ fn motives_and_skills_are_written_by_name() {
             temp[3] := my.person[2];
         }
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift(source, behavioral);
         has(
@@ -93,8 +103,15 @@ fn motives_and_skills_are_written_by_name() {
 fn typed_flags_are_written_by_method() {
     let source = r#"use std::flags::ObjectFlags;
 
-object "Fable Polish Flags" {
-    guid: 0x7E00_017A;
+#[derive(Default)]
+struct FablePolishFlags {}
+
+impl Object for FablePolishFlags {
+    const NAME: &str = "Fable Polish Flags";
+    const GUID: u32 = 0x7E00_017A;
+}
+
+impl FablePolishFlags {
     #[bhav(id = 4300, label = "Mark", locals = 0)]
     fn mark(&mut self) {
         self.flags.set(ObjectFlags::InTheWay);
@@ -110,7 +127,8 @@ object "Fable Polish Flags" {
             temp[4] = 1;
         }
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift(source, behavioral);
         has(
@@ -155,8 +173,15 @@ object "Fable Polish Flags" {
 
 #[test]
 fn behavioral_arguments_are_named_where_only_read() {
-    let source = r#"object "Fable Polish Args" {
-    guid: 0x7E00_017B;
+    let source = r#"#[derive(Default)]
+struct FablePolishArgs {}
+
+impl Object for FablePolishArgs {
+    const NAME: &str = "Fable Polish Args";
+    const GUID: u32 = 0x7E00_017B;
+}
+
+impl FablePolishArgs {
     #[bhav(id = 4300, label = "Pick", args = 2, locals = 0)]
     fn pick(&mut self) {
         raw {
@@ -165,6 +190,7 @@ fn behavioral_arguments_are_named_where_only_read() {
             temp[1] += 2;
         }
     }
+
     #[bhav(id = 4301, label = "Bump", args = 1, locals = 0)]
     fn bump(&mut self) {
         raw {
@@ -172,7 +198,8 @@ fn behavioral_arguments_are_named_where_only_read() {
             temp[0] := param[0];
         }
     }
-}"#;
+}
+"#;
     let strict = lift(source, false);
     has(
         &strict,
@@ -201,6 +228,8 @@ fn behavioral_arguments_are_named_where_only_read() {
     lacks(&behavioral, &["param[1]", "param_1"]);
     // v2.34: the header leaves out the argument count its signature gives, so the
     // `#[param]` spelling names it.
+    // The older spelling is the retired `#[param(N)] let`.
+    let _legacy = legacy_syntax_scope();
     same_bytes_as(
         &behavioral,
         &[(
@@ -212,8 +241,15 @@ fn behavioral_arguments_are_named_where_only_read() {
 
 #[test]
 fn behavioral_locals_lose_their_slot_where_the_bytes_stay() {
-    let source = r#"object "Fable Polish Locals" {
-    guid: 0x7E00_017C;
+    let source = r#"#[derive(Default)]
+struct FablePolishLocals {}
+
+impl Object for FablePolishLocals {
+    const NAME: &str = "Fable Polish Locals";
+    const GUID: u32 = 0x7E00_017C;
+}
+
+impl FablePolishLocals {
     #[bhav(id = 4300, label = "Count", locals = 1)]
     fn count(&mut self) {
         #[slot(0)] let slot_0: i16;
@@ -226,12 +262,15 @@ fn behavioral_locals_lose_their_slot_where_the_bytes_stay() {
             temp[0] = 1;
         }
     }
-}"#;
+}
+"#;
     let strict = lift(source, false);
     let behavioral = lift(source, true);
     has(
         &strict,
-        &["#[slot(0)] let slot_0: i16 = if temp[1] == 2 { 3 } else { 4 };"],
+        &[
+            "#[slot(0)] let slot_0: i16 = unsafe {\n            if temp[1] == 2 {\n                3\n            } else {\n                4\n            }\n        };",
+        ],
     );
     has(
         &behavioral,
@@ -246,10 +285,17 @@ fn behavioral_locals_lose_their_slot_where_the_bytes_stay() {
 
 #[test]
 fn raw_code_keeps_its_own_syntax() {
-    let source = r#"object "Fable Polish Raw" {
-    guid: 0x7E00_017D;
+    let source = r#"#[derive(Default)]
+struct FablePolishRaw {}
+
+impl Object for FablePolishRaw {
+    const NAME: &str = "Fable Polish Raw";
+    const GUID: u32 = 0x7E00_017D;
+}
+
+impl FablePolishRaw {
     #[bhav(id = 4300, label = "Keep", args = 1, locals = 1)]
-    fn keep(&mut self, sim: Sim) {
+    fn keep(&mut self, sim: &mut Sim) {
         raw {
             @n0:
             call 4301(temps) -> true: @n1, false: @n1;
@@ -261,11 +307,13 @@ fn raw_code_keeps_its_own_syntax() {
             expr(temp[0] == 1) -> true: true, false: error;
         }
     }
+
     #[bhav(id = 4301, label = "Tick", locals = 0)]
     fn tick(&mut self) -> bool {
         return temp[2] == 3;
     }
-}"#;
+}
+"#;
     for (lifted, p) in lift_both(source).iter().zip(["param_0", "p0"]) {
         // The raw blocks are `.air`, left as they are.
         has(
@@ -286,10 +334,17 @@ fn raw_code_keeps_its_own_syntax() {
 fn behavioral_arguments_a_primitive_writes_keep_their_numbers() {
     // Old Relationship stores the value in its `param:` argument; `random_into` writes its
     // first argument; animation events land in argument 0.
-    let source = r#"object "Fable Polish Writers" {
-    guid: 0x7E00_017E;
+    let source = r#"#[derive(Default)]
+struct FablePolishWriters {}
+
+impl Object for FablePolishWriters {
+    const NAME: &str = "Fable Polish Writers";
+    const GUID: u32 = 0x7E00_017E;
+}
+
+impl FablePolishWriters {
     #[bhav(id = 4300, label = "Review", args = 1, locals = 0)]
-    fn review(&mut self, sim: Sim) {
+    fn review(&mut self, sim: &mut Sim) {
         raw {
             if test_sim_interacting_with() {
                 old_relationship(write: false, column: 0, param: 0, dir: 0, flags: 0);
@@ -297,19 +352,20 @@ fn behavioral_arguments_a_primitive_writes_keep_their_numbers() {
             temp[0] := param[0];
         }
     }
+
     #[bhav(id = 4301, label = "Roll", args = 1, locals = 0)]
-    fn roll(&mut self) {
-        #[param(0)] let mut param_0: i16;
+    fn roll(&mut self, mut param_0: i16) {
         random(&mut param_0, 10);
         temp[0] = param_0;
     }
+
     #[bhav(id = 4302, label = "Wave", args = 1, locals = 0)]
-    fn wave(&mut self, sim: Sim) {
-        #[param(0)] let param_0: i16;
+    fn wave(&mut self, sim: &mut Sim, param_0: i16) {
         Anim::new(3).table(1).events(2).play();
         temp[0] = param_0;
     }
-}"#;
+}
+"#;
     let lifted = lift(source, true);
     lacks(&lifted, &["p0: i16", "= p0;"]);
     has(&lifted, &["temp[0] = param_0;"]);
@@ -319,23 +375,29 @@ fn behavioral_arguments_a_primitive_writes_keep_their_numbers() {
 fn behavioral_sleeping_trees_keep_their_argument_numbers() {
     // Sleep counts down in argument 0. The build restores it only for a tree that reads it,
     // and that tree lifts with the restore written out (`param_0 = slot_0;`).
-    let source = r#"object "Fable Polish Sleepers" {
-    guid: 0x7E00_017F;
+    let source = r#"#[derive(Default)]
+struct FablePolishSleepers {}
+
+impl Object for FablePolishSleepers {
+    const NAME: &str = "Fable Polish Sleepers";
+    const GUID: u32 = 0x7E00_017F;
+}
+
+impl FablePolishSleepers {
     #[bhav(id = 4300, label = "Probe", args = 2, locals = 1)]
-    fn probe(&mut self, sim: Sim) {
-        #[param(1)] let param_1: i16;
+    fn probe(&mut self, sim: &mut Sim, _: i16, param_1: i16) {
         sleep(3);
         temp[0] = param_1;
     }
+
     #[bhav(id = 4301, label = "Nap", args = 2, locals = 1)]
-    fn nap(&mut self, sim: Sim) {
-        #[param(0)] let param_0: i16;
-        #[param(1)] let param_1: i16;
+    fn nap(&mut self, sim: &mut Sim, param_0: i16, param_1: i16) {
         sleep(3);
         temp[0] = param_0;
         temp[1] = param_1;
     }
-}"#;
+}
+"#;
     let lifted = lift(source, true);
     has(
         &lifted,

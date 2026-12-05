@@ -14,7 +14,7 @@ use sims_formats::iff::Iff;
 /// An object with `members` in it.
 fn object(members: &str) -> String {
     format!(
-        "object \"Synth Loops\" {{\n    guid: 0x7E23_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+        "struct SynthLoops {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthLoops {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLoops {{\n    const NAME: &str = \"Synth Loops\";\n    const GUID: u32 = 0x7E23_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLoops {{\n{members}\n}}\n"
     )
 }
 
@@ -28,7 +28,7 @@ fn tree(body: &str) -> String {
 /// An interaction whose run body (`sim` is the Sim) is `body`.
 fn interaction(body: &str) -> String {
     object(&format!(
-        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
+        "    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
     ))
 }
 

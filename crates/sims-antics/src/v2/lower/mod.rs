@@ -374,13 +374,13 @@ fn check_inherit_calls(facts: &InheritCallFacts) -> Result<()> {
                 *span,
                 if *callee_inherit {
                     format!(
-                        "{callee} is 'context = inherit' but runs a Sim tree on its runner, so it \
-                         can only be called from interactions, Sim trees, or other inherit trees \
-                         (an object can run a functional)"
+                        "{callee} takes 'me' but runs a Sim tree on its runner, so it \
+                         can only be called from interactions, Sim trees, or other trees that take \
+                         'me' (an object can run a functional)"
                     )
                 } else {
                     format!(
-                        "{callee} reaches a 'context = inherit' tree that runs a Sim tree on its \
+                        "{callee} reaches a tree that takes 'me' and runs a Sim tree on its \
                          runner, so a functional (which an object can run) cannot call it"
                     )
                 },
@@ -412,7 +412,7 @@ fn check_inherit_calls(facts: &InheritCallFacts) -> Result<()> {
             return Err(Error::at(
                 *span,
                 format!(
-                    "cannot call 'context = inherit' {callee} (which mutates 'me') in '&self' {caller_label}: change the receiver to '&mut self'"
+                    "cannot call {callee}, which takes 'me' and mutates it, in '&self' {caller_label}: change the receiver to '&mut self'"
                 ),
             ));
         }
@@ -422,7 +422,7 @@ fn check_inherit_calls(facts: &InheritCallFacts) -> Result<()> {
             return Err(Error::at(
                 *span,
                 format!(
-                    "cannot call 'context = inherit' {callee} (which mutates 'stack_obj') in '&self' {caller_label}: change the receiver to '&mut self'"
+                    "cannot call {callee}, which takes 'me' and mutates 'stack_obj', in '&self' {caller_label}: change the receiver to '&mut self'"
                 ),
             ));
         }

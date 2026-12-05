@@ -563,14 +563,29 @@ mod cost_aware_callee_inherit {
     /// dropping `inherit` must be rejected when it would force multiple other callers raw.
     #[test]
     fn shared_inherit_callee_is_not_damaged_and_keeps_inherit_when_drop_is_worse() {
-        let src = r#"object "Synth Shared Callee" {
-    guid: 0x7E00_0411;
-    state slot_a: i16;
-    state slot_b: i16;
+        let src = r#"struct SynthSharedCallee {
+    slot_a: i16,
+    slot_b: i16,
+}
 
+impl Default for SynthSharedCallee {
+    fn default() -> Self {
+        Self {
+            slot_a: 0,
+            slot_b: 0,
+        }
+    }
+}
+
+impl Object for SynthSharedCallee {
+    const NAME: &str = "Synth Shared Callee";
+    const GUID: u32 = 0x7E00_0411;
+}
+
+impl SynthSharedCallee {
     // Sim-context caller with an unspellable raw op that calls shared callee 4310.
     #[bhav(id = 4300, label = "Use A", locals = 1)]
-    fn use_a(&mut self, sim: Sim) {
+    fn use_a(&mut self, sim: &mut Sim) {
         raw {
             my.motive[1] := 2;
             op 0x0002 (0x00, 0x00, 0x01, 0x00, 0x77, 0x05, 0x0a, 0x07);
@@ -585,28 +600,28 @@ mod cost_aware_callee_inherit {
     #[bhav(id = 4301, label = "Obj B", locals = 0)]
     fn obj_b(&mut self) -> bool {
         self.slot_a = 1;
-        shared_step()?;
+        shared_step(me)?;
         return true;
     }
 
     #[bhav(id = 4302, label = "Obj C", locals = 0)]
     fn obj_c(&mut self) -> bool {
         self.slot_b = 2;
-        shared_step()?;
+        shared_step(me)?;
         return true;
     }
 
     #[bhav(id = 4303, label = "Obj D", locals = 0)]
     fn obj_d(&mut self) -> bool {
         self.slot_a = 3;
-        shared_step()?;
+        shared_step(me)?;
         return true;
     }
 
     // Shared callee: proves cleanly with `context = inherit` and `keep_layout` (duplicate
     // `return true` tails in both branches).
-    #[bhav(id = 4310, label = "Shared Step", locals = 0, context = inherit, keep_layout)]
-    fn shared_step() -> bool {
+    #[bhav(id = 4310, label = "Shared Step", locals = 0, keep_layout)]
+    fn shared_step(me: &mut Actor) -> bool {
         if temp[0] == 1 {
             temp[1] = 10;
             return true;
@@ -615,7 +630,8 @@ mod cost_aware_callee_inherit {
             return true;
         }
     }
-}"#;
+}
+"#;
         let report = compile_and_lift(src, false);
         assert!(
             !report
@@ -656,13 +672,20 @@ mod cost_aware_callee_inherit {
     ///   `context = inherit` on `4310` with 0 raw statements on every clean caller.
     #[test]
     fn beneficial_drop_removes_callee_inherit_and_extra_callers_roll_it_back() {
-        let base_body = r#"object "Synth Inherit Tradeoff" {
-    guid: 0x7E00_0412;
-    state slot_a: i16;
-    state slot_b: i16;
+        let base_body = r#"#[derive(Default)]
+struct SynthInheritTradeoff {
+    slot_a: i16,
+    slot_b: i16,
+}
 
+impl Object for SynthInheritTradeoff {
+    const NAME: &str = "Synth Inherit Tradeoff";
+    const GUID: u32 = 0x7E00_0412;
+}
+
+impl SynthInheritTradeoff {
     #[bhav(id = 4300, label = "Use Main", locals = 1)]
-    fn use_main(&mut self, sim: Sim) -> bool {
+    fn use_main(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World) -> bool {
         if sim.motive.energy < 50 {
             sim.motive.energy += 10;
         }
@@ -762,21 +785,21 @@ EXTRA_CALLERS
         //    back and retains `context = inherit`.
         let extra = r#"
     #[bhav(id = 4301, label = "Sim B", locals = 0)]
-    fn sim_b(&mut self, sim: Sim) -> bool {
+    fn sim_b(&mut self, sim: &mut Sim) -> bool {
         sim.motive.energy += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;
     }
 
     #[bhav(id = 4302, label = "Sim C", locals = 0)]
-    fn sim_c(&mut self, sim: Sim) -> bool {
+    fn sim_c(&mut self, sim: &mut Sim) -> bool {
         sim.motive.hunger += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;
     }
 
     #[bhav(id = 4303, label = "Sim D", locals = 0)]
-    fn sim_d(&mut self, sim: Sim) -> bool {
+    fn sim_d(&mut self, sim: &mut Sim) -> bool {
         sim.motive.comfort += 1;
         raw { if !call 4310(temps) { return false; } }
         return true;

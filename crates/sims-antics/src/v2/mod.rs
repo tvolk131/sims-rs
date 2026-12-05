@@ -29,6 +29,7 @@
 pub mod ast;
 mod attrs;
 mod cursor;
+pub mod cutover;
 pub mod decompile;
 pub mod fmt;
 pub mod lexer;
@@ -278,6 +279,61 @@ impl Drop for AmbientParamsGuard {
 /// Whether ambient `param[N]` is accepted outside `raw { }` ([`AmbientParamsGuard`]).
 pub(crate) fn ambient_params_allowed() -> bool {
     AMBIENT_PARAMS.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static LEGACY_SYNTAX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII scope in which the v2 parser accepts the item and signature forms .antics v3.0
+/// retired (`object "Name"`, `template`, `state`, `from`, the `bitflags` keyword,
+/// `interaction` / `functional` blocks, `context = inherit`, a by-value `sim: Sim`,
+/// `.play_events(..)` and `#[param(N)]`) on this thread. Only the lifter, whose generator and
+/// passes write that spelling until its last passes rewrite it, and `sims-antics migrate`,
+/// which reads it, open one; the lift's final build and every user build run without one.
+pub(crate) struct LegacySyntaxGuard {
+    previous: bool,
+}
+
+impl LegacySyntaxGuard {
+    pub(crate) fn set(allowed: bool) -> Self {
+        Self {
+            previous: LEGACY_SYNTAX.with(|a| a.replace(allowed)),
+        }
+    }
+}
+
+impl Drop for LegacySyntaxGuard {
+    fn drop(&mut self) {
+        LEGACY_SYNTAX.with(|a| a.set(self.previous));
+    }
+}
+
+/// A scope in which this thread parses the forms .antics v3.0 retired, as the lifter's passes
+/// do ([`LegacySyntaxGuard`]): for the tests of those passes, of the lints they run, and of
+/// `sims-antics migrate`, whose inputs are written in the retired spelling, and of a v3.0
+/// form's bytes against the retired form it replaces. Never for a user build.
+#[doc(hidden)]
+#[must_use = "the retired forms parse only while the scope is held"]
+pub fn legacy_syntax_scope() -> impl Drop {
+    LegacySyntaxGuard::set(true)
+}
+
+/// Whether the retired v2 forms parse on this thread ([`LegacySyntaxGuard`]).
+pub(crate) fn legacy_syntax_allowed() -> bool {
+    LEGACY_SYNTAX.with(std::cell::Cell::get)
+}
+
+/// The parse and lowering modes of this thread, which [`crate::deep_stack::run`] carries to the
+/// thread it runs on: `(legacy syntax, ambient params)`.
+pub(crate) fn thread_modes() -> (bool, bool) {
+    (legacy_syntax_allowed(), ambient_params_allowed())
+}
+
+/// Sets this thread's parse and lowering modes ([`thread_modes`]).
+pub(crate) fn set_thread_modes((legacy, ambient): (bool, bool)) {
+    LEGACY_SYNTAX.with(|a| a.set(legacy));
+    AMBIENT_PARAMS.with(|a| a.set(ambient));
 }
 
 thread_local! {
@@ -782,7 +838,7 @@ mod tests {
             // A mistyped keyword goes to the v2 parser and its diagnostic.
             "objekt \"A\" {}",
             // A nested v2 comment hiding a line `.air` would read as a tree.
-            "/* a /* b */\ntree x\n*/\nobject \"A\" { guid: 1; }",
+            "/* a /* b */\ntree x\n*/\n#[derive(Default)]\nstruct A {}\nimpl Object for A { const NAME: &str = \"A\"; const GUID: u32 = 1; }",
         ] {
             assert!(is_v2_source(source), "{source:?} is v2");
         }

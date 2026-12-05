@@ -10,24 +10,37 @@ use super::*;
 fn lifter_phase2_dead_temp_random_and_locals_from_zero() {
     // Non-Main private helper (args = 0, locals = 0) uses `random(&mut temp[0], 5)` and dead
     // temp[1] scratch; Main calls it and overwrites temp[0..2] before returning.
-    let src = r#"object "Synth Random Widget" {
-    guid: 0x55AA_1501;
-    price: 100;
-    state attr_0: i16 = 0;
-    state attr_1: i16 = 0;
+    let src = r#"struct SynthRandomWidget {
+    attr_0: i16,
+    attr_1: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn run(&mut self) -> bool {
-            if !self.roll_and_store() {
-                return false;
-            }
-            temp[0] = 0;
-            temp[1] = 0;
-            return true;
+impl Default for SynthRandomWidget {
+    fn default() -> Self {
+        Self {
+            attr_0: 0,
+            attr_1: 0,
         }
     }
+}
 
+impl Object for SynthRandomWidget {
+    const NAME: &str = "Synth Random Widget";
+    const GUID: u32 = 0x55AA_1501;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn run(&mut self) -> bool {
+        if !self.roll_and_store() {
+            return false;
+        }
+        temp[0] = 0;
+        temp[1] = 0;
+        return true;
+    }
+}
+
+impl SynthRandomWidget {
     #[bhav(id = 4097, label = "roll and store", args = 0, locals = 0)]
     fn roll_and_store(&mut self) -> bool {
         random(&mut temp[0], 5)?;
@@ -93,32 +106,46 @@ fn lifter_phase2_lever3_passthrough_and_multiexit_ret_temp_k() {
     // 2. Pass-through `#[temp(0)]` helper wrapping `run_tree_by_name(...)`.
     // 3. Private helper called with both an atomic arg and a compound arg in a `copy_staging`
     //    caller (atomic fallback in Stage 1 + compound fold in Stage 2 behavioral).
-    let src = r#"object "Synth Lever3 Widget" {
-    guid: 0x55AA_1502;
-    price: 100;
-    state attr_0: i16 = 0;
-    state attr_1: i16 = 0;
-    state attr_2: i16 = 0;
+    let src = r#"struct SynthLever3Widget {
+    attr_0: i16,
+    attr_1: i16,
+    attr_2: i16,
+}
 
-    #[strings(id = 303)]
-    const TREE_NAMES = &["SynthDynamicTarget"];
-
-    impl Object {
-        #[id(4096)]
-        fn run(&mut self) -> bool {
-            self.compute_band()?;
-            self.attr_0 = temp[1];
-            temp[0] = self.attr_0;
-            self.forward_event()?;
-            temp[0] = 4;
-            self.apply_value()?;
-            temp[0] = self.attr_0 + 1;
-            self.apply_value()?;
-            temp[0] = 0;
-            temp[1] = 0;
-            return true;
+impl Default for SynthLever3Widget {
+    fn default() -> Self {
+        Self {
+            attr_0: 0,
+            attr_1: 0,
+            attr_2: 0,
         }
     }
+}
+
+impl Object for SynthLever3Widget {
+    const NAME: &str = "Synth Lever3 Widget";
+    const GUID: u32 = 0x55AA_1502;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn run(&mut self) -> bool {
+        self.compute_band()?;
+        self.attr_0 = temp[1];
+        temp[0] = self.attr_0;
+        self.forward_event()?;
+        temp[0] = 4;
+        self.apply_value()?;
+        temp[0] = self.attr_0 + 1;
+        self.apply_value()?;
+        temp[0] = 0;
+        temp[1] = 0;
+        return true;
+    }
+}
+
+impl SynthLever3Widget {
+    #[strings(id = 303)]
+    const TREE_NAMES = &["SynthDynamicTarget"];
 
     #[bhav(id = 4097, label = "compute band", args = 0, locals = 0)]
     fn compute_band(&self) -> bool {

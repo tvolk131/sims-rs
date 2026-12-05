@@ -28,15 +28,29 @@ fn instructions(c: &CompiledObject, id: u16) -> Vec<Instruction> {
 }
 
 /// A synthetic object with `items` as members and one tree `t` (id 4200):
-/// `#[bhav(id = 4200{attrs})] fn t() { body }`.
+/// `#[bhav(id = 4200{attrs})] fn t() { body }`, which declares the lot when it steps over
+/// the lot's objects.
 fn obj(items: &str, attrs: &str, body: &str) -> String {
+    let lot = if body.contains("SetToNext") {
+        ", lot: &Lot"
+    } else {
+        ""
+    };
     format!(
-        r#"object "V2.6 Probe" {{
-    guid: 0x7F40_0600;
-    state n: i16;
-    state m: i16;
+        r#"#[derive(Default)]
+struct V26Probe {{
+    n: i16,
+    m: i16,
+}}
+
+impl Object for V26Probe {{
+    const NAME: &str = "V2.6 Probe";
+    const GUID: u32 = 0x7F40_0600;
+}}
+
+impl V26Probe {{
     {items}
-    #[bhav(id = 4200{attrs})] fn t(&mut self) {{ {body} }}
+    #[bhav(id = 4200{attrs})] fn t(&mut self{lot}) {{ {body} }}
 }}
 "#
     )
@@ -180,10 +194,25 @@ mod local_writes {
 
     #[test]
     fn a_pinned_push_interaction_refuses_it() {
-        let src = r#"object "V2.6 Probe" {
-    guid: 0x7F40_0600;
-    state n: i16;
-    #[bhav(id = 4200)] fn go(&mut self, sim: Sim) {
+        let src = r#"struct V26Probe {
+    n: i16,
+}
+
+impl Default for V26Probe {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for V26Probe {
+    const NAME: &str = "V2.6 Probe";
+    const GUID: u32 = 0x7F40_0600;
+}
+
+impl V26Probe {
+    #[bhav(id = 4200)] fn go(&mut self, sim: &mut Sim) {
         local[0] = 1;
         let o = stack_obj;
         stack_obj = sim;
@@ -385,8 +414,8 @@ mod dead_nodes {
         );
         // A lifecycle body takes one.
         let main = format!(
-            "object \"V2.6 Probe\" {{\n    guid: 0x7F40_0600;\n    state n: i16;\n    \
-             impl Object {{ #[id(4200)] fn run(&mut self) {{ self.n = 1; {ONE} }} }}\n}}\n"
+            "#[derive(Default)]\nstruct V26Probe {{\n    n: i16,\n}}\n\nimpl Object for V26Probe {{\n    const NAME: &str = \"V2.6 Probe\";\n    const GUID: u32 = 0x7F40_0600;\n\n    \
+             #[id(4200)] fn run(&mut self) {{ self.n = 1; {ONE} }}\n}}\n"
         );
         let header = tree_lines(&air(&main), "Main").remove(0);
         assert!(header.contains("dead_nodes: [1: op 0x0002("), "{header}");
@@ -395,7 +424,7 @@ mod dead_nodes {
     #[test]
     fn a_tail_value_may_stand_before_them() {
         let src = format!(
-            "object \"V2.6 Probe\" {{\n    guid: 0x7F40_0600;\n    state n: i16;\n    \
+            "#[derive(Default)]\nstruct V26Probe {{\n    n: i16,\n}}\n\nimpl Object for V26Probe {{\n    const NAME: &str = \"V2.6 Probe\";\n    const GUID: u32 = 0x7F40_0600;\n}}\n\nimpl V26Probe {{\n    \
              #[bhav(id = 4200)] fn t(&mut self) -> bool {{ self.n == 1 {ONE} }}\n}}\n"
         );
         let tail = instructions(&compile_object(&src), 4200);
@@ -413,14 +442,13 @@ mod dead_nodes {
     fn a_composed_lifecycle_tree_takes_one_footer() {
         let src = |object_init: &str, template_init: &str| {
             format!(
-                "template Base {{\n    state n: i16;\n    {template_init}\n}}\nobject \"V2.6 \
-                 Probe\" from Base {{\n    guid: 0x7F40_0600;\n    {object_init}\n}}\n"
+                "trait Base: Object {{\n    {template_init}\n}}\n\nstruct V26Probe {{\n    n: i16,\n}}\n\nimpl Default for V26Probe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for V26Probe {{\n    const NAME: &str = \"V2.6 Probe\";\n    const GUID: u32 = 0x7F40_0600;\n\n    {object_init}\n}}\n\nimpl Base for V26Probe {{}}\n"
             )
         };
         let header = tree_lines(
             &air(&src(
-                &format!("impl Object {{ fn init(&mut self) {{ self.n = 2; {ONE} }} }}"),
-                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 1; } }",
+                &format!("fn init(&mut self) {{ self.n = 2; {ONE} }}"),
+                "#[frame(locals = 3)] fn init(&mut self) { self.n = 1; }",
             )),
             "Init",
         )
@@ -429,23 +457,23 @@ mod dead_nodes {
         assert!(header.contains("dead_nodes: [1: op 0x0002("), "{header}");
         expect_err(
             &src(
-                &format!("impl Object {{ fn init(&mut self) {{ self.n = 2; {ONE} }} }}"),
-                &format!("impl Object {{ fn init(&mut self) {{ self.n = 1; {ONE} }} }}"),
+                &format!("fn init(&mut self) {{ self.n = 2; {ONE} }}"),
+                &format!("fn init(&mut self) {{ self.n = 1; {ONE} }}"),
             ),
             "'dead_nodes' ends more than one block of the 'Init' tree",
         );
         expect_err(
             &src(
-                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 2; } }",
-                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 1; } }",
+                "#[frame(locals = 3)] fn init(&mut self) { self.n = 2; }",
+                "#[frame(locals = 3)] fn init(&mut self) { self.n = 1; }",
             ),
             "'#[frame]' on more than one block of the 'Init' tree",
         );
         // An empty `#[frame()]` is still a `#[frame]`.
         expect_err(
             &src(
-                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 2; } }",
-                "impl Object { #[frame()] fn init(&mut self) { self.n = 1; } }",
+                "#[frame(locals = 3)] fn init(&mut self) { self.n = 2; }",
+                "#[frame()] fn init(&mut self) { self.n = 1; }",
             ),
             "'#[frame]' on more than one block of the 'Init' tree",
         );

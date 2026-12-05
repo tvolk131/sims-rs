@@ -13,7 +13,7 @@ use sims_formats::iff::Iff;
 /// An object holding `trees`.
 fn object(trees: &str) -> String {
     format!(
-        "object \"Synth Desk\" {{\n    guid: 0x7E32_0001;\n    price: 10;\n    state mood: i16 = 0;\n{trees}}}\n"
+        "struct SynthDesk {{\n    mood: i16,\n}}\n\nimpl Default for SynthDesk {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthDesk {{\n    const NAME: &str = \"Synth Desk\";\n    const GUID: u32 = 0x7E32_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthDesk {{\n{trees}\n}}\n"
     )
 }
 
@@ -64,13 +64,14 @@ fn lifts_in(src: &str, modes: &[bool], want: &[&str], not: &[&str]) {
 
 /// Trees 4300 (an object tree) and 4301, whose operands read like a Sim tree's (the stack
 /// object's attributes). 4301 removes the object, which a `context = inherit` tree cannot
-/// spell, so it is written in one context or the other.
-const OBJECT_CALLER: &str = "    #[bhav(id = 4300, locals = 0)]\n    fn work(&mut self) {\n        if self.tally() {\n            self.mood = 1;\n        }\n    }\n    #[bhav(id = 4301, locals = 0)]\n    fn tally(&mut self) -> bool {\n        stack_obj.attr[0] = stack_obj.attr[1];\n        if stack_obj.attr[2] > 0 {\n            destroy_self();\n        }\n        return true;\n    }\n";
+/// spell, so it is written in one context or the other. Removing it changes the lot, which
+/// both trees declare.
+const OBJECT_CALLER: &str = "    #[bhav(id = 4300, locals = 0)]\n    fn work(&mut self, lot: &mut Lot) {\n        if self.tally(lot) {\n            self.mood = 1;\n        }\n    }\n    #[bhav(id = 4301, locals = 0)]\n    fn tally(&mut self, lot: &mut Lot) -> bool {\n        stack_obj.attr[0] = stack_obj.attr[1];\n        if stack_obj.attr[2] > 0 {\n            destroy_self();\n        }\n        return true;\n    }\n";
 
 /// Trees 4300 (a Sim tree) and 4301, whose operands read like an object tree's (the
 /// running Sim's own attributes, `me`). 4301 removes the Sim, so it is not
-/// `context = inherit` either.
-const SIM_CALLER: &str = "    #[bhav(id = 4300, locals = 0)]\n    fn play(&mut self, sim: Sim) {\n        stack_obj.attr[0] = 1;\n        stack_obj.attr[1] = 2;\n        if self.mark(sim) {\n            stack_obj.attr[2] = 3;\n        }\n    }\n    #[bhav(id = 4301, locals = 0)]\n    fn mark(&mut self, sim: Sim) -> bool {\n        me.attr[0] = 4;\n        if me.attr[1] > 9 {\n            sim.remove();\n        }\n        return true;\n    }\n";
+/// `context = inherit` either. Removing it changes the lot, which both trees declare.
+const SIM_CALLER: &str = "    #[bhav(id = 4300, locals = 0)]\n    fn play(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        stack_obj.attr[0] = 1;\n        stack_obj.attr[1] = 2;\n        if self.mark(sim, lot) {\n            stack_obj.attr[2] = 3;\n        }\n    }\n\n    #[bhav(id = 4301, locals = 0)]\n    fn mark(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool {\n        me.attr[0] = 4;\n        if me.attr[1] > 9 {\n            sim.remove();\n        }\n        return true;\n    }\n";
 
 /// Behavioral mode: a tree only an object tree calls runs as the object, so the lift
 /// writes it as an object tree, where the call into it builds, rather than in the context
@@ -94,7 +95,7 @@ fn a_tree_only_object_trees_call_is_an_object_tree() {
 /// its one live caller runs it as.
 #[test]
 fn a_dead_call_does_not_count_as_a_caller() {
-    let dead = "    #[bhav(id = 4302, locals = 0)]\n    fn rest(&mut self, sim: Sim) -> bool {\n        stack_obj.attr[0] = 1;\n        return false;\n        dead_nodes {\n            1: op 0x10CD(0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff) -> true: true, false: false;\n        }\n    }\n";
+    let dead = "    #[bhav(id = 4302, locals = 0)]\n    fn rest(&mut self, sim: &mut Sim) -> bool {\n        stack_obj.attr[0] = 1;\n        return false;\n        dead_nodes {\n            1: op 0x10CD(0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff) -> true: true, false: false;\n        }\n    }\n";
     lifts_in(
         &object(&format!("{OBJECT_CALLER}{dead}")),
         &[true],
@@ -112,7 +113,7 @@ fn a_dead_call_does_not_count_as_a_caller() {
 /// its operands prefer.
 #[test]
 fn an_indexed_trees_unreached_call_counts_as_a_caller() {
-    let indexed = "    #[bhav(id = 4302, kind = 4, locals = 0)]\n    fn pick(&mut self, sim: Sim) {\n        raw {\n            @n0: expr(stack.attr[0] := 1) -> true: true, false: error;\n            @n1: op 0x10CD(0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff) -> true: true, false: false;\n        }\n    }\n";
+    let indexed = "    #[bhav(id = 4302, kind = 4, locals = 0)]\n    fn pick(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        raw {\n            @n0: expr(stack.attr[0] := 1) -> true: true, false: error;\n            @n1: op 0x10CD(0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff) -> true: true, false: false;\n        }\n    }\n";
     let report = lift(&object(&format!("{OBJECT_CALLER}{indexed}")), true);
     let lifted = &report.source;
     assert!(
@@ -202,7 +203,7 @@ fn a_call_cycle_keeps_its_operands_contexts() {
 #[test]
 fn a_mixed_call_cycle_and_its_callee_keep_their_operands_contexts() {
     let src = object(
-        "    #[bhav(id = 4300, locals = 0)]\n    fn first(&mut self) -> bool {\n        if self.mood > 5 {\n            return true;\n        }\n        self.mood += 1;\n        raw {\n            if call 4301(temps) {\n                return true;\n            }\n        }\n        return false;\n    }\n    #[bhav(id = 4301, locals = 0)]\n    fn relay(&mut self, sim: Sim) -> bool {\n        stack_obj.attr[0] = 1;\n        raw {\n            if call 4302(temps) {\n                return true;\n            }\n        }\n        raw {\n            if call 4300(temps) {\n                return true;\n            }\n        }\n        return false;\n    }\n    #[bhav(id = 4302, locals = 0)]\n    fn leaf(&mut self) -> bool {\n        self.mood = 3;\n        destroy_self();\n        return true;\n    }\n",
+        "    #[bhav(id = 4300, locals = 0)]\n    fn first(&mut self, lot: &mut Lot) -> bool {\n        if self.mood > 5 {\n            return true;\n        }\n        self.mood += 1;\n        raw {\n            if call 4301(temps) {\n                return true;\n            }\n        }\n        return false;\n    }\n\n    #[bhav(id = 4301, locals = 0)]\n    fn relay(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool {\n        stack_obj.attr[0] = 1;\n        raw {\n            if call 4302(temps) {\n                return true;\n            }\n        }\n        raw {\n            if call 4300(temps) {\n                return true;\n            }\n        }\n        return false;\n    }\n\n    #[bhav(id = 4302, locals = 0)]\n    fn leaf(&mut self, lot: &mut Lot) -> bool {\n        self.mood = 3;\n        destroy_self();\n        return true;\n    }\n",
     );
     let report = lift(&src, true);
     let lifted = &report.source;
@@ -227,7 +228,7 @@ fn a_mixed_call_cycle_and_its_callee_keep_their_operands_contexts() {
 fn a_tree_that_steps_the_cursor_keeps_its_lot_loop_on_the_cursor() {
     lifts_to(
         &object(
-            "    #[bhav(id = 4300, locals = 1)]\n    fn count(&mut self) {\n        let n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        SetToNext::part().step(&mut stack_obj);\n        self.mood = n;\n    }\n",
+            "    #[bhav(id = 4300, locals = 1)]\n    fn count(&mut self, lot: &Lot) {\n        let n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        SetToNext::part().step(&mut stack_obj);\n        self.mood = n;\n    }\n",
         ),
         &[
             "while SetToNext::all().step(&mut stack_obj) {",
@@ -243,7 +244,7 @@ fn a_tree_that_steps_the_cursor_keeps_its_lot_loop_on_the_cursor() {
 fn a_tree_that_keeps_the_cursor_counts_with_a_for_loop() {
     lifts_to(
         &object(
-            "    #[bhav(id = 4300, locals = 1, label = \"make_new_character( find_best_object(\")]\n    fn count(&mut self) {\n        let n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        self.mood = n;\n    }\n",
+            "    #[bhav(id = 4300, locals = 1, label = \"make_new_character( find_best_object(\")]\n    fn count(&mut self, lot: &Lot) {\n        let n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        self.mood = n;\n    }\n",
         ),
         &["lot.objects()"],
         &["while SetToNext::all()"],

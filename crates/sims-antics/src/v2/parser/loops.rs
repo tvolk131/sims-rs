@@ -16,6 +16,15 @@ impl Parser {
                     "'#[param(N)]' goes alone on a 'let': it cannot be combined with '#[slot]', '#[temp]' or '#[pad4]'",
                 ));
             }
+            if !crate::v2::legacy_syntax_allowed() {
+                return Err(Error::at(
+                    param_span,
+                    format!(
+                        "v3.0 retired '#[param(N)] let': name the tree's argument words as its positional parameters ('fn f(&mut self, x: i16, mut y: i16)', '_: i16' for a word it skips), or read one in 'unsafe {{ param[N] }}' {}",
+                        super::MIGRATE_HINT
+                    ),
+                ));
+            }
             return self.parse_param_let(span, param_span, n);
         }
         if let Some((pad_span, byte)) = attrs.pad4 {

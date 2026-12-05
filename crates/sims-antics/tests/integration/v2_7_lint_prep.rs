@@ -18,14 +18,24 @@ const LOCAL_HELP: &str = "v2 reads and writes `local[N]` natively";
 /// A synthetic object holding `members`.
 fn obj(members: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    state m: i16;\n{members}\n}}\n"
+        "struct SynthProbe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0870;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
-/// `#[bhav] fn probe` running `body`, in an object that also holds `extra`.
+/// A synthetic object with the further fields `fields` (each `name: type,` on its own line),
+/// holding `members`.
+fn obj_with(fields: &str, members: &str) -> String {
+    format!(
+        "#[derive(Default)]\nstruct SynthProbe {{\n    n: i16,\n    m: i16,\n{fields}}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0870;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
+    )
+}
+
+/// `#[bhav] fn probe` running `body`, in an object that also holds `extra`. The tree declares
+/// the lot and the world, which the native forms of the raw cells and primitives here read or
+/// change.
 fn tree_with(extra: &str, body: &str) -> String {
     obj(&format!(
-        "{extra}    #[bhav] fn probe(&mut self) {{\n{body}\n    }}"
+        "{extra}    #[bhav] fn probe(&mut self, lot: &mut Lot, world: &mut World) {{\n{body}\n    }}"
     ))
 }
 
@@ -36,7 +46,7 @@ fn tree(body: &str) -> String {
 /// An interaction whose run body (`sim` is the Sim) is `body`.
 fn interaction(body: &str) -> String {
     obj(&format!(
-        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
+        "    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
     ))
 }
 
@@ -145,7 +155,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     stands(&source, raw, "SetToNext::guid(OTHER).step(&mut local[0]);");
     // The object's template hides the file's `OTHER` with another value: the literal.
     let source = format!(
-        "const OTHER = 0x7E00_0801;\n\ntemplate Base {{\n    const OTHER = 0x7E00_0802;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
+        "const OTHER = 0x7E00_0801;\n\ntrait Base: Object {{\n    const OTHER = 0x7E00_0802;\n}}\n\nstruct SynthProbe {{\n    n: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0870;\n    const PRICE: u16 = 1;\n}}\n\nimpl Base for SynthProbe {{\n    #[bhav] fn probe(&mut self, lot: &mut Lot) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
     );
     stands(
         &source,
@@ -154,7 +164,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     );
     // ...and its template's constant of the value is named.
     let source = format!(
-        "template Base {{\n    const BASE_PARTNER = 0x7E00_0801;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
+        "trait Base: Object {{\n    const BASE_PARTNER = 0x7E00_0801;\n}}\n\nstruct SynthProbe {{\n    n: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0870;\n    const PRICE: u16 = 1;\n}}\n\nimpl Base for SynthProbe {{\n    #[bhav] fn probe(&mut self, lot: &mut Lot) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
     );
     stands(
         &source,
@@ -265,9 +275,12 @@ fn a_local_block_with_cells_v2_7_does_not_spell_stays_raw() {
 fn a_typed_name_a_state_hides_keeps_the_cell_number() {
     // `state broken` makes `self.broken` the state: the cell keeps its number.
     let raw = "raw { local[0] := my.data[15]; }";
-    let source = obj(&format!(
-        "    state broken: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = local[0];\n    }}"
-    ));
+    let source = obj_with(
+        "    broken: i16,\n",
+        &format!(
+            "    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = local[0];\n    }}"
+        ),
+    );
     stands(&source, raw, "local[0] = self.data[15];");
 }
 
@@ -320,7 +333,7 @@ fn names_lowering_does_not_resolve_do_not_block_a_spelling() {
 /// Object `k` (its own name and GUID) holding `members`.
 fn object(k: usize, members: &str) -> String {
     format!(
-        "object \"Synth Probe {k}\" {{\n    guid: 0x7E00_{:04X};\n    price: 1;\n    state n: i16;\n{members}\n}}\n",
+        "#[derive(Default)]\nstruct SynthProbe{k} {{\n    n: i16,\n}}\n\nimpl Object for SynthProbe{k} {{\n    const NAME: &str = \"Synth Probe {k}\";\n    const GUID: u32 = 0x7E00_{:04X};\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe{k} {{\n{members}\n}}\n",
         0x0900 + k
     )
 }
@@ -402,7 +415,7 @@ fn local_candidates_never_take_the_pin_advice_s_budget() {
         })
         .collect();
     members.push(format!(
-        "    #[bhav(label = \"P\")] fn probe(&mut self) {{\n{body}\n        {anchor}\n    }}"
+        "    #[bhav(label = \"P\")] fn probe(&mut self, lot: &mut Lot) {{\n{body}\n        {anchor}\n    }}"
     ));
     let source = obj(&members.join("\n"));
     compile_each(&source);

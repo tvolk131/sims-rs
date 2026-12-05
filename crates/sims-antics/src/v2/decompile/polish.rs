@@ -285,13 +285,9 @@ impl Model {
         )
     }
 
-    /// In behavioral mode, wraps raw register accesses in `unsafe { }` blocks or expressions
-    /// where the object still builds `recompiled`'s bytes. Earlier passes see the unwrapped
-    /// source. Strict mode keeps the faithful spelling.
+    /// Wraps raw register accesses in `unsafe { }` blocks or expressions where the object
+    /// still builds `recompiled`'s bytes (both modes). Earlier passes see the unwrapped source.
     pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
-        if !self.behavioral {
-            return text;
-        }
         self.apply_verified_lint_fixes(
             text,
             recompiled,

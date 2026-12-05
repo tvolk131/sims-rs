@@ -49,6 +49,16 @@ impl Parser {
                 continue;
             }
             match self.parse_stmt() {
+                // The lowering parse spells an `unsafe { }` block that declares nothing as
+                // its statements, which build the same nodes: the cursor desugar then sees
+                // each of them, as it would unwrapped.
+                Ok(V2Stmt::Block {
+                    body,
+                    is_unsafe: true,
+                    ..
+                }) if self.erase_unsafe_exprs && !declares(&body) => {
+                    items.extend(body.into_iter().map(BlockItem::Stmt));
+                }
                 Ok(s) => items.push(BlockItem::Stmt(s)),
                 Err(e) => break Err(e),
             }
@@ -285,7 +295,10 @@ impl Parser {
                 "with" => return self.parse_with_lock_stmt(span),
                 "unsafe" if self.peek_at(1).kind == TokenKind::LBrace && !self.at_unsafe_tail() => {
                     self.bump();
-                    let body = self.parse_block()?;
+                    self.unsafe_depth += 1;
+                    let body = self.parse_block();
+                    self.unsafe_depth -= 1;
+                    let body = body?;
                     return Ok(V2Stmt::Block {
                         span,
                         label: String::new(),
@@ -594,4 +607,17 @@ impl Parser {
             slot: None,
         })
     }
+}
+
+/// Whether `body` binds a name for the rest of its list or runs a `defer` at its end.
+fn declares(body: &[V2Stmt]) -> bool {
+    body.iter().any(|s| {
+        matches!(
+            s,
+            V2Stmt::Let { .. }
+                | V2Stmt::LetSome { .. }
+                | V2Stmt::LetUninit { .. }
+                | V2Stmt::Defer { .. }
+        )
+    })
 }

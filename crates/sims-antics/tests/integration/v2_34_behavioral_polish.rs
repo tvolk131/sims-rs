@@ -15,7 +15,7 @@ use sims_formats::iff::Iff;
 /// An object holding `trees`.
 fn object(trees: &str) -> String {
     format!(
-        "object \"Synth Lamp\" {{\n    guid: 0x7E34_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state glow: i16 = 0;\n{trees}}}\n"
+        "struct SynthLamp {{\n    mood: i16,\n    glow: i16,\n}}\n\nimpl Default for SynthLamp {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n            glow: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLamp {{\n    const NAME: &str = \"Synth Lamp\";\n    const GUID: u32 = 0x7E34_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLamp {{\n{trees}\n}}\n"
     )
 }
 
@@ -198,7 +198,7 @@ fn behavioral_headers_keep_revisions_and_wide_frames() {
     // and the tree is still `Identical`. A header comment (the lift's `frame_headroom`
     // allow) between a header and its `fn` keeps the tree its header names.
     let src = object(
-        "    #[bhav(id = 4300, revision = 7)]\n    fn helper(&self) -> bool {\n        return false;\n    }\n    #[bhav(id = 4301, args = 2, locals = 13)]\n    fn wide(&mut self) {\n        #[param(1)] let mut p1: i16;\n        self.mood = p1;\n    }\n    #[bhav(id = 4302)]\n    fn plain(&mut self) {\n        self.glow = 1;\n    }\n",
+        "    #[bhav(id = 4300, revision = 7)]\n    fn helper(&self) -> bool {\n        return false;\n    }\n    #[bhav(id = 4301, args = 2, locals = 13)]\n    fn wide(&mut self, _: i16, p1: i16) {\n        self.mood = p1;\n    }\n    #[bhav(id = 4302)]\n    fn plain(&mut self) {\n        self.glow = 1;\n    }\n",
     );
     let report = lift(&src, true);
     let lifted = &report.source;

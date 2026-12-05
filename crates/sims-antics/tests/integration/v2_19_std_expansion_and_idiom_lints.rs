@@ -27,15 +27,20 @@ fn air(src: &str) -> String {
 /// An object with `uses` above it and `members` in it.
 fn object(uses: &str, members: &str) -> String {
     format!(
-        "{uses}object \"Synth Std Idioms\" {{\n    guid: 0x7E19_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+        "{uses}struct SynthStdIdioms {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthStdIdioms {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthStdIdioms {{\n    const NAME: &str = \"Synth Std Idioms\";\n    const GUID: u32 = 0x7E19_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthStdIdioms {{\n{members}\n}}\n"
     )
 }
 
 /// A Sim tree (`me` is the Sim) whose body tests `cond`.
 fn sim_tree(cond: &str) -> String {
     format!(
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {{\n        if {cond} {{\n            self.n = 1;\n        }}\n        return true;\n    }}"
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {{\n        if {cond} {{\n            self.n = 1;\n        }}\n        return true;\n    }}"
     )
+}
+
+/// [`sim_tree`] that also reads the world (`world: &World`).
+fn world_tree(cond: &str) -> String {
+    sim_tree(cond).replace("sim: &mut Sim)", "sim: &mut Sim, world: &World)")
 }
 
 fn input(name: &str, source: &str) -> LintInput {
@@ -99,8 +104,8 @@ fn std_time_predicates_hours_and_sleeps() {
         ),
     ];
     for (helper, inline) in cases {
-        let with = object("use std::time::*;\n\n", &sim_tree(helper));
-        let without = object("", &sim_tree(inline));
+        let with = object("use std::time::*;\n\n", &world_tree(helper));
+        let without = object("", &world_tree(inline));
         assert_eq!(
             compile_bytes(&with),
             compile_bytes(&without),
@@ -125,7 +130,7 @@ fn std_time_predicates_hours_and_sleeps() {
 fn std_rel_and_rng_helpers_compile_to_their_primitives() {
     let rel = object(
         "use std::rel::*;\n\n",
-        "    #[bhav(id = 4300)]\n    fn rel(&mut self, sim: Sim) -> bool {\n        adjust_mutual(5);\n        adjust_mutual_lifetime(-2);\n        self.n = daily() + lifetime() + daily_to_me() + lifetime_to_me();\n        if is_friend(50) {\n            self.m = 1;\n        }\n        return true;\n    }",
+        "    #[bhav(id = 4300)]\n    fn rel(&mut self, sim: &mut Sim) -> bool {\n        adjust_mutual(5);\n        adjust_mutual_lifetime(-2);\n        self.n = daily() + lifetime() + daily_to_me() + lifetime_to_me();\n        if is_friend(50) {\n            self.m = 1;\n        }\n        return true;\n    }",
     );
     let _ = compile_bytes(&rel);
     let text = air(&rel);
@@ -160,7 +165,7 @@ fn prefer_std_sim_and_time_fix_merge_imports_and_keep_bytes() {
     }
     let src = object(
         "use std::sim::is_pet;\n\n",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        if sim.age < 18 {\n            self.n = 1;\n        }\n        if !(stack_obj.age >= 18) {\n            self.n = 2;\n        }\n        if stack_obj == 0 || stack_obj.object_type == 2 {\n            self.n = 3;\n        }\n        if world.time_of_day == 2 {\n            self.n = 4;\n        }\n        if is_pet(stack_obj) {\n            self.n = 5;\n        }\n        return stack_obj.visitor_kind > 0;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim, world: &World) -> bool {\n        if sim.age < 18 {\n            self.n = 1;\n        }\n        if !(stack_obj.age >= 18) {\n            self.n = 2;\n        }\n        if stack_obj == 0 || stack_obj.object_type == 2 {\n            self.n = 3;\n        }\n        if world.time_of_day == 2 {\n            self.n = 4;\n        }\n        if is_pet(stack_obj) {\n            self.n = 5;\n        }\n        return stack_obj.visitor_kind > 0;\n    }",
     );
     let diags = lint_v2_source(&src, "idioms.antics").expect("lint");
     let sim = of_rule(&diags, PREFER_STD_SIM);
@@ -235,18 +240,18 @@ fn prefer_std_predicates_respect_shadowing_handles_and_constants() {
     // A binding of the name.
     quiet(&object(
         "",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        let is_day: i16 = 1;\n        if world.time_of_day == 0 {\n            self.n = is_day;\n        }\n        return true;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        let is_day: i16 = 1;\n        if world.time_of_day == 0 {\n            self.n = is_day;\n        }\n        return true;\n    }",
     ));
     // Another constant, another operator. (A loop's handle is taken since Milestone 4, see
     // `v2_20_purity_pass_and_std_followups`.)
     quiet(&object(
         "",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        if stack_obj.age < 12 || stack_obj.age <= 18 || world.time_of_day == 4 {\n            self.n = 2;\n        }\n        return true;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        if stack_obj.age < 12 || stack_obj.age <= 18 || world.time_of_day == 4 {\n            self.n = 2;\n        }\n        return true;\n    }",
     ));
     // A `raw { }` block is `.air`, not v2: never rewritten.
     let raw = object(
         "",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        raw {\n            expr(local:0 := 1);\n        }\n        return true;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        raw {\n            expr(local:0 := 1);\n        }\n        return true;\n    }",
     );
     quiet(&raw);
 }
@@ -312,13 +317,27 @@ fn prefer_std_rng_is_offered_to_behavioral_lifts_only() {
 
 #[test]
 fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
-    let src = r#"object "Synth Std Lift" {
-    guid: 0x7E19_0002;
-    price: 25;
-    state level: i16 = 0;
+    let src = r#"struct SynthStdLift {
+    level: i16,
+}
 
+impl Default for SynthStdLift {
+    fn default() -> Self {
+        Self {
+            level: 0,
+        }
+    }
+}
+
+impl Object for SynthStdLift {
+    const NAME: &str = "Synth Std Lift";
+    const GUID: u32 = 0x7E19_0002;
+    const PRICE: u16 = 25;
+}
+
+impl SynthStdLift {
     #[bhav(id = 4300, label = "Pick")]
-    fn pick(&mut self, sim: Sim) -> bool {
+    fn pick(&mut self, sim: &mut Sim, world: &World) -> bool {
         if sim.age < 18 {
             self.level = 1;
         }
@@ -333,12 +352,13 @@ fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
         return true;
     }
 
-    interaction "Use" {
-        autonomy: 10,
-        guard(&self, sim) => stack_obj.object_type == 2,
-        run(&mut self, sim) {
-            self.level += 1;
-        }
+    #[interaction("Use", autonomy = 10, guard = Self::can_interaction_use)]
+    fn interaction_use(&mut self, sim: &mut Sim) {
+        self.level += 1;
+    }
+
+    fn can_interaction_use(&self, sim: &Sim) -> bool {
+        stack_obj.object_type == 2
     }
 }
 "#;
@@ -403,13 +423,29 @@ fn std_sim_predicates_read_engine_words_whatever_the_object_names_its_state() {
     // engine's words, never `my.attr`.
     let src = r#"use std::sim::{is_child, is_person, is_pet};
 
-object "Synth State Clash" {
-    guid: 0x7E19_0003;
-    price: 10;
-    state object_type: i16 = 2;
-    state age: i16 = 3;
-    state kind: i16 = 4;
+struct SynthStateClash {
+    object_type: i16,
+    age: i16,
+    kind: i16,
+}
 
+impl Default for SynthStateClash {
+    fn default() -> Self {
+        Self {
+            object_type: 2,
+            age: 3,
+            kind: 4,
+        }
+    }
+}
+
+impl Object for SynthStateClash {
+    const NAME: &str = "Synth State Clash";
+    const GUID: u32 = 0x7E19_0003;
+    const PRICE: u16 = 10;
+}
+
+impl SynthStateClash {
     #[bhav(id = 4300)]
     fn probe(&self) -> bool {
         return is_person(self) || is_child(self) || is_pet(self) || self.age == 3;
@@ -439,7 +475,7 @@ object "Synth State Clash" {
     // copy of the handle, as before, and a user helper of the same shape still builds.
     let sims = object(
         "use std::sim::*;\n\n",
-        "    fn def(who: Object) -> i16 {\n        return who.object_type;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        self.n = def(sim) + def(stack_obj);\n        return is_person(sim) || is_pet(sim) || is_hidden(sim) || is_resident(sim);\n    }",
+        "    fn def(who: Object) -> i16 {\n        return who.object_type;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        self.n = def(sim) + def(stack_obj);\n        return is_person(sim) || is_pet(sim) || is_hidden(sim) || is_resident(sim);\n    }",
     );
     let _ = compile_bytes(&sims);
 }
@@ -448,7 +484,7 @@ object "Synth State Clash" {
 fn std_rel_is_friend_reads_without_making_rows() {
     let src = object(
         "use std::rel::is_friend;\n\n",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        return is_friend(50);\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        return is_friend(50);\n    }",
     );
     let text = air(&src);
     let probe = tree_air(&text, 4300);
@@ -521,7 +557,7 @@ fn std_imports_keep_their_order() {
     // keeps it; moving the glob up would make the alias a duplicate.
     let src = object(
         "use std::time::is_night as min;\nuse std::math::*;\n\n",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {\n        self.m = max(1, 2);\n        return sim.age < 18 && min();\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim, world: &World) -> bool {\n        self.m = max(1, 2);\n        return sim.age < 18 && min();\n    }",
     );
     let _ = compile_bytes(&src);
     let fixed = fix_v2_input(&input("order.antics", &src)).expect("fix");
@@ -540,11 +576,25 @@ fn std_imports_keep_their_order() {
 fn user_object_helpers_resolve_their_names_as_before() {
     // A user helper's parameter named like a BCON table reads the table, whatever handle it
     // takes, and a field borrowed through it builds: only `std` helpers read a handle in place.
-    let src = r#"object "Synth User Helpers" {
-    guid: 0x7E19_0004;
-    price: 10;
-    state n: i16 = 0;
+    let src = r#"struct SynthUserHelpers {
+    n: i16,
+}
 
+impl Default for SynthUserHelpers {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for SynthUserHelpers {
+    const NAME: &str = "Synth User Helpers";
+    const GUID: u32 = 0x7E19_0004;
+    const PRICE: u16 = 10;
+}
+
+impl SynthUserHelpers {
     #[bcon(id = 4096, label = "Tune")]
     mod Tune {
         const age: i16 = 42;
@@ -563,7 +613,7 @@ fn user_object_helpers_resolve_their_names_as_before() {
     }
 
     #[bhav(id = 4300)]
-    fn probe(&mut self, actor: Sim) -> bool {
+    fn probe(&mut self, actor: &mut Sim) -> bool {
         self.n = read_age(stack_obj) + read_age(actor);
         touch(stack_obj);
         return true;

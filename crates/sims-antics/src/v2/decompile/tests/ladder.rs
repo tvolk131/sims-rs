@@ -5,10 +5,17 @@ use super::*;
 #[test]
 fn an_inherit_trees_callees_inherit_and_its_sounds_name_me() {
     let lifted = lift_source(
-        r#"object "Fable Bell" {
-    guid: 0x7E00_0140;
+        r#"#[derive(Default)]
+struct FableBell {}
+
+impl Object for FableBell {
+    const NAME: &str = "Fable Bell";
+    const GUID: u32 = 0x7E00_0140;
+}
+
+impl FableBell {
     #[bhav(id = 4300, label = "Ring", locals = 0)]
-    fn ring(&mut self, sim: Sim) {
+    fn ring(&mut self, sim: &mut Sim) {
         raw {
             my.motive[1] := 2;
             if call 4301(temps) {
@@ -16,6 +23,7 @@ fn an_inherit_trees_callees_inherit_and_its_sounds_name_me() {
             }
         }
     }
+
     #[bhav(id = 4301, label = "Chime", locals = 0)]
     fn chime(&mut self) {
         raw {
@@ -24,13 +32,15 @@ fn an_inherit_trees_callees_inherit_and_its_sounds_name_me() {
             }
         }
     }
+
     #[bhav(id = 4302, label = "Tone", locals = 0)]
     fn tone(&mut self) {
         raw {
             play_sound(5);
         }
     }
-}"#,
+}
+"#,
     );
     assert!(!lifted.contains("raw {"), "{lifted}");
     has(&lifted, &["me.play_sound(5);"]);
@@ -51,7 +61,7 @@ fn an_inherit_trees_callees_inherit_and_its_sounds_name_me() {
 #[test]
 fn reset_tree_restores_per_tree_state_and_respects_inherit_blocked() {
     let iff = compile_source(
-        "object \"V2.10 Callee Context\" {\n    guid: 0x7E00_0290;\n    #[bhav(id = 4300)] fn ring(&mut self, sim: Sim) {\n        raw {\n            my.motive[1] := 2;\n            if call 4301(temps) {\n                temp[0] := 1;\n            }\n        }\n    }\n    #[bhav(id = 4301)] fn chime(&mut self) {\n        raw {\n            if call 4302(temps) {\n                temp[1] := 1;\n            }\n        }\n    }\n    #[bhav(id = 4302)] fn tone(&mut self) {\n        raw {\n            play_sound(5);\n        }\n    }\n    #[bhav(id = 4303)] fn knell(&mut self, sim: Sim) {\n        raw {\n            my.motive[2] := 3;\n            if call 4301(temps) {\n                temp[2] := 1;\n            }\n        }\n    }\n}",
+        "#[derive(Default)]\nstruct V210CalleeContext {}\n\nimpl Object for V210CalleeContext {\n    const NAME: &str = \"V2.10 Callee Context\";\n    const GUID: u32 = 0x7E00_0290;\n}\n\nimpl V210CalleeContext {\n    #[bhav(id = 4300)] fn ring(&mut self, sim: &mut Sim) {\n        raw {\n            my.motive[1] := 2;\n            if call 4301(temps) {\n                temp[0] := 1;\n            }\n        }\n    }\n\n    #[bhav(id = 4301)] fn chime(&mut self) {\n        raw {\n            if call 4302(temps) {\n                temp[1] := 1;\n            }\n        }\n    }\n\n    #[bhav(id = 4302)] fn tone(&mut self) {\n        raw {\n            play_sound(5);\n        }\n    }\n\n    #[bhav(id = 4303)] fn knell(&mut self, sim: &mut Sim) {\n        raw {\n            my.motive[2] := 3;\n            if call 4301(temps) {\n                temp[2] := 1;\n            }\n        }\n    }\n}\n",
     );
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let inherits = |plan: &Plan, id: u16| plan.inherits(model.tree(id).expect("tree"));
@@ -189,7 +199,7 @@ fn ladder_body_changes_invalidate_restored_idioms() {
 
 #[test]
 fn trial_budget_guard_charges_lint_compiles_and_marks_exhaustion() {
-    let src = "object \"V2.10 Lint Budget\" {\n    guid: 0x7E00_0293;\n    #[bhav(id = 4300)] fn a(&mut self) {\n        temp[0] = 1;\n        return true;\n    }\n}";
+    let src = "#[derive(Default)]\nstruct V210LintBudget {}\n\nimpl Object for V210LintBudget {\n    const NAME: &str = \"V2.10 Lint Budget\";\n    const GUID: u32 = 0x7E00_0293;\n}\n\nimpl V210LintBudget {\n    #[bhav(id = 4300)] fn a(&mut self) {\n        temp[0] = 1;\n        return true;\n    }\n}\n";
     // With budget 0, `lint_v2_source` cannot compile and immediately marks exhaustion.
     let guard = crate::v2::TrialBudgetGuard::start(0);
     let _ = crate::v2::lint::lint_v2_source(src, "budget.antics");
@@ -228,7 +238,7 @@ fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
     // `4300` has wave-3 spellings (`ObjectFlags::InUse`, `sim.motive.energy`) that must
     // survive intact once `4310` settles in its own context.
     let iff = compile_source(
-        "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait\" {\n    guid: 0x7E00_0294;\n    state slot_a: i16;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) -> bool {\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            my.attr[0] := 1;\n            remove_object(me);\n        }\n    }\n}",
+        "use std::flags::ObjectFlags;\n\nstruct V210CalleeWait {\n    slot_a: i16,\n}\n\nimpl Default for V210CalleeWait {\n    fn default() -> Self {\n        Self {\n            slot_a: 0,\n        }\n    }\n}\n\nimpl Object for V210CalleeWait {\n    const NAME: &str = \"V2.10 Callee Wait\";\n    const GUID: u32 = 0x7E00_0294;\n}\n\nimpl V210CalleeWait {\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool {\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self, lot: &mut Lot) {\n        raw {\n            my.attr[0] := 1;\n            remove_object(me);\n        }\n    }\n}\n",
     );
     let report = decompile_iff_to_v2_report(
         &iff,
@@ -267,8 +277,11 @@ fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
     // `inherit` lowering fails verification, and verifies `4300` waits instead of setting
     // `plan.pre_wave3` and proves on the next build with its wave-3 spellings intact.
     let iff_ver = compile_source(
-        "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait Verify\" {\n    guid: 0x7E00_0295;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) -> bool {\n        #[pad4(0x77)] temp[0] = 1;\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            @n0:\n            expr(temp[0] := 1) -> true: true, false: false;\n        }\n    }\n}",
+        "use std::flags::ObjectFlags;\n#[derive(Default)]\nstruct V210CalleeWaitVerify {}\n\nimpl Object for V210CalleeWaitVerify {\n    const NAME: &str = \"V2.10 Callee Wait Verify\";\n    const GUID: u32 = 0x7E00_0295;\n}\n\nimpl V210CalleeWaitVerify {\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: &mut Sim) -> bool {\n        #[pad4(0x77)] temp[0] = 1;\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            @n0:\n            expr(temp[0] := 1) -> true: true, false: false;\n        }\n    }\n}\n",
     );
+    // `run_ladder`'s rounds compile the generator's own text, in the lift's legacy spelling
+    // (`context = inherit`), as the lift does under its `LegacySyntaxGuard`.
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let mut model = Model::build(&iff_ver, &DecompileV2Options::default()).expect("model");
     let mut plan = Plan::initial(&model);
     assert!(
@@ -319,10 +332,17 @@ fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
 #[test]
 fn a_callee_that_fails_as_inherit_keeps_its_other_idioms() {
     let lifted = lift_source(
-        r#"object "Fable Gong" {
-    guid: 0x7E00_0145;
+        r#"#[derive(Default)]
+struct FableGong {}
+
+impl Object for FableGong {
+    const NAME: &str = "Fable Gong";
+    const GUID: u32 = 0x7E00_0145;
+}
+
+impl FableGong {
     #[bhav(id = 4300, label = "Strike", locals = 0)]
-    fn strike(&mut self, sim: Sim) {
+    fn strike(&mut self, sim: &mut Sim, lot: &mut Lot) {
         raw {
             my.motive[1] := 2;
             if call 4301(temps) {
@@ -330,23 +350,26 @@ fn a_callee_that_fails_as_inherit_keeps_its_other_idioms() {
             }
         }
     }
+
     #[bhav(id = 4301, label = "Swing", locals = 0)]
-    fn swing(&mut self) {
+    fn swing(&mut self, lot: &mut Lot) {
         raw {
             if call 4302(temps) {
                 temp[1] := 1;
             }
         }
     }
+
     #[bhav(id = 4302, label = "Fade", locals = 0)]
-    fn fade(&mut self) {
+    fn fade(&mut self, lot: &mut Lot) {
         raw {
             my.attr[2] := 1;
             play_sound(5);
             remove_object(me);
         }
     }
-}"#,
+}
+"#,
     );
     // The leaf drops back to the object's context and keeps its idioms; its
     // `destroy_self()` writes the lot.
@@ -360,10 +383,17 @@ fn a_callee_that_fails_as_inherit_keeps_its_other_idioms() {
 #[test]
 fn engine_cells_with_a_typed_name_take_it() {
     let lifted = lift_source(
-        r#"object "Fable Lamp" {
-    guid: 0x7E00_0146;
+        r#"#[derive(Default)]
+struct FableLamp {}
+
+impl Object for FableLamp {
+    const NAME: &str = "Fable Lamp";
+    const GUID: u32 = 0x7E00_0146;
+}
+
+impl FableLamp {
     #[bhav(id = 4300, label = "Glow", locals = 0)]
-    fn glow(&mut self, sim: Sim) {
+    fn glow(&mut self, sim: &mut Sim, world: &mut World) {
         raw {
             my.motive[1] := 2;
             my.person[0] := 1;
@@ -373,7 +403,8 @@ fn engine_cells_with_a_typed_name_take_it() {
             }
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -433,13 +464,21 @@ fn typed_engine_fields_keep_what_builds_the_same_and_allow_the_rest() {
 #[test]
 fn raw_lines_name_the_objects_own_bcon_entries() {
     let lifted = lift_source(
-        r#"object "Fable Gauge" {
-    guid: 0x7E00_0142;
+        r#"#[derive(Default)]
+struct FableGauge {}
+
+impl Object for FableGauge {
+    const NAME: &str = "Fable Gauge";
+    const GUID: u32 = 0x7E00_0142;
+}
+
+impl FableGauge {
     #[bcon(id = 4096, label = "Tuning")]
     mod Tuning {
         const speed: i16 = 5;
         const size: i16 = 7;
     }
+
     #[bhav(id = 4300, label = "Read", locals = 0)]
     fn read(&mut self) {
         raw {
@@ -448,7 +487,8 @@ fn raw_lines_name_the_objects_own_bcon_entries() {
         temp[0] = Tuning.speed;
         temp[1] = Tuning.size;
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -474,12 +514,20 @@ fn raw_lines_name_the_objects_own_bcon_entries() {
 #[test]
 fn node_order_puts_the_lower_branch_first() {
     let lifted = lift_source(
-        r#"object "Fable Clock" {
-    guid: 0x7E00_0135;
+        r#"#[derive(Default)]
+struct FableClock {}
+
+impl Object for FableClock {
+    const NAME: &str = "Fable Clock";
+    const GUID: u32 = 0x7E00_0135;
+}
+
+impl FableClock {
     #[bhav(id = 4300, label = "Ready", locals = 0)]
     fn ready(&mut self) -> bool {
         return self.data[3] == 1;
     }
+
     #[bhav(id = 4301, label = "Pick", locals = 0)]
     fn pick(&mut self) -> bool {
         if !self.ready() {
@@ -489,7 +537,8 @@ fn node_order_puts_the_lower_branch_first() {
         }
         return true;
     }
-}"#,
+}
+"#,
     );
     has(&lifted, &["temp[0] = if !self.ready() { 2 } else { 3 };"]);
 }
@@ -502,8 +551,15 @@ fn a_tree_that_proves_only_in_the_other_branch_order_keeps_it() {
     // `node_order`, the node as `dead_nodes`) before the other order is tried. Either way
     // it is structured, with the true branch's nodes in their order.
     let lifted = lift_source(
-        r#"object "Fable Clock" {
-    guid: 0x7E00_0137;
+        r#"#[derive(Default)]
+struct FableClock {}
+
+impl Object for FableClock {
+    const NAME: &str = "Fable Clock";
+    const GUID: u32 = 0x7E00_0137;
+}
+
+impl FableClock {
     #[bhav(id = 4300, label = "Pick", locals = 0)]
     fn pick(&mut self) {
         raw {
@@ -519,11 +575,14 @@ fn a_tree_that_proves_only_in_the_other_branch_order_keeps_it() {
             expr(temp[0] := 1) -> true: @n2, false: error;
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
-        &["temp[0] = 1;\n            temp[1] = 2;\n            play_sound(2);"],
+        &[
+            "unsafe {\n                temp[0] = 1;\n                temp[1] = 2;\n            }\n            play_sound(2);",
+        ],
     );
     assert!(!lifted.contains("@n"), "{lifted}");
     assert!(!lifted.contains("raw {"), "{lifted}");
@@ -531,8 +590,15 @@ fn a_tree_that_proves_only_in_the_other_branch_order_keeps_it() {
 
 /// n3 (a yield) is reached from n1 and n2. The structured lift writes it once after the
 /// `if`, as the shared tail of both arms.
-const SHARED_YIELD: &str = r#"object "Fable Clock" {
-    guid: 0x7E00_0137;
+const SHARED_YIELD: &str = r#"#[derive(Default)]
+struct FableClock {}
+
+impl Object for FableClock {
+    const NAME: &str = "Fable Clock";
+    const GUID: u32 = 0x7E00_0137;
+}
+
+impl FableClock {
     #[bhav(id = 4300, label = "Pick", locals = 0)]
     fn pick(&mut self) {
         raw {
@@ -546,7 +612,8 @@ const SHARED_YIELD: &str = r#"object "Fable Clock" {
             sleep(1) -> true: true, false: error;
         }
     }
-}"#;
+}
+"#;
 
 #[test]
 fn behavioral_mode_proves_a_renumbered_tree_and_says_so() {
@@ -577,8 +644,15 @@ fn behavioral_mode_proves_a_renumbered_tree_and_says_so() {
 #[test]
 fn a_breakpoint_trap_loop_allows_the_yield_lint() {
     let lifted = lift_source(
-        r#"object "Fable Tower" {
-    guid: 0x7E00_0138;
+        r#"#[derive(Default)]
+struct FableTower {}
+
+impl Object for FableTower {
+    const NAME: &str = "Fable Tower";
+    const GUID: u32 = 0x7E00_0138;
+}
+
+impl FableTower {
     #[bhav(id = 4300, label = "Trap", locals = 0)]
     fn trap(&mut self) {
         if self.data[3] == 1 {
@@ -589,7 +663,8 @@ fn a_breakpoint_trap_loop_allows_the_yield_lint() {
         temp[0] = 2;
         return;
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -641,7 +716,7 @@ fn an_oversized_lifecycle_tree_allows_the_frame_lint() {
         "#[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 7)]",
     ] {
         let lifted = lift_source(&format!(
-            "object \"Fable Tower\" {{\n    guid: 0x7E00_0136;\n    impl Object {{\n        {header}\n        fn init(&mut self) {{\n    {stores}    }}\n    }}\n}}"
+            "#[derive(Default)]\nstruct FableTower {{}}\n\nimpl Object for FableTower {{\n    const NAME: &str = \"Fable Tower\";\n    const GUID: u32 = 0x7E00_0136;\n\n    {header}\n    fn init(&mut self) {{\n{stores}    }}\n}}\n"
         ));
         has(&lifted, &["// antics-lint: allow(frame_headroom)"]);
     }
@@ -655,7 +730,7 @@ fn a_superseded_lifecycle_pin_does_not_take_a_trees_frame_finding() {
         .map(|i| format!("        temp[0] = {i};\n"))
         .collect();
     let source = format!(
-        "template TowerBase {{\n    impl Object {{\n        #[id(4300)]\n        fn run(&mut self) {{\n            temp[0] = 1;\n        }}\n    }}\n}}\nobject \"Fable Tower\" from TowerBase {{\n    guid: 0x7E00_0137;\n    #[bhav(id = 4300)]\n    fn big(&mut self) {{\n{stores}    }}\n    impl Object {{\n        #[id(4301)]\n        fn run(&mut self) {{\n            temp[1] = 1;\n        }}\n    }}\n}}\n"
+        "trait TowerBase: Object {{\n    #[id(4300)]\n    fn run(&mut self) {{\n        temp[0] = 1;\n    }}\n}}\n\n#[derive(Default)]\nstruct FableTower {{}}\n\nimpl Object for FableTower {{\n    const NAME: &str = \"Fable Tower\";\n    const GUID: u32 = 0x7E00_0137;\n\n    #[id(4301)]\n    fn run(&mut self) {{\n        temp[1] = 1;\n    }}\n}}\n\nimpl TowerBase for FableTower {{\n    #[bhav(id = 4300)]\n    fn big(&mut self) {{\n{stores}    }}\n}}\n"
     );
     let diags = crate::v2::lint::lint_v2_source(&source, "t.antics").expect("lint");
     let frame: Vec<_> = diags

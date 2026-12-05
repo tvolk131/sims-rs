@@ -6,47 +6,62 @@ use crate::templates::toggle::ToggleablePower;
 use std::engine::RefreshMode;
 use std::flags::ObjectFlags2;
 
-object "Open Floor Lamp" from ToggleablePower {
-    guid: 0x7F00_0070;
-    price: 110;
-    category: lighting;
-    description: "A clean-room standing floor lamp with toggleable warm light that boosts Room mood.";
-    graphics: [
+struct OpenFloorLamp {
+    occupied: bool,
+    power: bool,
+}
+
+impl Default for OpenFloorLamp {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            power: Self::INITIAL_POWER,
+        }
+    }
+}
+
+impl Object for OpenFloorLamp {
+    const NAME: &str = "Open Floor Lamp";
+    const GUID: u32 = 0x7F00_0070;
+    const PRICE: u16 = 110;
+    const CATEGORY: Category = Category::Lighting;
+    const DESCRIPTION: &str = "A clean-room standing floor lamp with toggleable warm light that boosts Room mood.";
+    const GRAPHICS: &[Sprite] = &[
         Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
         Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
     ];
 
-    const initial_power: bool = true;
-    /// The room impact (object data word 7) while lit: the room score counts it.
-    const lit_room_impact: i16 = 5;
-    /// The light (object data word 51) while lit: the room count adds it to the room's lamp
-    /// light.
-    const lit_light: i16 = 50;
-
-    const switch_click: Sound = Sound::preset("ui_click", "open_lamp_switch");
-
-    const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
-
-    impl Object {
-        fn init(&mut self) {
-            // A light source: the room count adds its light to the room's lamp light, and with
-            // light mode 1 it casts a local light (floor pools, light on Sims) while its light is
-            // not 0. Light sources set the mode once and never change it: switching off sets
-            // `light` to 0.
-            self.flags2.set(ObjectFlags2::LightSource);
-            self.light_mode = 1;
-            if self.power {
-                self.room_impact = lit_room_impact;
-                self.light = lit_light;
-            }
+    fn init(&mut self) {
+        // A light source: the room count adds its light to the room's lamp light, and with
+        // light mode 1 it casts a local light (floor pools, light on Sims) while its light is
+        // not 0. Light sources set the mode once and never change it: switching off sets
+        // `light` to 0.
+        self.flags2.set(ObjectFlags2::LightSource);
+        self.light_mode = 1;
+        if self.power {
+            self.room_impact = LIT_ROOM_IMPACT;
+            self.light = LIT_LIGHT;
         }
     }
+}
 
-    fn on_power_changed(&mut self, sim: Sim, on: bool) {
+impl ToggleablePower for OpenFloorLamp {
+    const INITIAL_POWER: bool = true;
+    /// The room impact (object data word 7) while lit: the room score counts it.
+    const LIT_ROOM_IMPACT: i16 = 5;
+    /// The light (object data word 51) while lit: the room count adds it to the room's lamp
+    /// light.
+    const LIT_LIGHT: i16 = 50;
+
+    const SWITCH_CLICK: Sound = Sound::preset("ui_click", "open_lamp_switch");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
+
+    fn on_power_changed(&mut self, sim: &mut Sim, on: bool) {
         if on {
             set_graphic(0);
-            self.room_impact = lit_room_impact;
-            self.light = lit_light;
+            self.room_impact = LIT_ROOM_IMPACT;
+            self.light = LIT_LIGHT;
         } else {
             set_graphic(1);
             self.room_impact = 0;
@@ -56,20 +71,21 @@ object "Open Floor Lamp" from ToggleablePower {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    interaction "Turn On Light" {
-        autonomy: 40,
-        advertises: [room +40],
-        guard(&self, sim) => !self.power,
-        run(&mut self, sim) {
-            self.apply_power(sim, true);
-        }
+    #[interaction("Turn On Light", autonomy = 40, advertises = [room +40], guard = Self::can_turn_on_light)]
+    fn turn_on_light(&mut self, sim: &mut Sim) {
+        self.apply_power(sim, true);
     }
 
-    interaction "Turn Off Light" {
-        autonomy: 15,
-        guard(&self, sim) => self.power,
-        run(&mut self, sim) {
-            self.apply_power(sim, false);
-        }
+    fn can_turn_on_light(&self, sim: &Sim) -> bool {
+        !self.power
+    }
+
+    #[interaction("Turn Off Light", autonomy = 15, guard = Self::can_turn_off_light)]
+    fn turn_off_light(&mut self, sim: &mut Sim) {
+        self.apply_power(sim, false);
+    }
+
+    fn can_turn_off_light(&self, sim: &Sim) -> bool {
+        self.power
     }
 }

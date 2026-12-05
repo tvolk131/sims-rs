@@ -257,6 +257,13 @@ impl Model {
     ) -> Option<(String, RecompiledFile)> {
         // Each entry's attribute, on its action tree's line.
         let mut attrs: Vec<(usize, usize, String)> = Vec::new();
+        // Each entry's menu ID is its place unless the table numbers them otherwise; then
+        // every entry names its own (`menu_id = N`).
+        let menu_ids = original
+            .interactions
+            .iter()
+            .enumerate()
+            .any(|(i, it)| it.string_index as usize != i);
         for (i, it) in original.interactions.iter().enumerate() {
             let label = std::str::from_utf8(labels.get(it.string_index as usize)?).ok()?;
             if label.chars().any(char::is_control) {
@@ -281,6 +288,9 @@ impl Model {
             }
             if it.joining_index != -1 {
                 args.push(format!("joining_index = {}", it.joining_index));
+            }
+            if menu_ids {
+                args.push(format!("menu_id = {}", it.string_index));
             }
             let ads = advertises(&it.motives)?;
             if !ads.is_empty() {

@@ -15,7 +15,7 @@ use sims_antics::v2::lint::Severity;
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
     format!(
-        "{uses}object \"Synth Probe\" {{\n    guid: 0x7E00_0400;\n    price: 1;\n{members}\n}}\n"
+        "{uses}#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0400;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -32,7 +32,27 @@ fn sim_tree(body: &str) -> String {
     obj(
         "",
         &format!(
-            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim, a: i16) {{\n{body}\n    }}"
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim, a: i16) {{\n{body}\n    }}"
+        ),
+    )
+}
+
+/// [`sim_tree`] declaring the advert (`advert: &mut Advert`) before `a`.
+fn advert_sim_tree(body: &str) -> String {
+    obj(
+        "",
+        &format!(
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim, advert: &mut Advert, a: i16) {{\n{body}\n    }}"
+        ),
+    )
+}
+
+/// [`tree`] declaring the advert (`advert: &mut Advert`) before `a`.
+fn advert_tree(body: &str) -> String {
+    obj(
+        "",
+        &format!(
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, advert: &mut Advert, a: i16) {{\n{body}\n    }}"
         ),
     )
 }
@@ -73,7 +93,7 @@ fn std_glob_helpers_are_the_files_functions() {
     // the file's functions and reports nothing about them.
     let source = obj(
         "use std::math::*;\nuse std::motives::*;\nuse std::budget::*;\nuse std::engine::BudgetCategory;\n",
-        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        temp[0] = clamp(max(min(temp[1], 4), 0), 0, abs(temp[2]));\n        if chance_percent(50) && try_charge(sim, 5, BudgetCategory::Buy) {\n            temp[3] = 1;\n        }\n    }",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        temp[0] = clamp(max(min(temp[1], 4), 0), 0, abs(temp[2]));\n        if chance_percent(50) && try_charge(sim, 5, BudgetCategory::Buy) {\n            temp[3] = 1;\n        }\n    }",
     );
     compile_bytes(&source);
     let found = lint(&source);
@@ -300,8 +320,12 @@ fn scope_cells_have_a_builtin() {
             "temp[2] = stack_obj.neighbor.person[81];",
         ),
     ] {
-        same_as_raw(sim_tree, raw, help, v2);
-        same_as_raw(tree, raw, help, v2);
+        // A scope 12 cell is the advert's: its trees declare the advert they read or change.
+        let advert = raw.contains("scope(12,");
+        let sim_wrap: fn(&str) -> String = if advert { advert_sim_tree } else { sim_tree };
+        let obj_wrap: fn(&str) -> String = if advert { advert_tree } else { tree };
+        same_as_raw(sim_wrap, raw, help, v2);
+        same_as_raw(obj_wrap, raw, help, v2);
     }
 }
 
@@ -344,12 +368,12 @@ fn rebound_names_keep_the_raw_block() {
     // A user function named like the builtin.
     let source = obj(
         "",
-        "    fn reach() { }\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        reach();\n        raw { reach(mode: 0, moves: false); }\n    }",
+        "    fn reach() {}\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        reach();\n        raw { reach(mode: 0, moves: false); }\n    }",
     );
     none(&source, RAW_RULE);
     let source = obj(
         "",
-        "    fn clear_motive_changes() { }\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        clear_motive_changes();\n        raw { clear_motive_changes() pad(2: 0x05); }\n    }",
+        "    fn clear_motive_changes() {}\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        clear_motive_changes();\n        raw { clear_motive_changes() pad(2: 0x05); }\n    }",
     );
     none(&source, RAW_RULE);
 }
@@ -387,7 +411,7 @@ fn a_template_member_names_no_builtin_call() {
     // the call would then mean. Cells name no call, so they are still spelled.
     let template = |raw: &str| {
         format!(
-            "template Base {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n        raw {{ {raw} }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0401;\n    price: 1;\n}}\n"
+            "trait Base: Object {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n        raw {{ {raw} }}\n    }}\n}}\n\n#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0401;\n    const PRICE: u16 = 1;\n}}\n\nimpl Base for SynthProbe {{}}\n"
         )
     };
     for raw in [

@@ -702,8 +702,8 @@ fn open_pack_cli_png_renders_non_blank_screenshot_without_sims_install() {
     let mailbox_antics = dialog_pack.join("objects/open-mailbox.antics");
     let orig_antics = std::fs::read_to_string(&mailbox_antics).expect("read mailbox antics");
     let patched_antics = orig_antics.replace(
-        "    impl Object {\n",
-        "    impl Object {\n        fn run(&mut self) {\n            if self.paid_bills == 0 {\n                self.paid_bills = 1;\n                Dialog::kind(2).message(1).title(1).flags(1).show();\n            }\n            sleep(300);\n            return;\n        }\n\n",
+        "impl Object for OpenStreetMailbox {\n",
+        "impl Object for OpenStreetMailbox {\n    fn run(&mut self) {\n        if self.paid_bills == 0 {\n            self.paid_bills = 1;\n            Dialog::kind(2).message(1).title(1).flags(1).show();\n        }\n        sleep(300);\n        return;\n    }\n\n",
     );
     assert_ne!(patched_antics, orig_antics, "patched mailbox Main");
     std::fs::write(&mailbox_antics, patched_antics).expect("write dialog mailbox antics");

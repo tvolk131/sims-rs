@@ -20,7 +20,7 @@ const UNUSED: &str = "unused_decl";
 /// A synthetic object holding `members`.
 fn obj(members: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0880;\n    price: 1;\n    state n: i16;\n    state m: i16;\n{members}\n}}\n"
+        "struct SynthProbe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0880;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -35,10 +35,43 @@ fn tree(body: &str) -> String {
     tree_with("", body)
 }
 
+/// [`tree`] whose `probe` declares `context` (`world: &World`, ..) after its receiver.
+fn tree_in(context: &str, body: &str) -> String {
+    tree(body).replacen(
+        "fn probe(&mut self)",
+        &format!("fn probe(&mut self, {context})"),
+        1,
+    )
+}
+
+/// `source` (an [`obj`]) whose struct also declares the field `name: i16`.
+fn with_field(source: &str, name: &str) -> String {
+    source
+        .replacen(
+            "    m: i16,\n}",
+            &format!("    m: i16,\n    {name}: i16,\n}}"),
+            1,
+        )
+        .replacen(
+            "            m: 0,\n",
+            &format!("            m: 0,\n            {name}: 0,\n"),
+            1,
+        )
+}
+
+/// `source` (an [`obj`]) whose `impl Object` block also holds `hooks`.
+fn with_hooks(source: &str, hooks: &str) -> String {
+    source.replacen(
+        "    const PRICE: u16 = 1;\n}",
+        &format!("    const PRICE: u16 = 1;\n\n{hooks}\n}}"),
+        1,
+    )
+}
+
 /// An interaction whose run body (`sim` is the Sim) is `body`.
 fn interaction(body: &str) -> String {
     obj(&format!(
-        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
+        "    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
     ))
 }
 
@@ -189,16 +222,13 @@ fn a_state_of_the_same_name_keeps_the_cell_on_self() {
         ("graphic", "self.data[0]"),
         ("surface_score", "self.data[33]"),
     ] {
-        let source = tree_with(
-            &format!("    state {state}: i16;\n"),
-            &format!("        self.n = {raw};"),
-        );
+        let source = with_field(&tree(&format!("        self.n = {raw};")), state);
         quiet_at(&source, FIELD, raw);
     }
     // `stack_obj` names no state: it keeps the engine word.
-    let source = tree_with(
-        "    state surface_score: i16;\n",
-        "        self.n = stack_obj.data[33];",
+    let source = with_field(
+        &tree("        self.n = stack_obj.data[33];"),
+        "surface_score",
     );
     stands(
         &source,
@@ -213,7 +243,7 @@ fn a_state_of_the_same_name_keeps_the_cell_on_self() {
 fn a_template_the_object_does_not_build_from_shadows_nothing() {
     // `Unrelated`'s state is no member of the object: `self.room_impact` is the engine word.
     let source = format!(
-        "template Unrelated {{\n    state room_impact: i16;\n}}\n\n{}",
+        "trait Unrelated: Object {{}}\n\n{}",
         tree("        self.data[7] = 1;")
     );
     stands(&source, FIELD, "self.data[7]", "self.room_impact", None);
@@ -268,13 +298,10 @@ fn a_template_in_another_module_is_left_to_the_byte_check() {
     let pack = TempPack::new(
         "template",
         &[
-            (
-                "shared/base.antics",
-                "pub template Base {\n    state room_impact: i16;\n}\n",
-            ),
+            ("shared/base.antics", "pub trait Base: Object {}\n"),
             (
                 "derived.antics",
-                "use crate::shared::base::Base;\n\nobject \"Derived\" from Base {\n    guid: 0x7E00_0882;\n    price: 1;\n    impl Object {\n        fn init(&mut self) {\n            self.data[7] = 1;\n            self.data[15] = 1;\n            self.room_impact = 2;\n            if self.data[11] == 42 {\n                temp[1] = 1;\n            }\n            temp[0] = self.data[29];\n        }\n    }\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            me.person[32] = 1;\n        }\n    }\n}\n",
+                "use crate::shared::base::Base;\n\nstruct Derived {\n    room_impact: i16,\n}\n\nimpl Default for Derived {\n    fn default() -> Self {\n        Self {\n            room_impact: 0,\n        }\n    }\n}\n\nimpl Object for Derived {\n    const NAME: &str = \"Derived\";\n    const GUID: u32 = 0x7E00_0882;\n    const PRICE: u16 = 1;\n\n    fn init(&mut self) {\n        self.data[7] = 1;\n        self.data[15] = 1;\n        self.room_impact = 2;\n        if self.data[11] == 42 {\n            temp[1] = 1;\n        }\n        temp[0] = self.data[29];\n    }\n}\n\nimpl Base for Derived {\n    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {\n        me.person[32] = 1;\n    }\n}\n",
             ),
         ],
     );
@@ -300,13 +327,13 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
         &[
             (
                 "base.antics",
-                "pub template Base {\n    #[bcon]\n    extern mod me {\n        #[addr(16521)] const visitor_kind: i16;\n        #[addr(16522)] const pace: i16;\n    }\n}\n",
+                "pub trait Base: Object {\n    #[bcon]\n    extern mod me {\n        #[addr(16521)] const visitor_kind: i16;\n        #[addr(16522)] const pace: i16;\n    }\n}\n",
             ),
             (
                 "derived.antics",
-                "use crate::base::Base;\n\nobject \"Derived\" from Base {\n    guid: 0x7E00_0884;\n    price: 1;\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            me.person[32] = 1;\n        }\n    }\n    #[bhav(context = inherit)] fn probe() {\n        raw { local[0] := my.data[17]; }\n        temp[0] = local[0];\n    }\n}\n",
+                "use crate::base::Base;\n\n#[derive(Default)]\nstruct Derived {}\n\nimpl Object for Derived {\n    const NAME: &str = \"Derived\";\n    const GUID: u32 = 0x7E00_0884;\n    const PRICE: u16 = 1;\n}\n\nimpl Base for Derived {\n    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {\n        me.person[32] = 1;\n    }\n\n    #[bhav] fn probe(me: &mut Actor) {\n        raw { local[0] := my.data[17]; }\n        temp[0] = local[0];\n    }\n}\n",
             ),
-            ("unrelated.antics", "template Base {}\n"),
+            ("unrelated.antics", "trait Base: Object {}\n"),
         ],
     );
     let found = pack.lint_files(&["derived.antics", "unrelated.antics"]);
@@ -324,7 +351,7 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
 fn a_template_body_create_object_may_be_the_objects_own() {
     // An object in another file extending the template may declare `create_object`, which
     // reads its argument: no function of this file takes the name, yet the read counts.
-    let source = "template Base {\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(here);\n        }\n    }\n}\n";
+    let source = "trait Base: Object {\n    fn init(&mut self) {\n        let here: i16;\n        create_object(here);\n    }\n}\n";
     assert!(unused_locals(source).is_empty(), "{source}");
     // Outside a template the builder is sure, and the mode name reads nothing.
     let source = tree_with(
@@ -425,9 +452,10 @@ fn generic_call_names_its_routine() {
         "use std::engine::*;\n\n{}",
         tree("        generic_call(3);")
     );
-    stands(
+    stands_in(
         &source,
         CONSTANT,
+        "generic_call(3)",
         "3",
         "GenericRoutine::CloseTravelPicture",
         None,
@@ -456,7 +484,10 @@ fn generic_call_leaves_unnamed_values_shadowed_types_and_user_trees() {
 fn interface_mode_comparisons_name_the_mode() {
     // A prelude type: the fix needs no `use`.
     stands_in(
-        &tree("        if world.interface_mode == 2 {\n            self.n = 1;\n        }"),
+        &tree_in(
+            "world: &World",
+            "        if world.interface_mode == 2 {\n            self.n = 1;\n        }",
+        ),
         CONSTANT,
         "== 2 {",
         "2",
@@ -464,7 +495,10 @@ fn interface_mode_comparisons_name_the_mode() {
         None,
     );
     // `global[19]`, on the right, with `!=`: the cell is named as well.
-    let source = tree("        if 0 != global[19] {\n            self.n = 1;\n        }");
+    let source = tree_in(
+        "world: &World",
+        "        if 0 != global[19] {\n            self.n = 1;\n        }",
+    );
     stands_in(
         &source,
         CONSTANT,
@@ -517,7 +551,8 @@ fn a_create_object_mode_name_reads_no_binding() {
             &format!(
                 "        let {mode}: i16;\n        CreateObject::new(OTHER).at({mode}).spawn_into_stack();"
             ),
-        );
+        )
+        .replacen("fn probe(&mut self)", "fn probe(&mut self, lot: &mut Lot)", 1);
         none(&source, UNINIT);
         let unused = of(&source, UNUSED);
         assert!(
@@ -544,7 +579,7 @@ fn a_create_object_an_import_may_bring_reads_its_mode() {
             ),
             (
                 "glob.antics",
-                "use crate::shared::base::*;\n\nobject \"Glob\" {\n    guid: 0x7E00_0883;\n    price: 1;\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(here);\n        }\n    }\n}\n",
+                "use crate::shared::base::*;\n\n#[derive(Default)]\nstruct Glob {}\n\nimpl Object for Glob {\n    const NAME: &str = \"Glob\";\n    const GUID: u32 = 0x7E00_0883;\n    const PRICE: u16 = 1;\n\n    fn init(&mut self) {\n        let here: i16;\n        create_object(here);\n    }\n}\n",
             ),
         ],
     );
@@ -554,7 +589,7 @@ fn a_create_object_an_import_may_bring_reads_its_mode() {
         .filter(|d| d.rule == UNINIT)
         .collect();
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!((found[0].line, found[0].column), (9, 27), "{found:#?}");
+    assert_eq!((found[0].line, found[0].column), (13, 23), "{found:#?}");
 }
 
 #[test]
@@ -609,7 +644,7 @@ fn temps_pass_through_is_no_local() {
     );
     // `f(sim, temps)` in a Sim's body.
     let source = obj(
-        "    #[bhav] fn act(&mut self, s: Sim, a: i16, b: i16) {\n        self.m = a + b;\n    }\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            self.act(sim, temps);\n        }\n    }",
+        "    #[bhav] fn act(&mut self, s: &mut Sim, a: i16, b: i16) {\n        self.m = a + b;\n    }\n\n    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {\n        self.act(sim, temps);\n    }",
     );
     none(&source, UNINIT);
     assert!(unused_locals(&source).is_empty(), "{source}");
@@ -617,8 +652,11 @@ fn temps_pass_through_is_no_local() {
 
 #[test]
 fn init_and_main_calls_lint_clean() {
-    let source = obj(
-        "    impl Object {\n        fn init(&mut self) {\n            self.n = 0;\n        }\n\n        fn run(&mut self) {\n            self.m = 0;\n        }\n    }\n    #[bhav] fn probe(&mut self) {\n        self.init();\n        self.run();\n        self.n = 1;\n    }",
+    let source = with_hooks(
+        &obj(
+            "    #[bhav] fn probe(&mut self) {\n        self.init();\n        self.run();\n        self.n = 1;\n    }",
+        ),
+        "    fn init(&mut self) {\n        self.n = 0;\n    }\n\n    fn run(&mut self) {\n        self.m = 0;\n    }",
     );
     let found = lint(&source);
     assert!(

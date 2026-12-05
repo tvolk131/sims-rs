@@ -4,28 +4,37 @@ use super::*;
 
 /// Switches the Sim's decay on (person word 29 to 0) after 60 ticks: in the tick whose
 /// person tick reaches the decay point, after the Sim's own turn.
-const DECAY: &str = r#"object "Runner Decay" {
-    guid: 0x7E00_7E24;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
-    impl Object {
-        fn run(&mut self) { loop { sleep(1); } }
-    }
-    interaction "Enable Decay" {
-        run(&mut self, sim) {
-            sleep(60);
-            raw { my.person[29] := 0; }
+const DECAY: &str = r#"#[derive(Default)]
+struct RunnerDecay {}
+
+impl Object for RunnerDecay {
+    const NAME: &str = "Runner Decay";
+    const GUID: u32 = 0x7E00_7E24;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
         }
     }
-    interaction "Wait" {
-        run(&mut self, sim) {
-            sleep(60);
-        }
+}
+
+impl RunnerDecay {
+    #[interaction("Enable Decay")]
+    fn enable_decay(&mut self, sim: &mut Sim) {
+        sleep(60);
+        raw { my.person[29] := 0; }
     }
-    interaction "Short" {
-        run(&mut self, sim) {
-            sleep(10);
-        }
+
+    #[interaction("Wait")]
+    fn wait(&mut self, sim: &mut Sim) {
+        sleep(60);
+    }
+
+    #[interaction("Short")]
+    fn short(&mut self, sim: &mut Sim) {
+        sleep(10);
     }
 }
 "#;
@@ -88,21 +97,43 @@ expect = { result = "ok", sim = { motives = { fun = 50 } } }
 }
 
 /// A check that faults the second time it runs (the selection's), after changing the lot.
-const SELECTION_FAULT: &str = r#"object "Runner Selection Fault" {
-    guid: 0x7E00_7E25;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
-    impl Object {
-        fn run(&mut self) { loop { sleep(1); } }
-    }
-    state checked: i16 = 0;
-    interaction "Probe" {
-        guard(&mut self, sim) {
-            self.checked += 1;
-            if self.checked == 2 { raw { call 300(); } }
-            return true;
+const SELECTION_FAULT: &str = r#"struct RunnerSelectionFault {
+    checked: i16,
+}
+
+impl Default for RunnerSelectionFault {
+    fn default() -> Self {
+        Self {
+            checked: 0,
         }
-        run(&mut self, sim) { self.checked += 10; }
+    }
+}
+
+impl Object for RunnerSelectionFault {
+    const NAME: &str = "Runner Selection Fault";
+    const GUID: u32 = 0x7E00_7E25;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl RunnerSelectionFault {
+    #[interaction("Probe", guard = Self::can_probe)]
+    fn probe(&mut self, sim: &mut Sim) {
+        self.checked += 10;
+    }
+
+    fn can_probe(&mut self, sim: &mut Sim) -> bool {
+        self.checked += 1;
+        if self.checked == 2 {
+            raw { call 300(); }
+        }
+        return true;
     }
 }
 "#;
@@ -141,12 +172,20 @@ fn a_main_that_makes_its_own_kind_fails_without_overflowing_the_stack() {
         "recursive-creation",
         &[(
             "recursive.antics",
-            r#"object "Runner Recursive" {
-    guid: 0x7E00_7E26;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
-    impl Object {
-        fn run(&mut self) -> bool { let Some(_) = CreateObject::new(0x7E007E26).at(6).spawn() else { return false; }; return true; }
+            r#"#[derive(Default)]
+struct RunnerRecursive {}
+
+impl Object for RunnerRecursive {
+    const NAME: &str = "Runner Recursive";
+    const GUID: u32 = 0x7E00_7E26;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self, lot: &mut Lot) -> bool {
+        let Some(_) = CreateObject::new(0x7E007E26).at(6).spawn() else {
+            return false;
+        };
+        return true;
     }
 }
 "#,

@@ -108,6 +108,10 @@ pub(super) fn member_type_names(members: &[ObjectMember]) -> BTreeSet<String> {
         .collect()
 }
 
+/// An object or template body: its token ranges (a v3.0 object's `struct` and each `impl`
+/// of its type; a trait's block), its key, and the types in scope in it.
+type BodyRanges = (Vec<(usize, usize)>, String, BTreeSet<String>);
+
 /// The two-segment paths `A::b` in a file that may read BCON entry `b` of a table named
 /// `A`, as `(body, A, b)`. `body` is `object:<file>:Name` or `template:Name` (a BCON table
 /// is in scope only in its object, and its template's body), or `module` for a path outside
@@ -208,52 +212,52 @@ pub(super) fn bcon_path_reads(
                     .map(|(_, t)| t.members.as_slice())
             })
     };
-    // Each object or template body's token range, its key, and the types in scope in it.
-    let mut bodies: Vec<(usize, usize, String, BTreeSet<String>)> = Vec::new();
+    // Each object or template body's token ranges (a v3.0 object's `struct` and each `impl`
+    // of its type; a trait's block), its key, and the types in scope in it.
+    let mut bodies: Vec<BodyRanges> = Vec::new();
     for item in &file.items {
-        let (span, key, members, from) = match item {
+        let (span, key, members, from, ty) = match item {
             V2Item::Object(o) => (
                 o.span,
                 format!("object:{}:{}", input.name, o.name),
                 &o.members,
                 o.from_template.as_ref().map(|(t, _)| t),
+                o.type_name.clone(),
             ),
-            V2Item::Template(t) => (t.span, format!("template:{}", t.name), &t.members, None),
+            V2Item::Template(t) => (
+                t.span,
+                format!("template:{}", t.name),
+                &t.members,
+                None,
+                None,
+            ),
             _ => continue,
         };
-        let at = (span.line, span.column);
-        let Some(start) = tokens
-            .iter()
-            .position(|t| (t.span.line, t.span.column) >= at)
-            .and_then(|k| {
-                tokens[k..]
+        let ranges = match ty {
+            Some(ty) => type_blocks(tokens, &ty),
+            None => {
+                let at = (span.line, span.column);
+                tokens
                     .iter()
-                    .position(|t| t.kind == TokenKind::LBrace)
-                    .map(|o| k + o)
-            })
-        else {
-            continue;
-        };
-        let mut depth = 0usize;
-        let mut end = tokens.len();
-        for (k, t) in tokens.iter().enumerate().skip(start) {
-            match t.kind {
-                TokenKind::LBrace => depth += 1,
-                TokenKind::RBrace => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = k;
-                        break;
-                    }
-                }
-                _ => {}
+                    .position(|t| (t.span.line, t.span.column) >= at)
+                    .and_then(|k| {
+                        tokens[k..]
+                            .iter()
+                            .position(|t| t.kind == TokenKind::LBrace)
+                            .map(|o| k + o)
+                    })
+                    .map(|open| vec![(open, block_end(tokens, open))])
+                    .unwrap_or_default()
             }
+        };
+        if ranges.is_empty() {
+            continue;
         }
         let mut own = member_type_names(members);
         if let Some(members) = from.and_then(|t| template_members(t)) {
             own.extend(member_type_names(members));
         }
-        bodies.push((start, end, key, own));
+        bodies.push((ranges, key, own));
     }
     let mut out = BTreeSet::new();
     for (i, table, entry) in candidates {
@@ -261,9 +265,9 @@ pub(super) fn bcon_path_reads(
         // it counts for every object.
         let (key, own) = match bodies
             .iter()
-            .find(|(start, end, ..)| (*start..*end).contains(&i))
+            .find(|(ranges, ..)| ranges.iter().any(|(s, e)| (*s..*e).contains(&i)))
         {
-            Some((_, _, key, own)) => (key.clone(), Some(own)),
+            Some((_, key, own)) => (key.clone(), Some(own)),
             None => ("module".to_owned(), None),
         };
         let typed = types.contains(table)
@@ -271,6 +275,66 @@ pub(super) fn bcon_path_reads(
             || own.is_some_and(|own| own.contains(table));
         if !typed {
             out.insert((key, table.clone(), entry.clone()));
+        }
+    }
+    out
+}
+
+/// The index of the brace closing the one at `open` (the end of the tokens when unbalanced).
+fn block_end(tokens: &[crate::v2::lexer::Token], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, t) in tokens.iter().enumerate().skip(open) {
+        match t.kind {
+            TokenKind::LBrace => depth += 1,
+            TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return k;
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+/// The `(open, close)` brace ranges of the top-level blocks of the type `ty`: its
+/// `struct ty { .. }` and each `impl ty { .. }` / `impl Trait for ty { .. }`.
+fn type_blocks(tokens: &[crate::v2::lexer::Token], ty: &str) -> Vec<(usize, usize)> {
+    let named = |t: Option<&crate::v2::lexer::Token>| matches!(t.map(|t| &t.kind), Some(TokenKind::Ident(n)) if n == ty);
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    for k in 0..tokens.len() {
+        match tokens[k].kind {
+            TokenKind::LBrace => depth += 1,
+            TokenKind::RBrace => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth != 0 || !(is_kw(tokens.get(k), "struct") || is_kw(tokens.get(k), "impl")) {
+            continue;
+        }
+        // The header up to its `{` (a `;` ends an item with no body).
+        let Some(open) = tokens[k..]
+            .iter()
+            .position(|t| matches!(t.kind, TokenKind::LBrace | TokenKind::Semicolon))
+            .map(|o| k + o)
+            .filter(|&o| tokens[o].kind == TokenKind::LBrace)
+        else {
+            continue;
+        };
+        let target = if is_kw(tokens.get(k), "struct") {
+            named(tokens.get(k + 1))
+        } else {
+            // `impl ty` or `impl Trait for ty`.
+            let header = &tokens[k + 1..open];
+            let after_for = header
+                .iter()
+                .position(|t| matches!(&t.kind, TokenKind::Ident(f) if f == "for"))
+                .map_or(0, |f| f + 1);
+            named(header.get(after_for))
+        };
+        if target {
+            out.push((open, block_end(tokens, open)));
         }
     }
     out

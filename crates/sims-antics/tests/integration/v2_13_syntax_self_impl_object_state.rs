@@ -9,6 +9,7 @@
 
 use crate::v2_helpers::compile_named;
 use crate::v2_helpers::expect_err_named;
+use sims_antics::v2::legacy_syntax_scope;
 use sims_antics::v2::lint::lint_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
@@ -22,67 +23,77 @@ fn cfg() -> PackResolverConfig {
 
 #[test]
 fn impl_object_lifecycle_hooks_compile_format_lift_and_inherit() {
-    let src = r#"template Base {
-    state base_ticks: i16 = 0;
+    let src = r#"trait Base: Object {
+    fn init(&mut self) {
+        self.base_ticks = 1;
+    }
 
-    impl Object {
-        fn init(&mut self) {
-            self.base_ticks = 1;
+    fn run(&mut self) {
+        loop {
+            sleep(99);
         }
+    }
 
-        fn run(&mut self) {
-            loop {
-                sleep(99);
-            }
-        }
+    fn load(&mut self) {
+        self.base_ticks += 10;
+    }
 
-        fn load(&mut self) {
-            self.base_ticks += 10;
-        }
+    fn reset(&mut self) {
+        self.base_ticks = 0;
+    }
 
-        fn reset(&mut self) {
-            self.base_ticks = 0;
-        }
+    fn cleanup(&mut self) {
+        self.base_ticks = -1;
+    }
+}
 
-        fn cleanup(&mut self) {
-            self.base_ticks = -1;
+struct DemoLamp {
+    base_ticks: i16,
+    extra: i16,
+}
+
+impl Default for DemoLamp {
+    fn default() -> Self {
+        Self {
+            base_ticks: 0,
+            extra: 0,
         }
     }
 }
 
-object "Demo Lamp" from Base {
-    guid: 0x7F95_0001;
-    price: 50;
-    state extra: i16 = 0;
+impl Object for DemoLamp {
+    const NAME: &str = "Demo Lamp";
+    const GUID: u32 = 0x7F95_0001;
+    const PRICE: u16 = 50;
 
-    impl Object {
-        #[id(4096)]
-        fn init(&mut self) -> bool {
-            self.extra = 2;
-            return true;
-        }
+    #[id(4096)]
+    fn init(&mut self) -> bool {
+        self.extra = 2;
+        return true;
+    }
 
-        #[id(4097)]
-        fn run(&mut self) {
-            loop {
-                sleep(5);
-                self.bump();
-            }
-        }
-
-        fn load(&mut self) {
-            self.extra += 20;
-        }
-
-        fn reset(&mut self) {
-            self.extra = 0;
-        }
-
-        fn cleanup(&mut self) {
-            self.extra = -2;
+    #[id(4097)]
+    fn run(&mut self) {
+        loop {
+            sleep(5);
+            self.bump();
         }
     }
 
+    fn load(&mut self) {
+        self.extra += 20;
+    }
+
+    fn reset(&mut self) {
+        self.extra = 0;
+    }
+
+    fn cleanup(&mut self) {
+        self.extra = -2;
+    }
+}
+
+impl Base for DemoLamp {
     #[bhav(id = 4300, label = "Bump")]
     fn bump(&mut self) {
         self.extra += 1;
@@ -199,7 +210,20 @@ object "Demo Lamp" from Base {
 fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
     let wrap = |members: &str| {
         format!(
-            "object \"Removed Lifecycle\" {{\n    guid: 0x7F95_0002;\n    state n: i16;\n{members}\n}}\n"
+            "struct RemovedLifecycle {{\n    n: i16,\n}}\n\nimpl Default for RemovedLifecycle {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for RemovedLifecycle {{\n    const NAME: &str = \"Removed Lifecycle\";\n    const GUID: u32 = 0x7F95_0002;\n}}\n\nimpl RemovedLifecycle {{\n{members}\n}}\n"
+        )
+    };
+    // `wrap` with the lifecycle `hooks` in `impl Object for RemovedLifecycle`.
+    let hooked = |hooks: &str, members: &str| {
+        format!(
+            "struct RemovedLifecycle {{\n    n: i16,\n}}\n\nimpl Default for RemovedLifecycle {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for RemovedLifecycle {{\n    const NAME: &str = \"Removed Lifecycle\";\n    const GUID: u32 = 0x7F95_0002;\n{hooks}\n}}\n\nimpl RemovedLifecycle {{\n{members}\n}}\n"
+        )
+    };
+    // The retired `object` spelling, whose nested `impl Object { .. }` member the v2-only
+    // diagnostics below name (built in a `legacy_syntax_scope`).
+    let legacy = |members: &str| {
+        format!(
+            "object \"Removed Lifecycle\" {{\n    guid: 0x7F95_0002;\n    state n: i16 = 0;\n{members}\n}}\n"
         )
     };
 
@@ -232,77 +256,87 @@ fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
     // `fn main` inside `impl Object` is rejected with rename guidance to `fn run`.
     expect_err_named(
         "fn_main_in_impl",
-        &wrap("    impl Object { fn main(&mut self) { self.n = 1; } }"),
+        &hooked("    fn main(&mut self) { self.n = 1; }", ""),
         "'fn main' inside 'impl Object' was renamed to 'fn run'",
     );
 
     // Duplicate `impl Object`, duplicate hook, unknown hook, wrong trait name, attrs on `impl Object`.
-    expect_err_named(
-        "dup_impl_object",
-        &wrap(
-            "    impl Object { fn init(&mut self) {} }\n    impl Object { fn run(&mut self) {} }",
-        ),
-        "duplicate 'impl Object'",
-    );
+    {
+        let _legacy = legacy_syntax_scope();
+        expect_err_named(
+            "dup_impl_object",
+            &legacy(
+                "    impl Object { fn init(&mut self) {} }\n    impl Object { fn run(&mut self) {} }",
+            ),
+            "duplicate 'impl Object'",
+        );
+    }
     expect_err_named(
         "dup_hook",
-        &wrap("    impl Object { fn init(&mut self) {} fn init(&mut self) {} }"),
+        &hooked("    fn init(&mut self) {} fn init(&mut self) {}", ""),
         "duplicate lifecycle hook 'init'",
     );
     expect_err_named(
         "unknown_hook",
-        &wrap("    impl Object { fn tick(&mut self) {} }"),
+        &hooked("    fn tick(&mut self) {}", ""),
         "unknown lifecycle hook 'tick'",
     );
-    expect_err_named(
-        "wrong_impl_target",
-        &wrap("    impl Widget { fn init(&mut self) {} }"),
-        "only the built-in 'impl Object { ... }' lifecycle block is supported",
-    );
-    expect_err_named(
-        "attr_on_impl",
-        &wrap("    #[id(4096)] impl Object { fn init(&mut self) {} }"),
-        "attributes go on each 'fn' inside 'impl Object { ... }', not on 'impl Object' itself",
-    );
+    {
+        let _legacy = legacy_syntax_scope();
+        expect_err_named(
+            "wrong_impl_target",
+            &legacy("    impl Widget { fn init(&mut self) {} }"),
+            "only the built-in 'impl Object { ... }' lifecycle block is supported",
+        );
+        expect_err_named(
+            "attr_on_impl",
+            &legacy("    #[id(4096)] impl Object { fn init(&mut self) {} }"),
+            "attributes go on each 'fn' inside 'impl Object { ... }', not on 'impl Object' itself",
+        );
+    }
 
     // Missing receiver or by-value `self` inside `impl Object`.
     expect_err_named(
         "missing_hook_recv",
-        &wrap("    impl Object { fn init() { self.n = 1; } }"),
+        &hooked("    fn init() { self.n = 1; }", ""),
         "lifecycle hook 'init' inside 'impl Object' requires an explicit receiver",
     );
     expect_err_named(
         "by_value_hook_self",
-        &wrap("    impl Object { fn init(self) { self.n = 1; } }"),
+        &hooked("    fn init(self) { self.n = 1; }", ""),
         "by-value 'self' receiver is not supported",
     );
 
     // Bare lifecycle calls and `self.main()`.
     expect_err_named(
         "bare_main_call",
-        &wrap(
-            "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { main()?; }",
+        &hooked(
+            "    fn run(&mut self) { loop { sleep(1); } }",
+            "    #[bhav] fn go(&mut self) { main()?; }",
         ),
         "bare 'main()' was removed: call 'self.run()'",
     );
     expect_err_named(
         "bare_init_call",
-        &wrap(
-            "    impl Object { fn init(&mut self) { self.n = 1; } }\n    #[bhav] fn go(&mut self) { init()?; }",
+        &hooked(
+            "    fn init(&mut self) { self.n = 1; }",
+            "    #[bhav] fn go(&mut self) { init()?; }",
         ),
         "lifecycle hook 'init' takes a receiver: call it as 'self.init()'",
     );
     expect_err_named(
         "bare_run_call",
-        &wrap(
-            "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { run()?; }",
+        &hooked(
+            "    fn run(&mut self) { loop { sleep(1); } }",
+            "    #[bhav] fn go(&mut self) { run()?; }",
         ),
         "lifecycle hook 'run' takes a receiver: call it as 'self.run()'",
     );
     expect_err_named(
         "self_main_call",
-        &wrap(
-            "    impl Object { fn run(&mut self) { loop { sleep(1); } } }\n    #[bhav] fn go(&mut self) { self.main()?; }",
+        &hooked(
+            "    fn run(&mut self) { loop { sleep(1); } }",
+            "    #[bhav] fn go(&mut self) { self.main()?; }",
         ),
         "call 'self.run()' instead of 'self.main()'",
     );
@@ -312,39 +346,47 @@ fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
 fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     let wrap = |members: &str| {
         format!(
-            "object \"Receiver Probe\" {{\n    guid: 0x7F95_0003;\n    state n: i16;\n{members}\n}}\n"
+            "struct ReceiverProbe {{\n    n: i16,\n}}\n\nimpl Default for ReceiverProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for ReceiverProbe {{\n    const NAME: &str = \"Receiver Probe\";\n    const GUID: u32 = 0x7F95_0003;\n}}\n\nimpl ReceiverProbe {{\n{members}\n}}\n"
         )
     };
 
     // Interaction & functional handlers require explicit `&self` / `&mut self`.
     expect_err_named(
         "guard_no_recv",
-        &wrap("    interaction \"Use\" { guard(sim) => self.n == 0, run(&mut self, sim) {} }"),
+        &wrap(
+            "    #[interaction(\"Use\", guard = Self::can_use)]\n    fn use_it(&mut self, sim: &mut Sim) {}\n    fn can_use(sim: &Sim) -> bool { self.n == 0 }",
+        ),
         "'guard' requires an explicit '&self' or '&mut self' receiver",
     );
     expect_err_named(
         "guard_arrow_no_parens",
-        &wrap("    interaction \"Use\" { guard => self.n == 0, run(&mut self, sim) {} }"),
+        &wrap(
+            "    #[interaction(\"Use\", guard = Self::can_use)]\n    fn use_it(&mut self, sim: &mut Sim) {}\n    fn can_use() -> bool { self.n == 0 }",
+        ),
         "'guard' requires an explicit '&self' or '&mut self' receiver",
     );
     expect_err_named(
         "run_no_recv",
-        &wrap("    interaction \"Use\" { run(sim) { self.n = 1; } }"),
+        &wrap("    #[interaction(\"Use\")]\n    fn use_it(sim: &mut Sim) { self.n = 1; }"),
         "'run' requires an explicit receiver",
     );
     expect_err_named(
         "run_no_parens",
-        &wrap("    interaction \"Use\" { run { self.n = 1; } }"),
+        &wrap("    #[interaction(\"Use\")]\n    fn use_it() { self.n = 1; }"),
         "'run' requires an explicit receiver",
     );
-    expect_err_named(
-        "functional_shorthand_no_recv",
-        &wrap("    functional prep() { self.n = 1; }"),
-        "functional 'prep' requires an explicit '&self' / '&mut self' receiver",
-    );
+    {
+        // The retired `functional kind(..) { .. }` shorthand member names this diagnostic.
+        let _legacy = legacy_syntax_scope();
+        expect_err_named(
+            "functional_shorthand_no_recv",
+            "object \"Receiver Probe\" {\n    guid: 0x7F95_0003;\n    state n: i16 = 0;\n    functional prep() { self.n = 1; }\n}\n",
+            "functional 'prep' requires an explicit '&self' / '&mut self' receiver",
+        );
+    }
     compile_named(
         "functional_shorthand_empty_ok",
-        &wrap("    functional prep(&mut self) {}"),
+        &wrap("    #[functional(prep)]\n    fn prep(&mut self) {}"),
     );
 
     // Non-inherit `#[bhav] fn` requires receiver; `context = inherit` forbids receiver.
@@ -353,21 +395,25 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
         &wrap("    #[bhav] fn step() { temp[0] = 1; }"),
         "'#[bhav] fn step' requires an explicit '&self' or '&mut self' receiver",
     );
-    expect_err_named(
-        "inherit_with_recv",
-        &wrap("    #[bhav(context = inherit)] fn shared(&self) { temp[0] = 1; }"),
-        "cannot take '&self'",
-    );
+    {
+        // The retired `context = inherit` attribute names this diagnostic.
+        let _legacy = legacy_syntax_scope();
+        expect_err_named(
+            "inherit_with_recv",
+            &wrap("    #[bhav(context = inherit)] fn shared(&self) { temp[0] = 1; }"),
+            "cannot take '&self'",
+        );
+    }
 
     // Free module function forbids `&self`/`&mut self` and accessing `self`.
     expect_err_named(
         "free_fn_recv",
-        "fn helper(&self) {}\nobject \"Free\" { guid: 0x7F95_0004; }",
+        "fn helper(&self) {}\n\n#[derive(Default)]\nstruct Free {}\n\nimpl Object for Free {\n    const NAME: &str = \"Free\";\n    const GUID: u32 = 0x7F95_0004;\n}\n",
         "'&self' receiver is only allowed on methods inside an 'object' or 'template'",
     );
     expect_err_named(
         "free_fn_uses_self",
-        "fn helper() { temp[0] = self.attr[0]; }\nobject \"Free\" { guid: 0x7F95_0005; #[bhav] fn go(&mut self) { helper(); } }",
+        "fn helper() {\n    temp[0] = self.attr[0];\n}\n\n#[derive(Default)]\nstruct Free {}\n\nimpl Object for Free {\n    const NAME: &str = \"Free\";\n    const GUID: u32 = 0x7F95_0005;\n}\n\nimpl Free {\n    #[bhav] fn go(&mut self) {\n        helper();\n    }\n}\n",
         "'self' is not available in a free function",
     );
 
@@ -409,18 +455,15 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     compile_named(
         "inherit_calls_ok",
         &wrap(
-            "    #[bhav] fn on_sim(&mut self, sim: Sim) { temp[0] = sim.age; }\n    \
-             #[bhav(context = inherit)] fn via_bare() { on_sim(me); }\n    \
-             #[bhav(context = inherit)] fn via_self_ty() { Self::on_sim(me); }",
+            "    #[bhav] fn on_sim(&mut self, sim: &mut Sim) {\n        temp[0] = sim.age;\n    }\n\n    #[bhav()] fn via_bare(me: &mut Actor) {\n        on_sim(me);\n    }\n\n    #[bhav()] fn via_self_ty(me: &mut Actor) {\n        Self::on_sim(me);\n    }",
         ),
     );
     expect_err_named(
         "inherit_calls_self_method",
         &wrap(
-            "    #[bhav] fn on_obj(&self) {}\n    \
-             #[bhav(context = inherit)] fn bad() { self.on_obj(); }",
+            "    #[bhav] fn on_obj(&self) {}\n\n    #[bhav()] fn bad(me: &mut Actor) {\n        self.on_obj();\n    }",
         ),
-        "'self' is not available in a 'context = inherit' tree",
+        "'self' is not available in a tree that takes 'me'",
     );
 
     // `let _ = self.method()` allocates zero locals for both bool helpers and `#[bhav]` trees.
@@ -447,11 +490,18 @@ fn readonly_self_vs_mut_self_enforced_exhaustively() {
             r#"use std::flags::ObjectFlags;
 fn sneak_me_write() {{ me.attr[0] = 9; }}
 fn sneak_raw() {{ raw {{ my.attr[0] := 9; }} }}
-object "Mut Enforcement" {{
-    guid: 0x7F95_0006;
-    state count: i16 = 0;
-    state busy: bool = false;
+#[derive(Default)]
+struct MutEnforcement {{
+    count: i16,
+    busy: bool,
+}}
 
+impl Object for MutEnforcement {{
+    const NAME: &str = "Mut Enforcement";
+    const GUID: u32 = 0x7F95_0006;
+}}
+
+impl MutEnforcement {{
     fn mut_helper(&mut self) {{ self.count += 1; }}
     fn ro_helper(&self) -> i16 {{ self.count }}
     fn bump_ref(p: &mut i16) {{ *p += 1; }}
@@ -459,7 +509,7 @@ object "Mut Enforcement" {{
     #[bhav] fn mut_tree(&mut self) {{ self.count += 1; }}
     #[bhav] fn ro_tree(&self) -> bool {{ self.count > 0 }}
 
-    #[bhav] fn check({recv}) {{
+    #[bhav] fn check({recv}, lot: &mut Lot, world: &mut World) {{
         {body}
     }}
 }}
@@ -592,12 +642,26 @@ object "Mut Enforcement" {{
     // itself is read-only), and allowed when `fn init(&self)` has only `#[slot(N)]` uninitialized states.
     expect_err_named(
         "ro_calls_init_with_state_init",
-        r#"object "Init Mut" {
-    guid: 0x7F95_0010;
-    state count: i16 = 5;
-    impl Object {
-        fn init(&self) {}
+        r#"struct InitMut {
+    count: i16,
+}
+
+impl Default for InitMut {
+    fn default() -> Self {
+        Self {
+            count: 5,
+        }
     }
+}
+
+impl Object for InitMut {
+    const NAME: &str = "Init Mut";
+    const GUID: u32 = 0x7F95_0010;
+
+    fn init(&self) {}
+}
+
+impl InitMut {
     #[bhav] fn check(&self) {
         self.init()?;
     }
@@ -607,15 +671,22 @@ object "Mut Enforcement" {{
     );
     compile_named(
         "ro_calls_pure_init_ok",
-        r#"object "Init Pure" {
-    guid: 0x7F95_0011;
-    #[slot(0)] state attr_0: i16;
-    impl Object {
-        fn init(&self) -> bool {
-            temp[0] = self.attr_0;
-            return true;
-        }
+        r#"#[derive(Default)]
+struct InitPure {
+    attr_0: i16,
+}
+
+impl Object for InitPure {
+    const NAME: &str = "Init Pure";
+    const GUID: u32 = 0x7F95_0011;
+
+    fn init(&self) -> bool {
+        temp[0] = self.attr_0;
+        return true;
     }
+}
+
+impl InitPure {
     #[bhav] fn check(&self) {
         self.init()?;
     }
@@ -629,11 +700,17 @@ fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean()
     // An object with `attributes: 0;` still gets 8 runtime attribute slots in the VM.
     // Static `self.attr[0..=7]` accesses lift to `#[slot(N)] state attr_N: i16;` (only used slots!),
     // while `attributes: 0;` stays preserved in the OBJD and `Init` is left untouched.
-    let src = r#"object "Zero Attrs" {
-    guid: 0x7F95_0007;
-    price: 20;
-    attributes: 0;
+    let src = r#"#[derive(Default)]
+struct ZeroAttrs {}
 
+impl Object for ZeroAttrs {
+    const NAME: &str = "Zero Attrs";
+    const GUID: u32 = 0x7F95_0007;
+    const PRICE: u16 = 20;
+    const ATTRIBUTES: u16 = 0;
+}
+
+impl ZeroAttrs {
     #[bhav(id = 4300, label = "Touch")]
     fn touch(&mut self) {
         self.attr[0] = 1;
@@ -727,16 +804,30 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
     // 1. In a Sim tree WITHOUT an explicit cursor (`explicit_stack_obj == false`), `self.<field>`
     //    follows `stack_obj`. Calling `self.bump(sim)` after moving `stack_obj = other;` is a
     //    compile error rather than silently splitting `self` between `other` and `__self_obj`.
-    let moved_self_call = r#"object "Cursor Self" {
-    guid: 0x7F95_0008;
-    state count: i16 = 0;
+    let moved_self_call = r#"struct CursorSelf {
+    count: i16,
+}
 
-    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+impl Default for CursorSelf {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for CursorSelf {
+    const NAME: &str = "Cursor Self";
+    const GUID: u32 = 0x7F95_0008;
+}
+
+impl CursorSelf {
+    #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
     }
 
-    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim, other: ObjectId) {
+    #[bhav(id = 4301)] fn caller(&mut self, sim: &mut Sim, other: ObjectId) {
         stack_obj = other;
         if self.bump(sim) {
             stack_obj.attr[0] = 1;
@@ -752,16 +843,30 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
 
     // Restoring `stack_obj = self;` or `stack_obj = saved;` lets `self.bump(sim)` compile directly
     // with zero cursor-swap instructions.
-    let restored_self_call = r#"object "Cursor Restored" {
-    guid: 0x7F95_000C;
-    state count: i16 = 0;
+    let restored_self_call = r#"struct CursorRestored {
+    count: i16,
+}
 
-    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+impl Default for CursorRestored {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for CursorRestored {
+    const NAME: &str = "Cursor Restored";
+    const GUID: u32 = 0x7F95_000C;
+}
+
+impl CursorRestored {
+    #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
     }
 
-    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim, other: ObjectId) {
+    #[bhav(id = 4301)] fn caller(&mut self, sim: &mut Sim, other: ObjectId) {
         let saved = stack_obj;
         stack_obj = other;
         stack_obj = saved;
@@ -789,16 +894,30 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
     // 2. In a Sim tree WITH an explicit cursor (`set_to_next`), `self.<field>` already routes
     //    through `__self_obj`, so `self.bump(sim)` wraps consistently through `__self_obj` and
     //    restores `stack_obj` on both exits, AND `let _ = self.bump(sim);` uses zero `__call_` locals.
-    let explicit_cursor_call = r#"object "Explicit Cursor Self" {
-    guid: 0x7F95_000D;
-    state count: i16 = 0;
+    let explicit_cursor_call = r#"struct ExplicitCursorSelf {
+    count: i16,
+}
 
-    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+impl Default for ExplicitCursorSelf {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for ExplicitCursorSelf {
+    const NAME: &str = "Explicit Cursor Self";
+    const GUID: u32 = 0x7F95_000D;
+}
+
+impl ExplicitCursorSelf {
+    #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
     }
 
-    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim) {
+    #[bhav(id = 4301)] fn caller(&mut self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step();
         if self.bump(sim) {
             self.count += 1;
@@ -806,7 +925,7 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
         stack_obj.attr[0] = 1;
     }
 
-    #[bhav(id = 4302)] fn caller_discard(&mut self, sim: Sim) {
+    #[bhav(id = 4302)] fn caller_discard(&mut self, sim: &mut Sim, lot: &Lot) {
         let _ = SetToNext::all().step();
         let _ = self.bump(sim);
         stack_obj.attr[0] = 1;
@@ -836,16 +955,30 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
 
     // 3. Before the first cursor move, `self.bump(sim)` emits NO no-op `stack_obj := stack_obj;`
     //    and NO `__pre_stack_obj_` save/restore (even if `stack_obj` moves later in the tree).
-    let before_move_call = r#"object "Cursor Before Move" {
-    guid: 0x7F95_000E;
-    state count: i16 = 0;
+    let before_move_call = r#"struct CursorBeforeMove {
+    count: i16,
+}
 
-    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+impl Default for CursorBeforeMove {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for CursorBeforeMove {
+    const NAME: &str = "Cursor Before Move";
+    const GUID: u32 = 0x7F95_000E;
+}
+
+impl CursorBeforeMove {
+    #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
     }
 
-    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim, other: ObjectId) {
+    #[bhav(id = 4301)] fn caller(&mut self, sim: &mut Sim, other: ObjectId) {
         let _ = self.bump(sim);
         stack_obj = other;
         stack_obj.attr[0] = 1;
@@ -866,16 +999,30 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
         "pre-move self.bump(sim) must not emit redundant swap or temp local:\n{caller_air}"
     );
 
-    let stack_call = r#"object "Cursor StackObj" {
-    guid: 0x7F95_000B;
-    state count: i16 = 0;
+    let stack_call = r#"struct CursorStackObj {
+    count: i16,
+}
 
-    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+impl Default for CursorStackObj {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for CursorStackObj {
+    const NAME: &str = "Cursor StackObj";
+    const GUID: u32 = 0x7F95_000B;
+}
+
+impl CursorStackObj {
+    #[bhav(id = 4300)] fn bump(&mut self, sim: &mut Sim) -> bool {
         self.count += 1;
         self.count > 0
     }
 
-    #[bhav(id = 4301)] fn caller(&self, sim: Sim, other: ObjectId) {
+    #[bhav(id = 4301)] fn caller(&self, sim: &mut Sim, other: ObjectId) {
         stack_obj = other;
         if stack_obj.bump(sim) {
             stack_obj.attr[0] = 1;
@@ -902,11 +1049,25 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
         "stack_obj.bump(sim) must not warn: {diags:#?}"
     );
 
-    let dirty_field = r#"object "Clobber Field" {
-    guid: 0x7F95_0009;
-    state count: i16 = 0;
+    let dirty_field = r#"struct ClobberField {
+    count: i16,
+}
 
-    #[bhav] fn caller(&self, sim: Sim, other: ObjectId) {
+impl Default for ClobberField {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for ClobberField {
+    const NAME: &str = "Clobber Field";
+    const GUID: u32 = 0x7F95_0009;
+}
+
+impl ClobberField {
+    #[bhav] fn caller(&self, sim: &mut Sim, other: ObjectId) {
         stack_obj = other;
         temp[0] = self.count;
     }
@@ -920,10 +1081,16 @@ fn stack_obj_cursor_dispatch_and_clobber_lint() {
         "self.count read after stack_obj clobber must still warn: {diags:#?}"
     );
 
-    let dirty_builtin = r#"object "Clobber Builtin" {
-    guid: 0x7F95_000A;
+    let dirty_builtin = r#"#[derive(Default)]
+struct ClobberBuiltin {}
 
-    #[bhav] fn caller(&mut self, sim: Sim, other: ObjectId) {
+impl Object for ClobberBuiltin {
+    const NAME: &str = "Clobber Builtin";
+    const GUID: u32 = 0x7F95_000A;
+}
+
+impl ClobberBuiltin {
+    #[bhav] fn caller(&mut self, sim: &mut Sim, lot: &mut Lot, other: ObjectId) {
         stack_obj = other;
         self.remove();
     }
@@ -950,10 +1117,14 @@ fn round1_review_regressions_exhaustive() {
             name,
             &format!(
                 "fn helper() {{ {body} }}\n\
-                 object \"Free Method\" {{\n\
-                     guid: 0x7F95_0020;\n\
+                 #[derive(Default)] struct FreeMethod {{}}\n\
+                 impl Object for FreeMethod {{\n\
+                     const NAME: &str = \"Free Method\";\n\
+                     const GUID: u32 = 0x7F95_0020;\n\
+                     fn run(&mut self) {{ helper(); }}\n\
+                 }}\n\
+                 impl FreeMethod {{\n\
                      #[bhav] fn ready(&self) -> bool {{ true }}\n\
-                     impl Object {{ fn run(&mut self) {{ helper(); }} }}\n\
                  }}\n"
             ),
             "'self' is not available in a free function",
@@ -1024,10 +1195,13 @@ fn round1_review_regressions_exhaustive() {
         let make = |recv: &str| {
             format!(
                 "{extra}\
-                 object \"Alias Obj\" {{\n\
-                     guid: 0x7F95_0021;\n\
-                     state n: i16 = 0;\n\
-                     #[bhav] fn check({recv}) {{ {body} }}\n\
+                 #[derive(Default)] struct AliasObj {{ n: i16 }}\n\
+                 impl Object for AliasObj {{\n\
+                     const NAME: &str = \"Alias Obj\";\n\
+                     const GUID: u32 = 0x7F95_0021;\n\
+                 }}\n\
+                 impl AliasObj {{\n\
+                     #[bhav] fn check({recv}, lot: &mut Lot, world: &mut World) {{ {body} }}\n\
                  }}\n"
             )
         };
@@ -1084,11 +1258,14 @@ fn round1_review_regressions_exhaustive() {
     for (name, body, needle) in sim_alias_cases {
         let make = |recv: &str| {
             format!(
-                "object \"Alias Sim\" {{\n\
-                     guid: 0x7F95_0022;\n\
-                     state n: i16 = 0;\n\
-                     #[bhav] fn mut_sim(&mut self, sim: Sim) {{ self.n += 1; }}\n\
-                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                "#[derive(Default)] struct AliasSim {{ n: i16 }}\n\
+                 impl Object for AliasSim {{\n\
+                     const NAME: &str = \"Alias Sim\";\n\
+                     const GUID: u32 = 0x7F95_0022;\n\
+                 }}\n\
+                 impl AliasSim {{\n\
+                     #[bhav] fn mut_sim(&mut self, sim: &mut Sim) {{ self.n += 1; }}\n\
+                     #[bhav] fn check({recv}, sim: &mut Sim, lot: &mut Lot, world: &mut World, other: ObjectId) {{ {body} }}\n\
                  }}\n"
             )
         };
@@ -1098,10 +1275,20 @@ fn round1_review_regressions_exhaustive() {
     // After moving `stack_obj = other;` unconditionally, mutating `stack_obj` is allowed under `&self`!
     compile_named(
         "sim_ro_after_move_ok",
-        r#"object "Alias Sim Moved" {
-    guid: 0x7F95_0023;
-    #[bhav] fn mut_sim(&mut self, sim: Sim) { self.attr[0] = 1; }
-    #[bhav] fn check(&self, sim: Sim, other: ObjectId) {
+        r#"#[derive(Default)]
+struct AliasSimMoved {}
+
+impl Object for AliasSimMoved {
+    const NAME: &str = "Alias Sim Moved";
+    const GUID: u32 = 0x7F95_0023;
+}
+
+impl AliasSimMoved {
+    #[bhav] fn mut_sim(&mut self, sim: &mut Sim) {
+        self.attr[0] = 1;
+    }
+
+    #[bhav] fn check(&self, sim: &mut Sim, lot: &mut Lot, other: ObjectId) {
         stack_obj = other;
         stack_obj.attr[0] = 9;
         stack_obj.remove();
@@ -1137,10 +1324,14 @@ fn round1_review_regressions_exhaustive() {
         let make = |recv: &str| {
             format!(
                 "fn free_raw() {{ raw {{ my.attr[0] := 9; }} }}\n\
-                 object \"Assoc Relay\" {{\n\
-                     guid: 0x7F95_0024;\n\
+                 #[derive(Default)] struct AssocRelay {{}}\n\
+                 impl Object for AssocRelay {{\n\
+                     const NAME: &str = \"Assoc Relay\";\n\
+                     const GUID: u32 = 0x7F95_0024;\n\
+                 }}\n\
+                 impl AssocRelay {{\n\
                      {helper}\n\
-                     #[bhav] fn check({recv}) {{ {call} }}\n\
+                     #[bhav] fn check({recv}, lot: &mut Lot, world: &mut World) {{ {call} }}\n\
                  }}\n"
             )
         };
@@ -1153,56 +1344,110 @@ fn round1_review_regressions_exhaustive() {
     //    infers `&mut self` for both callers.
     expect_err_named(
         "inherit_mut_me_from_ro_obj",
-        r#"object "Inherit Obj" {
-    guid: 0x7F95_0025;
-    #[bhav(context = inherit)] fn shared() { me.attr[0] = 1; }
-    #[bhav] fn check(&self) { shared(); }
+        r#"#[derive(Default)]
+struct InheritObj {}
+
+impl Object for InheritObj {
+    const NAME: &str = "Inherit Obj";
+    const GUID: u32 = 0x7F95_0025;
+}
+
+impl InheritObj {
+    #[bhav()] fn shared(me: &mut Actor) {
+        me.attr[0] = 1;
+    }
+
+    #[bhav] fn check(&self) {
+        shared(me);
+    }
 }
 "#,
-        "mutates 'me'",
+        "takes 'me' and mutates it",
     );
     expect_err_named(
         "inherit_mut_stack_from_ro_sim",
-        r#"object "Inherit Sim" {
-    guid: 0x7F95_0026;
-    #[bhav(context = inherit)] fn shared() { stack_obj.attr[0] = 1; }
-    #[bhav] fn check(&self, sim: Sim) { shared(); }
+        r#"#[derive(Default)]
+struct InheritSim {}
+
+impl Object for InheritSim {
+    const NAME: &str = "Inherit Sim";
+    const GUID: u32 = 0x7F95_0026;
+}
+
+impl InheritSim {
+    #[bhav()] fn shared(me: &mut Actor) {
+        stack_obj.attr[0] = 1;
+    }
+
+    #[bhav] fn check(&self, sim: &mut Sim) {
+        shared(sim);
+    }
 }
 "#,
         "mutates 'stack_obj'",
     );
     expect_err_named(
         "inherit_calls_mut_sim_from_ro_sim",
-        r#"object "Inherit Sim Call" {
-    guid: 0x7F95_0027;
-    #[bhav] fn mut_sim(&mut self, sim: Sim) { self.attr[0] = 1; }
-    #[bhav(context = inherit)] fn shared() { mut_sim(me); }
-    #[bhav] fn check(&self, sim: Sim) { shared(); }
+        r#"#[derive(Default)]
+struct InheritSimCall {}
+
+impl Object for InheritSimCall {
+    const NAME: &str = "Inherit Sim Call";
+    const GUID: u32 = 0x7F95_0027;
+}
+
+impl InheritSimCall {
+    #[bhav] fn mut_sim(&mut self, sim: &mut Sim) {
+        self.attr[0] = 1;
+    }
+
+    #[bhav()] fn shared(me: &mut Actor) {
+        mut_sim(me);
+    }
+
+    #[bhav] fn check(&self, sim: &mut Sim) {
+        shared(sim);
+    }
 }
 "#,
         "mutates 'stack_obj'",
     );
     // Lifter infers `&mut self` for both ObjectSelf and SimOnObject callers of a mutating
     // `context = inherit` tree, and compiles cleanly!
-    let inherit_lift_src = r#"object "Inherit Lift" {
-    guid: 0x7F95_0028;
-    impl Object {
-        fn run(&mut self) {
-            self.obj_caller()?;
-        }
+    let inherit_lift_src = r#"#[derive(Default)]
+struct InheritLift {}
+
+impl Object for InheritLift {
+    const NAME: &str = "Inherit Lift";
+    const GUID: u32 = 0x7F95_0028;
+
+    fn run(&mut self) {
+        self.obj_caller()?;
     }
-    #[bhav(id = 4300, context = inherit)] fn shared() -> bool {
+}
+
+impl InheritLift {
+    #[bhav(id = 4300)] fn shared(me: &mut Actor) -> bool {
         me.attr[0] = 1;
         stack_obj.attr[0] = 2;
         return true;
     }
-    #[bhav(id = 4301)] fn obj_caller(&mut self) -> bool { shared()?; return true; }
-    #[bhav(id = 4302)] fn sim_caller(&mut self, sim: Sim) -> bool { temp[0] = sim.age; shared()?; return true; }
-    interaction "Use" {
-        run(&mut self, sim) {
-            temp[0] = sim.age;
-            self.sim_caller(sim)?;
-        }
+
+    #[bhav(id = 4301)] fn obj_caller(&mut self) -> bool {
+        shared(me)?;
+        return true;
+    }
+
+    #[bhav(id = 4302)] fn sim_caller(&mut self, sim: &mut Sim) -> bool {
+        temp[0] = sim.age;
+        shared(sim)?;
+        return true;
+    }
+
+    #[interaction("Use")]
+    fn interaction_use(&mut self, sim: &mut Sim) {
+        temp[0] = sim.age;
+        self.sim_caller(sim)?;
     }
 }
 "#;
@@ -1230,42 +1475,54 @@ fn round1_review_regressions_exhaustive() {
 
     // 5. Full 5-hook `impl Object` (`init`/`run`/`load`/`reset`/`cleanup`) lifts all 5 hooks into
     //    `impl Object` and supports `self.load()`/`self.reset()`/`self.cleanup()`.
-    let five_hooks = r#"object "Five Hooks" {
-    guid: 0x7F95_0029;
-    state count: i16 = 0;
+    let five_hooks = r#"struct FiveHooks {
+    count: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&mut self) {
-            self.count = 1;
+impl Default for FiveHooks {
+    fn default() -> Self {
+        Self {
+            count: 0,
         }
+    }
+}
 
-        #[id(4097)]
-        fn run(&mut self) {
-            loop {
-                sleep(5);
-            }
-        }
+impl Object for FiveHooks {
+    const NAME: &str = "Five Hooks";
+    const GUID: u32 = 0x7F95_0029;
 
-        #[id(4100)]
-        fn load(&mut self) -> bool {
-            self.count = 2;
-            return true;
-        }
+    #[id(4096)]
+    fn init(&mut self) {
+        self.count = 1;
+    }
 
-        #[id(4101)]
-        fn reset(&mut self) -> bool {
-            self.count = 3;
-            return true;
-        }
-
-        #[id(4102)]
-        fn cleanup(&mut self) -> bool {
-            self.count = 4;
-            return true;
+    #[id(4097)]
+    fn run(&mut self) {
+        loop {
+            sleep(5);
         }
     }
 
+    #[id(4100)]
+    fn load(&mut self) -> bool {
+        self.count = 2;
+        return true;
+    }
+
+    #[id(4101)]
+    fn reset(&mut self) -> bool {
+        self.count = 3;
+        return true;
+    }
+
+    #[id(4102)]
+    fn cleanup(&mut self) -> bool {
+        self.count = 4;
+        return true;
+    }
+}
+
+impl FiveHooks {
     #[bhav(id = 4300)]
     fn call_all(&mut self) {
         self.load()?;
@@ -1304,8 +1561,15 @@ fn round1_review_regressions_exhaustive() {
     // 6. Declaration collisions against built-in `self.*` methods and declared `impl Object` hooks.
     expect_err_named(
         "collide_builtin_refresh",
-        r#"object "Collide Refresh" {
-    guid: 0x7F95_002A;
+        r#"#[derive(Default)]
+struct CollideRefresh {}
+
+impl Object for CollideRefresh {
+    const NAME: &str = "Collide Refresh";
+    const GUID: u32 = 0x7F95_002A;
+}
+
+impl CollideRefresh {
     #[bhav] fn refresh(&mut self) {}
 }
 "#,
@@ -1313,9 +1577,17 @@ fn round1_review_regressions_exhaustive() {
     );
     expect_err_named(
         "collide_helper_init",
-        r#"object "Collide Helper Init" {
-    guid: 0x7F95_002B;
-    impl Object { fn init(&self) {} }
+        r#"#[derive(Default)]
+struct CollideHelperInit {}
+
+impl Object for CollideHelperInit {
+    const NAME: &str = "Collide Helper Init";
+    const GUID: u32 = 0x7F95_002B;
+
+    fn init(&self) {}
+}
+
+impl CollideHelperInit {
     fn init(&self) {}
 }
 "#,
@@ -1326,42 +1598,82 @@ fn round1_review_regressions_exhaustive() {
     //    (in object, template, and free module scope).
     expect_err_named(
         "unused_obj_helper_self",
-        r#"object "Unused Obj" {
-    guid: 0x7F95_002C;
-    fn unused() -> i16 { self.attr[0] }
+        r#"#[derive(Default)]
+struct UnusedObj {}
+
+impl Object for UnusedObj {
+    const NAME: &str = "Unused Obj";
+    const GUID: u32 = 0x7F95_002C;
+}
+
+impl UnusedObj {
+    fn unused() -> i16 {
+        self.attr[0]
+    }
 }
 "#,
         "method 'unused' accesses 'self' without a receiver",
     );
     expect_err_named(
         "unused_tpl_helper_self",
-        r#"template Base {
-    fn unused() -> i16 { self.attr[0] }
+        r#"trait Base: Object {
+    fn unused() -> i16 {
+        self.attr[0]
+    }
 }
-object "Unused Tpl" from Base {
-    guid: 0x7F95_002D;
+
+#[derive(Default)]
+struct UnusedTpl {}
+
+impl Object for UnusedTpl {
+    const NAME: &str = "Unused Tpl";
+    const GUID: u32 = 0x7F95_002D;
 }
+
+impl Base for UnusedTpl {}
 "#,
         "method 'unused' accesses 'self' without a receiver",
     );
     expect_err_named(
         "unused_free_helper_self",
-        r#"fn unused() -> i16 { self.attr[0] }
-object "Unused Free" {
-    guid: 0x7F95_002E;
+        r#"fn unused() -> i16 {
+    self.attr[0]
+}
+
+#[derive(Default)]
+struct UnusedFree {}
+
+impl Object for UnusedFree {
+    const NAME: &str = "Unused Free";
+    const GUID: u32 = 0x7F95_002E;
 }
 "#,
         "'self' is not available in a free function",
     );
 
     // 8. `unused_decl` credits positional `self.attr[1]` on a derived object inheriting 1 unslotted state.
-    let inherited_pos = r#"template Base {
-    state a: i16 = 0;
-}
-object "Derived Pos" from Base {
-    guid: 0x7F95_002F;
-    state b: i16 = 0;
+    let inherited_pos = r#"trait Base: Object {}
 
+struct DerivedPos {
+    a: i16,
+    b: i16,
+}
+
+impl Default for DerivedPos {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+        }
+    }
+}
+
+impl Object for DerivedPos {
+    const NAME: &str = "Derived Pos";
+    const GUID: u32 = 0x7F95_002F;
+}
+
+impl Base for DerivedPos {
     #[bhav] fn read(&self) {
         temp[0] = self.attr[1];
     }
@@ -1378,12 +1690,15 @@ object "Derived Pos" from Base {
     // 9. Stale `"init/main"` diagnostic wording is updated.
     expect_err_named(
         "sim_in_run_msg",
-        r#"object "Run Msg" {
-    guid: 0x7F95_0030;
-    impl Object {
-        fn run(&self) {
-            temp[0] = sim.age;
-        }
+        r#"#[derive(Default)]
+struct RunMsg {}
+
+impl Object for RunMsg {
+    const NAME: &str = "Run Msg";
+    const GUID: u32 = 0x7F95_0030;
+
+    fn run(&self) {
+        temp[0] = sim.age;
     }
 }
 "#,
@@ -1420,11 +1735,14 @@ fn round2_review_regressions_exhaustive() {
     for (name, helpers, body) in h1_cases {
         let make = |recv: &str| {
             format!(
-                "object \"H1 Probe\" {{\n\
-                     guid: 0x7F95_0031;\n\
-                     state count: i16 = 0;\n\
+                "#[derive(Default)] struct H1Probe {{ count: i16 }}\n\
+                 impl Object for H1Probe {{\n\
+                     const NAME: &str = \"H1 Probe\";\n\
+                     const GUID: u32 = 0x7F95_0031;\n\
+                 }}\n\
+                 impl H1Probe {{\n\
                      {helpers}\n\
-                     #[bhav] fn check({recv}) {{ {body} }}\n\
+                     #[bhav] fn check({recv}, lot: &mut Lot, world: &mut World) {{ {body} }}\n\
                  }}\n"
             )
         };
@@ -1463,9 +1781,13 @@ fn round2_review_regressions_exhaustive() {
     for (name, body) in m1_cases {
         let make = |recv: &str| {
             format!(
-                "object \"M1 Probe\" {{\n\
-                     guid: 0x7F95_0032;\n\
-                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                "#[derive(Default)] struct M1Probe {{}}\n\
+                 impl Object for M1Probe {{\n\
+                     const NAME: &str = \"M1 Probe\";\n\
+                     const GUID: u32 = 0x7F95_0032;\n\
+                 }}\n\
+                 impl M1Probe {{\n\
+                     #[bhav] fn check({recv}, sim: &mut Sim, other: ObjectId) {{ {body} }}\n\
                  }}\n"
             )
         };
@@ -1503,11 +1825,14 @@ fn round2_review_regressions_exhaustive() {
     for (name, body, needle) in m2_cases {
         let make = |recv: &str| {
             format!(
-                "object \"M2 Probe\" {{\n\
-                     guid: 0x7F95_0033;\n\
-                     state count: i16 = 0;\n\
-                     #[bhav] fn bump(&mut self, sim: Sim) {{ self.count += 1; }}\n\
-                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                "#[derive(Default)] struct M2Probe {{ count: i16 }}\n\
+                 impl Object for M2Probe {{\n\
+                     const NAME: &str = \"M2 Probe\";\n\
+                     const GUID: u32 = 0x7F95_0033;\n\
+                 }}\n\
+                 impl M2Probe {{\n\
+                     #[bhav] fn bump(&mut self, sim: &mut Sim) {{ self.count += 1; }}\n\
+                     #[bhav] fn check({recv}, sim: &mut Sim, lot: &mut Lot, world: &mut World, other: ObjectId) {{ {body} }}\n\
                  }}\n"
             )
         };
@@ -1534,9 +1859,13 @@ fn round2_review_regressions_exhaustive() {
     for (name, body) in m3_cases {
         let make = |recv: &str| {
             format!(
-                "object \"M3 Probe\" {{\n\
-                     guid: 0x7F95_0034;\n\
-                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                "#[derive(Default)] struct M3Probe {{}}\n\
+                 impl Object for M3Probe {{\n\
+                     const NAME: &str = \"M3 Probe\";\n\
+                     const GUID: u32 = 0x7F95_0034;\n\
+                 }}\n\
+                 impl M3Probe {{\n\
+                     #[bhav] fn check({recv}, sim: &mut Sim, other: ObjectId) {{ {body} }}\n\
                  }}\n"
             )
         };
@@ -1571,11 +1900,15 @@ fn round2_review_regressions_exhaustive() {
     for (name, body) in m4_cases {
         let make = |recv: &str| {
             format!(
-                "object \"M4 Probe\" {{\n\
-                     guid: 0x7F95_0035;\n\
-                     state count: i16 = 0;\n\
-                     functional prep {{ score: 50; run(&mut self, sim) {{ temp[0] = sim.age; }} }}\n\
-                     #[bhav] fn check({recv}, sim: Sim) {{ {body} }}\n\
+                "#[derive(Default)] struct M4Probe {{ count: i16 }}\n\
+                 impl Object for M4Probe {{\n\
+                     const NAME: &str = \"M4 Probe\";\n\
+                     const GUID: u32 = 0x7F95_0035;\n\
+                 }}\n\
+                 impl M4Probe {{\n\
+                     #[functional(prep, score = 50)]\n\
+                     fn prep(&mut self, sim: &mut Sim) {{ temp[0] = sim.age; }}\n\
+                     #[bhav] fn check({recv}, sim: &mut Sim, lot: &mut Lot, world: &mut World) {{ {body} }}\n\
                  }}\n"
             )
         };
@@ -1593,10 +1926,7 @@ fn round2_review_regressions_exhaustive() {
         expect_err_named(
             &format!("missing_hook_{hook}"),
             &format!(
-                "object \"No Hook\" {{\n\
-                     guid: 0x7F95_0036;\n\
-                     #[bhav] fn probe(&mut self) {{ self.{hook}(); }}\n\
-                 }}\n"
+                "#[derive(Default)]\nstruct NoHook {{}}\n\nimpl Object for NoHook {{\n    const NAME: &str = \"No Hook\";\n    const GUID: u32 = 0x7F95_0036;\n}}\n\nimpl NoHook {{\n    #[bhav] fn probe(&mut self) {{\n        self.{hook}();\n    }}\n}}\n"
             ),
             "declares none",
         );

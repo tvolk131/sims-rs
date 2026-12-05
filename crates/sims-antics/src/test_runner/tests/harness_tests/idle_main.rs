@@ -3,39 +3,58 @@
 use super::*;
 
 /// An object whose Main returns at once (v2's default Main idles, so it says so).
-const RETURNING: &str = r#"object "Runner Returning" {
-    guid: 0x7E00_7E21;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+const RETURNING: &str = r#"struct RunnerReturning {
+    count: i16,
+}
 
-    state count: i16 = 0;
-
-    impl Object {
-        fn run(&mut self) {
-            return;
+impl Default for RunnerReturning {
+    fn default() -> Self {
+        Self {
+            count: 0,
         }
     }
+}
 
-    interaction "Poke" {
-        run(&mut self, sim) {
-            self.count += 1;
-        }
+impl Object for RunnerReturning {
+    const NAME: &str = "Runner Returning";
+    const GUID: u32 = 0x7E00_7E21;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        return;
+    }
+}
+
+impl RunnerReturning {
+    #[interaction("Poke")]
+    fn poke(&mut self, sim: &mut Sim) {
+        self.count += 1;
     }
 }
 "#;
 
 /// Another, for `[lot].also`.
-const RETURNING_TOO: &str = r#"object "Runner Returning Too" {
-    guid: 0x7E00_7E22;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+const RETURNING_TOO: &str = r#"struct RunnerReturningToo {
+    count: i16,
+}
 
-    state count: i16 = 0;
-
-    impl Object {
-        fn run(&mut self) {
-            return;
+impl Default for RunnerReturningToo {
+    fn default() -> Self {
+        Self {
+            count: 0,
         }
+    }
+}
+
+impl Object for RunnerReturningToo {
+    const NAME: &str = "Runner Returning Too";
+    const GUID: u32 = 0x7E00_7E22;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        return;
     }
 }
 "#;
@@ -158,15 +177,23 @@ fn idle_main_on_an_also_object_applies_to_it_only() {
 /// An object whose Main returns (it declares none) and whose "Probe" calls private tree
 /// 8191, which its file does not have: the ID the idle loop took when it was added to the
 /// object's own file.
-const CALLS_MISSING: &str = r#"object "Runner Calls Missing" {
-    guid: 0x7E00_7E23;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
-    impl Object {
-        fn run(&mut self) { return; }
+const CALLS_MISSING: &str = r#"#[derive(Default)]
+struct RunnerCallsMissing {}
+
+impl Object for RunnerCallsMissing {
+    const NAME: &str = "Runner Calls Missing";
+    const GUID: u32 = 0x7E00_7E23;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        return;
     }
+}
+
+impl RunnerCallsMissing {
     #[bhav(label = "Probe")]
-    fn probe(&mut self) {
+    fn probe(&mut self, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {
         raw { call 8191(); }
     }
 }
@@ -224,10 +251,7 @@ fn idle_main_replaces_only_the_definitions_given_it() {
     // A second definition of the subject's file whose Main returns too: the subject's
     // key is not its, so it still stops the case, naming it.
     let dir = scratch("idle-main-sibling");
-    let (_, beta) = two_definitions_with(
-        &dir,
-        "impl Object {\n    fn run(&mut self) {\n            return;\n        }\n}",
-    );
+    let (_, beta) = two_definitions_with(&dir, "fn run(&mut self) {\n        return;\n    }");
     let path = dir.join("sibling.test.toml");
     std::fs::write(
         &path,

@@ -25,8 +25,15 @@ fn function<'a>(source: &'a str, name: &str) -> &'a str {
 
 /// Tree 4300 is split (its loop has two entries), so it is not byte-identical in either
 /// mode; tree 4301 is.
-const PADS: &str = r#"object "V2.8 Step1 Pads" {
-    guid: 0x7E00_0410;
+const PADS: &str = r#"#[derive(Default)]
+struct V28Step1Pads {}
+
+impl Object for V28Step1Pads {
+    const NAME: &str = "V2.8 Step1 Pads";
+    const GUID: u32 = 0x7E00_0410;
+}
+
+impl V28Step1Pads {
     #[bhav(id = 4300, locals = 0)]
     fn split(&mut self) {
         raw {
@@ -40,12 +47,14 @@ const PADS: &str = r#"object "V2.8 Step1 Pads" {
             clear_motive_changes() pad(2: 0x05, 6: 0x64) -> true: @n1, false: error;
         }
     }
+
     #[bhav(id = 4301, locals = 0)]
     fn plain(&mut self) {
         PlaySound::new(7).pad(3, 0x01).play();
         clear_motive_changes([0, 0, 0x05, 0x01, 0, 0, 0, 0]);
     }
-}"#;
+}
+"#;
 
 #[test]
 fn behavioral_mode_leaves_out_pad_bytes_where_they_buy_no_identity() {
@@ -97,8 +106,15 @@ fn strict_mode_keeps_every_pad_byte() {
 #[test]
 fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
     let iff = compile_iff(
-        r#"object "V2.8 Step1 Breakpoint Pads" {
-    guid: 0x7E00_0411;
+        r#"#[derive(Default)]
+struct V28Step1BreakpointPads {}
+
+impl Object for V28Step1BreakpointPads {
+    const NAME: &str = "V2.8 Step1 Breakpoint Pads";
+    const GUID: u32 = 0x7E00_0411;
+}
+
+impl V28Step1BreakpointPads {
     #[bhav(id = 4300, locals = 0)]
     fn split(&mut self) {
         raw {
@@ -112,7 +128,8 @@ fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
             expr(my.attr[2] += 1) -> true: @n1, false: error;
         }
     }
-}"#,
+}
+"#,
     );
     let report = lift_report(&iff, true);
     let check = check(&report, 4300);
@@ -136,8 +153,15 @@ fn an_invalid_scope_breakpoint_leaves_out_its_pad_bytes_and_stays_proven() {
 #[test]
 fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes() {
     let iff = compile_iff(
-        r#"object "V2.8 Step1 Late Pads" {
-    guid: 0x7E00_0412;
+        r#"#[derive(Default)]
+struct V28Step1LatePads {}
+
+impl Object for V28Step1LatePads {
+    const NAME: &str = "V2.8 Step1 Late Pads";
+    const GUID: u32 = 0x7E00_0412;
+}
+
+impl V28Step1LatePads {
     #[bhav(id = 4300, locals = 10)]
     fn late(&mut self) -> bool {
         #[slot(7)] let slot_7: i16;
@@ -153,7 +177,8 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
         }
         return false;
     }
-}"#,
+}
+"#,
     );
     let report = lift_report(&iff, true);
     assert!(
@@ -174,8 +199,15 @@ fn a_spelling_given_after_the_lift_converges_keeps_an_identical_trees_pad_bytes(
 #[test]
 fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_left_out() {
     let iff = compile_iff(
-        r#"object "V2.8 Step1 Settled Pads" {
-    guid: 0x7E00_0413;
+        r#"#[derive(Default)]
+struct V28Step1SettledPads {}
+
+impl Object for V28Step1SettledPads {
+    const NAME: &str = "V2.8 Step1 Settled Pads";
+    const GUID: u32 = 0x7E00_0413;
+}
+
+impl V28Step1SettledPads {
     #[bhav(id = 4300, locals = 10)]
     fn settled(&mut self) {
         raw {
@@ -191,7 +223,8 @@ fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_lef
             push_interaction(menu: 59, object: 7, priority: 1, flags: 2, icon: 8) -> true: true, false: false;
         }
     }
-}"#,
+}
+"#,
     );
     let report = lift_report(&iff, true);
     assert!(
@@ -217,8 +250,15 @@ fn a_spelling_given_after_the_lift_converges_keeps_its_pad_bytes_beside_ones_lef
 #[test]
 fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
     let iff = compile_iff(
-        r#"object "V2.8 Step1 Discarded Pads" {
-    guid: 0x7E00_0414;
+        r#"#[derive(Default)]
+struct V28Step1DiscardedPads {}
+
+impl Object for V28Step1DiscardedPads {
+    const NAME: &str = "V2.8 Step1 Discarded Pads";
+    const GUID: u32 = 0x7E00_0414;
+}
+
+impl V28Step1DiscardedPads {
     #[bhav(id = 4300, locals = 10)]
     fn discarded(&mut self) {
         raw {
@@ -238,7 +278,8 @@ fn a_construct_written_raw_forgets_the_pads_its_discarded_text_left_out() {
             expr(my.attr[5] := 2) -> true: true, false: error;
         }
     }
-}"#,
+}
+"#,
     );
     let report = lift_report(&iff, true);
     check(&report, 4300);

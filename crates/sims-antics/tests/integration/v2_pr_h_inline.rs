@@ -18,10 +18,26 @@ fn source(helpers: &str, args: &str, body: &str) -> String {
         args.to_owned()
     };
     format!(
-        r#"object "Inline Probe" {{
-    guid: 0x7F40_0501;
-    state n: i16;
-    state other: i16;
+        r#"struct InlineProbe {{
+    n: i16,
+    other: i16,
+}}
+
+impl Default for InlineProbe {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            other: 0,
+        }}
+    }}
+}}
+
+impl Object for InlineProbe {{
+    const NAME: &str = "Inline Probe";
+    const GUID: u32 = 0x7F40_0501;
+}}
+
+impl InlineProbe {{
     const TEST_GUID = 0x7F40_0502;
     {helpers}
     #[bhav(id = {PROBE}, label = "Probe")]
@@ -238,7 +254,7 @@ fn argument_snapshots_survive_effects_and_mutable_aliases() {
             "temp[1]",
         ),
         (
-            "fn inner(v: i16) { #[param(0)] let mut word: i16; word = 5; temp[2] = v; temp[3] = v; }",
+            "fn inner(v: i16) { unsafe { param[0] = 5; } temp[2] = v; temp[3] = v; }",
             "(mut word: i16)",
             "inner(word);",
             "param[0]",
@@ -250,8 +266,8 @@ fn argument_snapshots_survive_effects_and_mutable_aliases() {
             "my.attr[0]",
         ),
         (
-            "fn inner(v: i16, actor: Sim) { stack_obj = actor.container; temp[2] = v; temp[3] = v; }",
-            "(sim: Sim)",
+            "fn inner(v: i16, actor: &mut Sim) {\n    stack_obj = actor.container;\n    temp[2] = v;\n    temp[3] = v;\n}\n",
+            "(sim: &mut Sim)",
             "inner(self.n, sim);",
             "stack.attr[0]",
         ),
@@ -357,7 +373,7 @@ fn return_through_a_loop_and_cancellation_keep_their_fallbacks() {
             if temp[0] > 0 { return true; }
             return false;
         }"#,
-        "(sim: Sim)",
+        "(sim: &mut Sim)",
         "for _ in 0..2 cancel_on_abort { if choose() { self.n = 1; } } return true;",
     );
     let air = expand(&cancel);

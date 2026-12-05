@@ -4,7 +4,7 @@
 //!
 //! Every object, identifier and GUID (`0x7E29_xxxx`) here is synthetic.
 
-use crate::v2_helpers::{keeps_raw, lifts_to};
+use crate::v2_helpers::{keeps_raw, lifts_to, lifts_to_in_each_mode};
 use sims_antics::v2::{PackResolverConfig, expand_v2_source_to_objects};
 
 /// The `.air` of the object's tree 4300.
@@ -21,8 +21,13 @@ fn air(src: &str) -> String {
 
 /// An object whose tree 4300 runs `body`.
 fn object(body: &str) -> String {
+    object_in("", body)
+}
+
+/// [`object`] whose tree 4300 also declares the contexts `ctx` (`", world: &mut World"`).
+fn object_in(ctx: &str, body: &str) -> String {
     format!(
-        "object \"Synth Lab\" {{\n    guid: 0x7E29_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state level: i16 = 0;\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self) {{\n{body}\n    }}\n}}\n"
+        "struct SynthLab {{\n    mood: i16,\n    level: i16,\n}}\n\nimpl Default for SynthLab {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n            level: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLab {{\n    const NAME: &str = \"Synth Lab\";\n    const GUID: u32 = 0x7E29_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLab {{\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self{ctx}) {{\n{body}\n    }}\n}}\n"
     )
 }
 
@@ -43,11 +48,12 @@ fn a_discarded_type_test_is_the_one_node() {
 /// The lift spells a discarded type test as `let _ = ..`, in strict and in behavioral mode.
 #[test]
 fn the_lift_spells_a_discarded_type_test() {
-    lifts_to(
+    lifts_to_in_each_mode(
         &object(
             "        raw {\n            test_object_type(0x7E29_0002, stack_obj);\n        }\n        self.mood = 1;",
         ),
-        &["let _ = stack_obj.is_type("],
+        &["let _ = unsafe { stack_obj.is_type("],
+        &["#[stack_obj] obj: Object", "let _ = obj.is_type("],
     );
 }
 
@@ -56,7 +62,8 @@ fn the_lift_spells_a_discarded_type_test() {
 #[test]
 fn the_lift_spells_a_relationship_with_any_word() {
     lifts_to(
-        &object(
+        &object_in(
+            ", world: &mut World",
             "        raw {\n            relationship(column: 3, dir: 1, flags: 4, value: stack.attr[2]);\n            relationship(column: 2, dir: 0, flags: 0, value: my.attr[1]);\n            relationship(column: 1, dir: 0, flags: 4, value: global[1]);\n        }\n        self.mood = 1;",
         ),
         &[

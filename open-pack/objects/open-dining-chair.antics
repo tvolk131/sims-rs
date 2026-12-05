@@ -2,24 +2,38 @@
 
 use crate::templates::seat::SeatBase;
 
-object "Open Dining Chair" from SeatBase {
-    guid: 0x7F00_0061;
-    price: 95;
-    description: "A clean-room timber dining chair with cancel-safe Comfort seating.";
-    sprite: Sprite::procedural("chair", #AC7C4E, #D0AE84, #583C24);
+struct OpenDiningChair {
+    occupied: bool,
+}
 
-    const creak: Sound = Sound::preset("wood_creak", "open_chair_creak");
-
-    const seat_entry: Slot = Slot::routing([0.0, -0.65, 0.0]).sitting();
-
-    interaction "Sit" {
-        autonomy: 45,
-        advertises: [comfort +45],
-        lock: self.occupied,
-        guard(&self, sim) => sim.motive.comfort < max_entry_comfort,
-        run(&mut self, sim) {
-            play_sound(creak);
-            self.sit_comfort_loop(sim);
+impl Default for OpenDiningChair {
+    fn default() -> Self {
+        Self {
+            occupied: false,
         }
+    }
+}
+
+impl Object for OpenDiningChair {
+    const NAME: &str = "Open Dining Chair";
+    const GUID: u32 = 0x7F00_0061;
+    const PRICE: u16 = 95;
+    const DESCRIPTION: &str = "A clean-room timber dining chair with cancel-safe Comfort seating.";
+    const SPRITE: Sprite = Sprite::procedural("chair", #AC7C4E, #D0AE84, #583C24);
+}
+
+impl SeatBase for OpenDiningChair {
+    const CREAK: Sound = Sound::preset("wood_creak", "open_chair_creak");
+
+    const SEAT_ENTRY: Slot = Slot::routing([0.0, -0.65, 0.0]).sitting();
+
+    #[interaction("Sit", autonomy = 45, advertises = [comfort +45], lock = self.occupied, guard = Self::can_sit)]
+    fn sit(&mut self, sim: &mut Sim) {
+        play_sound(CREAK);
+        self.sit_comfort_loop(sim);
+    }
+
+    fn can_sit(&self, sim: &Sim) -> bool {
+        sim.motive.comfort < MAX_ENTRY_COMFORT
     }
 }

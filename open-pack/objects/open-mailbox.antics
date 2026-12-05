@@ -4,80 +4,88 @@
 
 use std::engine::RefreshMode;
 
-object "Open Street Mailbox" {
-    guid: 0x7F00_0090;
-    price: 50;
-    category: misc;
-    description: "A clean-room curbside mailbox for receiving and paying household bills via alter_budget.";
-    sprite: Sprite::procedural("mailbox", #486C94, #D0403A, #765638);
+struct OpenStreetMailbox {
+    occupied: bool,
+    unpaid_bills: i16,
+    paid_bills: i16,
+}
 
-    const initial_bills: i16 = 1;
-    const bill_amount: i16 = 75;
-    const pay_ticks: i16 = 1;
-    /// The room impact (object data word 7) while any bill is unpaid: the room score counts it.
-    const unpaid_room_impact: i16 = -4;
-    const check_fun_gain: i16 = 8;
-
-    state occupied: bool = false;
-    state unpaid_bills: i16 = initial_bills;
-    state paid_bills: i16 = 0;
-
-    const latch: Sound = Sound::preset("ui_click", "open_mailbox_latch");
-    const paid_chime: Sound = Sound::preset("chime", "open_bills_paid");
-
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
-
-    impl Object {
-        fn init(&mut self) {
-            if self.unpaid_bills > 0 {
-                self.room_impact = unpaid_room_impact;
-            }
+impl Default for OpenStreetMailbox {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            unpaid_bills: Self::INITIAL_BILLS,
+            paid_bills: 0,
         }
     }
+}
+
+impl Object for OpenStreetMailbox {
+    const NAME: &str = "Open Street Mailbox";
+    const GUID: u32 = 0x7F00_0090;
+    const PRICE: u16 = 50;
+    const CATEGORY: Category = Category::Misc;
+    const DESCRIPTION: &str = "A clean-room curbside mailbox for receiving and paying household bills via alter_budget.";
+    const SPRITE: Sprite = Sprite::procedural("mailbox", #486C94, #D0403A, #765638);
+
+    fn init(&mut self) {
+        if self.unpaid_bills > 0 {
+            self.room_impact = UNPAID_ROOM_IMPACT;
+        }
+    }
+}
+
+impl OpenStreetMailbox {
+    const INITIAL_BILLS: i16 = 1;
+    const BILL_AMOUNT: i16 = 75;
+    const PAY_TICKS: i16 = 1;
+    /// The room impact (object data word 7) while any bill is unpaid: the room score counts it.
+    const UNPAID_ROOM_IMPACT: i16 = -4;
+    const CHECK_FUN_GAIN: i16 = 8;
+
+    const LATCH: Sound = Sound::preset("ui_click", "open_mailbox_latch");
+    const PAID_CHIME: Sound = Sound::preset("chime", "open_bills_paid");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     /// Sets the room impact for the unpaid bills and has the room recounted (a room keeps its
     /// score until then).
     fn update_room_impact(&mut self) {
         if self.unpaid_bills > 0 {
-            self.room_impact = unpaid_room_impact;
+            self.room_impact = UNPAID_ROOM_IMPACT;
         } else {
             self.room_impact = 0;
         }
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    interaction "Pay Bills" {
-        autonomy: 70,
-        advertises: [room +25],
-        lock: self.occupied,
-        guard(&self, sim) => self.unpaid_bills > 0 && can_afford(bill_amount, 5),
-        run(&mut self, sim) {
-            play_sound(latch);
-            if self.unpaid_bills <= 0 {
-                return false;
-            }
-            sleep(pay_ticks);
-            if !debit_funds(bill_amount, 5) {
-                return false;
-            }
-            self.unpaid_bills -= 1;
-            self.paid_bills += 1;
-            self.update_room_impact();
-            play_sound(paid_chime);
+    #[interaction("Pay Bills", autonomy = 70, advertises = [room +25], lock = self.occupied, guard = Self::can_pay_bills)]
+    fn pay_bills(&mut self, sim: &mut Sim) {
+        play_sound(LATCH);
+        if self.unpaid_bills <= 0 {
+            return false;
         }
+        sleep(PAY_TICKS);
+        if !debit_funds(BILL_AMOUNT, 5) {
+            return false;
+        }
+        self.unpaid_bills -= 1;
+        self.paid_bills += 1;
+        self.update_room_impact();
+        play_sound(PAID_CHIME);
     }
 
-    interaction "Check Mail" {
-        autonomy: 25,
-        advertises: [fun +10],
-        lock: self.occupied,
-        run(&mut self, sim) {
-            play_sound(latch);
-            if self.unpaid_bills == 0 {
-                self.unpaid_bills = 1;
-                self.update_room_impact();
-            }
-            sim.motive.fun += check_fun_gain;
+    fn can_pay_bills(&self, sim: &mut Sim) -> bool {
+        self.unpaid_bills > 0 && can_afford(BILL_AMOUNT, 5)
+    }
+
+    #[interaction("Check Mail", autonomy = 25, advertises = [fun +10], lock = self.occupied)]
+    fn check_mail(&mut self, sim: &mut Sim) {
+        play_sound(LATCH);
+        if self.unpaid_bills == 0 {
+            self.unpaid_bills = 1;
+            self.update_room_impact();
         }
+        sim.motive.fun += CHECK_FUN_GAIN;
     }
 }

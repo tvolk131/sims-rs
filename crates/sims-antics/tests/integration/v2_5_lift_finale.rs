@@ -34,7 +34,7 @@ fn the_last_layout_anchor_is_written_native_with_keep_layout() {
     // word is not a pin.
     for label in ["", ", label = \"Holds keep_layout\""] {
         let source = format!(
-            "use std::engine::RefreshMode;\nobject \"V2.5 Lift Finale Anchor\" {{\n    guid: 0x7E00_01D1;\n    state n: i16;\n    state m: i16;\n    #[bhav(id = 4200{label}, dead_false = error)] fn t(&mut self, sim: Sim) -> bool {{\n        if self.n == 0 {{\n            self.m = 2;\n            raw {{ scope(27, 0) := 1; }}\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }} else {{\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }}\n    }}\n}}\n"
+            "use std::engine::RefreshMode;\n\nstruct V25LiftFinaleAnchor {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V25LiftFinaleAnchor {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V25LiftFinaleAnchor {{\n    const NAME: &str = \"V2.5 Lift Finale Anchor\";\n    const GUID: u32 = 0x7E00_01D1;\n}}\n\nimpl V25LiftFinaleAnchor {{\n    #[bhav(id = 4200{label}, dead_false = error)] fn t(&mut self, sim: &mut Sim) -> bool {{\n        if self.n == 0 {{\n            self.m = 2;\n            raw {{ scope(27, 0) := 1; }}\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }} else {{\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }}\n    }}\n}}\n"
         );
         // Strict only: a behavioral proof does not need the original's nodes, so that lift
         // writes the tree native (tails merged) with no anchor to pin.
@@ -67,7 +67,7 @@ fn the_last_layout_anchor_is_written_native_with_keep_layout() {
 fn a_catalog_arity_wider_than_a_byte_is_declared_unknown() {
     // `#[frame(args = N)]` takes a byte. No install gives a wider arity, but a caller's
     // catalog may; the declaration is then `unknown`, which proves no more.
-    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8205)] fn wide() -> Result;\n}\nobject \"V2.5 Lift Finale Wide Arity\" {\n    guid: 0x7E00_01D2;\n    semi_global: \"Finale Probe Lib\";\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        probe::wide()?;\n        self.n = 1;\n    }\n}\n";
+    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8205)] fn wide() -> Result;\n}\n\nstruct V25LiftFinaleWideArity {\n    n: i16,\n}\n\nimpl Default for V25LiftFinaleWideArity {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V25LiftFinaleWideArity {\n    const NAME: &str = \"V2.5 Lift Finale Wide Arity\";\n    const GUID: u32 = 0x7E00_01D2;\n    const SEMI_GLOBAL: &str = \"Finale Probe Lib\";\n}\n\nimpl V25LiftFinaleWideArity {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        probe::wide()?;\n        self.n = 1;\n    }\n}\n";
     for behavioral in [false, true] {
         let options = DecompileV2Options {
             library_arities: [(8205, 300)].into(),

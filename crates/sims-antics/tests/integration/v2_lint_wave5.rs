@@ -14,7 +14,7 @@ const RULE: &str = "collapsible_else_if";
 /// A synthetic object-context tree running `body`, with an `i16` argument `a`.
 fn tree(body: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0500;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n{body}\n    }}\n}}\n"
+        "#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0500;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n{body}\n    }}\n}}\n"
     )
 }
 
@@ -24,8 +24,8 @@ fn tree(body: &str) -> String {
 fn collapses(body: &str, at: &[(usize, usize)], collapsed: &str) {
     let source = tree(body);
     let found = of(&source, RULE);
-    // `tree` puts four lines before the body.
-    let lines: Vec<(usize, usize)> = found.iter().map(|d| (d.line - 4, d.column)).collect();
+    // `tree` puts eleven lines before the body.
+    let lines: Vec<(usize, usize)> = found.iter().map(|d| (d.line - 11, d.column)).collect();
     assert_eq!(lines, at, "{source}\n{found:#?}");
     for d in &found {
         assert_eq!(d.severity, Severity::Warning, "{d:#?}");

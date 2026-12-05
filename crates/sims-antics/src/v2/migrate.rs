@@ -49,13 +49,17 @@ struct File<'a> {
 }
 
 impl File<'_> {
+    /// The text of token `i` (empty past the end: a fragment may stop anywhere).
     fn text(&self, i: usize) -> &str {
-        &self.toks[i].text
+        self.toks.get(i).map_or("", |t| t.text.as_str())
     }
 
-    /// The source of tokens `first..=last`.
+    /// The source of tokens `first..=last` (empty when they are out of order or past the end).
     fn slice(&self, first: usize, last: usize) -> &str {
-        &self.src[self.toks[first].start..self.toks[last].end]
+        match (self.toks.get(first), self.toks.get(last)) {
+            (Some(a), Some(b)) if a.start <= b.end => &self.src[a.start..b.end],
+            _ => "",
+        }
     }
 
     /// The comments before token `i` (after token `i - 1`, or `from`).
@@ -1218,14 +1222,14 @@ fn migrate_object(
             }
             (None, None) => {
                 let zero = match s.ty.as_str() {
-                    "bool" => "false",
-                    "i16" | "ObjectId" => "0",
-                    other => {
-                        return Err(Error::new(format!(
+                    "bool" => "false".to_owned(),
+                    "i16" | "ObjectId" => "0".to_owned(),
+                    other => zero_variant(f.src, other).ok_or_else(|| {
+                        Error::new(format!(
                             "state '{}' of type '{other}' has no initial value",
                             s.name
-                        )));
-                    }
+                        ))
+                    })?,
                 };
                 defaults.push(format!("{}: {zero}", s.name));
             }
@@ -1377,6 +1381,65 @@ fn rename_in_raw(raw: &str, active: &BTreeMap<&str, &str>) -> String {
 }
 
 /// Whether a state's initial value is one const's name.
+/// `Ty::Variant`, the variant of the enum `ty` declared in `src` whose value is 0: the value
+/// of a state of that type with no initial value.
+fn zero_variant(src: &str, ty: &str) -> Option<String> {
+    let mut from = 0;
+    while let Some(at) = src[from..].find("enum ") {
+        let start = from + at;
+        from = start + 5;
+        if start > 0 && src[..start].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let rest = src[from..].trim_start();
+        let Some(after) = rest.strip_prefix(ty) else {
+            continue;
+        };
+        let Some(body) = after.trim_start().strip_prefix('{') else {
+            continue;
+        };
+        let body = &body[..body.find('}')?];
+        let mut next = 0i64;
+        for variant in body.split(',') {
+            let text: String = variant
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut text = text.trim();
+            while let Some(rest) = text.strip_prefix("#[") {
+                text = rest.split_once(']').map_or("", |(_, r)| r).trim();
+            }
+            if text.is_empty() {
+                continue;
+            }
+            let (name, value) = match text.split_once('=') {
+                Some((n, v)) => (n.trim(), parse_int(v.trim())?),
+                None => (text, next),
+            };
+            if value == 0 {
+                return Some(format!("{ty}::{name}"));
+            }
+            next = value + 1;
+        }
+        return None;
+    }
+    None
+}
+
+/// An integer literal (decimal or `0x` hex, `_` separators, an optional `-`).
+fn parse_int(v: &str) -> Option<i64> {
+    let v = v.replace('_', "");
+    let (neg, v) = v
+        .strip_prefix('-')
+        .map_or((false, v.as_str()), |r| (true, r));
+    let n = match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(hex) => i64::from_str_radix(hex, 16).ok()?,
+        None => v.parse().ok()?,
+    };
+    Some(if neg { -n } else { n })
+}
+
 fn f_is_const_ref(init: &str) -> bool {
     let t = init.trim();
     !matches!(t, "true" | "false")

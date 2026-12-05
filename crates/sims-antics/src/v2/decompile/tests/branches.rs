@@ -29,7 +29,7 @@ fn a_save_left_to_v2_is_written_once_a_loop_restoring_from_it_is_not_a_for() {
     // The zero-local `for` is an extra idiom: written without the extras, the loop
     // stays a `while`, and its restore reads the save v2 was to write.
     let iff = compile_source(
-        "object \"V2.7 Hoisted Save\" {\n    guid: 0x7E00_0274;\n    #[bhav(id = 4200, locals = 1)] fn t(&mut self, sim: Sim) {\n        raw {\n            local[0] := stack_obj;\n            stack_obj := 0;\n            while set_to_next(1, guid: 0x00000000, dest: stack_obj) {\n                stack.data[0] := 1;\n            }\n            stack_obj := local[0];\n        }\n    }\n}",
+        "#[derive(Default)]\nstruct V27HoistedSave {}\n\nimpl Object for V27HoistedSave {\n    const NAME: &str = \"V2.7 Hoisted Save\";\n    const GUID: u32 = 0x7E00_0274;\n}\n\nimpl V27HoistedSave {\n    #[bhav(id = 4200, locals = 1)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        raw {\n            local[0] := stack_obj;\n            stack_obj := 0;\n            while set_to_next(1, guid: 0x00000000, dest: stack_obj) {\n                stack.data[0] := 1;\n            }\n            stack_obj := local[0];\n        }\n    }\n}\n",
     );
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let mut plan = Plan::initial(&model);
@@ -59,7 +59,7 @@ fn a_kept_save_is_its_own_statement_when_loops_share_it() {
     // cursor is a numbered local, would take it as its own `for` save, and the second
     // loop's restore would read a word nothing wrote (Sol review round 1).
     let iff = compile_source(
-        "object \"V2.7 Shared Save\" {\n    guid: 0x7E00_0279;\n    #[bhav(id = 4201)] fn h(&mut self, sim: Sim) {\n        temp[3] = 1;\n    }\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        for p in lot.sims() {\n            self.h(sim);\n        }\n        temp[1] = stack_obj;\n        for p in lot.sims() {\n            p.data[1] = 1;\n        }\n        temp[0] = stack_obj;\n    }\n}",
+        "#[derive(Default)]\nstruct V27SharedSave {}\n\nimpl Object for V27SharedSave {\n    const NAME: &str = \"V2.7 Shared Save\";\n    const GUID: u32 = 0x7E00_0279;\n}\n\nimpl V27SharedSave {\n    #[bhav(id = 4201)] fn h(&mut self, sim: &mut Sim) {\n        temp[3] = 1;\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        for p in lot.sims() {\n            self.h(sim);\n        }\n        temp[1] = stack_obj;\n        for p in lot.sims() {\n            p.data[1] = 1;\n        }\n        temp[0] = stack_obj;\n    }\n}\n",
     );
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let mut plan = Plan::initial(&model);
@@ -83,7 +83,7 @@ fn a_kept_save_is_its_own_statement_when_loops_share_it() {
 fn literal_comparisons_go_raw_once_a_round_writing_one_is_not_proven() {
     // v2 folds `1 < 2` away; the original's Expression node runs.
     let iff = compile_source(
-        "object \"V2.7 Literal Compare\" {\n    guid: 0x7E00_0275;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        raw {\n            if 1 < 2 {\n                temp[1] := 3;\n            }\n        }\n    }\n}",
+        "struct V27LiteralCompare {\n    n: i16,\n}\n\nimpl Default for V27LiteralCompare {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V27LiteralCompare {\n    const NAME: &str = \"V2.7 Literal Compare\";\n    const GUID: u32 = 0x7E00_0275;\n}\n\nimpl V27LiteralCompare {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        raw {\n            if 1 < 2 {\n                temp[1] := 3;\n            }\n        }\n    }\n}\n",
     );
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let mut plan = Plan::initial(&model);
@@ -106,7 +106,7 @@ fn a_match_on_a_literal_goes_raw_with_the_other_literal_comparisons() {
     // `match 3` compares literals in each arm's test, which v2 folds as it does `1 < 2`
     // (review round 2).
     let iff = compile_source(
-        "object \"V2.7 Literal Match\" {\n    guid: 0x7E00_027D;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        raw {\n            if 3 == 1 {\n                temp[0] := 1;\n            } else {\n                if 3 == 2 {\n                    temp[0] := 2;\n                } else {\n                    if 3 == 4 {\n                        temp[0] := 5;\n                    } else {\n                        temp[0] := 4;\n                    }\n                }\n            }\n        }\n    }\n}",
+        "struct V27LiteralMatch {\n    n: i16,\n}\n\nimpl Default for V27LiteralMatch {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V27LiteralMatch {\n    const NAME: &str = \"V2.7 Literal Match\";\n    const GUID: u32 = 0x7E00_027D;\n}\n\nimpl V27LiteralMatch {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        raw {\n            if 3 == 1 {\n                temp[0] := 1;\n            } else {\n                if 3 == 2 {\n                    temp[0] := 2;\n                } else {\n                    if 3 == 4 {\n                        temp[0] := 5;\n                    } else {\n                        temp[0] := 4;\n                    }\n                }\n            }\n        }\n    }\n}\n",
     );
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let mut plan = Plan::initial(&model);
@@ -124,6 +124,9 @@ fn a_match_on_a_literal_goes_raw_with_the_other_literal_comparisons() {
 
 #[test]
 fn inline_selector_spellings_moves_a_chain_into_an_assignment_operand() {
+    // A lift pass, run on the lift's own text in its legacy spelling: the object header
+    // writes no `const`, so the pass is seen to add none.
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let src = r#"object "Fable Unit" {
     guid: 0x7E36_0001;
 
@@ -158,9 +161,15 @@ fn inline_selector_spellings_moves_a_chain_into_an_assignment_operand() {
 
 #[test]
 fn inline_selector_spellings_writes_a_match_ending_in_a_wildcard() {
-    let src = r#"object "Fable Match" {
-    guid: 0x7E36_0002;
+    let src = r#"#[derive(Default)]
+struct FableMatch {}
 
+impl Object for FableMatch {
+    const NAME: &str = "Fable Match";
+    const GUID: u32 = 0x7E36_0002;
+}
+
+impl FableMatch {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         match temp[0] {
@@ -194,8 +203,15 @@ fn inline_selector_spellings_writes_a_match_ending_in_a_wildcard() {
 fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
     let cases = [
         // `if let` binds a name: not a selector.
-        r#"object "Fable Bad IfLet" {
-    guid: 0x7E36_0003;
+        r#"#[derive(Default)]
+struct FableBadIfLet {}
+
+impl Object for FableBadIfLet {
+    const NAME: &str = "Fable Bad IfLet";
+    const GUID: u32 = 0x7E36_0003;
+}
+
+impl FableBadIfLet {
     #[bhav(id = 4300, locals = 1)]
     fn f(&mut self) {
         if let Some(x) = globals::find_best_object() {
@@ -209,8 +225,15 @@ fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
 }
 "#,
         // A comment inside an arm.
-        r#"object "Fable Comment" {
-    guid: 0x7E36_0004;
+        r#"#[derive(Default)]
+struct FableComment {}
+
+impl Object for FableComment {
+    const NAME: &str = "Fable Comment";
+    const GUID: u32 = 0x7E36_0004;
+}
+
+impl FableComment {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
@@ -224,8 +247,15 @@ fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
 }
 "#,
         // Two holes.
-        r#"object "Fable Two Holes" {
-    guid: 0x7E36_0005;
+        r#"#[derive(Default)]
+struct FableTwoHoles {}
+
+impl Object for FableTwoHoles {
+    const NAME: &str = "Fable Two Holes";
+    const GUID: u32 = 0x7E36_0005;
+}
+
+impl FableTwoHoles {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
@@ -239,8 +269,15 @@ fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
 }
 "#,
         // A hole inside arithmetic is not a whole operand.
-        r#"object "Fable Arith" {
-    guid: 0x7E36_0006;
+        r#"#[derive(Default)]
+struct FableArith {}
+
+impl Object for FableArith {
+    const NAME: &str = "Fable Arith";
+    const GUID: u32 = 0x7E36_0006;
+}
+
+impl FableArith {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
@@ -252,8 +289,15 @@ fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
 }
 "#,
         // A hole past the first statement.
-        r#"object "Fable Later" {
-    guid: 0x7E36_0007;
+        r#"#[derive(Default)]
+struct FableLater {}
+
+impl Object for FableLater {
+    const NAME: &str = "Fable Later";
+    const GUID: u32 = 0x7E36_0007;
+}
+
+impl FableLater {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
@@ -267,8 +311,15 @@ fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
 }
 "#,
         // A `match` with no `_` arm.
-        r#"object "Fable No Wildcard" {
-    guid: 0x7E36_0008;
+        r#"#[derive(Default)]
+struct FableNoWildcard {}
+
+impl Object for FableNoWildcard {
+    const NAME: &str = "Fable No Wildcard";
+    const GUID: u32 = 0x7E36_0008;
+}
+
+impl FableNoWildcard {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         match temp[0] {
@@ -283,8 +334,15 @@ fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
 }
 "#,
         // Inside a `/* ... */` block comment.
-        r#"object "Fable Block Comment" {
-    guid: 0x7E36_0009;
+        r#"#[derive(Default)]
+struct FableBlockComment {}
+
+impl Object for FableBlockComment {
+    const NAME: &str = "Fable Block Comment";
+    const GUID: u32 = 0x7E36_0009;
+}
+
+impl FableBlockComment {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         /*
@@ -307,8 +365,15 @@ fn inline_selector_spellings_rejects_holes_that_are_not_one_whole_operand() {
 
 #[test]
 fn inline_selector_spellings_proposes_inner_chains_of_a_chain_that_is_no_selector() {
-    let nested = r#"object "Fable Nested" {
-    guid: 0x7E36_000A;
+    let nested = r#"#[derive(Default)]
+struct FableNested {}
+
+impl Object for FableNested {
+    const NAME: &str = "Fable Nested";
+    const GUID: u32 = 0x7E36_000A;
+}
+
+impl FableNested {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 1 {
@@ -377,9 +442,15 @@ fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
 
 #[test]
 fn inline_selector_spellings_scopes_refusals_by_function_and_occurrence() {
-    let src = r#"object "Fable Scoped Refusal" {
-    guid: 0x7E36_000B;
+    let src = r#"#[derive(Default)]
+struct FableScopedRefusal {}
 
+impl Object for FableScopedRefusal {
+    const NAME: &str = "Fable Scoped Refusal";
+    const GUID: u32 = 0x7E36_000B;
+}
+
+impl FableScopedRefusal {
     #[bhav(id = 4300, locals = 0)]
     fn first(&mut self) {
         if temp[0] == 1 {
@@ -422,21 +493,38 @@ fn an_assignment_of_an_inline_selector_to_a_simple_cell_stores_once_per_arm() {
     // `self.n = if c { 1 } else { 3 };` (an `i16` object attribute, plain literal arms)
     // builds what the branches build: a store per arm and no scratch word, as a block
     // `const` copied per arm did before v2.36. Other places keep the `__ifv` scratch local.
-    let inline = r#"object "Fable Store" {
-    guid: 0x7E36_000C;
-    #[slot(0)] state n: i16;
+    let inline = r#"#[derive(Default)]
+struct FableStore {
+    n: i16,
+}
 
+impl Object for FableStore {
+    const NAME: &str = "Fable Store";
+    const GUID: u32 = 0x7E36_000C;
+}
+
+impl FableStore {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         self.n = if temp[0] == 0 { 1 } else { 3 };
-        self.n += match temp[1] { 2 => 5, _ => 6 };
+        self.n += match temp[1] {
+            2 => 5,
+            _ => 6
+        };
     }
 }
 "#;
-    let branches = r#"object "Fable Store" {
-    guid: 0x7E36_000C;
-    #[slot(0)] state n: i16;
+    let branches = r#"#[derive(Default)]
+struct FableStore {
+    n: i16,
+}
 
+impl Object for FableStore {
+    const NAME: &str = "Fable Store";
+    const GUID: u32 = 0x7E36_000C;
+}
+
+impl FableStore {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) {
         if temp[0] == 0 {
@@ -487,10 +575,17 @@ fn split_bit_call_and_plain_compare_reject_compound_and_chained_forms() {
 
 #[test]
 fn tree_check_cache_hits_untouched_trees_and_invalidates_direct_callers() {
-    let base_src = r#"object "CacheFixture" {
-    guid: 0x0010_0002;
-    #[slot(0)] state val: i16;
+    let base_src = r#"#[derive(Default)]
+struct CacheFixture {
+    val: i16,
+}
 
+impl Object for CacheFixture {
+    const NAME: &str = "CacheFixture";
+    const GUID: u32 = 0x0010_0002;
+}
+
+impl CacheFixture {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn caller(&mut self) {
         self.callee(1);
@@ -578,10 +673,17 @@ fn tree_check_cache_hits_untouched_trees_and_invalidates_direct_callers() {
 
 #[test]
 fn finish_finalize_lift_rejects_uncompilable_final_source() {
-    let src = r#"object "FinalCheckObj" {
-    guid: 0x0013_0001;
-    #[slot(0)] state val: i16;
+    let src = r#"#[derive(Default)]
+struct FinalCheckObj {
+    val: i16,
+}
 
+impl Object for FinalCheckObj {
+    const NAME: &str = "FinalCheckObj";
+    const GUID: u32 = 0x0013_0001;
+}
+
+impl FinalCheckObj {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn act(&mut self) {
         self.val = 1;
@@ -591,6 +693,9 @@ fn finish_finalize_lift_rejects_uncompilable_final_source() {
 "#;
     let compiled = compile_source(src);
     let iff = Iff::parse(compiled.bytes).expect("iff");
+    // The model compiles the generator's own text, in the lift's legacy spelling, as the
+    // lift does under its `LegacySyntaxGuard`.
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let plan = Plan::initial(&model);
     let generated = model.generate(&plan);
@@ -624,7 +729,7 @@ fn a_tree_without_its_extras_spells_the_padded_idle_notice() {
     // extras are off spells the padded node too, and builds the original's bytes (v2.30,
     // Sol review round 1).
     let iff = compile_source(
-        "object \"V2.30 Padded Idle\" {\n    guid: 0x7E30_0010;\n    #[bhav(id = 4200)] fn t(&mut self) {\n        raw {\n            notify_idle() pad 0xff;\n        }\n        temp[0] = 3;\n    }\n}",
+        "#[derive(Default)]\nstruct V230PaddedIdle {}\n\nimpl Object for V230PaddedIdle {\n    const NAME: &str = \"V2.30 Padded Idle\";\n    const GUID: u32 = 0x7E30_0010;\n}\n\nimpl V230PaddedIdle {\n    #[bhav(id = 4200)] fn t(&mut self) {\n        raw {\n            notify_idle() pad 0xff;\n        }\n        temp[0] = 3;\n    }\n}\n",
     );
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let mut plan = Plan::initial(&model);
@@ -634,7 +739,11 @@ fn a_tree_without_its_extras_spells_the_padded_idle_notice() {
     let text = tree_text(&generated);
     assert!(text.contains("notify_out_of_idle();"), "{text}");
     assert!(!text.contains("pad 0xff"), "{text}");
-    let rebuilt = compile_source(&generated.text);
+    // The generator's own text is in the lift's legacy spelling.
+    let rebuilt = {
+        let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+        compile_source(&generated.text)
+    };
     let bytes = |iff: &Iff| {
         iff.data(iff.get(b"BHAV", 4200).expect("BHAV 4200"))
             .to_vec()

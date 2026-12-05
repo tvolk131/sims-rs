@@ -1681,15 +1681,13 @@ fn pack_dir_rejects_variant_guid_collisions_across_objects() {
         .expect("write pack.toml");
         std::fs::write(
             dir.join("objects/first.antics"),
-            "object \"First\" {\n    guid: 0x7F51_0001;\n    state level: i16;\n    \
-             impl Object { fn init(&mut self) { self.level = 1; } }\n    variant \"First Variant\" { guid: 0x7F51_0002 }\n}\n",
+            "struct First {\n    level: i16,\n}\n\nimpl Default for First {\n    fn default() -> Self {\n        Self {\n            level: 0,\n        }\n    }\n}\n\nimpl Object for First {\n    const NAME: &str = \"First\";\n    const GUID: u32 = 0x7F51_0001;\n    const VARIANTS: &[Variant] = &[\n        Variant {\n            name: \"First Variant\",\n            guid: 0x7F51_0002\n        },\n    ];\n\n    fn init(&mut self) {\n        self.level = 1;\n    }\n}\n",
         )
         .expect("write first");
         std::fs::write(
             dir.join("objects/second.antics"),
             format!(
-                "object \"Second\" {{\n    guid: {second_guid};\n    state level: i16;\n    \
-                 impl Object {{ fn init(&mut self) {{ self.level = 2; }} }}\n}}\n"
+                "struct Second {{\n    level: i16,\n}}\n\nimpl Default for Second {{\n    fn default() -> Self {{\n        Self {{\n            level: 0,\n        }}\n    }}\n}}\n\nimpl Object for Second {{\n    const NAME: &str = \"Second\";\n    const GUID: u32 = {second_guid};\n\n    fn init(&mut self) {{\n        self.level = 2;\n    }}\n}}\n"
             ),
         )
         .expect("write second");

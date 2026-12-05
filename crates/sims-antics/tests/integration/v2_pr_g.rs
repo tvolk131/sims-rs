@@ -4,14 +4,28 @@
 use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
-/// A synthetic object with one routing slot (`front`, routing ordinal 0) around `members`.
+/// A synthetic object with one routing slot (`FRONT`, routing ordinal 0) around `members`.
 fn obj(members: &str) -> String {
     format!(
-        r#"object "Pr G" {{
-    guid: 0x7F40_0240;
-    state n: i16;
+        r#"struct PrG {{
+    n: i16,
+}}
 
-    const front: Slot = Slot {{
+impl Default for PrG {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for PrG {{
+    const NAME: &str = "Pr G";
+    const GUID: u32 = 0x7F40_0240;
+}}
+
+impl PrG {{
+    const FRONT: Slot = Slot {{
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
@@ -19,15 +33,32 @@ fn obj(members: &str) -> String {
         ground: true,
         facing: north,
     }};
+
 {members}
 }}
 "#
     )
 }
 
+/// The contexts a tree running `body` declares after its `sim`: the lot for its objects and
+/// sims (`&mut` to create one), the world for a `global[N]` cell.
+fn contexts(body: &str) -> String {
+    let mut out = String::new();
+    if body.contains("CreateObject") {
+        out.push_str(", lot: &mut Lot");
+    } else if body.contains("lot.") || body.contains("find_best_object(") {
+        out.push_str(", lot: &Lot");
+    }
+    if body.contains("global[") {
+        out.push_str(", world: &World");
+    }
+    out
+}
+
 fn sim_tree(body: &str) -> String {
+    let contexts = contexts(body);
     obj(&format!(
-        "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
+        "    #[bhav] fn t(&mut self, sim: &mut Sim{contexts}) {{ {body} }}"
     ))
 }
 
@@ -37,9 +68,9 @@ fn v1_slot_primitives_bind_every_operand_by_name() {
         "v1.antics",
         &sim_tree(
             "Route::to_param(0).run(); \
-             Route::to_global(front).flags(2).run(); \
-             Route::to(front).flags(4).run(); \
-             route_to(front); \
+             Route::to_global(FRONT).flags(2).run(); \
+             Route::to(FRONT).flags(4).run(); \
+             route_to(FRONT); \
              Snap::in_front(2).run(); \
              Snap::to(1).flags(1).run();",
         ),
@@ -62,22 +93,22 @@ fn v1_builtin_arguments_are_strict() {
     for (name, body, needle) in [
         (
             "route_unknown.antics",
-            "Route::to(front).bogus(1).run();",
+            "Route::to(FRONT).bogus(1).run();",
             "unknown Route modifier",
         ),
         (
             "route_dup.antics",
-            "Route::to(front).flags(2).flags(4).run();",
+            "Route::to(FRONT).flags(2).flags(4).run();",
             "duplicate 'Route::flags()'",
         ),
         (
             "route_too_many.antics",
-            "route_to(front, 2, 1);",
+            "route_to(FRONT, 2, 1);",
             "expects at most 1 argument(s)",
         ),
         (
             "route_named.antics",
-            "route_to(slot: front);",
+            "route_to(slot: FRONT);",
             "named call argument 'slot: ...' is not supported",
         ),
         (
@@ -123,8 +154,9 @@ fn v1_builtin_arguments_are_strict() {
 #[test]
 fn n2_entry_save_only_when_the_entry_stack_object_is_read_after_a_move() {
     let tree = |body: &str| {
+        let contexts = contexts(body);
         obj(&format!(
-            "    extern mod g {{ #[id(300)] fn probe() -> bool; }}\n    #[bhav] fn t(&mut self, sim: Sim) -> bool {{ {body} }}"
+            "    extern mod g {{\n        #[id(300)] fn probe() -> bool;\n    }}\n\n    #[bhav] fn t(&mut self, sim: &mut Sim{contexts}) -> bool {{\n{body}\n    }}"
         ))
     };
     // A call comes first and the loop moves `stack_obj`, but nothing reads the entry stack
@@ -177,12 +209,9 @@ fn n2_entry_save_only_when_the_entry_stack_object_is_read_after_a_move() {
 #[test]
 fn empty_frame_tree_has_zero_nodes_and_plain_braces_still_return_true() {
     let cfg = PackResolverConfig::default();
-    let src = obj("    #[bhav(id = 4200, label = \"Unused\", empty)]
-    fn unused(&mut self, sim: Sim, a: i16) {}\n    \
-         #[bhav(id = 4201, label = \"Plain\")]
-         fn plain(&mut self) {}\n    \
-         #[bhav(id = 4202, label = \"Pinned\", args = 2, empty, locals = 1)]
-         fn pinned(&mut self) {}");
+    let src = obj(
+        "    #[bhav(id = 4200, label = \"Unused\", empty)]\n    fn unused(&mut self, sim: &mut Sim, a: i16) {}\n    #[bhav(id = 4201, label = \"Plain\")]\n    fn plain(&mut self) {}\n    #[bhav(id = 4202, label = \"Pinned\", args = 2, empty, locals = 1)]\n    fn pinned(&mut self) {}",
+    );
     let air = expand("empty.antics", &src);
     assert!(air.contains("tree 4200 \"Unused\" (args: 1) {\n}"), "{air}");
     assert!(
@@ -227,16 +256,20 @@ fn empty_frame_tree_has_zero_nodes_and_plain_braces_still_return_true() {
 fn tier2_primitives_lower_to_their_opcodes() {
     let cfg = PackResolverConfig::default();
     let src = obj(r#"    const LIBRARY_SOUND = 0x0123;
+
     const chime: Sound = Sound::preset("chime");
+
     #[bhav(id = 4210, label = "Prims", args = 1)]
-    fn prims(&mut self, sim: Sim, value: i16) -> bool {
+    fn prims(&mut self, sim: &mut Sim, value: i16) -> bool {
         let other = 0;
         let score = 0;
         ChangeSuit::remove(2, 1).run();
         burn(1, 1);
         look_towards(2);
         drop_onto(0, 1);
-        if !FindLocation::new(3).flags(1).local(other).run() { return false; }
+        if !FindLocation::new(3).flags(1).local(other).run() {
+            return false;
+        }
         Rel::between(stack_obj, other).get(&mut score);
         Rel::from_me().column(1).legacy().set(value);
         generic_call(17);
@@ -247,6 +280,7 @@ fn tier2_primitives_lower_to_their_opcodes() {
         self.n = score;
         return true;
     }
+
     #[bhav(id = 4211, label = "Object Side")]
     fn object_side(&mut self) {
         play_sound(chime, stack_obj);
@@ -330,8 +364,9 @@ fn tier2_primitives_lower_to_their_opcodes() {
 fn tier2_sim_and_handle_fields() {
     let air = expand(
         "fields.antics",
-        &obj(
-            "    bitflags Marks { High = 3 }\n    #[bhav] fn t(&mut self, sim: Sim) { \
+        &format!(
+            "#[bitflags]\nenum Marks {{\n    High = 3\n}}\n\n{}",
+            obj("    #[bhav] fn t(&mut self, sim: &mut Sim) { \
              sim.attr[1] = 4; \
              sim.data[3] = sim.attr[1]; \
              sim.priority = 50; \
@@ -339,7 +374,7 @@ fn tier2_sim_and_handle_fields() {
              let c = sim.container; \
              if c == stack_obj { sim.data[4] = 1; } \
              if stack_obj.flags.contains(Marks::High) { self.n = 2; } \
-             stack_obj.flags.set(Marks::High); }",
+             stack_obj.flags.set(Marks::High); }",),
         ),
     );
     for needle in [
@@ -372,15 +407,7 @@ fn tier2_sim_and_handle_fields() {
 #[test]
 fn tier2_job_data_reads_scope_33_through_the_temps() {
     let src = obj(
-        "    extern mod g { #[id(300)] fn rate(a: i16, b: i16) -> bool; }\n    \
-         #[bhav]
-         fn t(&mut self, sim: Sim) { \
-             let career = 3; \
-             self.n = job_data(career, 2, 5); \
-             temp[0] = 7; \
-             self.n = job_data(1, temp[0], 0); \
-             if g::rate(self.n, job_data(4, 1, 2)) { self.n = 1; } \
-         }",
+        "    extern mod g {\n        #[id(300)] fn rate(a: i16, b: i16) -> bool;\n    }\n\n    #[bhav]\n    fn t(&mut self, sim: &mut Sim) {\n        let career = 3;\n        self.n = job_data(career, 2, 5);\n        temp[0] = 7;\n        self.n = job_data(1, temp[0], 0);\n        if g::rate(self.n, job_data(4, 1, 2)) {\n            self.n = 1;\n        }\n    }",
     );
     let air = expand("job.antics", &src);
     assert!(
@@ -449,13 +476,7 @@ fn tier3_call_conditions_and_staged_temps_cost_no_extra_nodes() {
     let air = expand(
         "loops.antics",
         &obj(
-            "    extern mod g { #[id(300)] fn probe() -> bool; #[id(301)] fn rate(a: i16, b: i16) -> bool; }\n    \
-             #[bhav]
-             fn t(&mut self, sim: Sim) { \
-                 while !g::probe() { self.n += 1; } \
-                 while g::probe() { self.n -= 1; } \
-                 if g::rate(temp[0], self.n) { self.n = 0; } \
-             }",
+            "    extern mod g {\n        #[id(300)] fn probe() -> bool;\n        #[id(301)] fn rate(a: i16, b: i16) -> bool;\n    }\n\n    #[bhav]\n    fn t(&mut self, sim: &mut Sim) {\n        while !g::probe() {\n            self.n += 1;\n        }\n        while g::probe() {\n            self.n -= 1;\n        }\n        if g::rate(temp[0], self.n) {\n            self.n = 0;\n        }\n    }",
         ),
     );
     assert!(!air.contains("wcond"), "{air}");
@@ -511,9 +532,7 @@ fn tier3_const_patterns_match_their_value() {
     let air = expand(
         "const_match.antics",
         &obj(
-            "    const LOW = 2;\n    const HIGH = 0x40;\n    #[bhav] fn t(&mut self, sim: Sim) { \
-                 match self.n { LOW => { self.n = 1; } HIGH | 7 => { self.n = 3; } _ => {} } \
-             }",
+            "    const LOW = 2;\n    const HIGH = 0x40;\n\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        match self.n {\n            LOW => {\n                self.n = 1;\n            }\n            HIGH | 7 => {\n                self.n = 3;\n            }\n            _ => {}\n        }\n    }",
         ),
     );
     assert!(air.contains("== 2"), "{air}");
@@ -544,10 +563,7 @@ fn tier3_match_arms_without_braces() {
     let air = expand(
         "short_arms.antics",
         &obj(
-            "    extern mod g { #[id(300)] fn probe() -> bool; }\n    #[bhav] fn t(&mut self, sim: Sim) { \
-                 match self.n { 0 => g::probe(), 1 => self.n = 5, 2 => self.n += 1 } \
-                 match self.n { 3 => return; _ => self.n = 0 } \
-             }",
+            "    extern mod g {\n        #[id(300)] fn probe() -> bool;\n    }\n\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        match self.n {\n            0 => g::probe(),\n            1 => self.n = 5,\n            2 => self.n += 1\n        }\n        match self.n {\n            3 => return;\n            _ => self.n = 0\n        }\n    }",
         ),
     );
     assert!(air.contains("call 300(temps)"), "{air}");

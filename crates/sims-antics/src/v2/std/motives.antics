@@ -4,7 +4,7 @@
 
 /// Cancel-safe single-motive restoration loop with per-cycle counter updates.
 pub fn restore_motive_tracked(
-    sim: Sim,
+    sim: &mut Sim,
     motive: Motive,
     cycles: i16,
     step: i16,
@@ -24,7 +24,7 @@ pub fn restore_motive_tracked(
 
 /// Cancel-safe single-motive restoration loop returning the number of completed cycles.
 pub fn restore_motive_loop(
-    sim: Sim,
+    sim: &mut Sim,
     motive: Motive,
     cycles: i16,
     step: i16,
@@ -38,7 +38,7 @@ pub fn restore_motive_loop(
 
 /// Cancel-safe dual-motive restoration loop with per-cycle counter updates.
 pub fn restore_two_motives_tracked(
-    sim: Sim,
+    sim: &mut Sim,
     primary: Motive,
     primary_step: i16,
     secondary: Motive,
@@ -61,7 +61,7 @@ pub fn restore_two_motives_tracked(
 
 /// Cancel-safe dual-motive restoration loop returning the number of completed cycles.
 pub fn restore_two_motives_loop(
-    sim: Sim,
+    sim: &mut Sim,
     primary: Motive,
     primary_step: i16,
     secondary: Motive,
@@ -88,7 +88,7 @@ pub fn restore_two_motives_loop(
 /// Cancel-safe Mechanical-skill-scaled repair loop.
 /// Returns `true` if repair progress reached `goal` (not canceled early).
 pub fn repair_by_progress(
-    sim: Sim,
+    sim: &mut Sim,
     goal: i16,
     base_step: i16,
     mechanic_divisor: i16,

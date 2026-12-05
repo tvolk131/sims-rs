@@ -67,6 +67,10 @@ impl<'a> TreeLowerer<'a> {
                 self.lower_anim_play_loop(&chain, out_arg, None, &[])?;
                 Ok(true)
             }
+            ("Anim", "play_events") if !crate::v2::legacy_syntax_allowed() => Err(Error::at(
+                chain.terminal_span,
+                "v3.0 retired 'Anim::...play_events(|event| { .. })': loop over the animation's events with 'for event in Anim::...event_param() { .. }' ('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)",
+            )),
             ("Anim", "play_events") => {
                 reject_type_args(
                     chain.terminal_type_args,

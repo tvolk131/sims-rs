@@ -10,25 +10,43 @@ use sims_antics::v2::lint::{LINT_RULES, LintInput, Severity, lint_v2_sources};
 
 /// Wraps object members in a synthetic object.
 fn obj(members: &str) -> String {
+    obj_with_hooks("", members)
+}
+
+/// [`obj`] with `hooks` (lifecycle methods) in its `impl Object for` block.
+fn obj_with_hooks(hooks: &str, members: &str) -> String {
     format!(
-        "enum Mode {{ Off, Low, High }}\n\
-         object \"Synth Probe\" {{\n    guid: 0x7E00_0100;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
-         #[slot(2)] state level: i16;\n    state mode: Mode;\n{members}\n}}\n"
+        "enum Mode {{\n    Off,\n    Low,\n    High\n}}\n\nstruct SynthProbe {{\n    mode: Mode,\n    _pad_1: i16,\n    level: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            mode: Mode::Off,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0100;\n    const PRICE: u16 = 1;\n    const SPRITE: Sprite = Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n{hooks}}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
+}
+
+/// The context `body` needs in its tree's signature: a raw call of a tree by number may
+/// change every context, removing an object changes the lot, stepping a cursor reads it.
+fn lot_context(body: &str) -> &'static str {
+    if body.contains("call 4096(") {
+        ", lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert"
+    } else if body.contains("remove_object(") {
+        ", lot: &mut Lot"
+    } else if body.contains("SetToNext::") || body.contains("set_to_next(") {
+        ", lot: &Lot"
+    } else {
+        ""
+    }
 }
 
 /// Wraps statements in an object-context tree that uses `level` and `mode`.
 fn tree(body: &str) -> String {
+    let lot = lot_context(body);
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self{lot}) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
 /// Wraps statements in a Sim-context tree.
 fn sim_tree(body: &str) -> String {
+    let lot = lot_context(body);
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim{lot}) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
@@ -109,7 +127,7 @@ fn set_to_next_dest_writes_the_next_cursor() {
 #[test]
 fn set_to_next_dest_into_param_and_temp_is_no_local() {
     let source = obj(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, _a: i16, mut b: i16) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if SetToNext::part().step(&mut b) {\n            self.level = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n    }",
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, lot: &Lot, _a: i16, mut b: i16) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        if SetToNext::part().step(&mut b) {\n            self.level = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n    }",
     );
     assert!(compiles(&source));
     clean(&source);
@@ -157,13 +175,13 @@ fn a_write_the_lint_cannot_tell_from_a_read_counts_as_read() {
 #[test]
 fn an_animate_statement_local_is_only_written() {
     let source = sim_tree(
-        "        let event: i16 = 0;\n        Anim::new(1).events(2).play_events(&mut event, |_e| {\n            sim.person[1] = 1;\n        });",
+        "        let event: i16 = 0;\n        while !Anim::new(1).events(2).step(&mut event) {\n            sim.person[1] = 1;\n        }",
     );
     let d = one(&source, "unused_decl");
     assert_eq!(d.message, "local `event` is never read");
     // Read in the event handler: used.
     let source = sim_tree(
-        "        let event: i16 = 0;\n        Anim::new(1).events(2).play_events(&mut event, |_e| {\n            if event == 0 { sim.person[1] = 1; }\n        });",
+        "        let event: i16 = 0;\n        while !Anim::new(1).events(2).step(&mut event) {\n            if event == 0 { sim.person[1] = 1; }\n        }",
     );
     none(&source, "unused_decl");
 }
@@ -244,9 +262,7 @@ fn raw_remove_object_of_a_shadowed_name_stays_raw() {
     );
     // A user function named `remove_object` would take the call.
     let source = obj(
-        "    #[bhav(label = \"Gone\")] fn remove_object(&mut self, x: i16) { self.level = x; }\n    \
-         #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
-         raw { remove_object(1); }\n    }",
+        "    #[bhav(label = \"Gone\")] fn remove_object(&mut self, x: i16) {\n        self.level = x;\n    }\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { remove_object(1); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
 }
@@ -315,8 +331,9 @@ fn raw_find_best_object_has_a_builtin() {
 
 /// A Sim-context tree with two parameters.
 fn sim_tree_with_args(body: &str) -> String {
+    let lot = lot_context(body);
     obj(&format!(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: &mut Sim{lot}) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
@@ -447,8 +464,7 @@ fn raw_job_and_search_forms_under_a_user_function_stay_raw() {
         ),
     ] {
         let source = obj(&format!(
-            "{helper}#[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
-             raw {{ {stmt} }}\n        self.level = 1;\n    }}"
+            "{helper}#[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw {{ {stmt} }}\n        self.level = 1;\n    }}"
         ));
         none(&source, "manual_raw_has_builtin");
     }
@@ -753,20 +769,20 @@ fn raw_edges_may_reach_code_after_a_return() {
 fn sim_parameters_and_event_bindings_shadow_builtin_names() {
     // A Sim parameter named `param` owns `param[0]`.
     let source = obj(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, param: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, param: &mut Sim, lot: &Lot) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
     // An animation's `|me|` / `|param|` event binding owns the name in its handler.
     no_raw_builtin(
-        "        Anim::new(1).events(2).play_events(|me| {\n            raw { remove_object(0); }\n        });",
+        "        for me in Anim::new(1).events(2).event_param() {\n            raw { remove_object(0); }\n        }",
     );
     let source = sim_tree_with_args(
-        "        Anim::new(1).events(2).play_events(|param| {\n            raw { set_to_next(person, dest: param[0]); }\n        });",
+        "        for param in Anim::new(1).events(2).event_param() {\n            raw { set_to_next(person, dest: param[0]); }\n        }",
     );
     none(&source, "manual_raw_has_builtin");
     // Outside the handler, the builtin name is free again.
     let source = sim_tree(
-        "        Anim::new(1).events(2).play_events(|me| {\n            sim.person[1] = 1;\n        });\n        raw { remove_object(0); }",
+        "        for me in Anim::new(1).events(2).event_param() {\n            sim.person[1] = 1;\n        }\n        raw { remove_object(0); }",
     );
     one(&source, "manual_raw_has_builtin");
 }
@@ -774,7 +790,7 @@ fn sim_parameters_and_event_bindings_shadow_builtin_names() {
 #[test]
 fn a_tree_label_cannot_supply_the_argument_count() {
     let source = obj(
-        "    #[bhav(id = 4150, label = \"Before \\\"args: 2\\\"\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
+        "    #[bhav(id = 4150, label = \"Before \\\"args: 2\\\"\")] fn probe(&mut self, lot: &Lot) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
 }
@@ -783,8 +799,9 @@ fn a_tree_label_cannot_supply_the_argument_count() {
 fn imported_helpers_take_a_builtin_name() {
     let source = format!(
         "use crate::shared::helpers::{{wipe as remove_object, draw as random}};\n{}",
-        obj(
-            "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random(&mut x, 10);\n        }\n    }"
+        obj_with_hooks(
+            "\n    fn init(&mut self, lot: &mut Lot) {\n        raw { remove_object(0); }\n        let x = 3;\n        random(&mut x, 10);\n    }\n",
+            ""
         )
     );
     none(&source, "manual_raw_has_builtin");
@@ -803,9 +820,10 @@ fn another_files_methods_do_not_take_a_builtin_name() {
         path: None,
         pack_dir: None,
     };
-    let definer = "object \"Definer\" {\n    guid: 0x7E00_0121;\n    #[bhav(label = \"Gone\")] fn remove_object(&mut self, which: i16) { temp[0] = which; }\n    #[bhav(label = \"Roll\")] fn random_into(&mut self, a: i16, b: i16) { temp[2] = a + b; }\n    impl Object { fn init(&mut self) { self.remove_object(7); self.random_into(3, 4); } }\n}\n";
-    let caller = obj(
-        "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random(&mut x, 10);\n        }\n    }",
+    let definer = "#[derive(Default)]\nstruct Definer {}\n\nimpl Object for Definer {\n    const NAME: &str = \"Definer\";\n    const GUID: u32 = 0x7E00_0121;\n\n    fn init(&mut self) {\n        self.remove_object(7);\n        self.random_into(3, 4);\n    }\n}\n\nimpl Definer {\n    #[bhav(label = \"Gone\")] fn remove_object(&mut self, which: i16) {\n        temp[0] = which;\n    }\n\n    #[bhav(label = \"Roll\")] fn random_into(&mut self, a: i16, b: i16) {\n        temp[2] = a + b;\n    }\n}\n";
+    let caller = obj_with_hooks(
+        "\n    fn init(&mut self, lot: &mut Lot) {\n        raw { remove_object(0); }\n        let x = 3;\n        random(&mut x, 10);\n    }\n",
+        "",
     );
     let found = lint_v2_sources(&[
         input("caller.antics", caller),
@@ -826,19 +844,23 @@ fn another_files_methods_do_not_take_a_builtin_name() {
 
 #[test]
 fn a_user_tree_named_animate_reads_its_arguments() {
-    let source = obj(
-        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x = 2;\n            self.animate(x);\n        }\n    }",
+    let source = obj_with_hooks(
+        "\n    fn init(&mut self) {\n        self.mode = Mode::Off;\n        let x = 2;\n        self.animate(x);\n    }\n",
+        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }",
     );
     none(&source, "unused_decl");
-    let source = obj(
-        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }\n    impl Object {\n        fn init(&mut self) {\n            self.mode = Mode::Off;\n            let x: i16;\n            self.animate(x);\n            self.level = x;\n        }\n    }",
+    let source = obj_with_hooks(
+        "\n    fn init(&mut self) {\n        self.mode = Mode::Off;\n        let x: i16;\n        self.animate(x);\n        self.level = x;\n    }\n",
+        "    #[bhav(label = \"Anim\")] fn animate(&mut self, local: i16) { self.level = local; }",
     );
     one(&source, "uninitialized_local_read");
 }
 
 #[test]
 fn an_animation_event_read_reads_its_local() {
-    // `e` is the frame word `&mut x` names.
+    // `e` is the frame word `&mut x` names: a binding only the retired
+    // `play_events(&mut x, |e| ..)` spelling has.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let source = sim_tree(
         "        let x = 0;\n        Anim::new(1).events(2).play_events(&mut x, |e| {\n            self.level = e;\n        });",
     );
@@ -850,14 +872,14 @@ fn an_animation_event_read_reads_its_local() {
 #[test]
 fn a_template_outside_the_linted_files_may_take_any_builtin_name() {
     // `Base` is not among the linted files: its members are unknown.
-    let source = "use crate::shared::base::Base;\nobject \"Probe\" from Base {\n    guid: 0x7E00_1003;\n    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(1); }\n            let x = 12;\n            animate(x);\n        }\n    }\n}\n";
+    let source = "use crate::shared::base::Base;\n#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E00_1003;\n\n    fn init(&mut self, lot: &mut Lot) {\n        raw { remove_object(1); }\n        let x = 12;\n        animate(x);\n    }\n}\n\nimpl Base for Probe {}\n";
     none(source, "manual_raw_has_builtin");
     none(source, "unused_decl");
 }
 
 #[test]
 fn a_glob_import_does_not_turn_a_builtin_write_into_a_read() {
-    let source = "use crate::shared::base::*;\nobject \"Glob Probe\" {\n    guid: 0x7E00_1104;\n    impl Object {\n        fn init(&mut self) {\n            let x: i16;\n            random(&mut x, 10);\n            temp[1] = x;\n        }\n    }\n}\n";
+    let source = "use crate::shared::base::*;\n#[derive(Default)]\nstruct GlobProbe {}\n\nimpl Object for GlobProbe {\n    const NAME: &str = \"Glob Probe\";\n    const GUID: u32 = 0x7E00_1104;\n\n    fn init(&mut self) {\n        let x: i16;\n        random(&mut x, 10);\n        temp[1] = x;\n    }\n}\n";
     none(source, "uninitialized_local_read");
 }
 
@@ -865,12 +887,12 @@ fn a_glob_import_does_not_turn_a_builtin_write_into_a_read() {
 fn escaped_labels_find_their_own_frame() {
     let source = obj(
         "    #[bhav(label = \"Before \\\"X\\\"\", args = 2)] fn first(&mut self) {\n        temp[0] = 42;\n    }\n    \
-         #[bhav(label = \"Before \\\\\\\"X\\\\\\\"\")] fn second(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
+         #[bhav(label = \"Before \\\\\\\"X\\\\\\\"\")] fn second(&mut self, lot: &Lot) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
     // The first tree's own frame does have two arguments.
     let source = obj(
-        "    #[bhav(label = \"Before \\\"X\\\"\", args = 2)] fn first(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[1]); }\n    }",
+        "    #[bhav(label = \"Before \\\"X\\\"\", args = 2)] fn first(&mut self, lot: &Lot) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[1]); }\n    }",
     );
     one(&source, "manual_raw_has_builtin");
 }

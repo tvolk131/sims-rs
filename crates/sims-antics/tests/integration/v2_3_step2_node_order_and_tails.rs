@@ -73,10 +73,26 @@ fn list(order: &[u16]) -> String {
 /// A synthetic object holding `items`.
 fn obj(items: &str) -> String {
     format!(
-        r#"object "V2.3 Step Two" {{
-    guid: 0x7F40_02D0;
-    state n: i16;
-    state m: i16;
+        r#"struct V23StepTwo {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for V23StepTwo {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for V23StepTwo {{
+    const NAME: &str = "V2.3 Step Two";
+    const GUID: u32 = 0x7F40_02D0;
+}}
+
+impl V23StepTwo {{
     {items}
 }}
 "#
@@ -244,8 +260,9 @@ fn node_order_pins_every_kind_of_body() {
 #[test]
 fn node_order_applies_to_lifecycle_trees_and_air() {
     // A lifecycle tree takes the header fields too.
-    let src = obj(
-        "impl Object { #[bhav(id = 4210)] fn init(&mut self) { if self.n == 1 { self.m = 2; } self.m = 1; } }",
+    let src = obj("").replace(
+        "    const GUID: u32 = 0x7F40_02D0;\n}",
+        "    const GUID: u32 = 0x7F40_02D0;\n\n    #[bhav(id = 4210)] fn init(&mut self) { if self.n == 1 { self.m = 2; } self.m = 1; }\n}",
     );
     let plain = compile_object(&src);
     let p = &tree(&plain, 4210).instructions;
@@ -644,7 +661,7 @@ fn review_round_2_callee_libraries_and_frames() {
 
     // An inlined module helper sees only its module's declaration, but the object's own wider
     // declaration of the same ID still refuses the rewrite.
-    let src = "extern mod small { #[id(290)] fn narrow(a: i16) -> bool; }\nfn test_call() -> bool { small::narrow(1) }\nobject \"Conflict\" {\n    guid: 0x7F40_02D0;\n    extern mod big { #[id(290)] fn wide(a: i16, b: i16, c: i16, d: i16, e: i16) -> bool; }\n    state n: i16;\n    #[bhav(id = 4200, node_order = [0, 2, 1])] fn caller(&mut self) -> bool {\n        if test_call() { self.n = 1; } else { raw { op 3 (0,0,0,0,0,0,0,0); } }\n        true\n    }\n}\n";
+    let src = "extern mod small {\n    #[id(290)] fn narrow(a: i16) -> bool;\n}\n\nfn test_call() -> bool {\n    small::narrow(1)\n}\n\nstruct Conflict {\n    n: i16,\n}\n\nimpl Default for Conflict {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for Conflict {\n    const NAME: &str = \"Conflict\";\n    const GUID: u32 = 0x7F40_02D0;\n}\n\nimpl Conflict {\n    extern mod big {\n        #[id(290)] fn wide(a: i16, b: i16, c: i16, d: i16, e: i16) -> bool;\n    }\n\n    #[bhav(id = 4200, node_order = [0, 2, 1])] fn caller(&mut self) -> bool {\n        if test_call() {\n            self.n = 1;\n        } else {\n            raw { op 3 (0,0,0,0,0,0,0,0); }\n        }\n        true\n    }\n}\n";
     expect_err(src, "another declaration gives a wider frame");
 
     // A semi-global's library depends on the object that runs the call: no declaration lists
@@ -671,12 +688,18 @@ fn review_round_2_callee_libraries_and_frames() {
 #[test]
 fn light_names_object_data_word_51() {
     let same = |a: &str, b: &str| {
+        // A tree that reads the lot's objects declares the lot.
+        let lot = if a.contains("lot.") {
+            ", lot: &Lot"
+        } else {
+            ""
+        };
         let (x, y) = (
             compile_object(&obj(&format!(
-                "#[bhav(id = 4220)] fn t(&mut self) {{ {a} }}"
+                "#[bhav(id = 4220)] fn t(&mut self{lot}) {{ {a} }}"
             ))),
             compile_object(&obj(&format!(
-                "#[bhav(id = 4220)] fn t(&mut self) {{ {b} }}"
+                "#[bhav(id = 4220)] fn t(&mut self{lot}) {{ {b} }}"
             ))),
         );
         assert_eq!(x.iff_bytes, y.iff_bytes, "{a} vs {b}");
@@ -690,12 +713,14 @@ fn light_names_object_data_word_51() {
         "for o in lot.objects() { o.light = 0; }",
         "for o in lot.objects() { o.data[51] = 0; }",
     );
-    // A state of the same name still wins on `self`.
-    let x = compile_object(&obj(
-        "state light: i16;\n    #[bhav(id = 4220)] fn t(&mut self) { self.light = 3; }",
+    // A state of the same name (a field of the object's `struct`) still wins on `self`.
+    let with_light =
+        |items: &str| obj(items).replacen("    m: i16,\n}", "    m: i16,\n    light: i16,\n}", 1);
+    let x = compile_object(&with_light(
+        "#[bhav(id = 4220)] fn t(&mut self) { self.light = 3; }",
     ));
-    let y = compile_object(&obj(
-        "state light: i16;\n    #[bhav(id = 4220)] fn t(&mut self) { self.data[51] = 3; }",
+    let y = compile_object(&with_light(
+        "#[bhav(id = 4220)] fn t(&mut self) { self.data[51] = 3; }",
     ));
     assert_ne!(x.iff_bytes, y.iff_bytes);
 }
@@ -732,7 +757,7 @@ fn locals_and_parameters_beside_temps_already_need_no_copy() {
     // tree beside a temp costs no copy (the step 2 review of #480's staging).
     let src = |body: &str| {
         format!(
-            "{EXTERNS}\nobject \"Staging\" {{\n    guid: 0x7F40_02D1;\n    state n: i16;\n    #[bhav(id = 4230)] fn t(&mut self, x: i16) {{ {body} }}\n}}\n"
+            "{EXTERNS}\n#[derive(Default)]\nstruct Staging {{\n    n: i16,\n}}\n\nimpl Object for Staging {{\n    const NAME: &str = \"Staging\";\n    const GUID: u32 = 0x7F40_02D1;\n}}\n\nimpl Staging {{\n    #[bhav(id = 4230)] fn t(&mut self, x: i16) {{ {body} }}\n}}\n"
         )
     };
     for (body, stores) in [

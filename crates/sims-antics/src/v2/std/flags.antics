@@ -13,7 +13,8 @@
 // Object data word 4 (`self.allowed_heights`): bit h lets the object sit in a container slot
 // of height h; bit 1 also allows the ground or a floor. The engine names no height; these names
 // describe the usual surface at each height.
-pub bitflags Height {
+#[bitflags]
+pub enum Height {
     Floor = 1,
     LowTable = 2,
     Table = 3,
@@ -27,7 +28,8 @@ pub bitflags Height {
 }
 
 // Object data word 42 (`self.placement`): what the object may stand on.
-pub bitflags Placement {
+#[bitflags]
+pub enum Placement {
     // A floor.
     Floor = 1,
     // Bare ground with no floor.
@@ -49,7 +51,8 @@ pub bitflags Placement {
 }
 
 // Object data word 8 (`self.flags`): how the object blocks people and takes part in play.
-pub bitflags ObjectFlags {
+#[bitflags]
+pub enum ObjectFlags {
     // With `NotSolid`: still in a person's way.
     InTheWay = 2,
     NotSolid = 3,
@@ -73,7 +76,8 @@ pub bitflags ObjectFlags {
 
 // Object data word 5 (`self.wall_adjacency`, written by the engine): the walls beside the
 // object's tile, relative to its facing.
-pub bitflags WallAdjacency {
+#[bitflags]
+pub enum WallAdjacency {
     WallLeft = 1,
     WallRight = 2,
     WallFront = 3,
@@ -82,7 +86,8 @@ pub bitflags WallAdjacency {
 
 // Object data word 13 (`self.wall_placement`): the walls the object needs or forbids, relative
 // to its facing.
-pub bitflags WallPlacement {
+#[bitflags]
+pub enum WallPlacement {
     NeedsWallFront = 1,
     NeedsWallRight = 2,
     NeedsWallBehind = 3,
@@ -98,7 +103,8 @@ pub bitflags WallPlacement {
 }
 
 // Object data word 40 (`self.flags2`): the object's second flags word.
-pub bitflags ObjectFlags2 {
+#[bitflags]
+pub enum ObjectFlags2 {
     CatchesFire = 6,
     LightSource = 11,
     // The wall drag's window pick takes it, and the pick never falls back to it.
@@ -108,7 +114,8 @@ pub bitflags ObjectFlags2 {
 }
 
 // Object data word 43 (`self.buy_flags`): what Buy mode may do with the object.
-pub bitflags BuyFlags {
+#[bitflags]
+pub enum BuyFlags {
     CanPickUp = 2,
     CanSell = 4,
     // Left out of the lot's value.
@@ -116,7 +123,8 @@ pub bitflags BuyFlags {
 }
 
 // Global word 20 (`world.expansions`): the installed expansion content.
-pub bitflags Expansions {
+#[bitflags]
+pub enum Expansions {
     // The dating district.
     Dating = 3,
     // The vacation district.
@@ -132,7 +140,8 @@ pub bitflags Expansions {
 // Person data word 37 (`sim.route_side`): the side of an object or seat a route chose
 // (clockwise eighths of a turn relative to the object's facing; `sims-vm` `routing/slot.rs`,
 // `primitives/go_to_slot.rs`).
-pub bitflags RouteSide {
+#[bitflags]
+pub enum RouteSide {
     Front = 1,
     FrontRight = 2,
     Right = 3,
@@ -145,7 +154,8 @@ pub bitflags RouteSide {
 
 // Animate Sim (opcode 44, `sims-vm` `primitives/animate.rs`) operand byte 5.
 // Bit 6 (`0x20`, store events in a local) is implied by `&mut` or `.event_local(...)`.
-pub bitflags AnimFlags {
+#[bitflags]
+pub enum AnimFlags {
     // Base animation slot (with `Carry`: foreground with pickup).
     Base = 1,
     // Play the clip backward.
@@ -163,13 +173,15 @@ pub bitflags AnimFlags {
 }
 
 // Go To Routing Slot (opcode 45, `sims-vm` `primitives/go_to_slot.rs`) operand byte 4.
-pub bitflags RouteFlags {
+#[bitflags]
+pub enum RouteFlags {
     // Require exact slot arrival (clears the `NEAR` 0x4000 slot flag).
     Exact = 1,
 }
 
 // Snap (opcode 46, `sims-vm` `primitives/snap.rs`) operand byte 4.
-pub bitflags SnapFlags {
+#[bitflags]
+pub enum SnapFlags {
     // Keep animator offset as distance from the place.
     KeepOffset = 1,
     // Ask a blocking person to make way when the spot does not fit.
@@ -179,7 +191,8 @@ pub bitflags SnapFlags {
 }
 
 // Go To Relative Position (opcode 48, `sims-vm` `primitives/go_to_slot.rs`) operand byte 6.
-pub bitflags GoToRelFlags {
+#[bitflags]
+pub enum GoToRelFlags {
     // Require exact relative arrival (clears `NEAR` 0x4000).
     Exact = 2,
     // Set slot flag 0x8000 (no slots).
@@ -187,7 +200,8 @@ pub bitflags GoToRelFlags {
 }
 
 // Find Best Object for Function (opcode 14, `sims-vm` `primitives/find_best_object.rs`) byte 6.
-pub bitflags FindBestFlags {
+#[bitflags]
+pub enum FindBestFlags {
     Indoors = 1,
     Outdoors = 2,
     SameRoom = 3,
@@ -195,7 +209,8 @@ pub bitflags FindBestFlags {
 }
 
 // Find Location For (opcode 16, `sims-vm` `primitives/find_location.rs`) operand byte 2.
-pub bitflags FindLocationFlags {
+#[bitflags]
+pub enum FindLocationFlags {
     // Start search from the position and level of the object named in `local`.
     NearLocal = 1,
     // Allow occupied tiles (clears the empty-tile requirement).
@@ -205,7 +220,8 @@ pub bitflags FindLocationFlags {
 }
 
 // Create New Object Instance (opcode 42, `sims-vm` `primitives/create.rs`) operand byte 5.
-pub bitflags CreateFlags {
+#[bitflags]
+pub enum CreateFlags {
     NotBesideType = 1,
     PassMeAndStack = 2,
     FromRecord = 3,
@@ -216,18 +232,21 @@ pub bitflags CreateFlags {
 }
 
 // Remove Object Instance (opcode 18, `sims-vm` `primitives/remove.rs`) flags.
-pub bitflags RemoveFlags {
+#[bitflags]
+pub enum RemoveFlags {
     NoYield = 1,
     SkipResets = 2,
 }
 
 // Burn (opcode 33, `sims-vm` `primitives/burn.rs`) operand byte 1.
-pub bitflags BurnFlags {
+#[bitflags]
+pub enum BurnFlags {
     AnyState = 1,
 }
 
 // Special Effect (opcode 49, `sims-vm` `primitives/special_effect.rs`) operand byte 4.
-pub bitflags SpecialEffectFlags {
+#[bitflags]
+pub enum SpecialEffectFlags {
     Show = 1,
     Repeat = 3,
     Centre = 4,
@@ -238,14 +257,16 @@ pub bitflags SpecialEffectFlags {
 // Push Interaction (opcode 13, `sims-vm` `primitives/push.rs`) operand byte 3. Bits 1 and 2
 // (icon and object from a local) are spelled by `.icon(..)` and a `local[N]` object; bit 4
 // (action flag 0x40) has no confirmed meaning and stays `PushFlags::from_raw(0x08)`.
-pub bitflags PushFlags {
+#[bitflags]
+pub enum PushFlags {
     // Queue the interaction at the front (action flag 2, `TO_FRONT`).
     ToFront = 3,
 }
 
 // Set Balloon/Headline (opcode 41, `sims-vm` `primitives/headline.rs`) options word 3, above
 // its low byte (the backdrop, spelled `.backdrop(b)`).
-pub bitflags HeadlineFlags {
+#[bitflags]
+pub enum HeadlineFlags {
     // Show the balloon however the camera is set (`always_visible`).
     AlwaysVisible = 9,
     // Draw the red cross overlay over the icon.

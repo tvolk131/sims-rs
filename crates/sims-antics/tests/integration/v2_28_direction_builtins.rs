@@ -26,41 +26,62 @@ fn air(src: &str) -> String {
 
 /// An object whose tree 4300 runs `body`.
 fn object(body: &str) -> String {
+    object_with("", body)
+}
+
+/// An object whose tree 4300 runs `body`, with `params` after `&mut self`. A `global[N]`
+/// cell is the world's: the tree declares it (`&mut` around a raw block, which the context
+/// check takes as writing it).
+fn object_with(params: &str, body: &str) -> String {
+    let world = if !body.contains("global[") {
+        ""
+    } else if body.contains("raw {") {
+        ", world: &mut World"
+    } else {
+        ", world: &World"
+    };
     format!(
-        "object \"Synth Compass\" {{\n    guid: 0x7E28_0001;\n    price: 10;\n    state heading: i16 = 0;\n    state lit: bool = false;\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self) {{\n{body}\n    }}\n}}\n"
+        "struct SynthCompass {{\n    heading: i16,\n    lit: bool,\n}}\n\nimpl Default for SynthCompass {{\n    fn default() -> Self {{\n        Self {{\n            heading: 0,\n            lit: false,\n        }}\n    }}\n}}\n\nimpl Object for SynthCompass {{\n    const NAME: &str = \"Synth Compass\";\n    const GUID: u32 = 0x7E28_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthCompass {{\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self{world}{params}) {{\n{body}\n    }}\n}}\n"
     )
 }
 
 /// Each `(statement, .air)` pair: the statement's whole lowering is the one node.
 #[test]
 fn a_direction_into_a_word_is_the_one_node() {
-    for (stmt, node) in [
+    for (params, stmt, node) in [
         (
+            "",
             "temp[0] = direction_to(stack_obj);",
             "get_direction_to(temp[0]);",
         ),
         (
+            "",
             "temp[1] = direction_from(self, stack_obj);",
             "get_direction_to(temp[1], from: my.id);",
         ),
         (
+            "",
             "local[1] = direction_from(local[0], stack_obj);",
             "get_direction_to(local[1], from: local[0]);",
         ),
         (
+            "",
             "self.heading = direction_to(stack_obj);",
             "get_direction_to(my.attr[0]);",
         ),
         (
+            "",
             "direction_to(&mut temp[4], stack_obj);",
             "get_direction_to(temp[4]);",
         ),
+        // Argument word 2, named as the tree's third positional parameter.
         (
-            "#[param(2)] let mut param_2: i16;\n        direction_from(&mut param_2, temp[6], stack_obj);",
+            ", _: i16, _: i16, mut param_2: i16",
+            "direction_from(&mut param_2, temp[6], stack_obj);",
             "get_direction_to(param[2], from: temp[6]);",
         ),
     ] {
-        let air = air(&object(&format!("        {stmt}")));
+        let air = air(&object_with(params, &format!("        {stmt}")));
         let body: Vec<&str> = air
             .lines()
             .map(str::trim)
@@ -217,7 +238,7 @@ fn misuse_is_refused() {
 /// A function of the same name is called, not the builtin.
 #[test]
 fn a_user_function_shadows_the_builtins() {
-    let src = "object \"Synth Shadow\" {\n    guid: 0x7E28_0002;\n    price: 10;\n    fn direction_to(o: ObjectId) -> i16 {\n        return 5;\n    }\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        temp[0] = direction_to(stack_obj);\n    }\n}\n";
+    let src = "#[derive(Default)]\nstruct SynthShadow {}\n\nimpl Object for SynthShadow {\n    const NAME: &str = \"Synth Shadow\";\n    const GUID: u32 = 0x7E28_0002;\n    const PRICE: u16 = 10;\n}\n\nimpl SynthShadow {\n    fn direction_to(o: ObjectId) -> i16 {\n        return 5;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        temp[0] = direction_to(stack_obj);\n    }\n}\n";
     let air = air(src);
     assert!(!air.contains("get_direction_to"), "{air}");
 }
@@ -226,7 +247,7 @@ fn a_user_function_shadows_the_builtins() {
 /// tree's call too: it does not save and restore `stack_obj` around it.
 #[test]
 fn a_user_tree_shadows_the_builtins() {
-    let src = "object \"Synth Compat\" {\n    guid: 0x7E28_0007;\n    price: 10;\n    fn touch(out: &mut i16) {\n        direction_to(1);\n        *out = 7;\n    }\n    #[bhav(id = 4300, locals = 0, keep_layout)]\n    fn work(&mut self) {\n        touch(&mut stack_obj.attr[0]);\n    }\n    #[bhav(id = 4301, context = inherit, label = \"Predicate\")]\n    fn direction_to(n: i16) -> bool {\n        return n > 0;\n    }\n}\n";
+    let src = "#[derive(Default)]\nstruct SynthCompat {}\n\nimpl Object for SynthCompat {\n    const NAME: &str = \"Synth Compat\";\n    const GUID: u32 = 0x7E28_0007;\n    const PRICE: u16 = 10;\n}\n\nimpl SynthCompat {\n    fn touch(out: &mut i16) {\n        direction_to(me, 1);\n        *out = 7;\n    }\n\n    #[bhav(id = 4300, locals = 0, keep_layout)]\n    fn work(&mut self) {\n        touch(&mut stack_obj.attr[0]);\n    }\n\n    #[bhav(id = 4301, label = \"Predicate\")]\n    fn direction_to(me: &mut Actor, n: i16) -> bool {\n        return n > 0;\n    }\n}\n";
     compile_bytes(src);
 }
 
@@ -246,7 +267,7 @@ fn a_direction_store_clears_the_saved_self() {
         "direction_to(&mut saved, stack_obj);",
     ] {
         let src = format!(
-            "object \"Synth Saved\" {{\n    guid: 0x7E28_0003;\n    price: 10;\n    state m: i16 = 0;\n    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: Sim) {{\n        self.m = 1;\n    }}\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: Sim) {{\n        let mut saved: i16 = self;\n        {write}\n        stack_obj = saved;\n        self.callee(actor);\n    }}\n}}\n"
+            "struct SynthSaved {{\n    m: i16,\n}}\n\nimpl Default for SynthSaved {{\n    fn default() -> Self {{\n        Self {{\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthSaved {{\n    const NAME: &str = \"Synth Saved\";\n    const GUID: u32 = 0x7E28_0003;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthSaved {{\n    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: &mut Sim) {{\n        self.m = 1;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {{\n        let mut saved: i16 = self;\n        {write}\n        stack_obj = saved;\n        self.callee(actor);\n    }}\n}}\n"
         );
         let err = try_compile(&src).expect_err(write);
         assert!(err.contains("after 'stack_obj' moved"), "{write}: {err}");

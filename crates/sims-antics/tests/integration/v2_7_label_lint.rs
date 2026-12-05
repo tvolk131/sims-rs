@@ -16,7 +16,7 @@ const UNUSED_LABEL: &str = "unused_label";
 /// `unused_decl` speaks only of locals).
 fn obj(members: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0880;\n    price: 1;\n    state n: i16;\n    state m: i16;\n    state busy: bool;\n    #[bhav] fn uses(&mut self) {{\n        if self.busy {{\n            self.n = self.m;\n        }}\n    }}\n{members}\n}}\n"
+        "struct SynthProbe {{\n    n: i16,\n    m: i16,\n    busy: bool,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n            busy: false,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0880;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n    #[bhav] fn uses(&mut self) {{\n        if self.busy {{\n            self.n = self.m;\n        }}\n    }}\n\n{members}\n}}\n"
     )
 }
 
@@ -24,6 +24,13 @@ fn obj(members: &str) -> String {
 fn tree(body: &str) -> String {
     obj(&format!(
         "    #[bhav] fn probe(&mut self) {{\n{body}\n    }}"
+    ))
+}
+
+/// [`tree`] whose `probe` reads the lot (`lot: &Lot`).
+fn lot_tree(body: &str) -> String {
+    obj(&format!(
+        "    #[bhav] fn probe(&mut self, lot: &Lot) {{\n{body}\n    }}"
     ))
 }
 
@@ -411,7 +418,7 @@ fn a_label_on_a_loop_inside_a_labelled_block_is_judged_by_its_own_body() {
     );
     one(&source, UNUSED_LABEL, "'l: while");
     // A `for ... else` loop named from its body is used (#532 refuses a jump in the `else`).
-    let source = tree(
+    let source = lot_tree(
         "        'l: for x in lot.objects() {
             if self.m > 0 {
                 break 'l;
@@ -481,7 +488,7 @@ fn a_same_spelled_label_in_a_nested_scope_hides_the_outer_one() {
     one(&source, UNUSED_LABEL, "'b: {");
     one(&source, "unreachable_code", "self.m = 2");
     // A `for` loop's `else` block may declare its own `'l`.
-    let source = tree(
+    let source = lot_tree(
         "        'l: for x in lot.objects() {
             self.n += 1;
         } else {
@@ -523,7 +530,7 @@ fn code_after_a_jump_inside_a_block_is_only_unreachable() {
     one(&source, "unreachable_code", "self.m = x");
     none(&source, "uninitialized_local_read");
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        'b: {\n            stack_obj = sim;\n            break 'b;\n            self.n = 1;\n        }\n        stack_obj = self;\n        self.m = 2;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        'b: {\n            stack_obj = sim;\n            break 'b;\n            self.n = 1;\n        }\n        stack_obj = self;\n        self.m = 2;\n    }",
     );
     one(&source, "unreachable_code", "self.n = 1");
     none(&source, "stack_obj_clobber_after_self");
@@ -546,7 +553,7 @@ fn an_unreachable_jump_does_not_exit_a_loop() {
 #[test]
 fn a_cancellable_while_true_exits() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        while true cancel_on_abort {\n            self.n += 1;\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        while true cancel_on_abort {\n            self.n += 1;\n        }\n    }",
     );
     none(&source, "unbounded_loop_without_yield");
     none(&source, "while_true");
@@ -624,7 +631,7 @@ fn a_raw_edge_keeps_the_code_after_a_leaving_statement_live() {
     );
     one(&source, "uninitialized_local_read", "x;");
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        stack_obj = sim;\n        raw { expr(temp[0] == 1) -> true: @there, false: true; }\n        'b: {\n            return;\n            raw { @there: temp[1] := 2; }\n        }\n        self.n = 1;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        stack_obj = sim;\n        raw { expr(temp[0] == 1) -> true: @there, false: true; }\n        'b: {\n            return;\n            raw { @there: temp[1] := 2; }\n        }\n        self.n = 1;\n    }",
     );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
@@ -644,7 +651,7 @@ fn a_defer_runs_when_its_scope_ends_not_where_it_stands() {
     one(&source, "uninitialized_local_read", "x;");
     // The `defer` runs after the restore.
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        stack_obj = sim;\n        'b: {\n            defer {\n                self.n = 1;\n            }\n            stack_obj = self;\n            break 'b;\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        stack_obj = sim;\n        'b: {\n            defer {\n                self.n = 1;\n            }\n            stack_obj = self;\n            break 'b;\n        }\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -652,7 +659,7 @@ fn a_defer_runs_when_its_scope_ends_not_where_it_stands() {
 #[test]
 fn a_clobber_in_a_block_goes_on_past_it() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        'b: {\n            stack_obj = sim;\n            break 'b;\n        }\n        self.n = 1;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        'b: {\n            stack_obj = sim;\n            break 'b;\n        }\n        self.n = 1;\n    }",
     );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
@@ -724,7 +731,7 @@ fn deeply_nested_blocks_lint_in_polynomial_time() {
 fn a_clobber_goes_on_past_a_block_only_on_its_straight_exit() {
     let sim = |body: &str| {
         obj(&format!(
-            "    #[bhav] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"
+            "    #[bhav] fn probe(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
         ))
     };
     // The reassignment runs only on the path that returns (or leaves the outer loop).
@@ -774,7 +781,7 @@ fn a_clobber_goes_on_past_a_block_only_on_its_straight_exit() {
 fn a_raw_edge_keeps_a_clobber_inside_a_block() {
     // The edge reaches `self` past the block without running its reassignment.
     let source = obj(
-        "    #[bhav(keep_layout)] fn probe(&mut self, sim: Sim) {\n        raw { expr(temp[0] == 1) -> true: @there, false: 2; }\n        'b: {\n            stack_obj = sim;\n            return;\n        }\n        raw { @there: temp[1] := 2; }\n        self.n = 1;\n    }",
+        "    #[bhav(keep_layout)] fn probe(&mut self, sim: &mut Sim) {\n        raw { expr(temp[0] == 1) -> true: @there, false: 2; }\n        'b: {\n            stack_obj = sim;\n            return;\n        }\n        raw { @there: temp[1] := 2; }\n        self.n = 1;\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -836,7 +843,7 @@ fn a_defer_restores_with_the_handle_it_was_registered_with() {
     // The cleanup names the first `saved`, which holds this object's handle; the later
     // `let saved` shadows it only for what follows.
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        let saved = stack_obj;\n        defer {\n            stack_obj = saved;\n            self.n = 1;\n        }\n        let saved = sim;\n        stack_obj = saved;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let saved = stack_obj;\n        defer {\n            stack_obj = saved;\n            self.n = 1;\n        }\n        let saved = sim;\n        stack_obj = saved;\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -844,7 +851,7 @@ fn a_defer_restores_with_the_handle_it_was_registered_with() {
 #[test]
 fn a_defer_after_an_endless_loop_is_not_checked_in_the_loop_state() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        defer {\n            self.n = 1;\n        }\n        stack_obj = sim;\n        loop {\n            idle(1);\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        defer {\n            self.n = 1;\n        }\n        stack_obj = sim;\n        loop {\n            idle(1);\n        }\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -852,7 +859,7 @@ fn a_defer_after_an_endless_loop_is_not_checked_in_the_loop_state() {
 #[test]
 fn a_handle_store_on_a_returning_branch_does_not_reach_past_it() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        let saved = stack_obj;\n        'b: {\n            if temp[0] == 1 {\n                saved = sim;\n                return;\n            }\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let saved = stack_obj;\n        'b: {\n            if temp[0] == 1 {\n                saved = sim;\n                return;\n            }\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -877,11 +884,11 @@ fn a_lock_sets_its_local_without_reading_it() {
 fn a_cleanup_leaves_its_state_to_the_next_cleanup_and_past_a_block() {
     // Cleanups run last first: the later one clobbers before the earlier one's `self`.
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n    }",
     );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        'b: {\n            defer {\n                stack_obj = sim;\n            }\n            break 'b;\n        }\n        self.n = 1;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        'b: {\n            defer {\n                stack_obj = sim;\n            }\n            break 'b;\n        }\n        self.n = 1;\n    }",
     );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
@@ -916,7 +923,7 @@ fn many_sibling_blocks_are_each_reported() {
 #[test]
 fn a_handle_saved_before_a_break_reaches_past_the_loop() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        let saved: ObjectId;\n        loop {\n            saved = stack_obj;\n            break;\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let saved: ObjectId;\n        loop {\n            saved = stack_obj;\n            break;\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -924,7 +931,7 @@ fn a_handle_saved_before_a_break_reaches_past_the_loop() {
 #[test]
 fn cleanups_that_may_never_run_hand_no_state_to_each_other() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n        loop {\n            idle(1);\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n        loop {\n            idle(1);\n        }\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -944,7 +951,7 @@ fn a_tree_that_keeps_its_entry_object_has_no_clobber() {
             }",
     ] {
         let source = obj(&format!(
-            "    #[bhav] fn probe(&mut self, sim: Sim) {{\n        if find_best_object(cook) {{\n{body}\n        }}\n    }}"
+            "    #[bhav] fn probe(&mut self, sim: &mut Sim, lot: &Lot) {{\n        if find_best_object(cook) {{\n{body}\n        }}\n    }}"
         ));
         none(&source, "stack_obj_clobber_after_self");
     }

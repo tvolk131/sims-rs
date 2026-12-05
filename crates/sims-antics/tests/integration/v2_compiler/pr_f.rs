@@ -2,41 +2,84 @@
 
 use super::*;
 
-const PR_F_SUGAR_V2: &str = r#"
-enum Tone { Off, Low, Mid, High }
+const PR_F_SUGAR_V2: &str = r#"enum Tone {
+    Off,
+    Low,
+    Mid,
+    High
+}
 
-object "Sugar Probe" {
-    guid: 0x7F40_0210;
+struct SugarProbe {
+    r0: i16,
+    r1: i16,
+    r2: i16,
+    r3: i16,
+    r4: i16,
+    r5: i16,
+    r6: i16,
+    r7: i16,
+}
+
+impl Default for SugarProbe {
+    fn default() -> Self {
+        Self {
+            r0: 0,
+            r1: 0,
+            r2: 0,
+            r3: 0,
+            r4: 0,
+            r5: 0,
+            r6: 0,
+            r7: 0,
+        }
+    }
+}
+
+impl Object for SugarProbe {
+    const NAME: &str = "Sugar Probe";
+    const GUID: u32 = 0x7F40_0210;
+}
+
+impl SugarProbe {
     const FLAG = 1;
-    state r0: i16;
-    state r1: i16;
-    state r2: i16;
-    state r3: i16;
-    state r4: i16;
-    state r5: i16;
-    state r6: i16;
-    state r7: i16;
 
     #[bhav(id = 4300, label = "Probe")]
-    fn probe(&mut self, sim: Sim, n: i16) {
+    fn probe(&mut self, sim: &mut Sim, n: i16) {
         self.r0 = if n > 3 { 7 } else if n == 0 { 1 } else { 2 };
         let wide = if n > 3 || n == -1 { n } else { 4 };
         self.r1 = wide;
         self.r2 = if n > 0 && n < 5 { 1 } else { 0 };
-        self.r3 = match n { 0 | 2 | 5 => 1, 3..=4 | 9 => 2, _ => 3 };
+        self.r3 = match n {
+            0 | 2 | 5 => 1,
+            3..=4 | 9 => 2,
+            _ => 3
+        };
         match n {
-            1 | 6 => { self.r4 = 10; }
-            7 => { self.r4 = 20; }
-            _ => { self.r4 = 30; }
+            1 | 6 => {
+                self.r4 = 10;
+            }
+            7 => {
+                self.r4 = 20;
+            }
+            _ => {
+                self.r4 = 30;
+            }
         }
         let tone = if n > 4 { Tone::High } else { Tone::Low };
-        self.r5 = match tone { Tone::Off | Tone::Low => 1, Tone::Mid | Tone::High => 2 };
+        self.r5 = match tone {
+            Tone::Off | Tone::Low => 1,
+            Tone::Mid | Tone::High => 2
+        };
         self.r6 = 0;
         for i in 0..4 {
             match i {
-                1 | 3 => { self.r6 += 1; }
-                2 => { break; }
-                _ => { }
+                1 | 3 => {
+                    self.r6 += 1;
+                }
+                2 => {
+                    break;
+                }
+                _ => {}
             }
         }
         self.r7 = if FLAG == 1 { 5 } else { 6 };
@@ -91,58 +134,85 @@ fn pr_f_if_expressions_and_or_patterns_run_live() {
     assert!(!air.contains("== 1 {\n        stack.attr[7]"), "{air}");
 }
 
-const PR_F_SHELF_V2: &str = r#"
-object "Shelf F" {
-    guid: 0x7F40_0221;
-    price: 10;
-    state remaining: i16 = 2;
+const PR_F_SHELF_V2: &str = r#"struct ShelfF {
+    remaining: i16,
+}
 
-    functional prep {
-        score: 50,
-        run(&mut self, sim) {
-            if self.remaining <= 0 {
-                return false;
-            }
-            self.remaining -= 1;
-            return true;
+impl Default for ShelfF {
+    fn default() -> Self {
+        Self {
+            remaining: 2,
         }
+    }
+}
+
+impl Object for ShelfF {
+    const NAME: &str = "Shelf F";
+    const GUID: u32 = 0x7F40_0221;
+    const PRICE: u16 = 10;
+}
+
+impl ShelfF {
+    #[functional(prep, score = 50)]
+    fn prep(&mut self, sim: &mut Sim) {
+        if self.remaining <= 0 {
+            return false;
+        }
+        self.remaining -= 1;
+        return true;
     }
 }
 "#;
 
-const PR_F_GAPS_V2: &str = r#"
-object "Gap Probe F" {
-    guid: 0x7F40_0220;
-    const tick: Sound = Sound::preset("ui_click", "probe_tick", 0);
-    const tock: Sound = Sound::preset("ui_click", "probe_tick", 7);
-    const bell: Sound = Sound::preset("chime");
-    state shelves: i16;
-    state vk: i16;
-    state ran: i16;
-    state steps: i16;
-    state banner: i16;
-    state spare: i16;
+const PR_F_GAPS_V2: &str = r#"struct GapProbeF {
+    shelves: i16,
+    vk: i16,
+    ran: i16,
+    steps: i16,
+    banner: i16,
+    spare: i16,
+}
 
-    interaction "Poke" {
-        run(&mut self, sim) {
-            play_sound(tock);
-            return true;
+impl Default for GapProbeF {
+    fn default() -> Self {
+        Self {
+            shelves: 0,
+            vk: 0,
+            ran: 0,
+            steps: 0,
+            banner: 0,
+            spare: 0,
         }
     }
+}
 
-    impl Object {
-        fn init(&mut self) {
-            self.shelves = 0;
-            for o in lot.objects() {
-                if o.is_type(0x7F40_0221) && o.attr[0] == 2 {
-                    self.shelves += 1;
-                }
+impl Object for GapProbeF {
+    const NAME: &str = "Gap Probe F";
+    const GUID: u32 = 0x7F40_0220;
+
+    fn init(&mut self, lot: &Lot) {
+        self.shelves = 0;
+        for o in lot.objects() {
+            if o.is_type(0x7F40_0221) && o.attr[0] == 2 {
+                self.shelves += 1;
             }
         }
     }
+}
+
+impl GapProbeF {
+    const TICK: Sound = Sound::preset("ui_click", "probe_tick", 0);
+    const TOCK: Sound = Sound::preset("ui_click", "probe_tick", 7);
+    const bell: Sound = Sound::preset("chime");
+
+    #[interaction("Poke")]
+    fn poke(&mut self, sim: &mut Sim) {
+        play_sound(TOCK);
+        return true;
+    }
 
     #[bhav(id = 4300, label = "People")]
-    fn people(&mut self, sim: Sim) {
+    fn people(&mut self, sim: &mut Sim) {
         self.vk = sim.visitor_kind;
         if sim.visitor_kind == 3 {
             self.vk += 10;
@@ -150,7 +220,7 @@ object "Gap Probe F" {
     }
 
     #[bhav(id = 4301, label = "Shelf")]
-    fn shelf(&mut self, sim: Sim) -> bool {
+    fn shelf(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         let Some(t) = find_best_object(prep) else {
             self.ran = -1;
             return false;
@@ -160,11 +230,11 @@ object "Gap Probe F" {
         } else {
             self.ran = 2;
         }
-            return true;
-}
+        return true;
+    }
 
     #[bhav(id = 4302, label = "Stepper")]
-    fn stepper(&mut self, sim: Sim) {
+    fn stepper(&mut self, sim: &mut Sim) {
         self.steps = 0;
         stack_obj.attr[5] = 0;
         while inc_lt(&mut stack_obj.attr[5], 3) {
@@ -173,20 +243,20 @@ object "Gap Probe F" {
     }
 
     #[bhav(id = 4303, label = "Pusher")]
-    fn pusher(&mut self, sim: Sim) {
+    fn pusher(&mut self, sim: &mut Sim) {
         let o = stack_obj;
         stack_obj = sim;
         PushInteraction::new(0, o).priority(2).icon(o).run();
     }
 
     #[bhav(id = 4304, label = "Banner")]
-    fn banner(&mut self, sim: Sim) {
+    fn banner(&mut self, sim: &mut Sim, advert: &mut Advert) {
         advert.delta[2] = 10;
         self.banner = 1;
     }
 
     #[bhav(id = 4305, label = "Waves", locals = 0, kind = 3)]
-    fn waves(&mut self, sim: Sim) -> bool {
+    fn waves(&mut self, sim: &mut Sim) -> bool {
         Anim::new(3).event_local(21).play();
         return true;
     }
@@ -315,11 +385,13 @@ fn pr_f_zero_raw_and_decompiler_gaps_run_live() {
 #[test]
 fn pr_f_negative_diagnostics() {
     let cfg = PackResolverConfig::default();
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for PrF`, `members` in `impl PrF`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "enum Tone {{ Off, Low, High }}\nobject \"Pr F\" {{\n    guid: 0x7F40_0230;\n    state n: i16;\n    state t: Tone;\n{members}\n}}\n"
+            "enum Tone {{\n    Off,\n    Low,\n    High\n}}\n\nstruct PrF {{\n    n: i16,\n    t: Tone,\n}}\n\nimpl Default for PrF {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            t: Tone::Off,\n        }}\n    }}\n}}\n\nimpl Object for PrF {{\n    const NAME: &str = \"Pr F\";\n    const GUID: u32 = 0x7F40_0230;\n{hooks}\n}}\n\nimpl PrF {{\n{members}\n}}\n"
         )
     };
+    let obj = |members: &str| obj_with("", members);
     let expect_err = |name: &str, src: &str, needle: &str| {
         let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));
         assert!(
@@ -327,14 +399,10 @@ fn pr_f_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let init = |body: &str| {
-        obj(&format!(
-            "    impl Object {{ fn init(&mut self) {{ {body} }} }}"
-        ))
-    };
+    let init = |body: &str| obj_with(&format!("    fn init(&mut self) {{ {body} }}"), "");
     let sim_tree = |body: &str| {
         obj(&format!(
-            "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}"
         ))
     };
 
@@ -347,7 +415,7 @@ fn pr_f_negative_diagnostics() {
         ),
         (
             "bind_param.antics",
-            obj("    #[bhav] fn t(&mut self, sim: Sim, stack_obj: i16) { }"),
+            obj("    #[bhav] fn t(&mut self, sim: &mut Sim, stack_obj: i16) { }"),
         ),
     ] {
         expect_err(name, &src, "'stack_obj' is the frame's stack object");
@@ -437,34 +505,39 @@ fn pr_f_negative_diagnostics() {
     expect_err(
         "event_local_inside.antics",
         &obj(
-            "    #[frame(locals = 4)]\n    #[bhav] fn t(&mut self, sim: Sim) { Anim::new(3).event_local(2).play(); }",
+            "    #[frame(locals = 4)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        Anim::new(3).event_local(2).play();\n    }",
         ),
         "is inside the frame",
     );
     expect_err(
         "event_local_needed.antics",
         &obj(
-            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let a = self.n; let b = a + 1; self.n = b; Anim::new(3).event_local(1).play(); }",
+            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let a = self.n;\n        let b = a + 1;\n        self.n = b;\n        Anim::new(3).event_local(1).play();\n    }",
         ),
         "must lie outside the frame",
     );
     expect_err(
         "event_local_both.antics",
         &obj(
-            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let e = 0; Anim::new(3).event_local(4).play(&mut e); }",
+            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let e = 0;\n        Anim::new(3).event_local(4).play(&mut e);\n    }",
         ),
         "not both",
     );
-    expect_err(
-        "event_local_body.antics",
-        &obj(
-            "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: Sim) { Anim::new(3).event_local(4).play_events(|ev| { }); }",
-        ),
-        "cannot be used with '.play_events()'",
-    );
+    {
+        // The subject is the retired `.play_events()` closure's own diagnostic (its v3 loop
+        // over `.event_param()` reports the clash differently).
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        expect_err(
+            "event_local_body.antics",
+            &obj(
+                "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        Anim::new(3).event_local(4).play_events(|ev| { });\n    }",
+            ),
+            "cannot be used with '.play_events()'",
+        );
+    }
     expect_err(
         "frame_kind.antics",
-        &obj("    #[frame(kind = 256)]\n    #[bhav] fn t(&mut self, sim: Sim) { }"),
+        &obj("    #[frame(kind = 256)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) { }"),
         "'kind' must fit in a byte",
     );
 
@@ -504,11 +577,13 @@ fn pr_f_negative_diagnostics() {
 #[test]
 fn pr_f_review_regressions_lower_soundly() {
     let cfg = PackResolverConfig::default();
-    let obj = |members: &str| {
+    // `hooks` go in `impl Object for PrFReview`, `members` in `impl PrFReview`.
+    let obj_with = |hooks: &str, members: &str| {
         format!(
-            "object \"Pr F review\" {{\n    guid: 0x7F40_0240;\n    state n: i16;\n{members}\n}}\n"
+            "struct PrFReview {{\n    n: i16,\n}}\n\nimpl Default for PrFReview {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrFReview {{\n    const NAME: &str = \"Pr F review\";\n    const GUID: u32 = 0x7F40_0240;\n{hooks}\n}}\n\nimpl PrFReview {{\n{members}\n}}\n"
         )
     };
+    let obj = |members: &str| obj_with("", members);
     let tree_of = |name: &str, src: &str, id: u16| -> String {
         compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
         let expanded = sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
@@ -525,7 +600,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "raw_targets.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) {\n        raw {\n            stack_obj := my.id;\n            random(temp[0], 1) -> true: 3, false: 3;\n            stack.attr[0] := 1;\n            return true;\n        }\n    }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim) {\n        raw {\n            stack_obj := my.id;\n            random(temp[0], 1) -> true: 3, false: 3;\n            stack.attr[0] := 1;\n            return true;\n        }\n    }",
         ),
         4300,
     );
@@ -534,8 +609,9 @@ fn pr_f_review_regressions_lower_soundly() {
     // A body that writes sprite flags, or shadows the Sim, never uses `stack_obj` as the cursor.
     let t = tree_of(
         "cursor_sprite.antics",
-        &obj(
-            "    impl Object { fn init(&mut self) { for o in lot.objects() { self.sprite_flags[0] = 1; } } }",
+        &obj_with(
+            "    fn init(&mut self, lot: &Lot) { for o in lot.objects() { self.sprite_flags[0] = 1; } }",
+            "",
         ),
         4096,
     );
@@ -543,7 +619,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "cursor_shadow.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { for o in lot.objects() { let sim = o; sim.attr[0] = 1; } }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        for o in lot.objects() {\n            let sim = o;\n            sim.attr[0] = 1;\n        }\n    }",
         ),
         4300,
     );
@@ -553,7 +629,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "sprite_scope.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) -> bool { stack_obj = sim; temp[0] = 0; stack_obj.sprite_flags[0] = 1; return true; }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim) -> bool {\n        stack_obj = sim;\n        temp[0] = 0;\n        stack_obj.sprite_flags[0] = 1;\n        return true;\n    }",
         ),
         4300,
     );
@@ -563,7 +639,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = sims_antics::v2::expand_v2_source_to_objects(
         "pin_uninit.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { let o: ObjectId; PushInteraction::new(0, o).priority(2).icon(o).run(); }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim) {\n        let o: ObjectId;\n        PushInteraction::new(0, o).priority(2).icon(o).run();\n    }",
         ),
         &PackResolverConfig::default(),
     )
@@ -577,7 +653,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "icon_forward.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) -> bool { PushInteraction::new(0, 0).priority(2).icon(self).run(); stack_obj = sim; return true; }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim) -> bool {\n        PushInteraction::new(0, 0).priority(2).icon(self).run();\n        stack_obj = sim;\n        return true;\n    }",
         ),
         4300,
     );
@@ -606,7 +682,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = compile_v2_source(
         "event_local_sleep.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) -> bool { Anim::new(3).event_local(1).play(); sleep(1); return true; }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: &mut Sim) -> bool {\n        Anim::new(3).event_local(1).play();\n        sleep(1);\n        return true;\n    }",
         ),
         &cfg,
     )
@@ -624,7 +700,7 @@ fn pr_f_review_regressions_lower_soundly() {
         tree_of(
             "event_local_dead.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) -> bool {{ {body} }}"
+                "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: &mut Sim) -> bool {{\n{body}\n    }}"
             )),
             4300,
         );

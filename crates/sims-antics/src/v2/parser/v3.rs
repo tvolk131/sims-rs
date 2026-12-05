@@ -39,6 +39,7 @@ pub(super) struct InteractionAttr {
     flags: u32,
     flags2: u32,
     joining_index: i32,
+    menu_id: Option<(Span, u16)>,
     advertises: Vec<AdvertiseDecl>,
     lock: Option<(Span, String)>,
     guard: Option<GuardRef>,
@@ -206,6 +207,7 @@ impl Parser {
             flags: 0,
             flags2: 0,
             joining_index: -1,
+            menu_id: None,
             advertises: Vec::new(),
             lock: None,
             guard: None,
@@ -225,6 +227,10 @@ impl Parser {
                 "flags" => attr.flags = self.expect_u32("interaction flags")?,
                 "flags2" => attr.flags2 = self.expect_u32("interaction flags2")?,
                 "joining_index" => attr.joining_index = self.expect_i32("joining_index")?,
+                "menu_id" => {
+                    let mspan = self.span();
+                    attr.menu_id = Some((mspan, self.expect_u16("menu_id")?));
+                }
                 "advertises" => {
                     self.expect(&TokenKind::LBracket, "'['")?;
                     while !self.eat(&TokenKind::RBracket) {
@@ -802,6 +808,7 @@ impl Parser {
                         flags: a.flags,
                         flags2: a.flags2,
                         joining_index: a.joining_index,
+                        menu_id: a.menu_id,
                         advertises: a.advertises,
                         lock: a.lock,
                         guard: None,
@@ -814,6 +821,18 @@ impl Parser {
                     out.push(Pending::Interaction(Box::new(decl), guard));
                 }
                 continue;
+            }
+            if let Some((name, aspan)) = attrs
+                .present
+                .iter()
+                .find(|(n, _)| matches!(n.as_str(), "id" | "frame" | "context" | "ret"))
+            {
+                return Err(Error::at(
+                    *aspan,
+                    format!(
+                        "'#[{name}]' describes a BHAV chunk: mark the fn '#[bhav]' (a plain 'fn' is an inline helper)"
+                    ),
+                ));
             }
             attrs.only(&["inline"], "an inline 'fn'")?;
             let pos = self.pos;
@@ -900,6 +919,12 @@ impl Parser {
                 let (pname, pspan) = self.expect_binding_ident("parameter name")?;
                 self.expect(&TokenKind::Colon, "':'")?;
                 let ty = self.parse_type()?;
+                if self.peek().kind == TokenKind::Assign {
+                    return Err(Error::at(
+                        self.span(),
+                        format!("functional parameter '{pname}' cannot have a default value"),
+                    ));
+                }
                 params.push(FnParam {
                     span: pspan,
                     is_const: false,
@@ -1030,6 +1055,16 @@ impl Parser {
                 }
                 Pending::Functional(mut decl, _, g) => {
                     decl.guard = guard_of(g)?;
+                    if let Some(guard) = decl
+                        .guard
+                        .as_ref()
+                        .filter(|g| g.autonomous_binding.is_some())
+                    {
+                        return Err(Error::at(
+                            guard.span,
+                            "functional guards do not support a second 'is_autonomous' parameter (only interaction guards do)",
+                        ));
+                    }
                     ObjectMember::Functional(*decl)
                 }
                 Pending::Member(_) | Pending::Fn { .. } => unreachable!("placed above"),
@@ -1292,6 +1327,7 @@ fn table_entry(a: InteractionAttr) -> Result<TableEntryDecl> {
         flags: a.flags,
         flags2: a.flags2,
         joining_index: a.joining_index,
+        menu_id: a.menu_id,
         advertises: a.advertises,
         index: a.index,
     })

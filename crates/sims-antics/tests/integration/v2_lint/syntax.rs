@@ -50,8 +50,10 @@ fn me_fields_in_an_objects_own_tree_are_an_error() {
     );
     // The same in `main`.
     one(
-        &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            self.level = me.room;\n            self.mode = Mode::Off;\n        }\n    }",
+        &obj_with(
+            "",
+            "\n    fn run(&mut self) {\n        self.level = me.room;\n        self.mode = Mode::Off;\n    }\n",
+            "",
         ),
         "object_tree_me_field",
     );
@@ -69,7 +71,7 @@ fn me_cells_and_sim_context_me_fields_are_fine() {
     );
     none(
         &obj(
-            "    #[bhav(label = \"Probe\", context = inherit)] fn probe() {\n        self.level = me.age;\n        self.mode = Mode::Off;\n    }",
+            "    #[bhav(label = \"Probe\")] fn probe(me: &mut Actor) {\n        self.level = me.age;\n        self.mode = Mode::Off;\n    }",
         ),
         "object_tree_me_field",
     );
@@ -161,9 +163,11 @@ fn duplicate_std_global_help_names_the_std_parameters() {
 
 // --- review round 2 regressions ------------------------------------------------------------------
 
-/// A one-tree object around `init` statements.
+/// A one-tree object around `init` statements, on one line (a column is a byte offset).
 fn init(body: &str) -> String {
-    format!("object \"Probe\" {{ guid: 1; impl Object {{ fn init(&mut self) {{ {body} }} }} }}\n")
+    format!(
+        "#[derive(Default)] struct Probe {{}} impl Object for Probe {{ const NAME: &str = \"Probe\"; const GUID: u32 = 1; fn init(&mut self) {{ {body} }} }}\n"
+    )
 }
 
 /// Whether `check` compiles `source`.
@@ -178,7 +182,7 @@ fn compiles(source: &str) -> bool {
 
 #[test]
 fn a_functional_guard_sees_the_functional_parameters() {
-    let source = "object \"Probe\" { guid: 1; functional prep(me: ObjectId) { guard(&self, sim) => me.data[2] == 0, run(&mut self, sim) {} } }\n";
+    let source = "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n}\n\nimpl Probe {\n    #[functional(prep, guard = Self::can_prep)]\n    fn prep(&mut self, sim: &mut Sim, me: ObjectId) {}\n\n    fn can_prep(&self, sim: &Sim) -> bool {\n        me.data[2] == 0\n    }\n}\n";
     assert!(compiles(source));
     // `me` is the parameter, a handle: its cell 2 is the handle's `container`.
     let d = one(source, "untyped_engine_field");
@@ -189,8 +193,10 @@ fn a_functional_guard_sees_the_functional_parameters() {
 fn me_may_be_an_imported_bcon_table() {
     for source in [
         format!("use crate::imported::me;\n{}", init("temp[0] = me.room;")),
-        "use crate::imported::Base;\nobject \"Probe\" from Base { guid: 1; impl Object { fn init(&mut self) { temp[0] = me.room; } } }\n"
-            .to_owned(),
+        format!(
+            "use crate::imported::Base;\n{}impl Base for Probe {{}}\n",
+            init("temp[0] = me.room;")
+        ),
     ] {
         none(&source, "object_tree_me_field");
     }
@@ -220,12 +226,17 @@ fn only_cell_groups_of_me_may_be_indexed() {
 
 #[test]
 fn raw_code_in_a_for_else_is_checked() {
-    let bad = init("for p in objects_by_guid(1) {} else { raw { temp[0] := ; } }");
+    // The loop reads the lot's objects: `init` declares the lot.
+    let on_lot =
+        |body: &str| init(body).replacen("fn init(&mut self)", "fn init(&mut self, lot: &Lot)", 1);
+    let bad = on_lot("for p in objects_by_guid(1) {} else { raw { temp[0] := ; } }");
     assert!(!compiles(&bad));
     one(&bad, "raw_syntax");
     let good = format!(
         "const COUNT = 4;\n{}",
-        init("for p in objects_by_guid(1) {} else { raw { let COUNT = 0; } } raw { COUNT := 1; }")
+        on_lot(
+            "for p in objects_by_guid(1) {} else { raw { let COUNT = 0; } } raw { COUNT := 1; }"
+        )
     );
     assert!(compiles(&good));
     none(&good, "raw_syntax");
@@ -271,7 +282,7 @@ fn raw_syntax_reports_what_check_rejects() {
             "#[bcon]\nextern mod Tune {{ #[addr(16521)] const value: i16; }}\n{}",
             init("raw { sleep(Tune.value); }")
         ),
-        "object \"Probe\" { guid: 1; #[bcon(id = 4096, label = \"Tune\")] mod Tune { const value: i16 = 1; } impl Object { fn init(&mut self) { raw { sleep(Tune.value); } } } }\n"
+        "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n\n    fn init(&mut self) {\n        raw { sleep(Tune.VALUE); }\n    }\n}\n\nimpl Probe {\n    #[bcon(id = 4096, label = \"Tune\")] mod Tune {\n        const VALUE: i16 = 1;\n    }\n}\n"
             .to_owned(),
         // A forward reference to the block's own constant.
         init("raw { temp[VALUE] := 1; const VALUE = 1; }"),
@@ -314,13 +325,13 @@ fn the_unallowable_errors_need_check_to_reject_the_file() {
     // accepts each: the lowered tree or scope differs from the source body.
     for source in [
         // A template's constant wins over the file's in its objects.
-        "const N = 65536;\ntemplate Base { const N = 1; }\nobject \"Probe\" from Base { guid: 1; impl Object { fn init(&mut self) { raw { temp[N] := 1; } } } }\n"
+        "const N = 65536;\n\ntrait Base: Object {\n    const N = 1;\n}\n\n#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n\n    fn init(&mut self) {\n        raw { temp[N] := 1; }\n    }\n}\n\nimpl Base for Probe {}\n"
             .to_owned(),
         // The template's `init` and the object's join in one tree.
-        "template Base { impl Object { fn init(&mut self) { raw { temp[0] := 1 } } } }\nobject \"Probe\" from Base { guid: 1; impl Object { fn init(&mut self) { raw { ; } } } }\n"
+        "trait Base: Object {\n    fn init(&mut self) {\n        raw { temp[0] := 1 }\n    }\n}\n\n#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n\n    fn init(&mut self) {\n        raw { ; }\n    }\n}\n\nimpl Base for Probe {}\n"
             .to_owned(),
         // A template no object uses is not lowered.
-        "template Unused { impl Object { fn init(&mut self) { temp[0] = me.room; raw { temp[0] := ; } } } }\nobject \"Probe\" { guid: 1; impl Object { fn init(&mut self) { temp[0] = 1; } } }\n"
+        "trait Unused: Object {\n    fn init(&mut self) {\n        temp[0] = me.room;\n        raw { temp[0] := ; }\n    }\n}\n\n#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n\n    fn init(&mut self) {\n        temp[0] = 1;\n    }\n}\n"
             .to_owned(),
     ] {
         assert!(compiles(&source), "{source}");
@@ -332,14 +343,14 @@ fn the_unallowable_errors_need_check_to_reject_the_file() {
 #[test]
 fn a_raw_constant_after_a_closed_air_comment_is_used() {
     // `.air` comments do not nest: `temp[N]` follows the first `*/`.
-    let source = "const N = 1;\nobject \"Probe\" { guid: 1; impl Object {\n     fn init(&mut self) { raw { /* a /* b */ temp[N] := 1; # */\n     } }\n } }\n";
+    let source = "const N = 1;\n#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n\n    fn init(&mut self) {\n        raw {\n            /* a /* b */ temp[N] := 1; # */\n        }\n    }\n}\n";
     assert!(compiles(source));
     none(source, "unused_decl");
 }
 
 #[test]
 fn unused_binding_help_keeps_method_calls() {
-    let method = "object \"Probe\" { guid: 1; #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) { let unused = if sim.debit_funds(1) { 1 } else { 2 }; temp[0] = 1; } }\n";
+    let method = "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n}\n\nimpl Probe {\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        let unused = if sim.debit_funds(1) { 1 } else { 2 };\n        temp[0] = 1;\n    }\n}\n";
     let d = one(method, "unused_decl");
     assert!(
         d.help.as_deref().unwrap_or("").contains("`_unused`"),
@@ -349,7 +360,7 @@ fn unused_binding_help_keeps_method_calls() {
 
 #[test]
 fn duplicate_std_global_help_offers_an_alias() {
-    let source = "const globals = 4;\nextern mod timing { #[id(280)] fn wait(ticks: i16) -> Result; }\nobject \"Probe\" { guid: 1; impl Object { fn init(&mut self) { timing::wait(globals)?; } } }\n";
+    let source = "const GLOBALS = 4;\n\nextern mod timing {\n    #[id(280)] fn wait(ticks: i16) -> Result;\n}\n\n#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 1;\n\n    fn init(&mut self) {\n        timing::wait(GLOBALS)?;\n    }\n}\n";
     let d = one(source, "duplicate_std_global");
     assert!(
         d.help

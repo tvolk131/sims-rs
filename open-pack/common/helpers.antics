@@ -9,7 +9,7 @@ use std::motives::restore_two_motives_tracked as std_restore_two_motives_tracked
 /// Cancel-safe single-motive restoration loop with per-cycle counter updates
 /// (`std::motives::restore_motive_tracked`).
 pub fn restore_motive_tracked(
-    sim: Sim,
+    sim: &mut Sim,
     motive: Motive,
     cycles: i16,
     step: i16,
@@ -23,7 +23,7 @@ pub fn restore_motive_tracked(
 /// Cancel-safe single-motive restoration loop returning the number of completed cycles
 /// (`std::motives::restore_motive_loop`, inlined the same way).
 pub fn restore_motive_loop(
-    sim: Sim,
+    sim: &mut Sim,
     motive: Motive,
     cycles: i16,
     step: i16,
@@ -38,7 +38,7 @@ pub fn restore_motive_loop(
 /// Cancel-safe dual-motive restoration loop with per-cycle counter updates
 /// (`std::motives::restore_two_motives_tracked`).
 pub fn restore_two_motives_tracked(
-    sim: Sim,
+    sim: &mut Sim,
     primary: Motive,
     primary_step: i16,
     secondary: Motive,
@@ -64,7 +64,7 @@ pub fn restore_two_motives_tracked(
 /// Cancel-safe dual-motive restoration loop returning the number of completed cycles
 /// (`std::motives::restore_two_motives_loop`, inlined the same way).
 pub fn restore_two_motives_loop(
-    sim: Sim,
+    sim: &mut Sim,
     primary: Motive,
     primary_step: i16,
     secondary: Motive,
@@ -90,7 +90,7 @@ pub fn restore_two_motives_loop(
 
 /// Raises `sim`'s `skill` by `amount`, never past `max` (a skill runs from 0 to 1000). A skill
 /// already at or past `max` is left alone, so the sum never overflows.
-pub fn gain_skill(sim: Sim, skill: Skill, amount: i16, max: i16 = 1000) {
+pub fn gain_skill(sim: &mut Sim, skill: Skill, amount: i16, max: i16 = 1000) {
     if sim.skill[skill] < max {
         sim.skill[skill] = min(sim.skill[skill] + amount, max);
     }
@@ -116,7 +116,7 @@ pub fn record_fixture_wear(wear: &mut i16, broken: &mut bool, threshold: i16) ->
 /// Cancel-safe Mechanical-skill-scaled repair loop (`std::motives::repair_by_progress`).
 /// Returns `true` if repair progress reached `goal` (not canceled early).
 pub fn repair_by_progress(
-    sim: Sim,
+    sim: &mut Sim,
     goal: i16,
     base_step: i16,
     mechanic_divisor: i16,

@@ -21,7 +21,11 @@ fn a_block_const_shadowing_an_outer_const_is_flagged() {
     assert_eq!(
         messages,
         [
-            "block constant `PICK` shadows the constant `PICK` declared at line 9",
+            format!(
+                "block constant `PICK` shadows the constant `PICK` declared at line {}",
+                line_of(&source, "const PICK = 2")
+            )
+            .as_str(),
             "block constant `STYLE` shadows the constant `STYLE` declared at line 1",
         ],
         "{found:#?}"
@@ -114,13 +118,7 @@ fn a_const_declared_in_two_files_is_judged_by_its_uses() {
 #[test]
 fn consts_used_by_guid_index_or_raw_name_are_used() {
     let source = String::from(
-        "const PROBE_GUID = 0x7E00_0100;\nconst SLOT = 2;\nconst LOW = 1;\nconst RAW_NAMED = 9;\n\
-         enum Mode { Off, Low, High }\n\
-         object \"Synth Probe\" {\n    guid: PROBE_GUID;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
-         state mode: Mode;\n    \
-         #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
-         self.attr[SLOT] = LOW;\n        raw { temp[0] := RAW_NAMED; }\n    }\n}\n",
+        "const PROBE_GUID = 0x7E00_0100;\nconst SLOT = 2;\nconst LOW = 1;\nconst RAW_NAMED = 9;\n\nenum Mode {\n    Off,\n    Low,\n    High\n}\n\nstruct SynthProbe {\n    mode: Mode,\n}\n\nimpl Default for SynthProbe {\n    fn default() -> Self {\n        Self {\n            mode: Mode::Off,\n        }\n    }\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = PROBE_GUID;\n    const PRICE: u16 = 1;\n    const SPRITE: Sprite = Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n}\n\nimpl SynthProbe {\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.attr[SLOT] = LOW;\n        raw { temp[0] := RAW_NAMED; }\n    }\n}\n",
     );
     none(&source, "unused_decl");
 }
@@ -260,6 +258,22 @@ fn every_suggested_name_compiles_to_the_same_trees() {
     for (stmt, sim) in cases {
         let body = format!("        {stmt}");
         let source = if sim { sim_tree(&body) } else { tree(&body) };
+        // A tree reading or writing a global declares the world.
+        let source = if stmt.starts_with("global[") {
+            source.replacen(
+                "fn probe(&mut self)",
+                "fn probe(&mut self, world: &mut World)",
+                1,
+            )
+        } else if stmt.contains("global[") {
+            source.replacen(
+                "fn probe(&mut self)",
+                "fn probe(&mut self, world: &World)",
+                1,
+            )
+        } else {
+            source
+        };
         let d = one(&source, "untyped_engine_field");
         let line = source.lines().nth(d.line - 1).unwrap();
         let start = d.column - 1;

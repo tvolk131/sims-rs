@@ -44,7 +44,8 @@ fn frame_headroom_points_at_the_tree_in_its_own_object() {
         "    #[bhav(id = 4200, label = \"Shared\")] fn shared(&mut self) {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
     ));
     let small = obj("    #[bhav(id = 4201, label = \"Shared\")] fn shared(&mut self) {\n        self.mode = Mode::Off;\n        self.level += 1;\n    }")
-        .replace("enum Mode { Off, Low, High }\n", "")
+        .replace("enum Mode {\n    Off,\n    Low,\n    High\n}\n\n", "")
+        .replace("SynthProbe", "SynthProbeTwo")
         .replace("Synth Probe", "Synth Probe Two")
         .replace("0x7E00_0100", "0x7E00_0101");
     let source = format!("{big}{small}");
@@ -56,7 +57,7 @@ fn frame_headroom_points_at_the_tree_in_its_own_object() {
         "    #[bhav(label = \"Shared\")] fn a(&mut self) {{\n        self.mode = Mode::Off;\n    }}\n    #[bhav(label = \"Shared\")] fn b(&mut self) {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
     ));
     let d = one(&source, "frame_headroom");
-    assert_eq!(d.line, line_of(&source, "object \"Synth Probe\""), "{d:?}");
+    assert_eq!(d.line, line_of(&source, "struct SynthProbe {"), "{d:?}");
 }
 
 #[test]
@@ -68,13 +69,15 @@ fn small_trees_have_headroom() {
 
 #[test]
 fn if_returning_bool_literals_is_flagged() {
-    let source = obj(
-        "    state on: bool;\n    fn high() -> bool {\n        if self.on { return true; }\n        return false;\n    }",
+    let source = obj_fields(
+        "    on: bool,\n",
+        "    fn high() -> bool {\n        if self.on { return true; }\n        return false;\n    }",
     );
     let d = one(&source, "redundant_bool_return");
     assert_eq!(d.suggestion.as_deref(), Some("return self.on;"));
-    let with_else = obj(
-        "    state on: bool;\n    fn high() -> bool {\n        if self.on { return true; } else { return false; }\n    }",
+    let with_else = obj_fields(
+        "    on: bool,\n",
+        "    fn high() -> bool {\n        if self.on { return true; } else { return false; }\n    }",
     );
     assert_eq!(
         one(&with_else, "redundant_bool_return")
@@ -93,9 +96,12 @@ fn if_returning_a_comparison_is_flagged_in_the_same_polarity() {
         ("self.on && self.level == 2", "self.on && (self.level == 2)"),
     ] {
         let d = one(
-            &obj(&format!(
-                "    state on: bool;\n    fn high() -> bool {{\n        if {cond} {{ return true; }}\n        return false;\n    }}"
-            )),
+            &obj_fields(
+                "    on: bool,\n",
+                &format!(
+                    "    fn high() -> bool {{\n        if {cond} {{ return true; }}\n        return false;\n    }}"
+                ),
+            ),
             "redundant_bool_return",
         );
         assert_eq!(d.suggestion, Some(format!("return {returned};")));
@@ -144,9 +150,10 @@ fn if_returning_a_long_chain_or_inside_a_lock_is_fine() {
         "        with lock(self.on) {\n            if temp[0] > 0 { return true; }\n            return false;\n        }\n        return false;",
     ] {
         none(
-            &obj(&format!(
-                "    state on: bool;\n    fn high() -> bool {{\n{body}\n    }}"
-            )),
+            &obj_fields(
+                "    on: bool,\n",
+                &format!("    fn high() -> bool {{\n{body}\n    }}"),
+            ),
             "redundant_bool_return",
         );
     }
@@ -156,8 +163,9 @@ fn if_returning_a_long_chain_or_inside_a_lock_is_fine() {
 fn suggestions_spell_valid_v2() {
     // An operand that is itself a comparison keeps its parentheses.
     let d = one(
-        &obj(
-            "    state on: bool;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        if !((temp[0] > 0) == self.on) { temp[1] = 1; } else { temp[1] = 2; }\n        temp[2] = 3;\n    }",
+        &obj_fields(
+            "    on: bool,\n",
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        if !((temp[0] > 0) == self.on) { temp[1] = 1; } else { temp[1] = 2; }\n        temp[2] = 3;\n    }",
         ),
         "negated_comparison",
     );
@@ -184,9 +192,10 @@ fn if_returning_false_then_true_keeps_its_last_result() {
             format!("if {cond} {{ return false; }} else {{ return true; }}"),
         ] {
             none(
-                &obj(&format!(
-                    "    state on: bool;\n    fn low() -> bool {{\n        {shape}\n    }}"
-                )),
+                &obj_fields(
+                    "    on: bool,\n",
+                    &format!("    fn low() -> bool {{\n        {shape}\n    }}"),
+                ),
                 "redundant_bool_return",
             );
         }
@@ -409,8 +418,9 @@ fn negated_comparisons_before_a_call_or_a_fault_are_fine() {
 #[test]
 fn plain_negation_is_fine() {
     none(
-        &obj(
-            "    state on: bool;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        if !self.on { sleep(1); }\n        if !(self.on && self.level > 0) { sleep(1); }\n    }",
+        &obj_fields(
+            "    on: bool,\n",
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        if !self.on { sleep(1); }\n        if !(self.on && self.level > 0) { sleep(1); }\n    }",
         ),
         "negated_comparison",
     );

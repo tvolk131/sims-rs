@@ -2,7 +2,7 @@
 //! positional parameters `x: T` they are.
 
 use super::*;
-use crate::v2::ast::TreeMemberDecl;
+use crate::v2::ast::{AbiParamSlot, TreeMemberDecl};
 use crate::v2::lexer::TokenKind as K;
 
 impl FileLinter<'_> {
@@ -20,7 +20,16 @@ impl FileLinter<'_> {
     /// fewer words than it binds is left alone, as is one whose bindings or calls do not sit
     /// as the formatter writes them (each binding a line of its own).
     pub(super) fn prefer_positional_param(&mut self, t: &TreeMemberDecl) {
-        if !t.params.is_empty() {
+        // A tree whose parameters are `#[temp(0)] a, #[temp(1)] b, ..` in order: each arrives
+        // in the temp its call stages, which is also the argument word `call(temps)` passes.
+        // Each may become the positional parameter of its word where the body reads only the
+        // word (its callers stage the same temps).
+        let temp_params = t
+            .params
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.slot == AbiParamSlot::Temp(i as u8) && p.ty == V2Type::I16);
+        if !temp_params {
             return;
         }
         // (index, statement) of each top-level binding.
@@ -46,7 +55,11 @@ impl FileLinter<'_> {
         let Some(&last) = bound.keys().next_back() else {
             return;
         };
-        let words = usize::from(last) + 1;
+        let staged = t.params.len();
+        if staged > 0 && usize::from(last) >= staged {
+            return;
+        }
+        let words = (usize::from(last) + 1).max(staged);
         let pinned = t.frame.as_ref().and_then(|f| f.args).map(usize::from);
         if nested || pinned.is_some_and(|a| a < words) {
             return;
@@ -54,6 +67,10 @@ impl FileLinter<'_> {
         let mut edits: Vec<TextEdit> = Vec::new();
         // Each binding's line goes, and its `[mut] x: T` becomes its word's parameter.
         let mut params: Vec<String> = vec!["_: i16".to_owned(); words];
+        // A staged parameter no binding names keeps its name as the word's.
+        for (i, p) in t.params.iter().enumerate() {
+            params[i] = format!("{}{}: i16", if p.is_mut { "mut " } else { "" }, p.name);
+        }
         for (&n, s) in &bound {
             let Some(at) = self.stmt_start(s) else {
                 return;
@@ -94,23 +111,69 @@ impl FileLinter<'_> {
         if !matches!(self.tokens.get(open).map(|tk| &tk.kind), Some(K::LParen)) {
             return;
         }
-        let Some(close) = (open..self.tokens.len()).find(|&k| self.tokens[k].kind == K::RParen)
-        else {
+        // The signature's `)`, past any attribute's own parentheses.
+        let mut depth = 0usize;
+        let Some(close) = (open..self.tokens.len()).find(|&k| match self.tokens[k].kind {
+            K::LParen => {
+                depth += 1;
+                false
+            }
+            K::RParen => {
+                depth -= 1;
+                depth == 0
+            }
+            _ => false,
+        }) else {
             return;
         };
         let Some(close_at) = self.offset(self.tokens[close].span) else {
             return;
         };
         let list = params.join(", ");
-        edits.push(TextEdit {
-            start: close_at,
-            end: close_at,
-            replacement: if close == open + 1 {
-                list.clone()
-            } else {
-                format!(", {list}")
-            },
-        });
+        if staged > 0 {
+            // Each `#[temp(i)] name: T` becomes word i's parameter, in place.
+            for (i, p) in params.iter().enumerate() {
+                let attr = format!("#[temp({i})]");
+                let Some(open_at) = self.offset(self.tokens[open].span) else {
+                    return;
+                };
+                let sig = &self.source[open_at..close_at];
+                let Some(at) = sig.find(&attr).map(|k| open_at + k) else {
+                    return;
+                };
+                let mut depth = 0usize;
+                let end = self.source[at..close_at]
+                    .char_indices()
+                    .find(|&(_, c)| match c {
+                        '(' | '[' | '<' => {
+                            depth += 1;
+                            false
+                        }
+                        ')' | ']' | '>' => {
+                            depth = depth.saturating_sub(1);
+                            false
+                        }
+                        ',' => depth == 0,
+                        _ => false,
+                    })
+                    .map_or(close_at, |(k, _)| at + k);
+                edits.push(TextEdit {
+                    start: at,
+                    end,
+                    replacement: p.clone(),
+                });
+            }
+        } else {
+            edits.push(TextEdit {
+                start: close_at,
+                end: close_at,
+                replacement: if close == open + 1 {
+                    list.clone()
+                } else {
+                    format!(", {list}")
+                },
+            });
+        }
         // `args = N` where the parameters now declare it.
         if pinned == Some(words) {
             let Some(fn_off) = self.offset(self.tokens[fn_at].span) else {
@@ -144,16 +207,22 @@ impl FileLinter<'_> {
         let Some((first, last)) = self.enclosing_braces(from) else {
             return;
         };
-        for k in first + 1..last.saturating_sub(2) {
+        // A tree that took staged parameters is called with them still.
+        let calls = if staged > 0 {
+            0..0
+        } else {
+            first + 1..last.saturating_sub(2)
+        };
+        for k in calls {
             if !matches!(&self.tokens[k].kind, K::Ident(w) if *w == t.ident)
                 || self.tokens[k + 1].kind != K::LParen
                 || matches!(&self.tokens[k - 1].kind, K::Ident(w) if w == "fn")
             {
                 continue;
             }
-            // A method call names `self` as its receiver.
-            if self.tokens[k - 1].kind == K::Dot
-                && !matches!(&self.tokens[k - 2].kind, K::Ident(w) if w == "self")
+            // A method call names its receiver (`self`, the cursor, a handle): the tree runs
+            // on it, with the caller's temps all the same.
+            if self.tokens[k - 1].kind == K::Dot && !matches!(&self.tokens[k - 2].kind, K::Ident(_))
             {
                 continue;
             }

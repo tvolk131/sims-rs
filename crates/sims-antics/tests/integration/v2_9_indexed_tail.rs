@@ -11,7 +11,7 @@ use std::process::Command;
 /// A synthetic object with `items` as members (`n` is attribute 0, `m` attribute 1).
 fn object(items: &str) -> String {
     format!(
-        "object \"V2.9 Indexed\" {{\n    guid: 0x7F40_0912;\n    state n: i16;\n    state m: i16;\n{items}\n}}\n"
+        "struct V29Indexed {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V29Indexed {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29Indexed {{\n    const NAME: &str = \"V2.9 Indexed\";\n    const GUID: u32 = 0x7F40_0912;\n}}\n\nimpl V29Indexed {{\n{items}\n}}\n"
     )
 }
 
@@ -83,7 +83,7 @@ mod air {
     fn the_flagged_tree_is_the_plain_tree_less_its_last_node() {
         let bodies = [
             "fn f(&mut self) { raw { @top: expr(my.attr[1] := 1) -> true: @next, false: error; @next: expr(my.attr[0] := 2) -> true: true, false: @top; } }",
-            "fn f(&mut self, sim: Sim, other: ObjectId) { other.attr[0] = 4; raw { @a: expr(my.attr[0] := 1) -> true: true, false: error; } }",
+            "    fn f(&mut self, sim: &mut Sim, other: ObjectId) {\n        other.attr[0] = 4;\n        raw { @a: expr(my.attr[0] := 1) -> true: true, false: error; }\n    }",
             "fn f(&mut self) { self.n = 4; if self.m == 1 { self.n = 5; } raw { @a: expr(my.attr[1] := 3) -> true: false, false: error; } }",
             "fn f(&mut self, k: i16) { self.n = k; raw { @a: expr(my.attr[0] := 1) -> true: @b, false: @b; @b: expr(my.attr[1] := 2) -> true: true, false: true; } }",
         ];
@@ -183,11 +183,12 @@ mod refusals {
                 "only an indexed tree ('kind = 4') takes it",
             );
         }
-        // An inline helper has no header to take it.
+        // An inline helper has no header to take it. v3.0's parser refuses the attribute on an
+        // inline method with its generic "takes only '#[inline]'" message; this hint is the
+        // retired object form's, so it is checked in that form, in the legacy scope.
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
         expect_err(
-            &object(
-                "    #[frame(kind = 4, no_trailing_return)] fn f(&mut self) { self.n = 1; }\n    #[bhav(id = 4201)] fn g(&mut self) { self.f(); }",
-            ),
+            "object \"V2.9 Indexed\" {\n    guid: 0x7F40_0912;\n    state n: i16;\n    state m: i16;\n    #[frame(kind = 4, no_trailing_return)] fn f(&mut self) { self.n = 1; }\n    #[bhav(id = 4201)] fn g(&mut self) { self.f(); }\n}\n",
             "'#[frame]' describes a BHAV chunk",
         );
     }
@@ -277,10 +278,13 @@ mod refusals {
 
     #[test]
     fn a_lifecycle_tree_is_refused() {
+        // The lifecycle hook is a member of the object's `impl Object for` block.
+        let src = object("").replace(
+            "    const GUID: u32 = 0x7F40_0912;\n",
+            "    const GUID: u32 = 0x7F40_0912;\n    #[frame(kind = 4, no_trailing_return)]\n    fn run(&mut self) { self.n = 1; }\n",
+        );
         expect_err(
-            &object(
-                "    impl Object {\n        #[frame(kind = 4, no_trailing_return)]\n        fn run(&mut self) { self.n = 1; }\n    }",
-            ),
+            &src,
             "'no_trailing_return' is only allowed on a standalone '#[bhav] fn'",
         );
     }

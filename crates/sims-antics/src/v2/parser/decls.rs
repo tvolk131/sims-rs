@@ -166,6 +166,9 @@ impl Parser {
                         ),
                     ));
                 }
+                if sim_ref.is_none() && !crate::v2::legacy_syntax_allowed() {
+                    return Err(Error::at(span, retired_sim_value(&name)));
+                }
                 ctx.sim_access = sim_ref.unwrap_or_default();
                 sim_binding = Some(name);
             } else {

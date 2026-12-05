@@ -1170,10 +1170,10 @@ mod tests {
     #[test]
     fn handle_reads_as_the_cursor() {
         let a = desugared(
-            "object \"T\" { #[bhav(id = 4096)] fn f(&mut self) { let o: Object = self.id; o.attr[1] = 2; } }",
+            "#[derive(Default)] struct T {} impl Object for T { const NAME: &str = \"T\"; } impl T { #[bhav(id = 4096)] fn f(&mut self) { let o: Object = self.id; o.attr[1] = 2; } }",
         );
         let b = desugared(
-            "object \"T\" { #[bhav(id = 4096)] fn f(&mut self) { stack_obj = self.id; stack_obj.attr[1] = 2; } }",
+            "#[derive(Default)] struct T {} impl Object for T { const NAME: &str = \"T\"; } impl T { #[bhav(id = 4096)] fn f(&mut self) { stack_obj = self.id; stack_obj.attr[1] = 2; } }",
         );
         // Spans differ; the shapes agree.
         assert_eq!(
@@ -1187,8 +1187,8 @@ mod tests {
     /// another object's tree of the same name strips nothing.
     #[test]
     fn signatures_are_per_object() {
-        let src = "object \"A\" { #[bhav(id = 4301)] fn poke(&mut self, n: i16) { self.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(7); } }\n\
-                   object \"B\" { #[bhav(id = 4301)] fn poke(&mut self, #[stack_obj] o: Object, n: i16) { o.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(stack_obj, 7); } }";
+        let src = "#[derive(Default)] struct A {} impl Object for A { const NAME: &str = \"A\"; } impl A { #[bhav(id = 4301)] fn poke(&mut self, n: i16) { self.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(7); } }\n\
+                   #[derive(Default)] struct B {} impl Object for B { const NAME: &str = \"B\"; } impl B { #[bhav(id = 4301)] fn poke(&mut self, #[stack_obj] o: Object, n: i16) { o.attr[1] = n; } #[bhav(id = 4300)] fn act(&mut self) { self.poke(stack_obj, 7); } }";
         let mut file = crate::v2::parser::parse_v2_file(src).expect("parses");
         desugar_file(&mut file, &BTreeSet::new()).expect("desugars");
         let args = |item: usize| -> usize {

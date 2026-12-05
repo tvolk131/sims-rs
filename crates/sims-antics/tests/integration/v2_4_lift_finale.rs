@@ -40,7 +40,7 @@ fn a_strict_lift_pins_dead_false_error() {
     // Stores cannot fail: the original writes their false branches `error`, and numbers its
     // nodes in another order. A division by `temp[1]` faults at its own node, so only the
     // original's node numbers prove the tree.
-    let source = "object \"V2.4 Lift Finale Dead False\" {\n    guid: 0x7E00_01AB;\n    state n: i16;\n    #[bhav(id = 4200, dead_false = error, node_order = [0, 2, 1, 3, 4, 5, 6, 8, 7])] fn t(&mut self, sim: Sim) {\n        self.n = 3;\n        if self.n > temp[0] {\n            self.n -= 1;\n        }\n        temp[2] = self.n / temp[1];\n        temp[3] = temp[2] / temp[0];\n    }\n}\n";
+    let source = "struct V24LiftFinaleDeadFalse {\n    n: i16,\n}\n\nimpl Default for V24LiftFinaleDeadFalse {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V24LiftFinaleDeadFalse {\n    const NAME: &str = \"V2.4 Lift Finale Dead False\";\n    const GUID: u32 = 0x7E00_01AB;\n}\n\nimpl V24LiftFinaleDeadFalse {\n    #[bhav(id = 4200, dead_false = error, node_order = [0, 2, 1, 3, 4, 5, 6, 8, 7])] fn t(&mut self, sim: &mut Sim) {\n        self.n = 3;\n        if self.n > temp[0] {\n            self.n -= 1;\n        }\n        temp[2] = self.n / temp[1];\n        temp[3] = temp[2] / temp[0];\n    }\n}\n";
     let report = lift(source, false);
     assert!(
         report
@@ -63,7 +63,7 @@ fn a_strict_lift_pins_dead_false_error() {
 
 #[test]
 fn a_semi_global_link_and_its_calls_are_lifted() {
-    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8201)] fn narrow(a: i16) -> Result;\n}\nobject \"V2.4 Lift Finale Link\" {\n    guid: 0x7E00_01AC;\n    semi_global: \"Finale Probe Lib\";\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        probe::narrow(1)?;\n        self.n = 1;\n    }\n}\n";
+    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8201)] fn narrow(a: i16) -> Result;\n}\n\nstruct V24LiftFinaleLink {\n    n: i16,\n}\n\nimpl Default for V24LiftFinaleLink {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V24LiftFinaleLink {\n    const NAME: &str = \"V2.4 Lift Finale Link\";\n    const GUID: u32 = 0x7E00_01AC;\n    const SEMI_GLOBAL: &str = \"Finale Probe Lib\";\n}\n\nimpl V24LiftFinaleLink {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        probe::narrow(1)?;\n        self.n = 1;\n    }\n}\n";
     for behavioral in [false, true] {
         let report = lift(source, behavioral);
         let lifted = &report.source;
@@ -103,7 +103,7 @@ fn semi_global_trees_of_unknown_width_declare_it_in_the_library_block() {
     // arguments), `#[frame(args = unknown)]` for 8203 (not in the catalog). 8204 (catalog
     // arity 2) needs none. (v2.4 put 8202 and 8203 in an untagged `semi_globals_wide`
     // block; #503's extern frame widths let them join the library block.)
-    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8202)] fn wide() -> Result;\n    #[id(8203)] fn unknown() -> Result;\n    #[id(8204)] fn pair() -> Result;\n}\nobject \"V2.4 Lift Finale Wide\" {\n    guid: 0x7E00_01AE;\n    semi_global: \"Finale Probe Lib\";\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        probe::wide()?;\n        probe::unknown()?;\n        probe::pair()?;\n        self.n = 1;\n    }\n}\n";
+    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8202)] fn wide() -> Result;\n    #[id(8203)] fn unknown() -> Result;\n    #[id(8204)] fn pair() -> Result;\n}\n\nstruct V24LiftFinaleWide {\n    n: i16,\n}\n\nimpl Default for V24LiftFinaleWide {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V24LiftFinaleWide {\n    const NAME: &str = \"V2.4 Lift Finale Wide\";\n    const GUID: u32 = 0x7E00_01AE;\n    const SEMI_GLOBAL: &str = \"Finale Probe Lib\";\n}\n\nimpl V24LiftFinaleWide {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        probe::wide()?;\n        probe::unknown()?;\n        probe::pair()?;\n        self.n = 1;\n    }\n}\n";
     for behavioral in [false, true] {
         let report = lift(source, behavioral);
         let lifted = &report.source;
@@ -132,7 +132,7 @@ fn semi_global_trees_of_unknown_width_declare_it_in_the_library_block() {
 
 #[test]
 fn an_object_without_a_link_gets_none() {
-    let source = "object \"V2.4 Lift Finale No Link\" {\n    guid: 0x7E00_01AD;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        self.n = 1;\n    }\n}\n";
+    let source = "struct V24LiftFinaleNoLink {\n    n: i16,\n}\n\nimpl Default for V24LiftFinaleNoLink {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V24LiftFinaleNoLink {\n    const NAME: &str = \"V2.4 Lift Finale No Link\";\n    const GUID: u32 = 0x7E00_01AD;\n}\n\nimpl V24LiftFinaleNoLink {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        self.n = 1;\n    }\n}\n";
     let report = lift(source, false);
     assert!(
         !report.source.contains("const SEMI_GLOBAL:"),

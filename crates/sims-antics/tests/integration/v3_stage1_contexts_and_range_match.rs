@@ -7,6 +7,7 @@
 
 use crate::v2_helpers::{air, compile_bytes, compile_err, of};
 use sims_antics::v2::fmt::is_v2_formatted;
+use sims_antics::v2::legacy_syntax_scope;
 use sims_antics::v2::lint::{
     COLLAPSIBLE_IF_CHAIN, EXPLICIT_CONTEXTS, HOIST_COMMON_TAIL, LintDiagnostic, apply_fix_plan,
     lint_v2_explicit_contexts,
@@ -14,6 +15,14 @@ use sims_antics::v2::lint::{
 
 /// An object holding `items`.
 fn object(items: &str) -> String {
+    format!(
+        "struct SynthKettle {{\n    heat: i16,\n}}\n\nimpl Default for SynthKettle {{\n    fn default() -> Self {{\n        Self {{\n            heat: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthKettle {{\n    const NAME: &str = \"Synth Kettle\";\n    const GUID: u32 = 0x7E38_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthKettle {{\n{items}}}\n"
+    )
+}
+
+/// The retired v2 spelling of [`object`]: the oracle the v3 forms are compared against,
+/// built only in [`legacy_syntax_scope`].
+fn legacy_object(items: &str) -> String {
     format!(
         "object \"Synth Kettle\" {{\n    guid: 0x7E38_0001;\n    price: 10;\n    state heat: i16 = 0;\n\n{items}}}\n"
     )
@@ -226,14 +235,27 @@ fn a_ladder_that_does_not_rise_or_mixes_places_stays() {
 /// An object with `act` (4300) and the tree `g` (4301), each with the signature tail and body
 /// given (`act` is an object tree, `g` whatever its signature makes it).
 fn pair(act_sig: &str, act_body: &str, g_head: &str, g_body: &str) -> String {
-    object(&format!(
+    pair_in(object, act_sig, act_body, g_head, g_body)
+}
+
+/// [`pair`] in the object `wrap` makes ([`object`], or the retired [`legacy_object`]).
+fn pair_in(
+    wrap: fn(&str) -> String,
+    act_sig: &str,
+    act_body: &str,
+    g_head: &str,
+    g_body: &str,
+) -> String {
+    wrap(&format!(
         "    #[bhav(id = 4300)]\n    fn act(&mut self{act_sig}) -> bool {{\n{act_body}    }}\n\n    {g_head}\n    fn g{g_body}    }}\n"
     ))
 }
 
 #[test]
 fn context_parameters_take_no_frame_word() {
-    let v2 = pair(
+    // The retired ambient spelling is the oracle.
+    let v2 = pair_in(
+        legacy_object,
         "",
         "        let _ = g();\n        temp[1] = world.hour;\n        true\n",
         "#[bhav(id = 4301, context = inherit)]",
@@ -245,8 +267,12 @@ fn context_parameters_take_no_frame_word() {
         "#[bhav(id = 4301)]",
         "(me: &Actor, world: &World) -> bool {\n        temp[0] = world.hour;\n        true\n",
     );
-    assert_eq!(compile_bytes(&v3), compile_bytes(&v2));
-    assert_eq!(air(&v3), air(&v2));
+    let (v2_bytes, v2_air) = {
+        let _legacy = legacy_syntax_scope();
+        (compile_bytes(&v2), air(&v2))
+    };
+    assert_eq!(compile_bytes(&v3), v2_bytes);
+    assert_eq!(air(&v3), v2_air);
 }
 
 #[test]
@@ -259,13 +285,19 @@ fn a_mut_me_runs_as_its_callers_runner_like_context_inherit() {
         "#[bhav(id = 4301)]",
         &format!("(me: &mut Actor, lot: &mut Lot) -> bool {{\n{g_body}"),
     );
-    let v2 = pair(
+    // The retired `context = inherit` spelling is the oracle.
+    let v2 = pair_in(
+        legacy_object,
         "",
         &body.replace("g(me)", "g()"),
         "#[bhav(id = 4301, context = inherit)]",
         &format!("() -> bool {{\n{g_body}"),
     );
-    assert_eq!(compile_bytes(&v3), compile_bytes(&v2));
+    let v2_bytes = {
+        let _legacy = legacy_syntax_scope();
+        compile_bytes(&v2)
+    };
+    assert_eq!(compile_bytes(&v3), v2_bytes);
 }
 
 #[test]
@@ -300,11 +332,11 @@ fn an_explicit_signature_declares_every_context_it_reaches() {
 fn a_stack_obj_call_reaches_what_its_tree_reaches() {
     let src = object(concat!(
         "    #[bhav(id = 4300)]\n",
-        "    fn vary(&mut self, sim: Sim) {\n",
+        "    fn vary(&mut self, sim: &mut Sim, advert: &mut Advert) {\n",
         "        advert.delta[1] = 2;\n",
         "    }\n\n",
         "    #[bhav(id = 4301)]\n",
-        "    fn watch(&mut self, sim: Sim, lot: &Lot) -> bool {\n",
+        "    fn watch(&mut self, sim: &mut Sim, lot: &Lot) -> bool {\n",
         "        stack_obj.vary(sim);\n",
         "        true\n",
         "    }\n",
@@ -329,7 +361,7 @@ fn a_caller_needs_what_its_callee_declares() {
 #[test]
 fn context_arguments_name_the_callers_context() {
     let src = pair(
-        "",
+        ", world: &World",
         "        let _ = g(me, temp[0]);\n        true\n",
         "#[bhav(id = 4301)]",
         "(me: &Actor, world: &World) -> bool {\n        temp[0] = world.hour;\n        true\n",
@@ -357,33 +389,51 @@ fn sim_references_are_the_sim_parameter() {
         ))
     };
     let store = "        sim.motive.energy = 10;\n";
-    assert_eq!(
-        compile_bytes(&tree("&mut Sim", store)),
+    // The retired by-value `sim: Sim` is the oracle.
+    let by_value = |store: &str| {
+        let _legacy = legacy_syntax_scope();
         compile_bytes(&tree("Sim", store))
-    );
-    assert_eq!(
-        compile_bytes(&tree("&Sim", "")),
-        compile_bytes(&tree("Sim", ""))
-    );
+    };
+    assert_eq!(compile_bytes(&tree("&mut Sim", store)), by_value(store));
+    assert_eq!(compile_bytes(&tree("&Sim", "")), by_value(""));
     let err = compile_err(&tree("&Sim", store));
     assert!(err.contains("declare 'sim: &mut Sim'"), "{err}");
 }
 
 #[test]
 fn guards_run_handlers_and_hooks_take_contexts() {
+    // The retired ambient `interaction` block and nested `impl Object` hook: the oracle.
+    let v2 = legacy_object(
+        "    impl Object {\n        fn run(&mut self) {\n            temp[0] = world.hour;\n        }\n    }\n\n    interaction \"Poke\" {\n        autonomy: 30,\n        guard(&self, sim) => sim.motive.energy < 50,\n        run(&mut self, sim) {\n            temp[0] = world.hour;\n        }\n    }\n",
+    );
+    let v2_bytes = {
+        let _legacy = legacy_syntax_scope();
+        compile_bytes(&v2)
+    };
+    // The `run` hook, the interaction's handler `poke` and its guard `can_poke`.
     let with = |guard: &str, run: &str, hook: &str| {
         object(&format!(
-            "    impl Object {{\n        fn run(&mut self{hook}) {{\n            temp[0] = world.hour;\n        }}\n    }}\n\n    interaction \"Poke\" {{\n        autonomy: 30,\n        guard(&self{guard}) => sim.motive.energy < 50,\n        run(&mut self{run}) {{\n            temp[0] = world.hour;\n        }}\n    }}\n"
+            "    #[interaction(\"Poke\", autonomy = 30, guard = Self::can_poke)]\n    fn poke(&mut self{run}) {{\n        temp[0] = world.hour;\n    }}\n\n    fn can_poke(&self{guard}) -> bool {{\n        sim.motive.energy < 50\n    }}\n"
         ))
+        .replacen(
+            "    const PRICE: u16 = 10;\n}",
+            &format!(
+                "    const PRICE: u16 = 10;\n\n    fn run(&mut self{hook}) {{\n        temp[0] = world.hour;\n    }}\n}}"
+            ),
+            1,
+        )
     };
-    let v2 = with(", sim", ", sim", "");
     let v3 = with(
         ", sim: &Sim",
         ", sim: &mut Sim, world: &World",
         ", world: &World",
     );
-    assert_eq!(compile_bytes(&v3), compile_bytes(&v2));
-    let err = compile_err(&with(", sim", ", sim, lot: &Lot", ""));
+    assert_eq!(compile_bytes(&v3), v2_bytes);
+    let err = compile_err(&with(
+        ", sim: &Sim",
+        ", sim: &mut Sim, lot: &Lot",
+        ", world: &World",
+    ));
     assert!(err.contains("add 'world: &World'"), "{err}");
 }
 
@@ -391,7 +441,7 @@ fn guards_run_handlers_and_hooks_take_contexts() {
 fn context_parameter_spellings_are_checked() {
     for (sig, msg) in [
         (
-            "(me: &Actor, sim: Sim)",
+            "(me: &Actor, sim: &mut Sim)",
             "is only allowed as the first parameter",
         ),
         ("(&self, me: &Actor)", "takes no receiver or Sim parameter"),
@@ -412,18 +462,21 @@ fn context_parameter_spellings_are_checked() {
         let err = compile_err(&src);
         assert!(err.contains(msg), "{sig}: {err}");
     }
-    let both = object(
+    // `me` beside the retired `context = inherit`: an error of the retired spelling.
+    let both = legacy_object(
         "    #[bhav(id = 4300, context = inherit)]\n    fn t(me: &Actor) -> bool {\n        true\n    }\n",
     );
+    let _legacy = legacy_syntax_scope();
     assert!(compile_err(&both).contains("drop 'context = inherit'"));
 }
 
 // --- the lift's `explicit_contexts` rewrite ------------------------------------------------------
 
 /// A v2 object: an inherit tree reaching the world and changing the lot, an object tree and a
-/// Sim tree calling it, and a `run` hook reading the world.
+/// Sim tree calling it, and a `run` hook reading the world. It is the lift's legacy text, which
+/// only [`legacy_syntax_scope`] builds.
 fn ambient_object() -> String {
-    object(concat!(
+    legacy_object(concat!(
         "    impl Object {\n",
         "        fn run(&mut self) {\n",
         "            temp[0] = world.hour;\n",
@@ -454,6 +507,7 @@ fn ambient_object() -> String {
 
 #[test]
 fn the_lift_declares_each_units_contexts_and_passes_them_at_its_calls() {
+    let _legacy = legacy_syntax_scope();
     let src = ambient_object();
     let found: Vec<LintDiagnostic> = lint_v2_explicit_contexts(&src, "synth.antics")
         .expect("lint")
@@ -485,6 +539,7 @@ fn the_lift_declares_each_units_contexts_and_passes_them_at_its_calls() {
 
 #[test]
 fn lint_never_reports_the_lifts_explicit_contexts() {
+    let _legacy = legacy_syntax_scope();
     assert!(of(&ambient_object(), EXPLICIT_CONTEXTS).is_empty());
 }
 
@@ -641,7 +696,7 @@ fn a_name_lowering_may_read_two_ways_counts_both_ways() {
         "        temp[0] = random();\n",
     ));
     assert!(err.contains("add 'world: &World'"), "{err}");
-    let remove = "    #[bhav(id = 4301, context = inherit)]\n    fn remove() {}\n\n";
+    let remove = "    #[bhav(id = 4301)]\n    fn remove(me: &mut Actor) {}\n\n";
     let err = compile_err(&act_with(
         "lot: &Lot",
         remove,

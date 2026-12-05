@@ -7,8 +7,7 @@ use super::*;
 // tables, and standalone `tree` declarations. All fixtures are synthetic.
 // ---------------------------------------------------------------------------
 
-const INTEROP_LAMP_V2: &str = r#"
-extern mod light_globals {
+const INTEROP_LAMP_V2: &str = r#"extern mod light_globals {
     #[id(256)] #[ret(temp = 0)] fn add(a: i16, b: i16) -> i16;
     #[id(257)] fn is_dark(#[temp(4)] level: i16) -> bool;
     #[id(258)] fn try_light(power: i16) -> Result;
@@ -21,21 +20,59 @@ extern mod lamp_semi {
 #[bcon]
 extern mod light_consts {
     #[addr(16521)] const table_height_flag: i16;
-    #[bcon(257, 3)] const by_chunk: i16;
+    #[bcon(257, 3)] const BY_CHUNK: i16;
 }
 
-object "Interop Lamp" {
-    guid: 0x7F30_0001;
-    state quality: i16 = 3;
-    #[slot(9)] state glow: i16;
-    state sum_lit: i16;
-    state sum_tmp: i16;
-    state dark: bool;
-    state flag: i16;
-    state doubled: i16;
-    state scored: i16;
-    state fridge_hits: i16;
+struct InteropLamp {
+    quality: i16,
+    sum_lit: i16,
+    sum_tmp: i16,
+    dark: bool,
+    flag: i16,
+    doubled: i16,
+    scored: i16,
+    fridge_hits: i16,
+    _pad_8: i16,
+    glow: i16,
+}
 
+impl Default for InteropLamp {
+    fn default() -> Self {
+        Self {
+            quality: 3,
+            sum_lit: 0,
+            sum_tmp: 0,
+            dark: false,
+            flag: 0,
+            doubled: 0,
+            scored: 0,
+            fridge_hits: 0,
+        }
+    }
+}
+
+impl Object for InteropLamp {
+    const NAME: &str = "Interop Lamp";
+    const GUID: u32 = 0x7F30_0001;
+
+    fn init(&mut self) {
+        self.sum_lit = light_globals::add(2, LampTuning.cheap);
+        let q = self.quality;
+        self.sum_tmp = light_globals::add(q, lamp_tuning.bright);
+        if light_globals::is_dark(4) {
+            self.dark = true;
+        }
+        self.flag = light_consts.table_height_flag;
+        self.doubled = lamp_semi::doubled(self.quality)?;
+        light_globals::try_light(1)?;
+        self.scored = self.score();
+        if self.ct_is_fridge() {
+            self.glow = 5;
+        }
+    }
+}
+
+impl InteropLamp {
     #[bcon(id = 4097, label = "LampTuning")]
     mod LampTuning {
         const cheap: i16 = 10;
@@ -57,32 +94,13 @@ object "Interop Lamp" {
     }
 
     #[bhav(label = "Bump Hits")]
-    fn bump(&mut self, sim: Sim, n: i16) {
+    fn bump(&mut self, sim: &mut Sim, n: i16) {
         self.fridge_hits += n;
     }
 
-    impl Object {
-        fn init(&mut self) {
-            self.sum_lit = light_globals::add(2, LampTuning.cheap);
-            let q = self.quality;
-            self.sum_tmp = light_globals::add(q, lamp_tuning.bright);
-            if light_globals::is_dark(4) {
-                self.dark = true;
-            }
-            self.flag = light_consts.table_height_flag;
-            self.doubled = lamp_semi::doubled(self.quality)?;
-            light_globals::try_light(1)?;
-            self.scored = self.score();
-            if self.ct_is_fridge() {
-                self.glow = 5;
-            }
-        }
-    }
-
-    interaction "Bump" {
-        run(&mut self, sim) {
-            self.bump(sim, 2);
-        }
+    #[interaction("Bump")]
+    fn bump_2(&mut self, sim: &mut Sim) {
+        self.bump(sim, 2);
     }
 }
 "#;
@@ -123,22 +141,38 @@ tree 8192 "Doubled" (args: 1) {
 }
 "#;
 
-const INTEROP_PROBE_V2: &str = r#"
-object "Interop Probe" {
-    guid: 0x7F30_0002;
-    state quality: i16 = 4;
-    state flag: i16;
-    state got: i16;
+const INTEROP_PROBE_V2: &str = r#"struct InteropProbe {
+    quality: i16,
+    flag: i16,
+    got: i16,
+}
 
+impl Default for InteropProbe {
+    fn default() -> Self {
+        Self {
+            quality: 4,
+            flag: 0,
+            got: 0,
+        }
+    }
+}
+
+impl Object for InteropProbe {
+    const NAME: &str = "Interop Probe";
+    const GUID: u32 = 0x7F30_0002;
+}
+
+impl InteropProbe {
     extern mod g {
         #[id(258)] fn try_light(power: i16) -> Result;
     }
+
     extern mod s {
         #[id(8192)] #[ret(temp = 1)] fn doubled(x: i16) -> Result<i16>;
     }
 
     #[bhav(id = 4200, label = "Probe")]
-    fn probe(&mut self, sim: Sim, p: i16) -> Result {
+    fn probe(&mut self, sim: &mut Sim, p: i16) -> Result {
         g::try_light(p)?;
         self.flag = 1;
         let d = s::doubled(self.quality)?;
@@ -306,30 +340,46 @@ fn maxis_interop_extern_calls_bcon_tables_sparse_states_and_trees_lower_exactly(
 #[test]
 fn maxis_interop_states_trees_and_destroy_flags_lower_compactly() {
     let cfg = PackResolverConfig::default();
-    let src = r#"
-object "Sparse Holes" {
-    guid: 0x7F30_0010;
-    state a: i16;
-    #[slot(0)] state b: i16;
-    state c: i16 = 0;
-    #[slot(2)] state d: bool = true;
+    let src = r#"struct SparseHoles {
+    b: i16,
+    a: i16,
+    d: bool,
+    c: i16,
+}
+
+impl Default for SparseHoles {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            d: true,
+            c: 0,
+        }
+    }
+}
+
+impl Object for SparseHoles {
+    const NAME: &str = "Sparse Holes";
+    const GUID: u32 = 0x7F30_0010;
+
+    fn run(&mut self, lot: &mut Lot) {
+        self.a = self.sum(self.c, 3);
+        self.c = self.sum(7, self.a);
+        destroy_self(3);
+    }
+}
+
+impl SparseHoles {
     #[bhav(label = "Sum", ret_temp = 0)]
     fn sum(&mut self, x: i16, #[temp(5)] y: i16) -> i16 {
         return x + y;
-    }
-    impl Object {
-        fn run(&mut self) {
-            self.a = self.sum(self.c, 3);
-            self.c = self.sum(7, self.a);
-            destroy_self(3);
-        }
     }
 }
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects("holes.antics", src, &cfg)
         .expect("expand holes");
     let air = &expanded[0].air_source;
-    // Explicit slots are reserved first; auto states take the lowest free slots in order.
+    // Fields take slots in declaration order; `b` has no `Default` value, so init leaves it
+    // untouched.
     assert!(
         air.contains("// Attributes: attr[0] = b, attr[1] = a, attr[2] = d, attr[3] = c"),
         "{air}"
@@ -368,45 +418,86 @@ object "Sparse Holes" {
     assert!(air.contains("remove_object(me, flags: 3);"), "{air}");
 }
 
-const INTEROP_REVIEW_V2: &str = r#"
-object "Interop Review" {
-    guid: 0x7F30_0030;
-    state n: i16 = 1;
-    state seen: i16;
-    state r: i16;
-    state h: i16;
-    state cleaned: i16;
-    state got: i16;
-    state nv: i16;
-    state cleaned2: i16;
+const INTEROP_REVIEW_V2: &str = r#"struct InteropReview {
+    n: i16,
+    seen: i16,
+    r: i16,
+    h: i16,
+    cleaned: i16,
+    got: i16,
+    nv: i16,
+    cleaned2: i16,
+}
 
+impl Default for InteropReview {
+    fn default() -> Self {
+        Self {
+            n: 1,
+            seen: 0,
+            r: 0,
+            h: 0,
+            cleaned: 0,
+            got: 0,
+            nv: 0,
+            cleaned2: 0,
+        }
+    }
+}
+
+impl Object for InteropReview {
+    const NAME: &str = "Interop Review";
+    const GUID: u32 = 0x7F30_0030;
+
+    fn init(&mut self) {
+        let v = self.none_val()?;
+        self.nv = v;
+        // Positional arguments evaluate left to right in source order.
+        self.seen = self.take(self.change(), self.n);
+        if self.chk() {
+            self.r = 1;
+        } else {
+            self.r = 2;
+        }
+        if h(false) {
+            self.h = 1;
+        } else {
+            self.h = 2;
+        }
+    }
+}
+
+impl InteropReview {
     #[bhav(label = "Take", ret_temp = 4)]
     fn take(&mut self, a: i16, b: i16) -> i16 {
         return b;
     }
+
     #[bhav(label = "Change", ret_temp = 4)]
     fn change(&mut self) -> i16 {
         self.n = 5;
         return 0;
     }
+
     #[bhav(label = "Check")]
     fn chk(&mut self) -> bool {
         let error = false;
         return error;
     }
+
     fn h(error: bool) -> bool {
         return error;
     }
 
     #[bhav(id = 4210, label = "Read", ret_temp = 0)]
-    fn read(&mut self, sim: Sim, x: i16) -> Result<i16> {
+    fn read(&mut self, sim: &mut Sim, x: i16) -> Result<i16> {
         if x > 0 {
             return x;
         }
         return None;
     }
+
     #[bhav(id = 4211, label = "Use Read")]
-    fn use_read(&mut self, sim: Sim, x: i16) -> Result {
+    fn use_read(&mut self, sim: &mut Sim, x: i16) -> Result {
         defer {
             self.cleaned += 1;
         }
@@ -416,7 +507,7 @@ object "Interop Review" {
 
     // `cond?;` always takes the error exit, even with a local named `error` in scope.
     #[bhav(id = 4212, label = "Try Err")]
-    fn try_err(&mut self, sim: Sim) -> bool {
+    fn try_err(&mut self, sim: &mut Sim) -> bool {
         let error = true;
         defer {
             self.cleaned2 += 1;
@@ -424,29 +515,11 @@ object "Interop Review" {
         (self.n > 100)?;
         return false;
     }
+
     #[bhav(label = "None Val", ret_temp = 0)]
     fn none_val(&mut self) -> Result<i16> {
         let None = 7;
         return None;
-    }
-
-    impl Object {
-        fn init(&mut self) {
-            let v = self.none_val()?;
-            self.nv = v;
-            // Positional arguments evaluate left to right in source order.
-            self.seen = self.take(self.change(), self.n);
-            if self.chk() {
-                self.r = 1;
-            } else {
-                self.r = 2;
-            }
-            if h(false) {
-                self.h = 1;
-            } else {
-                self.h = 2;
-            }
-        }
     }
 }
 "#;
@@ -494,26 +567,43 @@ fn maxis_interop_review_regressions_run_live() {
 
     // Rebinding the Sim name turns `actor.count` into a foreign read that swaps stack_obj, so the
     // tree must save its own object first and write through the saved handle.
-    let src = r#"
-object "Rebind" {
-    guid: 0x7F30_0031;
-    state count: i16;
+    let src = r#"struct Rebind {
+    count: i16,
+}
+
+impl Default for Rebind {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for Rebind {
+    const NAME: &str = "Rebind";
+    const GUID: u32 = 0x7F30_0031;
+
+    fn run(&mut self) {
+        self.take(ext.second, 11);
+    }
+}
+
+impl Rebind {
     #[bhav(label = "Copy")]
-    fn copy(&mut self, actor: Sim, other: Self) {
+    fn copy(&mut self, actor: &mut Sim, other: Self) {
         let actor = other;
         let n = actor.count;
         self.count = n + 1;
     }
+
     #[bcon]
-    extern mod ext { #[bcon(257, 0)] const first: i16; #[bcon(257, 1)] const second: i16; }
+    extern mod ext {
+        #[bcon(257, 0)] const FIRST: i16;
+        #[bcon(257, 1)] const second: i16;
+    }
+
     #[bhav(label = "Take")]
-    fn take(&mut self, #[temp(1)] b: i16, #[temp(0)] a: i16) {
-    }
-    impl Object {
-        fn run(&mut self) {
-            self.take(ext.second, 11);
-        }
-    }
+    fn take(&mut self, #[temp(1)] b: i16, #[temp(0)] a: i16) {}
 }
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects("rebind.antics", src, &cfg)
@@ -537,7 +627,14 @@ fn maxis_interop_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let obj = |members: &str| format!("object \"Neg\" {{\n    guid: 0x7F30_0020;\n{members}\n}}\n");
+    // `fields` go in `struct Neg`, `hooks` in `impl Object for Neg`, `members` in `impl Neg`.
+    let obj_full = |fields: &str, hooks: &str, members: &str| {
+        format!(
+            "#[derive(Default)]\nstruct Neg {{{fields}}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F30_0020;\n{hooks}}}\n\nimpl Neg {{\n{members}\n}}\n"
+        )
+    };
+    let obj = |members: &str| obj_full("", "", members);
+    let obj_hooks = |hooks: &str, members: &str| obj_full("", hooks, members);
 
     expect_err(
         "dup_temp.antics",
@@ -549,11 +646,15 @@ fn maxis_interop_negative_diagnostics() {
         &obj("    extern mod m { #[id(256)] fn f(#[temp(8)] a: i16); }"),
         "temp slot 8 is out of range",
     );
+    // Explicit `#[slot(N)]` states are the retired `object` spelling (a v3.0 struct places its
+    // fields in order), so the overlap diagnostic is checked on that spelling.
+    let legacy = sims_antics::v2::legacy_syntax_scope();
     expect_err(
         "slot_collide.antics",
-        &obj("    #[slot(3)] state a: i16;\n    #[slot(3)] state b: i16;"),
+        "object \"Neg\" {\n    guid: 0x7F30_0020;\n    #[slot(3)] state a: i16;\n    #[slot(3)] state b: i16;\n}\n",
         "overlaps state 'a'",
     );
+    drop(legacy);
     expect_err(
         "bcon_id.antics",
         &obj("    #[bcon(id = 300, label = \"Bad\")] mod Bad { const a: i16 = 1; }"),
@@ -566,50 +667,58 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "pos_temp.antics",
-        &obj(
-            "    extern mod m { #[id(256)] fn f(a: i16, #[temp(0)] b: i16); }\n    impl Object { fn init(&mut self) { m::f(1, 2); } }",
+        &obj_hooks(
+            "    fn init(&mut self) { m::f(1, 2); }\n",
+            "    extern mod m { #[id(256)] fn f(a: i16, #[temp(0)] b: i16); }",
         ),
         "collides with positional parameter #0",
     );
     expect_err(
         "unused_result.antics",
-        &obj(
-            "    extern mod m { #[id(256)] fn f() -> Result; }\n    impl Object { fn init(&mut self) { m::f(); } }",
+        &obj_hooks(
+            "    fn init(&mut self) { m::f(); }\n",
+            "    extern mod m { #[id(256)] fn f() -> Result; }",
         ),
         "unused Result",
     );
     expect_err(
         "try_value.antics",
-        &obj(
-            "    extern mod m { #[id(256)] #[ret(temp = 0)] fn f() -> i16; }\n    impl Object { fn init(&mut self) { m::f()?; } }",
+        &obj_hooks(
+            "    fn init(&mut self) { m::f()?; }\n",
+            "    extern mod m { #[id(256)] #[ret(temp = 0)] fn f() -> i16; }",
         ),
         "'?' needs a call returning 'bool' or 'Result'",
     );
     expect_err(
         "bcon_write.antics",
-        &obj(
-            "    #[bcon(id = 4097, label = \"T\")] mod T { const a: i16 = 1; }\n    impl Object { fn init(&mut self) { T.a = 2; } }",
+        &obj_hooks(
+            "    fn init(&mut self) { T.a = 2; }\n",
+            "    #[bcon(id = 4097, label = \"T\")] mod T { const a: i16 = 1; }",
         ),
         "read-only",
     );
     expect_err(
         "sim_tree_ctx.antics",
-        &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) -> bool { return true; }\n    impl Object { fn init(&mut self) { self.t(); } }",
+        &obj_hooks(
+            "    fn init(&mut self) { self.t(); }\n",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) -> bool { return true; }",
         ),
         "Sim-on-object context",
     );
     expect_err(
         "tree_paths.antics",
-        &obj(
-            "    state q: i16;\n    #[bhav(ret_temp = 0)] fn t(&mut self) -> i16 { if self.q > 0 { return 1; } }",
+        &obj_full(
+            "\n    q: i16,\n",
+            "",
+            "    #[bhav(ret_temp = 0)] fn t(&mut self) -> i16 { if self.q > 0 { return 1; } }",
         ),
         "must return on all control-flow paths",
     );
     expect_err(
         "try_defer.antics",
-        &obj(
-            "    extern mod m { #[id(256)] fn f() -> Result; }\n    impl Object { fn init(&mut self) { defer { m::f()?; } } }",
+        &obj_hooks(
+            "    fn init(&mut self) { defer { m::f()?; } }\n",
+            "    extern mod m { #[id(256)] fn f() -> Result; }",
         ),
         "cannot exit out of a 'defer' block",
     );
@@ -634,13 +743,13 @@ fn maxis_interop_negative_diagnostics() {
         "sparse_enum.antics",
         &format!(
             "enum Mode {{ Off = 1, On = 2 }}\n{}",
-            obj("    #[slot(9)] state mode: Mode;")
+            obj_full("\n    _pad_0: [i16; 9],\n    mode: Mode,\n", "", "")
         ),
         "requires an explicit initializer",
     );
     expect_err(
         "const_try_defer.antics",
-        &obj("    impl Object { fn init(&mut self) { defer { true?; } } }"),
+        &obj_hooks("    fn init(&mut self) { defer { true?; } }\n", ""),
         "cannot exit out of a 'defer' block",
     );
     expect_err(
@@ -659,10 +768,10 @@ fn maxis_interop_negative_diagnostics() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "test_pack::base".to_owned(),
-        "pub template Base {\n    #[bhav] fn check(&mut self) -> bool { return false; }\n}\n"
+        "pub trait Base: Object {\n    #[bhav] fn check(&mut self) -> bool { return false; }\n}\n"
             .to_owned(),
     );
-    let src = "use test_pack::base::Base;\nfn check() -> bool { return true; }\nobject \"Derived\" from Base {\n    guid: 0x7F30_0021;\n    state x: i16;\n    impl Object { fn init(&mut self) { if check() { self.x = 1; } } }\n}\n";
+    let src = "use test_pack::base::Base;\nfn check() -> bool { return true; }\n\n#[derive(Default)]\nstruct Derived {\n    x: i16,\n}\n\nimpl Object for Derived {\n    const NAME: &str = \"Derived\";\n    const GUID: u32 = 0x7F30_0021;\n    fn init(&mut self) { if check() { self.x = 1; } }\n}\n\nimpl Base for Derived {}\n";
     let err = compile_v2_source("derived.antics", src, &cfg).expect_err("shadowed helper");
     assert!(
         err.message

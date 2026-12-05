@@ -336,7 +336,7 @@ impl<'a> TreeLowerer<'a> {
                         span,
                         if self.inherit_tree {
                             format!(
-                                "{} expects 'me' (the inherit tree's runner) as its first argument",
+                                "{} expects 'me' (the runner its caller passes) as its first argument",
                                 sig.display
                             )
                         } else {

@@ -1,4 +1,8 @@
 //! Incremental compiles checked against full compiles.
+//!
+//! The incremental base splits a source on its `object "Name" { .. }` item
+//! (`split_single_object`), the spelling the lifter's passes compile under
+//! [`crate::v2::LegacySyntaxGuard`]; so these tests hold that scope and keep the retired spelling.
 
 use super::*;
 use crate::v2::{compile_expanded_v2_object, expand_v2_source_to_objects};
@@ -63,6 +67,7 @@ object "TestLamp" {
 
 #[test]
 fn incremental_body_edit_matches_full_compile_and_only_dirties_changed_tree() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -118,6 +123,7 @@ fn incremental_body_edit_matches_full_compile_and_only_dirties_changed_tree() {
 
 #[test]
 fn incremental_preamble_use_addition_caches_and_matches_full_compile() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -156,6 +162,7 @@ fn incremental_preamble_use_addition_caches_and_matches_full_compile() {
 
 #[test]
 fn incremental_signature_change_dirties_callee_and_caller_and_matches_full() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Without a `raw` keep-layout tree, `copy_staging` stays false when `caller` stages
     // `self.helper(k)` in place; changing `#[temp(0)]` -> `#[temp(1)]` dirties both `helper`
     // and `caller` and takes the incremental fast path.
@@ -210,6 +217,7 @@ fn incremental_signature_change_dirties_callee_and_caller_and_matches_full() {
 
 #[test]
 fn incremental_copy_staging_witness_handles_untouched_and_dirty_witnesses() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // `witness` stages `self.sink(7)` in place alongside a `raw` keep-layout block,
     // triggering `copy_staging = true` on pass 1. Editing an unrelated tree (`other`) keeps
     // `witness` untouched and stays on the incremental fast path; editing `witness` itself
@@ -271,6 +279,7 @@ fn incremental_copy_staging_witness_handles_untouched_and_dirty_witnesses() {
 
 #[test]
 fn incremental_reports_exact_v2_error_line_and_falls_back_on_object_flag_flip() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -297,6 +306,7 @@ fn incremental_reports_exact_v2_error_line_and_falls_back_on_object_flag_flip() 
 
 #[test]
 fn incremental_dialog_intern_order_falls_back_when_early_tree_interns_later_string() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Early tree uses slot 2 by index; later tree interns "alpha" (1) then "beta" (2).
     // Editing the early tree to intern "beta" must fall back instead of falsely hitting
     // slot 2 from the final dialog table.
@@ -338,6 +348,7 @@ fn incremental_dialog_intern_order_falls_back_when_early_tree_interns_later_stri
 
 #[test]
 fn incremental_extern_mod_rename_and_object_name_collision_fall_back() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // 1. Renaming the second empty object-scoped extern mod to the first's name must fall back
     //    so full compilation catches the duplicate binding.
     let src = r#"object "ExtCollisionObj" {
@@ -373,6 +384,7 @@ fn incremental_extern_mod_rename_and_object_name_collision_fall_back() {
 
 #[test]
 fn incremental_sibling_frame_check_drops_calls_from_dirty_caller() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Start with a `share_tails` caller passing 4 inline args to a 4-arg callee.
     // In one trial, widen the callee to 5 args and switch the caller to pass temps.
     // Both versions compile cleanly; incremental must not reject using the stale cached call.
@@ -425,6 +437,7 @@ fn incremental_sibling_frame_check_drops_calls_from_dirty_caller() {
 
 #[test]
 fn incremental_rejects_form_feed_trailing_whitespace() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -464,6 +477,7 @@ fn assert_preamble_rebind_matches_full(base_src: &str, edited: &str) {
 
 #[test]
 fn incremental_preamble_alias_of_a_prelude_type_is_not_the_base() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // `BudgetCategory` is a prelude type in `std::engine`; the alias binds another type
     // from the same module, so the owner alone does not tell them apart.
     let src = r#"object "PreludeAliasObj" {
@@ -483,6 +497,7 @@ fn incremental_preamble_alias_of_a_prelude_type_is_not_the_base() {
 
 #[test]
 fn incremental_preamble_import_over_a_bcon_table_is_not_the_base() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // A BCON table shadows a prelude type of its name, but not an explicit import.
     let src = r#"object "PreludeBconObj" {
     guid: 0x7E35_0102;
@@ -506,6 +521,7 @@ fn incremental_preamble_import_over_a_bcon_table_is_not_the_base() {
 
 #[test]
 fn incremental_preamble_alias_to_another_const_of_the_module_is_not_the_base() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Both aliases come from `std::time`: only the declared name tells them apart.
     let src = r#"object "PreludeConstAliasObj" {
     guid: 0x7E35_0103;
@@ -553,6 +569,7 @@ fn contexts_source() -> String {
 
 #[test]
 fn incremental_trials_of_a_file_with_contexts_run_the_capability_check() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = contexts_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -598,6 +615,7 @@ fn incremental_trials_of_a_file_with_contexts_run_the_capability_check() {
 
 #[test]
 fn incremental_trials_fall_back_when_a_tree_is_renamed() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Renamed to a built-in `self.f()` method, the tree collides with it: the full build
     // refuses that, so the trial must not accept it.
     let src = base_source();
@@ -621,6 +639,7 @@ fn incremental_trials_fall_back_when_a_tree_is_renamed() {
 
 #[test]
 fn incremental_trials_fall_back_when_a_table_entry_changes() {
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // A tree's `#[interaction]` entry builds the table, not the tree: a trial that sees only
     // the tree must not call the edit the base.
     let original = r#"

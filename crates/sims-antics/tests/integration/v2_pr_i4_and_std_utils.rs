@@ -41,8 +41,15 @@ mod std_utils {
     fn node_tree(uses: &str, body: &str) -> String {
         format!(
             r#"{uses}
-object "Std Nodes" {{
-    guid: 0x7F40_0261;
+#[derive(Default)]
+struct StdNodes {{}}
+
+impl Object for StdNodes {{
+    const NAME: &str = "Std Nodes";
+    const GUID: u32 = 0x7F40_0261;
+}}
+
+impl StdNodes {{
     #[bhav(id = 4300)] fn t(&mut self) {{ {body} }}
 }}
 "#
@@ -68,11 +75,27 @@ object "Std Nodes" {{
     fn sim_tree(uses: &str, body: &str) -> String {
         format!(
             r#"{uses}
-object "Std Utils" {{
-    guid: 0x7F40_0260;
-    state n: i16;
-    state m: i16;
-    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
+struct StdUtils {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for StdUtils {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for StdUtils {{
+    const NAME: &str = "Std Utils";
+    const GUID: u32 = 0x7F40_0260;
+}}
+
+impl StdUtils {{
+    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
 }}
 "#
         )
@@ -174,59 +197,68 @@ object "Std Utils" {{
     }
 
     /// A synthetic object whose interactions call every `std::motives` helper.
-    const MOTIVE_OBJECT: &str = r#"
-object "Std Motives" {
-    guid: 0x7F40_0262;
-    state done: i16 = 0;
-    state fixed: i16 = 0;
+    const MOTIVE_OBJECT: &str = r#"struct StdMotives {
+    done: i16,
+    fixed: i16,
+}
 
-    interaction "Rest" {
-        run(&mut self, sim) {
-            self.done = restore_motive_loop(sim, Motive::Energy, 10, 30);
+impl Default for StdMotives {
+    fn default() -> Self {
+        Self {
+            done: 0,
+            fixed: 0,
         }
     }
+}
 
-    interaction "Rest Tracked" {
-        run(&mut self, sim) {
-            restore_motive_tracked(
-                sim,
-                Motive::Comfort,
-                4,
-                10,
-                &mut self.done,
-                3,
-                90,
-            );
-        }
+impl Object for StdMotives {
+    const NAME: &str = "Std Motives";
+    const GUID: u32 = 0x7F40_0262;
+}
+
+impl StdMotives {
+    #[interaction("Rest")]
+    fn rest(&mut self, sim: &mut Sim) {
+        self.done = restore_motive_loop(sim, Motive::Energy, 10, 30);
     }
 
-    interaction "Soak" {
-        run(&mut self, sim) {
-            self.done = restore_two_motives_loop(sim, Motive::Hygiene, 20, Motive::Comfort, 5, 6);
-        }
+    #[interaction("Rest Tracked")]
+    fn rest_tracked(&mut self, sim: &mut Sim) {
+        restore_motive_tracked(
+            sim,
+            Motive::Comfort,
+            4,
+            10,
+            &mut self.done,
+            3,
+            90,
+        );
     }
 
-    interaction "Soak Tracked" {
-        run(&mut self, sim) {
-            restore_two_motives_tracked(
-                sim,
-                Motive::Hygiene,
-                20,
-                Motive::Comfort,
-                5,
-                6,
-                &mut self.done,
-                2,
-                80,
-            );
-        }
+    #[interaction("Soak")]
+    fn soak(&mut self, sim: &mut Sim) {
+        self.done = restore_two_motives_loop(sim, Motive::Hygiene, 20, Motive::Comfort, 5, 6);
     }
 
-    interaction "Fix" {
-        run(&mut self, sim) {
-            if repair_by_progress(sim, 100, 20, 100, &mut self.done) {
-                self.fixed = 1;
-            }
+    #[interaction("Soak Tracked")]
+    fn soak_tracked(&mut self, sim: &mut Sim) {
+        restore_two_motives_tracked(
+            sim,
+            Motive::Hygiene,
+            20,
+            Motive::Comfort,
+            5,
+            6,
+            &mut self.done,
+            2,
+            80,
+        );
+    }
+
+    #[interaction("Fix")]
+    fn fix(&mut self, sim: &mut Sim) {
+        if repair_by_progress(sim, 100, 20, 100, &mut self.done) {
+            self.fixed = 1;
         }
     }
 }
@@ -382,24 +414,38 @@ use std::engine::BudgetCategory;
 use std::math::*;
 use std::motives::{repair_by_progress, restore_motive_loop};
 
-object "Std Utils Probe" {
-    guid: 0x7E00_7E20;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+struct StdUtilsProbe {
+    a: i16,
+    b: i16,
+    out: i16,
+    done: i16,
+}
 
-    state a: i16 = 0;
-    state b: i16 = 0;
-    state out: i16 = 0;
-    state done: i16 = 0;
-
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
+impl Default for StdUtilsProbe {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+            out: 0,
+            done: 0,
         }
     }
+}
 
+impl Object for StdUtilsProbe {
+    const NAME: &str = "Std Utils Probe";
+    const GUID: u32 = 0x7E00_7E20;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl StdUtilsProbe {
     #[bhav(id = 4400, label = "Min")]
     fn do_min(&mut self) {
         self.out = min(self.a, self.b);
@@ -425,37 +471,33 @@ object "Std Utils Probe" {
         return chance_percent(self.a);
     }
 
-    interaction "Rest" {
-        run(&mut self, sim) {
-            self.done = restore_motive_loop(sim, Motive::Energy, 10, 30);
+    #[interaction("Rest")]
+    fn rest(&mut self, sim: &mut Sim) {
+        self.done = restore_motive_loop(sim, Motive::Energy, 10, 30);
+    }
+
+    #[interaction("Fix")]
+    fn fix(&mut self, sim: &mut Sim) {
+        if repair_by_progress(sim, 100, 20, 100, &mut self.done) {
+            self.out = 1;
         }
     }
 
-    interaction "Fix" {
-        run(&mut self, sim) {
-            if repair_by_progress(sim, 100, 20, 100, &mut self.done) {
-                self.out = 1;
-            }
+    #[interaction("Buy")]
+    fn buy(&mut self, sim: &mut Sim) {
+        if try_charge(sim, 50, BudgetCategory::Buy) {
+            self.out = 1;
+        } else {
+            self.out = 2;
         }
     }
 
-    interaction "Buy" {
-        run(&mut self, sim) {
-            if try_charge(sim, 50, BudgetCategory::Buy) {
-                self.out = 1;
-            } else {
-                self.out = 2;
-            }
-        }
-    }
-
-    interaction "Buy Raw" {
-        run(&mut self, sim) {
-            if try_charge(sim, 70, BudgetCategory::from_raw(7)) {
-                self.out = 1;
-            } else {
-                self.out = 2;
-            }
+    #[interaction("Buy Raw")]
+    fn buy_raw(&mut self, sim: &mut Sim) {
+        if try_charge(sim, 70, BudgetCategory::from_raw(7)) {
+            self.out = 1;
+        } else {
+            self.out = 2;
         }
     }
 }
@@ -647,22 +689,46 @@ mod pr_i4 {
         assert!(found, "{name}: missing\n{}\nin:\n{text}", lines.join("\n"));
     }
 
-    /// One object with Sim tree `t(sim: Sim)` running `body`, after `uses` and `extra` members.
+    /// One object with Sim tree `t(sim: &mut Sim)` running `body`, after `uses` and `extra` methods.
     fn sim_tree(uses: &str, extra: &str, body: &str) -> String {
+        sim_tree_in("", uses, extra, body)
+    }
+
+    /// [`sim_tree`] whose tree `t` declares the contexts `ctx` after its Sim (`", lot: &Lot"`).
+    fn sim_tree_in(ctx: &str, uses: &str, extra: &str, body: &str) -> String {
         format!(
             r#"{uses}
-object "Pr I4" {{
-    guid: 0x7F40_0262;
-    state n: i16;
+struct PrI4 {{
+    n: i16,
+}}
+
+impl Default for PrI4 {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for PrI4 {{
+    const NAME: &str = "Pr I4";
+    const GUID: u32 = 0x7F40_0262;
+}}
+
+impl PrI4 {{
 {extra}
-    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: &mut Sim{ctx}) {{ {body} }}
 }}
 "#
         )
     }
 
     fn t_air(name: &str, uses: &str, extra: &str, body: &str) -> String {
-        let air = expand(name, &sim_tree(uses, extra, body));
+        t_air_in("", name, uses, extra, body)
+    }
+
+    fn t_air_in(ctx: &str, name: &str, uses: &str, extra: &str, body: &str) -> String {
+        let air = expand(name, &sim_tree_in(ctx, uses, extra, body));
         tree(&air, "t").to_owned()
     }
 
@@ -748,7 +814,13 @@ object "Pr I4" {{
 
         #[test]
         fn advert_delta_is_scope_12() {
-            let t = t_air("advert.antics", "", "", "advert.delta[2] = 5;");
+            let t = t_air_in(
+                ", advert: &mut Advert",
+                "advert.antics",
+                "",
+                "",
+                "advert.delta[2] = 5;",
+            );
             assert!(t.contains("scope(12, 2) := 5;"), "{t}");
         }
     }
@@ -799,18 +871,37 @@ object "Pr I4" {{
 
         #[test]
         fn reach_make_new_character_and_drop_onto_parameters() {
-            let src = r#"object "Pr I4 Prims" {
-    guid: 0x7F40_0263;
-    state n: i16;
-    #[bhav] fn t(&mut self, sim: Sim, a: i16, b: i16) {
+            let src = r#"struct PrI4Prims {
+    n: i16,
+}
+
+impl Default for PrI4Prims {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for PrI4Prims {
+    const NAME: &str = "Pr I4 Prims";
+    const GUID: u32 = 0x7F40_0263;
+}
+
+impl PrI4Prims {
+    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot, a: i16, b: i16) {
         drop_onto(0, b);
-        if drop_onto(1, a) { self.n = 1; }
+        if drop_onto(1, a) {
+            self.n = 1;
+        }
         Reach::new(1).moves().slot(b).run();
         Reach::new(0).run();
         let skin: i16 = 4;
         let age: i16 = 3;
         let sex: i16 = a;
-        if !make_new_character(skin, age, sex, 1) { self.n = 2; }
+        if !make_new_character(skin, age, sex, 1) {
+            self.n = 2;
+        }
     }
 }
 "#;
@@ -836,24 +927,27 @@ object "Pr I4" {{
 
         #[test]
         fn reach_and_make_new_character_check_their_arguments() {
-            for (name, body, needle) in [
+            for (name, ctx, body, needle) in [
                 (
                     "reach_no_slot",
+                    "",
                     "Reach::new(1).run();",
                     "Reach::new(1) reads the slot from a parameter",
                 ),
                 (
                     "reach_slot_mode0",
+                    "",
                     "Reach::new(0).slot(1).run();",
                     "Reach reads '.slot()' only in mode 1",
                 ),
                 (
                     "mnc_species",
+                    ", lot: &mut Lot",
                     "let s: i16 = 1; make_new_character(s, s, s, 3);",
                     "species 3 out of range 0..=2",
                 ),
             ] {
-                expect_err(name, &sim_tree("", "", body), needle);
+                expect_err(name, &sim_tree_in(ctx, "", "", body), needle);
             }
         }
     }
@@ -867,14 +961,22 @@ object "Pr I4" {{
         fn a_constant_inline_tail_records_its_own_result() {
             let src = r#"use std::globals::*;
 
-object "Pr I4 Tail" {
-    guid: 0x7F40_0264;
+#[derive(Default)]
+struct PrI4Tail {}
+
+impl Object for PrI4Tail {
+    const NAME: &str = "Pr I4 Tail";
+    const GUID: u32 = 0x7F40_0264;
+}
+
+impl PrI4Tail {
     fn leave() -> bool {
         globals::release_stack_object(50)?;
         false
     }
+
     #[bhav(id = 4100)]
-    fn t(&mut self, sim: Sim) -> bool {
+    fn t(&mut self, sim: &mut Sim) -> bool {
         if sim.person[62] == 3 {
             return leave();
         }
@@ -893,9 +995,16 @@ object "Pr I4 Tail" {
         /// not the entry object.
         #[test]
         fn a_foreign_read_restores_the_assigned_cursor() {
-            let src = r#"object "Pr I4 Cursor" {
-    guid: 0x7F40_0265;
-    #[bhav] fn t(&mut self, sim: Sim, o: ObjectId, p: ObjectId) {
+            let src = r#"#[derive(Default)]
+struct PrI4Cursor {}
+
+impl Object for PrI4Cursor {
+    const NAME: &str = "Pr I4 Cursor";
+    const GUID: u32 = 0x7F40_0265;
+}
+
+impl PrI4Cursor {
+    #[bhav] fn t(&mut self, sim: &mut Sim, o: ObjectId, p: ObjectId) {
         stack_obj = o;
         temp[0] = p.attr[3];
         temp[1] = stack_obj.attr[1];
@@ -985,22 +1094,38 @@ object "Pr I4 Tail" {
     mod inherit_calls {
         use super::*;
 
-        fn object(main: &str, inherit_body: &str) -> String {
+        /// `hooks` are members of the object's `impl Object for` block.
+        fn object(hooks: &str, inherit_body: &str) -> String {
             format!(
-                r#"object "Pr I4 Inherit" {{
-    guid: 0x7F40_0266;
-    state n: i16;
-    {main}
+                r#"struct PrI4Inherit {{
+    n: i16,
+}}
+
+impl Default for PrI4Inherit {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for PrI4Inherit {{
+    const NAME: &str = "Pr I4 Inherit";
+    const GUID: u32 = 0x7F40_0266;
+    {hooks}
+}}
+
+impl PrI4Inherit {{
     #[bhav(id = 4200, args = 1, locals = 1)]
-    fn open_door(&mut self, sim: Sim, event: i16) -> bool {{ self.n = event; return true; }}
+    fn open_door(&mut self, sim: &mut Sim, event: i16) -> bool {{ self.n = event; return true; }}
     #[bhav(id = 4201)]
-    fn plain(&mut self, sim: Sim) {{ self.n = 3; }}
-    #[bhav(id = 4202, context = inherit, locals = 1)]
-    fn sing() {{ {inherit_body} }}
-    #[bhav(id = 4203, context = inherit)]
-    fn sing_outer() {{ sing(); }}
+    fn plain(&mut self, sim: &mut Sim) {{ self.n = 3; }}
+    #[bhav(id = 4202, locals = 1)]
+    fn sing(me: &mut Actor) {{ {inherit_body} }}
+    #[bhav(id = 4203)]
+    fn sing_outer(me: &mut Actor) {{ sing(me); }}
     #[bhav(id = 4204)]
-    fn from_sim(&mut self, sim: Sim) {{ sing_outer(); }}
+    fn from_sim(&mut self, sim: &mut Sim) {{ sing_outer(sim); }}
 }}
 "#
             )
@@ -1033,35 +1158,26 @@ object "Pr I4 Tail" {
             expect_err(
                 "inherit_stack.antics",
                 &object("", "plain(stack_obj);"),
-                "tree 'plain' expects 'me' (the inherit tree's runner) as its first argument",
+                "tree 'plain' expects 'me' (the runner its caller passes) as its first argument",
             );
         }
 
         #[test]
         fn object_trees_may_not_call_them() {
             for (name, main) in [
-                (
-                    "init_direct",
-                    "impl Object { fn init(&mut self) { sing(); } }",
-                ),
-                (
-                    "init_through",
-                    "impl Object { fn init(&mut self) { sing_outer(); } }",
-                ),
+                ("init_direct", "fn init(&mut self) { sing(me); }"),
+                ("init_through", "fn init(&mut self) { sing_outer(me); }"),
             ] {
                 expect_err(
                     name,
                     &object(main, "plain(me);"),
-                    "is 'context = inherit' but runs a Sim tree on its runner",
+                    "takes 'me' but runs a Sim tree on its runner",
                 );
             }
             // An inherit tree that names no Sim tree stays callable from anywhere.
             expand(
                 "init_free.antics",
-                &object(
-                    "impl Object { fn init(&mut self) { sing_outer(); } }",
-                    "temp[0] = 1;",
-                ),
+                &object("fn init(&mut self) { sing_outer(me); }", "temp[0] = 1;"),
             );
         }
     }
@@ -1071,7 +1187,8 @@ object "Pr I4 Tail" {
 
         #[test]
         fn pure_helpers_read_stable_cells_in_place() {
-            let t = t_air(
+            let t = t_air_in(
+                ", world: &World",
                 "zero_copy.antics",
                 "use std::math::*;",
                 "",
@@ -1116,9 +1233,15 @@ object "Pr I4 Tail" {
         use super::*;
 
         fn layout(raw: &str) -> String {
+            // A raw call of a tree the file does not declare may reach every context.
+            let ctx = if raw.contains("call ") {
+                ", lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert"
+            } else {
+                ""
+            };
             let air = expand(
                 "raw_layout.antics",
-                &sim_tree("", "", &format!("let unused = 5; {raw}")),
+                &sim_tree_in(ctx, "", "", &format!("let unused = 5; {raw}")),
             );
             tree(&air, "t").to_owned()
         }
@@ -1128,7 +1251,7 @@ object "Pr I4 Tail" {
         #[test]
         fn a_lowering_shaped_raw_block_leaves_the_tree_to_the_optimizer() {
             let canon = |t: &str| t.split_whitespace().collect::<String>();
-            let extra = "    #[bhav(id = 4200)] fn p(&mut self, sim: Sim) -> bool { return true; }";
+            let extra = "    #[bhav(id = 4200)] fn p(&mut self, sim: &mut Sim) -> bool {\n        return true;\n    }";
             for (raw, structured) in [
                 (
                     "raw { if !call 4200(temps) { // a comment\n return error; } }",
@@ -1173,8 +1296,13 @@ object "Pr I4 Tail" {
         use super::*;
 
         fn object(members: &str) -> String {
+            object_with_hooks("", members)
+        }
+
+        /// [`object`] with `hooks` in its `impl Object for` block.
+        fn object_with_hooks(hooks: &str, members: &str) -> String {
             format!(
-                "object \"Pr I4 R1\" {{\n    guid: 0x7F40_0263;\n    state n: i16;\n{members}\n}}\n"
+                "struct PrI4R1 {{\n    n: i16,\n}}\n\nimpl Default for PrI4R1 {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrI4R1 {{\n    const NAME: &str = \"Pr I4 R1\";\n    const GUID: u32 = 0x7F40_0263;\n{hooks}}}\n\nimpl PrI4R1 {{\n{members}\n}}\n"
             )
         }
 
@@ -1208,7 +1336,7 @@ object "Pr I4 Tail" {
         fn raw_cursor_stores_reach_the_exit() {
             let t = t_of(
                 "raw_exit.antics",
-                "    #[bhav] fn t(&mut self, sim: Sim) { raw { find_best_object(4); stack_obj := 0; } }",
+                "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        raw { find_best_object(4); stack_obj := 0; }\n    }",
             );
             assert!(t.contains("stack_obj := 0;"), "{t}");
         }
@@ -1219,8 +1347,7 @@ object "Pr I4 Tail" {
         fn raw_cursor_writes_are_saved_around_moves() {
             let t = t_of(
                 "raw_cursor.antics",
-                "    #[bhav] fn t(&mut self, sim: Sim, o: ObjectId, p: ObjectId) {\n        \
-                 raw { stack_obj := param[0]; }\n        temp[0] = p.attr[3];\n    }",
+                "    #[bhav] fn t(&mut self, sim: &mut Sim, o: ObjectId, p: ObjectId) {\n        raw { stack_obj := param[0]; }\n        temp[0] = p.attr[3];\n    }",
             );
             expect_seq(
                 "raw_cursor",
@@ -1235,10 +1362,7 @@ object "Pr I4 Tail" {
             );
             let t = t_of(
                 "raw_cursor_loop.antics",
-                "    #[bhav] fn t(&mut self, sim: Sim, o: ObjectId, p: ObjectId) {\n        \
-                 while temp[1] < 3 {\n            temp[0] = p.attr[3];\n            \
-                 temp[2] = stack_obj.attr[1];\n            \
-                 raw { stack_obj := param[0]; }\n            temp[1] += 1;\n        }\n    }",
+                "    #[bhav] fn t(&mut self, sim: &mut Sim, o: ObjectId, p: ObjectId) {\n        while temp[1] < 3 {\n            temp[0] = p.attr[3];\n            temp[2] = stack_obj.attr[1];\n            raw { stack_obj := param[0]; }\n            temp[1] += 1;\n        }\n    }",
             );
             // The second iteration's `stack_obj.attr[1]` reads the raw block's cursor.
             assert!(t.contains("let __pre_stack_obj"), "{t}");
@@ -1252,7 +1376,7 @@ object "Pr I4 Tail" {
         fn bounds_and_runner_decide_in_place_arithmetic() {
             let t = t_of(
                 "arith_bounds.antics",
-                "    #[bhav] fn t(&mut self, sim: Sim) { stack_obj = temp[0]; self.n = 1 + self.attr[100]; }",
+                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        stack_obj = temp[0];\n        self.n = 1 + self.attr[100];\n    }",
             );
             expect_seq(
                 "arith_bounds",
@@ -1261,9 +1385,9 @@ object "Pr I4 Tail" {
             );
             let air = expand(
                 "arith_inherit.antics",
-                &object(
-                    "    #[bhav] #[context(inherit)] fn t() { temp[2] = 1 + me.motive.hunger; }\n    \
-                     impl Object { fn run(&mut self) { t(); } }",
+                &object_with_hooks(
+                    "    fn run(&mut self) { t(me); }\n",
+                    "    #[bhav] fn t(me: &mut Actor) { temp[2] = 1 + me.motive.hunger; }",
                 ),
             );
             let t = tree(&air, "t");
@@ -1274,23 +1398,18 @@ object "Pr I4 Tail" {
         /// Object), so neither may call an inherit tree that runs a Sim tree.
         #[test]
         fn functionals_cannot_reach_sim_only_inherit_trees() {
-            let msg =
-                "so it can only be called from interactions, Sim trees, or other inherit trees";
+            let msg = "so it can only be called from interactions, Sim trees, or other trees that take 'me'";
             expect_err(
                 "inherit_functional.antics",
                 &object(
-                    "    #[bhav] fn s(&mut self, sim: Sim) { temp[0] = sim.fame; }\n    \
-                     #[bhav] #[context(inherit)] fn g() { s(me); }\n    \
-                     functional cook { run(&mut self, sim) { g(); } }",
+                    "    #[bhav] fn s(&mut self, sim: &mut Sim) {\n        temp[0] = sim.fame;\n    }\n\n    #[bhav] fn g(me: &mut Actor) {\n        s(me);\n    }\n\n    #[functional(cook)]\n    fn cook(&mut self, sim: &mut Sim) {\n        g(sim);\n    }",
                 ),
                 msg,
             );
             expect_err(
                 "inherit_guard.antics",
                 &object(
-                    "    #[bhav] fn s(&mut self, sim: Sim) -> bool { sim.fame > 0 }\n    \
-                     #[bhav] #[context(inherit)] fn g() -> bool { s(me) }\n    \
-                     functional cook { score: 50, guard(&self, sim) => g(), run(&mut self, sim) {} }",
+                    "    #[bhav] fn s(&mut self, sim: &mut Sim) -> bool {\n        sim.fame > 0\n    }\n\n    #[bhav] fn g(me: &mut Actor) -> bool {\n        s(me)\n    }\n\n    #[functional(cook, score = 50, guard = Self::can_cook)]\n    fn cook(&mut self, sim: &mut Sim) {}\n\n    fn can_cook(&self, sim: &mut Sim) -> bool {\n        g(sim)\n    }",
                 ),
                 msg,
             );
@@ -1301,10 +1420,9 @@ object "Pr I4 Tail" {
         fn discarded_calls_add_no_inherit_facts() {
             expand(
                 "inherit_dead.antics",
-                &object(
-                    "    #[bhav] fn s(&mut self, sim: Sim) { temp[0] = sim.fame; }\n    \
-                     #[bhav] #[context(inherit)] fn g() { if false { s(me); } }\n    \
-                     impl Object { fn run(&mut self) { g(); } }",
+                &object_with_hooks(
+                    "    fn run(&mut self) { g(me); }\n",
+                    "    #[bhav] fn s(&mut self, sim: &mut Sim) { temp[0] = sim.fame; }\n    #[bhav] fn g(me: &mut Actor) { if false { s(me); } }",
                 ),
             );
         }
@@ -1325,7 +1443,7 @@ object "Pr I4 Tail" {
         fn temp_indexed_destinations_are_staged() {
             let t = t_of(
                 "dynamic_alias.antics",
-                "    #[bhav] fn t(&mut self, sim: Sim) { temp[1] = 81; sim.person[temp[1]] = 1 + sim.fame; }",
+                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        temp[1] = 81;\n        sim.person[temp[1]] = 1 + sim.fame;\n    }",
             );
             assert!(t.contains("scope(30, 1) := __arith_0;"), "{t}");
         }
@@ -1336,7 +1454,7 @@ object "Pr I4 Tail" {
         fn job_staging_copies_cells_indexed_by_temp_0() {
             let t = t_of(
                 "job_scope30.antics",
-                "    #[bhav] fn t(&mut self, sim: Sim) { temp[0] = 5; temp[1] = job_data(3, sim.person[temp[0]], 1); }",
+                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        temp[0] = 5;\n        temp[1] = job_data(3, sim.person[temp[0]], 1);\n    }",
             );
             expect_seq(
                 "job_scope30",
@@ -1350,8 +1468,7 @@ object "Pr I4 Tail" {
             expect_err(
                 "make_enum.antics",
                 &object(
-                    "    enum Look { Old = 3 }\n    #[bhav] fn t(&mut self, sim: Sim) {\n        \
-                     let i: Look = Look::Old;\n        make_new_character(i, i, i);\n    }",
+                    "    enum Look { Old = 3 }\n    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        let i: Look = Look::Old;\n        make_new_character(i, i, i);\n    }",
                 ),
                 "make_new_character skin must name an i16 local",
             );
@@ -1363,7 +1480,14 @@ object "Pr I4 Tail" {
         use super::*;
 
         fn object(members: &str) -> String {
-            format!("object \"Pr I4 R2\" {{\n    guid: 0x7F40_0264;\n{members}\n}}\n")
+            object_with_fields("", members)
+        }
+
+        /// [`object`] whose struct declares `fields`.
+        fn object_with_fields(fields: &str, members: &str) -> String {
+            format!(
+                "#[derive(Default)]\nstruct PrI4R2 {{{fields}}}\n\nimpl Object for PrI4R2 {{\n    const NAME: &str = \"Pr I4 R2\";\n    const GUID: u32 = 0x7F40_0264;\n}}\n\nimpl PrI4R2 {{\n{members}\n}}\n"
+            )
         }
 
         fn air_of(name: &str, members: &str, label: &str) -> String {
@@ -1375,9 +1499,9 @@ object "Pr I4 Tail" {
         fn functional_person_reads_may_fault() {
             let t = air_of(
                 "functional_fault.antics",
-                "    fn ignore(x: i16) -> i16 { 7 }\n    functional cook {\n        score: 50,\n        \
-                 run(&mut self, sim) {\n            temp[0] = 1 + sim.age;\n            \
-                 temp[1] = ignore(sim.age);\n        }\n    }",
+                "    fn ignore(x: i16) -> i16 { 7 }\n    #[functional(cook, score = 50)]\n    \
+                 fn cook(&mut self, sim: &mut Sim) {\n        temp[0] = 1 + sim.age;\n        \
+                 temp[1] = ignore(sim.age);\n    }",
                 "Functional_Cook",
             );
             assert!(!t.contains("temp[0] := 1;"), "{t}");
@@ -1388,12 +1512,11 @@ object "Pr I4 Tail" {
         /// read.
         #[test]
         fn cursor_arguments_are_read_eagerly() {
-            let t = air_of(
-                "cursor_arg.antics",
-                "    state n: i16;\n    fn ignore(x: i16) -> i16 { 7 }\n    \
-                 #[bhav] fn t(&mut self, sim: Sim) { temp[1] = ignore(self.n); }",
-                "t",
+            let src = object_with_fields(
+                "\n    n: i16,\n",
+                "    fn ignore(x: i16) -> i16 { 7 }\n    #[bhav] fn t(&mut self, sim: &mut Sim) { temp[1] = ignore(self.n); }",
             );
+            let t = tree(&expand("cursor_arg.antics", &src), "t").to_owned();
             assert!(t.contains("= stack.attr[0];"), "{t}");
         }
 
@@ -1406,7 +1529,7 @@ object "Pr I4 Tail" {
             let t = air_of(
                 "borrow.antics",
                 &format!(
-                    "{helper}\n    #[bhav] fn t(&mut self, sim: Sim) {{ overwrite(&mut self.sprite_flags[temp[0]]); }}"
+                    "{helper}\n    #[bhav] fn t(&mut self, sim: &mut Sim) {{ overwrite(&mut self.sprite_flags[temp[0]]); }}"
                 ),
                 "t",
             );
@@ -1418,18 +1541,18 @@ object "Pr I4 Tail" {
                 (
                     "borrow_person",
                     format!(
-                        "{helper}\n    #[bhav] fn t(&mut self, sim: Sim) {{ overwrite(&mut sim.person[temp[0]]); }}"
+                        "{helper}\n    #[bhav] fn t(&mut self, sim: &mut Sim) {{ overwrite(&mut sim.person[temp[0]]); }}"
                     ),
                 ),
                 (
                     "borrow_stack_person",
                     format!(
-                        "{helper}\n    #[bhav] fn t(&mut self, sim: Sim) {{ overwrite(&mut stack_obj.person[temp[1]]); }}"
+                        "{helper}\n    #[bhav] fn t(&mut self, sim: &mut Sim) {{ overwrite(&mut stack_obj.person[temp[1]]); }}"
                     ),
                 ),
                 (
                     "inc_lt_person",
-                    "    #[bhav] fn t(&mut self, sim: Sim) { if inc_lt(&mut sim.person[temp[1]], 12) { temp[2] = 1; } }"
+                    "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        if inc_lt(&mut sim.person[temp[1]], 12) {\n            temp[2] = 1;\n        }\n    }"
                         .to_owned(),
                 ),
             ] {
@@ -1457,8 +1580,7 @@ object "Pr I4 Tail" {
                 (
                     "animate",
                     format!(
-                        "    #[bhav] fn t(&mut self, sim: Sim, p: ObjectId, o: ObjectId) {{\n        \
-                         Anim::new(8).events(2).play_events(|event| {{ {body} }});\n    }}"
+                        "    #[bhav] fn t(&mut self, sim: &mut Sim, p: ObjectId, o: ObjectId) {{\n        for event in Anim::new(8).events(2).event_param() {{ {body} }}\n    }}"
                     ),
                 ),
                 (
@@ -1493,7 +1615,7 @@ object "Pr I4 Tail" {
         fn make_new_character_moves_the_cursor() {
             let t = air_of(
                 "make_cursor.antics",
-                "    #[bhav] fn t(&mut self, p: ObjectId) {\n        let skin = 0;\n        let age = 0;\n        \
+                "    #[bhav] fn t(&mut self, lot: &mut Lot, p: ObjectId) {\n        let skin = 0;\n        let age = 0;\n        \
                  let sex = 0;\n        \
                  if make_new_character(skin, age, sex) {\n            \
                  temp[0] = p.attr[0];\n            temp[1] = stack_obj.neighbor.age;\n        }\n    }",
@@ -1508,21 +1630,21 @@ object "Pr I4 Tail" {
         use super::*;
 
         fn object(members: &str) -> String {
-            format!("object \"Pr I4 R3\" {{\n    guid: 0x7F40_0265;\n{members}\n}}\n")
+            format!(
+                "#[derive(Default)]\nstruct PrI4R3 {{}}\n\nimpl Object for PrI4R3 {{\n    const NAME: &str = \"Pr I4 R3\";\n    const GUID: u32 = 0x7F40_0265;\n}}\n\nimpl PrI4R3 {{\n{members}\n}}\n"
+            )
         }
 
         /// A Sim tree that reaches a Sim-only inherit tree passes the restriction to its
         /// callers: a functional may not call it.
         #[test]
         fn sim_trees_pass_on_the_inherit_restriction() {
-            let members = "    #[bhav] fn needs_sim(&mut self, sim: Sim) -> bool { sim.fame > 0 }\n    \
-                 #[bhav] #[context(inherit)] fn inherited() -> bool { needs_sim(me) }\n    \
-                 #[bhav] fn bridge(&mut self, sim: Sim) -> bool { inherited() }\n";
+            let members = "    #[bhav] fn needs_sim(&mut self, sim: &mut Sim) -> bool {\n        sim.fame > 0\n    }\n\n    #[bhav] fn inherited(me: &mut Actor) -> bool {\n        needs_sim(me)\n    }\n\n    #[bhav] fn bridge(&mut self, sim: &mut Sim) -> bool {\n        inherited(sim)\n    }\n";
             // A functional may not call a Sim tree at all (v2.3): its runner may be an object.
             expect_err(
                 "bridge_functional.antics",
                 &object(&format!(
-                    "{members}    functional cook {{ run(&mut self, sim) {{ self.bridge(sim); }} }}"
+                    "{members}    #[functional(cook)]\n    fn cook(&mut self, sim: &mut Sim) {{ self.bridge(sim); }}"
                 )),
                 "a functional's action or guard may run on an object",
             );
@@ -1530,7 +1652,7 @@ object "Pr I4 Tail" {
             expand(
                 "bridge_interaction.antics",
                 &object(&format!(
-                    "{members}    interaction \"Go\" {{ run(&mut self, sim) {{ self.bridge(sim); }} }}"
+                    "{members}    #[interaction(\"Go\")]\n    fn go(&mut self, sim: &mut Sim) {{ self.bridge(sim); }}"
                 )),
             );
         }

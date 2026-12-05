@@ -16,8 +16,16 @@ fn expect_lines(name: &str, air: &str, lines: &[&str]) {
     }
 }
 
-/// A synthetic object with `uses` before it and one Sim tree `t` running `body`.
+/// A synthetic object with `uses` before it and one Sim tree `t` running `body`. `t` declares
+/// the world when `body` names it: to change, where it names a `global[N]` cell.
 fn sim_tree(uses: &str, body: &str) -> String {
+    let world = if body.contains("global[") {
+        ", world: &mut World"
+    } else if body.contains("world.") {
+        ", world: &World"
+    } else {
+        ""
+    };
     let is_bool = body.contains("return ");
     let ret = if is_bool { " -> bool" } else { "" };
     let tail = if is_bool
@@ -30,10 +38,18 @@ fn sim_tree(uses: &str, body: &str) -> String {
     };
     format!(
         r#"{uses}
-object "Typed Std" {{
-    guid: 0x7F40_0250;
-    state n: i16;
-    #[bhav] fn t(&mut self, sim: Sim){ret} {{ {body}{tail} }}
+#[derive(Default)]
+struct TypedStd {{
+    n: i16,
+}}
+
+impl Object for TypedStd {{
+    const NAME: &str = "Typed Std";
+    const GUID: u32 = 0x7F40_0250;
+}}
+
+impl TypedStd {{
+    #[bhav] fn t(&mut self, sim: &mut Sim{world}){ret} {{ {body}{tail} }}
 }}
 "#
     )
@@ -120,7 +136,7 @@ fn height_and_placement_stay_prelude_types() {
     assert_eq!(bare, globbed);
     expect_err_named(
         "redeclare.antics",
-        "bitflags Height { A = 1 }\nobject \"P\" { guid: 0x7F40_0250; }\n",
+        "#[bitflags]\nenum Height {\n    A = 1\n}\n\n#[derive(Default)]\nstruct P {}\n\nimpl Object for P {\n    const NAME: &str = \"P\";\n    const GUID: u32 = 0x7F40_0250;\n}\n",
         "Height",
     );
 }
@@ -143,13 +159,39 @@ fn a_match_on_an_engine_enum_needs_a_wildcard() {
     let air = expand("wildcard.antics", &arms("_"));
     expect_lines("wildcard", &air, &["if stack.data[1] == 0 {", "} else {"]);
     // A user enum stays closed: every variant covers the match.
-    let user = r#"enum Two { A = 0, B = 1 }
-object "P" {
-    guid: 0x7F40_0250;
-    state n: i16;
-    #[bhav] fn t(&mut self, sim: Sim) {
+    let user = r#"enum Two {
+    A = 0,
+    B = 1
+}
+
+struct P {
+    n: i16,
+}
+
+impl Default for P {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for P {
+    const NAME: &str = "P";
+    const GUID: u32 = 0x7F40_0250;
+}
+
+impl P {
+    #[bhav] fn t(&mut self, sim: &mut Sim) {
         let e: Two = Two::A;
-        match e { Two::A => { self.n = 1; } Two::B => { self.n = 2; } }
+        match e {
+            Two::A => {
+                self.n = 1;
+            }
+            Two::B => {
+                self.n = 2;
+            }
+        }
     }
 }
 "#;
@@ -222,11 +264,30 @@ fn engine_field_types_are_enforced() {
     // A state of the same name wins over the engine word.
     let air = expand(
         "state_wins.antics",
-        r#"object "P" {
-    guid: 0x7F40_0250;
-    state value: i16;
-    state container: i16;
-    #[bhav] fn t(&mut self, sim: Sim) { self.value = 3; self.container = 4; }
+        r#"struct P {
+    value: i16,
+    container: i16,
+}
+
+impl Default for P {
+    fn default() -> Self {
+        Self {
+            value: 0,
+            container: 0,
+        }
+    }
+}
+
+impl Object for P {
+    const NAME: &str = "P";
+    const GUID: u32 = 0x7F40_0250;
+}
+
+impl P {
+    #[bhav] fn t(&mut self, sim: &mut Sim) {
+        self.value = 3;
+        self.container = 4;
+    }
 }
 "#,
     );
@@ -293,12 +354,25 @@ fn an_i16_word_takes_a_typed_single_flag() {
     // A user bitflags type stays strict: no raw bit numbers.
     expect_err_named(
         "user_strict.antics",
-        r#"bitflags Mine { A = 1, B = 2 }
-object "P" {
-    guid: 0x7F40_0250;
-    state n: i16;
-    state m: Mine;
-    #[bhav] fn t(&mut self, sim: Sim) { self.m.set_bit(2); }
+        r#"#[bitflags]
+enum Mine {
+    A = 1,
+    B = 2
+}
+
+#[derive(Default)]
+struct P {
+    n: i16,
+    m: Mine,
+}
+
+impl Object for P {
+    const NAME: &str = "P";
+    const GUID: u32 = 0x7F40_0250;
+}
+
+impl P {
+    #[bhav] fn t(&mut self, sim: &mut Sim) { self.m.set_bit(2); }
 }
 "#,
         "requires a single flag constant",
@@ -355,9 +429,17 @@ fn named_words_build_the_same_nodes_as_their_numbers() {
     assert_eq!(named, numbered);
     let lifecycle = |body: &str| {
         format!(
-            r#"object "P" {{
-    guid: 0x7F40_0250;
-    state n: i16;
+            r#"#[derive(Default)]
+struct P {{
+    n: i16,
+}}
+
+impl Object for P {{
+    const NAME: &str = "P";
+    const GUID: u32 = 0x7F40_0250;
+}}
+
+impl P {{
     #[bhav] fn t(&mut self) {{ {body} }}
 }}
 "#
@@ -415,7 +497,8 @@ fn flag_operations_never_take_a_mask_as_a_bit() {
         &sim_tree("", "let f = Height::from_raw(8); self.flags.clear_bit(f);"),
         "takes a single flag constant or an i16 bit number",
     );
-    let two = "bitflags First { One = 5 }\nbitflags Second { Two = 5 }";
+    let two =
+        "#[bitflags]\nenum First {\n    One = 5\n}\n\n#[bitflags]\nenum Second {\n    Two = 5\n}\n";
     expect_err_named(
         "mixed_set.antics",
         &sim_tree(two, "temp[0].set_bit(First::One | Second::Two);"),
@@ -445,7 +528,7 @@ fn from_raw_keeps_user_enums_closed() {
     expand(
         "user_flags.antics",
         &sim_tree(
-            "bitflags Mine { A = 1 }",
+            "#[bitflags]\nenum Mine {\n    A = 1\n}\n",
             "let m = Mine::from_raw(self.n); self.n = m as i16;",
         ),
     );
@@ -504,15 +587,46 @@ fn engine_enum_parameters_get_no_verifier_domain() {
     std::fs::write(
         &source,
         r#"use std::engine::Direction;
-enum Closed { A = 0, B = 1 }
-object "Domains" {
-    guid: 0x7F40_0250;
-    state n: i16;
-    #[bhav] fn open(&mut self, sim: Sim, d: Direction) {
-        match d { Direction::North => { self.n = 1; } _ => {} }
+
+enum Closed {
+    A = 0,
+    B = 1
+}
+
+struct Domains {
+    n: i16,
+}
+
+impl Default for Domains {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
     }
-    #[bhav] fn closed(&mut self, sim: Sim, c: Closed) {
-        match c { Closed::A => { self.n = 1; } Closed::B => {} }
+}
+
+impl Object for Domains {
+    const NAME: &str = "Domains";
+    const GUID: u32 = 0x7F40_0250;
+}
+
+impl Domains {
+    #[bhav] fn open(&mut self, sim: &mut Sim, d: Direction) {
+        match d {
+            Direction::North => {
+                self.n = 1;
+            }
+            _ => {}
+        }
+    }
+
+    #[bhav] fn closed(&mut self, sim: &mut Sim, c: Closed) {
+        match c {
+            Closed::A => {
+                self.n = 1;
+            }
+            Closed::B => {}
+        }
     }
 }
 "#,
@@ -633,17 +747,34 @@ fn constant_casts_follow_the_value_rules() {
         "'Direction::from_raw' expects an i16, found 'RefreshMode'",
     );
     let source = r#"use std::engine::Direction;
-object "Typed Std" {
-    guid: 0x7F40_0250;
-    state n: i16;
-    const enabled: bool = true;
-    #[bhav] fn t(&mut self, sim: Sim) {
+
+struct TypedStd {
+    n: i16,
+}
+
+impl Default for TypedStd {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for TypedStd {
+    const NAME: &str = "Typed Std";
+    const GUID: u32 = 0x7F40_0250;
+}
+
+impl TypedStd {
+    const ENABLED: bool = true;
+
+    #[bhav] fn t(&mut self, sim: &mut Sim) {
         refresh(Direction::from_raw(Direction::NorthEast) as i16, 0);
         drop_onto(Direction::from_raw(-32768) as i16, 2);
         temp[0] = (!false) as i16;
         refresh((!false) as i16, 0);
-        temp[1] = enabled as i16;
-        refresh(enabled as i16, 0);
+        temp[1] = ENABLED as i16;
+        refresh(ENABLED as i16, 0);
         self.n = (temp[0] + temp[1]) as i16;
     }
 }

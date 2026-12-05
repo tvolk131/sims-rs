@@ -9,7 +9,7 @@ pub(in crate::v2::lower) const ANIM_EVENT_SCRATCH: &str = "__anim_events";
 /// The test of the step loop `for binding in chain { .. }` is: `!chain.step(&mut binding)`, or
 /// `!chain.step()` for `for _ in chain`.
 pub(crate) fn anim_step_cond(chain: &V2Expr, binding: &str, span: Span) -> V2Expr {
-    let args = if binding == "_" {
+    let args = if binding == "_" || chain_has_modifier(chain, "event_param") {
         Vec::new()
     } else {
         vec![CallArg {
@@ -30,6 +30,16 @@ pub(crate) fn anim_step_cond(chain: &V2Expr, binding: &str, span: Span) -> V2Exp
             type_args: Vec::new(),
             args,
         }),
+    }
+}
+
+/// Whether the animation chain `Anim::new(a).m(b)..` has the modifier `.name(..)`.
+pub(crate) fn chain_has_modifier(chain: &V2Expr, name: &str) -> bool {
+    match chain {
+        V2Expr::MethodCall {
+            receiver, method, ..
+        } => method == name || chain_has_modifier(receiver, name),
+        _ => false,
     }
 }
 
@@ -113,6 +123,36 @@ impl<'a> TreeLowerer<'a> {
                 "an animation's events are 'for event in Anim::new(clip)[.table(t)][.flags(f)][.events(n)] { .. }': the loop steps it",
             ));
         }
+        // `.event_param()`: the events go to the tree's first argument word, which `binding`
+        // names (read-only) inside the loop; no local is declared for it.
+        if parts.modifiers.iter().any(|(m, ..)| *m == "event_param") {
+            if let Some(label) = label {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "a loop over '.event_param()' events takes no label ('{label}): its events are its handler's"
+                    ),
+                ));
+            }
+            if let Some(&(m, _, _, mspan)) = parts
+                .modifiers
+                .iter()
+                .find(|(m, ..)| matches!(*m, "ignore_events" | "event_local"))
+            {
+                return Err(Error::at(
+                    mspan,
+                    format!("'.{m}()' and '.event_param()' both say where the events go: keep one"),
+                ));
+            }
+            if binding != "_" && self.stmts_write_ident_unshadowed(body, binding)? {
+                return Err(Error::at(
+                    span,
+                    format!("the animation event '{binding}' is read-only"),
+                ));
+            }
+            let event = (binding != "_").then_some(binding);
+            return self.lower_anim_play_loop(&parts, None, event, body);
+        }
         if binding == "_"
             && !parts
                 .modifiers
@@ -121,7 +161,7 @@ impl<'a> TreeLowerer<'a> {
         {
             return Err(Error::at(
                 chain.span(),
-                "'for _ in Anim::..' needs '.ignore_events()' (or '.event_local(slot)'): an animation stepped with no event local stores its events in the tree's first argument word",
+                "'for _ in Anim::..' needs '.ignore_events()', '.event_local(slot)', or '.event_param()' (the events go to the tree's first argument word)",
             ));
         }
         if binding != "_" {
@@ -193,6 +233,7 @@ impl<'a> TreeLowerer<'a> {
         let mut events_arg: Option<&CallArg> = None;
         let mut event_local_arg: Option<&CallArg> = None;
         let mut ignore_events: Option<Span> = None;
+        let mut event_param: Option<Span> = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
             reject_type_args(targs, mspan, &format!("Anim::{m}()"))?;
             match m {
@@ -226,15 +267,29 @@ impl<'a> TreeLowerer<'a> {
                         return Err(Error::at(mspan, "Anim: '.ignore_events()' is given twice"));
                     }
                 }
+                "event_param" => {
+                    expect_arity(args, 0, mspan, "Anim::event_param()")?;
+                    if event_param.replace(mspan).is_some() {
+                        return Err(Error::at(mspan, "Anim: '.event_param()' is given twice"));
+                    }
+                }
                 other => {
                     return Err(Error::at(
                         mspan,
                         format!(
-                            "unknown Anim modifier '.{other}()' (expected '.table()', '.flags()', '.events()', '.event_local()', or '.ignore_events()')"
+                            "unknown Anim modifier '.{other}()' (expected '.table()', '.flags()', '.events()', '.event_local()', '.event_param()', or '.ignore_events()')"
                         ),
                     ));
                 }
             }
+        }
+        if let Some(span) = event_param
+            && (out_arg.is_some() || event_local_arg.is_some() || ignore_events.is_some())
+        {
+            return Err(Error::at(
+                span,
+                "Anim: '.event_param()' sends the events to the tree's first argument word: it takes no '&mut var' output, '.event_local()' or '.ignore_events()'",
+            ));
         }
         let table = match table_arg {
             Some(a) => self.eval_builtin_int(&a.value, "Anim table", 0, 255)?,
@@ -336,7 +391,7 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<()> {
         self.note_loop_raw_cursor(None, body);
         if let Some(name) = event
-            && self.stmts_write_ident(body, name)?
+            && self.stmts_write_ident_unshadowed(body, name)?
         {
             return Err(Error::at(
                 chain.terminal_span,

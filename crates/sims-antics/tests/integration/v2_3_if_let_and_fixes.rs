@@ -35,8 +35,13 @@ fn lines(v: &[&str]) -> Vec<String> {
 const HALVE: &str = "#[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {\n        if x < 2 { return None; }\n        Some(x / 2)\n    }";
 
 /// A synthetic object: `items` as object members, then one object-context tree `t` running
-/// `body` (no Sim, so no entry save of the stack object).
+/// `body` (no Sim, so no entry save of the stack object; the lot when `body` reads it).
 fn obj(uses: &str, items: &str, body: &str) -> String {
+    let lot = if body.contains("lot.") || body.contains("find_best_object(") {
+        ", lot: &Lot"
+    } else {
+        ""
+    };
     let is_bool = body.contains("return ");
     let ret = if is_bool { " -> bool" } else { "" };
     let tail = if is_bool
@@ -49,11 +54,19 @@ fn obj(uses: &str, items: &str, body: &str) -> String {
     };
     format!(
         r#"{uses}
-object "V2.3 Step One" {{
-    guid: 0x7F40_02C0;
-    state n: i16;
+#[derive(Default)]
+struct V23StepOne {{
+    n: i16,
+}}
+
+impl Object for V23StepOne {{
+    const NAME: &str = "V2.3 Step One";
+    const GUID: u32 = 0x7F40_02C0;
+}}
+
+impl V23StepOne {{
     {items}
-    #[bhav] fn t(&mut self){ret} {{ {body}{tail} }}
+    #[bhav] fn t(&mut self{lot}){ret} {{ {body}{tail} }}
 }}
 "#
     )
@@ -159,13 +172,45 @@ mod if_let {
     fn values_and_tails() {
         // A tail `if let` is the value of a helper or a `-> bool` tree.
         let src = format!(
-            r#"object "If Let Tails" {{
-    guid: 0x7F40_02C1;
-    state n: i16;
+            r#"struct IfLetTails {{
+    n: i16,
+}}
+
+impl Default for IfLetTails {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for IfLetTails {{
+    const NAME: &str = "If Let Tails";
+    const GUID: u32 = 0x7F40_02C1;
+}}
+
+impl IfLetTails {{
     {HALVE}
-    fn h(&mut self, x: i16) -> i16 {{ if let Some(k) = self.halve(x) {{ k + 1 }} else {{ 0 }} }}
-    #[bhav] fn a(&mut self) -> bool {{ if let Some(k) = self.halve(self.n) {{ k > 2 }} else {{ false }} }}
-    #[bhav] fn b(&mut self) {{ self.n = self.h(self.n); }}
+
+    fn h(&mut self, x: i16) -> i16 {{
+        if let Some(k) = self.halve(x) {{
+            k + 1
+        }} else {{
+            0
+        }}
+    }}
+
+    #[bhav] fn a(&mut self) -> bool {{
+        if let Some(k) = self.halve(self.n) {{
+            k > 2
+        }} else {{
+            false
+        }}
+    }}
+
+    #[bhav] fn b(&mut self) {{
+        self.n = self.h(self.n);
+    }}
 }}
 "#
         );
@@ -325,14 +370,41 @@ mod short_circuit_constant_leaf {
     /// the tree's last result is that constant, not the previous test's.
     #[test]
     fn a_constant_leaf_sets_the_result() {
-        let src = r#"object "Constant Leaf" {
-    guid: 0x7F40_02C2;
-    fn h1() -> bool { return temp[0] == 1 && false; }
-    #[bhav] fn a(&mut self) -> bool { return temp[0] == 1 && false; }
-    #[bhav] fn b(&mut self) -> bool { return temp[0] == 1 || true; }
-    #[bhav] fn e(&mut self) -> bool { return temp[0] == 1 && true; }
-    #[bhav] fn f(&mut self) -> bool { return h1(); }
-    #[bhav] fn n(&mut self) -> bool { if h1() { temp[2] = 1; } return true; }
+        let src = r#"#[derive(Default)]
+struct ConstantLeaf {}
+
+impl Object for ConstantLeaf {
+    const NAME: &str = "Constant Leaf";
+    const GUID: u32 = 0x7F40_02C2;
+}
+
+impl ConstantLeaf {
+    fn h1() -> bool {
+        return temp[0] == 1 && false;
+    }
+
+    #[bhav] fn a(&mut self) -> bool {
+        return temp[0] == 1 && false;
+    }
+
+    #[bhav] fn b(&mut self) -> bool {
+        return temp[0] == 1 || true;
+    }
+
+    #[bhav] fn e(&mut self) -> bool {
+        return temp[0] == 1 && true;
+    }
+
+    #[bhav] fn f(&mut self) -> bool {
+        return h1();
+    }
+
+    #[bhav] fn n(&mut self) -> bool {
+        if h1() {
+            temp[2] = 1;
+        }
+        return true;
+    }
 }
 "#;
         let a = air_named("leaf.antics", src);
@@ -386,22 +458,26 @@ mod short_circuit_constant_leaf {
 mod functional_calls_a_sim_tree {
     use super::*;
 
-    fn object(members: &str) -> String {
-        format!("object \"Functional Sim\" {{\n    guid: 0x7F40_02C3;\n{members}\n}}\n")
+    fn object(fields: &str, members: &str) -> String {
+        format!(
+            "#[derive(Default)]\nstruct FunctionalSim {{{fields}}}\n\nimpl Object for FunctionalSim {{\n    const NAME: &str = \"Functional Sim\";\n    const GUID: u32 = 0x7F40_02C3;\n}}\n\nimpl FunctionalSim {{\n{members}\n}}\n"
+        )
     }
 
     /// `run_functional` and Find Best Object run a functional's action and guard on whichever
     /// object asks, so neither may call a Sim tree.
     #[test]
     fn is_refused() {
-        let sim_tree = "    #[bhav] fn needs_sim(&self, sim: Sim) -> bool { sim.fame > 0 }\n";
+        let sim_tree =
+            "    #[bhav] fn needs_sim(&self, sim: &Sim) -> bool {\n        sim.fame > 0\n    }\n";
         for functional in [
-            "functional cook { run(&mut self, sim) { self.needs_sim(sim); } }",
-            "functional cook { guard(&self, sim) { self.needs_sim(sim) } run(&mut self, sim) { } }",
+            "#[functional(cook)]\n    fn cook(&mut self, sim: &mut Sim) { self.needs_sim(sim); }",
+            "#[functional(cook, guard = Self::can_cook)]\n    fn cook(&mut self, sim: &mut Sim) {}\n    \
+             fn can_cook(&self, sim: &Sim) -> bool { self.needs_sim(sim) }",
         ] {
             expect_err_named(
                 "functional.antics",
-                &object(&format!("{sim_tree}    {functional}")),
+                &object("", &format!("{sim_tree}    {functional}")),
                 "a functional's action or guard may run on an object",
             );
         }
@@ -409,8 +485,9 @@ mod functional_calls_a_sim_tree {
         iff(
             "helper.antics",
             &object(
-                "    state n: i16;\n    fn bump(&mut self) { self.n += 1; }\n    \
-                 functional cook { run(&mut self, sim) { self.bump(); } }",
+                "\n    n: i16,\n",
+                "    fn bump(&mut self) { self.n += 1; }\n    \
+                 #[functional(cook)]\n    fn cook(&mut self, sim: &mut Sim) { self.bump(); }",
             ),
         );
     }
@@ -423,8 +500,15 @@ mod raw_arms_that_end_alike {
     /// merge would otherwise move it after the `if`, changing the layout the raw block wrote.
     #[test]
     fn keep_their_layout() {
-        let src = r#"object "Raw Tails" {
-    guid: 0x7F40_02C4;
+        let src = r#"#[derive(Default)]
+struct RawTails {}
+
+impl Object for RawTails {
+    const NAME: &str = "Raw Tails";
+    const GUID: u32 = 0x7F40_02C4;
+}
+
+impl RawTails {
     #[bhav] fn t(&mut self) {
         temp[3] = 4;
         raw {
@@ -456,8 +540,15 @@ mod review_round_1 {
     /// A raw arm ending in a loop the backend unwraps would end like the other arm after all.
     #[test]
     fn a_raw_arm_ending_in_a_loop_keeps_its_layout() {
-        let src = r#"object "Raw Loop Tail" {
-    guid: 0x7F40_02C5;
+        let src = r#"#[derive(Default)]
+struct RawLoopTail {}
+
+impl Object for RawLoopTail {
+    const NAME: &str = "Raw Loop Tail";
+    const GUID: u32 = 0x7F40_02C5;
+}
+
+impl RawLoopTail {
     #[bhav] fn t(&mut self) {
         raw {
             if temp[0] == 1 {

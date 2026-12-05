@@ -12,14 +12,19 @@ use sims_antics::v2::fmt::is_v2_formatted;
 /// An object holding `items`.
 fn object(items: &str) -> String {
     format!(
-        "object \"Synth Lantern\" {{\n    guid: 0x7E3B_0001;\n    price: 10;\n    state glow: i16 = 0;\n\n{items}}}\n"
+        "struct SynthLantern {{\n    glow: i16,\n}}\n\nimpl Default for SynthLantern {{\n    fn default() -> Self {{\n        Self {{\n            glow: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLantern {{\n    const NAME: &str = \"Synth Lantern\";\n    const GUID: u32 = 0x7E3B_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLantern {{\n{items}}}\n"
     )
 }
 
 /// `act` (tree 4300, `-> bool`) holding `body`, then `extra` members.
 fn act_with(body: &str, extra: &str) -> String {
+    act_in("", body, extra)
+}
+
+/// [`act_with`] whose `act` also declares the contexts `ctx` (`", lot: &mut Lot"`).
+fn act_in(ctx: &str, body: &str, extra: &str) -> String {
     object(&format!(
-        "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n{extra}"
+        "    #[bhav(id = 4300)]\n    fn act(&mut self{ctx}) -> bool {{\n{body}    }}\n{extra}"
     ))
 }
 
@@ -258,16 +263,18 @@ fn the_behavioral_lift_writes_cursor_runs_with_handles() {
 
 #[test]
 fn the_behavioral_lift_names_an_object_a_step_or_spawn_puts_in_the_cursor() {
-    let src = act(
+    let src = act_in(
+        ", lot: &mut Lot",
         "        stack_obj = 0;\n        while SetToNext::guid(0x7E3B_0002).step(&mut stack_obj) {\n            stack_obj.attr[1] = 2;\n            self.glow = stack_obj.attr[3];\n        }\n        if !CreateObject::new(0x7E3B_0003).spawn_into_stack() {\n            return false;\n        }\n        stack_obj.attr[4] = 1;\n        stack_obj.attr[5] = 1;\n        true\n",
+        "",
     );
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains("step(&mut stack_obj) {\n            let obj: Object = stack_obj;\n            obj.attr[1] = 2;\n"),
+        lifted.contains("step(&mut stack_obj) {\n                let obj: Object = stack_obj;\n                obj.attr[1] = 2;\n"),
         "{lifted}"
     );
     assert!(
-        lifted.contains("        let obj: Object = stack_obj;\n        obj.attr[4] = 1;\n        obj.attr[5] = 1;"),
+        lifted.contains("        let obj: Object = unsafe { stack_obj };\n        obj.attr[4] = 1;\n        obj.attr[5] = 1;"),
         "{lifted}"
     );
     assert_same_bytes(&lifted, &src);
@@ -300,19 +307,21 @@ fn callers_with_no_handle_keep_the_callee_on_the_cursor() {
     // so a parameter would spell `stack_obj` at both calls: `peek` names the object it is
     // entered with by a handle of the cursor instead.
     let spawn = "        if !CreateObject::new(0x7E3B_0003).spawn_into_stack() {\n            return false;\n        }\n";
-    let src = act_with(
+    let src = act_in(
+        ", lot: &mut Lot",
         &format!("{spawn}        self.peek(5);\n{spawn}        self.peek(6);\n        true\n"),
         PEEK_RAW,
     );
     let lifted = lift_source(&src, true);
     assert!(!lifted.contains("#[stack_obj]"), "{lifted}");
     assert!(
-        lifted.contains("let obj: Object = stack_obj;\n"),
+        lifted.contains("let obj: Object = unsafe { stack_obj };\n"),
         "{lifted}"
     );
     assert_same_bytes(&lifted, &src);
     // One such call costs what the handle does: the parameter is written.
-    let one = act_with(
+    let one = act_in(
+        ", lot: &mut Lot",
         &format!("{spawn}        self.peek(5);\n        true\n"),
         PEEK_RAW,
     );
@@ -411,11 +420,13 @@ fn an_inline_helper_moving_through_a_handle_or_a_default_is_saved_around() {
         "\n    fn hop(&mut self) {\n        let b: Object = 9;\n        b.attr[1] = 1;\n    }\n",
         "\n    fn hop(&mut self, found: bool = SetToNext::all().step()) {\n        if found {\n            self.glow = 1;\n        }\n    }\n",
     ] {
-        let handles = act_with(
+        let handles = act_in(
+            ", lot: &Lot",
             "        let o: Object = self.id;\n        self.hop();\n        o.attr[0] = 2;\n        true\n",
             helper,
         );
-        let cursor = act_with(
+        let cursor = act_in(
+            ", lot: &Lot",
             "        stack_obj = self.id;\n        let saved = stack_obj;\n        self.hop();\n        stack_obj = saved;\n        stack_obj.attr[0] = 2;\n        true\n",
             helper,
         );
@@ -430,7 +441,7 @@ fn a_sim_tree_passes_the_cursor_only_on_the_cursor() {
     let poke = "    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim, #[stack_obj] o: Object) {\n        o.attr[1] = 1;\n    }\n";
     let act_sim = |body: &str| {
         object(&format!(
-            "{poke}    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) -> bool {{\n{body}    }}\n"
+            "{poke}    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim, lot: &Lot) -> bool {{\n{body}    }}\n"
         ))
     };
     let err = compile_err(&act_sim(
@@ -439,7 +450,7 @@ fn a_sim_tree_passes_the_cursor_only_on_the_cursor() {
     assert!(err.contains("is entered with its caller's cursor"), "{err}");
     let handles = act_sim("        let o: Object = 11;\n        o.poke(sim, o);\n        true\n");
     let cursor = object(&format!(
-        "{}    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) -> bool {{\n        stack_obj = 11;\n        stack_obj.poke(sim);\n        true\n    }}\n",
+        "{}    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim, lot: &Lot) -> bool {{\n        stack_obj = 11;\n        stack_obj.poke(sim);\n        true\n    }}\n",
         "    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim) {\n        stack_obj.attr[1] = 1;\n    }\n"
     ));
     assert_same_bytes(&handles, &cursor);
@@ -500,7 +511,7 @@ fn raw_code_cannot_sit_between_a_save_and_its_restore() {
 fn an_interaction_passes_the_cursor_to_a_sim_tree() {
     let with = |call: &str, poke: &str| {
         object(&format!(
-            "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        true\n    }}\n\n    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim{poke}) {{\n        stack_obj.attr[0] = 1;\n    }}\n\n    interaction \"Synth poke\" {{\n        run(&mut self, sim) {{\n            {call}\n        }}\n    }}\n"
+            "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        true\n    }}\n\n    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim{poke}) {{\n        stack_obj.attr[0] = 1;\n    }}\n\n    #[interaction(\"Synth poke\")]\n    fn synth_poke(&mut self, sim: &mut Sim) {{\n            {call}\n    }}\n"
         ))
     };
     assert_same_bytes(
@@ -527,7 +538,7 @@ fn defaults_and_expression_guards_pass_the_cursor() {
         format!(
             "extern mod ext {{\n    #[id(3000)]\n    fn probe(#[stack_obj] o: Object) -> bool;\n}}\n\nfn test(v: bool = ext::probe({default})) -> bool {{\n    v\n}}\n\n{}",
             object(&format!(
-                "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        test()\n    }}\n\n    interaction \"Synth probe\" {{\n        guard(&self, sim) => ext::probe({guard}),\n        run(&mut self, sim) {{}}\n    }}\n"
+                "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        test()\n    }}\n\n    #[interaction(\"Synth probe\", guard = Self::can_synth_probe)]\n    fn synth_probe(&mut self, sim: &mut Sim) {{}}\n\n    fn can_synth_probe(&self, sim: &mut Sim) -> bool {{\n        ext::probe({guard})\n    }}\n"
             ))
         )
     };
@@ -543,7 +554,7 @@ fn defaults_and_expression_guards_pass_the_cursor() {
 fn a_template_calls_its_objects_cursor_trees() {
     let file = |call: &str| {
         format!(
-            "template T {{\n    #[bhav(id = 4300)]\n    fn from_template(&mut self) {{\n        let o: Object = 11;\n        {call}\n    }}\n}}\n\nobject \"Synth Lantern\" from T {{\n    guid: 0x7E3B_0001;\n\n    #[bhav(id = 4301)]\n    fn apply(&mut self, #[stack_obj] o: Object) {{\n        o.attr[0] = 1;\n    }}\n}}\n"
+            "trait T: Object {{\n    #[bhav(id = 4300)]\n    fn from_template(&mut self) {{\n        let o: Object = 11;\n        {call}\n    }}\n}}\n\n#[derive(Default)]\nstruct SynthLantern {{}}\n\nimpl Object for SynthLantern {{\n    const NAME: &str = \"Synth Lantern\";\n    const GUID: u32 = 0x7E3B_0001;\n}}\n\nimpl T for SynthLantern {{\n    #[bhav(id = 4301)]\n    fn apply(&mut self, #[stack_obj] o: Object) {{\n        o.attr[0] = 1;\n    }}\n}}\n"
         )
     };
     compile_bytes(&file("self.apply(o);"));

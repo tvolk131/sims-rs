@@ -175,7 +175,7 @@ fn wildcard_rules_resolve_the_enum_through_imports() {
     // elsewhere in the set must not make the `_` arm look redundant.
     let user = obj("    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        match self.mode {\n            Mode::Off => { self.level = 1; }\n            Mode::Low => { self.level = 2; }\n            _ => { self.level = 3; }\n        }\n    }")
         .replace(
-            "enum Mode { Off, Low, High }\n",
+            "enum Mode {\n    Off,\n    Low,\n    High\n}\n\n",
             "use crate::shared::wide::Wider as Mode;\n",
         );
     // A pack on disk: the import resolves to `shared/wide.antics`, which is not among the

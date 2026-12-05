@@ -51,9 +51,15 @@ mod guard_and_nested_if_collapse {
 
     #[test]
     fn or_break_continue_and_labelled_break_compile_to_exact_same_bytes_as_separate_guards() {
-        let separate = r#"
-object "V2.10 Separate Loop Guards" {
-    guid: 0x7E00_0301;
+        let separate = r#"#[derive(Default)]
+struct V210SeparateLoopGuards {}
+
+impl Object for V210SeparateLoopGuards {
+    const NAME: &str = "V2.10 Separate Loop Guards";
+    const GUID: u32 = 0x7E00_0301;
+}
+
+impl V210SeparateLoopGuards {
     #[bhav(id = 4300, label = "LoopBreak", locals = 0)]
     fn loop_break(&mut self) -> bool {
         loop {
@@ -92,9 +98,15 @@ object "V2.10 Separate Loop Guards" {
     }
 }
 "#;
-        let combined = r#"
-object "V2.10 Separate Loop Guards" {
-    guid: 0x7E00_0301;
+        let combined = r#"#[derive(Default)]
+struct V210SeparateLoopGuards {}
+
+impl Object for V210SeparateLoopGuards {
+    const NAME: &str = "V2.10 Separate Loop Guards";
+    const GUID: u32 = 0x7E00_0301;
+}
+
+impl V210SeparateLoopGuards {
     #[bhav(id = 4300, label = "LoopBreak", locals = 0)]
     fn loop_break(&mut self) -> bool {
         loop {
@@ -133,9 +145,15 @@ object "V2.10 Separate Loop Guards" {
 
     #[test]
     fn lifter_collapses_diverging_guard_chains_and_nested_ifs_byte_identically() {
-        let src = r#"
-object "V2.10 Lift Collapse" {
-    guid: 0x7E00_0302;
+        let src = r#"#[derive(Default)]
+struct V210LiftCollapse {}
+
+impl Object for V210LiftCollapse {
+    const NAME: &str = "V2.10 Lift Collapse";
+    const GUID: u32 = 0x7E00_0302;
+}
+
+impl V210LiftCollapse {
     #[bhav(id = 4300, label = "GuardChain", locals = 0)]
     fn guard_chain(&mut self) -> bool {
         if temp[0] == 1 {
@@ -222,9 +240,15 @@ object "V2.10 Lift Collapse" {
 
     #[test]
     fn lint_flags_collapsible_guard_chain_and_respects_boundaries() {
-        let positive = r#"
-object "V2.10 Lint Guards Positive" {
-    guid: 0x7E00_0303;
+        let positive = r#"#[derive(Default)]
+struct V210LintGuardsPositive {}
+
+impl Object for V210LintGuardsPositive {
+    const NAME: &str = "V2.10 Lint Guards Positive";
+    const GUID: u32 = 0x7E00_0303;
+}
+
+impl V210LintGuardsPositive {
     #[bhav(id = 4300)]
     fn f(&mut self) -> bool {
         if temp[0] == 1 {
@@ -256,9 +280,15 @@ object "V2.10 Lint Guards Positive" {
             "expected 1 finding for the 3-guard return chain and 1 for the 2-guard break chain: {diags:#?}"
         );
 
-        let negative = r#"
-object "V2.10 Lint Guards Negative" {
-    guid: 0x7E00_0304;
+        let negative = r#"#[derive(Default)]
+struct V210LintGuardsNegative {}
+
+impl Object for V210LintGuardsNegative {
+    const NAME: &str = "V2.10 Lint Guards Negative";
+    const GUID: u32 = 0x7E00_0304;
+}
+
+impl V210LintGuardsNegative {
     #[bhav(id = 4300)]
     fn f(&mut self) -> bool {
         // Separated by comment: must not fire.
@@ -306,9 +336,15 @@ object "V2.10 Lint Guards Negative" {
 
     #[test]
     fn lint_flags_collapsible_if_once_per_nest_and_respects_boundaries() {
-        let positive = r#"
-object "V2.10 Lint Nested Positive" {
-    guid: 0x7E00_0305;
+        let positive = r#"#[derive(Default)]
+struct V210LintNestedPositive {}
+
+impl Object for V210LintNestedPositive {
+    const NAME: &str = "V2.10 Lint Nested Positive";
+    const GUID: u32 = 0x7E00_0305;
+}
+
+impl V210LintNestedPositive {
     #[bhav(id = 4300)]
     fn f(&mut self) -> bool {
         if temp[0] == 1 {
@@ -332,9 +368,15 @@ object "V2.10 Lint Nested Positive" {
             "4-deep nested if should emit exactly 1 collapsible_if diagnostic: {diags:#?}"
         );
 
-        let negative = r#"
-object "V2.10 Lint Nested Negative" {
-    guid: 0x7E00_0306;
+        let negative = r#"#[derive(Default)]
+struct V210LintNestedNegative {}
+
+impl Object for V210LintNestedNegative {
+    const NAME: &str = "V2.10 Lint Nested Negative";
+    const GUID: u32 = 0x7E00_0306;
+}
+
+impl V210LintNestedNegative {
     #[bhav(id = 4300)]
     fn f(&mut self) -> bool {
         // Intervening comment: must not fire.
@@ -392,10 +434,15 @@ object "V2.10 Lint Nested Negative" {
         // `.air` condition and returns `Ok(None)`. Fallback lowering must re-lower `some_test()`
         // without triggering a spurious duplicate-declaration error in a tree that formats
         // `$Local:0`.
-        let src = r#"
-object "V2.10 Transactional Short Circuit" {
-    guid: 0x7E00_0307;
+        let src = r#"#[derive(Default)]
+struct V210TransactionalShortCircuit {}
 
+impl Object for V210TransactionalShortCircuit {
+    const NAME: &str = "V2.10 Transactional Short Circuit";
+    const GUID: u32 = 0x7E00_0307;
+}
+
+impl V210TransactionalShortCircuit {
     fn some_test() -> bool {
         let local_val: i16 = temp[0];
         return local_val == 1;
@@ -441,11 +488,17 @@ object "V2.10 Transactional Short Circuit" {
     fn lint_skips_collapses_that_would_add_locals_or_change_bytes() {
         // 1. Pinned `locals = 1` inside `repeat 4 cancel_on_abort`: merging the two `break`
         //    guards would require `__cond` (2 locals) and fail compilation.
-        let cancel_src = r#"
-object "V2.10 Cancel Loop Pinned" {
-    guid: 0x7E00_0308;
+        let cancel_src = r#"#[derive(Default)]
+struct V210CancelLoopPinned {}
+
+impl Object for V210CancelLoopPinned {
+    const NAME: &str = "V2.10 Cancel Loop Pinned";
+    const GUID: u32 = 0x7E00_0308;
+}
+
+impl V210CancelLoopPinned {
     #[bhav(id = 4300, label = "CancelGuards", locals = 1)]
-    fn cancel_guards(&mut self, sim: Sim) -> bool {
+    fn cancel_guards(&mut self, sim: &mut Sim) -> bool {
         for _ in 0..4 cancel_on_abort {
             if temp[0] == 1 {
                 break;
@@ -468,15 +521,22 @@ object "V2.10 Cancel Loop Pinned" {
         );
 
         // 2. Nested `if` with `run_functional`: merging would allocate `__cond`.
-        let functional_nested = r#"
-object "V2.10 Functional Nested" {
-    guid: 0x7E00_0309;
-    #[id(4300)]
-    functional prep(&mut self) {
+        let functional_nested = r#"#[derive(Default)]
+struct V210FunctionalNested {}
+
+impl Object for V210FunctionalNested {
+    const NAME: &str = "V2.10 Functional Nested";
+    const GUID: u32 = 0x7E00_0309;
+}
+
+impl V210FunctionalNested {
+    #[functional(prep, id = 4300)]
+    fn prep(&mut self) {
         return true;
     }
+
     #[bhav(id = 4301, label = "RunNested")]
-    fn run_nested(&mut self, sim: Sim) -> bool {
+    fn run_nested(&mut self, sim: &mut Sim) -> bool {
         if stack_obj.run_functional(prep) {
             if temp[1] == 2 {
                 temp[2] = 1;
@@ -496,15 +556,22 @@ object "V2.10 Functional Nested" {
 
         // 3. Separate `run_functional` return guards (and their strict lift) must not trigger
         //    `collapsible_guard_chain` because `run_functional` forces `__cond`.
-        let functional_guards = r#"
-object "V2.10 Functional Guards" {
-    guid: 0x7E00_030A;
-    #[id(4300)]
-    functional prep(&mut self) {
+        let functional_guards = r#"#[derive(Default)]
+struct V210FunctionalGuards {}
+
+impl Object for V210FunctionalGuards {
+    const NAME: &str = "V2.10 Functional Guards";
+    const GUID: u32 = 0x7E00_030A;
+}
+
+impl V210FunctionalGuards {
+    #[functional(prep, id = 4300)]
+    fn prep(&mut self) {
         return true;
     }
+
     #[bhav(id = 4301, label = "RunGuards")]
-    fn run_guards(&mut self, sim: Sim) -> bool {
+    fn run_guards(&mut self, sim: &mut Sim) -> bool {
         if stack_obj.run_functional(prep) {
             return true;
         }
@@ -541,20 +608,24 @@ object "V2.10 Functional Guards" {
         use sims_vm::{DEFINITION_WORDS, Interpreter, Library, Program, Status, Stream};
         use std::collections::BTreeMap;
 
-        let src = r#"
-object "V2.10 Last Result VM" {
-    guid: 0x7E00_030B;
+        let src = r#"#[derive(Default)]
+struct V210LastResultVM {}
 
-    interaction "RunFound" {
-        run(&mut self, sim) {
-            temp[7] = 1;
-            sleep(1);
-            return true;
-        }
+impl Object for V210LastResultVM {
+    const NAME: &str = "V2.10 Last Result VM";
+    const GUID: u32 = 0x7E00_030B;
+}
+
+impl V210LastResultVM {
+    #[interaction("RunFound")]
+    fn runfound(&mut self, sim: &mut Sim) {
+        temp[7] = 1;
+        sleep(1);
+        return true;
     }
 
     #[bhav(id = 4300, label = "BreakBeforeFoundAction")]
-    fn break_before_found_action(&mut self, sim: Sim) -> bool {
+    fn break_before_found_action(&mut self, sim: &mut Sim) -> bool {
         while temp[5] == 0 {
             if !(temp[0] == 1) || temp[1] == 2 {
                 break;
@@ -566,7 +637,7 @@ object "V2.10 Last Result VM" {
     }
 
     #[bhav(id = 4301, label = "BreakOverwritten", locals = 0)]
-    fn break_overwritten(&mut self, sim: Sim) -> bool {
+    fn break_overwritten(&mut self, sim: &mut Sim) -> bool {
         while temp[5] == 0 {
             if !(temp[0] == 1) || temp[1] == 2 {
                 break;
@@ -578,7 +649,7 @@ object "V2.10 Last Result VM" {
     }
 
     #[bhav(id = 4302, label = "BreakNonNegated", locals = 0)]
-    fn break_non_negated(&mut self, sim: Sim) -> bool {
+    fn break_non_negated(&mut self, sim: &mut Sim) -> bool {
         while temp[5] == 0 {
             if temp[0] == 1 || temp[1] == 2 {
                 break;
@@ -844,25 +915,29 @@ object "V2.10 Last Result VM" {
         //    - Tree 4301: `if helper(sim) && temp[6] == 9 { ... } temp[6] = 2;` where `helper` is
         //      an inline TailCondition helper whose prefix loop breaks via a negated `||` before
         //      `return observe(sim)` (must NOT inherit the caller's `temp[6] = 2` continuation!).
-        let vm_src = r#"
-object "V2.10 Round 2 VM" {
-    guid: 0x7E00_030C;
+        let vm_src = r#"#[derive(Default)]
+struct V210Round2VM {}
 
-    interaction "RunFound" {
-        run(&mut self, sim) {
-            temp[7] = 1;
-            sleep(1);
-            return true;
-        }
+impl Object for V210Round2VM {
+    const NAME: &str = "V2.10 Round 2 VM";
+    const GUID: u32 = 0x7E00_030C;
+}
+
+impl V210Round2VM {
+    #[interaction("RunFound")]
+    fn runfound(&mut self, sim: &mut Sim) {
+        temp[7] = 1;
+        sleep(1);
+        return true;
     }
 
     #[bhav(id = 4310, label = "Observe")]
-    fn observe(&mut self, sim: Sim) -> bool {
+    fn observe(&mut self, sim: &mut Sim) -> bool {
         gosub_found_action();
         return true;
     }
 
-    fn helper(&mut self, sim: Sim) -> bool {
+    fn helper(&mut self, sim: &mut Sim) -> bool {
         while temp[5] == 0 {
             if !(temp[0] == 1) || temp[1] == 2 {
                 break;
@@ -873,7 +948,7 @@ object "V2.10 Round 2 VM" {
     }
 
     #[bhav(id = 4300, label = "LeadingCallLeaf")]
-    fn leading_call_leaf(&mut self, sim: Sim) -> bool {
+    fn leading_call_leaf(&mut self, sim: &mut Sim) -> bool {
         while !(temp[5] == 1) {
             if self.observe(sim) || temp[1] == 2 {
                 break;
@@ -884,7 +959,7 @@ object "V2.10 Round 2 VM" {
     }
 
     #[bhav(id = 4301, label = "TailConditionHelper")]
-    fn tail_condition_helper(&mut self, sim: Sim) -> bool {
+    fn tail_condition_helper(&mut self, sim: &mut Sim) -> bool {
         if self.helper(sim) && temp[6] == 9 {
             temp[4] = 1;
         }
@@ -895,7 +970,7 @@ object "V2.10 Round 2 VM" {
     // 3 (Medium #1): Potentially faulting operands (`stack_obj.attr[200]`) and copy-forwarded
     //    `let` before `global[3]` must NOT use the direct `||` loop-jump path.
     #[bhav(id = 4302, label = "FaultingLeaf")]
-    fn faulting_leaf(&mut self, sim: Sim) -> bool {
+    fn faulting_leaf(&mut self, sim: &mut Sim) -> bool {
         while temp[5] == 0 {
             if temp[0] == 1 || stack_obj.attr[200] == 2 {
                 break;
@@ -907,7 +982,7 @@ object "V2.10 Round 2 VM" {
     }
 
     #[bhav(id = 4303, label = "FaultingContinuation")]
-    fn faulting_continuation(&mut self, sim: Sim) -> bool {
+    fn faulting_continuation(&mut self, sim: &mut Sim) -> bool {
         while temp[5] == 0 {
             if !(temp[0] == 1) || temp[1] == 2 {
                 break;
@@ -1171,9 +1246,15 @@ object "V2.10 Round 2 VM" {
         );
 
         // 4 (Low #1): Rejected outer `if true` must NOT hide valid inner `collapsible_if`.
-        let outer_true_src = r#"
-object "V2.10 Rejected Outer If" {
-    guid: 0x7E00_030D;
+        let outer_true_src = r#"#[derive(Default)]
+struct V210RejectedOuterIf {}
+
+impl Object for V210RejectedOuterIf {
+    const NAME: &str = "V2.10 Rejected Outer If";
+    const GUID: u32 = 0x7E00_030D;
+}
+
+impl V210RejectedOuterIf {
     #[bhav(id = 4300)]
     fn f(&mut self) -> bool {
         if true {
@@ -1197,17 +1278,23 @@ object "V2.10 Rejected Outer If" {
             "rejected outer `if true` must still report exactly 1 inner collapsible_if: {diags:#?}"
         );
         assert_eq!(
-            ci[0].line, 7,
-            "collapsible_if must point at `if temp[0] == 1` (line 7), not `if true` (line 6): {ci:#?}"
+            ci[0].line, 13,
+            "collapsible_if must point at `if temp[0] == 1` (line 13), not `if true` (line 12): {ci:#?}"
         );
 
         // 5 (Low #2): Committed transactional trial must rebase `stmt_marks` so context-dependent
         //    diagnostics point at the `if` condition line, not the inner `break` line.
-        let inherit_span_src = r#"
-object "V2.10 Rebased Stmt Marks" {
-    guid: 0x7E00_030E;
-    #[bhav(id = 4300, context = inherit)]
-    fn f() -> bool {
+        let inherit_span_src = r#"#[derive(Default)]
+struct V210RebasedStmtMarks {}
+
+impl Object for V210RebasedStmtMarks {
+    const NAME: &str = "V2.10 Rebased Stmt Marks";
+    const GUID: u32 = 0x7E00_030E;
+}
+
+impl V210RebasedStmtMarks {
+    #[bhav(id = 4300)]
+    fn f(me: &mut Actor) -> bool {
         temp[2] = 1;
         while temp[3] == 0 {
             if temp[0] == 1 || self.attr[0] == 2 {
@@ -1229,8 +1316,8 @@ object "V2.10 Rebased Stmt Marks" {
         );
         let span = err.span.expect("diagnostic must carry a source span");
         assert_eq!(
-            span.line, 8,
-            "rebased stmt_marks must report line 8 (`if temp[0] == 1 || self.attr[0] == 2`), not line 9 (`break;`): {err:?}"
+            span.line, 14,
+            "rebased stmt_marks must report line 14 (`if temp[0] == 1 || self.attr[0] == 2`), not line 15 (`break;`): {err:?}"
         );
     }
 }
@@ -1253,9 +1340,15 @@ mod behavioral_negation_flip {
         //   (making the tree `Equivalent`, not `Identical`).
         // Include an unreachable dead node in `raw` so the original IFF has an extra dead node
         // that behavioral mode drops cleanly, giving `TreeCheck::Equivalent` (not `Identical`).
-        let src = r#"
-object "V2.10 Flip Negations" {
-    guid: 0x7E00_0310;
+        let src = r#"#[derive(Default)]
+struct V210FlipNegations {}
+
+impl Object for V210FlipNegations {
+    const NAME: &str = "V2.10 Flip Negations";
+    const GUID: u32 = 0x7E00_0310;
+}
+
+impl V210FlipNegations {
     #[bhav(id = 4300, label = "MixedFlips", locals = 1)]
     fn mixed_flips(&mut self) -> bool {
         raw {
@@ -1338,19 +1431,21 @@ object "V2.10 Flip Negations" {
         // label gap (`TreeCheck::Inconclusive`) even though `verify/live.rs` formally proves its
         // BHAV code `Equivalent`. Its provably-equivalent negation must still flip in behavioral
         // mode without changing the reported verdict.
-        let src = r#"
-object "V2.10 Settled Gap Flip" {
-    guid: 0x7E00_0311;
-    impl Object {
-        #[id(4097)]
-        fn run(&mut self) -> bool {
-            let mut x: i16 = 0;
-            if !(temp[0] > 3) {
-                x = 1;
-            }
-            temp[1] = x;
-            return true;
+        let src = r#"#[derive(Default)]
+struct V210SettledGapFlip {}
+
+impl Object for V210SettledGapFlip {
+    const NAME: &str = "V2.10 Settled Gap Flip";
+    const GUID: u32 = 0x7E00_0311;
+
+    #[id(4097)]
+    fn run(&mut self) -> bool {
+        let mut x: i16 = 0;
+        if !(temp[0] > 3) {
+            x = 1;
         }
+        temp[1] = x;
+        return true;
     }
 }
 "#;
@@ -1406,9 +1501,15 @@ object "V2.10 Settled Gap Flip" {
 
     #[test]
     fn behavioral_keeps_identical_tree_identical_without_downgrading_via_flip() {
-        let src = r#"
-object "V2.10 Keep Identical" {
-    guid: 0x7E00_0312;
+        let src = r#"#[derive(Default)]
+struct V210KeepIdentical {}
+
+impl Object for V210KeepIdentical {
+    const NAME: &str = "V2.10 Keep Identical";
+    const GUID: u32 = 0x7E00_0312;
+}
+
+impl V210KeepIdentical {
     #[bhav(id = 4300, label = "ExactTree", locals = 0)]
     fn exact_tree(&mut self) -> bool {
         if !(temp[0] > 3) {
@@ -1439,11 +1540,17 @@ mod verified_engine_words {
 
     #[test]
     fn route_side_bitflags_and_named_person_words_compile_byte_identically_to_raw_indices() {
-        let raw_src = r#"
-object "V2.10 Person Words" {
-    guid: 0x7E00_0320;
+        let raw_src = r#"#[derive(Default)]
+struct V210PersonWords {}
+
+impl Object for V210PersonWords {
+    const NAME: &str = "V2.10 Person Words";
+    const GUID: u32 = 0x7E00_0320;
+}
+
+impl V210PersonWords {
     #[bhav(id = 4300, label = "CheckWords", locals = 0)]
-    fn check_words(&mut self, sim: Sim) -> bool {
+    fn check_words(&mut self, sim: &mut Sim) -> bool {
         if sim.person[37] == 1 {
             temp[0] = 1;
         }
@@ -1489,13 +1596,19 @@ object "V2.10 Person Words" {
     }
 }
 "#;
-        let named_src = r#"
-use std::flags::RouteSide;
+        let named_src = r#"use std::flags::RouteSide;
 
-object "V2.10 Person Words" {
-    guid: 0x7E00_0320;
+#[derive(Default)]
+struct V210PersonWords {}
+
+impl Object for V210PersonWords {
+    const NAME: &str = "V2.10 Person Words";
+    const GUID: u32 = 0x7E00_0320;
+}
+
+impl V210PersonWords {
     #[bhav(id = 4300, label = "CheckWords", locals = 0)]
-    fn check_words(&mut self, sim: Sim) -> bool {
+    fn check_words(&mut self, sim: &mut Sim) -> bool {
         if sim.route_side == RouteSide::Front {
             temp[0] = 1;
         }
@@ -1571,11 +1684,17 @@ object "V2.10 Person Words" {
 
     #[test]
     fn lifter_spells_person37_with_route_side_and_new_person_words_cleanly() {
-        let raw_src = r#"
-object "V2.10 Lift RouteSide" {
-    guid: 0x7E00_0321;
+        let raw_src = r#"#[derive(Default)]
+struct V210LiftRouteSide {}
+
+impl Object for V210LiftRouteSide {
+    const NAME: &str = "V2.10 Lift RouteSide";
+    const GUID: u32 = 0x7E00_0321;
+}
+
+impl V210LiftRouteSide {
     #[bhav(id = 4300, label = "RouteSideCheck", locals = 0)]
-    fn route_side_check(&mut self, sim: Sim) -> bool {
+    fn route_side_check(&mut self, sim: &mut Sim) -> bool {
         if sim.person[37] == 16 {
             sim.person[73] = 0;
         }
@@ -1636,11 +1755,17 @@ object "V2.10 Lift RouteSide" {
 
     #[test]
     fn stack_obj_me_and_neighbor_person_words_compile_byte_identically() {
-        let raw_src = r#"
-object "V2.10 Handle And Neighbor Words" {
-    guid: 0x7E00_0322;
+        let raw_src = r#"#[derive(Default)]
+struct V210HandleAndNeighborWords {}
+
+impl Object for V210HandleAndNeighborWords {
+    const NAME: &str = "V2.10 Handle And Neighbor Words";
+    const GUID: u32 = 0x7E00_0322;
+}
+
+impl V210HandleAndNeighborWords {
     #[bhav(id = 4300, label = "HandleWords", locals = 0)]
-    fn handle_words(&mut self, sim: Sim) -> bool {
+    fn handle_words(&mut self, sim: &mut Sim) -> bool {
         if me.person[37] == 4 {
             me.person[68] = 0;
         }
@@ -1656,13 +1781,19 @@ object "V2.10 Handle And Neighbor Words" {
     }
 }
 "#;
-        let named_src = r#"
-use std::flags::RouteSide;
+        let named_src = r#"use std::flags::RouteSide;
 
-object "V2.10 Handle And Neighbor Words" {
-    guid: 0x7E00_0322;
+#[derive(Default)]
+struct V210HandleAndNeighborWords {}
+
+impl Object for V210HandleAndNeighborWords {
+    const NAME: &str = "V2.10 Handle And Neighbor Words";
+    const GUID: u32 = 0x7E00_0322;
+}
+
+impl V210HandleAndNeighborWords {
     #[bhav(id = 4300, label = "HandleWords", locals = 0)]
-    fn handle_words(&mut self, sim: Sim) -> bool {
+    fn handle_words(&mut self, sim: &mut Sim) -> bool {
         if me.route_side == RouteSide::Right {
             me.no_room = 0;
         }

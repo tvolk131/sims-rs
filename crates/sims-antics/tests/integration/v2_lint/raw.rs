@@ -127,13 +127,13 @@ fn a_sim_tree_reading_param_in_raw_without_frame_args_is_flagged() {
     // declared parameters: fine.
     none(
         &obj(
-            "    #[bhav(label = \"Probe\", args = 1)] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
+            "    #[bhav(label = \"Probe\", args = 1)] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
         ),
         "missing_sim_frame_args",
     );
     none(
         &obj(
-            "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
+            "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
         ),
         "missing_sim_frame_args",
     );
@@ -353,7 +353,10 @@ fn odd_raw_text_does_not_crash_the_linter() {
 
 #[test]
 fn used_underscored_raw_and_shared_declarations_are_fine() {
-    let source = obj("    #[slot(6)] state slot_state: i16;\n    \
+    // `slot_state` is the object's attribute 6.
+    let source = obj_fields(
+        "    _pad_3: [i16; 3],\n    slot_state: i16,\n",
+        "    \
          #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
          fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
@@ -366,8 +369,8 @@ fn used_underscored_raw_and_shared_declarations_are_fine() {
         LintInput {
             name: "a.antics".to_owned(),
             source: tree("").replace(
-                "state mode: Mode;",
-                "state mode: Mode;\n    state spare_state: i16;",
+                "    level: i16,\n}",
+                "    level: i16,\n    spare_state: i16,\n}",
             ),
             ..LintInput::default()
         },

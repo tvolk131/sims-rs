@@ -225,7 +225,14 @@ mod cache_tests {
 
     #[test]
     fn zero_temp_cache_reuses_parse_across_unchanged_passes_and_rebuilds_on_change() {
-        let src = r#"object "Widget" {
+        let src = r#"#[derive(Default)]
+struct Widget {}
+
+impl Object for Widget {
+    const NAME: &str = "Widget";
+}
+
+impl Widget {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn act(&mut self) {
         temp[0] = 5;

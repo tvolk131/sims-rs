@@ -462,7 +462,163 @@ pub(super) fn scratch_param_fixes(text: &str) -> Vec<crate::v2::lint::LintFix> {
     out
 }
 
+/// Each function's `#[param(k)] let [mut] name: i16;` bindings undone, one group per function:
+/// the binding's line goes and the function's uses of `name` read the word by number again
+/// (`param[k]`, a slot `to(name)` as `to_param(k)`), for [`Model::unbind_param_words`].
+pub(super) fn param_binding_groups(text: &str) -> Vec<Vec<Rewrite>> {
+    let Ok(tokens) = crate::v2::lexer::tokenize(text) else {
+        return Vec::new();
+    };
+    let Some(close) = matching_braces(&tokens) else {
+        return Vec::new();
+    };
+    let offsets = TokenOffsets::new(text);
+    let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
+    let ident = |k: usize, w: &str| matches!(kind(k), Some(K::Ident(s)) if s == w);
+    let mut out = Vec::new();
+    for i in 0..tokens.len() {
+        if !(ident(i, "fn") && matches!(kind(i + 1), Some(K::Ident(_)))) {
+            continue;
+        }
+        let Some(body) = (i + 2..tokens.len())
+            .find(|&k| matches!(tokens[k].kind, K::LBrace | K::Semicolon | K::Eof))
+            .filter(|&k| tokens[k].kind == K::LBrace)
+        else {
+            continue;
+        };
+        let end = close[&body];
+        // `#` `[` is one token: `#[param(k)] let [mut] name: i16;`.
+        let mut names: BTreeMap<String, i64> = BTreeMap::new();
+        let mut group = Vec::new();
+        let mut ok = true;
+        for j in body + 1..end {
+            if kind(j) != Some(&K::HashBracket) || !ident(j + 1, "param") {
+                continue;
+            }
+            let (Some(K::LParen), Some(K::Int(n)), Some(K::RParen), Some(K::RBracket)) =
+                (kind(j + 2), kind(j + 3), kind(j + 4), kind(j + 5))
+            else {
+                ok = false;
+                break;
+            };
+            let at = if ident(j + 7, "mut") { j + 8 } else { j + 7 };
+            let (true, Some(K::Ident(name)), Some(K::Colon), Some(K::Ident(_)), Some(K::Semicolon)) = (
+                ident(j + 6, "let"),
+                kind(at),
+                kind(at + 1),
+                kind(at + 2),
+                kind(at + 3),
+            ) else {
+                ok = false;
+                break;
+            };
+            let (Some(a), Some(b)) = (
+                offsets.of(&tokens[j]),
+                tokens.get(at + 3).and_then(|t| token_end(&offsets, t)),
+            ) else {
+                ok = false;
+                break;
+            };
+            // The binding's whole line, where it is alone on it.
+            let line_start = text[..a].rfind('\n').map_or(0, |k| k + 1);
+            let line_end = text[b..].find('\n').map_or(text.len(), |k| b + k + 1);
+            if !text[line_start..a].trim().is_empty() || !text[b..line_end].trim().is_empty() {
+                ok = false;
+                break;
+            }
+            if names.insert(name.clone(), *n).is_some() {
+                ok = false;
+                break;
+            }
+            group.push(Rewrite {
+                range: line_start..line_end,
+                text: String::new(),
+            });
+        }
+        if !ok || names.is_empty() {
+            continue;
+        }
+        for j in body + 1..end {
+            let Some(K::Ident(w)) = kind(j) else {
+                continue;
+            };
+            let Some(&n) = names.get(w) else {
+                continue;
+            };
+            if matches!(kind(j - 1), Some(K::Dot | K::ColonColon)) {
+                continue;
+            }
+            // The binding itself, removed with its line.
+            if ident(j - 1, "let") || (ident(j - 1, "mut") && ident(j - 2, "let")) {
+                if kind(j - 2) == Some(&K::RBracket) || kind(j - 3) == Some(&K::RBracket) {
+                    continue;
+                }
+                // Another `let` of the name shadows the binding: leave the function alone.
+                ok = false;
+                break;
+            }
+            let (Some(a), Some(b)) = (offsets.of(&tokens[j]), token_end(&offsets, &tokens[j]))
+            else {
+                ok = false;
+                break;
+            };
+            // A slot `to(name)` reads the word as `to_param(k)`.
+            if ident(j - 2, "to")
+                && kind(j - 1) == Some(&K::LParen)
+                && kind(j + 1) == Some(&K::RParen)
+                && let (Some(ta), Some(tb)) = (
+                    offsets.of(&tokens[j - 2]),
+                    token_end(&offsets, &tokens[j + 1]),
+                )
+            {
+                group.push(Rewrite {
+                    range: ta..tb,
+                    text: format!("to_param({n})"),
+                });
+                continue;
+            }
+            group.push(Rewrite {
+                range: a..b,
+                text: format!("param[{n}]"),
+            });
+        }
+        if ok {
+            out.push(group);
+        }
+    }
+    out
+}
+
 impl Model {
+    /// The final `text` with each function's remaining `#[param(k)] let` bindings undone
+    /// ([`param_binding_groups`]): a tree whose argument words the positional parameters do
+    /// not name ([`Self::positional_params`]) reads them by number, which the quarantine then
+    /// puts inside `unsafe { }`. Each function's kept where the file builds the same bytes.
+    pub(super) fn unbind_param_words(&self, text: String, iff_bytes: &[u8]) -> String {
+        if !text.contains("#[param(") {
+            return text;
+        }
+        let groups = param_binding_groups(&text);
+        if groups.is_empty() {
+            return text;
+        }
+        let base = text;
+        let ok = |g: &[Vec<Rewrite>]| self.same_bytes(&apply_groups(&base, g), iff_bytes);
+        let kept = keep_joint(&groups, &ok, PARAM_NAME_BUILDS);
+        apply_groups(&base, &kept)
+    }
+
+    /// Whether `text` builds `iff_bytes` where an argument word named by number must sit
+    /// inside `unsafe { }` (a full build: the incremental base accepts ambient words).
+    pub(super) fn builds_without_ambient_params(&self, text: &str, iff_bytes: &[u8]) -> bool {
+        if !crate::v2::take_trial_build() {
+            return false;
+        }
+        let _strict = crate::v2::AmbientParamsGuard::set(false);
+        self.compile_full_unchecked(text)
+            .is_ok_and(|r| r.iff_bytes == iff_bytes)
+    }
+
     /// The final `text` with its argument words named ([`param_word_groups`]), each
     /// function's rewrite kept when the file builds the same bytes (all at once, then in
     /// halves). A function whose rewrite does not build the same is left numbered, which the

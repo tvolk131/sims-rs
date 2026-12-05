@@ -4,14 +4,28 @@
 use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
-/// A synthetic object with one routing slot (`front`, routing ordinal 0) around `members`.
+/// A synthetic object with one routing slot (`FRONT`, routing ordinal 0) around `members`.
 fn obj(members: &str) -> String {
     format!(
-        r#"object "Pr H" {{
-    guid: 0x7F40_0250;
-    state n: i16;
+        r#"struct PrH {{
+    n: i16,
+}}
 
-    const front: Slot = Slot {{
+impl Default for PrH {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for PrH {{
+    const NAME: &str = "Pr H";
+    const GUID: u32 = 0x7F40_0250;
+}}
+
+impl PrH {{
+    const FRONT: Slot = Slot {{
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
@@ -19,9 +33,19 @@ fn obj(members: &str) -> String {
         ground: true,
         facing: north,
     }};
+
 {members}
 }}
 "#
+    )
+}
+
+/// [`obj`] with `hooks` (lifecycle hooks) in its `impl Object for PrH` block.
+fn obj_with_hooks(hooks: &str) -> String {
+    obj("").replacen(
+        "    const GUID: u32 = 0x7F40_0250;\n}",
+        &format!("    const GUID: u32 = 0x7F40_0250;\n\n{hooks}}}"),
+        1,
     )
 }
 
@@ -49,7 +73,7 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
     let air = expand(
         "outs.antics",
         &obj(r#"    #[bhav]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         let a: i16;
         let ev: i16;
         random(&mut a, 10);
@@ -58,24 +82,27 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
         while !Anim::new(1).step(&mut ev) {
             sim.attr[1] = ev;
         }
-        route_to(front);
+        route_to(FRONT);
         raw { if random(temp[0], 3) { temp[1] := 2; } }
     }
+
     #[bhav]
-    fn u(&mut self, sim: Sim) {
+    fn u(&mut self, sim: &mut Sim) {
         let a: i16;
         Rel::from_me().get(&mut a);
         stack_obj = sim.container;
         sim.attr[1] = a;
     }
+
     #[bhav]
-    fn v(&mut self, sim: Sim) {
-        let ev: i16;
+    fn v(&mut self, sim: &mut Sim) {
         stack_obj = sim.container;
-        Anim::new(1).events(1).play_events(&mut ev, |e| {
-            if e == 3 { break; }
-        });
-        route_to(front);
+        for ev in Anim::new(1).events(1) {
+            if ev == 3 {
+                break;
+            }
+        }
+        route_to(FRONT);
     }"#),
     );
     for name in ["t", "u", "v"] {
@@ -91,7 +118,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
     let air = expand(
         "unwritten.antics",
         &obj(r#"    #[bhav]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         let a: i16;
         #[slot(2)] let ev: i16;
         random(&mut a, 10);
@@ -100,8 +127,9 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
         while !Anim::new(1).step(&mut ev) {}
         sim.attr[1] = ev;
     }
+
     #[bhav]
-    fn u(&mut self, sim: Sim) {
+    fn u(&mut self, sim: &mut Sim) {
         let a: i16;
         #[slot(2)] let ev: i16;
         random(&mut a, 10);
@@ -110,16 +138,21 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
         if Rel::from_me().try_get(&mut ev) {}
         sim.attr[1] = ev;
     }
+
     #[bhav]
-    fn v(&mut self, sim: Sim) {
+    fn v(&mut self, sim: &mut Sim) {
         let a: i16;
         #[slot(2)] let ev: i16;
         random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
         while true {
-            if Anim::new(1).step(&mut ev) { break; }
-            if self.n == 2 { break; }
+            if Anim::new(1).step(&mut ev) {
+                break;
+            }
+            if self.n == 2 {
+                break;
+            }
         }
         sim.attr[1] = ev;
     }"#),
@@ -141,7 +174,7 @@ fn sim_cells_do_not_clobber_the_stack_object() {
     let air = expand(
         "sim_cells.antics",
         &obj(r#"    #[bhav]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         sim.attr[2] = sim.data[3];
         self.n = 1;
     }"#),
@@ -159,13 +192,13 @@ fn raw_blocks_that_restore_the_stack_object_drop_the_save() {
     let air = expand(
         "raw_restore.antics",
         &obj(r#"    #[bhav]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         raw {
-            local[0] := stack_obj;
-            stack_obj := my.data[2];
-            stack.attr[0] := 1;
-          done:
-            stack_obj := local[0];
+              local[0] := stack_obj;
+              stack_obj := my.data[2];
+              stack.attr[0] := 1;
+            done:
+              stack_obj := local[0];
         }
     }"#),
     );
@@ -212,7 +245,7 @@ fn relationship_value_takes_cells_and_constants() {
     let air = expand(
         "rel.antics",
         &obj(r#"    #[bhav]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         let o = 0;
         Rel::between(stack_obj, o).set(25);
         Rel::from_me().column(1).set(self.n);
@@ -251,7 +284,7 @@ fn relationship_value_takes_cells_and_constants() {
         expect_err_named(
             name,
             &obj(&format!(
-                "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
+                "    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}"
             )),
             needle,
         );
@@ -265,7 +298,7 @@ fn relationship_reads_store_into_their_local() {
     let air = expand(
         "rel_write.antics",
         &obj(r#"    #[bhav]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         let score = 3;
         Rel::from_me().get(&mut score);
         self.n = score;
@@ -312,13 +345,27 @@ fn specialize_inline_builtin_operands() {
     let air = expand(
         "spec_inline.antics",
         &obj(r#"    const CLIP_C = 3;
+
     #[bhav]
-    fn anim(&mut self, sim: Sim) {
+    fn anim(&mut self, sim: &mut Sim) {
         let roll: i16;
         let ev: i16;
         random(&mut roll, 3);
-        Anim::new(match roll { 0 => 1, 1 => 2, _ => CLIP_C }).play(&mut ev);
-        play_sound(if self.n == 1 { 0x0042 } else { 0x0043 }, stack_obj);
+        Anim::new(
+            match roll {
+                0 => 1,
+                1 => 2,
+                _ => CLIP_C
+            }
+        ).play(&mut ev);
+        play_sound(
+            if self.n == 1 {
+                0x0042
+            } else {
+                0x0043
+            },
+            stack_obj
+        );
     }"#),
     );
     let body = tree(&air, "anim");
@@ -451,7 +498,7 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
     }
 "#;
     let named = obj(&format!(
-        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) {{
+        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {{
         raw {{
             my.attr[SLOT] := SLOT;
             expr(my.attr[0] == SLOT) -> true: @done, false: exit;
@@ -469,7 +516,7 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
 "#
     ));
     let literal = obj(&format!(
-        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) {{
+        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {{
         raw {{
             my.attr[3] := 3;
             expr(my.attr[0] == 3) -> true: @done, false: exit;
@@ -554,7 +601,7 @@ fn bhav_locals(name: &str, src: &str, id: u16) -> u16 {
 #[test]
 fn slot_lets_pin_their_word_and_pack_the_rest() {
     let src = obj(r#"    #[bhav]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         #[slot(3)] let ev: i16;
         let a = sim.attr[2];
         let b = sim.attr[3] + a;
@@ -590,8 +637,9 @@ fn slot_lets_share_words_with_raw_and_text() {
         "Count",
         "Left $Local:2",
     ];
+
     #[bhav]
-    fn u(&mut self, sim: Sim) {
+    fn u(&mut self, sim: &mut Sim) {
         #[slot(5)] let pref: i16;
         if sim.attr[0] == 1 {
             pref = sim.data[9];
@@ -604,6 +652,7 @@ fn slot_lets_share_words_with_raw_and_text() {
             temp[1] := __w;
         }
     }
+
     #[bhav]
     fn v(&mut self) {
         #[slot(2)] let left = self.n + 4;
@@ -656,7 +705,7 @@ fn slot_lets_reject_unsound_pins() {
     expect_err_named(
         "slot_push.antics",
         &obj(r#"    #[bhav]
-    fn go_run(&mut self, sim: Sim) {
+    fn go_run(&mut self, sim: &mut Sim) {
         #[slot(1)] let a = 1;
         let o = stack_obj;
         stack_obj = sim;
@@ -712,29 +761,29 @@ fn slot_lets_reuse_across_scopes_and_survive_fmt() {
 
 /// `init`, `main` and the OBJf hooks take `#[frame(...)]` like a standalone tree, so an object
 /// whose main declares four arguments is written as `main { }` (no extra stub tree), and
-/// an argument word below the declared count can be named (`#[param(N)]`).
+/// an argument word below the declared count can be read (`unsafe { param[N] }`: a hook
+/// takes no positional parameters).
 #[test]
 fn lifecycle_blocks_take_frames() {
-    let src = obj(r#"    impl Object {
-        #[id(4100)]
-        #[frame(args = 4, locals = 2)]
-        fn run(&mut self) {
-            #[param(3)] let p3: i16;
-            loop {
-                sleep(10);
-                self.n += p3;
-            }
+    let src = obj_with_hooks(
+        r#"    #[id(4100)]
+    #[frame(args = 4, locals = 2)]
+    fn run(&mut self) {
+        loop {
+            sleep(10);
+            self.n += unsafe { param[3] };
         }
-
-        #[frame(locals = 1, revision = 3)]
-        fn init(&mut self) {
-            self.n = 5;
-        }
-
-        #[frame(locals = 0)]
-        fn load(&mut self) { self.n = 0; }
     }
-"#);
+
+    #[frame(locals = 1, revision = 3)]
+    fn init(&mut self) {
+        self.n = 5;
+    }
+
+    #[frame(locals = 0)]
+    fn load(&mut self) { self.n = 0; }
+"#,
+    );
     let air = expand("lifeframe.antics", &src);
     let headers: Vec<&str> = air.lines().filter(|l| l.starts_with("tree ")).collect();
     assert_eq!(
@@ -756,12 +805,12 @@ fn lifecycle_blocks_take_frames() {
 fn lifecycle_frames_are_checked() {
     expect_err_named(
         "lifeempty.antics",
-        &obj("    impl Object { #[frame(empty)] fn run(&mut self) { } }\n"),
+        &obj_with_hooks("    #[frame(empty)] fn run(&mut self) { }\n"),
         "'empty' is only allowed on a standalone '#[bhav] fn'",
     );
     expect_err_named(
         "lifeparam.antics",
-        &obj("    impl Object { fn run(&mut self) { self.n = param[0]; } }\n"),
+        &obj_with_hooks("    fn run(&mut self) { self.n = param[0]; }\n"),
         "param",
     );
     expect_err_named(

@@ -5,58 +5,64 @@ use super::*;
 /// Interactions that finish in ways the runner must still see: at once, inside the
 /// pick; with a successor queued at the front that finishes in the same turn; with a
 /// text prompt; and with motive changes over time.
-const FLOW: &str = r#"object "Runner Flow" {
-    guid: 0x7E00_7E03;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+const FLOW: &str = r#"struct RunnerFlow {
+    count: i16,
+    seen: i16,
+}
 
-    state count: i16 = 0;
-    state seen: i16 = 0;
-
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
+impl Default for RunnerFlow {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            seen: 0,
         }
     }
+}
 
-    interaction "Zap" {
-        flags: 4,
-        run(&mut self, sim) {
-            self.count += 100;
+impl Object for RunnerFlow {
+    const NAME: &str = "Runner Flow";
+    const GUID: u32 = 0x7E00_7E03;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
         }
     }
+}
 
-    interaction "Chain" {
-        run(&mut self, sim) {
-            self.seen += 1;
-            let target = self;
-            stack_obj = sim;
-            PushInteraction::new(2, target).priority(3).flags(4).run();
-        }
+impl RunnerFlow {
+    #[interaction("Zap", flags = 4)]
+    fn zap(&mut self, sim: &mut Sim) {
+        self.count += 100;
     }
 
-    interaction "Tail" {
-        run(&mut self, sim) {
-            self.seen += 10;
-        }
+    #[interaction("Chain")]
+    fn chain(&mut self, sim: &mut Sim) {
+        self.seen += 1;
+        let target = self;
+        stack_obj = sim;
+        PushInteraction::new(2, target).priority(3).flags(4).run();
     }
 
-    interaction "Ask" {
-        run(&mut self, sim) {
-            Dialog::text_entry("Flow", "Name?").buttons(("Save",)).show();
-            self.seen = 7;
-        }
+    #[interaction("Tail")]
+    fn tail(&mut self, sim: &mut Sim) {
+        self.seen += 10;
     }
 
-    interaction "Relax" {
-        run(&mut self, sim) {
-            set_motive_change(fun, 10, 100);
-            sleep(2);
-            clear_motive_changes();
-            self.seen = 2;
-        }
+    #[interaction("Ask")]
+    fn ask(&mut self, sim: &mut Sim) {
+        Dialog::text_entry("Flow", "Name?").buttons(("Save", )).show();
+        self.seen = 7;
+    }
+
+    #[interaction("Relax")]
+    fn relax(&mut self, sim: &mut Sim) {
+        set_motive_change(fun, 10, 100);
+        sleep(2);
+        clear_motive_changes();
+        self.seen = 2;
     }
 }
 "#;
@@ -241,52 +247,72 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
 
 /// The third review's repros: a Room read after a turn, a debug entry's shown name, an
 /// entry its selection's check refuses, and an object that removes itself.
-const GAPS: &str = r#"object "Runner Gaps" {
-    guid: 0x7E00_7E06;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+const GAPS: &str = r#"struct RunnerGaps {
+    seen: i16,
+    fault: i16,
+}
 
-    state seen: i16 = 0;
-    state fault: i16 = 0;
+impl Default for RunnerGaps {
+    fn default() -> Self {
+        Self {
+            seen: 0,
+            fault: 0,
+        }
+    }
+}
 
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
+impl Object for RunnerGaps {
+    const NAME: &str = "Runner Gaps";
+    const GUID: u32 = 0x7E00_7E06;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl RunnerGaps {
+    #[interaction("Watch Room", guard = Self::can_watch_room)]
+    fn watch_room(&mut self, sim: &mut Sim) {
+        sleep(2);
+        if sim.motive.room == 73 {
+            self.seen = 1;
+        } else {
+            self.seen = 2;
         }
     }
 
-    interaction "Watch Room" {
-        guard(&mut self, sim) {
-            if self.fault == 1 { raw { call 300(); } }
-            return true;
+    fn can_watch_room(&mut self, sim: &mut Sim) -> bool {
+        if self.fault == 1 {
+            raw { call 300(); }
         }
-        run(&mut self, sim) {
-            sleep(2);
-            if sim.motive.room == 73 { self.seen = 1; } else { self.seen = 2; }
+        return true;
+    }
+
+    #[interaction("Debug Label", flags = 128)]
+    fn debug_label(&mut self, sim: &mut Sim) {
+        self.seen = 3;
+    }
+
+    #[interaction("Check Twice", guard = Self::can_check_twice)]
+    fn check_twice(&mut self, sim: &mut Sim) {
+        if self.seen == 2 {
+            self.seen = 4;
+        } else {
+            self.seen = 5;
         }
     }
 
-    interaction "Debug Label" {
-        flags: 128,
-        run(&mut self, sim) {
-            self.seen = 3;
-        }
-    }
-
-    interaction "Check Twice" {
-        guard(&mut self, sim) {
-            self.seen += 1;
-            return self.seen < 3;
-        }
-        run(&mut self, sim) {
-            if self.seen == 2 { self.seen = 4; } else { self.seen = 5; }
-        }
+    fn can_check_twice(&mut self, sim: &Sim) -> bool {
+        self.seen += 1;
+        return self.seen < 3;
     }
 
     #[bhav(id = 4410, label = "Remove Self")]
-    fn remove_self(&mut self) {
+    fn remove_self(&mut self, lot: &mut Lot) {
         destroy_self(1);
         sleep(1);
     }

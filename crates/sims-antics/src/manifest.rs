@@ -507,6 +507,9 @@ pub struct InteractionSpec {
     pub attenuation_code: u32,
     pub attenuation: f32,
     pub joining_index: i32,
+    /// The entry's menu ID (its label's index in the table's strings) when the source names
+    /// one; otherwise its place in the table.
+    pub menu_id: Option<u16>,
     pub motives: Vec<MotiveAdSpec>,
 }
 
@@ -891,6 +894,7 @@ impl ObjectManifest {
                     attenuation_code,
                     attenuation,
                     joining_index,
+                    menu_id: None,
                     motives,
                 });
             }

@@ -1482,6 +1482,61 @@ fn try_contained_regular_file(
     Ok(Some(canon))
 }
 
+/// Texts that stand in for files on disk while a build reads them, and the files it read:
+/// `sims-antics migrate` builds a pack's rewrite from memory before it writes a file
+/// ([`SourceOverlayGuard`]).
+#[derive(Debug, Default)]
+pub(crate) struct SourceOverlay {
+    /// Canonical path -> the text read in its place.
+    pub(crate) texts: BTreeMap<PathBuf, String>,
+    /// The canonical path of every file read (in its place or not) while the overlay is set.
+    pub(crate) read: BTreeSet<PathBuf>,
+}
+
+/// A [`SourceOverlay`] shared with the threads a build runs on ([`crate::deep_stack::run`]).
+pub(crate) type SharedSourceOverlay = std::sync::Arc<std::sync::Mutex<SourceOverlay>>;
+
+thread_local! {
+    static SOURCE_OVERLAY: std::cell::RefCell<Option<SharedSourceOverlay>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII scope in which [`read_regular_file_checked`] reads each file the overlay holds from
+/// it, after the same checks of the file on disk, and records every file read.
+pub(crate) struct SourceOverlayGuard {
+    previous: Option<SharedSourceOverlay>,
+}
+
+impl SourceOverlayGuard {
+    pub(crate) fn set(overlay: Option<SharedSourceOverlay>) -> Self {
+        Self {
+            previous: SOURCE_OVERLAY.with(|o| o.replace(overlay)),
+        }
+    }
+}
+
+impl Drop for SourceOverlayGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SOURCE_OVERLAY.with(|o| *o.borrow_mut() = previous);
+    }
+}
+
+/// This thread's [`SourceOverlay`], which [`crate::deep_stack::run`] carries to its thread.
+pub(crate) fn current_source_overlay() -> Option<SharedSourceOverlay> {
+    SOURCE_OVERLAY.with(|o| o.borrow().clone())
+}
+
+/// The overlay's text for `canon` (recording the read), or `None` to read the disk.
+fn overlay_text(canon: &Path) -> Option<String> {
+    let overlay = current_source_overlay()?;
+    let mut overlay = overlay
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    overlay.read.insert(canon.to_path_buf());
+    overlay.texts.get(canon).cloned()
+}
+
 pub(crate) fn read_regular_file_checked(path: &Path, root_canon: &Path) -> Result<String> {
     use std::io::Read;
 
@@ -1501,6 +1556,9 @@ pub(crate) fn read_regular_file_checked(path: &Path, root_canon: &Path) -> Resul
             canon.display(),
             root_canon.display()
         )));
+    }
+    if let Some(text) = overlay_text(&canon) {
+        return Ok(text);
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);

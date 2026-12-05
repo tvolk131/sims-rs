@@ -6,12 +6,28 @@ use sims_antics::{PackResolverConfig, compile_air, compile_v2_source};
 
 fn source(members: &str) -> String {
     format!(
-        r#"object "Cursor Probe" {{
-    guid: 0x7F40_0800;
-    state value: i16;
+        r#"struct CursorProbe {{
+    value: i16,
+}}
+
+impl Default for CursorProbe {{
+    fn default() -> Self {{
+        Self {{
+            value: 0,
+        }}
+    }}
+}}
+
+impl Object for CursorProbe {{
+    const NAME: &str = "Cursor Probe";
+    const GUID: u32 = 0x7F40_0800;
+}}
+
+impl CursorProbe {{
     const PROBE = 0x7F40_0801;
     {members}
-}}"#
+}}
+"#
     )
 }
 
@@ -48,15 +64,17 @@ fn compare_air(members: &str, air_body: &str) {
 #[test]
 fn for_else_targets_the_false_exit_without_a_flag() {
     compare_air(
-        r#"#[bhav(id = 4300)]
-fn scan(&mut self, sim: Sim) -> bool {
-            for visitor in lot.sims() {
-                if visitor.age >= 18 { break; }
-            } else {
-                return false;
+        r#"    #[bhav(id = 4300)]
+    fn scan(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
+        for visitor in lot.sims() {
+            if visitor.age >= 18 {
+                break;
             }
-            return true;
-        }"#,
+        } else {
+            return false;
+        }
+        return true;
+    }"#,
         r#"stack_obj := 0;
         while true {
             if set_to_next(person, dest: stack_obj) {
@@ -79,7 +97,7 @@ fn for_else_handles_every_object_iterator() {
         ("self.parts()", 3),
     ] {
         let tree = compile_tree(&format!(
-            "#[bhav(id = 4300)] fn scan(&mut self) -> bool {{ for candidate in {iter} {{ break; }} else {{ panic!(); }} return true; }}"
+            "#[bhav(id = 4300)] fn scan(&mut self, lot: &Lot) -> bool {{ for candidate in {iter} {{ break; }} else {{ panic!(); }} return true; }}"
         ));
         let step = tree
             .instructions
@@ -108,7 +126,7 @@ fn for_else_handles_every_object_iterator() {
 fn for_else_can_fall_through_and_continue_skips_it() {
     compare_air(
         r#"#[bhav(id = 4300)]
-fn scan(&mut self) -> bool {
+fn scan(&mut self, lot: &Lot) -> bool {
             for item in lot.objects() {
                 if item == 3 { break; }
                 continue;
@@ -136,17 +154,17 @@ fn for_else_restores_self_on_break_but_not_on_unmoved_exhaustion() {
     // Every iteration breaks after moving the cursor back, so exhaustion still has the entry
     // object and keeps the iterator's false result (no restore store replaces it).
     compare_air(
-        r#"#[bhav(id = 4300)]
-fn scan(&mut self, sim: Sim) {
-            for item in lot.sims() {
-                stack_obj = item;
-                temp[0] = stack_obj;
-                break;
-            } else {
-                self.value = 7;
-            }
-            temp[1] = self.value;
-        }"#,
+        r#"    #[bhav(id = 4300)]
+    fn scan(&mut self, sim: &mut Sim, lot: &Lot) {
+        for item in lot.sims() {
+            stack_obj = item;
+            temp[0] = stack_obj;
+            break;
+        } else {
+            self.value = 7;
+        }
+        temp[1] = self.value;
+    }"#,
         r#"let entry = stack_obj;
         let item = 0;
         while true {
@@ -167,14 +185,16 @@ fn scan(&mut self, sim: Sim) {
 #[test]
 fn explicit_steps_keep_the_current_cursor_and_allow_temp_writes() {
     compare_air(
-        r#"#[bhav(id = 4300, locals = 0)]
-fn scan(&mut self, sim: Sim) -> bool {
-            while SetToNext::guid(PROBE).step(&mut stack_obj) {
-                temp[0] = stack_obj;
-                if stack_obj.graphic == 3 { return true; }
+        r#"    #[bhav(id = 4300, locals = 0)]
+    fn scan(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
+        while SetToNext::guid(PROBE).step(&mut stack_obj) {
+            temp[0] = stack_obj;
+            if stack_obj.graphic == 3 {
+                return true;
             }
-            return false;
-        }"#,
+        }
+        return false;
+    }"#,
         r#"while set_to_next(4, guid: 0x7f400801, dest: stack_obj) {
             temp[0] := stack_obj;
             if stack.data[0] == 3 { return true; }
@@ -183,7 +203,7 @@ fn scan(&mut self, sim: Sim) -> bool {
     );
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
-fn step(&mut self) -> bool {
+fn step(&mut self, lot: &Lot) -> bool {
             return SetToNext::part().step(&mut stack_obj);
         }"#,
         "if set_to_next(3, dest: stack_obj) { return true; } return false;",
@@ -194,7 +214,7 @@ fn step(&mut self) -> bool {
 fn category_and_on_tile_keep_the_operand_bytes() {
     let tree = compile_tree(
         r#"#[bhav(id = 4300, locals = 0, args = 1)]
-fn scan(&mut self) -> bool {
+fn scan(&mut self, lot: &Lot) -> bool {
             if !SetToNext::category().guid(PROBE).step(&mut stack_obj) { return false; }
             return SetToNext::on_tile().step();
         }"#,
@@ -214,7 +234,7 @@ fn scan(&mut self) -> bool {
 fn create_object_can_leave_the_result_in_stack_obj() {
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
-fn spawn(&mut self) -> bool {
+fn spawn(&mut self, lot: &mut Lot) -> bool {
             if !CreateObject::new(PROBE).spawn_into_stack() { return false; }
             temp[2] = stack_obj;
             return true;
@@ -225,7 +245,7 @@ fn spawn(&mut self) -> bool {
     );
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
-fn spawn(&mut self) -> bool {
+fn spawn(&mut self, lot: &mut Lot) -> bool {
             return CreateObject::typed::<Self>().spawn_into_stack();
         }"#,
         "if create_object(0x7f400800, mode: here, flags: 0) { return true; } return false;",
@@ -235,14 +255,16 @@ fn spawn(&mut self) -> bool {
 #[test]
 fn sim_self_access_preserves_the_cursor_at_a_join_and_on_the_back_edge() {
     compare_air(
-        r#"#[bhav(id = 4300)]
-fn scan(&mut self, sim: Sim) {
-            while temp[1] != 0 {
-                if temp[2] != 0 { SetToNext::part().step(&mut stack_obj); }
-                self.value = 7;
-                temp[0] = stack_obj;
+        r#"    #[bhav(id = 4300)]
+    fn scan(&mut self, sim: &mut Sim, lot: &Lot) {
+        while temp[1] != 0 {
+            if temp[2] != 0 {
+                SetToNext::part().step(&mut stack_obj);
             }
-        }"#,
+            self.value = 7;
+            temp[0] = stack_obj;
+        }
+    }"#,
         r#"let entry = stack_obj;
         while temp[1] != 0 {
             if temp[2] != 0 { set_to_next(3, dest: stack_obj); }
@@ -282,8 +304,16 @@ fn cursor_syntax_rejects_unsupported_forms() {
             "expects 0 argument(s)",
         ),
     ] {
+        // The tree declares the lot it reads (its objects), or changes (a new object).
+        let lot = if body.contains("CreateObject") {
+            ", lot: &mut Lot"
+        } else if body.contains("lot.") || body.contains("SetToNext") {
+            ", lot: &Lot"
+        } else {
+            ""
+        };
         let src = source(&format!(
-            "#[bhav(id = 4300)] fn probe(&mut self) {{ {body} }}"
+            "#[bhav(id = 4300)] fn probe(&mut self{lot}) {{ {body} }}"
         ));
         let err = compile_v2_source("cursor.antics", &src, &PackResolverConfig::default())
             .expect_err(body);

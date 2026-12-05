@@ -14,8 +14,14 @@ use sims_antics::{IffEquivOptions, IffVerdict, LiveOptions, check_iff_equivalent
 
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
+    obj_with(uses, "", members)
+}
+
+/// A synthetic object with `uses` before it, the struct `fields` after `level` and `members`
+/// in its `impl`.
+fn obj_with(uses: &str, fields: &str, members: &str) -> String {
     format!(
-        "{uses}object \"Synth Probe\" {{\n    guid: 0x7E00_0720;\n    price: 1;\n    #[slot(2)] state level: i16;\n{members}\n}}\n"
+        "{uses}#[derive(Default)]\nstruct SynthProbe {{\n    _pad_0: [i16; 2],\n    level: i16,\n{fields}}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0720;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -31,7 +37,9 @@ fn tree(uses: &str, body: &str) -> String {
 fn sim_tree(uses: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"),
+        &format!(
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
+        ),
     )
 }
 
@@ -216,7 +224,7 @@ fn unnamed_person_words_and_constant_indices_stay() {
     // A constant may stand for several cells.
     let source = obj(
         "",
-        "    const COOKING = 10;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        temp[0] = sim.person[COOKING];\n    }",
+        "    const COOKING = 10;\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        temp[0] = sim.person[COOKING];\n    }",
     );
     none(&source, "untyped_engine_field");
     // A comment inside the cell would be lost.
@@ -383,9 +391,10 @@ fn untyped_receivers_and_other_operands_have_no_flag_method() {
     );
     none(&source, "prefer_method_syntax");
     // A state, not the engine word.
-    let source = obj(
+    let source = obj_with(
         "",
-        "    bitflags Mine {\n        A = 1,\n    }\n    state mine: Mine;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mine.set_bit(Mine::A);\n    }",
+        "    mine: Mine,\n",
+        "    bitflags Mine {\n        A = 1,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mine.set_bit(Mine::A);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // An operand of another type than the word's.
@@ -397,7 +406,7 @@ fn untyped_receivers_and_other_operands_have_no_flag_method() {
     // A file type that shadows `std`'s.
     let source = obj(
         "",
-        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.flags.set_bit(ObjectFlags::Mine);\n    }\n}\nbitflags ObjectFlags {\n    Mine = 6,",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.flags.set_bit(ObjectFlags::Mine);\n    }\n}\n#[bitflags]\nenum ObjectFlags {\n    Mine = 6,",
     );
     none(&source, "prefer_method_syntax");
     // A comment the rewrite would drop.
@@ -493,7 +502,7 @@ fn every_import_of_the_flag_type_is_a_spelling() {
     }
     // A file type named `ObjectFlags` leaves the alias `Of` its meaning.
     let source = tree(
-        "use std::flags::{ObjectFlags as Of};\nbitflags ObjectFlags {\n    Custom = 6,\n}\n",
+        "use std::flags::{ObjectFlags as Of};\n\n#[bitflags]\nenum ObjectFlags {\n    Custom = 6,\n}\n",
         "        self.flags.set_bit(Of::InUse);",
     );
     rewrites(
@@ -509,8 +518,10 @@ fn only_the_objects_own_template_shadows_its_types_and_states() {
     let stmt = "        self.flags.set_bit(ObjectFlags::InUse);";
     // Another template's type or state is not this object's.
     for template in [
-        "template Other {\n    bitflags ObjectFlags {\n        Custom = 6,\n    }\n}\n",
-        "template Other {\n    state flags: i16;\n}\n",
+        "trait Other: Object {\n    #[bitflags]\n    enum ObjectFlags {\n        Custom = 6,\n    }\n}\n",
+        // A trait has no state of its own: a template's state is a field of each object
+        // that implements it, and this object does not implement `Other`.
+        "trait Other: Object {}\n",
     ] {
         let source = tree(&format!("{OBJECT_FLAGS}{template}"), stmt);
         rewrites(
@@ -521,16 +532,20 @@ fn only_the_objects_own_template_shadows_its_types_and_states() {
         );
     }
     // Another object's type or state neither.
-    let other = "object \"Other Probe\" {\n    guid: 0x7E00_0721;\n    price: 1;\n    state flags: i16;\n    bitflags ObjectFlags {\n        Custom = 6,\n    }\n}\n";
+    let other = "struct OtherProbe {\n    flags: i16,\n}\n\nimpl Default for OtherProbe {\n    fn default() -> Self {\n        Self {\n            flags: 0,\n        }\n    }\n}\n\nimpl Object for OtherProbe {\n    const NAME: &str = \"Other Probe\";\n    const GUID: u32 = 0x7E00_0721;\n    const PRICE: u16 = 1;\n}\n\nimpl OtherProbe {\n    #[bitflags]\n    enum ObjectFlags {\n        Custom = 6,\n    }\n}\n";
     let source = tree(&format!("{OBJECT_FLAGS}{other}"), stmt);
     one(&source, "prefer_method_syntax");
     // The object's own template's type or state is.
-    for template in [
-        "template Base {\n    bitflags ObjectFlags {\n        Custom = 6,\n    }\n}\n",
-        "template Base {\n    state flags: ObjectFlags;\n}\n",
+    for (template, fields) in [
+        (
+            "trait Base: Object {\n    #[bitflags]\n    enum ObjectFlags {\n        Custom = 6,\n    }\n}\n",
+            "",
+        ),
+        // The template's state is a field of the object that implements it.
+        ("trait Base: Object {}\n", "\n    flags: ObjectFlags,\n"),
     ] {
         let source = format!(
-            "{OBJECT_FLAGS}{template}object \"Synth Probe\" from Base {{\n    guid: 0x7E00_0720;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.flags.set_bit(ObjectFlags::InUse);\n    }}\n}}\n"
+            "{OBJECT_FLAGS}{template}#[derive(Default)]\nstruct SynthProbe {{{fields}}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0720;\n    const PRICE: u16 = 1;\n}}\n\nimpl Base for SynthProbe {{}}\n\nimpl SynthProbe {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.flags.set_bit(ObjectFlags::InUse);\n    }}\n}}\n"
         );
         none(&source, "prefer_method_syntax");
     }
@@ -539,14 +554,16 @@ fn only_the_objects_own_template_shadows_its_types_and_states() {
 #[test]
 fn an_objects_state_shadows_me_only_where_me_is_the_object() {
     let members = |body: &str, sim: &str| {
-        format!(
-            "    state flags: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, {sim}) {{\n{body}\n    }}"
-        )
+        format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, {sim}) {{\n{body}\n    }}")
     };
     // In a Sim's body `me` is the Sim, whose flags no state of the object hides.
-    let source = obj(
+    let source = obj_with(
         OBJECT_FLAGS,
-        &members("        me.flags.set_bit(ObjectFlags::InUse);", "sim: Sim"),
+        "    flags: i16,\n",
+        &members(
+            "        me.flags.set_bit(ObjectFlags::InUse);",
+            "sim: &mut Sim",
+        ),
     );
     rewrites(
         &source,
@@ -555,8 +572,9 @@ fn an_objects_state_shadows_me_only_where_me_is_the_object() {
         "me.flags.set(ObjectFlags::InUse)",
     );
     // In the object's own body `self.flags` is the state.
-    let source = obj(
+    let source = obj_with(
         OBJECT_FLAGS,
+        "    flags: i16,\n",
         &members("        self.flags.set_bit(ObjectFlags::InUse);", ""),
     );
     none(&source, "prefer_method_syntax");

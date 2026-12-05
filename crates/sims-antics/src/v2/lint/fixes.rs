@@ -468,6 +468,11 @@ enum FixVerifyMode {
     Compiles,
     /// Candidate must parse, format, compile, and produce byte-for-byte identical IFFs.
     SameBytes,
+    /// [`Self::SameBytes`] for a rewrite into v3.0 (`v3_items`): the input is built as the
+    /// caller's scope reads it (the retired forms), the candidate as a user build reads it,
+    /// outside the legacy scope, so a rewrite that still holds a retired form, or that a v3.0
+    /// check refuses, is not written.
+    SameBytesOutOfLegacy,
 }
 
 /// Whether a mechanical lint rule promises exact compiled-IFF byte preservation.
@@ -511,7 +516,7 @@ fn apply_verified_fixes_with_mode(
     }
     let baseline_bytes = match mode {
         FixVerifyMode::Compiles => None,
-        FixVerifyMode::SameBytes => {
+        FixVerifyMode::SameBytes | FixVerifyMode::SameBytesOutOfLegacy => {
             let Some(bytes) = compile_v2_input_bytes(input) else {
                 return Ok((
                     AppliedFixPlan {
@@ -538,7 +543,11 @@ fn apply_verified_fixes_with_mode(
             path: input.path.clone(),
             pack_dir: input.pack_dir.clone(),
         };
-        let compiled_bytes = compile_v2_input_bytes(&candidate)?;
+        let compiled_bytes = {
+            let _v3 = matches!(mode, FixVerifyMode::SameBytesOutOfLegacy)
+                .then(|| crate::v2::LegacySyntaxGuard::set(false));
+            compile_v2_input_bytes(&candidate)?
+        };
         if let Some(expected) = &baseline_bytes
             && &compiled_bytes != expected
         {
@@ -666,7 +675,7 @@ pub fn fix_v2_v3_items(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec
                         })
                     });
                     d.message = if has_object {
-                        "v2 items: the file is not written in its v3.0 form: its v3.0 form builds other bytes"
+                        "v2 items: the file is not written in its v3.0 form: its v3.0 form does not build the same bytes, or keeps a form v3.0 retired that this fix leaves ('sims-antics migrate <pack-dir|file>' rewrites those too)"
                     } else {
                         "v2 items: the file is not written in its v3.0 form: it holds no object, so its v3.0 form cannot be byte-checked on its own"
                     }
@@ -752,8 +761,13 @@ fn fix_v2_inputs_with(
                     .filter(|d| d.fix.is_some())
                     .map(|d| d.rule)
                     .collect();
-                let (plan, kept, rejected) =
-                    apply_verified_fixes_with_mode(inp, &fixes, FixVerifyMode::SameBytes)?;
+                // The v3.0 rewrite's candidate is built as a user build reads it.
+                let mode = if rules.iter().all(|&r| r == V3_ITEMS) {
+                    FixVerifyMode::SameBytesOutOfLegacy
+                } else {
+                    FixVerifyMode::SameBytes
+                };
+                let (plan, kept, rejected) = apply_verified_fixes_with_mode(inp, &fixes, mode)?;
                 file_skipped += rejected;
                 if !kept.is_empty() && plan.source != inp.source && !seen[i].contains(&plan.source)
                 {

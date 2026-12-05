@@ -2,47 +2,62 @@
 
 use crate::objects::open_fridge::OpenFrostFridge;
 
-object "Open Wall Phone" {
-    guid: 0x7F00_0030;
-    price: 95;
-    category: electronics;
-    description: "A clean-room wall telephone with interactive choice dialogs for neighbor calls, grocery delivery, and community info.";
-    sprite: Sprite::procedural("wall_phone", #36485C, #D4DAE0, #222A34);
+enum CallOutcome {
+    None = 0,
+    Groceries = 1,
+    Chat = 2,
+    Info = 3,
+    Cancelled = 4,
+    InsufficientFunds = 5,
+}
 
-    enum CallOutcome {
-        None = 0,
-        Groceries = 1,
-        Chat = 2,
-        Info = 3,
-        Cancelled = 4,
-        InsufficientFunds = 5,
+struct OpenWallPhone {
+    occupied: bool,
+    last_outcome: CallOutcome,
+    completed_calls: i16,
+}
+
+impl Default for OpenWallPhone {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            last_outcome: CallOutcome::None,
+            completed_calls: 0,
+        }
     }
+}
 
-    const grocery_cost: i16 = 40;
-    const grocery_stock_bonus: i16 = 4;
-    const chat_ticks: i16 = 2;
-    const chat_social_gain: i16 = 35;
-    const chat_fun_gain: i16 = 15;
-    const grocery_comfort_gain: i16 = 10;
-    const info_fun_gain: i16 = 10;
+impl Object for OpenWallPhone {
+    const NAME: &str = "Open Wall Phone";
+    const GUID: u32 = 0x7F00_0030;
+    const PRICE: u16 = 95;
+    const CATEGORY: Category = Category::Electronics;
+    const DESCRIPTION: &str = "A clean-room wall telephone with interactive choice dialogs for neighbor calls, grocery delivery, and community info.";
+    const SPRITE: Sprite = Sprite::procedural("wall_phone", #36485C, #D4DAE0, #222A34);
+}
 
-    state occupied: bool = false;
-    state last_outcome: CallOutcome = CallOutcome::None;
-    state completed_calls: i16 = 0;
+impl OpenWallPhone {
+    const GROCERY_COST: i16 = 40;
+    const GROCERY_STOCK_BONUS: i16 = 4;
+    const CHAT_TICKS: i16 = 2;
+    const CHAT_SOCIAL_GAIN: i16 = 35;
+    const CHAT_FUN_GAIN: i16 = 15;
+    const GROCERY_COMFORT_GAIN: i16 = 10;
+    const INFO_FUN_GAIN: i16 = 10;
 
-    const ring: Sound = Sound::preset("phone_ring", "open_phone_ring");
-    const dial: Sound = Sound::preset("phone_dial", "open_phone_dial");
-    const confirm: Sound = Sound::preset("chime", "open_phone_confirm");
+    const RING: Sound = Sound::preset("phone_ring", "open_phone_ring");
+    const DIAL: Sound = Sound::preset("phone_dial", "open_phone_dial");
+    const CONFIRM: Sound = Sound::preset("chime", "open_phone_confirm");
 
-    const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
+    const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
-    fn deliver_groceries(&mut self, sim: Sim) -> bool {
-        if debit_funds(grocery_cost) {
+    fn deliver_groceries(&mut self, sim: &mut Sim) -> bool {
+        if debit_funds(GROCERY_COST) {
             for fridge in objects_of::<OpenFrostFridge>() {
-                fridge.stock += grocery_stock_bonus;
+                fridge.stock += GROCERY_STOCK_BONUS;
             }
-            sim.motive.comfort += grocery_comfort_gain;
-            play_sound(confirm);
+            sim.motive.comfort += GROCERY_COMFORT_GAIN;
+            play_sound(CONFIRM);
             self.last_outcome = CallOutcome::Groceries;
             self.completed_calls += 1;
             return true;
@@ -51,62 +66,55 @@ object "Open Wall Phone" {
         return false;
     }
 
-    interaction "Use Phone" {
-        autonomy: 80,
-        advertises: [social +40, fun +15],
-        lock: self.occupied,
-        run(&mut self, sim) {
-            play_sound(ring);
-            play_sound(dial);
+    #[interaction("Use Phone", autonomy = 80, advertises = [social +40, fun +15], lock = self.occupied)]
+    fn use_phone(&mut self, sim: &mut Sim, lot: &Lot) {
+        play_sound(RING);
+        play_sound(DIAL);
 
-            match Dialog::yes_no_cancel(
-                "Open Wall Phone",
-                "Select a service: Order Groceries ($40), Chat with Neighbor, or Community Info.",
-            ).buttons(("Order Groceries", "Chat with Neighbor", "Call for Info")).icon_mode(1).show() {
-                Button1 => {
-                    if !self.deliver_groceries(sim) {
-                        return false;
-                    }
+        match Dialog::yes_no_cancel(
+            "Open Wall Phone",
+            "Select a service: Order Groceries ($40), Chat with Neighbor, or Community Info.",
+        ).buttons(("Order Groceries", "Chat with Neighbor", "Call for Info")).icon_mode(1).show() {
+            Button1 => {
+                if !self.deliver_groceries(sim) {
+                    return false;
                 }
-                Button2 => {
-                    sleep(chat_ticks);
-                    sim.motive.social += chat_social_gain;
-                    sim.motive.fun += chat_fun_gain;
-                    play_sound(confirm);
-                    self.last_outcome = CallOutcome::Chat;
-                    self.completed_calls += 1;
-                }
-                Button3 => {
-                    Dialog::ok(
-                        "Open Wall Phone",
-                        "Community Bulletin: Bright skies and friendly neighbors today.",
-                    ).inform().icon_mode(1).show();
-                    sim.motive.fun += info_fun_gain;
-                    play_sound(confirm);
-                    self.last_outcome = CallOutcome::Info;
-                    self.completed_calls += 1;
-                }
+            }
+            Button2 => {
+                sleep(CHAT_TICKS);
+                sim.motive.social += CHAT_SOCIAL_GAIN;
+                sim.motive.fun += CHAT_FUN_GAIN;
+                play_sound(CONFIRM);
+                self.last_outcome = CallOutcome::Chat;
+                self.completed_calls += 1;
+            }
+            Button3 => {
+                Dialog::ok(
+                    "Open Wall Phone",
+                    "Community Bulletin: Bright skies and friendly neighbors today.",
+                ).inform().icon_mode(1).show();
+                sim.motive.fun += INFO_FUN_GAIN;
+                play_sound(CONFIRM);
+                self.last_outcome = CallOutcome::Info;
+                self.completed_calls += 1;
             }
         }
     }
 
-    interaction "Order Groceries" {
-        autonomy: 95,
-        lock: self.occupied,
-        run(&mut self, sim) {
-            play_sound(dial);
-            match Dialog::yes_no(
-                "Open Wall Phone",
-                "Order a fresh grocery delivery for $40?",
-            ).buttons(("Order", "Cancel")).icon_mode(1).show() {
-                Yes => {
-                    if !self.deliver_groceries(sim) {
-                        return false;
-                    }
+    #[interaction("Order Groceries", autonomy = 95, lock = self.occupied)]
+    fn order_groceries(&mut self, sim: &mut Sim, lot: &Lot) {
+        play_sound(DIAL);
+        match Dialog::yes_no(
+            "Open Wall Phone",
+            "Order a fresh grocery delivery for $40?",
+        ).buttons(("Order", "Cancel")).icon_mode(1).show() {
+            Yes => {
+                if !self.deliver_groceries(sim) {
+                    return false;
                 }
-                No => {
-                    self.last_outcome = CallOutcome::Cancelled;
-                }
+            }
+            No => {
+                self.last_outcome = CallOutcome::Cancelled;
             }
         }
     }

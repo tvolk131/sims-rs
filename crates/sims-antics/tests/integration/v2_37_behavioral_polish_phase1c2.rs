@@ -16,14 +16,27 @@ use sims_formats::iff::Iff;
 /// An object holding `items`.
 fn object(items: &str) -> String {
     format!(
-        "object \"Synth Lantern\" {{\n    guid: 0x7E37_0001;\n    price: 10;\n    state lit: i16 = 0;\n\n{items}}}\n"
+        "#[derive(Default)]\nstruct SynthLantern {{\n    lit: i16,\n}}\n\nimpl Object for SynthLantern {{\n    const NAME: &str = \"Synth Lantern\";\n    const GUID: u32 = 0x7E37_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLantern {{\n{items}}}\n"
     )
+}
+
+/// The lot context a tree running `body` declares: `lot: &Lot` where `body` reads the lot.
+fn lot_context(body: &str) -> &'static str {
+    if ["lot.", "objects_by_guid(", "SetToNext"]
+        .iter()
+        .any(|read| body.contains(read))
+    {
+        ", lot: &Lot"
+    } else {
+        ""
+    }
 }
 
 /// `act` (tree 4300, `-> bool`) holding `body`.
 fn act(body: &str) -> String {
+    let lot = lot_context(body);
     object(&format!(
-        "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n"
+        "    #[bhav(id = 4300)]\n    fn act(&mut self{lot}) -> bool {{\n{body}    }}\n"
     ))
 }
 
@@ -77,7 +90,9 @@ fn an_anim_for_loop_builds_the_step_loop() {
         "        for event in Anim::new(9).events(1) {\n            match event {\n                0 => temp[1] = 1,\n                1 => continue,\n                _ => {}\n            }\n        }\n        true\n",
     );
     assert_eq!(compile_bytes(&for_loop), compile_bytes(&step));
-    // `.play_events` still takes its closure.
+    // `.play_events` still takes its closure. The subject is the retired spelling, which builds
+    // in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     compile_bytes(&act(
         "        Anim::new(3).play_events(|e| {\n            temp[0] = e;\n        });\n        true\n",
     ));
@@ -242,7 +257,7 @@ fn a_take_loop_retargets_only_its_own_jumps() {
     // An animation handler's `continue` is its own loop's; the loop's own `continue` after it
     // still ends the pass.
     compile_bytes(&act(
-        "        for o in lot.objects().take(2) {\n            Anim::new(9).play_events(|ev| {\n                if ev == 1 {\n                    continue;\n                }\n                temp[0] = ev;\n            });\n            if o.attr[0] == 1 {\n                continue;\n            }\n            o.attr[1] = 2;\n        }\n        true\n",
+        "        for o in lot.objects().take(2) {\n            for ev in Anim::new(9).event_param() {\n                if ev == 1 {\n                    continue;\n                }\n                temp[0] = ev;\n            }\n            if o.attr[0] == 1 {\n                continue;\n            }\n            o.attr[1] = 2;\n        }\n        true\n",
     ));
     // An unlabelled `continue` cannot leave a labelled block, with or without `.take`.
     let in_block = |iter: &str| {
@@ -273,7 +288,7 @@ fn a_search_in_a_sim_tree_keeps_self() {
     // The search moves the object cursor, so the tree saves `self` as its `for` loop does.
     let sim_tree = |body: &str| {
         object(&format!(
-            "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) -> bool {{\n{body}    }}\n"
+            "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim, lot: &Lot) -> bool {{\n{body}    }}\n"
         ))
     };
     let any = sim_tree(

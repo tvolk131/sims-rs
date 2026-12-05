@@ -34,7 +34,14 @@ fn expand_air(src: &str) -> String {
 
 fn wrap_obj(members: &str) -> String {
     format!(
-        "object \"Synth Explicit Strict\" {{\n    guid: 0x7E18_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+        "struct SynthExplicitStrict {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthExplicitStrict {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthExplicitStrict {{\n    const NAME: &str = \"Synth Explicit Strict\";\n    const GUID: u32 = 0x7E18_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthExplicitStrict {{\n{members}\n}}\n"
+    )
+}
+
+/// [`wrap_obj`] with the lifecycle `hooks` in `impl Object for SynthExplicitStrict`.
+fn wrap_hooks(hooks: &str, members: &str) -> String {
+    format!(
+        "struct SynthExplicitStrict {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthExplicitStrict {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthExplicitStrict {{\n    const NAME: &str = \"Synth Explicit Strict\";\n    const GUID: u32 = 0x7E18_0001;\n    const PRICE: u16 = 10;\n{hooks}\n}}\n\nimpl SynthExplicitStrict {{\n{members}\n}}\n"
     )
 }
 
@@ -57,13 +64,17 @@ fn void_bare_fn_and_impl_object_hooks_reject_value_returns_and_bool_tests() {
     // Bare `impl Object` hooks (`init`/`run`/`load`/`reset`/`cleanup`) accept bare `return;`
     // and reject any value return.
     for hook in ["init", "run", "load", "reset", "cleanup"] {
-        let _ = compile_ok(&wrap_obj(&format!(
-            "    impl Object {{\n        fn {hook}(&mut self) {{\n            if self.n > 0 {{\n                return;\n            }}\n            self.m = 1;\n        }}\n    }}"
-        )));
+        let _ = compile_ok(&wrap_hooks(
+            &format!(
+                "    fn {hook}(&mut self) {{\n        if self.n > 0 {{\n            return;\n        }}\n        self.m = 1;\n    }}"
+            ),
+            "",
+        ));
         for bad_ret in ["return true;", "return false;", "return self.n > 0;"] {
-            let err = compile_err(&wrap_obj(&format!(
-                "    impl Object {{\n        fn {hook}(&mut self) {{\n            {bad_ret}\n        }}\n    }}"
-            )));
+            let err = compile_err(&wrap_hooks(
+                &format!("    fn {hook}(&mut self) {{\n        {bad_ret}\n    }}"),
+                "",
+            ));
             assert!(
                 err.contains(&format!(
                     "void lifecycle hook '{hook}' cannot return a value"
@@ -75,11 +86,13 @@ fn void_bare_fn_and_impl_object_hooks_reject_value_returns_and_bool_tests() {
 
     // Callers of bare void `#[bhav] fn` and bare `impl Object` hooks may call as statements
     // or `let _ = ...;`, but cannot test or read a boolean outcome.
-    let _ = compile_ok(&wrap_obj(
-        "    impl Object {\n        fn init(&mut self) { self.n = 1; }\n    }\n    #[bhav(id = 4300)]\n    fn helper(&mut self) { self.m = 2; }\n    #[bhav(id = 4301)]\n    fn caller(&mut self) {\n        self.init();\n        let _ = self.init();\n        self.helper();\n        let _ = self.helper();\n    }",
+    let init_hook = "    fn init(&mut self) { self.n = 1; }";
+    let _ = compile_ok(&wrap_hooks(
+        init_hook,
+        "    #[bhav(id = 4300)]\n    fn helper(&mut self) { self.m = 2; }\n    #[bhav(id = 4301)]\n    fn caller(&mut self) {\n        self.init();\n        let _ = self.init();\n        self.helper();\n        let _ = self.helper();\n    }",
     ));
 
-    let callee_decls = "    impl Object {\n        fn init(&mut self) { self.n = 1; }\n    }\n    #[bhav(id = 4300)]\n    fn helper(&mut self) { self.m = 2; }\n";
+    let callee_decls = "    #[bhav(id = 4300)]\n    fn helper(&mut self) { self.m = 2; }\n";
     for (usage, needle) in [
         (
             "if self.helper() { self.m = 1; }",
@@ -122,9 +135,12 @@ fn void_bare_fn_and_impl_object_hooks_reject_value_returns_and_bool_tests() {
             "does not return a value",
         ),
     ] {
-        let err = compile_err(&wrap_obj(&format!(
-            "{callee_decls}    #[bhav(id = 4301)]\n    fn caller(&mut self) {{\n        {usage}\n    }}"
-        )));
+        let err = compile_err(&wrap_hooks(
+            init_hook,
+            &format!(
+                "{callee_decls}    #[bhav(id = 4301)]\n    fn caller(&mut self) {{\n        {usage}\n    }}"
+            ),
+        ));
         assert!(err.contains(needle), "usage={usage}: {err}");
     }
 }
@@ -133,30 +149,28 @@ fn void_bare_fn_and_impl_object_hooks_reject_value_returns_and_bool_tests() {
 fn explicit_bool_bhav_and_impl_object_hooks_enforce_return_paths() {
     // Explicit `-> bool` works on `#[bhav] fn` and all 5 `impl Object` hooks, and callers
     // can test them in every boolean/try/value position.
-    let _ = compile_ok(&wrap_obj(
-        r#"    impl Object {
-        fn init(&mut self) -> bool {
-            self.n = 1;
-            true
-        }
-        fn run(&mut self) -> bool {
-            if self.n == 0 {
-                return false;
-            }
-            return true;
-        }
-        fn load(&mut self) -> bool {
-            self.n > 0
-        }
-        fn reset(&mut self) -> bool {
-            self.n = 0;
-            return true;
-        }
-        fn cleanup(&mut self) -> bool {
-            return self.m == 0;
-        }
+    let _ = compile_ok(&wrap_hooks(
+        r#"    fn init(&mut self) -> bool {
+        self.n = 1;
+        true
     }
-    #[bhav(id = 4300)]
+    fn run(&mut self) -> bool {
+        if self.n == 0 {
+            return false;
+        }
+        return true;
+    }
+    fn load(&mut self) -> bool {
+        self.n > 0
+    }
+    fn reset(&mut self) -> bool {
+        self.n = 0;
+        return true;
+    }
+    fn cleanup(&mut self) -> bool {
+        return self.m == 0;
+    }"#,
+        r#"    #[bhav(id = 4300)]
     fn check(&self) -> bool {
         self.n > 0
     }
@@ -179,8 +193,9 @@ fn explicit_bool_bhav_and_impl_object_hooks_enforce_return_paths() {
         "    #[bhav(id = 4300)]\n    fn check(&self) -> bool {\n        return;\n    }",
     ));
     assert!(err.contains("must return a boolean value"), "{err}");
-    let err = compile_err(&wrap_obj(
-        "    impl Object {\n        fn init(&mut self) -> bool {\n            return;\n        }\n    }",
+    let err = compile_err(&wrap_hooks(
+        "    fn init(&mut self) -> bool {\n        return;\n    }",
+        "",
     ));
     assert!(err.contains("must return a boolean value"), "{err}");
 
@@ -189,14 +204,16 @@ fn explicit_bool_bhav_and_impl_object_hooks_enforce_return_paths() {
         "    #[bhav(id = 4300)]\n    fn check(&self) -> bool {\n        if self.n > 0 {\n            return true;\n        }\n    }",
     ));
     assert!(err.contains("on all control-flow paths"), "{err}");
-    let err = compile_err(&wrap_obj(
-        "    impl Object {\n        fn load(&mut self) -> bool {\n            if self.n > 0 {\n                return false;\n            }\n        }\n    }",
+    let err = compile_err(&wrap_hooks(
+        "    fn load(&mut self) -> bool {\n        if self.n > 0 {\n            return false;\n        }\n    }",
+        "",
     ));
     assert!(err.contains("on all control-flow paths"), "{err}");
 
     // Non-`bool` return type on `impl Object` hooks is rejected by the parser.
-    let err = compile_err(&wrap_obj(
-        "    impl Object {\n        fn init(&mut self) -> i16 {\n            return 1;\n        }\n    }",
+    let err = compile_err(&wrap_hooks(
+        "    fn init(&mut self) -> i16 {\n        return 1;\n    }",
+        "",
     ));
     assert!(
         err.contains("lifecycle hook 'init' can only return 'bool'"),
@@ -209,24 +226,37 @@ fn explicit_bool_bhav_and_impl_object_hooks_enforce_return_paths() {
     ));
 
     // Template inheritance: base void `init` + child `-> bool` `init` merges cleanly.
-    let inherited = r#"template Base {
-    state a: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            self.a = 1;
+    let inherited = r#"trait Base: Object {
+    fn init(&mut self) {
+        self.a = 1;
+    }
+}
+
+struct DerivedBoolInit {
+    a: i16,
+    b: i16,
+}
+
+impl Default for DerivedBoolInit {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
         }
     }
 }
 
-object "Derived Bool Init" from Base {
-    guid: 0x7E18_0002;
-    state b: i16 = 0;
-    impl Object {
-        fn init(&mut self) -> bool {
-            self.b = 2;
-            return true;
-        }
+impl Object for DerivedBoolInit {
+    const NAME: &str = "Derived Bool Init";
+    const GUID: u32 = 0x7E18_0002;
+
+    fn init(&mut self) -> bool {
+        self.b = 2;
+        return true;
     }
+}
+
+impl Base for DerivedBoolInit {
     #[bhav(id = 4300)]
     fn reinit(&mut self) {
         self.init()?;
@@ -263,7 +293,7 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
         ),
         (
             "bhav_set_to_next_uninit",
-            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let cur: ObjectId;\n        while SetToNext::all().step(&mut cur) { self.m += 1; }\n    }",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self, lot: &Lot) {\n        let cur: ObjectId;\n        while SetToNext::all().step(&mut cur) { self.m += 1; }\n    }",
         ),
         (
             "bhav_inc_lt_uninit",
@@ -283,23 +313,20 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
         ),
         (
             "bhav_anim_step_true_edge",
-            "    #[bhav(id = 4300)]\n    fn f(&mut self, sim: Sim) {\n        let ev: i16;\n        if Anim::new(1).step(&mut ev) { self.m = ev; }\n    }",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self, sim: &mut Sim) {\n        let ev: i16;\n        if Anim::new(1).step(&mut ev) {\n            self.m = ev;\n        }\n    }",
         ),
-        (
-            "impl_object_hook",
-            "    impl Object {\n        fn load(&mut self) {\n            let x: i16;\n            self.m = x;\n        }\n    }",
-        ),
+        ("impl_object_hook", ""),
         (
             "interaction_guard",
-            "    interaction \"Use\" {\n        guard(&self, sim) {\n            let x: i16;\n            return x > 0;\n        },\n        run(&mut self, sim) { self.m = 1; }\n    }",
+            "    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.m = 1;\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        let x: i16;\n        return x > 0;\n    }",
         ),
         (
             "interaction_run",
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            let x: i16;\n            self.m = x;\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let x: i16;\n        self.m = x;\n    }",
         ),
         (
             "functional_run",
-            "    functional prep {\n        run(&mut self, sim) {\n            let x: i16;\n            self.m = x;\n        }\n    }",
+            "    #[functional(prep)]\n    fn prep(&mut self, sim: &mut Sim) {\n        let x: i16;\n        self.m = x;\n    }",
         ),
         (
             "object_helper_fn",
@@ -308,7 +335,15 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
     ];
 
     for &(case, members) in bad_bodies {
-        let err = compile_err(&wrap_obj(members));
+        let src = if case == "impl_object_hook" {
+            wrap_hooks(
+                "    fn load(&mut self) {\n        let x: i16;\n        self.m = x;\n    }",
+                members,
+            )
+        } else {
+            wrap_obj(members)
+        };
+        let err = compile_err(&src);
         assert!(
             err.contains("may be read before it is initialized"),
             "case={case}: expected definite-init error, got: {err}"
@@ -317,7 +352,7 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
 
     // Free module helper function is also checked at declaration time.
     let free_fn_err = compile_err(
-        "fn free_bad() -> i16 {\n    let x: i16;\n    x\n}\nobject \"Synth Free\" {\n    guid: 0x7E18_0003;\n    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        temp[0] = free_bad();\n    }\n}\n",
+        "fn free_bad() -> i16 {\n    let x: i16;\n    x\n}\n\n#[derive(Default)]\nstruct SynthFree {}\n\nimpl Object for SynthFree {\n    const NAME: &str = \"Synth Free\";\n    const GUID: u32 = 0x7E18_0003;\n}\n\nimpl SynthFree {\n    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        temp[0] = free_bad();\n    }\n}\n",
     );
     assert!(
         free_fn_err.contains("may be read before it is initialized"),
@@ -327,16 +362,36 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
     // Valid definite-init patterns compile cleanly: pure-out builtins, conditional out-params
     // on their guaranteed edge, exhaustive if/else, closed enum match, for...else, #[slot(N)],
     // and raw { local[N] } bodies.
-    let valid = r#"enum Mode { Off = 0, Low = 1, High = 2 }
+    let valid = r#"enum Mode {
+    Off = 0,
+    Low = 1,
+    High = 2
+}
 
-object "Synth Valid Init" {
-    guid: 0x7E18_0004;
-    state mode: Mode = Mode::Off;
-    state n: i16 = 0;
-    state m: i16 = 0;
+struct SynthValidInit {
+    mode: Mode,
+    n: i16,
+    m: i16,
+}
 
+impl Default for SynthValidInit {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Off,
+            n: 0,
+            m: 0,
+        }
+    }
+}
+
+impl Object for SynthValidInit {
+    const NAME: &str = "Synth Valid Init";
+    const GUID: u32 = 0x7E18_0004;
+}
+
+impl SynthValidInit {
     #[bhav(id = 4300)]
-    fn good(&mut self, sim: Sim) {
+    fn good(&mut self, sim: &mut Sim, lot: &Lot) {
         // Pure-out builtins
         let r: i16;
         random(&mut r, 10);
@@ -375,8 +430,7 @@ object "Synth Valid Init" {
 
         // for ... else with no early break
         let found: i16;
-        for _o in lot.objects() {
-        } else {
+        for _o in lot.objects() {} else {
             found = 9;
         }
         self.n = found;
@@ -439,10 +493,24 @@ fn live_zero_init_survives_polluted_frame_storage_in_sims_vm() {
     // in `frame_storage`. `count_loop` then runs in a new frame with `let mut count: i16 = 0;`.
     // Because live `= 0` is preserved (not unsafely elided), `count_loop` runs all 4 iterations
     // and sets `self.hits = 4`.
-    let src = r#"object "Frame Storage Probe" {
-    guid: 0x7E18_0005;
-    state hits: i16 = 0;
+    let src = r#"struct FrameStorageProbe {
+    hits: i16,
+}
 
+impl Default for FrameStorageProbe {
+    fn default() -> Self {
+        Self {
+            hits: 0,
+        }
+    }
+}
+
+impl Object for FrameStorageProbe {
+    const NAME: &str = "Frame Storage Probe";
+    const GUID: u32 = 0x7E18_0005;
+}
+
+impl FrameStorageProbe {
     #[bhav(id = 4300, label = "Pollute")]
     fn pollute(&mut self) {
         let a: i16 = 99;
@@ -623,11 +691,32 @@ fn separate_let_init_lint_and_autofix_fold_cleanly_with_same_bytes() {
 
 #[test]
 fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
-    let src = r#"object "Synth Lift Strict" {
-    guid: 0x7E18_0006;
-    price: 25;
-    state level: i16 = 0;
+    let src = r#"struct SynthLiftStrict {
+    level: i16,
+}
 
+impl Default for SynthLiftStrict {
+    fn default() -> Self {
+        Self {
+            level: 0,
+        }
+    }
+}
+
+impl Object for SynthLiftStrict {
+    const NAME: &str = "Synth Lift Strict";
+    const GUID: u32 = 0x7E18_0006;
+    const PRICE: u16 = 25;
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+            self.work();
+        }
+    }
+}
+
+impl SynthLiftStrict {
     #[bhav(id = 4300, label = "Is Ready")]
     fn is_ready(&self) -> bool {
         if self.level < 3 {
@@ -648,21 +737,13 @@ fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
         return;
     }
 
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-                self.work();
-            }
-        }
+    #[interaction("Use", autonomy = 10, guard = Self::can_interaction_use)]
+    fn interaction_use(&mut self, sim: &mut Sim) {
+        self.level += 1;
     }
 
-    interaction "Use" {
-        autonomy: 10,
-        guard(&self, sim) => self.level < 10,
-        run(&mut self, sim) {
-            self.level += 1;
-        }
+    fn can_interaction_use(&self, sim: &Sim) -> bool {
+        self.level < 10
     }
 }
 "#;
@@ -800,7 +881,7 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
     //    before `break` must NOT initialize outer `x`. Same for `if let Some(x)` break.
     let shadow_for_break = wrap_obj(
         r#"    #[bhav(id = 4300)]
-    fn f(&mut self) {
+    fn f(&mut self, lot: &Lot) {
         let mut x: ObjectId;
         for x in lot.objects() {
             x = self.id;
@@ -819,7 +900,7 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
 
     let shadow_if_let_break = wrap_obj(
         r#"    #[bhav(id = 4300)]
-    fn f(&mut self) {
+    fn f(&mut self, lot: &Lot) {
         let mut x: ObjectId;
         for _o in lot.objects() {
             if let Some(x) = SetToNext::all().next() {
@@ -851,10 +932,24 @@ fn random(dst: &mut i16, limit: i16) {
     *dst = limit;
 }
 
-object "Imported Helper Probe" {
-    guid: 0x7E18_0042;
-    state n: i16 = 0;
+struct ImportedHelperProbe {
+    n: i16,
+}
 
+impl Default for ImportedHelperProbe {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for ImportedHelperProbe {
+    const NAME: &str = "Imported Helper Probe";
+    const GUID: u32 = 0x7E18_0042;
+}
+
+impl ImportedHelperProbe {
     #[bhav(id = 4300)]
     fn f(&mut self) {
         let mut y: i16 = 0;
@@ -870,25 +965,29 @@ object "Imported Helper Probe" {
     //    merged hooks (`init`, `load`, `reset`, `cleanup`).
     for hook in ["init", "load", "reset", "cleanup"] {
         let mixed = format!(
-            r#"template BaseBoolHook {{
-    impl Object {{
-        fn {hook}(&mut self) -> bool {{
-            if temp[0] > 0 {{
-                return false;
-            }}
+            r#"trait BaseBoolHook: Object {{
+    fn {hook}(&mut self) -> bool {{
+        if temp[0] > 0 {{
+            return false;
         }}
     }}
 }}
 
-object "Derived Void Hook" from BaseBoolHook {{
-    guid: 0x7E18_0043;
-    state n: i16 = 0;
-    impl Object {{
-        fn {hook}(&mut self) {{
-            self.n = 1;
-        }}
+#[derive(Default)]
+struct DerivedVoidHook {{
+    n: i16,
+}}
+
+impl Object for DerivedVoidHook {{
+    const NAME: &str = "Derived Void Hook";
+    const GUID: u32 = 0x7E18_0043;
+
+    fn {hook}(&mut self) {{
+        self.n = 1;
     }}
 }}
+
+impl BaseBoolHook for DerivedVoidHook {{}}
 "#
         );
         let err = compile_err(&mixed);

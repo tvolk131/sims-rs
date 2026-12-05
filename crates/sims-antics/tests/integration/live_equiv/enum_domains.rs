@@ -3,26 +3,38 @@
 use super::*;
 
 const ENUM_OBJECT: &str = r#"
-object "Domain Probe" {
-    guid: 0x7F53_0001;
+enum Meal {
+    Soup = 0,
+    Stew = 1,
+    Pie = 3,
+}
 
-    enum Meal {
-        Soup = 0,
-        Stew = 1,
-        Pie = 3,
+struct DomainProbe {
+    served: i16,
+}
+
+impl Default for DomainProbe {
+    fn default() -> Self {
+        Self {
+            served: 0,
+        }
     }
+}
 
-    state served: i16;
+impl Object for DomainProbe {
+    const NAME: &str = "Domain Probe";
+    const GUID: u32 = 0x7F53_0001;
+}
 
+impl DomainProbe {
     #[bhav(label = "Serve")]
-    fn serve(&mut self, sim: Sim, meal: Meal, count: i16) {
+    fn serve(&mut self, sim: &mut Sim, meal: Meal, count: i16) {
         BODY
     }
 
-    interaction "Serve" {
-        run(&mut self, sim) {
-            self.serve(sim, Meal::Stew, 2);
-        }
+    #[interaction("Serve")]
+    fn serve_2(&mut self, sim: &mut Sim) {
+        self.serve(sim, Meal::Stew, 2);
     }
 }
 "#;
@@ -88,6 +100,8 @@ fn v2_enum_domains_are_extracted_by_positional_index() {
             ENUM_OBJECT
                 .replace("BODY", PLAIN_BODY.trim_start())
                 .replace("Domain Probe", "Other Probe")
+                .replace("DomainProbe", "OtherProbe")
+                .replace("Meal", "OtherMeal")
                 .replace("0x7F53_0001", "0x7F53_0002")
         ),
     )
@@ -304,9 +318,7 @@ pub enum Mode {
     Turbo = 7,
 }
 
-pub template Gadget {
-    state level: i16;
-
+pub trait Gadget: Object {
     #[bhav(label = "Run Mode")]
     fn run_mode(&mut self, mode: Mode) {
         self.level = 1;
@@ -329,8 +341,17 @@ enum Mode {{
     Off = 0,
 }}
 
-object "Mode Probe" from Gadget {{
-    guid: 0x7F53_0101;
+#[derive(Default)]
+struct ModeProbe {{
+    level: i16,
+}}
+
+impl Object for ModeProbe {{
+    const NAME: &str = "Mode Probe";
+    const GUID: u32 = 0x7F53_0101;
+}}
+
+impl Gadget for ModeProbe {{
 {object_trees}
 }}
 "#

@@ -335,9 +335,8 @@ impl FileLinter<'_> {
 }
 
 /// Whether statement `s` itself (its own expressions or `#[pad4]`, not its nested blocks)
-/// names a raw register the lift quarantines: a temp, a frame word, or a `.person[N]` /
-/// `.data[N]` index. The `stack_obj` cursor is left out: v3.0 Stage 2 reports it, and the
-/// compiler-managed cursor is what retires it.
+/// names a raw register the lift quarantines: a temp, a frame word, the `stack_obj` cursor
+/// (where no handle could name it), or a `.person[N]` / `.data[N]` index.
 fn quarantined_here(s: &V2Stmt) -> bool {
     if let V2Stmt::Assign { pad4: Some(_), .. } = s {
         return true;
@@ -347,7 +346,7 @@ fn quarantined_here(s: &V2Stmt) -> bool {
 
 fn needs_quarantine(e: &V2Expr) -> bool {
     !matches!(e, V2Expr::Unsafe { .. })
-        && (raw_register_place(e, &|_| false).is_some_and(|(rule, _)| rule != RAW_STACK_OBJ)
+        && (raw_register_place(e, &|_| false).is_some()
             || subexprs(e).into_iter().any(needs_quarantine))
 }
 
@@ -449,6 +448,7 @@ impl FileLinter<'_> {
                 .flatten();
             match range {
                 Some((start, end)) => {
+                    let start = self.with_directive_lines(start);
                     run = Some(run.map_or((start, end), |(a, _)| (a, end)));
                 }
                 None => {
@@ -597,6 +597,29 @@ impl FileLinter<'_> {
     /// The source range of statement `s` from its first token (an attribute before it
     /// included) through its `;` or closing `}`; `None` for a tail value (no `;`) or where the
     /// tokens are not found.
+    /// `start` moved back over the `// antics-lint:` directive lines just above it, so the
+    /// block opened there keeps a directive on the statement it covers.
+    fn with_directive_lines(&self, start: usize) -> usize {
+        let src = self.source.as_bytes();
+        let mut at = start;
+        loop {
+            let mut line = at;
+            while line > 0 && matches!(src[line - 1], b' ' | b'\t') {
+                line -= 1;
+            }
+            if line == 0 || src[line - 1] != b'\n' {
+                return at;
+            }
+            let prev_end = line - 1;
+            let prev_start = self.source[..prev_end].rfind('\n').map_or(0, |i| i + 1);
+            let text = &self.source[prev_start..prev_end];
+            if !text.trim_start().starts_with("// antics-lint:") {
+                return at;
+            }
+            at = prev_start + (text.len() - text.trim_start().len());
+        }
+    }
+
     fn stmt_text_range(&self, s: &V2Stmt) -> Option<(usize, usize)> {
         let toks = self.tokens;
         let mut first = self.token_at(stmt_span(s))?;

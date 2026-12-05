@@ -7,31 +7,52 @@ fn tier3_match_dialog_and_auto_interned_strings_in_vm() {
     let cfg = PackResolverConfig::default();
     let obj = compile_v2_source(
         "dialog_match_test.antics",
-        r#"
-object "Dialog Tester" {
-    guid: 0x7F50_0001;
-    state choice: i16 = 0;
+        r#"struct DialogTester {
+    choice: i16,
+}
 
+impl Default for DialogTester {
+    fn default() -> Self {
+        Self {
+            choice: 0,
+        }
+    }
+}
+
+impl Object for DialogTester {
+    const NAME: &str = "Dialog Tester";
+    const GUID: u32 = 0x7F50_0001;
+}
+
+impl DialogTester {
     #[strings(id = 301, label = "ExistingDialogs")]
     const EXISTING_DIALOGS: &[&str] = &[
         "Dialog Tester",
     ];
 
-    interaction "Three Way" {
-        run(&mut self, sim) {
-            match Dialog::yes_no_cancel("Dialog Tester", "Pick an option").buttons(("Alpha", "Beta", "Gamma")).icon_mode(1).show() {
-                Button1 => { self.choice = 11; }
-                Button2 => { self.choice = 22; }
-                Button3 => { self.choice = 33; }
+    #[interaction("Three Way")]
+    fn three_way(&mut self, sim: &mut Sim) {
+        match Dialog::yes_no_cancel("Dialog Tester", "Pick an option").buttons(("Alpha", "Beta", "Gamma")).icon_mode(1).show() {
+            Button1 => {
+                self.choice = 11;
+            }
+            Button2 => {
+                self.choice = 22;
+            }
+            Button3 => {
+                self.choice = 33;
             }
         }
     }
 
-    interaction "Two Way" {
-        run(&mut self, sim) {
-            match Dialog::yes_no("Dialog Tester", "Confirm action?").buttons(("Confirm", "Abort")).icon_mode(1).show() {
-                Yes => { self.choice = 44; }
-                No => { self.choice = 55; }
+    #[interaction("Two Way")]
+    fn two_way(&mut self, sim: &mut Sim) {
+        match Dialog::yes_no("Dialog Tester", "Confirm action?").buttons(("Confirm", "Abort")).icon_mode(1).show() {
+            Yes => {
+                self.choice = 44;
+            }
+            No => {
+                self.choice = 55;
             }
         }
     }
@@ -89,14 +110,14 @@ fn tier3_enums_and_bitflags_with_1_based_bits_and_module_imports_in_vm() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "crate::shared::types".to_owned(),
-        r#"
-pub enum Mode {
+        r#"pub enum Mode {
     Idle,
     Active = 5,
     Done,
 }
 
-pub bitflags Channels {
+#[bitflags]
+pub enum Channels {
     Left = 1,
     Right = 2,
     Center = 3,
@@ -118,63 +139,78 @@ pub fn toggle_channel(ch: &mut Channels, bit: Channels) -> bool {
 
 pub fn next_mode(m: Mode) -> Mode {
     match m {
-        Mode::Idle => { return Mode::Active; }
-        Mode::Active => { return Mode::Done; }
-        _ => { return Mode::Idle; }
+        Mode::Idle => {
+            return Mode::Active;
+        }
+        Mode::Active => {
+            return Mode::Done;
+        }
+        _ => {
+            return Mode::Idle;
+        }
     }
 }
 "#
         .to_owned(),
     );
 
-    let src = r#"
-use crate::shared::types::{Mode, Channels, enable_channel, toggle_channel, next_mode};
+    let src = r#"use crate::shared::types::{Mode, Channels, enable_channel, toggle_channel, next_mode};
 
-object "Typed Device" {
-    guid: 0x7F50_0002;
+enum LocalStatus {
+    Ok = 1,
+    Warn = 2,
+}
 
-    enum LocalStatus {
-        Ok = 1,
-        Warn = 2,
+struct TypedDevice {
+    mode: Mode,
+    channels: Channels,
+    status: LocalStatus,
+    runtime_check: i16,
+}
+
+impl Default for TypedDevice {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Idle,
+            channels: Channels::Left | Channels::Center,
+            status: LocalStatus::Ok,
+            runtime_check: 0,
+        }
     }
+}
 
-    state mode: Mode = Mode::Idle;
-    state channels: Channels = Channels::Left | Channels::Center;
-    state status: LocalStatus = LocalStatus::Ok;
-    state runtime_check: i16 = 0;
+impl Object for TypedDevice {
+    const NAME: &str = "Typed Device";
+    const GUID: u32 = 0x7F50_0002;
+}
 
-    interaction "Exercise Types" {
-        run(&mut self, sim) {
-            // Advance enum twice: Idle(0) -> Active(5) -> Done(6)
+impl TypedDevice {
+    #[interaction("Exercise Types")]
+    fn exercise_types(&mut self, sim: &mut Sim) {
+        // Advance enum twice: Idle(0) -> Active(5) -> Done(6)
+        self.mode = next_mode(self.mode);
+        if self.mode == Mode::Active {
             self.mode = next_mode(self.mode);
-            if self.mode == Mode::Active {
-                self.mode = next_mode(self.mode);
-            }
-            if self.mode == Mode::Done {
-                self.status = LocalStatus::Warn;
-            }
+        }
+        if self.mode == Mode::Done {
+            self.status = LocalStatus::Warn;
+        }
 
-            // Bitflags 1-based bits: starts with Left(bit1=1) | Center(bit3=4) = 5.
-            // Clear Left (bit1 -> 4), set Sub (bit8=128 -> 132), enable Right via &mut state (bit2=2 -> 134).
-            self.channels.clear(Channels::Left);
-            self.channels.set(Channels::Sub);
-            enable_channel(&mut self.channels, Channels::Right);
+        // Bitflags 1-based bits: starts with Left(bit1=1) | Center(bit3=4) = 5.
+        // Clear Left (bit1 -> 4), set Sub (bit8=128 -> 132), enable Right via &mut state (bit2=2 -> 134).
+        self.channels.clear(Channels::Left);
+        self.channels.set(Channels::Sub);
+        enable_channel(&mut self.channels, Channels::Right);
 
-            // Toggle on a local `&mut Channels` exercises both set and clear branches cleanly.
-            let mut scratch: Channels = Channels::Center;
-            let first = toggle_channel(&mut scratch, Channels::Right);
-            let second = toggle_channel(&mut scratch, Channels::Right);
+        // Toggle on a local `&mut Channels` exercises both set and clear branches cleanly.
+        let mut scratch: Channels = Channels::Center;
+        let first = toggle_channel(&mut scratch, Channels::Right);
+        let second = toggle_channel(&mut scratch, Channels::Right);
 
-            // Runtime mask variable + multi-bit contains / clear!
-            let mask: Channels = Channels::Center | Channels::Sub;
-            if first
-                && !second
-                && self.channels.contains(mask)
-                && self.channels.contains(Channels::Right)
-                && !self.channels.is_empty()
-            {
-                self.runtime_check = 1;
-            }
+        // Runtime mask variable + multi-bit contains / clear!
+        let mask: Channels = Channels::Center | Channels::Sub;
+        if first && !second && self.channels.contains(mask) && self.channels.contains(Channels::Right) && !self.channels.is_empty() {
+            self.runtime_check = 1;
         }
     }
 }
@@ -218,26 +254,36 @@ object "Typed Device" {
 #[test]
 fn tier3_named_placement_properties_and_typed_cross_object_refs_in_vm() {
     let mut cfg = PackResolverConfig::default();
-    let widget_src = r#"
-object "Open Widget" {
-    guid: 0x7F50_0010;
-    state charge: i16 = 10;
-    state ready: bool = false;
+    let widget_src = r#"struct OpenWidget {
+    charge: i16,
+    ready: bool,
+}
 
-    impl Object {
-        fn init(&mut self) {
-            self.allowed_heights = Height::Floor | Height::Table;
-            self.placement = Placement::Floor | Placement::Terrain;
+impl Default for OpenWidget {
+    fn default() -> Self {
+        Self {
+            charge: 10,
+            ready: false,
         }
     }
+}
 
-    functional prep(boost: i16) -> i16 {
-        score: 40,
-        run(&mut self, sim) {
-            self.charge += boost;
-            self.ready = true;
-            return self.charge;
-        }
+impl Object for OpenWidget {
+    const NAME: &str = "Open Widget";
+    const GUID: u32 = 0x7F50_0010;
+
+    fn init(&mut self) {
+        self.allowed_heights = Height::Floor | Height::Table;
+        self.placement = Placement::Floor | Placement::Terrain;
+    }
+}
+
+impl OpenWidget {
+    #[functional(prep, score = 40)]
+    fn prep(&mut self, sim: &mut Sim, boost: i16) -> i16 {
+        self.charge += boost;
+        self.ready = true;
+        return self.charge;
     }
 }
 "#;
@@ -246,34 +292,47 @@ object "Open Widget" {
         widget_src.to_owned(),
     );
 
-    let hub_src = r#"
-use crate::objects::open_widget::OpenWidget;
+    let hub_src = r#"use crate::objects::open_widget::OpenWidget;
 
-object "Open Hub" {
-    guid: 0x7F50_0011;
-    state last_charge: i16 = 0;
-    state spawned_id: ObjectId = 0;
+struct OpenHub {
+    last_charge: i16,
+    spawned_id: ObjectId,
+}
 
-    interaction "Orchestrate" {
-        run(&mut self, sim) {
-            for w in objects_of::<OpenWidget>() {
-                w.charge += 5;
-            }
-            let Some(found) = find_best_object::<OpenWidget>(prep) else {
-                return false;
-            };
-            let Some(total) = found.run_functional(prep, 7) else {
-                return false;
-            };
-            self.last_charge = total;
-
-            let Some(spawned) = CreateObject::typed::<OpenWidget>().at(stack_ahead).flags(0x40).spawn() else {
-                return false;
-            };
-            spawned.charge = total;
-            spawned.ready = true;
-            self.spawned_id = spawned;
+impl Default for OpenHub {
+    fn default() -> Self {
+        Self {
+            last_charge: 0,
+            spawned_id: 0,
         }
+    }
+}
+
+impl Object for OpenHub {
+    const NAME: &str = "Open Hub";
+    const GUID: u32 = 0x7F50_0011;
+}
+
+impl OpenHub {
+    #[interaction("Orchestrate")]
+    fn orchestrate(&mut self, sim: &mut Sim, lot: &mut Lot) {
+        for w in objects_of::<OpenWidget>() {
+            w.charge += 5;
+        }
+        let Some(found) = find_best_object::<OpenWidget>(prep) else {
+            return false;
+        };
+        let Some(total) = found.run_functional(prep, 7) else {
+            return false;
+        };
+        self.last_charge = total;
+
+        let Some(spawned) = CreateObject::typed::<OpenWidget>().at(stack_ahead).flags(0x40).spawn() else {
+            return false;
+        };
+        spawned.charge = total;
+        spawned.ready = true;
+        self.spawned_id = spawned;
     }
 }
 "#;
@@ -314,32 +373,45 @@ object "Open Hub" {
 #[test]
 fn tier3_guard_is_autonomous_runtime_vm() {
     let cfg = PackResolverConfig::default();
-    let src = r#"
-object "Autonomy Gate" {
-    guid: 0x7F50_0020;
-    state occupied: bool = false;
-    state uses: i16 = 0;
+    let src = r#"struct AutonomyGate {
+    occupied: bool,
+    uses: i16,
+}
 
-    interaction "Smart Nap" {
-        autonomy: 50,
-        lock: self.occupied,
-        guard(&self, sim, is_autonomous) => !is_autonomous || sim.motive.energy < 20,
-        run(&mut self, sim) {
-            self.uses += 1;
+impl Default for AutonomyGate {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            uses: 0,
         }
     }
+}
 
-    interaction "Manual Only" {
-        autonomy: 50,
-        guard(&self, sim, is_auto) {
-            if is_auto {
-                return false;
-            }
-            return true;
+impl Object for AutonomyGate {
+    const NAME: &str = "Autonomy Gate";
+    const GUID: u32 = 0x7F50_0020;
+}
+
+impl AutonomyGate {
+    #[interaction("Smart Nap", autonomy = 50, lock = self.occupied, guard = Self::can_smart_nap)]
+    fn smart_nap(&mut self, sim: &mut Sim) {
+        self.uses += 1;
+    }
+
+    fn can_smart_nap(&self, sim: &Sim, is_autonomous: bool) -> bool {
+        !is_autonomous || sim.motive.energy < 20
+    }
+
+    #[interaction("Manual Only", autonomy = 50, guard = Self::can_manual_only)]
+    fn manual_only(&mut self, sim: &mut Sim) {
+        self.uses += 10;
+    }
+
+    fn can_manual_only(&self, sim: &Sim, is_auto: bool) -> bool {
+        if is_auto {
+            return false;
         }
-        run(&mut self, sim) {
-            self.uses += 10;
-        }
+        return true;
     }
 }
 "#;
@@ -419,39 +491,48 @@ object "Autonomy Gate" {
 #[test]
 fn tier3_lifecycle_hooks_load_reset_cleanup_objf_slots() {
     let cfg = PackResolverConfig::default();
-    let src = r#"
-template LifecycleBase {
-    state base_loads: i16 = 0;
+    let src = r#"trait LifecycleBase: Object {
+    fn load(&mut self) {
+        self.base_loads += 1;
+    }
+}
 
-    impl Object {
-        fn load(&mut self) {
-            self.base_loads += 1;
+struct LifecycleWidget {
+    base_loads: i16,
+    obj_loads: i16,
+    resets: i16,
+    cleanups: i16,
+}
+
+impl Default for LifecycleWidget {
+    fn default() -> Self {
+        Self {
+            base_loads: 0,
+            obj_loads: 0,
+            resets: 0,
+            cleanups: 0,
         }
     }
 }
 
-object "Lifecycle Widget" from LifecycleBase {
-    guid: 0x7F50_0030;
-    state obj_loads: i16 = 0;
-    state resets: i16 = 0;
-    state cleanups: i16 = 0;
+impl Object for LifecycleWidget {
+    const NAME: &str = "Lifecycle Widget";
+    const GUID: u32 = 0x7F50_0030;
 
-    impl Object {
-        fn load(&mut self) {
-            self.obj_loads += 10;
-        }
-
-        fn reset(&mut self) {
-            self.resets += 1;
-        }
-
-        fn cleanup(&mut self) {
-            self.cleanups += 1;
-        }
+    fn load(&mut self) {
+        self.obj_loads += 10;
     }
 
+    fn reset(&mut self) {
+        self.resets += 1;
+    }
 
+    fn cleanup(&mut self) {
+        self.cleanups += 1;
+    }
 }
+
+impl LifecycleBase for LifecycleWidget {}
 "#;
     let obj = compile_v2_source("lifecycle_widget.antics", src, &cfg).expect("compile lifecycle");
     let report = verify_object_safety(&obj).expect("verify");
@@ -494,55 +575,73 @@ object "Lifecycle Widget" from LifecycleBase {
 #[test]
 fn tier3_compound_arithmetic_compact_lowering_and_aliasing_in_vm() {
     let cfg = PackResolverConfig::default();
-    let src = r#"
-fn calc_chain(a: i16) -> i16 {
+    let src = r#"fn calc_chain(a: i16) -> i16 {
     return (a * 24) / 5 + 1;
 }
 
-object "Math Lab" {
-    guid: 0x7F50_0040;
-    state out_chain: i16 = 0;
-    state out_self_update: i16 = 10;
-    state out_alias_rhs: i16 = 7;
-    state out_alias_mul: i16 = 4;
-    state out_neg: i16 = 13;
-    state out_nested: i16 = 0;
-    state out_cond: i16 = 0;
+struct MathLab {
+    out_chain: i16,
+    out_self_update: i16,
+    out_alias_rhs: i16,
+    out_alias_mul: i16,
+    out_neg: i16,
+    out_nested: i16,
+    out_cond: i16,
+}
 
-    interaction "Compute" {
-        run(&mut self, sim) {
-            let a: i16 = 10;
-            // Compact in-place chain: zero scratch locals!
-            let chain_let = (a * 24) / 5 + 1;
-            self.out_chain = (a * 24) / 5 + 1;
-
-            // Self-updating chain where target is leftmost operand only: 10*24/5+1 = 49
-            self.out_self_update = (self.out_self_update * 24) / 5 + 1;
-
-            // Aliasing RHS: (10 + 1) + 7 = 18 (must NOT overwrite out_alias_rhs before reading it!)
-            self.out_alias_rhs = (a + 1) + self.out_alias_rhs;
-
-            // Compound aliasing RHS: (4 + 1) * (4 + 2) = 30
-            self.out_alias_mul = (self.out_alias_mul + 1) * (self.out_alias_mul + 2);
-
-            // Unary negation aliasing target: -13
-            self.out_neg = -self.out_neg;
-
-            // Nested binary + bitwise: (10 + 2) * (9 - 4) + ((10 & 6) | (5 ^ 3)) = 12*5 + (2 | 6) = 66
-            let b: i16 = 2;
-            let c: i16 = 9;
-            let d: i16 = 4;
-            self.out_nested = (a + b) * (c - d) + ((a & 6) | (5 ^ 3));
-
-            // Condition + helper return using compound arithmetic
-            if chain_let == 49 && calc_chain(10) == (a * 24) / 5 + 1 {
-                self.out_cond = 1;
-            }
-
-            // Motive assignment must NOT clamp intermediate `* 24` before `/ 5`!
-            // 10 * 24 = 240 (would clamp to 100 if done in-place on motive!), 240 / 5 = 48!
-            sim.motive.energy = (a * 24) / 5;
+impl Default for MathLab {
+    fn default() -> Self {
+        Self {
+            out_chain: 0,
+            out_self_update: 10,
+            out_alias_rhs: 7,
+            out_alias_mul: 4,
+            out_neg: 13,
+            out_nested: 0,
+            out_cond: 0,
         }
+    }
+}
+
+impl Object for MathLab {
+    const NAME: &str = "Math Lab";
+    const GUID: u32 = 0x7F50_0040;
+}
+
+impl MathLab {
+    #[interaction("Compute")]
+    fn compute(&mut self, sim: &mut Sim) {
+        let a: i16 = 10;
+        // Compact in-place chain: zero scratch locals!
+        let chain_let = (a * 24) / 5 + 1;
+        self.out_chain = (a * 24) / 5 + 1;
+
+        // Self-updating chain where target is leftmost operand only: 10*24/5+1 = 49
+        self.out_self_update = (self.out_self_update * 24) / 5 + 1;
+
+        // Aliasing RHS: (10 + 1) + 7 = 18 (must NOT overwrite out_alias_rhs before reading it!)
+        self.out_alias_rhs = (a + 1) + self.out_alias_rhs;
+
+        // Compound aliasing RHS: (4 + 1) * (4 + 2) = 30
+        self.out_alias_mul = (self.out_alias_mul + 1) * (self.out_alias_mul + 2);
+
+        // Unary negation aliasing target: -13
+        self.out_neg = -self.out_neg;
+
+        // Nested binary + bitwise: (10 + 2) * (9 - 4) + ((10 & 6) | (5 ^ 3)) = 12*5 + (2 | 6) = 66
+        let b: i16 = 2;
+        let c: i16 = 9;
+        let d: i16 = 4;
+        self.out_nested = (a + b) * (c - d) + ((a & 6) | (5 ^ 3));
+
+        // Condition + helper return using compound arithmetic
+        if chain_let == 49 && calc_chain(10) == (a * 24) / 5 + 1 {
+            self.out_cond = 1;
+        }
+
+        // Motive assignment must NOT clamp intermediate `* 24` before `/ 5`!
+        // 10 * 24 = 240 (would clamp to 100 if done in-place on motive!), 240 / 5 = 48!
+        sim.motive.energy = (a * 24) / 5;
     }
 }
 "#;
@@ -583,10 +682,21 @@ fn tier3_compile_time_error_diagnostics() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "crate::objects::peer".to_owned(),
-        r#"
-object "Peer Box" {
-    guid: 0x7F50_0099;
-    state count: i16 = 0;
+        r#"struct PeerBox {
+    count: i16,
+}
+
+impl Default for PeerBox {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for PeerBox {
+    const NAME: &str = "Peer Box";
+    const GUID: u32 = 0x7F50_0099;
 }
 "#
         .to_owned(),
@@ -595,38 +705,106 @@ object "Peer Box" {
     let cases: &[(&str, &str, &str)] = &[
         (
             "mismatched_enum_assign",
-            r#"
-enum A { X = 1 }
-enum B { Y = 1 }
-object "E1" {
-    guid: 0x7F51_0001;
-    state a: A = A::X;
-    interaction "Go" { run(&mut self, sim) { self.a = B::Y; } }
+            r#"enum A {
+    X = 1
+}
+
+enum B {
+    Y = 1
+}
+
+struct E1 {
+    a: A,
+}
+
+impl Default for E1 {
+    fn default() -> Self {
+        Self {
+            a: A::X,
+        }
+    }
+}
+
+impl Object for E1 {
+    const NAME: &str = "E1";
+    const GUID: u32 = 0x7F51_0001;
+}
+
+impl E1 {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        self.a = B::Y;
+    }
 }
 "#,
             "cannot assign",
         ),
         (
             "enum_assign_raw_i16",
-            r#"
-enum A { X = 1 }
-object "E2" {
-    guid: 0x7F51_0002;
-    state a: A = A::X;
-    interaction "Go" { run(&mut self, sim) { self.a = 1; } }
+            r#"enum A {
+    X = 1
+}
+
+struct E2 {
+    a: A,
+}
+
+impl Default for E2 {
+    fn default() -> Self {
+        Self {
+            a: A::X,
+        }
+    }
+}
+
+impl Object for E2 {
+    const NAME: &str = "E2";
+    const GUID: u32 = 0x7F51_0002;
+}
+
+impl E2 {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        self.a = 1;
+    }
 }
 "#,
             "cannot assign",
         ),
         (
             "mismatched_bitflags_set",
-            r#"
-bitflags F1 { A = 1 }
-bitflags F2 { B = 1 }
-object "B1" {
-    guid: 0x7F51_0003;
-    state f: F1 = F1::None;
-    interaction "Go" { run(&mut self, sim) { self.f.set(F2::B); } }
+            r#"#[bitflags]
+enum F1 {
+    A = 1
+}
+
+#[bitflags]
+enum F2 {
+    B = 1
+}
+
+struct B1 {
+    f: F1,
+}
+
+impl Default for B1 {
+    fn default() -> Self {
+        Self {
+            f: F1::None,
+        }
+    }
+}
+
+impl Object for B1 {
+    const NAME: &str = "B1";
+    const GUID: u32 = 0x7F51_0003;
+}
+
+impl B1 {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        self.f.set(F2::B);
+    }
 }
 "#,
             "type mismatch",
@@ -634,22 +812,35 @@ object "B1" {
         (
             "bitflags_out_of_range_zero",
             r#"
-bitflags Bad { Zero = 0 }
-object "B2" { guid: 0x7F51_0004; }
+#[bitflags]
+enum Bad { Zero = 0 }
+
+#[derive(Default)]
+struct B2 {}
+
+impl Object for B2 {
+    const NAME: &str = "B2";
+    const GUID: u32 = 0x7F51_0004;
+}
 "#,
             "1..=16",
         ),
         (
             "unknown_cross_object_field",
-            r#"
-use crate::objects::peer::PeerBox;
-object "X1" {
-    guid: 0x7F51_0005;
-    interaction "Go" {
-        run(&mut self, sim) {
-            for p in objects_of::<PeerBox>() {
-                p.missing_field = 1;
-            }
+            r#"use crate::objects::peer::PeerBox;
+#[derive(Default)]
+struct X1 {}
+
+impl Object for X1 {
+    const NAME: &str = "X1";
+    const GUID: u32 = 0x7F51_0005;
+}
+
+impl X1 {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim, lot: &Lot) {
+        for p in objects_of::<PeerBox>() {
+            p.missing_field = 1;
         }
     }
 }
@@ -658,16 +849,21 @@ object "X1" {
         ),
         (
             "invalid_match_dialog_arm_for_yes_no",
-            r#"
-object "D1" {
-    guid: 0x7F51_0006;
-    interaction "Go" {
-        run(&mut self, sim) {
-            match Dialog::yes_no("T", "M").show() {
-                Button1 => {}
-                Button2 => {}
-                Button3 => {}
-            }
+            r#"#[derive(Default)]
+struct D1 {}
+
+impl Object for D1 {
+    const NAME: &str = "D1";
+    const GUID: u32 = 0x7F51_0006;
+}
+
+impl D1 {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        match Dialog::yes_no("T", "M").show() {
+            Button1 => {}
+            Button2 => {}
+            Button3 => {}
         }
     }
 }
@@ -676,15 +872,20 @@ object "D1" {
         ),
         (
             "non_exhaustive_match_dialog",
-            r#"
-object "D2" {
-    guid: 0x7F51_0007;
-    interaction "Go" {
-        run(&mut self, sim) {
-            match Dialog::yes_no_cancel("T", "M").show() {
-                Button1 => {}
-                Button2 => {}
-            }
+            r#"#[derive(Default)]
+struct D2 {}
+
+impl Object for D2 {
+    const NAME: &str = "D2";
+    const GUID: u32 = 0x7F51_0007;
+}
+
+impl D2 {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        match Dialog::yes_no_cancel("T", "M").show() {
+            Button1 => {}
+            Button2 => {}
         }
     }
 }
@@ -693,6 +894,8 @@ object "D2" {
         ),
         (
             "functional_guard_rejects_is_autonomous",
+            // The retired `functional { guard(..) }` spelling, compiled in a
+            // `legacy_syntax_scope` below: a v3.0 guard method does not report this.
             r#"
 object "G1" {
     guid: 0x7F51_0008;
@@ -706,13 +909,18 @@ object "G1" {
         ),
         (
             "typed_functional_missing_return",
-            r#"
-object "F1" {
-    guid: 0x7F51_0009;
-    functional prep -> i16 {
-        run(&mut self, sim) {
-            let x = 1;
-        }
+            r#"#[derive(Default)]
+struct F1 {}
+
+impl Object for F1 {
+    const NAME: &str = "F1";
+    const GUID: u32 = 0x7F51_0009;
+}
+
+impl F1 {
+    #[functional(prep)]
+    fn prep(&mut self, sim: &mut Sim) -> i16 {
+        let x = 1;
     }
 }
 "#,
@@ -721,8 +929,11 @@ object "F1" {
     ];
 
     for (name, src, expected_substr) in cases {
+        let legacy = (*name == "functional_guard_rejects_is_autonomous")
+            .then(sims_antics::v2::legacy_syntax_scope);
         let err = compile_v2_source(&format!("{name}.antics"), src, &cfg)
             .expect_err(&format!("expected compile error for {name}"));
+        drop(legacy);
         assert!(
             err.message.contains(expected_substr),
             "case '{name}': expected error containing {expected_substr:?}, got: {}",
