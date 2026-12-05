@@ -33,22 +33,38 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 
 #[test]
 fn sound_and_slot_const_forms_compile_format_lift_and_override() {
-    let src = r#"template Base {
-    const step: i16 = 5;
+    let src = r#"trait Base: Object {
+    const STEP: i16 = 5;
 
-    const click: Sound = Sound::preset("ui_click");
-    const chime: Sound = Sound::fwav(7, "base_chime");
+    const CLICK: Sound = Sound::preset("ui_click");
+    const CHIME: Sound = Sound::fwav(7, "base_chime");
 
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(north);
-    const surface: Slot = Slot::container([0.0, 0.0, 0.64]);
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(north);
+    const SURFACE: Slot = Slot::container([0.0, 0.0, 0.64]);
 }
 
-object "Demo" from Base {
-    guid: 0x7F90_0001;
-    price: 50;
+struct Demo {
+    count: i16,
+}
 
-    const click: Sound = Sound::preset("chime", "demo_click");
-    const side: Slot = Slot {
+impl Default for Demo {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for Demo {
+    const NAME: &str = "Demo";
+    const GUID: u32 = 0x7F90_0001;
+    const PRICE: u16 = 50;
+}
+
+impl Base for Demo {
+    const CLICK: Sound = Sound::preset("chime", "demo_click");
+
+    const SIDE: Slot = Slot {
         kind: routing,
         offset: [0.5, 0.0, 0.0],
         standing: true,
@@ -57,19 +73,15 @@ object "Demo" from Base {
         facing: east,
     };
 
-    #[slot(0)] state count: i16 = 0;
-
-    interaction "Use" {
-        autonomy: 10,
-        run(&mut self, sim) {
-            #[slot(0)] let k = step;
-            self.count += k;
-            play_sound(click);
-            play_sound(chime);
-            Route::to_param(front).run();
-            Route::to_param(side).run();
-            Snap::to_param(front).run();
-        }
+    #[interaction("Use", autonomy = 10)]
+    fn interaction_use(&mut self, sim: &mut Sim) {
+        #[slot(0)] let k = STEP;
+        self.count += k;
+        play_sound(CLICK);
+        play_sound(CHIME);
+        Route::to_param(FRONT).run();
+        Route::to_param(SIDE).run();
+        Snap::to_param(FRONT).run();
     }
 }
 "#;
@@ -116,28 +128,40 @@ object "Demo" from Base {
 fn template_const_overrides_typed_and_untyped_produce_identical_bcon_4096() {
     let make_src = |overrides: &str| {
         format!(
-            r#"template TuningBase {{
-    const req_step: i16;
-    const req_flag: bool;
-    const opt_step: i16 = 10;
-    const opt_flag: bool = false;
+            r#"trait TuningBase: Object {{
+    fn init(&mut self) {{
+        if REQ_FLAG {{
+            self.total = REQ_STEP + OPT_STEP;
+        }}
+        if OPT_FLAG {{
+            self.total += 100;
+        }}
+    }}
 
-    state total: i16 = 0;
+    const REQ_STEP: i16;
+    const REQ_FLAG: bool;
+    const OPT_STEP: i16 = 10;
+    const OPT_FLAG: bool = false;
+}}
 
-    impl Object {{
-        fn init(&mut self) {{
-            if req_flag {{
-                self.total = req_step + opt_step;
-            }}
-            if opt_flag {{
-                self.total += 100;
-            }}
+struct Tuned {{
+    total: i16,
+}}
+
+impl Default for Tuned {{
+    fn default() -> Self {{
+        Self {{
+            total: 0,
         }}
     }}
 }}
 
-object "Tuned" from TuningBase {{
-    guid: 0x7F90_0002;
+impl Object for Tuned {{
+    const NAME: &str = "Tuned";
+    const GUID: u32 = 0x7F90_0002;
+}}
+
+impl TuningBase for Tuned {{
 {overrides}
 }}
 "#
@@ -194,15 +218,29 @@ object "ForeignTuned" from TuningBase {
     );
 
     // Plain untyped compile-time const inside a standalone object does NOT emit BCON 4096.
-    let plain_const_src = r#"object "PlainConst" {
-    guid: 0x7F90_0004;
-    const MAGIC = 42;
-    state n: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            self.n = MAGIC;
+    let plain_const_src = r#"struct PlainConst {
+    n: i16,
+}
+
+impl Default for PlainConst {
+    fn default() -> Self {
+        Self {
+            n: 0,
         }
     }
+}
+
+impl Object for PlainConst {
+    const NAME: &str = "PlainConst";
+    const GUID: u32 = 0x7F90_0004;
+
+    fn init(&mut self) {
+        self.n = MAGIC;
+    }
+}
+
+impl PlainConst {
+    const MAGIC = 42;
 }
 "#;
     let plain_iff = Iff::parse(compile_ok("plain.antics", plain_const_src)).expect("parse plain");
@@ -215,40 +253,55 @@ object "ForeignTuned" from TuningBase {
 #[test]
 fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     // 1. Counted loop (`for _ in 0..N`) and general range loops with `cancel_on_abort`.
-    let src = r#"object "ForLoops" {
-    guid: 0x7F90_0010;
-    const cycles: i16 = 4;
+    let src = r#"struct ForLoops {
+    a: i16,
+    b: i16,
+    c: i16,
+    d: i16,
+}
 
-    state a: i16 = 0;
-    state b: i16 = 0;
-    state c: i16 = 0;
-    state d: i16 = 0;
+impl Default for ForLoops {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+            c: 0,
+            d: 0,
+        }
+    }
+}
 
-    interaction "Run All" {
-        autonomy: 10,
-        run(&mut self, sim) {
-            for _ in 0..cycles cancel_on_abort {
-                self.a += 1;
+impl Object for ForLoops {
+    const NAME: &str = "ForLoops";
+    const GUID: u32 = 0x7F90_0010;
+}
+
+impl ForLoops {
+    const CYCLES: i16 = 4;
+
+    #[interaction("Run All", autonomy = 10)]
+    fn run_all(&mut self, sim: &mut Sim) {
+        for _ in 0..CYCLES cancel_on_abort {
+            self.a += 1;
+        }
+        for i in 0..3 cancel_on_abort {
+            self.b += i;
+        }
+        for i in 1..=3 cancel_on_abort {
+            self.c += i;
+        }
+        for i in (0..3).rev() cancel_on_abort {
+            self.d += i;
+        }
+        #[temp(0)]
+        for _ in 0..2 cancel_on_abort {
+            self.a += 10;
+        }
+        'outer: for _ in 0..5 {
+            if self.a > 10 {
+                break 'outer;
             }
-            for i in 0..3 cancel_on_abort {
-                self.b += i;
-            }
-            for i in 1..=3 cancel_on_abort {
-                self.c += i;
-            }
-            for i in (0..3).rev() cancel_on_abort {
-                self.d += i;
-            }
-            #[temp(0)]
-            for _ in 0..2 cancel_on_abort {
-                self.a += 10;
-            }
-            'outer: for _ in 0..5 {
-                if self.a > 10 {
-                    break 'outer;
-                }
-                self.a += 1;
-            }
+            self.a += 1;
         }
     }
 }
@@ -263,16 +316,27 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     );
 
     // 2. Verify mutated upper bound in `for _ in 0..n` snapshots `n` before the loop!
-    let mutated_local = r#"object "MutBound" {
-    guid: 0x7F90_0011;
-    state hits: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            let mut n: i16 = 3;
-            for _ in 0..n {
-                self.hits += 1;
-                n += 1;
-            }
+    let mutated_local = r#"struct MutBound {
+    hits: i16,
+}
+
+impl Default for MutBound {
+    fn default() -> Self {
+        Self {
+            hits: 0,
+        }
+    }
+}
+
+impl Object for MutBound {
+    const NAME: &str = "MutBound";
+    const GUID: u32 = 0x7F90_0011;
+
+    fn init(&mut self) {
+        let mut n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
+            n += 1;
         }
     }
 }
@@ -285,16 +349,28 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
         expanded[0].air_source
     );
 
-    let mutated_state = r#"object "MutStateBound" {
-    guid: 0x7F90_0012;
-    state limit: i16 = 3;
-    state hits: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            for _ in 0..self.limit {
-                self.hits += 1;
-                self.limit += 1;
-            }
+    let mutated_state = r#"struct MutStateBound {
+    limit: i16,
+    hits: i16,
+}
+
+impl Default for MutStateBound {
+    fn default() -> Self {
+        Self {
+            limit: 3,
+            hits: 0,
+        }
+    }
+}
+
+impl Object for MutStateBound {
+    const NAME: &str = "MutStateBound";
+    const GUID: u32 = 0x7F90_0012;
+
+    fn init(&mut self) {
+        for _ in 0..self.limit {
+            self.hits += 1;
+            self.limit += 1;
         }
     }
 }
@@ -308,16 +384,27 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
         expanded_state[0].air_source
     );
 
-    let mutated_cast = r#"object "MutCastBound" {
-    guid: 0x7F90_0015;
-    state hits: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            let mut n: i16 = 3;
-            for _ in 0..(n as i16) {
-                self.hits += 1;
-                n += 1;
-            }
+    let mutated_cast = r#"struct MutCastBound {
+    hits: i16,
+}
+
+impl Default for MutCastBound {
+    fn default() -> Self {
+        Self {
+            hits: 0,
+        }
+    }
+}
+
+impl Object for MutCastBound {
+    const NAME: &str = "MutCastBound";
+    const GUID: u32 = 0x7F90_0015;
+
+    fn init(&mut self) {
+        let mut n: i16 = 3;
+        for _ in 0..(n as i16) {
+            self.hits += 1;
+            n += 1;
         }
     }
 }
@@ -331,15 +418,26 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     );
 
     // Unmutated local upper bound avoids an unnecessary snapshot (stays compact like `repeat`).
-    let unmutated = r#"object "StableBound" {
-    guid: 0x7F90_0013;
-    state hits: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            let n: i16 = 3;
-            for _ in 0..n {
-                self.hits += 1;
-            }
+    let unmutated = r#"struct StableBound {
+    hits: i16,
+}
+
+impl Default for StableBound {
+    fn default() -> Self {
+        Self {
+            hits: 0,
+        }
+    }
+}
+
+impl Object for StableBound {
+    const NAME: &str = "StableBound";
+    const GUID: u32 = 0x7F90_0013;
+
+    fn init(&mut self) {
+        let n: i16 = 3;
+        for _ in 0..n {
+            self.hits += 1;
         }
     }
 }
@@ -359,12 +457,28 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     use std::path::Path;
     use std::process::Command;
 
-    let src = r#"object "LoopProbe" {
-    guid: 0x7F90_0014;
-    state hits: i16 = 0;
-    state sum: i16 = 0;
-    state limit: i16 = 3;
+    let src = r#"struct LoopProbe {
+    hits: i16,
+    sum: i16,
+    limit: i16,
+}
 
+impl Default for LoopProbe {
+    fn default() -> Self {
+        Self {
+            hits: 0,
+            sum: 0,
+            limit: 3,
+        }
+    }
+}
+
+impl Object for LoopProbe {
+    const NAME: &str = "LoopProbe";
+    const GUID: u32 = 0x7F90_0014;
+}
+
+impl LoopProbe {
     #[bhav(id = 4098, label = "MutLocal")]
     fn mut_local(&mut self) -> bool {
         let mut n: i16 = 3;
@@ -411,13 +525,11 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
         return true;
     }
 
-    interaction "Counted" {
-        autonomy: 10,
-        run(&mut self, sim) {
-            for i in 1..=4 cancel_on_abort {
-                sleep(1);
-                self.sum += i;
-            }
+    #[interaction("Counted", autonomy = 10)]
+    fn counted(&mut self, sim: &mut Sim) {
+        for i in 1..=4 cancel_on_abort {
+            sleep(1);
+            self.sum += i;
         }
     }
 }
@@ -481,7 +593,11 @@ expect = { result = true, attrs = { sum = 0 } }
 
 #[test]
 fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
-    let obj = |members: &str| format!("object \"Neg\" {{\n    guid: 0x7F90_0020;\n{members}\n}}\n");
+    let obj = |members: &str| {
+        format!(
+            "#[derive(Default)]\nstruct Neg {{}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F90_0020;\n}}\n\nimpl Neg {{\n{members}\n}}\n"
+        )
+    };
 
     // Removed `sound`, `slot`, `param`, bare binding, `repeat`.
     expect_err(
@@ -593,53 +709,120 @@ fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
     );
     expect_err(
         "override_without_value.antics",
-        r#"template T { const step: i16 = 5; }
-object "O" from T {
-    guid: 0x7F90_0021;
-    const step: i16;
-}"#,
+        r#"trait T: Object {
+    const STEP: i16 = 5;
+}
+
+#[derive(Default)]
+struct O {}
+
+impl Object for O {
+    const NAME: &str = "O";
+    const GUID: u32 = 0x7F90_0021;
+}
+
+impl T for O {
+    const STEP: i16;
+}
+"#,
         "const override 'step' in object 'O' must provide a value",
     );
     expect_err(
         "override_type_mismatch_typed.antics",
-        r#"template T { const step: i16 = 5; }
-object "O" from T {
-    guid: 0x7F90_0022;
-    const step: bool = true;
-}"#,
+        r#"trait T: Object {
+    const STEP: i16 = 5;
+}
+
+#[derive(Default)]
+struct O {}
+
+impl Object for O {
+    const NAME: &str = "O";
+    const GUID: u32 = 0x7F90_0022;
+}
+
+impl T for O {
+    const STEP: bool = true;
+}
+"#,
         "const 'step' expects i16, found bool",
     );
     expect_err(
         "override_type_mismatch_untyped_int.antics",
-        r#"template T { const flag: bool = false; }
-object "O" from T {
-    guid: 0x7F90_0023;
-    const flag = 1;
-}"#,
+        r#"trait T: Object {
+    const FLAG: bool = false;
+}
+
+#[derive(Default)]
+struct O {}
+
+impl Object for O {
+    const NAME: &str = "O";
+    const GUID: u32 = 0x7F90_0023;
+}
+
+impl T for O {
+    const FLAG = 1;
+}
+"#,
         "const 'flag' expects bool, found integer",
     );
     expect_err(
         "override_type_mismatch_untyped_bool.antics",
-        r#"template T { const step: i16 = 5; }
-object "O" from T {
-    guid: 0x7F90_0024;
-    const step = true;
-}"#,
+        r#"trait T: Object {
+    const STEP: i16 = 5;
+}
+
+#[derive(Default)]
+struct O {}
+
+impl Object for O {
+    const NAME: &str = "O";
+    const GUID: u32 = 0x7F90_0024;
+}
+
+impl T for O {
+    const STEP = true;
+}
+"#,
         "const 'step' expects i16, found bool",
     );
     expect_err(
         "override_i16_overflow.antics",
-        r#"template T { const step: i16 = 5; }
-object "O" from T {
-    guid: 0x7F90_0025;
-    const step = 70000;
-}"#,
+        r#"trait T: Object {
+    const STEP: i16 = 5;
+}
+
+#[derive(Default)]
+struct O {}
+
+impl Object for O {
+    const NAME: &str = "O";
+    const GUID: u32 = 0x7F90_0025;
+}
+
+impl T for O {
+    const STEP = 70000;
+}
+"#,
         "const 'step' expects i16, value 70000 is out of range",
     );
     expect_err(
         "template_untyped_bool.antics",
-        r#"template T { const flag = true; }
-object "O" from T { guid: 0x7F90_0026; }"#,
+        r#"trait T: Object {
+    const FLAG = true;
+}
+
+#[derive(Default)]
+struct O {}
+
+impl Object for O {
+    const NAME: &str = "O";
+    const GUID: u32 = 0x7F90_0026;
+}
+
+impl T for O {}
+"#,
         "requires type annotation ': bool'",
     );
 }
@@ -648,12 +831,12 @@ object "O" from T { guid: 0x7F90_0026; }"#,
 fn unsupported_for_iterators_and_combinators_produce_crisp_diagnostics() {
     let init = |body: &str| {
         format!(
-            "object \"ForNeg\" {{\n    guid: 0x7F90_0030;\n    state n: i16 = 0;\n    impl Object {{\n        fn init(&mut self) {{\n            {body}\n        }}\n    }}\n}}\n"
+            "struct ForNeg {{\n    n: i16,\n}}\n\nimpl Default for ForNeg {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for ForNeg {{\n    const NAME: &str = \"ForNeg\";\n    const GUID: u32 = 0x7F90_0030;\n\n    fn init(&mut self) {{\n            {body}\n    }}\n}}\n"
         )
     };
     let inter = |body: &str| {
         format!(
-            "object \"ForNeg\" {{\n    guid: 0x7F90_0031;\n    state n: i16 = 0;\n    interaction \"Go\" {{\n        run(&mut self, sim) {{\n            {body}\n        }}\n    }}\n}}\n"
+            "struct ForNeg {{\n    n: i16,\n}}\n\nimpl Default for ForNeg {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for ForNeg {{\n    const NAME: &str = \"ForNeg\";\n    const GUID: u32 = 0x7F90_0031;\n}}\n\nimpl ForNeg {{\n    #[interaction(\"Go\")]\n    fn go(&mut self, sim: &mut Sim) {{\n            {body}\n    }}\n}}\n"
         )
     };
 
@@ -799,21 +982,33 @@ fn unsupported_for_iterators_and_combinators_produce_crisp_diagnostics() {
 fn review_round1_regressions() {
     // Medium 1: `cancel_on_abort` remains a valid identifier as a range upper bound, including
     // when followed by a second `cancel_on_abort` modifier.
-    let bound_named_cancel = r#"object "CancelIdent" {
-    guid: 0x7F90_0040;
-    state total: i16 = 0;
+    let bound_named_cancel = r#"struct CancelIdent {
+    total: i16,
+}
 
-    interaction "Go" {
-        autonomy: 10,
-        run(&mut self, sim) {
-            let cancel_on_abort: i16 = 3;
-            for i in 0..cancel_on_abort {
-                self.total += i;
-            }
-            for i in 0..cancel_on_abort cancel_on_abort {
-                sleep(1);
-                self.total += i;
-            }
+impl Default for CancelIdent {
+    fn default() -> Self {
+        Self {
+            total: 0,
+        }
+    }
+}
+
+impl Object for CancelIdent {
+    const NAME: &str = "CancelIdent";
+    const GUID: u32 = 0x7F90_0040;
+}
+
+impl CancelIdent {
+    #[interaction("Go", autonomy = 10)]
+    fn go(&mut self, sim: &mut Sim) {
+        let cancel_on_abort: i16 = 3;
+        for i in 0..cancel_on_abort {
+            self.total += i;
+        }
+        for i in 0..cancel_on_abort cancel_on_abort {
+            sleep(1);
+            self.total += i;
         }
     }
 }
@@ -823,73 +1018,130 @@ fn review_round1_regressions() {
     // Medium 2: cross-kind `const` collisions (same object and inherited template) are rejected.
     expect_err(
         "cross_kind_sound_i16.antics",
-        r#"object "Clash" {
-    guid: 0x7F90_0041;
-    const x: Sound = Sound::fwav(7);
-    const x: i16 = 3;
-}"#,
+        r#"#[derive(Default)]
+struct Clash {}
+
+impl Object for Clash {
+    const NAME: &str = "Clash";
+    const GUID: u32 = 0x7F90_0041;
+}
+
+impl Clash {
+    const X: Sound = Sound::fwav(7);
+
+    const X: i16 = 3;
+}
+"#,
         "duplicate const 'x'",
     );
     expect_err(
         "cross_kind_sound_slot.antics",
-        r#"object "Clash" {
-    guid: 0x7F90_0042;
-    const x: Sound = Sound::fwav(7);
-    const x: Slot = Slot::routing([0.0, 0.0, 0.0]);
-}"#,
+        r#"#[derive(Default)]
+struct Clash {}
+
+impl Object for Clash {
+    const NAME: &str = "Clash";
+    const GUID: u32 = 0x7F90_0042;
+}
+
+impl Clash {
+    const X: Sound = Sound::fwav(7);
+
+    const X: Slot = Slot::routing([0.0, 0.0, 0.0]);
+}
+"#,
         "duplicate const 'x'",
     );
     expect_err(
         "cross_kind_inherited_param_sound.antics",
-        r#"template Base {
-    const x: i16 = 3;
+        r#"trait Base: Object {
+    const X: i16 = 3;
 }
-object "Clash" from Base {
-    guid: 0x7F90_0043;
-    const x: Sound = Sound::fwav(7);
-}"#,
+
+#[derive(Default)]
+struct Clash {}
+
+impl Object for Clash {
+    const NAME: &str = "Clash";
+    const GUID: u32 = 0x7F90_0043;
+}
+
+impl Base for Clash {
+    const X: Sound = Sound::fwav(7);
+}
+"#,
         "duplicate const 'x'",
     );
     expect_err(
         "cross_kind_inherited_sound_param.antics",
-        r#"template Base {
-    const x: Sound = Sound::fwav(7);
+        r#"trait Base: Object {
+    const X: Sound = Sound::fwav(7);
 }
-object "Clash" from Base {
-    guid: 0x7F90_0044;
-    const x: i16 = 3;
-}"#,
+
+#[derive(Default)]
+struct Clash {}
+
+impl Object for Clash {
+    const NAME: &str = "Clash";
+    const GUID: u32 = 0x7F90_0044;
+}
+
+impl Base for Clash {
+    const X: i16 = 3;
+}
+"#,
         "duplicate const 'x'",
     );
     expect_err(
         "cross_kind_inherited_slot_const.antics",
-        r#"template Base {
-    const x: Slot = Slot::routing([0.0, 0.0, 0.0]);
+        r#"trait Base: Object {
+    const X: Slot = Slot::routing([0.0, 0.0, 0.0]);
 }
-object "Clash" from Base {
-    guid: 0x7F90_0045;
-    const x = 1;
-}"#,
+
+#[derive(Default)]
+struct Clash {}
+
+impl Object for Clash {
+    const NAME: &str = "Clash";
+    const GUID: u32 = 0x7F90_0045;
+}
+
+impl Base for Clash {
+    const X = 1;
+}
+"#,
         "duplicate const 'x'",
     );
 
     // Low 1: `repeat` is usable as a local variable or function name in statements, while
     // `repeat (expr) { ... }` still produces the removed-keyword migration error.
-    let repeat_as_ident = r#"object "RepeatIdent" {
-    guid: 0x7F90_0046;
-    state total: i16 = 0;
+    let repeat_as_ident = r#"struct RepeatIdent {
+    total: i16,
+}
 
+impl Default for RepeatIdent {
+    fn default() -> Self {
+        Self {
+            total: 0,
+        }
+    }
+}
+
+impl Object for RepeatIdent {
+    const NAME: &str = "RepeatIdent";
+    const GUID: u32 = 0x7F90_0046;
+
+    fn init(&mut self) {
+        let mut repeat: i16 = 3;
+        repeat += 1;
+        repeat = repeat + 2;
+        self.total = repeat;
+    }
+}
+
+impl RepeatIdent {
     fn repeat(&mut self, x: i16) {
         self.total += x;
-    }
-
-    impl Object {
-        fn init(&mut self) {
-            let mut repeat: i16 = 3;
-            repeat += 1;
-            repeat = repeat + 2;
-            self.total = repeat;
-        }
     }
 
     #[bhav(id = 4098, label = "CallRepeat")]
@@ -916,21 +1168,33 @@ object "Clash" from Base {
 
     // Low 2: `shadowed_const` catches block `const` bindings shadowing inherited template consts,
     // while legitimate child overrides of template consts do not warn.
-    let inherited_shadow = r#"template Base {
+    let inherited_shadow = r#"trait Base: Object {
     const X: i16 = 3;
 }
 
-object "Child" from Base {
-    guid: 0x7F90_0048;
-    state n: i16 = 0;
+struct Child {
+    n: i16,
+}
 
-    impl Object {
-        fn init(&mut self) {
-            const X: i16 = 2;
-            self.n = X;
+impl Default for Child {
+    fn default() -> Self {
+        Self {
+            n: 0,
         }
     }
 }
+
+impl Object for Child {
+    const NAME: &str = "Child";
+    const GUID: u32 = 0x7F90_0048;
+
+    fn init(&mut self) {
+        const X: i16 = 2;
+        self.n = X;
+    }
+}
+
+impl Base for Child {}
 "#;
     compile_ok("inherited_shadow.antics", inherited_shadow);
     let diags = lint_v2_source(inherited_shadow, "inherited_shadow.antics").expect("lint");
@@ -954,16 +1218,26 @@ fn prev(repeat: i16) -> i16 {
     repeat - 1
 }
 
-object "RepeatExpr" {
-    guid: 0x7F90_0050;
-    state total: i16 = 0;
+struct RepeatExpr {
+    total: i16,
+}
 
-    impl Object {
-        fn init(&mut self) {
-            let a: i16 = next(2);
-            let b: i16 = prev(5);
-            self.total = a + b;
+impl Default for RepeatExpr {
+    fn default() -> Self {
+        Self {
+            total: 0,
         }
+    }
+}
+
+impl Object for RepeatExpr {
+    const NAME: &str = "RepeatExpr";
+    const GUID: u32 = 0x7F90_0050;
+
+    fn init(&mut self) {
+        let a: i16 = next(2);
+        let b: i16 = prev(5);
+        self.total = a + b;
     }
 }
 "#;
@@ -986,12 +1260,19 @@ object "RepeatExpr" {
 
     // Medium 2: untyped template override `const X = 2;` for a template tuning `const X: i16;`
     // must NOT trigger `unused_decl`, while an unrelated unused `const Y = 3;` still does.
-    let same_file_override = r#"template Base {
+    let same_file_override = r#"trait Base: Object {
     const X: i16;
 }
 
-object "Probe" from Base {
-    guid: 0x7F90_0052;
+#[derive(Default)]
+struct Probe {}
+
+impl Object for Probe {
+    const NAME: &str = "Probe";
+    const GUID: u32 = 0x7F90_0052;
+}
+
+impl Base for Probe {
     const X = 2;
     const UNUSED = 9;
 }

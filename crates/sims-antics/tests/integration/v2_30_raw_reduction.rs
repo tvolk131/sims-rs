@@ -16,7 +16,7 @@ use sims_formats::iff::Iff;
 /// An object whose tree 4300 runs `body`.
 fn object(body: &str) -> String {
     format!(
-        "object \"Synth Lab\" {{\n    guid: 0x7E30_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state level: i16 = 0;\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self) {{\n{body}\n    }}\n}}\n"
+        "struct SynthLab {{\n    mood: i16,\n    level: i16,\n}}\n\nimpl Default for SynthLab {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n            level: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLab {{\n    const NAME: &str = \"Synth Lab\";\n    const GUID: u32 = 0x7E30_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLab {{\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self) {{\n{body}\n    }}\n}}\n"
     )
 }
 

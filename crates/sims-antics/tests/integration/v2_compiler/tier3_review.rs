@@ -5,31 +5,53 @@ use super::*;
 #[test]
 fn tier3_sol_r1_p0_find_best_object_type_filtering_and_fallback_in_vm() {
     let mut cfg = PackResolverConfig::default();
-    let typed_counter_src = r#"
-object "Typed Counter" {
-    guid: 0x7F52_0001;
-    state preps: i16 = 0;
+    let typed_counter_src = r#"struct TypedCounter {
+    preps: i16,
+}
 
-    functional prep -> i16 {
-        score: 40,
-        run(&mut self, sim) {
-            self.preps += 1;
-            return 42;
+impl Default for TypedCounter {
+    fn default() -> Self {
+        Self {
+            preps: 0,
         }
     }
 }
-"#;
-    let foreign_counter_src = r#"
-object "Foreign High Score Counter" {
-    guid: 0x7F52_0002;
-    state foreign_hits: i16 = 0;
 
-    functional prep -> i16 {
-        score: 200,
-        run(&mut self, sim) {
-            self.foreign_hits += 1;
-            return 999;
+impl Object for TypedCounter {
+    const NAME: &str = "Typed Counter";
+    const GUID: u32 = 0x7F52_0001;
+}
+
+impl TypedCounter {
+    #[functional(prep, score = 40)]
+    fn prep(&mut self, sim: &mut Sim) -> i16 {
+        self.preps += 1;
+        return 42;
+    }
+}
+"#;
+    let foreign_counter_src = r#"struct ForeignHighScoreCounter {
+    foreign_hits: i16,
+}
+
+impl Default for ForeignHighScoreCounter {
+    fn default() -> Self {
+        Self {
+            foreign_hits: 0,
         }
+    }
+}
+
+impl Object for ForeignHighScoreCounter {
+    const NAME: &str = "Foreign High Score Counter";
+    const GUID: u32 = 0x7F52_0002;
+}
+
+impl ForeignHighScoreCounter {
+    #[functional(prep, score = 200)]
+    fn prep(&mut self, sim: &mut Sim) -> i16 {
+        self.foreign_hits += 1;
+        return 999;
     }
 }
 "#;
@@ -37,25 +59,38 @@ object "Foreign High Score Counter" {
         "crate::objects::typed_counter".to_owned(),
         typed_counter_src.to_owned(),
     );
-    let caller_src = r#"
-use crate::objects::typed_counter::TypedCounter;
+    let caller_src = r#"use crate::objects::typed_counter::TypedCounter;
 
-object "Typed Caller" {
-    guid: 0x7F52_0003;
-    state got_bonus: i16 = 0;
-    state missed: i16 = 0;
+struct TypedCaller {
+    got_bonus: i16,
+    missed: i16,
+}
 
-    interaction "Use Typed Counter" {
-        run(&mut self, sim) {
-            let Some(c) = find_best_object::<TypedCounter>(prep) else {
-                self.missed += 1;
-                return false;
-            };
-            let Some(bonus) = c.run_functional(prep) else {
-                return false;
-            };
-            self.got_bonus = bonus;
+impl Default for TypedCaller {
+    fn default() -> Self {
+        Self {
+            got_bonus: 0,
+            missed: 0,
         }
+    }
+}
+
+impl Object for TypedCaller {
+    const NAME: &str = "Typed Caller";
+    const GUID: u32 = 0x7F52_0003;
+}
+
+impl TypedCaller {
+    #[interaction("Use Typed Counter")]
+    fn use_typed_counter(&mut self, sim: &mut Sim) {
+        let Some(c) = find_best_object::<TypedCounter>(prep) else {
+            self.missed += 1;
+            return false;
+        };
+        let Some(bonus) = c.run_functional(prep) else {
+            return false;
+        };
+        self.got_bonus = bonus;
     }
 }
 "#;
@@ -103,60 +138,81 @@ object "Typed Caller" {
 #[test]
 fn tier3_sol_r1_p0_aliasing_fault_safety_and_is_empty_loop_in_vm() {
     let mut cfg = PackResolverConfig::default();
-    let peer_src = r#"
-pub bitflags Flags {
+    let peer_src = r#"#[bitflags]
+pub enum Flags {
     A = 1,
     B = 2,
 }
 
-object "Flag Peer" {
-    guid: 0x7F52_0010;
-    state flags: Flags = Flags::None;
+struct FlagPeer {
+    flags: Flags,
+}
+
+impl Default for FlagPeer {
+    fn default() -> Self {
+        Self {
+            flags: Flags::None,
+        }
+    }
+}
+
+impl Object for FlagPeer {
+    const NAME: &str = "Flag Peer";
+    const GUID: u32 = 0x7F52_0010;
 }
 "#;
     cfg.virtual_modules
         .insert("crate::objects::flag_peer".to_owned(), peer_src.to_owned());
 
-    let host_src = r#"
-use crate::objects::flag_peer::{Flags, FlagPeer};
+    let host_src = r#"use crate::objects::flag_peer::{Flags, FlagPeer};
 
-object "Alias Host" {
-    guid: 0x7F52_0011;
-    state n: i16 = 7;
-    state divisor: i16 = 0;
+struct AliasHost {
+    n: i16,
+    divisor: i16,
+}
 
+impl Default for AliasHost {
+    fn default() -> Self {
+        Self {
+            n: 7,
+            divisor: 0,
+        }
+    }
+}
+
+impl Object for AliasHost {
+    const NAME: &str = "Alias Host";
+    const GUID: u32 = 0x7F52_0011;
+
+    fn init(&mut self) {
+        self.prep_score = 7;
+    }
+
+    fn load(&mut self) {
+        for p in objects_of::<Self>() {
+            self.n = 2 + p.n;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.n = (10 + 2) / self.divisor;
+    }
+}
+
+impl AliasHost {
     fn fill(f: &mut Flags) {
         while f.is_empty() {
             f.set(Flags::A);
         }
     }
 
-    impl Object {
-        fn init(&mut self) {
-            self.prep_score = 7;
-        }
-
-        fn load(&mut self) {
-            for p in objects_of::<Self>() {
-                self.n = 2 + p.n;
-            }
-        }
-
-        fn reset(&mut self) {
-            self.n = (10 + 2) / self.divisor;
-        }
-    }
-
-
-
-    interaction "Test Aliasing And Loop" {
-        run(&mut self, sim) {
-            // Canonical cell alias: self.prep_score == self.data[31] (7 -> 2 + 7 = 9, NOT 4!)
-            self.prep_score = 2 + self.data[31];
-            // `&mut peer.flags` inside `while f.is_empty()` MUST re-read inside the loop!
-            for peer in objects_of::<FlagPeer>() {
-                fill(&mut peer.flags);
-            }
+    #[interaction("Test Aliasing And Loop")]
+    fn test_aliasing_and_loop(&mut self, sim: &mut Sim) {
+        // Canonical cell alias: self.prep_score == self.data[31] (7 -> 2 + 7 = 9, NOT 4!)
+        self.prep_score = 2 + self.data[31];
+        // `&mut peer.flags` inside `while f.is_empty()` MUST re-read inside the loop!
+        for peer in objects_of::<FlagPeer>() {
+            fill(&mut peer.flags);
         }
     }
 }
@@ -207,47 +263,76 @@ object "Alias Host" {
 #[test]
 fn tier3_sol_r1_p1_dialog_flags_temp_preservation_and_255_cap_in_vm() {
     let cfg = PackResolverConfig::default();
-    let src = r#"
-object "Dialog Edge" {
-    guid: 0x7F52_0020;
-    state saved_in_arm: i16 = 0;
-    state saved_in_defer: i16 = 0;
-    state flags_dispatch: i16 = 0;
-    state loop_defers: i16 = 0;
+    let src = r#"struct DialogEdge {
+    saved_in_arm: i16,
+    saved_in_defer: i16,
+    flags_dispatch: i16,
+    loop_defers: i16,
+}
 
-    interaction "Implicit Temp0" {
-        run(&mut self, sim) {
-            temp[0] = 77;
+impl Default for DialogEdge {
+    fn default() -> Self {
+        Self {
+            saved_in_arm: 0,
+            saved_in_defer: 0,
+            flags_dispatch: 0,
+            loop_defers: 0,
+        }
+    }
+}
+
+impl Object for DialogEdge {
+    const NAME: &str = "Dialog Edge";
+    const GUID: u32 = 0x7F52_0020;
+}
+
+impl DialogEdge {
+    #[interaction("Implicit Temp0")]
+    fn implicit_temp0(&mut self, sim: &mut Sim) {
+        temp[0] = 77;
+        defer {
+            self.saved_in_defer = temp[0];
+        }
+        match Dialog::yes_no_cancel("Pick", "Choose").buttons(("One", "Two", "Three")).show() {
+            Button1 => {
+                self.saved_in_arm = temp[0];
+            }
+            Button2 => {
+                self.saved_in_arm = temp[0];
+            }
+            Button3 => {
+                self.saved_in_arm = temp[0];
+            }
+        }
+    }
+
+    #[interaction("Explicit Flags Temp1")]
+    fn explicit_flags_temp1(&mut self, sim: &mut Sim) {
+        // flags: 0x10 encodes temp slot 1 in bits 4..6!
+        match Dialog::yes_no_cancel("Pick", "Flags").buttons(("A", "B", "C")).flags(0x10).show() {
+            Button1 => {
+                self.flags_dispatch = 1;
+            }
+            Button2 => {
+                self.flags_dispatch = 2;
+            }
+            Button3 => {
+                self.flags_dispatch = 3;
+            }
+        }
+    }
+
+    #[interaction("Loop Defer Break")]
+    fn loop_defer_break(&mut self, sim: &mut Sim) {
+        for _ in 0..3 {
             defer {
-                self.saved_in_defer = temp[0];
+                self.loop_defers += 1;
             }
-            match Dialog::yes_no_cancel("Pick", "Choose").buttons(("One", "Two", "Three")).show() {
-                Button1 => { self.saved_in_arm = temp[0]; }
-                Button2 => { self.saved_in_arm = temp[0]; }
-                Button3 => { self.saved_in_arm = temp[0]; }
-            }
-        }
-    }
-
-    interaction "Explicit Flags Temp1" {
-        run(&mut self, sim) {
-            // flags: 0x10 encodes temp slot 1 in bits 4..6!
-            match Dialog::yes_no_cancel("Pick", "Flags").buttons(("A", "B", "C")).flags(0x10).show() {
-                Button1 => { self.flags_dispatch = 1; }
-                Button2 => { self.flags_dispatch = 2; }
-                Button3 => { self.flags_dispatch = 3; }
-            }
-        }
-    }
-
-    interaction "Loop Defer Break" {
-        run(&mut self, sim) {
-            for _ in 0..3 {
-                defer { self.loop_defers += 1; }
-                match Dialog::yes_no("Loop", "Break?").buttons(("Stop", "More")).show() {
-                    Yes => { break; }
-                    No => {}
+            match Dialog::yes_no("Loop", "Break?").buttons(("Stop", "More")).show() {
+                Yes => {
+                    break;
                 }
+                No => {}
             }
         }
     }
@@ -342,74 +427,85 @@ object "Dual Tile" {
     cfg.virtual_modules
         .insert("crate::objects::dual_tile".to_owned(), multi_src.to_owned());
 
-    let test_src = r#"
-use crate::shared::mod_types::{Mode, Sign, sign_code};
+    let test_src = r#"use crate::shared::mod_types::{Mode, Sign, sign_code};
 use crate::objects::dual_tile::DualTile;
 
-template OrderedLoadBase {
-    state step: i16 = 0;
-    impl Object {
-        fn load(&mut self) {
-            self.step = 10;
+trait OrderedLoadBase: Object {
+    fn load(&mut self) {
+        self.step = 10;
+    }
+}
+
+struct FullCoverage {
+    step: i16,
+    mode: Mode,
+    sign_val: i16,
+    load_saw_base: i16,
+    cancel_sim_seen: i16,
+    cancel_peer_val: i16,
+}
+
+impl Default for FullCoverage {
+    fn default() -> Self {
+        Self {
+            step: 0,
+            mode: Mode::None,
+            sign_val: 0,
+            load_saw_base: 0,
+            cancel_sim_seen: 0,
+            cancel_peer_val: 0,
         }
     }
 }
 
-object "Full Coverage" from OrderedLoadBase {
-    guid: 0x7F52_0033;
+impl Object for FullCoverage {
+    const NAME: &str = "Full Coverage";
+    const GUID: u32 = 0x7F52_0033;
 
+    fn load(&mut self) {
+        // Must observe template `load` having already written `self.step = 10`!
+        self.load_saw_base = self.step + 5;
+    }
+
+    fn cleanup(&mut self) {
+        // Read foreign object via `objects_of::<DualTile>()` AND verify incoming `stack_obj`
+        // (cancelling Sim ID!) is preserved right after!
+        for bed in objects_of::<DualTile>() {
+            bed.pinged += 1;
+            self.cancel_peer_val = bed.pinged;
+        }
+        raw { my.attr[4] := stack_obj; }
+    }
+}
+
+impl OrderedLoadBase for FullCoverage {
     // Local bitflags shadows module-level `enum Mode` consistently everywhere!
-    bitflags Mode {
+    #[bitflags]
+    enum Mode {
         Local = 1,
         Top = 16,
     }
 
-    state mode: Mode = Mode::None;
-    state sign_val: i16 = 0;
-    state load_saw_base: i16 = 0;
-    state cancel_sim_seen: i16 = 0;
-    state cancel_peer_val: i16 = 0;
-
-    impl Object {
-        fn load(&mut self) {
-            // Must observe template `load` having already written `self.step = 10`!
-            self.load_saw_base = self.step + 5;
+    #[interaction("Run All")]
+    fn run_all(&mut self, sim: &mut Sim) {
+        let local_m: Mode = Mode::Local | Mode::Top;
+        self.mode.set(Mode::Top);
+        if self.mode.contains(Mode::Top) {
+            self.mode.set(Mode::Local);
         }
-
-        fn cleanup(&mut self) {
-            // Read foreign object via `objects_of::<DualTile>()` AND verify incoming `stack_obj`
-            // (cancelling Sim ID!) is preserved right after!
-            for bed in objects_of::<DualTile>() {
-                bed.pinged += 1;
-                self.cancel_peer_val = bed.pinged;
-            }
-            raw { my.attr[4] := stack_obj; }
+        if self.mode == local_m {
+            self.mode.clear(Mode::Top);
+        }
+        self.sign_val = sign_code(Sign::Neg);
+        for bed in objects_of::<DualTile>() {
+            bed.pinged += 7;
         }
     }
 
-
-    interaction "Run All" {
-        run(&mut self, sim) {
-            let local_m: Mode = Mode::Local | Mode::Top;
-            self.mode.set(Mode::Top);
-            if self.mode.contains(Mode::Top) {
-                self.mode.set(Mode::Local);
-            }
-            if self.mode == local_m {
-                self.mode.clear(Mode::Top);
-            }
-            self.sign_val = sign_code(Sign::Neg);
-            for bed in objects_of::<DualTile>() {
-                bed.pinged += 7;
-            }
-        }
-    }
-
-    interaction "Slow Action" {
-        run(&mut self, sim) {
-            for _ in 0..5 {
-                sleep(2);
-            }
+    #[interaction("Slow Action")]
+    fn slow_action(&mut self, sim: &mut Sim) {
+        for _ in 0..5 {
+            sleep(2);
         }
     }
 }

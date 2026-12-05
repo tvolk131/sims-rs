@@ -2,12 +2,18 @@
 //! bytes the retired form built.
 
 use crate::v2_helpers::{air, compile_bytes, expect_err, lift_source};
+use sims_antics::v2::legacy_syntax_scope;
 
-/// Asserts `v3` compiles to the `.air` and bytes of `v2`.
+/// Asserts `v3` compiles to the `.air` and bytes of `v2`, which may be written in a retired
+/// form (built in a [`legacy_syntax_scope`]).
 #[track_caller]
 fn same(v3: &str, v2: &str) {
-    assert_eq!(air(v3), air(v2));
-    assert!(compile_bytes(v3) == compile_bytes(v2), "bytes differ");
+    let (want_air, want_bytes) = {
+        let _legacy = legacy_syntax_scope();
+        (air(v2), compile_bytes(v2))
+    };
+    assert_eq!(air(v3), want_air);
+    assert!(compile_bytes(v3) == want_bytes, "bytes differ");
 }
 
 const HEAD: &str = "#[derive(Default)]\nstruct SynthProbe {\n    n: i16,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0322;\n}\n\nimpl SynthProbe {\n    #[bhav(id = 4096)]\n    fn main(&mut self) {\n";
@@ -127,6 +133,8 @@ fn legacy(items: &str) -> String {
 /// temps (a literal positional argument is an operand of the call instead: not proposed).
 #[test]
 fn staged_temp_parameters_become_the_positional_words() {
+    // The lint rewrites the lift's own (retired) spelling.
+    let _legacy = legacy_syntax_scope();
     use crate::v2_helpers::fix_rule;
     use sims_antics::v2::lint::PREFER_POSITIONAL_PARAM;
     let src = legacy(concat!(
@@ -159,6 +167,8 @@ fn staged_temp_parameters_become_the_positional_words() {
 /// A binding-only tree called on a handle or the cursor passes the caller's temps there too.
 #[test]
 fn a_tree_called_on_a_handle_passes_temps_there() {
+    // The lint rewrites the lift's own (retired) spelling.
+    let _legacy = legacy_syntax_scope();
     use crate::v2_helpers::fix_rule;
     use sims_antics::v2::lint::PREFER_POSITIONAL_PARAM;
     let src = legacy(concat!(

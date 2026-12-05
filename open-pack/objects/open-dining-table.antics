@@ -3,31 +3,45 @@
 
 use std::engine::RefreshMode;
 
-object "Open Dining Table" {
-    guid: 0x7F00_0060;
-    price: 260;
-    category: surfaces;
-    description: "A clean-room solid wood dining table with a serving surface and quick refreshment interaction.";
-    sprite: Sprite::procedural("table", #A67648, #CCA272, #583C24);
+struct OpenDiningTable {
+    occupied: bool,
+    is_set: bool,
+}
 
-    const action_ticks: i16 = 1;
+impl Default for OpenDiningTable {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            is_set: false,
+        }
+    }
+}
+
+impl Object for OpenDiningTable {
+    const NAME: &str = "Open Dining Table";
+    const GUID: u32 = 0x7F00_0060;
+    const PRICE: u16 = 260;
+    const CATEGORY: Category = Category::Surfaces;
+    const DESCRIPTION: &str = "A clean-room solid wood dining table with a serving surface and quick refreshment interaction.";
+    const SPRITE: Sprite = Sprite::procedural("table", #A67648, #CCA272, #583C24);
+}
+
+impl OpenDiningTable {
+    const ACTION_TICKS: i16 = 1;
     /// The room impact (object data word 7) while the table is set: the room score counts it.
-    const set_room_impact: i16 = 3;
+    const SET_ROOM_IMPACT: i16 = 3;
 
-    state occupied: bool = false;
-    state is_set: bool = false;
+    const TAP: Sound = Sound::preset("wood_creak", "open_table_tap");
 
-    const tap: Sound = Sound::preset("wood_creak", "open_table_tap");
-
-    const top_surface: Slot = Slot::container([0.0, 0.0, 0.65]);
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]).sitting();
+    const TOP_SURFACE: Slot = Slot::container([0.0, 0.0, 0.65]);
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]).sitting();
 
     fn toggle_table_setting(&mut self, set_state: bool) {
-        play_sound(tap);
-        sleep(action_ticks);
+        play_sound(TAP);
+        sleep(ACTION_TICKS);
         self.is_set = set_state;
         if set_state {
-            self.room_impact = set_room_impact;
+            self.room_impact = SET_ROOM_IMPACT;
         } else {
             self.room_impact = 0;
         }
@@ -35,22 +49,21 @@ object "Open Dining Table" {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    interaction "Set Table" {
-        autonomy: 30,
-        advertises: [room +30],
-        lock: self.occupied,
-        guard(&self, sim) => !self.is_set,
-        run(&mut self, sim) {
-            self.toggle_table_setting(true);
-        }
+    #[interaction("Set Table", autonomy = 30, advertises = [room +30], lock = self.occupied, guard = Self::can_set_table)]
+    fn set_table(&mut self, sim: &mut Sim) {
+        self.toggle_table_setting(true);
     }
 
-    interaction "Tidy Table" {
-        autonomy: 40,
-        lock: self.occupied,
-        guard(&self, sim) => self.is_set,
-        run(&mut self, sim) {
-            self.toggle_table_setting(false);
-        }
+    fn can_set_table(&self, sim: &Sim) -> bool {
+        !self.is_set
+    }
+
+    #[interaction("Tidy Table", autonomy = 40, lock = self.occupied, guard = Self::can_tidy_table)]
+    fn tidy_table(&mut self, sim: &mut Sim) {
+        self.toggle_table_setting(false);
+    }
+
+    fn can_tidy_table(&self, sim: &Sim) -> bool {
+        self.is_set
     }
 }

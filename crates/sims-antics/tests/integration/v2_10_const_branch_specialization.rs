@@ -66,9 +66,15 @@ fn fn_body<'a>(lifted: &'a str, fn_sig: &str) -> &'a str {
 
 #[test]
 fn twin_branch_if_else_folds_mixed_sign_and_deduplicates_repeated_holes() {
-    let source = r#"object "Fable Loom" {
-    guid: 0x7E00_0901;
+    let source = r#"#[derive(Default)]
+struct FableLoom {}
 
+impl Object for FableLoom {
+    const NAME: &str = "Fable Loom";
+    const GUID: u32 = 0x7E00_0901;
+}
+
+impl FableLoom {
     #[bhav(id = 4300, locals = 0)]
     fn weave(&mut self) {
         if temp[0] == 1 {
@@ -83,7 +89,8 @@ fn twin_branch_if_else_folds_mixed_sign_and_deduplicates_repeated_holes() {
             temp[4] = 250;
         }
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift_with(source, behavioral);
         let body = fn_body(&lifted, "fn weave(&self)");
@@ -93,9 +100,15 @@ fn twin_branch_if_else_folds_mixed_sign_and_deduplicates_repeated_holes() {
 
 #[test]
 fn multi_arm_if_else_if_else_folds_into_multiline_const_selector() {
-    let source = r#"object "Fable Compass" {
-    guid: 0x7E00_0902;
+    let source = r#"#[derive(Default)]
+struct FableCompass {}
 
+impl Object for FableCompass {
+    const NAME: &str = "Fable Compass";
+    const GUID: u32 = 0x7E00_0902;
+}
+
+impl FableCompass {
     #[bhav(id = 4300, locals = 0)]
     fn steer(&mut self) {
         if temp[0] < 10 {
@@ -112,7 +125,8 @@ fn multi_arm_if_else_if_else_folds_into_multiline_const_selector() {
             temp[3] = 300;
         }
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift_with(source, behavioral);
         let body = fn_body(&lifted, "fn steer(&self)");
@@ -122,9 +136,15 @@ fn multi_arm_if_else_if_else_folds_into_multiline_const_selector() {
 
 #[test]
 fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
-    let all_yielding = r#"object "Fable Belltower" {
-    guid: 0x7E00_0903;
+    let all_yielding = r#"#[derive(Default)]
+struct FableBelltower {}
 
+impl Object for FableBelltower {
+    const NAME: &str = "Fable Belltower";
+    const GUID: u32 = 0x7E00_0903;
+}
+
+impl FableBelltower {
     #[bhav(id = 4300, locals = 0)]
     fn chime(&mut self) {
         match temp[0] {
@@ -150,16 +170,23 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
             }
         }
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift_with(all_yielding, behavioral);
         let body = fn_body(&lifted, "fn chime");
         assert_arms_are_no_consts(body);
     }
 
-    let with_diverge = r#"object "Fable Belltower Diverge" {
-    guid: 0x7E00_090A;
+    let with_diverge = r#"#[derive(Default)]
+struct FableBelltowerDiverge {}
 
+impl Object for FableBelltowerDiverge {
+    const NAME: &str = "Fable Belltower Diverge";
+    const GUID: u32 = 0x7E00_090A;
+}
+
+impl FableBelltowerDiverge {
     #[bhav(id = 4300, locals = 0)]
     fn chime_or_bail(&mut self) -> bool {
         match temp[0] {
@@ -185,7 +212,8 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
         }
         return true;
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift_with(with_diverge, behavioral);
         let body = fn_body(&lifted, "fn chime_or_bail");
@@ -195,9 +223,15 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
 
 #[test]
 fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
-    let source = r#"object "Fable Counter" {
-    guid: 0x7E00_0904;
+    let source = r#"#[derive(Default)]
+struct FableCounter {}
 
+impl Object for FableCounter {
+    const NAME: &str = "Fable Counter";
+    const GUID: u32 = 0x7E00_0904;
+}
+
+impl FableCounter {
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
         if temp[0] == 1 {
@@ -210,21 +244,26 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
             temp[2] += 2;
         }
     }
-}"#;
+}
+"#;
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn bump");
     assert_arms_are_no_consts(body);
 
     // Hand-written arms indexing `me.attr[..]` must also lint clean (no false unused_decl),
     // for both integer literals and named constants.
-    let hand_written = r#"object "Fable Counter Direct" {
-    guid: 0x7E00_0905;
+    let hand_written = r#"#[derive(Default)]
+struct FableCounterDirect {
+    alpha: i16,
+    beta: i16,
+}
 
-    #[slot(0)]
-    state alpha: i16;
-    #[slot(1)]
-    state beta: i16;
+impl Object for FableCounterDirect {
+    const NAME: &str = "Fable Counter Direct";
+    const GUID: u32 = 0x7E00_0905;
+}
 
+impl FableCounterDirect {
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
         if temp[0] == 1 {
@@ -235,7 +274,8 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
             temp[1] = 1;
         }
     }
-}"#;
+}
+"#;
     let lints = lint_v2_source(hand_written, "direct.antics").expect("lint");
     let lints = crate::common::without_advisory(lints);
     assert!(
@@ -243,13 +283,20 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
         "unexpected unused_decl on literal attr[IDX]: {lints:?}"
     );
 
-    let named_const_idx = r#"object "Fable Counter Named" {
-    guid: 0x7E00_090B;
+    let named_const_idx = r#"#[derive(Default)]
+struct FableCounterNamed {
+    _pad_0: [i16; 7],
+    alpha: i16,
+}
+
+impl Object for FableCounterNamed {
+    const NAME: &str = "Fable Counter Named";
+    const GUID: u32 = 0x7E00_090B;
+}
+
+impl FableCounterNamed {
     const SLOT_A = 7;
     const SLOT_B = 8;
-
-    #[slot(7)]
-    state alpha: i16;
 
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
@@ -261,7 +308,8 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
             temp[1] = SLOT_B;
         }
     }
-}"#;
+}
+"#;
     let lints = lint_v2_source(named_const_idx, "named.antics").expect("lint");
     let lints = crate::common::without_advisory(lints);
     assert!(
@@ -270,20 +318,27 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     );
 
     // Foreign receiver `stack_obj.attr[IDX]` must NOT suppress `unused_decl` on this object's state.
-    let foreign_receiver = r#"object "Fable Foreign Attr" {
-    guid: 0x7E00_090C;
+    let foreign_receiver = r#"#[derive(Default)]
+struct FableForeignAttr {
+    _pad_0: [i16; 7],
+    alpha: i16,
+}
 
-    #[slot(7)]
-    state alpha: i16;
+impl Object for FableForeignAttr {
+    const NAME: &str = "Fable Foreign Attr";
+    const GUID: u32 = 0x7E00_090C;
+}
 
+impl FableForeignAttr {
     #[bhav(id = 4300, locals = 0)]
-    fn poke(&mut self) {
+    fn poke(&mut self, lot: &Lot) {
         let _ = SetToNext::part().step(&mut stack_obj);
         // A named index: the lowered tree, not the token `attr[7]`, decides the credit.
         const IDX = 7;
         stack_obj.attr[IDX] += 1;
     }
-}"#;
+}
+"#;
     let lints = lint_v2_source(foreign_receiver, "foreign.antics").expect("lint");
     let lints = crate::common::without_advisory(lints);
     assert!(
@@ -294,9 +349,15 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     );
 
     // One object's `me.attr[IDX]` must NOT suppress `unused_decl` on another object in the file.
-    let cross_object = r#"object "Fable Writer" {
-    guid: 0x7E00_090D;
+    let cross_object = r#"#[derive(Default)]
+struct FableWriter {}
 
+impl Object for FableWriter {
+    const NAME: &str = "Fable Writer";
+    const GUID: u32 = 0x7E00_090D;
+}
+
+impl FableWriter {
     #[bhav(id = 4300, locals = 0)]
     fn write_own(&mut self) {
         const IDX = 7;
@@ -304,17 +365,24 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     }
 }
 
-object "Fable Bystander" {
-    guid: 0x7E00_090E;
+#[derive(Default)]
+struct FableBystander {
+    _pad_0: [i16; 7],
+    bystander_slot: i16,
+}
 
-    #[slot(7)]
-    state bystander_slot: i16;
+impl Object for FableBystander {
+    const NAME: &str = "Fable Bystander";
+    const GUID: u32 = 0x7E00_090E;
+}
 
+impl FableBystander {
     #[bhav(id = 4300, locals = 0)]
     fn idle_fn(&mut self) {
         temp[0] = 1;
     }
-}"#;
+}
+"#;
     let lints = lint_v2_source(cross_object, "cross.antics").expect("lint");
     let lints = crate::common::without_advisory(lints);
     assert!(
@@ -328,9 +396,15 @@ object "Fable Bystander" {
 #[test]
 fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
     // Mixed-sign literal directly after `return` (`return -5;` vs `return 5;`).
-    let signed_ret = r#"object "Fable Signed Return" {
-    guid: 0x7E00_090F;
+    let signed_ret = r#"#[derive(Default)]
+struct FableSignedReturn {}
 
+impl Object for FableSignedReturn {
+    const NAME: &str = "Fable Signed Return";
+    const GUID: u32 = 0x7E00_090F;
+}
+
+impl FableSignedReturn {
     #[bhav(id = 4300, locals = 0)]
     #[ret(temp = 7)]
     fn score(&mut self) -> i16 {
@@ -344,7 +418,8 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
             return 5;
         }
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift_with(signed_ret, behavioral);
         let body = fn_body(&lifted, "fn score");
@@ -352,9 +427,15 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
     }
 
     // 3-arm match where arm 0 & arm 1 share 2 holes while `_` diverges and would blow the hole cap.
-    let subset_match = r#"object "Fable Subset Match" {
-    guid: 0x7E00_0912;
+    let subset_match = r#"#[derive(Default)]
+struct FableSubsetMatch {}
 
+impl Object for FableSubsetMatch {
+    const NAME: &str = "Fable Subset Match";
+    const GUID: u32 = 0x7E00_0912;
+}
+
+impl FableSubsetMatch {
     #[bhav(id = 4300, locals = 0)]
     fn dispatch(&mut self) -> bool {
         match temp[0] {
@@ -381,7 +462,8 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
             }
         }
     }
-}"#;
+}
+"#;
     for behavioral in [false, true] {
         let lifted = lift_with(subset_match, behavioral);
         let body = fn_body(&lifted, "fn dispatch");
@@ -391,9 +473,15 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
 
 #[test]
 fn nested_control_flow_and_non_shadowing_const_names() {
-    let source = r#"object "Fable Lantern" {
-    guid: 0x7E00_0906;
+    let source = r#"#[derive(Default)]
+struct FableLantern {}
 
+impl Object for FableLantern {
+    const NAME: &str = "Fable Lantern";
+    const GUID: u32 = 0x7E00_0906;
+}
+
+impl FableLantern {
     #[bhav(id = 4300, locals = 0)]
     fn adjust(&mut self) {
         if temp[0] == 1 {
@@ -410,7 +498,8 @@ fn nested_control_flow_and_non_shadowing_const_names() {
             }
         }
     }
-}"#;
+}
+"#;
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn adjust(&self)");
     assert_arms_are_no_consts(body);
@@ -419,9 +508,15 @@ fn nested_control_flow_and_non_shadowing_const_names() {
 #[test]
 fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
     // 1-line return bool must never become `const ARM_1 = if c { true } else { false }; return ARM_1;`.
-    let ret_bool = r#"object "Fable Gate" {
-    guid: 0x7E00_0907;
+    let ret_bool = r#"#[derive(Default)]
+struct FableGate {}
 
+impl Object for FableGate {
+    const NAME: &str = "Fable Gate";
+    const GUID: u32 = 0x7E00_0907;
+}
+
+impl FableGate {
     #[bhav(id = 4300, locals = 0)]
     fn check(&mut self) -> bool {
         if temp[0] > 3 {
@@ -430,7 +525,8 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
             return false;
         }
     }
-}"#;
+}
+"#;
     let lifted = lift_with(ret_bool, true);
     assert!(
         !fn_body(&lifted, "impl FableGate {").contains("const "),
@@ -438,9 +534,15 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
     );
 
     // Non-const differing variables must not be folded.
-    let diff_vars = r#"object "Fable Mixer" {
-    guid: 0x7E00_0908;
+    let diff_vars = r#"#[derive(Default)]
+struct FableMixer {}
 
+impl Object for FableMixer {
+    const NAME: &str = "Fable Mixer";
+    const GUID: u32 = 0x7E00_0908;
+}
+
+impl FableMixer {
     #[bhav(id = 4300, locals = 2)]
     fn mix(&mut self) {
         let a: i16 = 1;
@@ -455,7 +557,8 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
             temp[3] = b;
         }
     }
-}"#;
+}
+"#;
     let lifted = lift_with(diff_vars, true);
     assert!(
         !fn_body(&lifted, "impl FableMixer {").contains("const "),
@@ -465,13 +568,20 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
 
 #[test]
 fn declared_constants_and_nested_while_loop_fold_cleanly() {
-    let source = r#"object "Fable Chime" {
-    guid: 0x7E00_0909;
+    let source = r#"#[derive(Default)]
+struct FableChime {}
+
+impl Object for FableChime {
+    const NAME: &str = "Fable Chime";
+    const GUID: u32 = 0x7E00_0909;
+}
+
+impl FableChime {
     const TARGET_A = 0x7E00_0910;
     const TARGET_B = 0x7E00_0911;
 
     #[bhav(id = 4300, locals = 0)]
-    fn scan(&mut self) {
+    fn scan(&mut self, lot: &Lot) {
         if temp[0] == 1 {
             while SetToNext::guid(TARGET_A).step(&mut stack_obj) {
                 temp[1] += 1;
@@ -484,7 +594,8 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
             }
         }
     }
-}"#;
+}
+"#;
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn scan(&self, lot: &Lot)");
     assert_arms_are_no_consts(body);
@@ -541,15 +652,20 @@ fn lint_resolves_imported_const_slot_strictly_by_module_not_unrelated_modules() 
                 "user.antics",
                 r#"use crate::alpha::SLOT;
 
-object "Fable Module User" {
-    guid: 0x7E00_0931;
-    #[slot(6)]
-    state six: i16;
-    #[slot(7)]
-    state seven: i16;
-    #[slot(8)]
-    state unused_eight: i16;
+#[derive(Default)]
+struct FableModuleUser {
+    _pad_0: [i16; 6],
+    six: i16,
+    seven: i16,
+    unused_eight: i16,
+}
 
+impl Object for FableModuleUser {
+    const NAME: &str = "Fable Module User";
+    const GUID: u32 = 0x7E00_0931;
+}
+
+impl FableModuleUser {
     #[bhav(id = 4300, locals = 0)]
     fn bump(&mut self) {
         if temp[0] == 1 {
@@ -654,18 +770,26 @@ object "Fable Override" from Alias {
 fn lint_rejects_shadowed_me_param_and_uncalled_top_level_helper() {
     // 1. `fn probe(me: ObjectId)` lowers `me.attr[IDX]` to foreign `stack.attr`, so it must NOT
     //    credit the owning object's `#[slot(7)] state alpha`.
-    let shadowed_me = r#"object "Fable Shadowed Me" {
-    guid: 0x7E00_0934;
-    #[slot(7)]
-    state alpha: i16;
+    let shadowed_me = r#"#[derive(Default)]
+struct FableShadowedMe {
+    _pad_0: [i16; 7],
+    alpha: i16,
+}
 
+impl Object for FableShadowedMe {
+    const NAME: &str = "Fable Shadowed Me";
+    const GUID: u32 = 0x7E00_0934;
+}
+
+impl FableShadowedMe {
     #[bhav(id = 4300, locals = 0)]
     fn probe(&mut self, me: ObjectId) {
         const IDX = 7;
         me.attr[IDX] += 1;
         me.attr[IDX] += 1;
     }
-}"#;
+}
+"#;
     sims_antics::v2::expand_v2_source_to_objects(
         "shadowed_me.antics",
         shadowed_me,
@@ -695,24 +819,38 @@ fn shared_helper() {
     me.attr[IDX] += 1;
 }
 
-object "Fable Caller" {
-    guid: 0x7E00_0935;
-    #[slot(7)]
-    state uncalled_seven: i16;
-    #[slot(9)]
-    state called_nine: i16;
+#[derive(Default)]
+struct FableCaller {
+    _pad_0: [i16; 7],
+    uncalled_seven: i16,
+    _pad_8: i16,
+    called_nine: i16,
+}
 
+impl Object for FableCaller {
+    const NAME: &str = "Fable Caller";
+    const GUID: u32 = 0x7E00_0935;
+}
+
+impl FableCaller {
     #[bhav(id = 4300, locals = 0)]
     fn run_it(&mut self) {
         shared_helper();
     }
 }
 
-object "Fable Bystander" {
-    guid: 0x7E00_0936;
-    #[slot(9)]
-    state bystander_nine: i16;
+#[derive(Default)]
+struct FableBystander {
+    _pad_0: [i16; 9],
+    bystander_nine: i16,
+}
 
+impl Object for FableBystander {
+    const NAME: &str = "Fable Bystander";
+    const GUID: u32 = 0x7E00_0936;
+}
+
+impl FableBystander {
     #[bhav(id = 4300, locals = 0)]
     fn noop(&mut self) {
         temp[0] = 1;

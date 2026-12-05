@@ -250,8 +250,8 @@ fn argument_snapshots_survive_effects_and_mutable_aliases() {
             "my.attr[0]",
         ),
         (
-            "fn inner(v: i16, actor: Sim) { stack_obj = actor.container; temp[2] = v; temp[3] = v; }",
-            "(sim: Sim)",
+            "fn inner(v: i16, actor: &mut Sim) {\n    stack_obj = actor.container;\n    temp[2] = v;\n    temp[3] = v;\n}\n",
+            "(sim: &mut Sim)",
             "inner(self.n, sim);",
             "stack.attr[0]",
         ),
@@ -357,7 +357,7 @@ fn return_through_a_loop_and_cancellation_keep_their_fallbacks() {
             if temp[0] > 0 { return true; }
             return false;
         }"#,
-        "(sim: Sim)",
+        "(sim: &mut Sim)",
         "for _ in 0..2 cancel_on_abort { if choose() { self.n = 1; } } return true;",
     );
     let air = expand(&cancel);

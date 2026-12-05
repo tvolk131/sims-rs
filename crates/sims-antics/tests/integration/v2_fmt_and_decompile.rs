@@ -16,70 +16,122 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A synthetic object that uses the idioms the decompiler recognises.
-const LAMP: &str = r#"object "Synth Lamp" {
-    guid: 0x7E00_0001;
-    price: 10;
-    category: lighting;
-    description: "synthetic";
-    sprite: Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E);
+const LAMP: &str = r#"struct SynthLamp {
+    power: bool,
+    _pad_1: [i16; 4],
+    level: i16,
+}
 
-    const boost: i16 = 35;
-    state power: bool = false;
-    #[slot(5)] state level: i16;
+impl Default for SynthLamp {
+    fn default() -> Self {
+        Self {
+            power: false,
+        }
+    }
+}
+
+impl Object for SynthLamp {
+    const NAME: &str = "Synth Lamp";
+    const GUID: u32 = 0x7E00_0001;
+    const PRICE: u16 = 10;
+    const CATEGORY: Category = Category::Lighting;
+    const DESCRIPTION: &str = "synthetic";
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E);
+
+    fn run(&mut self) {
+        loop {
+            sleep(30);
+            if self.power {
+                self.level += 2;
+            }
+        }
+    }
+}
+
+impl SynthLamp {
+    const BOOST: i16 = 35;
+
     const click: Sound = Sound::preset("ui_click");
 
     #[bcon(id = 4097, label = "Tuning")]
-    mod Tuning { const cheap: i16 = 10; const bright: i16 = 25; }
+    mod Tuning {
+        const CHEAP: i16 = 10;
+        const bright: i16 = 25;
+    }
 
     #[bhav(id = 4200, label = "Helper Tree")]
-    fn helper(&mut self, sim: Sim) -> bool {
+    fn helper(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         loop {
-            if self.level > Tuning.bright { break; }
+            if self.level > Tuning.bright {
+                break;
+            }
             self.level += 1;
         }
-        for p in lot.sims() { temp[0] += 1; }
-        Anim::new(3).table(AnimTable::Global).play_events(|event| { temp[1] = event; });
-        if !can_afford(5) { return false; }
+        for p in lot.sims() {
+            temp[0] += 1;
+        }
+        for event in Anim::new(3).table(AnimTable::Global).event_param() {
+            temp[1] = event;
+        }
+        if !can_afford(5) {
+            return false;
+        }
         debit_funds(5);
         play_sound(click);
         random(&mut temp[2], 10);
         return true;
     }
 
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(30);
-                if self.power { self.level += 2; }
-            }
-        }
+    #[interaction("Turn On", autonomy = 40, advertises = [room +40], guard = Self::can_turn_on)]
+    fn turn_on(&mut self, sim: &mut Sim, lot: &Lot) {
+        self.power = true;
+        sim.motive.room += BOOST;
+        self.helper(sim);
     }
 
-    interaction "Turn On" {
-        autonomy: 40,
-        advertises: [room +40],
-        guard(&self, sim) => !self.power,
-        run(&mut self, sim) {
-            self.power = true;
-            sim.motive.room += boost;
-            self.helper(sim);
-        }
+    fn can_turn_on(&self, sim: &Sim) -> bool {
+        !self.power
     }
 }
 "#;
 
 /// A second synthetic object: object-context trees, a counted loop, a tree with
 /// arguments and locals, and a tree called from another tree.
-const COUNTER: &str = r#"object "Synth Counter" {
-    guid: 0x7E00_0002;
-    price: 25;
-    sprite: Sprite::procedural("floor_lamp", #6A5A48, #CFC2A8, #3A2E22);
+const COUNTER: &str = r#"#[derive(Default)]
+struct SynthCounter {
+    _pad_0: [i16; 3],
+    count: i16,
+    limit: i16,
+}
 
-    #[slot(3)] state count: i16;
-    #[slot(4)] state limit: i16;
+impl Object for SynthCounter {
+    const NAME: &str = "Synth Counter";
+    const GUID: u32 = 0x7E00_0002;
+    const PRICE: u16 = 25;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #6A5A48, #CFC2A8, #3A2E22);
 
+    fn init(&mut self) {
+        self.count = 0;
+        self.limit = Limits.high;
+    }
+
+    fn run(&mut self) {
+        loop {
+            sleep(10);
+            self.bump();
+            if self.count == Limits.high {
+                self.drain();
+            }
+        }
+    }
+}
+
+impl SynthCounter {
     #[bcon(id = 4100, label = "Limits")]
-    mod Limits { const low: i16 = 2; const high: i16 = 9; }
+    mod Limits {
+        const low: i16 = 2;
+        const high: i16 = 9;
+    }
 
     #[bhav(id = 4300, label = "Bump")]
     fn bump(&mut self) {
@@ -91,7 +143,7 @@ const COUNTER: &str = r#"object "Synth Counter" {
     }
 
     #[bhav(id = 4302, label = "Census")]
-    fn census(&mut self) {
+    fn census(&mut self, lot: &Lot) {
         temp[0] = 0;
         for o in lot.objects() {
             temp[0] += 1;
@@ -106,22 +158,6 @@ const COUNTER: &str = r#"object "Synth Counter" {
         }
         return self.limit == 0;
     }
-
-    impl Object {
-        fn init(&mut self) {
-            self.count = 0;
-            self.limit = Limits.high;
-        }
-
-        fn run(&mut self) {
-            loop {
-                sleep(10);
-                self.bump();
-                if self.count == Limits.high { self.drain(); }
-            }
-        }
-    }
-
 }
 "#;
 
@@ -249,16 +285,31 @@ fn synthetic_counter_round_trips() {
 
 /// v2 PR F shapes: `for` loops whose cursor is `stack_obj` itself, sound ID 0, two FWAVs
 /// naming one event, and a tree frame's kind byte.
-const CURSOR: &str = r#"object "Synth Cursor" {
-    guid: 0x7E00_0003;
-    price: 25;
-    sprite: Sprite::procedural("floor_lamp", #6A5A48, #CFC2A8, #3A2E22);
+const CURSOR: &str = r#"#[derive(Default)]
+struct SynthCursor {}
 
-    const chime: Sound = Sound::preset("ui_click", "synth_chime", 0);
-    const chime_again: Sound = Sound::preset("ui_click", "synth_chime", 7);
+impl Object for SynthCursor {
+    const NAME: &str = "Synth Cursor";
+    const GUID: u32 = 0x7E00_0003;
+    const PRICE: u16 = 25;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #6A5A48, #CFC2A8, #3A2E22);
+
+    fn run(&mut self, lot: &Lot) {
+        loop {
+            sleep(10);
+            self.census();
+            self.people();
+            self.kinded();
+        }
+    }
+}
+
+impl SynthCursor {
+    const CHIME: Sound = Sound::preset("ui_click", "synth_chime", 0);
+    const CHIME_AGAIN: Sound = Sound::preset("ui_click", "synth_chime", 7);
 
     #[bhav(id = 4302, label = "Census")]
-    fn census(&mut self) {
+    fn census(&mut self, lot: &Lot) {
         temp[0] = 0;
         for o in lot.objects() {
             if o.data[6] > 0 {
@@ -268,7 +319,7 @@ const CURSOR: &str = r#"object "Synth Cursor" {
     }
 
     #[bhav(id = 4303, label = "People")]
-    fn people(&mut self) {
+    fn people(&mut self, lot: &Lot) {
         temp[1] = 0;
         for p in lot.sims() {
             if p.kind == 0 {
@@ -279,26 +330,15 @@ const CURSOR: &str = r#"object "Synth Cursor" {
 
     #[bhav(id = 4304, label = "Kinded", kind = 3)]
     fn kinded(&mut self) {
-        play_sound(chime);
-        play_sound(chime_again);
+        play_sound(CHIME);
+        play_sound(CHIME_AGAIN);
     }
 
     #[bhav(id = 4305, label = "Chime For")]
-    fn chime_for(&mut self, sim: Sim) {
+    fn chime_for(&mut self, sim: &mut Sim) {
         sim.motive[13] += 1;
-        play_sound(chime);
-        play_sound(chime, sim);
-    }
-
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(10);
-                self.census();
-                self.people();
-                self.kinded();
-            }
-        }
+        play_sound(CHIME);
+        play_sound(CHIME, sim);
     }
 }
 "#;
@@ -339,19 +379,45 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
     );
 }
 
-const PR_F_SUGAR: &str = r#"enum Mode { Off, Low, High }
-object "Synth Picker" {
-    guid: 0x7E00_0007; price: 40;
-    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
-    state mode: Mode;
-    #[slot(2)] state level: i16;
+const PR_F_SUGAR: &str = r#"enum Mode {
+    Off,
+    Low,
+    High
+}
+
+struct SynthPicker {
+    mode: Mode,
+    _pad_1: i16,
+    level: i16,
+}
+
+impl Default for SynthPicker {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Off,
+        }
+    }
+}
+
+impl Object for SynthPicker {
+    const NAME: &str = "Synth Picker";
+    const GUID: u32 = 0x7E00_0007;
+    const PRICE: u16 = 40;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
+}
+
+impl SynthPicker {
     #[bhav(id = 4200, label = "Pick", kind = 3)]
     fn pick(&mut self) {
-        self.level = if self.level>3 {1} else if self.level > 1 { 2 }   else {3};
-        self.level = match self.mode { Mode::Off|Mode::Low => 1,
-            Mode::High => 2 };
+        self.level = if self.level > 3 { 1 } else if self.level > 1 { 2 } else { 3 };
+        self.level = match self.mode {
+            Mode::Off | Mode::Low => 1,
+            Mode::High => 2
+        };
         match self.mode {
-            Mode::Off |   Mode::Low => { self.level += 1; }
+            Mode::Off | Mode::Low => {
+                self.level += 1;
+            }
             _ => {}
         }
     }
@@ -512,14 +578,21 @@ fn a_tree_v2_cannot_write_is_omitted_not_fatal() {
 }
 
 /// A synthetic object whose trees touch attributes past its attribute count.
-const SPARSE: &str = r#"object "Synth Sparse" {
-    guid: 0x7E00_0003;
-    price: 5;
-    attributes: 4;
-    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
+const SPARSE: &str = r#"#[derive(Default)]
+struct SynthSparse {
+    _pad_0: [i16; 2],
+    level: i16,
+}
 
-    #[slot(2)] state level: i16;
+impl Object for SynthSparse {
+    const NAME: &str = "Synth Sparse";
+    const GUID: u32 = 0x7E00_0003;
+    const PRICE: u16 = 5;
+    const ATTRIBUTES: u16 = 4;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
+}
 
+impl SynthSparse {
     #[bhav(id = 4500, label = "Poke")]
     fn poke(&mut self) {
         self.level += 1;
@@ -698,46 +771,114 @@ fn a_caller_of_an_unproven_tree_is_not_proven() {
 }
 
 /// Expression `match` and catalog `variant`s, written untidily.
-const MATCH_AND_VARIANTS: &str = r#"enum Mode { Off, Low, High }
-object "Synth Dimmer" {
-    guid: 0x7E00_0004; price: 40;
-    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
-    state mode: Mode;
-    #[slot(2)] state level: i16;
-    fn pick(mode: Mode) -> i16 { return match mode { Mode::Off => 0, Mode::Low => 10, Mode::High => 20 }; }
-    fn band(x: i16) -> i16 {
-        return match x { -32768..=-1 => -1, 0 => 0, 1..=9 => 1, _ => 2 };
-    }
-    impl Object {
-        fn init(&mut self) {
-            self.mode = Mode::Low;
-            self.level = match self.mode { Mode::Off => pick(Mode::High),
-                Mode::Low => -band(3) * 2, // the usual case
-                _ => 7 };
-            let big = match self.level { 0 => self.level > 3, _ => !(self.level > 5) };
-            if big { self.level = 1; }
+const MATCH_AND_VARIANTS: &str = r#"enum Mode {
+    Off,
+    Low,
+    High
+}
+
+struct SynthDimmer {
+    mode: Mode,
+    _pad_1: i16,
+    level: i16,
+}
+
+impl Default for SynthDimmer {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Off,
         }
     }
+}
+
+impl Object for SynthDimmer {
+    const NAME: &str = "Synth Dimmer";
+    const GUID: u32 = 0x7E00_0004;
+    const PRICE: u16 = 40;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
+    const VARIANTS: &[Variant] = &[
+        Variant {
+            name: "Budget Dimmer",
+            guid: 0x7E00_0005,
+            price: 15,
+            description: "A cheaper dimmer.",
+            init: init_budget,
+            main: main_budget
+        },
+        /// Same trees, another price.
+        Variant {
+            name: "Plain Dimmer",
+            guid: 0x7E00_0006
+        },
+    ];
+
+    fn init(&mut self) {
+        self.mode = Mode::Low;
+        self.level = match self.mode {
+            Mode::Off => pick(Mode::High),
+            Mode::Low => -band(3) * 2, // the usual case
+            _ => 7
+        };
+        let big = match self.level {
+            0 => self.level > 3,
+            _ => !(self.level > 5)
+        };
+        if big {
+            self.level = 1;
+        }
+    }
+}
+
+impl SynthDimmer {
+    fn pick(mode: Mode) -> i16 {
+        return match mode {
+            Mode::Off => 0,
+            Mode::Low => 10,
+            Mode::High => 20
+        };
+    }
+
+    fn band(x: i16) -> i16 {
+        return match x {
+            -32768..=-1 => -1,
+            0 => 0,
+            1..=9 => 1,
+            _ => 2
+        };
+    }
+
     #[bhav(label = "Init Budget")]
-    fn init_budget(&mut self) { self.level = 2; }
+    fn init_budget(&mut self) {
+        self.level = 2;
+    }
+
     #[bhav(label = "Main Budget")]
-    fn main_budget(&mut self) { loop { sleep(20); self.level += 1; } }
-    variant "Budget Dimmer" { guid: 0x7E00_0005, price: 15, description: "A cheaper dimmer.", init: init_budget, main: main_budget }
-    /// Same trees, another price.
-    variant "Plain Dimmer" { guid: 0x7E00_0006 }
+    fn main_budget(&mut self) {
+        loop {
+            sleep(20);
+            self.level += 1;
+        }
+    }
 }
 "#;
 
 #[test]
 fn formatter_keeps_empty_frames() {
-    let source = r#"object "Synth Empty" {
-    guid: 0x7E00_0008; price: 1;
-    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
+    let source = r#"#[derive(Default)]
+struct SynthEmpty {}
+
+impl Object for SynthEmpty {
+    const NAME: &str = "Synth Empty";
+    const GUID: u32 = 0x7E00_0008;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
+}
+
+impl SynthEmpty {
     #[bhav(id = 4300, label = "A", empty)]
-    fn a(&mut self) {   }
+    fn a(&mut self) {}
     #[bhav(id = 4301, label = "B", args = 4, empty)]
-    fn b(&mut self) {
-    }
+    fn b(&mut self) {}
 }
 "#;
     let formatted = format_v2_source(source).expect("format");
@@ -767,27 +908,41 @@ fn formatter_keeps_empty_frames() {
 
 #[test]
 fn formatter_handles_pr_h_attributes_and_constant_bindings() {
-    let source = r#"object "Synth PR H" {
-    guid: 0x7E00_0009; price: 1;
-    sprite: Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
-    #[slot(2)] state level: i16;
-    #[bhav(id = 4300, label = "Helper", context = inherit)]
-    fn helper() { me.attr[2] = 1; }
-    impl Object {
-        #[id(4301)]
-        #[frame(args = 4)]
-        fn run(&mut self) { temp[0] = 1; }
+    let source = r#"#[derive(Default)]
+struct SynthPRH {
+    _pad_0: [i16; 2],
+    level: i16,
+}
+
+impl Object for SynthPRH {
+    const NAME: &str = "Synth PR H";
+    const GUID: u32 = 0x7E00_0009;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #504030, #A09080, #201810);
+
+    #[id(4301)]
+    #[frame(args = 4)]
+    fn run(&mut self) {
+        temp[0] = 1;
     }
+}
+
+impl SynthPRH {
+    #[bhav(id = 4300, label = "Helper")]
+    fn helper(me: &mut Actor) {
+        me.attr[2] = 1;
+    }
+
     #[bhav(id = 4302, label = "Probe")]
     fn probe(&mut self) -> bool {
-        #[slot( 3 )] let x: i16;
-        const   C :i16 =  5;
+        #[slot(3)] let x: i16;
+        const C: i16 = 5;
         let d: i16 = if temp[1] > 1 {
             7
         } else {
             8
         };
-        let e: i16 = if temp[1] > 2 {9}   else {  6 };
+        let e: i16 = if temp[1] > 2 { 9 } else { 6 };
         temp[2] = C + d + e;
         self.level = x;
         return true;
@@ -802,7 +957,7 @@ fn formatter_handles_pr_h_attributes_and_constant_bindings() {
         "idempotent"
     );
     for expected in [
-        "    #[bhav(id = 4300, label = \"Helper\", context = inherit)]\n    fn helper() {\n",
+        "    #[bhav(id = 4300, label = \"Helper\")]\n    fn helper(me: &mut Actor) {\n",
         "        #[slot(3)] let x: i16;\n",
         "        const C: i16 = 5;\n",
         "        let d: i16 = if temp[1] > 1 {\n            7\n        } else {\n            8\n        };\n",
@@ -1004,7 +1159,7 @@ fn formatter_is_idempotent_and_keeps_comments() {
 
 #[test]
 fn formatter_handles_unicode_indentation_and_raw_comments() {
-    let source = "object \"Synth Odd\" {\n    guid: 0x7E00_0004;\n    #[bhav(id = 4200, label = \"T\")] fn t(&mut self) {\n        raw // why raw\n        {\n            temp[0] := 1;\n \u{a0}           temp[1] := 2;\n        }\n        raw /* a */ { temp[2] := 3; }\n    }\n}\n";
+    let source = "#[derive(Default)]\nstruct SynthOdd {}\n\nimpl Object for SynthOdd {\n    const NAME: &str = \"Synth Odd\";\n    const GUID: u32 = 0x7E00_0004;\n}\n\nimpl SynthOdd {\n    #[bhav(id = 4200, label = \"T\")] fn t(&mut self) {\n        raw // why raw\n        {\n            temp[0] := 1;\n             temp[1] := 2;\n        }\n        raw /* a */ { temp[2] := 3; }\n    }\n}\n";
     compile("odd.antics", source);
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
@@ -1020,7 +1175,7 @@ fn formatter_handles_unicode_indentation_and_raw_comments() {
 fn end_of_line_comments_stay_on_the_line_they_end() {
     // A one-line block the formatter expands keeps a trailing comment (and lint
     // directive) on its opening line, not after the closing `}`.
-    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0005;\n    price: 1;\n    #[slot(2)] state level: i16;\n    state on: bool;\n    fn on(&mut self) -> bool {\n        if !self.on { return false; } // antics-lint: allow(redundant_bool_return)\n        return true;\n    }\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        if self.level > 2 { self.level = 0; } // gap: why\n        self.on = self.on();\n    }\n}\n";
+    let source = "struct SynthEol {\n    on: bool,\n    _pad_1: i16,\n    level: i16,\n}\n\nimpl Default for SynthEol {\n    fn default() -> Self {\n        Self {\n            on: false,\n        }\n    }\n}\n\nimpl Object for SynthEol {\n    const NAME: &str = \"Synth Eol\";\n    const GUID: u32 = 0x7E00_0005;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthEol {\n    fn on(&mut self) -> bool {\n        if !self.on { // antics-lint: allow(redundant_bool_return)\n            return false;\n        }\n        return true;\n    }\n\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n        self.on = self.on();\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
     assert!(
@@ -1053,7 +1208,7 @@ fn end_of_line_comments_stay_on_the_line_they_end() {
 fn end_of_line_directives_cover_else_arms_and_follow_raw_blocks() {
     // The directive lands in the first arm; it covers the whole `if` / `else` chain. A
     // multi-line `raw` block earlier in the tree does not stop the relocation.
-    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0006;\n    price: 1;\n    #[slot(2)] state level: i16;\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        raw {\n            temp[0] := 1;\n        }\n        if self.level > 2 { self.level = 0; } // gap: why\n        if self.level > 1 { sleep(1); } else { while true { sleep(1); } } // antics-lint: allow(while_true)\n    }\n}\n";
+    let source = "#[derive(Default)]\nstruct SynthEol {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for SynthEol {\n    const NAME: &str = \"Synth Eol\";\n    const GUID: u32 = 0x7E00_0006;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthEol {\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        raw {\n            temp[0] := 1;\n        }\n        if self.level > 2 { // gap: why\n            self.level = 0;\n        }\n        if self.level > 1 { // antics-lint: allow(while_true)\n            sleep(1);\n        } else {\n            while true {\n                sleep(1);\n            }\n        }\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
     assert!(
@@ -1074,7 +1229,7 @@ fn end_of_line_directives_cover_else_arms_and_follow_raw_blocks() {
         );
     }
     // The block opens on the line a multi-line raw block ends on.
-    let source = "object \"Synth Eol\" {\n    guid: 0x7E00_0007;\n    price: 1;\n    #[slot(2)] state level: i16;\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        raw {\n            temp[0] := 1;\n        } if self.level > 1 { while true { sleep(1); } } // antics-lint: allow(while_true)\n    }\n}\n";
+    let source = "#[derive(Default)]\nstruct SynthEol {\n    _pad_0: [i16; 2],\n    level: i16,\n}\n\nimpl Object for SynthEol {\n    const NAME: &str = \"Synth Eol\";\n    const GUID: u32 = 0x7E00_0007;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthEol {\n    #[bhav(label = \"T\")] fn t(&mut self) {\n        raw {\n            temp[0] := 1;\n        }\n        if self.level > 1 { // antics-lint: allow(while_true)\n            while true {\n                sleep(1);\n            }\n        }\n    }\n}\n";
     let once = format_v2_source(source).expect("format");
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
     for text in [source, once.as_str()] {
@@ -1250,13 +1405,21 @@ fn cli_lift_v2_prints_compiling_source() {
 /// PR E spellings the decompiler writes back: `match` chains, `else if`, `inc_lt` /
 /// `dec_gt`, `self.slot[i]`, named argument words, `notify_out_of_idle()`, `set_dynamic_sprite`,
 /// and `PushInteraction::new(None, ..).run()`.
-const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
-    guid: 0x7E00_0007;
-    price: 5;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
-    #[slot(2)] state level: i16;
-    #[slot(3)] state mode: i16;
+const PR_E_IDIOMS: &str = r#"#[derive(Default)]
+struct SynthSwitchboard {
+    _pad_0: [i16; 2],
+    level: i16,
+    mode: i16,
+}
 
+impl Object for SynthSwitchboard {
+    const NAME: &str = "Synth Switchboard";
+    const GUID: u32 = 0x7E00_0007;
+    const PRICE: u16 = 5;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+}
+
+impl SynthSwitchboard {
     #[bhav(id = 4400, label = "Chain")]
     fn chain(&mut self) {
         if self.level == 1 {
@@ -1298,7 +1461,7 @@ const PR_E_IDIOMS: &str = r#"object "Synth Switchboard" {
     }
 
     #[bhav(id = 4403, label = "Sim Side")]
-    fn sim_side(&mut self, sim: Sim) {
+    fn sim_side(&mut self, sim: &mut Sim) {
         set_dynamic_sprite(2, 1);
         self.level = self.slot[1];
         PushInteraction::new(2, self).priority(50).run();
@@ -1355,12 +1518,20 @@ fn a_relowering_idiom_that_is_not_proven_falls_back_inside_the_tree() {
     // `run_functional_tree` as written by hand: v2's `stack_obj.run_functional(4)` adds a
     // `stack_obj` restore, so the decompiler may only keep it if the checker proves it;
     // either way the tree stays idiomatic around it.
-    const SOURCE: &str = r#"object "Synth Relay" {
-    guid: 0x7E00_0008;
-    price: 5;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
-    #[slot(2)] state level: i16;
+    const SOURCE: &str = r#"#[derive(Default)]
+struct SynthRelay {
+    _pad_0: [i16; 2],
+    level: i16,
+}
 
+impl Object for SynthRelay {
+    const NAME: &str = "Synth Relay";
+    const GUID: u32 = 0x7E00_0008;
+    const PRICE: u16 = 5;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+}
+
+impl SynthRelay {
     #[bhav(id = 4410, label = "Relay")]
     fn relay(&mut self) {
         stack_obj = 0;
@@ -1387,11 +1558,17 @@ fn an_extra_idiom_that_does_not_compile_is_dropped_before_the_tree_is_lowered() 
     // The `local[0]` write and the `push_interaction` pair up as
     // `PushInteraction::new(.., self).run()`, which clashes with the raw block left after
     // it; the tree must keep its other statements idiomatic, as it did without the idiom.
-    const SOURCE: &str = r#"object "Synth Patch" {
-    guid: 0x7E00_0009;
-    price: 5;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+    const SOURCE: &str = r#"#[derive(Default)]
+struct SynthPatch {}
 
+impl Object for SynthPatch {
+    const NAME: &str = "Synth Patch";
+    const GUID: u32 = 0x7E00_0009;
+    const PRICE: u16 = 5;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+}
+
+impl SynthPatch {
     #[bhav(id = 4420, label = "Patch")]
     fn patch(&mut self) {
         raw {

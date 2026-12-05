@@ -49,10 +49,26 @@ fn expect_err(src: &str, needle: &str) {
 /// A synthetic object with states `n`, `m` around `members`.
 fn obj(members: &str) -> String {
     format!(
-        r#"object "Syntax Probe" {{
-    guid: 0x7F50_0001;
-    state n: i16;
-    state m: i16;
+        r#"struct SyntaxProbe {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for SyntaxProbe {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for SyntaxProbe {{
+    const NAME: &str = "Syntax Probe";
+    const GUID: u32 = 0x7F50_0001;
+}}
+
+impl SyntaxProbe {{
 {members}
 }}
 "#
@@ -64,10 +80,10 @@ fn diverging_let_arms_match_the_statement_form() {
     assert_same(
         "let if",
         &obj(
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            let v = if self.n > 3 { self.n - 3 } else { return false; };\n            self.m = v;\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let v = if self.n > 3 {\n            self.n - 3\n        } else {\n            return false;\n        };\n        self.m = v;\n    }",
         ),
         &obj(
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            let v: i16;\n            if self.n > 3 {\n                v = self.n - 3;\n            } else {\n                return false;\n            }\n            self.m = v;\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let v: i16;\n        if self.n > 3 {\n            v = self.n - 3;\n        } else {\n            return false;\n        }\n        self.m = v;\n    }",
         ),
     );
     assert_same(
@@ -98,10 +114,10 @@ fn diverging_branches_in_nested_chains() {
     assert_same(
         "all-leaving else if",
         &obj(
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            let x = if self.n == 0 { 20 } else if self.n == 1 { return true; } else { return false; };\n            self.n = x;\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let x = if self.n == 0 {\n            20\n        } else if self.n == 1 {\n            return true;\n        } else {\n            return false;\n        };\n        self.n = x;\n    }",
         ),
         &obj(
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            let x: i16;\n            if self.n == 0 { x = 20; } else if self.n == 1 { return true; } else { return false; }\n            self.n = x;\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let x: i16;\n        if self.n == 0 {\n            x = 20;\n        } else if self.n == 1 {\n            return true;\n        } else {\n            return false;\n        }\n        self.n = x;\n    }",
         ),
     );
     // A raw `break` or label branch can leave an endless loop, so the branch may fall through;
@@ -146,10 +162,10 @@ fn tail_expressions_are_returns() {
     assert_same(
         "tail",
         &obj(
-            "    fn bigger(a: i16, b: i16) -> i16 {\n        if a > b { a } else { b }\n    }\n    fn is_big(a: i16) -> bool {\n        a > 2\n    }\n    interaction \"Use\" {\n        guard(&self, sim) => self.n > 0,\n        run(&mut self, sim) {\n            self.m = bigger(self.n, 4);\n            return is_big(self.n);\n        }\n    }",
+            "    fn bigger(a: i16, b: i16) -> i16 {\n        if a > b {\n            a\n        } else {\n            b\n        }\n    }\n\n    fn is_big(a: i16) -> bool {\n        a > 2\n    }\n\n    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.m = bigger(self.n, 4);\n        return is_big(self.n);\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        self.n > 0\n    }",
         ),
         &obj(
-            "    fn bigger(a: i16, b: i16) -> i16 {\n        if a > b {\n            return a;\n        } else {\n            return b;\n        }\n    }\n    fn is_big(a: i16) -> bool {\n        return a > 2;\n    }\n    interaction \"Use\" {\n        guard(&self, sim) => self.n > 0,\n        run(&mut self, sim) {\n            self.m = bigger(self.n, 4);\n            return is_big(self.n);\n        }\n    }",
+            "    fn bigger(a: i16, b: i16) -> i16 {\n        if a > b {\n            return a;\n        } else {\n            return b;\n        }\n    }\n\n    fn is_big(a: i16) -> bool {\n        return a > 2;\n    }\n\n    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.m = bigger(self.n, 4);\n        return is_big(self.n);\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        self.n > 0\n    }",
         ),
     );
     let pick = |body: &str| {
@@ -166,10 +182,10 @@ fn tail_expressions_are_returns() {
     assert_same(
         "statement arm",
         &obj(
-            "    interaction \"Use\" {\n        guard(&self, sim) { match self.n { 0 => { return false; } _ => sleep(1); } return true; }\n        run(&mut self, sim) { return true; }\n    }",
+            "    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        return true;\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        match self.n {\n            0 => {\n                return false;\n            }\n            _ => sleep(1);\n        }\n        return true;\n    }",
         ),
         &obj(
-            "    interaction \"Use\" {\n        guard(&self, sim) { match self.n { 0 => { return false; } _ => { sleep(1); } } return true; }\n        run(&mut self, sim) { return true; }\n    }",
+            "    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        return true;\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        match self.n {\n            0 => {\n                return false;\n            }\n            _ => {\n                sleep(1);\n            }\n        }\n        return true;\n    }",
         ),
     );
     // A tail after a `let x = if ..` binding is the value too.
@@ -189,17 +205,17 @@ fn typed_engine_fields_read_the_raw_cells() {
     assert_same(
         "world/object/person fields",
         &obj(
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            self.n = world.hour + world.minute;\n            if self.broken == 0 {\n                self.m = sim.job_level;\n            }\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.n = world.hour + world.minute;\n        if self.broken == 0 {\n            self.m = sim.job_level;\n        }\n    }",
         ),
         &obj(
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            self.n = global[0] + global[5];\n            if self.data[15] == 0 {\n                self.m = sim.person[57];\n            }\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.n = global[0] + global[5];\n        if self.data[15] == 0 {\n            self.m = sim.person[57];\n        }\n    }",
         ),
     );
 }
 
 #[test]
 fn std_globals_matches_a_copied_extern_block() {
-    let body = "object \"Syntax Probe\" {\n    guid: 0x7F50_0001;\n    state n: i16;\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            globals::claim_stack_object()?;\n            if !globals::sim_is_child() {\n                self.n = 1;\n            }\n            globals::release_stack_object(3)?;\n        }\n    }\n}\n";
+    let body = "struct SyntaxProbe {\n    n: i16,\n}\n\nimpl Default for SyntaxProbe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for SyntaxProbe {\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = 0x7F50_0001;\n}\n\nimpl SyntaxProbe {\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        globals::claim_stack_object()?;\n        if !globals::sim_is_child() {\n            self.n = 1;\n        }\n        globals::release_stack_object(3)?;\n    }\n}\n";
     assert_same(
         "use std::globals::*",
         &format!("use std::globals::*;\n\n{body}"),
@@ -226,7 +242,7 @@ fn world_cannot_name_an_import() {
         "crate::library".to_owned(),
         "#[bcon]\npub extern mod Tuning {\n    #[addr(16521)] const hour: i16;\n}\n".to_owned(),
     );
-    let src = "use crate::library::Tuning as world;\n\nobject \"Syntax Probe\" {\n    guid: 0x7F50_0001;\n    state n: i16;\n    impl Object { fn run(&mut self) { self.n = world.hour; loop { sleep(1); } } }\n}\n";
+    let src = "use crate::library::Tuning as world;\n\nstruct SyntaxProbe {\n    n: i16,\n}\n\nimpl Default for SyntaxProbe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for SyntaxProbe {\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = 0x7F50_0001;\n\n    fn run(&mut self) {\n        self.n = world.hour;\n        loop {\n            sleep(1);\n        }\n    }\n}\n";
     let err = v2::expand_v2_source_to_objects("case.antics", src, &cfg)
         .err()
         .unwrap_or_else(|| panic!("an import named 'world' must fail"))
@@ -238,30 +254,11 @@ fn world_cannot_name_an_import() {
 fn guid_consts_resolve_like_literals() {
     assert_same(
         "guid const",
-        "const PROBE_GUID = 0x7F50_0001;
-
-object \"Syntax Probe\" {
-    const RED_GUID = 0x7F50_0002;
-    guid: PROBE_GUID;
-    state n: i16;
-    variant \"Red Probe\" {
-        guid: RED_GUID;
-        price: 5;
-    }
-}
-",
-        "object \"Syntax Probe\" {
-    guid: 0x7F50_0001;
-    state n: i16;
-    variant \"Red Probe\" {
-        guid: 0x7F50_0002;
-        price: 5;
-    }
-}
-",
+        "const PROBE_GUID = 0x7F50_0001;\n\nstruct SyntaxProbe {\n    n: i16,\n}\n\nimpl Default for SyntaxProbe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for SyntaxProbe {\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = PROBE_GUID;\n    const VARIANTS: &[Variant] = &[\n        Variant {\n            name: \"Red Probe\",\n            guid: RED_GUID,\n            price: 5\n        },\n    ];\n}\n\nimpl SyntaxProbe {\n    const RED_GUID = 0x7F50_0002;\n}\n",
+        "struct SyntaxProbe {\n    n: i16,\n}\n\nimpl Default for SyntaxProbe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for SyntaxProbe {\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = 0x7F50_0001;\n    const VARIANTS: &[Variant] = &[\n        Variant {\n            name: \"Red Probe\",\n            guid: 0x7F50_0002,\n            price: 5\n        },\n    ];\n}\n",
     );
     expect_err(
-        "object \"Syntax Probe\" { guid: NOPE; state n: i16; }",
+        "struct SyntaxProbe {\n    n: i16,\n}\n\nimpl Default for SyntaxProbe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for SyntaxProbe {\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = NOPE;\n}\n",
         "unknown const 'NOPE' in 'guid:'",
     );
 }
@@ -393,10 +390,10 @@ fn methods_match_the_call_forms() {
     assert_same(
         "methods",
         &obj(
-            "    const ping: Sound = Sound::fwav(3);\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            self.play_sound(ping);\n            self.refresh(0);\n            sim.debit_funds(5, 2);\n        }\n    }",
+            "    const ping: Sound = Sound::fwav(3);\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.play_sound(ping);\n        self.refresh(0);\n        sim.debit_funds(5, 2);\n    }",
         ),
         &obj(
-            "    const ping: Sound = Sound::fwav(3);\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            play_sound(ping);\n            refresh(self, 0);\n            debit_funds(5, 2);\n        }\n    }",
+            "    const ping: Sound = Sound::fwav(3);\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        play_sound(ping);\n        refresh(self, 0);\n        debit_funds(5, 2);\n    }",
         ),
     );
 }
@@ -470,16 +467,24 @@ fn functional_kind_names_follow_the_engine_table() {
         "find_best_object(stand) always fails",
     );
     // A v2 `functional gardening` is OBJf entry 16, found by function 12, scored by word 64.
-    let garden = r#"object "Garden Bed" {
-    guid: 0x7F50_0003;
-    functional gardening {
-        score: 7,
-        run(&mut self, sim) {
-            return;
+    let garden = r#"#[derive(Default)]
+struct GardenBed {}
+
+impl Object for GardenBed {
+    const NAME: &str = "Garden Bed";
+    const GUID: u32 = 0x7F50_0003;
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
         }
     }
-    impl Object {
-        fn run(&mut self) { loop { sleep(1); } }
+}
+
+impl GardenBed {
+    #[functional(gardening, score = 7)]
+    fn gardening(&mut self, sim: &mut Sim) {
+        return;
     }
 }
 "#;
@@ -499,7 +504,7 @@ fn functional_kind_names_follow_the_engine_table() {
 fn local_extern_globals_merge_with_std() {
     let body = |externs: &str| {
         format!(
-            "object \"Syntax Probe\" {{\n    guid: 0x7F50_0001;\n    state n: i16;\n{externs}    interaction \"Use\" {{\n        run(&mut self, sim) {{\n            globals::claim_stack_object()?;\n            globals::robot_hum(2)?;\n            if !globals::sim_is_child() {{\n                self.n = 1;\n            }}\n            globals::release_stack_object(3)?;\n        }}\n    }}\n}}\n"
+            "struct SyntaxProbe {{\n    n: i16,\n}}\n\nimpl Default for SyntaxProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SyntaxProbe {{\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = 0x7F50_0001;\n}}\n\nimpl SyntaxProbe {{\n{externs}    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {{\n        globals::claim_stack_object()?;\n        globals::robot_hum(2)?;\n        if !globals::sim_is_child() {{\n            self.n = 1;\n        }}\n        globals::release_stack_object(3)?;\n    }}\n}}\n"
         )
     };
     let copied = "extern mod globals {
@@ -569,7 +574,7 @@ fn run_functional_on_stack_obj_keeps_a_found_cursor() {
     // `stack_obj` alone: no entry restore may replace the object Find Best Object found.
     let src = |call: &str| {
         format!(
-            "object \"Syntax Probe\" {{\n    guid: 0x7F50_0001;\n    state n: i16;\n\n    #[bhav(id = 4100, label = \"clean one\")]\n    fn clean_one(&mut self) -> bool {{\n        stack_obj = 0;\n        raw {{ if !find_best_object(clean, flags: 0) {{ return false; }} }}\n        {call}\n        stack_obj.data[25] = 50;\n        if self.n > 0 {{\n            return true;\n        }}\n        false\n    }}\n}}\n"
+            "struct SyntaxProbe {{\n    n: i16,\n}}\n\nimpl Default for SyntaxProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SyntaxProbe {{\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = 0x7F50_0001;\n}}\n\nimpl SyntaxProbe {{\n    #[bhav(id = 4100, label = \"clean one\")]\n    fn clean_one(&mut self, lot: &Lot) -> bool {{\n        stack_obj = 0;\n        raw {{ if !find_best_object(clean, flags: 0) {{ return false; }} }}\n        {call}\n        stack_obj.data[25] = 50;\n        if self.n > 0 {{\n            return true;\n        }}\n        false\n    }}\n}}\n"
         )
     };
     let (air, _, _) = build(&src("stack_obj.run_functional(clean);"));
@@ -598,18 +603,7 @@ fn me_reads_like_the_sim_handle_in_inherit_trees() {
     // methods lower to the same `my.` cells as the Sim handle's.
     let src = |body: &str| {
         format!(
-            "object \"Syntax Probe\" {{
-    guid: 0x7F50_0001;
-    state n: i16;
-    const ding: Sound = Sound::preset(\"ui_click\", \"probe_ding\");
-
-    #[bhav(id = 4100, label = \"me probe\", context = inherit)]
-    fn me_probe() -> bool {{
-{body}
-        true
-    }}
-}}
-"
+            "struct SyntaxProbe {{\n    n: i16,\n}}\n\nimpl Default for SyntaxProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SyntaxProbe {{\n    const NAME: &str = \"Syntax Probe\";\n    const GUID: u32 = 0x7F50_0001;\n}}\n\nimpl SyntaxProbe {{\n    const DING: Sound = Sound::preset(\"ui_click\", \"probe_ding\");\n\n    #[bhav(id = 4100, label = \"me probe\")]\n    fn me_probe(me: &mut Actor) -> bool {{\n{body}\n        true\n    }}\n}}\n"
         )
     };
     let (air, _, _) = build(&src("        if me.job_level == 0 { return false; }
@@ -650,27 +644,27 @@ fn budget_methods_are_bool_expressions() {
     for (case, body) in [
         (
             "condition",
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            if !sim.credit_funds(self.n, 2) {\n                return false;\n            }\n            if sim.debit_funds(5) && self.n > 0 {\n                self.m = 1;\n            }\n            while sim.debit_funds(1) {\n                self.m += 1;\n                sleep(1);\n            }\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        if !sim.credit_funds(self.n, 2) {\n            return false;\n        }\n        if sim.debit_funds(5) && self.n > 0 {\n            self.m = 1;\n        }\n        while sim.debit_funds(1) {\n            self.m += 1;\n            sleep(1);\n        }\n    }",
         ),
         (
             "value",
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            let paid = sim.debit_funds(5);\n            if paid {\n                self.m = 1;\n            }\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let paid = sim.debit_funds(5);\n        if paid {\n            self.m = 1;\n        }\n    }",
         ),
         (
             "tail",
-            "    fn pay(sim: Sim) -> bool {\n        sim.credit_funds(5)\n    }\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            if !pay(sim) {\n                return false;\n            }\n            self.m = 1;\n        }\n    }",
+            "    fn pay(sim: &mut Sim) -> bool {\n        sim.credit_funds(5)\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        if !pay(sim) {\n            return false;\n        }\n        self.m = 1;\n    }",
         ),
     ] {
         let (new, old) = pair(body);
         assert_same(case, &new, &old);
     }
     let (air, _, _) = build(&obj(
-        "    fn pay(sim: Sim) -> bool {\n        sim.credit_funds(5)\n    }\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            if !pay(sim) {\n                return false;\n            }\n            self.m = 1;\n        }\n    }",
+        "    fn pay(sim: &mut Sim) -> bool {\n        sim.credit_funds(5)\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        if !pay(sim) {\n            return false;\n        }\n        self.m = 1;\n    }",
     ));
     assert!(!air.contains("let "), "a tail needs no local:\n{air}");
     expect_err(
         &obj(
-            "    interaction \"Use\" {\n        run(&mut self, sim) {\n            if self.debit_funds(5) { self.m = 1; }\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        if self.debit_funds(5) {\n            self.m = 1;\n        }\n    }",
         ),
         "'.debit_funds()' is called on the interaction's Sim",
     );
@@ -718,10 +712,18 @@ fn bare_exit_match_arms_are_statements() {
 /// The `.air` of a synthetic object whose `msg` string is `message`, around `members`.
 fn air_with_message(message: &str, members: &str) -> String {
     let src = format!(
-        r#"object "Text Words" {{
-    guid: 0x7F40_0A20;
+        r#"#[derive(Default)]
+struct TextWords {{}}
+
+impl Object for TextWords {{
+    const NAME: &str = "Text Words";
+    const GUID: u32 = 0x7F40_0A20;
+}}
+
+impl TextWords {{
     #[strings(id = 301, label = "Notes")]
     const NOTES: &[&str] = &["T", "{message}"];
+
 {members}
 }}
 "#
@@ -740,7 +742,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
         |air: &str| air.contains("let __self_obj = stack_obj;") || air.contains("] := stack_obj;");
     // `n` is pinned below the save, so dropping the save moves no named local.
     let pinned = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim) -> bool {
         #[slot(0)] let n: i16;
         random(&mut n, 4)?;
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
@@ -766,7 +768,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     }
     // `n` declared after the save would move down a word.
     let moving = r#"    #[bhav]
-    fn a(&mut self, sim: Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim) -> bool {
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
@@ -780,7 +782,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     // `.air` keeps `param[0]` around an `idle` in the word after the named locals, which
     // dropping the save would move.
     let scratch = r#"    #[bhav(args = 1)]
-    fn a(&mut self, sim: Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim) -> bool {
         #[param(0)] let word: i16;
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
@@ -810,14 +812,22 @@ fn constant_helper_tails_keep_their_test_after_raw_code() {
         let src = format!(
             r#"use std::globals::*;
 
-object "Tail Probe" {{
-    guid: 0x7F40_0A30;
+#[derive(Default)]
+struct TailProbe {{}}
+
+impl Object for TailProbe {{
+    const NAME: &str = "Tail Probe";
+    const GUID: u32 = 0x7F40_0A30;
+}}
+
+impl TailProbe {{
     fn leave() -> bool {{
         globals::release_stack_object(50)?;
         {tail}
     }}
+
     #[bhav(id = 4100)]
-    fn t(&mut self, sim: Sim) -> bool {{
+    fn t(&mut self, sim: &mut Sim, lot: &Lot) -> bool {{
         loop {{
             raw {{ if !find_best_object(8, flags: 0) {{ break; }} }}
             if sim.person[62] == 3 {{
@@ -844,7 +854,7 @@ fn lint_allow_above_attributes_covers_the_item() {
     let many_nodes: String = (0..205).map(|_| "        sim.person[3] += 1;\n").collect();
     let source = |allow: &str| {
         format!(
-            "object \"Lint Probe\" {{\n    guid: 0x7F40_0A31;\n{allow}    #[bhav(label = \"Big\")]\n    fn big(&mut self, sim: Sim) {{\n{many_nodes}    }}\n}}\n"
+            "#[derive(Default)]\nstruct LintProbe {{}}\n\nimpl Object for LintProbe {{\n    const NAME: &str = \"Lint Probe\";\n    const GUID: u32 = 0x7F40_0A31;\n}}\n\nimpl LintProbe {{\n{allow}    #[bhav(label = \"Big\")]\n    fn big(&mut self, sim: &mut Sim) {{\n{many_nodes}    }}\n}}\n"
         )
     };
     let headroom = |src: &str| {
@@ -872,10 +882,17 @@ fn review_round_1_name_regressions() {
     // A loop-local `me` is a fresh cursor like any other name.
     let looped = |name: &str| {
         build(&format!(
-            r#"object "Loop Probe" {{
-    guid: 0x7F40_0A40;
+            r#"#[derive(Default)]
+struct LoopProbe {{}}
+
+impl Object for LoopProbe {{
+    const NAME: &str = "Loop Probe";
+    const GUID: u32 = 0x7F40_0A40;
+}}
+
+impl LoopProbe {{
     #[bhav]
-    fn run(&mut self, sim: Sim) {{
+    fn run(&mut self, sim: &mut Sim, lot: &Lot) {{
         for item in lot.objects() {{
             let {name}: ObjectId = sim.id;
             temp[0] = {name}.room;
@@ -889,12 +906,12 @@ fn review_round_1_name_regressions() {
     assert_eq!(looped("me"), looped("other"));
     // In an object's own tree `me` is the object, which has no Sim fields.
     expect_err(
-        "object \"Init Probe\" {\n    guid: 0x7F40_0A41;\n    impl Object { fn init(&mut self) { temp[0] = me.job_level; } }\n}\n",
+        "#[derive(Default)]\nstruct InitProbe {}\n\nimpl Object for InitProbe {\n    const NAME: &str = \"Init Probe\";\n    const GUID: u32 = 0x7F40_0A41;\n\n    fn init(&mut self) {\n        temp[0] = me.job_level;\n    }\n}\n",
         "unknown field 'me.job_level'",
     );
     // A `bcon me` table keeps its name there.
     let air = build(
-        "#[bcon]\nextern mod me { #[addr(16521)] const probe: i16; }\nobject \"Init Probe\" {\n    guid: 0x7F40_0A41;\n    impl Object { fn init(&mut self) { temp[0] = me.probe; } }\n}\n",
+        "#[bcon]\nextern mod me {\n    #[addr(16521)] const probe: i16;\n}\n\n#[derive(Default)]\nstruct InitProbe {}\n\nimpl Object for InitProbe {\n    const NAME: &str = \"Init Probe\";\n    const GUID: u32 = 0x7F40_0A41;\n\n    fn init(&mut self) {\n        temp[0] = me.probe;\n    }\n}\n",
     )
     .0;
     assert!(air.contains("temp[0] := bcon[16521];"), "{air}");
@@ -906,7 +923,7 @@ fn review_round_1_name_regressions() {
     assert!(air.contains("+= 1"), "{air}");
     // The untyped search takes `category4` (function 15), as raw `.air` does.
     let air = build(&obj(
-        "    #[bhav]\n    fn a(&mut self, sim: Sim) {\n        let Some(_o) = find_best_object(category4) else { return; };\n    }",
+        "    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {\n        let Some(_o) = find_best_object(category4) else {\n            return;\n        };\n    }",
     ))
     .0;
     assert!(air.contains("find_best_object(category4)"), "{air}");
@@ -927,7 +944,7 @@ fn extern_merges_do_not_depend_on_import_order() {
     let a = "pub enum Mode { A = 10 }\npub extern mod bridge { #[id(4000)] fn act(mode: Mode) -> Result; }\n";
     let b = "pub enum Mode { B = 20 }\npub extern mod bridge { #[id(4000)] fn act(mode: Mode) -> Result; }\n";
     let ping = "pub extern mod bridge { #[id(4001)] fn ping() -> Result; }\n";
-    let object = "object \"Bridge Probe\" {\n    guid: 0x7F40_0A42;\n    impl Object { fn init(&mut self) { bridge::ping()?; } }\n}\n";
+    let object = "#[derive(Default)]\nstruct BridgeProbe {}\n\nimpl Object for BridgeProbe {\n    const NAME: &str = \"Bridge Probe\";\n    const GUID: u32 = 0x7F40_0A42;\n\n    fn init(&mut self) {\n        bridge::ping()?;\n    }\n}\n";
     for (first, second) in [("a", "b"), ("b", "a")] {
         let src = format!(
             "use crate::{first}::bridge;\nuse crate::{second}::bridge;\n{}",
@@ -979,21 +996,27 @@ fn review_round_2_regressions() {
         rest[..rest.find("\n}\n").expect("tree end")].to_owned()
     };
     let air = build(&obj(r#"    #[bhav]
-    fn a(&mut self, sim: Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim) -> bool {
         raw { if !find_best_object(15) { return false; } }
-        if !stack_obj.run_functional(4, 7) { return false; }
+        if !stack_obj.run_functional(4, 7) {
+            return false;
+        }
         stack_obj.data[25] = 1;
         return true;
     }
+
     #[bhav]
-    fn b(&mut self, sim: Sim, other: ObjectId) -> bool {
+    fn b(&mut self, sim: &mut Sim, other: ObjectId) -> bool {
         raw { if !find_best_object(15) { return false; } }
-        if !stack_obj.run_functional(4, other.data[3]) { return false; }
+        if !stack_obj.run_functional(4, other.data[3]) {
+            return false;
+        }
         stack_obj.data[25] = 1;
         return true;
     }
+
     #[bhav]
-    fn c(&mut self, sim: Sim) -> bool {
+    fn c(&mut self, sim: &mut Sim) -> bool {
         raw { if !find_best_object(15) { return false; } }
         if !stack_obj.run_functional(4, SetToNext::guid(0x7F40_0A53).step(&mut stack_obj)) {
             return false;
@@ -1032,14 +1055,26 @@ fn review_round_2_regressions() {
     assert!(air.contains("+= 1"), "{air}");
     // The typed search's fallback checks the kind's own score word (gardening: data word 64).
     let air = build(
-        r#"object "Garden Bed" {
-    guid: 0x7F40_0A51;
-    functional gardening { score: 0, run(&mut self, sim) { return; } }
-    interaction "Tend" {
-        run(&mut self, sim) {
-            let Some(bed) = find_best_object::<Self>(gardening) else { return; };
-            bed.data[2] = 1;
-        }
+        r#"#[derive(Default)]
+struct GardenBed {}
+
+impl Object for GardenBed {
+    const NAME: &str = "Garden Bed";
+    const GUID: u32 = 0x7F40_0A51;
+}
+
+impl GardenBed {
+    #[functional(gardening, score = 0)]
+    fn gardening(&mut self, sim: &mut Sim) {
+        return;
+    }
+
+    #[interaction("Tend")]
+    fn tend(&mut self, sim: &mut Sim, lot: &Lot) {
+        let Some(bed) = find_best_object::<Self>(gardening) else {
+            return;
+        };
+        bed.data[2] = 1;
     }
 }
 "#,
@@ -1063,7 +1098,7 @@ fn extern_merge_round_2_regressions() {
             .map(|o| o[0].air_source.clone())
             .map_err(|e| e.to_string())
     };
-    let object = "object \"Bridge Probe\" {\n    guid: 0x7F40_0A52;\n    impl Object { fn init(&mut self) { bridge::common(1)?; } }\n}\n";
+    let object = "#[derive(Default)]\nstruct BridgeProbe {}\n\nimpl Object for BridgeProbe {\n    const NAME: &str = \"Bridge Probe\";\n    const GUID: u32 = 0x7F40_0A52;\n\n    fn init(&mut self) {\n        bridge::common(1)?;\n    }\n}\n";
     let a = "pub extern mod bridge {\n    #[id(4000)] fn common(n: i16) -> Result;\n    #[id(4000)] fn alias() -> bool;\n}\n";
     let b = "pub extern mod bridge { #[id(4000)] fn common(n: i16) -> Result; }\n";
     for (first, second) in [("a", "b"), ("b", "a")] {
@@ -1081,7 +1116,7 @@ fn extern_merge_round_2_regressions() {
         .expect_err("ping_none is not declared");
     assert!(!err.contains("both name types"), "{err}");
     let typed = "pub enum Mode { Shared = 10 }\npub extern mod bridge { #[id(4000)] fn send(mode: Mode) -> Result; }\n";
-    let src = "use crate::typed::bridge;\nuse crate::typed::Mode as ImportedMode;\nobject \"Bridge Probe\" {\n    guid: 0x7F40_0A52;\n    enum Mode { Local = 20 }\n    extern mod bridge { #[id(4001)] fn ping() -> Result; }\n    impl Object { fn init(&mut self) { bridge::send(ImportedMode::Shared)?; } }\n}\n";
+    let src = "use crate::typed::bridge;\nuse crate::typed::Mode as ImportedMode;\n\nenum Mode {\n    Local = 20\n}\n\n#[derive(Default)]\nstruct BridgeProbe {}\n\nimpl Object for BridgeProbe {\n    const NAME: &str = \"Bridge Probe\";\n    const GUID: u32 = 0x7F40_0A52;\n\n    fn init(&mut self) {\n        bridge::send(ImportedMode::Shared)?;\n    }\n}\n\nimpl BridgeProbe {\n    extern mod bridge {\n        #[id(4001)] fn ping() -> Result;\n    }\n}\n";
     let err = compile(&[("crate::typed", typed)], src).expect_err("typed module block");
     assert!(err.contains("names a type of its module"), "{err}");
 }
@@ -1135,10 +1170,10 @@ fn remove_object_names_me_or_the_stack_object() {
     assert_same(
         "self.remove() is destroy_self()",
         &obj(
-            "    #[bhav]\n    fn a(&mut self) { self.remove(1); }\n    interaction \"Use\" {\n        run(&mut self, sim) { remove_object(self); }\n    }",
+            "    #[bhav]\n    fn a(&mut self) {\n        self.remove(1);\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        remove_object(self);\n    }",
         ),
         &obj(
-            "    #[bhav]\n    fn a(&mut self) { destroy_self(1); }\n    interaction \"Use\" {\n        run(&mut self, sim) { destroy_self(); }\n    }",
+            "    #[bhav]\n    fn a(&mut self) {\n        destroy_self(1);\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        destroy_self();\n    }",
         ),
     );
     // A loop's stack-object binding is the stack object.
@@ -1151,12 +1186,12 @@ fn remove_object_names_me_or_the_stack_object() {
         "select another object first ('stack_obj = x;') and remove 'stack_obj'",
     );
     expect_err(
-        &obj("    #[bhav(context = inherit)] fn a() { self.remove(); }"),
+        &obj("    #[bhav()] fn a(me: &mut Actor) { self.remove(); }"),
         "'context = inherit' tree runs on whichever object calls it",
     );
     expect_err(
         &obj(
-            "    interaction \"Use\" { run(&mut self, sim) { SetToNext::all().step(); remove_object(self); } }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        SetToNext::all().step();\n        remove_object(self);\n    }",
         ),
         "this Sim tree moves 'stack_obj', so 'self' is no longer the stack object",
     );
@@ -1196,7 +1231,7 @@ fn find_best_object_is_a_condition() {
     );
     assert!(!body.contains("let "), "no local:\n{body}");
     // In a Sim tree `self` stays the object the tree started on after the search.
-    let air = build(&obj("    interaction \"Use\" {\n        run(&mut self, sim) {\n            if find_best_object(cook) {\n                stack_obj.attr[0] = 1;\n                self.n = 2;\n            }\n        }\n    }"))
+    let air = build(&obj("    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        if find_best_object(cook) {\n            stack_obj.attr[0] = 1;\n            self.n = 2;\n        }\n    }"))
     .0;
     let body = tree_body(&air, "Use");
     assert!(body.contains("let __self_obj = stack_obj;"), "{body}");
@@ -1237,7 +1272,7 @@ fn set_to_next_steps_a_named_cell() {
     // A Sim tree stepping a local keeps no `__self_obj`; stepping `stack_obj` does.
     let sim = |dest: &str| {
         build(&obj(&format!(
-            "    interaction \"Use\" {{\n        run(&mut self, sim) {{\n            let c: ObjectId = 0;\n            while SetToNext::person().step(&mut {dest}) {{\n                self.n += 1;\n            }}\n        }}\n    }}"
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {{\n        let c: ObjectId = 0;\n        while SetToNext::person().step(&mut {dest}) {{\n            self.n += 1;\n        }}\n    }}"
         )))
         .0
     };
@@ -1288,7 +1323,7 @@ fn definition_fields_and_job_fields_read_in_place() {
     }
     assert!(!body.contains("let "), "no local:\n{body}");
     // In a Sim tree `self` is the stack object; an object handle moves it there and back.
-    let air = build(&obj("    interaction \"Use\" {\n        run(&mut self, sim) {\n            if self.sub_index == -1 {\n                self.n = 1;\n            }\n        }\n    }\n    #[bhav]\n    fn b(&mut self, o: ObjectId) {\n        self.n = o.object_type;\n    }"))
+    let air = build(&obj("    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        if self.sub_index == -1 {\n            self.n = 1;\n        }\n    }\n\n    #[bhav]\n    fn b(&mut self, o: ObjectId) {\n        self.n = o.object_type;\n    }"))
     .0;
     assert!(
         tree_body(&air, "Use").contains("if scope(21, 11) == -1 {"),
@@ -1331,7 +1366,9 @@ fn definition_fields_and_job_fields_read_in_place() {
         "'has_function[N]' is read-only",
     );
     expect_err(
-        &obj("    interaction \"Use\" { run(&mut self, sim) { self.n = sim.object_type; } }"),
+        &obj(
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.n = sim.object_type;\n    }",
+        ),
         "unknown Sim property 'sim.object_type'",
     );
     expect_err(
@@ -1344,7 +1381,7 @@ fn definition_fields_and_job_fields_read_in_place() {
 /// frame's stack object is observable); the compiler's own exit restores still go.
 #[test]
 fn a_source_restore_before_the_exit_stays() {
-    let air = build(&obj("    #[bhav(context = inherit)]\n    fn a() {\n        #[slot(0)]\n        let saved = stack_obj;\n        stack_obj = me.id;\n        temp[0] = stack_obj.attr[1];\n        stack_obj = saved;\n    }\n    #[bhav]\n    fn b(&mut self, o: ObjectId) {\n        self.n = o.attr[0];\n    }"))
+    let air = build(&obj("    #[bhav()]\n    fn a(me: &mut Actor) {\n        #[slot(0)]\n        let saved = stack_obj;\n        stack_obj = me.id;\n        temp[0] = stack_obj.attr[1];\n        stack_obj = saved;\n    }\n\n    #[bhav]\n    fn b(&mut self, o: ObjectId) {\n        self.n = o.attr[0];\n    }"))
     .0;
     assert!(
         tree_body(&air, "a").contains("    stack_obj := local[0];\n    return true;"),
@@ -1389,7 +1426,7 @@ object "Global Probe" {{
 #[test]
 fn pr_i3_review_round_1_regressions() {
     // A helper named `find_best_object` is called, not the search.
-    let air = build(&obj("    fn find_best_object(x: i16) -> bool { x > 5 }\n    interaction \"Use\" {\n        run(&mut self, sim) {\n            let cook = 0;\n            if find_best_object(cook) {\n                self.remove(1);\n            }\n        }\n    }"))
+    let air = build(&obj("    fn find_best_object(x: i16) -> bool {\n        x > 5\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let cook = 0;\n        if find_best_object(cook) {\n            self.remove(1);\n        }\n    }"))
     .0;
     assert!(!air.contains("find_best_object("), "{air}");
     // `set_to_next(dest: c)` writes a helper's by-value parameter, so the call copies it.
@@ -1506,26 +1543,26 @@ fn pr_i3_review_round_3_regressions() {
     let cases: &[(&str, &[&str])] = &[
         // A helper body resolves `set_to_next` in its own module: the builtin writes `dest`, so the caller's local is copied.
         (
-            "fn advance(dest: i16) { SetToNext::person().step(&mut dest); }\nobject \"Probe\" {\n    guid: 0x7F500001;\n    state n: i16;\n    fn set_to_next(dest: i16) {}\n    #[bhav] fn a(&mut self) {\n        let x = 0;\n        advance(x);\n        self.n = x;\n    }\n}",
+            "fn advance(dest: i16) {\n    SetToNext::person().step(&mut dest);\n}\n\nstruct Probe {\n    n: i16,\n}\n\nimpl Default for Probe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn set_to_next(dest: i16) {}\n\n    #[bhav] fn a(&mut self, lot: &Lot) {\n        let x = 0;\n        advance(x);\n        self.n = x;\n    }\n}\n",
             &["let __arg_dest_1 = __v_x_0;\n    set_to_next(1, dest: __arg_dest_1);"],
         ),
         // A helper argument (through another helper) that assigns `stack_obj` is restored after the call, in any tree.
         (
-            "object \"Probe\" {\n    guid: 0x7F500001;\n    state n: i16;\n    fn select(o: ObjectId) -> i16 { stack_obj = o; 0 }\n    fn wrap(o: ObjectId) -> i16 { select(o) }\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        stack_obj.run_functional(4, wrap(o));\n        self.n = stack_obj.attr[0];\n    }\n}",
+            "struct Probe {\n    n: i16,\n}\n\nimpl Default for Probe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn select(o: ObjectId) -> i16 {\n        stack_obj = o;\n        0\n    }\n\n    fn wrap(o: ObjectId) -> i16 {\n        select(o)\n    }\n\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        stack_obj.run_functional(4, wrap(o));\n        self.n = stack_obj.attr[0];\n    }\n}\n",
             &[
                 "run_functional_tree(4);\n    stack_obj := __pre_stack_obj_6;\n    my.attr[0] := stack.attr[0];",
             ],
         ),
         // `&mut stack_obj` handed to a helper moves the cursor.
         (
-            "object \"Probe\" {\n    guid: 0x7F500001;\n    state n: i16;\n    fn select(dest: &mut ObjectId, o: ObjectId) -> i16 { *dest = o; 0 }\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(&mut stack_obj, o));\n        self.n = stack_obj.attr[0];\n    }\n}",
+            "struct Probe {\n    n: i16,\n}\n\nimpl Default for Probe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn select(dest: &mut ObjectId, o: ObjectId) -> i16 {\n        *dest = o;\n        0\n    }\n\n    #[bhav] fn a(&mut self, o: ObjectId, lot: &Lot) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(&mut stack_obj, o));\n        self.n = stack_obj.attr[0];\n    }\n}\n",
             &[
                 "run_functional_tree(4);\n    stack_obj := __pre_stack_obj_4;\n    my.attr[0] := stack.attr[0];",
             ],
         ),
         // An assignment a literal `if false` discards moves nothing.
         (
-            "object \"Probe\" {\n    guid: 0x7F500001;\n    fn arg(o: ObjectId) -> i16 {\n        if false { stack_obj = o; }\n        0\n    }\n    #[frame(locals = 2)]\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, arg(o));\n    }\n}",
+            "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn arg(o: ObjectId) -> i16 {\n        if false {\n            stack_obj = o;\n        }\n        0\n    }\n\n    #[frame(locals = 2)]\n    #[bhav] fn a(&mut self, o: ObjectId, lot: &Lot) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, arg(o));\n    }\n}\n",
             &[
                 "(args: 1, locals: 2)",
                 "run_functional_tree(4);\n    return true;",
@@ -1533,7 +1570,7 @@ fn pr_i3_review_round_3_regressions() {
         ),
         // A BCON entry named like a definition field is a constant.
         (
-            "object \"Probe\" {\n    guid: 0x7F500001;\n    #[bcon(id = 4097, label = \"Config\")]\n    mod Config { const object_type: i16 = 2; }\n    #[frame(locals = 0)]\n    #[bhav] fn a(&mut self) {\n        while temp[0] < Config.object_type { temp[0] += 1; }\n    }\n}",
+            "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    #[bcon(id = 4097, label = \"Config\")]\n    mod Config {\n        const object_type: i16 = 2;\n    }\n\n    #[frame(locals = 0)]\n    #[bhav] fn a(&mut self) {\n        while temp[0] < Config.object_type {\n            temp[0] += 1;\n        }\n    }\n}\n",
             &["(locals: 0) {\n    while temp[0] < bcon[128] {"],
         ),
     ];

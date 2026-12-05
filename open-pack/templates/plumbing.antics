@@ -1,28 +1,24 @@
-// Shared plumbing fixture template with occupancy lock, wear-to-broken state, and repair finish.
+// Shared plumbing fixture trait with occupancy lock, wear-to-broken state, and repair finish.
 
 use crate::common::helpers::gain_skill;
 
-pub template PlumbingFixture {
-    category: plumbing;
+pub trait PlumbingFixture: Object {
+    const CATEGORY: Category = Category::Plumbing;
 
-    const break_threshold: i16 = 3;
-    const use_ticks: i16 = 2;
-    const max_use_cycles: i16 = 4;
-    const motive_step: i16 = 35;
-    const max_entry_motive: i16 = 95;
-    const repair_ticks: i16 = 2;
-    const mechanic_xp: i16 = 15;
+    const BREAK_THRESHOLD: i16 = 3;
+    const USE_TICKS: i16 = 2;
+    const MAX_USE_CYCLES: i16 = 4;
+    const MOTIVE_STEP: i16 = 35;
+    const MAX_ENTRY_MOTIVE: i16 = 95;
+    const REPAIR_TICKS: i16 = 2;
+    const MECHANIC_XP: i16 = 15;
 
-    state occupied: bool = false;
-    state wear: i16 = 0;
-    state broken: bool = false;
+    const FRONT: Slot = Slot::routing([0.0, -0.70, 0.0]);
 
-    const front: Slot = Slot::routing([0.0, -0.70, 0.0]);
-
-    fn complete_fixture_repair(&mut self, sim: Sim, confirm_sfx: Sound) {
+    fn complete_fixture_repair(&mut self, sim: &mut Sim, confirm_sfx: Sound) {
         self.broken = false;
         self.wear = 0;
-        gain_skill(sim, Skill::Mechanical, mechanic_xp);
+        gain_skill(sim, Skill::Mechanical, MECHANIC_XP);
         play_sound(confirm_sfx);
     }
 }

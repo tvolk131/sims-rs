@@ -9,10 +9,24 @@ use sims_antics::v2::lint::{
 
 fn source(body: &str) -> String {
     format!(
-        r#"object "Synthetic Unit" {{
-    guid: 0x7E380029;
-    state word: i16 = 0;
+        r#"struct SyntheticUnit {{
+    word: i16,
+}}
 
+impl Default for SyntheticUnit {{
+    fn default() -> Self {{
+        Self {{
+            word: 0,
+        }}
+    }}
+}}
+
+impl Object for SyntheticUnit {{
+    const NAME: &str = "Synthetic Unit";
+    const GUID: u32 = 0x7E380029;
+}}
+
+impl SyntheticUnit {{
     #[bhav(id = 4300)]
     fn run(&mut self) -> bool {{
 {body}
@@ -185,7 +199,7 @@ fn a_bare_unsafe_tail_is_the_value() {
 fn an_unsafe_raw_block_and_a_footer_tail_parse() {
     let void = |body: &str| {
         format!(
-            "object \"Synthetic Unit\" {{\n    guid: 0x7E380029;\n\n    #[bhav(id = 4300)]\n    fn run(&mut self) {{\n{body}\n    }}\n}}\n"
+            "#[derive(Default)]\nstruct SyntheticUnit {{}}\n\nimpl Object for SyntheticUnit {{\n    const NAME: &str = \"Synthetic Unit\";\n    const GUID: u32 = 0x7E380029;\n}}\n\nimpl SyntheticUnit {{\n    #[bhav(id = 4300)]\n    fn run(&mut self) {{\n{body}\n    }}\n}}\n"
         )
     };
     assert_eq!(

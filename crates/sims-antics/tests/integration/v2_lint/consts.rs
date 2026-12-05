@@ -114,13 +114,7 @@ fn a_const_declared_in_two_files_is_judged_by_its_uses() {
 #[test]
 fn consts_used_by_guid_index_or_raw_name_are_used() {
     let source = String::from(
-        "const PROBE_GUID = 0x7E00_0100;\nconst SLOT = 2;\nconst LOW = 1;\nconst RAW_NAMED = 9;\n\
-         enum Mode { Off, Low, High }\n\
-         object \"Synth Probe\" {\n    guid: PROBE_GUID;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
-         state mode: Mode;\n    \
-         #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
-         self.attr[SLOT] = LOW;\n        raw { temp[0] := RAW_NAMED; }\n    }\n}\n",
+        "const PROBE_GUID = 0x7E00_0100;\nconst SLOT = 2;\nconst LOW = 1;\nconst RAW_NAMED = 9;\n\nenum Mode {\n    Off,\n    Low,\n    High\n}\n\nstruct SynthProbe {\n    mode: Mode,\n}\n\nimpl Default for SynthProbe {\n    fn default() -> Self {\n        Self {\n            mode: Mode::Off,\n        }\n    }\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = PROBE_GUID;\n    const PRICE: u16 = 1;\n    const SPRITE: Sprite = Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n}\n\nimpl SynthProbe {\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.attr[SLOT] = LOW;\n        raw { temp[0] := RAW_NAMED; }\n    }\n}\n",
     );
     none(&source, "unused_decl");
 }

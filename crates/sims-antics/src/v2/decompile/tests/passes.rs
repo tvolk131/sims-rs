@@ -7,7 +7,7 @@ fn a_tree_built_past_the_node_limit_gets_its_own_size_allow() {
     // Both trees build past lint's 200-node warning; neither has an allow yet.
     let body = "            self.attr[0] = 1;\n".repeat(crate::v2::lint::FRAME_NODE_WARN + 1);
     let text = format!(
-        "object \"Size Allow\" {{\n    guid: 0x7E00_0340;\n    impl Object {{\n        #[id(4096)]\n        fn init(&mut self) {{\n    {body}    }}\n    }}\n    #[bhav(id = 4300, locals = 0)]\n    fn t(&mut self) {{\n{body}    }}\n}}\n"
+        "#[derive(Default)]\nstruct SizeAllow {{}}\n\nimpl Object for SizeAllow {{\n    const NAME: &str = \"Size Allow\";\n    const GUID: u32 = 0x7E00_0340;\n\n    #[id(4096)]\n    fn init(&mut self) {{\n{body}    }}\n}}\n\nimpl SizeAllow {{\n    #[bhav(id = 4300, locals = 0)]\n    fn t(&mut self) {{\n{body}    }}\n}}\n"
     );
     let allowed = loop_allows(text);
     let lines: Vec<&str> = allowed.lines().map(str::trim).collect();
@@ -182,12 +182,12 @@ fn an_else_joins_its_if_only_when_the_if_chain_is_all_it_holds() {
 
 #[test]
 fn single_name_imports_from_one_module_are_braced() {
-    let text = "// header\n\nuse std::flags::ObjectFlags;\nuse std::engine::RefreshMode;\nuse std::flags::Expansions;\nuse std::globals::*;\n\nobject \"A\" {}\n";
+    let text = "// header\n\nuse std::flags::ObjectFlags;\nuse std::engine::RefreshMode;\nuse std::flags::Expansions;\nuse std::globals::*;\n\n#[derive(Default)]\nstruct A {}\n\nimpl Object for A {\n    const NAME: &str = \"A\";\n}\n";
     assert_eq!(
         group_imports(text),
-        "// header\n\nuse std::engine::RefreshMode;\nuse std::flags::{Expansions, ObjectFlags};\nuse std::globals::*;\n\nobject \"A\" {}\n"
+        "// header\n\nuse std::engine::RefreshMode;\nuse std::flags::{Expansions, ObjectFlags};\nuse std::globals::*;\n\n#[derive(Default)]\nstruct A {}\n\nimpl Object for A {\n    const NAME: &str = \"A\";\n}\n"
     );
-    let single = "use std::flags::ObjectFlags;\nuse std::globals::*;\n\nobject \"A\" {}\n";
+    let single = "use std::flags::ObjectFlags;\nuse std::globals::*;\n\n#[derive(Default)]\nstruct A {}\n\nimpl Object for A {\n    const NAME: &str = \"A\";\n}\n";
     assert_eq!(group_imports(single), single);
 }
 
@@ -286,7 +286,7 @@ fn cells_and_typed_flags_are_written_by_name() {
 
 #[test]
 fn frame_groups_skip_raw_frame_reads_written_arguments_and_called_trees() {
-    let text = "object \"O\" {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(&mut self, sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    slot_0 = param[1];\n    temp[0] = slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c(&mut self) {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d(&mut self) {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e(&mut self) {\n    self.d();\n    temp[0] = param[0];\n}\n#[bhav(id = 4305, args = 1, locals = 1)]\nfn f(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = slot_0;\n}\n}\n";
+    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300, args = 2, locals = 1)]\n    fn a(&mut self, sim: &mut Sim) {\n        #[slot(0)] let slot_0: i16;\n        slot_0 = param[1];\n        temp[0] = slot_0;\n    }\n\n    #[bhav(id = 4301, args = 1, locals = 1)]\n    fn b(&mut self) {\n        #[slot(0)] let slot_0: i16;\n        raw {\n            local[0] := param[0];\n        }\n    }\n\n    #[bhav(id = 4302, args = 1)]\n    fn c(&mut self) {\n        param[0] += 1;\n    }\n\n    #[bhav(id = 4303, args = 1)]\n    fn d(&mut self) {\n        temp[0] = param[0];\n    }\n\n    #[bhav(id = 4304, args = 1)]\n    fn e(&mut self) {\n        self.d();\n        temp[0] = param[0];\n    }\n\n    #[bhav(id = 4305, args = 1, locals = 1)]\n    fn f(&mut self) {\n        #[slot(0)] let slot_0: i16;\n        temp[0] = slot_0;\n    }\n}\n";
     let show = |groups: Vec<FrameGroup>| -> Vec<String> {
         groups
             .into_iter()
@@ -316,7 +316,7 @@ fn frame_groups_skip_raw_frame_reads_written_arguments_and_called_trees() {
 
 #[test]
 fn negations_flip_only_as_a_whole_test() {
-    let text = "object \"O\" {\n#[bhav(id = 4300)]\nfn f(&mut self) {\n    if !(temp[0] > -1) {\n    }\n    while !(a.b[2] == X::y) {\n    }\n    if !(a > b && c) {\n    }\n    if !(inc_lt(&mut a, 2)) {\n    }\n    raw {\n        if !(a > b) {\n        }\n    }\n}\n}\n";
+    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        if !(temp[0] > -1) {}\n        while !(a.b[2] == X::y) {}\n        if !(a > b && c) {}\n        if !(inc_lt(&mut a, 2)) {}\n        raw {\n            if !(a > b) {\n            }\n        }\n    }\n}\n";
     let flips: Vec<String> = negated_comparisons(text)
         .into_iter()
         .map(|f| format!("{} => {}", &text[f.range], f.text))
@@ -339,7 +339,9 @@ fn a_flip_belongs_to_the_tree_whose_attribute_comes_before_it_in_code() {
     // `id` after other fields and in hex; an unpinned helper after a tree is in no tree;
     // a lifecycle block's `#[id(N)]` counts.
     let text = "#[bhav(id = 4300)]\nfn a(&mut self) {\n    if !(temp[0] > 1) {\n    }\n}\n#[bhav(locals = 1, id = 0x10CD)]\nfn b(&mut self) {\n    if !(temp[0] > 2) {\n    }\n}\nfn helper() {\n    if !(temp[0] > 3) {\n    }\n}\nimpl Object {\n    #[id(4096)]\n    fn init(&mut self) {\n        if !(temp[0] > 4) {\n        }\n    }\n}\n";
-    let wrapped = format!("object \"O\" {{\n{text}}}\n");
+    let wrapped = format!(
+        "#[derive(Default)]\nstruct O {{}}\n\nimpl Object for O {{\n    const NAME: &str = \"O\";\n}}\n\nimpl O {{\n{text}\n}}\n"
+    );
     let trees: Vec<u16> = negated_comparisons(&wrapped)
         .iter()
         .map(|f| f.tree)
@@ -347,15 +349,15 @@ fn a_flip_belongs_to_the_tree_whose_attribute_comes_before_it_in_code() {
     assert_eq!(trees, [4300, 0x10CD, 4096]);
     // A parameter's attribute is no member; a bare `#[bhav]` keeps the ID before it; an
     // `extern mod`'s attributes pin nothing after it.
-    let text = "object \"O\" {\n#[bhav(id = 4300)]\nfn a(&mut self, #[temp(0)] x: i16) {\n    if !(x > 1) {\n    }\n}\n#[id(4301)]\n#[bhav]\nfn b(&mut self) {\n    if !(temp[0] > 2) {\n    }\n}\nextern mod m {\n    #[id(300)]\n    fn probe() -> bool;\n}\npub fn helper() {\n    if !(temp[0] > 3) {\n    }\n}\n}\n";
+    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300)]\n    fn a(&mut self, #[temp(0)] x: i16) {\n        if !(x > 1) {}\n    }\n\n    #[id(4301)]\n    #[bhav]\n    fn b(&mut self) {\n        if !(temp[0] > 2) {}\n    }\n\n    extern mod m {\n        #[id(300)]\n        fn probe() -> bool;\n    }\n\n    pub fn helper() {\n        if !(temp[0] > 3) {}\n    }\n}\n";
     let trees: Vec<u16> = negated_comparisons(text).iter().map(|f| f.tree).collect();
     assert_eq!(trees, [4300, 4301]);
     // A line with a multibyte character gets no offsets, so nothing on it is flipped.
-    let text = "object \"O\" {\n#[bhav(id = 4300, label = \"é\")] fn a(&mut self) { if !(temp[0] > 1) {\n    }\n}\n}\n";
+    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300, label = \"é\")] fn a(&mut self) {\n        if !(temp[0] > 1) {}\n    }\n}\n";
     assert!(negated_comparisons(text).is_empty());
     // Before any tree attribute, a test has no tree and is never flipped.
     assert!(
-        negated_comparisons("object \"O\" {\nfn f() {\n    if !(a > b) {\n    }\n}\n}\n")
+        negated_comparisons("#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    fn f() {\n        if !(a > b) {}\n    }\n}\n")
             .is_empty()
     );
 }
@@ -427,7 +429,7 @@ fn dedent_counts_characters() {
 fn a_raw_local_block_with_an_object_cell_gets_the_lints_proven_spelling() {
     let source = |raw: &str| {
         format!(
-            "object \"Raw Local\" {{\n    guid: 0x7E26_0002;\n    price: 1;\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n        local[4] = 2;\n        {raw}\n    }}\n}}\n"
+            "#[derive(Default)]\nstruct RawLocal {{}}\n\nimpl Object for RawLocal {{\n    const NAME: &str = \"Raw Local\";\n    const GUID: u32 = 0x7E26_0002;\n    const PRICE: u16 = 1;\n}}\n\nimpl RawLocal {{\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n        local[4] = 2;\n        {raw}\n    }}\n}}\n"
         )
     };
     let text = source("raw { stack.attr[5] := local[4]; }");
@@ -467,7 +469,7 @@ fn a_raw_local_block_with_an_object_cell_gets_the_lints_proven_spelling() {
 fn the_late_gated_lint_proposes_its_two_rules_only() {
     // A guard chain and a hand-written range loop, both byte-checked proposals: the late
     // sweep tries the chain and leaves the loop to its own pass.
-    let source = "object \"Late Probe\" {\n    guid: 0x7E27_0001;\n    state m: i16 = 0;\n    #[bhav(id = 4300)]\n    fn f(&mut self) -> bool {\n        if temp[0] == 1 {\n            return false;\n        }\n        if temp[1] == 2 {\n            return false;\n        }\n        let mut i: i16;\n        i = 0;\n        loop {\n            self.m += i;\n            if !inc_lt(&mut i, 4) {\n                break;\n            }\n        }\n        return true;\n    }\n}\n";
+    let source = "struct LateProbe {\n    m: i16,\n}\n\nimpl Default for LateProbe {\n    fn default() -> Self {\n        Self {\n            m: 0,\n        }\n    }\n}\n\nimpl Object for LateProbe {\n    const NAME: &str = \"Late Probe\";\n    const GUID: u32 = 0x7E27_0001;\n}\n\nimpl LateProbe {\n    #[bhav(id = 4300)]\n    fn f(&mut self) -> bool {\n        if temp[0] == 1 {\n            return false;\n        }\n        if temp[1] == 2 {\n            return false;\n        }\n        let mut i: i16;\n        i = 0;\n        loop {\n            self.m += i;\n            if !inc_lt(&mut i, 4) {\n                break;\n            }\n        }\n        return true;\n    }\n}\n";
     let rules = |diags: Vec<crate::v2::lint::LintDiagnostic>| -> BTreeSet<&'static str> {
         diags.into_iter().map(|d| d.rule).collect()
     };

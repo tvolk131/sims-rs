@@ -12,7 +12,7 @@ use sims_antics::v2::lint::LintDiagnostic;
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
     format!(
-        "{uses}object \"Synth Probe\" {{\n    guid: 0x7E00_0750;\n    price: 1;\n    state n: i16;\n    state m: i16;\n{members}\n}}\n"
+        "{uses}struct SynthProbe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0750;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -261,7 +261,7 @@ fn fixed(header: &str, body: &str) -> String {
     obj(
         "use std::globals::*;\n",
         &format!(
-            "    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{\n        Dialog::ok(\"T\", \"Value: $Local:0\").show();\n    }}\n    #[bhav(label = \"Probe\"{header})] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"
+            "    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{\n        Dialog::ok(\"T\", \"Value: $Local:0\").show();\n    }}\n    #[bhav(label = \"Probe\"{header})] fn probe(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
         ),
     )
 }

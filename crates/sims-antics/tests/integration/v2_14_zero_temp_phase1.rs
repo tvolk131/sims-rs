@@ -150,26 +150,39 @@ fn run_tree_in_vm(
 
 #[test]
 fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose() {
-    let manual = r#"object "Array Stage" {
-    guid: 0x7FA0_0001;
-    price: 100;
-    state a: i16 = 0;
-    state b: i16 = 0;
+    let manual = r#"struct ArrayStage {
+    a: i16,
+    b: i16,
+}
 
-    #[strings(id = 301)]
-    const NAMES = &["Ping"];
-
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for ArrayStage {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
         }
     }
+}
+
+impl Object for ArrayStage {
+    const NAME: &str = "Array Stage";
+    const GUID: u32 = 0x7FA0_0001;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl ArrayStage {
+    #[strings(id = 301)]
+    const NAMES = &["Ping"];
 
     #[bhav(id = 4300, label = "Dispatch")]
     fn dispatch(&mut self) {
@@ -182,26 +195,39 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
     }
 }
 "#;
-    let folded = r#"object "Array Stage" {
-    guid: 0x7FA0_0001;
-    price: 100;
-    state a: i16 = 0;
-    state b: i16 = 0;
+    let folded = r#"struct ArrayStage {
+    a: i16,
+    b: i16,
+}
 
-    #[strings(id = 301)]
-    const NAMES = &["Ping"];
-
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for ArrayStage {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
         }
     }
+}
+
+impl Object for ArrayStage {
+    const NAME: &str = "Array Stage";
+    const GUID: u32 = 0x7FA0_0001;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl ArrayStage {
+    #[strings(id = 301)]
+    const NAMES = &["Ping"];
 
     #[bhav(id = 4300, label = "Dispatch")]
     fn dispatch(&mut self) {
@@ -245,32 +271,50 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
     // Negative diagnostics for `args: [...]` and stray arrays.
     expect_err_named(
         "empty_args.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0002;
-    impl Object {
-        fn init(&self) { let _ = generic_call(1, []); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0002;
+
+    fn init(&self) {
+        let _ = generic_call(1, []);
     }
-}"#,
+}
+"#,
         "1 to 8",
     );
     expect_err_named(
         "too_many_args.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0003;
-    impl Object {
-        fn init(&self) { let _ = generic_call(1, [1, 2, 3, 4, 5, 6, 7, 8, 9]); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0003;
+
+    fn init(&self) {
+        let _ = generic_call(1, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
-}"#,
+}
+"#,
         "1 to 8",
     );
     expect_err_named(
         "non_array_args.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0004;
-    impl Object {
-        fn init(&self) { let _ = generic_call(1, 1); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0004;
+
+    fn init(&self) {
+        let _ = generic_call(1, 1);
     }
-}"#,
+}
+"#,
         "bracketed list",
     );
     expect_err_named(
@@ -287,25 +331,40 @@ fn run_tree_by_name_and_generic_call_args_array_compile_roundtrip_and_diagnose()
 
 #[test]
 fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
-    let manual = r#"object "Inv Stage" {
-    guid: 0x7FA0_0010;
-    price: 100;
-    const ITEM_GUID = 0x7FA0_0010;
-    state who: i16 = 0;
-    state qty: i16 = 0;
-    state idx: i16 = 0;
+    let manual = r#"struct InvStage {
+    who: i16,
+    qty: i16,
+    idx: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for InvStage {
+    fn default() -> Self {
+        Self {
+            who: 0,
+            qty: 0,
+            idx: 0,
         }
     }
+}
+
+impl Object for InvStage {
+    const NAME: &str = "Inv Stage";
+    const GUID: u32 = 0x7FA0_0010;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl InvStage {
+    const ITEM_GUID = 0x7FA0_0010;
 
     #[bhav(id = 4300, label = "Inv")]
     fn inv(&mut self) {
@@ -318,25 +377,40 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
     }
 }
 "#;
-    let folded = r#"object "Inv Stage" {
-    guid: 0x7FA0_0010;
-    price: 100;
-    const ITEM_GUID = 0x7FA0_0010;
-    state who: i16 = 0;
-    state qty: i16 = 0;
-    state idx: i16 = 0;
+    let folded = r#"struct InvStage {
+    who: i16,
+    qty: i16,
+    idx: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for InvStage {
+    fn default() -> Self {
+        Self {
+            who: 0,
+            qty: 0,
+            idx: 0,
         }
     }
+}
+
+impl Object for InvStage {
+    const NAME: &str = "Inv Stage";
+    const GUID: u32 = 0x7FA0_0010;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl InvStage {
+    const ITEM_GUID = 0x7FA0_0010;
 
     #[bhav(id = 4300, label = "Inv")]
     fn inv(&mut self) {
@@ -374,76 +448,119 @@ fn manage_inventory_named_temp_args_compile_lift_and_reject_conflicts() {
     // Negative diagnostics: invalid flags / op / duplicate temp slot.
     expect_err_named(
         "inv_owner_no_flag.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0011;
-    impl Object {
-        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).owner(1).run(); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0011;
+
+    fn init(&mut self) {
+        let _ = Inventory::new(0, 0, 0).owner(1).run();
     }
-}"#,
+}
+"#,
         "0x2000",
     );
     expect_err_named(
         "inv_count_no_flag.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0012;
-    impl Object {
-        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).count(1).run(); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0012;
+
+    fn init(&mut self) {
+        let _ = Inventory::new(0, 0, 0).count(1).run();
     }
-}"#,
+}
+"#,
         "Inventory::count()",
     );
     expect_err_named(
         "inv_index_bad_op.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0013;
-    impl Object {
-        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).index(1).run(); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0013;
+
+    fn init(&mut self) {
+        let _ = Inventory::new(0, 0, 0).index(1).run();
     }
-}"#,
+}
+"#,
         "Inventory::index()",
     );
     expect_err_named(
         "inv_neighbor_bad_op.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0014;
-    impl Object {
-        fn init(&mut self) { let _ = Inventory::new(0, 0, 0).neighbor(1).run(); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0014;
+
+    fn init(&mut self) {
+        let _ = Inventory::new(0, 0, 0).neighbor(1).run();
     }
-}"#,
+}
+"#,
         "Inventory::neighbor()",
     );
     expect_err_named(
         "inv_dup_slot.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0015;
-    impl Object {
-        fn init(&mut self) { let _ = Inventory::new(2, 0, 0).flags(0x0002).count(1).index(2).run(); }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0015;
+
+    fn init(&mut self) {
+        let _ = Inventory::new(2, 0, 0).flags(0x0002).count(1).index(2).run();
     }
-}"#,
+}
+"#,
         "temp[0]",
     );
 }
 
 #[test]
 fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
-    let src = r#"object "Dice" {
-    guid: 0x7FA0_0020;
-    price: 50;
-    state roll: i16 = 0;
-    state hit: i16 = 0;
+    let src = r#"struct Dice {
+    roll: i16,
+    hit: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for Dice {
+    fn default() -> Self {
+        Self {
+            roll: 0,
+            hit: 0,
         }
     }
+}
 
+impl Object for Dice {
+    const NAME: &str = "Dice";
+    const GUID: u32 = 0x7FA0_0020;
+    const PRICE: u16 = 50;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl Dice {
     #[bhav(id = 4300, label = "Roll")]
     fn roll_die(&mut self) {
         self.roll = random(4);
@@ -466,54 +583,125 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
 
     expect_err_named(
         "random_zero_args.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0021;
-    state r: i16 = 0;
-    impl Object { fn init(&mut self) { self.r = random(); } }
-}"#,
+        r#"struct Bad {
+    r: i16,
+}
+
+impl Default for Bad {
+    fn default() -> Self {
+        Self {
+            r: 0,
+        }
+    }
+}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0021;
+
+    fn init(&mut self) {
+        self.r = random();
+    }
+}
+"#,
         "expects 1 argument in value position",
     );
     expect_err_named(
         "random_two_args.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0022;
-    state r: i16 = 0;
-    impl Object { fn init(&mut self) { self.r = random(1, 2); } }
-}"#,
+        r#"struct Bad {
+    r: i16,
+}
+
+impl Default for Bad {
+    fn default() -> Self {
+        Self {
+            r: 0,
+        }
+    }
+}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0022;
+
+    fn init(&mut self) {
+        self.r = random(1, 2);
+    }
+}
+"#,
         "expects 1 argument in value position",
     );
     expect_err_named(
         "random_bool_arg.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0023;
-    state r: i16 = 0;
-    impl Object { fn init(&mut self) { self.r = random(true); } }
-}"#,
+        r#"struct Bad {
+    r: i16,
+}
+
+impl Default for Bad {
+    fn default() -> Self {
+        Self {
+            r: 0,
+        }
+    }
+}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0023;
+
+    fn init(&mut self) {
+        self.r = random(true);
+    }
+}
+"#,
         "'n' must be an i16",
     );
     expect_err_named(
         "random_stmt.antics",
-        r#"object "Bad" {
-    guid: 0x7FA0_0024;
-    impl Object { fn init(&mut self) { random(4); } }
-}"#,
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7FA0_0024;
+
+    fn init(&mut self) {
+        random(4);
+    }
+}
+"#,
         "returns a value",
     );
 
     // A user `fn random(...)` must shadow the builtin `random(n)`.
-    let shadow_src = r#"object "Shadow Random" {
-    guid: 0x7FA0_0025;
-    state out: i16 = 0;
+    let shadow_src = r#"struct ShadowRandom {
+    out: i16,
+}
+
+impl Default for ShadowRandom {
+    fn default() -> Self {
+        Self {
+            out: 0,
+        }
+    }
+}
+
+impl Object for ShadowRandom {
+    const NAME: &str = "Shadow Random";
+    const GUID: u32 = 0x7FA0_0025;
+
+    #[id(4096)]
+    fn init(&mut self) {
+        self.out = random(4);
+    }
+}
+
+impl ShadowRandom {
     fn random(x: i16) -> i16 {
         return x + 10;
     }
-    impl Object {
-        #[id(4096)]
-        fn init(&mut self) {
-            self.out = random(4);
-        }
-    }
-}"#;
+}
+"#;
     let c_shadow = compile_named("shadow_random.antics", shadow_src);
     let (ok_s, attrs_s, _) = run_tree_in_vm(&c_shadow, 4096, [0; 8]);
     assert!(ok_s);
@@ -526,24 +714,37 @@ fn random_value_expression_compiles_runs_in_vm_and_rejects_bad_arity() {
 #[test]
 fn temp_param_option_alias_is_zero_local_when_safe_and_snapshots_when_clobbered() {
     // Read-only `#[temp(2)]` and leading-read-before-write `#[temp(0)]` both fit in `locals = 0`.
-    let zero_local_src = r#"object "Zero Local Temp Param" {
-    guid: 0x7FA0_0030;
-    price: 50;
-    state out_a: i16 = 0;
-    state out_b: i16 = 0;
+    let zero_local_src = r#"struct ZeroLocalTempParam {
+    out_a: i16,
+    out_b: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for ZeroLocalTempParam {
+    fn default() -> Self {
+        Self {
+            out_a: 0,
+            out_b: 0,
         }
     }
+}
 
+impl Object for ZeroLocalTempParam {
+    const NAME: &str = "Zero Local Temp Param";
+    const GUID: u32 = 0x7FA0_0030;
+    const PRICE: u16 = 50;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl ZeroLocalTempParam {
     #[bhav(id = 4300, label = "ReadOnly", locals = 0)]
     fn read_only(&mut self, #[temp(0)] a: i16, #[temp(2)] b: i16) {
         self.out_a = a;
@@ -565,24 +766,37 @@ fn temp_param_option_alias_is_zero_local_when_safe_and_snapshots_when_clobbered(
 
     // Soundness: when `a` (`#[temp(0)]`) is read AFTER `temp[0] = 99;`, the compiler MUST
     // snapshot `a` into a local at entry so the post-write read sees the original value `11`.
-    let clobbered_src = r#"object "Clobbered Temp Param" {
-    guid: 0x7FA0_0031;
-    price: 50;
-    state before: i16 = 0;
-    state after: i16 = 0;
+    let clobbered_src = r#"struct ClobberedTempParam {
+    before: i16,
+    after: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for ClobberedTempParam {
+    fn default() -> Self {
+        Self {
+            before: 0,
+            after: 0,
         }
     }
+}
 
+impl Object for ClobberedTempParam {
+    const NAME: &str = "Clobbered Temp Param";
+    const GUID: u32 = 0x7FA0_0031;
+    const PRICE: u16 = 50;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl ClobberedTempParam {
     #[bhav(id = 4300, label = "Clobber")]
     fn clobber(&mut self, #[temp(0)] a: i16) {
         self.before = a;
@@ -608,25 +822,39 @@ fn temp_param_option_alias_is_zero_local_when_safe_and_snapshots_when_clobbered(
 
 #[test]
 fn single_arg_in_place_arith_staging_is_zero_local_and_alias_sound() {
-    let src = r#"object "Arith Stage" {
-    guid: 0x7FA0_0040;
-    price: 50;
-    state val: i16 = 0;
-    state out1: i16 = 0;
-    state out2: i16 = 0;
+    let src = r#"struct ArithStage {
+    val: i16,
+    out1: i16,
+    out2: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for ArithStage {
+    fn default() -> Self {
+        Self {
+            val: 0,
+            out1: 0,
+            out2: 0,
         }
     }
+}
 
+impl Object for ArithStage {
+    const NAME: &str = "Arith Stage";
+    const GUID: u32 = 0x7FA0_0040;
+    const PRICE: u16 = 50;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl ArithStage {
     #[bhav(id = 4300, label = "Store", locals = 0)]
     fn store(&mut self, #[temp(0)] x: i16) -> bool {
         self.out1 = x;
@@ -666,28 +894,42 @@ fn single_arg_in_place_arith_staging_is_zero_local_and_alias_sound() {
 
 #[test]
 fn lifter_stage1_folds_extern_private_params_value_returns_and_expressions() {
-    let src = r#"object "Stage1 Lift" {
-    guid: 0x7FA0_0050;
-    price: 100;
-    state x: i16 = 0;
-    state y: i16 = 0;
-    state res: i16 = 0;
+    let src = r#"struct Stage1Lift {
+    x: i16,
+    y: i16,
+    res: i16,
+}
 
+impl Default for Stage1Lift {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            res: 0,
+        }
+    }
+}
+
+impl Object for Stage1Lift {
+    const NAME: &str = "Stage1 Lift";
+    const GUID: u32 = 0x7FA0_0050;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl Stage1Lift {
     extern mod semi_globals {
         #[id(8192)]
         fn helper_ext() -> bool;
-    }
-
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
-        }
     }
 
     #[bhav(id = 4300, label = "Caller")]
@@ -790,25 +1032,39 @@ fn lifter_stage1_folds_extern_private_params_value_returns_and_expressions() {
 
 #[test]
 fn lifter_stage2_behavioral_eliminates_dead_temps_and_preserves_live_out_temps() {
-    let src = r#"object "Stage2 Lift" {
-    guid: 0x7FA0_0060;
-    price: 100;
-    state a: i16 = 0;
-    state b: i16 = 0;
-    state c: i16 = 0;
+    let src = r#"struct Stage2Lift {
+    a: i16,
+    b: i16,
+    c: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for Stage2Lift {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+            c: 0,
         }
     }
+}
 
+impl Object for Stage2Lift {
+    const NAME: &str = "Stage2 Lift";
+    const GUID: u32 = 0x7FA0_0060;
+    const PRICE: u16 = 100;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl Stage2Lift {
     // Every dead temp[0] / temp[1] is overwritten before return. A non-linear raw node order
     // makes behavioral mode produce an `Equivalent` (non-`Identical`) tree so Stage 2
     // (`behavioral_zero_temp`) eliminates the dead temps while preserving live-out
@@ -898,25 +1154,39 @@ fn lifter_stage2_behavioral_eliminates_dead_temps_and_preserves_live_out_temps()
 
 #[test]
 fn in_place_temp_if_and_match_preserve_self_referencing_arms_in_vm() {
-    let src = r#"object "Temp If Match Alias" {
-    guid: 0x7FA0_0070;
-    price: 50;
-    state out_add: i16 = 0;
-    state out_bool: i16 = 0;
-    state out_match: i16 = 0;
+    let src = r#"struct TempIfMatchAlias {
+    out_add: i16,
+    out_bool: i16,
+    out_match: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for TempIfMatchAlias {
+    fn default() -> Self {
+        Self {
+            out_add: 0,
+            out_bool: 0,
+            out_match: 0,
         }
     }
+}
 
+impl Object for TempIfMatchAlias {
+    const NAME: &str = "Temp If Match Alias";
+    const GUID: u32 = 0x7FA0_0070;
+    const PRICE: u16 = 50;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl TempIfMatchAlias {
     #[bhav(id = 4300, label = "Eval")]
     fn eval(&mut self) {
         temp[0] = 7;
@@ -925,7 +1195,11 @@ fn in_place_temp_if_and_match_preserve_self_referencing_arms_in_vm() {
 
         temp[1] = 1;
         temp[1] = if temp[1] > 0 {
-            if temp[1] == 1 { 1 } else { 0 }
+            if temp[1] == 1 {
+                1
+            } else {
+                0
+            }
         } else {
             0
         };
@@ -969,15 +1243,27 @@ fn round1_review_regressions() {
     // H1: Observable layout / frame words (`raw` numbered branch targets, `$Local:0` dialog,
     // `kind = 4` indexed trees, `keep_layout`) must fall back to the copying form instead of
     // staging single-arg arith/if/match or `temp[k] = if/match` in place.
-    let copy_raw = r#"object "Copy Raw" {
-    guid: 0x7FA0_0080;
-    state n: i16 = 0;
+    let copy_raw = r#"struct CopyRaw {
+    n: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
+impl Default for CopyRaw {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
     }
+}
 
+impl Object for CopyRaw {
+    const NAME: &str = "Copy Raw";
+    const GUID: u32 = 0x7FA0_0080;
+
+    #[id(4096)]
+    fn init(&self) {}
+}
+
+impl CopyRaw {
     #[bhav(id = 4300, label = "Sink")]
     fn sink(&mut self, #[temp(0)] x: i16) -> bool {
         self.n = x;
@@ -992,7 +1278,8 @@ fn round1_review_regressions() {
 
     #[bhav(id = 4302, label = "Indexed", kind = 4)]
     fn indexed(&mut self) {
-        self.sink(if self.n > 0 { 1 } else { 2 })?;
+        self.sink(
+            if self.n > 0 { 1 } else { 2 })?;
     }
 }
 "#;
@@ -1006,15 +1293,27 @@ fn round1_review_regressions() {
         "indexed kind=4 tree must trigger copy_staging for single-arg if:\n{air_raw}"
     );
 
-    let copy_dialog = r#"object "Copy Dialog" {
-    guid: 0x7FA0_0081;
-    state n: i16 = 0;
+    let copy_dialog = r#"struct CopyDialog {
+    n: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
+impl Default for CopyDialog {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
     }
+}
 
+impl Object for CopyDialog {
+    const NAME: &str = "Copy Dialog";
+    const GUID: u32 = 0x7FA0_0081;
+
+    #[id(4096)]
+    fn init(&self) {}
+}
+
+impl CopyDialog {
     #[bhav(id = 4300, label = "Sink")]
     fn sink(&mut self, #[temp(0)] x: i16) -> bool {
         self.n = x;
@@ -1038,43 +1337,73 @@ fn round1_review_regressions() {
 
     // L1: `return temp[0];` elides redundant self-store in normal trees, but keeps it when
     // `global[34]` is read (or in `copy_staging` objects / functionals).
-    let ret_normal = r#"object "Ret Normal" {
-    guid: 0x7FA0_0082;
-    state x: i16 = 0;
-    impl Object {
-        #[id(4096)]
-        fn init(&mut self) {
-            self.x = self.pass();
+    let ret_normal = r#"struct RetNormal {
+    x: i16,
+}
+
+impl Default for RetNormal {
+    fn default() -> Self {
+        Self {
+            x: 0,
         }
     }
+}
+
+impl Object for RetNormal {
+    const NAME: &str = "Ret Normal";
+    const GUID: u32 = 0x7FA0_0082;
+
+    #[id(4096)]
+    fn init(&mut self) {
+        self.x = self.pass();
+    }
+}
+
+impl RetNormal {
     #[bhav(id = 4300, label = "Pass", locals = 0)]
     #[ret(temp = 0)]
     fn pass(&self) -> i16 {
         return temp[0];
     }
-}"#;
+}
+"#;
     let air_ret_normal = air_of("ret_normal.antics", ret_normal);
     assert!(
         !air_ret_normal.contains("temp[0] := temp[0];"),
         "normal #[ret(temp = 0)] should elide redundant temp[0] := temp[0]:\n{air_ret_normal}"
     );
 
-    let ret_g34 = r#"object "Ret G34" {
-    guid: 0x7FA0_0083;
-    state x: i16 = 0;
-    impl Object {
-        #[id(4096)]
-        fn init(&mut self) {
-            self.x = global[34];
-            self.x = self.pass();
+    let ret_g34 = r#"struct RetG34 {
+    x: i16,
+}
+
+impl Default for RetG34 {
+    fn default() -> Self {
+        Self {
+            x: 0,
         }
     }
+}
+
+impl Object for RetG34 {
+    const NAME: &str = "Ret G34";
+    const GUID: u32 = 0x7FA0_0083;
+
+    #[id(4096)]
+    fn init(&mut self, world: &World) {
+        self.x = global[34];
+        self.x = self.pass();
+    }
+}
+
+impl RetG34 {
     #[bhav(id = 4300, label = "Pass", locals = 0)]
     #[ret(temp = 0)]
     fn pass(&self) -> i16 {
         return temp[0];
     }
-}"#;
+}
+"#;
     let air_ret_g34 = air_of("ret_g34.antics", ret_g34);
     assert!(
         air_ret_g34.contains("temp[0] := temp[0];"),
@@ -1084,60 +1413,108 @@ fn round1_review_regressions() {
     // L2: `Inventory` unknown modifier diagnostic lists valid modifiers.
     expect_err_named(
         "inv_unknown_arg.antics",
-        r#"object "Bad Inv" {
-    guid: 0x7FA0_0084;
-    impl Object {
-        fn init(&mut self) {
-            let _ = Inventory::new(0, 0, 0).args([1]).run();
-        }
+        r#"#[derive(Default)]
+struct BadInv {}
+
+impl Object for BadInv {
+    const NAME: &str = "Bad Inv";
+    const GUID: u32 = 0x7FA0_0084;
+
+    fn init(&mut self) {
+        let _ = Inventory::new(0, 0, 0).args([1]).run();
     }
-}"#,
+}
+"#,
         "unknown Inventory modifier",
     );
 
     // Conditional / match / cast handles aliasing `self` must NOT bypass `&self` enforcement.
     expect_err_named(
         "if_self_alias.antics",
-        r#"object "Alias If" {
-    guid: 0x7FA0_0085;
-    state n: i16 = 0;
-    impl Object {
-        fn init(&self) {
-            temp[0] = if self.n > 0 { self.id } else { stack_obj };
-            stack_obj = temp[0];
-            stack_obj.attr[0] = 1;
+        r#"struct AliasIf {
+    n: i16,
+}
+
+impl Default for AliasIf {
+    fn default() -> Self {
+        Self {
+            n: 0,
         }
     }
-}"#,
+}
+
+impl Object for AliasIf {
+    const NAME: &str = "Alias If";
+    const GUID: u32 = 0x7FA0_0085;
+
+    fn init(&self) {
+        temp[0] = if self.n > 0 { self.id } else { stack_obj };
+        stack_obj = temp[0];
+        stack_obj.attr[0] = 1;
+    }
+}
+"#,
         "&self",
     );
     expect_err_named(
         "match_self_alias.antics",
-        r#"object "Alias Match" {
-    guid: 0x7FA0_0086;
-    state n: i16 = 0;
-    impl Object {
-        fn init(&self) {
-            let h = match self.n { 0 => self.id, _ => stack_obj };
-            stack_obj = h;
-            stack_obj.attr[0] = 1;
+        r#"struct AliasMatch {
+    n: i16,
+}
+
+impl Default for AliasMatch {
+    fn default() -> Self {
+        Self {
+            n: 0,
         }
     }
-}"#,
+}
+
+impl Object for AliasMatch {
+    const NAME: &str = "Alias Match";
+    const GUID: u32 = 0x7FA0_0086;
+
+    fn init(&self) {
+        let h = match self.n {
+            0 => self.id,
+            _ => stack_obj
+        };
+        stack_obj = h;
+        stack_obj.attr[0] = 1;
+    }
+}
+"#,
         "&self",
     );
 
     // Boolean return arm with a potentially-faulting read must NOT zero `temp[0]` before reading.
-    let bool_fault = r#"object "Bool Fault" {
-    guid: 0x7FA0_0087;
-    state n: i16 = 0;
-    impl Object { #[id(4096)] fn init(&self) {} }
+    let bool_fault = r#"struct BoolFault {
+    n: i16,
+}
+
+impl Default for BoolFault {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for BoolFault {
+    const NAME: &str = "Bool Fault";
+    const GUID: u32 = 0x7FA0_0087;
+
+    #[id(4096)] fn init(&self) {}
+}
+
+impl BoolFault {
     #[bhav(id = 4300, label = "Check")]
     #[ret(temp = 0)]
     fn check(&self) -> bool {
         return if self.n > 0 { stack_obj.attr[0] == 1 } else { false };
     }
-}"#;
+}
+"#;
     let air_bf = air_of("bool_fault.antics", bool_fault);
     assert!(
         !air_bf.contains("temp[0] := 0;\n        if stack.attr[0] == 1"),
@@ -1145,15 +1522,19 @@ fn round1_review_regressions() {
     );
 
     // Builtin temp staging must evaluate a faulting earlier operand before snapshotting a later one.
-    let order_src = r#"object "Stage Order" {
-    guid: 0x7FA0_0088;
-    impl Object {
-        #[id(4096)]
-        fn init(&mut self) {
-            let _ = generic_call(7, [stack_obj.attr[0], temp[0]]);
-        }
+    let order_src = r#"#[derive(Default)]
+struct StageOrder {}
+
+impl Object for StageOrder {
+    const NAME: &str = "Stage Order";
+    const GUID: u32 = 0x7FA0_0088;
+
+    #[id(4096)]
+    fn init(&mut self) {
+        let _ = generic_call(7, [stack_obj.attr[0], temp[0]]);
     }
-}"#;
+}
+"#;
     let air_order = air_of("stage_order.antics", order_src);
     let pos_stack = air_order
         .find("stack.attr[0]")
@@ -1172,52 +1553,74 @@ fn round2_review_regressions() {
     // M1: ObjectSelf `&self` must reject `stack_obj`-mutating primitives after `stack_obj = self`.
     expect_err_named(
         "object_self_notify_stack_obj.antics",
-        r#"object "Alias Prim Notify" {
-    guid: 0x7FA0_0090;
-    impl Object {
-        fn init(&self) {
-            stack_obj = self;
-            notify_out_of_idle();
-        }
+        r#"#[derive(Default)]
+struct AliasPrimNotify {}
+
+impl Object for AliasPrimNotify {
+    const NAME: &str = "Alias Prim Notify";
+    const GUID: u32 = 0x7FA0_0090;
+
+    fn init(&self) {
+        stack_obj = self;
+        notify_out_of_idle();
     }
-}"#,
+}
+"#,
         "&self",
     );
     expect_err_named(
         "object_self_refresh_stack_obj.antics",
-        r#"object "Alias Prim Refresh" {
-    guid: 0x7FA0_0091;
-    impl Object {
-        fn init(&self) {
-            stack_obj = self;
-            refresh(1, 0);
-        }
+        r#"#[derive(Default)]
+struct AliasPrimRefresh {}
+
+impl Object for AliasPrimRefresh {
+    const NAME: &str = "Alias Prim Refresh";
+    const GUID: u32 = 0x7FA0_0091;
+
+    fn init(&self) {
+        stack_obj = self;
+        refresh(1, 0);
     }
-}"#,
+}
+"#,
         "&self",
     );
 
     // M2 & M3: Behavioral lifter preserves `distance_to` temp clobber and `for` range temp reads
     // while still compiling cleanly and verifying Equivalent/Identical.
-    let src = r#"object "Liveness Edge Cases" {
-    guid: 0x7FA0_0092;
-    price: 50;
-    state a: i16 = 0;
-    state b: i16 = 0;
-    state c: i16 = 0;
+    let src = r#"struct LivenessEdgeCases {
+    a: i16,
+    b: i16,
+    c: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&self) {}
-
-        #[id(4097)]
-        fn run(&self) {
-            loop {
-                sleep(1);
-            }
+impl Default for LivenessEdgeCases {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+            c: 0,
         }
     }
+}
 
+impl Object for LivenessEdgeCases {
+    const NAME: &str = "Liveness Edge Cases";
+    const GUID: u32 = 0x7FA0_0092;
+    const PRICE: u16 = 50;
+
+    #[id(4096)]
+    fn init(&self) {}
+
+    #[id(4097)]
+    fn run(&self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl LivenessEdgeCases {
     #[bhav(id = 4300, label = "Dist Clobber")]
     fn dist_clobber(&mut self) {
         temp[0] = self.a;
@@ -1257,35 +1660,47 @@ fn round2_review_regressions() {
 
     // ObjectSelf `stack_obj = self.id` / `set_to_next` + `stack_obj` mutation / inherit call
     // must lift with `&mut self` and zero `raw { }` fallback.
-    let obj_stack_src = r#"object "ObjectSelf Stack Lift" {
-    guid: 0x7FA0_0093;
-    price: 50;
-    state a: i16 = 0;
+    let obj_stack_src = r#"struct ObjectSelfStackLift {
+    a: i16,
+}
 
-    impl Object {
-        #[id(4096)]
-        fn init(&mut self) {
-            stack_obj = self.id;
-            stack_obj.attr[0] = 1;
+impl Default for ObjectSelfStackLift {
+    fn default() -> Self {
+        Self {
+            a: 0,
         }
+    }
+}
 
-        #[id(4097)]
-        fn run(&mut self) {
-            stack_obj = 0;
-            while SetToNext::all().step(&mut stack_obj) {
-                stack_obj.refresh(0);
-            }
-        }
+impl Object for ObjectSelfStackLift {
+    const NAME: &str = "ObjectSelf Stack Lift";
+    const GUID: u32 = 0x7FA0_0093;
+    const PRICE: u16 = 50;
 
-        #[id(4098)]
-        fn reset(&mut self) {
-            stack_obj = self.id;
-            helper_mut_stack();
+    #[id(4096)]
+    fn init(&mut self) {
+        stack_obj = self.id;
+        stack_obj.attr[0] = 1;
+    }
+
+    #[id(4097)]
+    fn run(&mut self, lot: &Lot) {
+        stack_obj = 0;
+        while SetToNext::all().step(&mut stack_obj) {
+            stack_obj.refresh(0);
         }
     }
 
-    #[bhav(id = 4300, label = "Mut Stack", context = inherit)]
-    fn helper_mut_stack() {
+    #[id(4098)]
+    fn reset(&mut self) {
+        stack_obj = self.id;
+        helper_mut_stack(me);
+    }
+}
+
+impl ObjectSelfStackLift {
+    #[bhav(id = 4300, label = "Mut Stack")]
+    fn helper_mut_stack(me: &mut Actor) {
         stack_obj.attr[0] = 2;
     }
 }

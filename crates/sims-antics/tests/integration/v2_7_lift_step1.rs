@@ -62,7 +62,7 @@ fn a_tree_showing_a_string_v2_cannot_write_keeps_its_idioms() {
     // and its check says why it is not proven as a whole. Before v2.7 it went raw, and
     // was no more proven there.
     let iff = compile_iff(
-        "object \"V2.7 Lift String Gap\" {\n    guid: 0x7E00_0271;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            show_string(300, 1);\n        }\n        self.n = 1;\n    }\n}",
+        "struct V27LiftStringGap {\n    n: i16,\n}\n\nimpl Default for V27LiftStringGap {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V27LiftStringGap {\n    const NAME: &str = \"V2.7 Lift String Gap\";\n    const GUID: u32 = 0x7E00_0271;\n}\n\nimpl V27LiftStringGap {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        if self.n > 2 {\n            show_string(300, 1);\n        }\n        self.n = 1;\n    }\n}\n",
     );
     let table = StringTableChunk::new(
         *b"STR#",
@@ -101,7 +101,7 @@ fn a_tree_playing_a_sound_v2_cannot_name_keeps_its_idioms() {
     // The FWAV's event name is a path, which `fwav(N, wav: ..)` does not spell, so the
     // rebuilt object plays another event.
     let iff = compile_iff(
-        "object \"V2.7 Lift Sound Gap\" {\n    guid: 0x7E00_0272;\n    state n: i16;\n    const chime: Sound = Sound::fwav(0, \"fable_chime\");\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            play_sound(chime);\n        }\n        self.n = 1;\n    }\n}",
+        "struct V27LiftSoundGap {\n    n: i16,\n}\n\nimpl Default for V27LiftSoundGap {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V27LiftSoundGap {\n    const NAME: &str = \"V2.7 Lift Sound Gap\";\n    const GUID: u32 = 0x7E00_0272;\n}\n\nimpl V27LiftSoundGap {\n    const CHIME: Sound = Sound::fwav(0, \"fable_chime\");\n\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        if self.n > 2 {\n            play_sound(CHIME);\n        }\n        self.n = 1;\n    }\n}\n",
     );
     let iff = rewrite(
         &iff,
@@ -127,7 +127,7 @@ fn a_loop_whose_body_reads_its_cursor_through_a_local_field_is_not_a_for_loop() 
     // relationship would read local 1, which nothing writes. Before v2.7 the lift wrote
     // the `for`, the checker found the paths apart, and the tree went raw.
     let iff = compile_iff(
-        "object \"V2.7 Lift Cursor Field\" {\n    guid: 0x7E00_0273;\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: Sim) {\n        raw {\n            local[1] := 0;\n            while set_to_next(1, guid: 0x00000000, dest: local[1]) {\n                relationship(column: 0, dir: 3, flags: 4, value: 0, local: 1);\n            }\n        }\n    }\n}",
+        "#[derive(Default)]\nstruct V27LiftCursorField {}\n\nimpl Object for V27LiftCursorField {\n    const NAME: &str = \"V2.7 Lift Cursor Field\";\n    const GUID: u32 = 0x7E00_0273;\n}\n\nimpl V27LiftCursorField {\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        raw {\n            local[1] := 0;\n            while set_to_next(1, guid: 0x00000000, dest: local[1]) {\n                relationship(column: 0, dir: 3, flags: 4, value: 0, local: 1);\n            }\n        }\n    }\n}\n",
     );
     let report = lift(&iff);
     let (style, check) = tree(&report, 4200);
@@ -177,7 +177,7 @@ fn a_kept_save_is_not_taken_by_the_first_loop_when_a_later_one_restores_from_it(
     // `a_kept_save_is_its_own_statement_when_loops_share_it` covers the save once it is
     // kept (Sol review round 1).
     let text = lift_proven_both(
-        "object \"V2.7 Lift Shared Save\" {\n    guid: 0x7E00_0276;\n    #[bhav(id = 4201)] fn h(&mut self, sim: Sim) {\n        temp[3] = 1;\n    }\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        for p in lot.sims() {\n            self.h(sim);\n        }\n        temp[1] = stack_obj;\n        for p in lot.sims() {\n            p.data[1] = 1;\n        }\n        temp[0] = stack_obj;\n    }\n}",
+        "#[derive(Default)]\nstruct V27LiftSharedSave {}\n\nimpl Object for V27LiftSharedSave {\n    const NAME: &str = \"V2.7 Lift Shared Save\";\n    const GUID: u32 = 0x7E00_0276;\n}\n\nimpl V27LiftSharedSave {\n    #[bhav(id = 4201)] fn h(&mut self, sim: &mut Sim) {\n        temp[3] = 1;\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        for p in lot.sims() {\n            self.h(sim);\n        }\n        temp[1] = stack_obj;\n        for p in lot.sims() {\n            p.data[1] = 1;\n        }\n        temp[0] = stack_obj;\n    }\n}\n",
     );
     assert_eq!(text.matches("in lot.sims()").count(), 2, "{text}");
 }

@@ -17,7 +17,7 @@ use sims_formats::iff::Iff;
 /// An object holding `items` (trees and tables), after the file-level `head`.
 fn object_with(head: &str, items: &str) -> String {
     format!(
-        "{head}object \"Synth Kiosk\" {{\n    guid: 0x7E35_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state glow: i16 = 0;\n{items}}}\n"
+        "{head}struct SynthKiosk {{\n    mood: i16,\n    glow: i16,\n}}\n\nimpl Default for SynthKiosk {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n            glow: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthKiosk {{\n    const NAME: &str = \"Synth Kiosk\";\n    const GUID: u32 = 0x7E35_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthKiosk {{\n{items}\n}}\n"
     )
 }
 
@@ -25,7 +25,7 @@ fn object_with(head: &str, items: &str) -> String {
 fn act(body: &str) -> String {
     object_with(
         "",
-        &format!("    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {{\n{body}    }}\n"),
+        &format!("    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) {{\n{body}    }}\n"),
     )
 }
 
@@ -62,14 +62,14 @@ fn a_local_item_an_import_or_a_bcon_table_shadows_a_prelude_type() {
     // A file-level enum of the name wins: `Low` is 3 here, not 2.
     let local = object_with(
         "enum PushPriority { Low = 3 }\n",
-        "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {\n        PushInteraction::new(2, sim).priority(PushPriority::Low).run();\n    }\n",
+        "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) {\n        PushInteraction::new(2, sim).priority(PushPriority::Low).run();\n    }\n",
     );
     let three = act("        PushInteraction::new(2, sim).priority(3).run();\n");
     assert_eq!(compile_bytes(&local), compile_bytes(&three));
     // An import of the name wins too.
     let imported = object_with(
         "use std::engine::FindLocationMode as PushPriority;\n",
-        "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {\n        PushInteraction::new(2, sim).priority(PushPriority::Line).run();\n    }\n",
+        "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) {\n        PushInteraction::new(2, sim).priority(PushPriority::Line).run();\n    }\n",
     );
     assert_eq!(compile_bytes(&imported), compile_bytes(&three));
     // An object's BCON table of the name is read as the table, not the prelude enum.
@@ -209,7 +209,7 @@ fn ignore_events_drops_the_event_local() {
     };
     assert_eq!(
         compile_bytes(&functional(
-            "        if false {\n            Anim::new(4).play_events(|event| {\n                self.mood = event;\n            });\n        }\n"
+            "        if false {\n            for event in Anim::new(4).event_param() {\n                self.mood = event;\n            }\n        }\n"
         )),
         compile_bytes(&functional("")),
     );
@@ -299,7 +299,7 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     for body in [
         "        #[slot(0)] let mut x: i16 = 7;\n        raw {\n            scope(25, 0) := 8;\n        }\n        self.glow = x;\n",
         "        let mut x: i16 = 7;\n        raw {\n            param[0] := 8;\n        }\n        self.glow = x;\n",
-        "        let mut x: i16 = 7;\n        Anim::new(4).play_events(|event| {\n            self.mood = event;\n        });\n        self.glow = x;\n",
+        "        let mut x: i16 = 7;\n        for event in Anim::new(4).event_param() {\n            self.mood = event;\n        }\n        self.glow = x;\n",
     ] {
         compile_bytes(&tree(body));
         assert_eq!((missing(body), needless(body)), (0, 0), "{body}");

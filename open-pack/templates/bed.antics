@@ -1,43 +1,43 @@
-// Shared bed template for single and multi-tile sleeping furniture.
+// Shared bed trait for single and multi-tile sleeping furniture.
 
 use crate::common::helpers::{restore_two_motives_loop, restore_two_motives_tracked};
 
-pub template BedBase {
-    category: seating;
+pub trait BedBase: Object {
+    const CATEGORY: Category = Category::Seating;
 
-    const sleep_ticks: i16 = 2;
-    const sleep_cycles: i16 = 3;
-    const energy_step: i16 = 20;
-    const comfort_step: i16 = 5;
-    const max_entry_energy: i16 = 80;
-    const wake_energy: i16 = 100;
+    const SLEEP_TICKS: i16 = 2;
+    const SLEEP_CYCLES: i16 = 3;
+    const ENERGY_STEP: i16 = 20;
+    const COMFORT_STEP: i16 = 5;
+    const MAX_ENTRY_ENERGY: i16 = 80;
+    const WAKE_ENERGY: i16 = 100;
 
-    const settle: Sound = Sound::preset("soft_thud");
+    const SETTLE: Sound = Sound::preset("soft_thud");
 
-    fn run_sleep_loop(&self, sim: Sim) -> i16 {
+    fn run_sleep_loop(&self, sim: &mut Sim) -> i16 {
         restore_two_motives_loop(
             sim,
             Motive::Energy,
-            energy_step,
+            ENERGY_STEP,
             Motive::Comfort,
-            comfort_step,
-            sleep_cycles,
-            sleep_ticks,
-            wake_energy,
+            COMFORT_STEP,
+            SLEEP_CYCLES,
+            SLEEP_TICKS,
+            WAKE_ENERGY,
         )
     }
 
-    fn run_sleep_loop_tracked(&self, sim: Sim, completed: &mut i16) {
+    fn run_sleep_loop_tracked(&self, sim: &mut Sim, completed: &mut i16) {
         restore_two_motives_tracked(
             sim,
             Motive::Energy,
-            energy_step,
+            ENERGY_STEP,
             Motive::Comfort,
-            comfort_step,
-            sleep_cycles,
+            COMFORT_STEP,
+            SLEEP_CYCLES,
             completed,
-            sleep_ticks,
-            wake_energy,
+            SLEEP_TICKS,
+            WAKE_ENERGY,
         );
     }
 }

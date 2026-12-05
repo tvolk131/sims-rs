@@ -13,7 +13,7 @@ use sims_formats::iff::Iff;
 /// An object whose Sim tree 4300 runs `body`.
 fn object(body: &str) -> String {
     format!(
-        "object \"Synth Bench\" {{\n    guid: 0x7E31_0001;\n    price: 10;\n    state mood: i16 = 0;\n    #[bhav(id = 4300, args = 0, locals = 2)]\n    fn play(&mut self, sim: Sim) {{\n{body}\n    }}\n}}\n"
+        "struct SynthBench {{\n    mood: i16,\n}}\n\nimpl Default for SynthBench {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthBench {{\n    const NAME: &str = \"Synth Bench\";\n    const GUID: u32 = 0x7E31_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthBench {{\n    #[bhav(id = 4300, args = 0, locals = 2)]\n    fn play(&mut self, sim: &mut Sim) {{\n{body}\n    }}\n}}\n"
     )
 }
 

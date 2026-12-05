@@ -1,30 +1,45 @@
 // Open Oak Counter (0x7F00_0021) — kitchen prep surface (OBJf functional prep).
 
-object "Open Oak Counter" {
-    guid: 0x7F00_0021;
-    price: 260;
-    category: surfaces;
-    description: "A clean-room kitchen prep counter providing a food-preparation surface callback for the cooking chain.";
-    sprite: Sprite::procedural("counter", #A67A4E, #E8E4DA, #583E2A);
+struct OpenOakCounter {
+    meals_prepped: i16,
+    occupied: bool,
+}
 
-    const prep_score: i16 = 50;
-    const prep_nutrition_bonus: i16 = 10;
-
-    state meals_prepped: i16 = 0;
-    state occupied: bool = false;
-
-    const chop: Sound = Sound::preset("wood_creak", "open_counter_chop");
-
-    const top_surface: Slot = Slot::container([0.0, 0.0, 0.64]);
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
-
-    functional prep -> i16 {
-        score: prep_score,
-        guard(&self, sim) => !self.occupied,
-        run(&mut self, sim) {
-            self.meals_prepped += 1;
-            play_sound(chop);
-            return prep_nutrition_bonus;
+impl Default for OpenOakCounter {
+    fn default() -> Self {
+        Self {
+            meals_prepped: 0,
+            occupied: false,
         }
+    }
+}
+
+impl Object for OpenOakCounter {
+    const NAME: &str = "Open Oak Counter";
+    const GUID: u32 = 0x7F00_0021;
+    const PRICE: u16 = 260;
+    const CATEGORY: Category = Category::Surfaces;
+    const DESCRIPTION: &str = "A clean-room kitchen prep counter providing a food-preparation surface callback for the cooking chain.";
+    const SPRITE: Sprite = Sprite::procedural("counter", #A67A4E, #E8E4DA, #583E2A);
+}
+
+impl OpenOakCounter {
+    const PREP_SCORE: i16 = 50;
+    const PREP_NUTRITION_BONUS: i16 = 10;
+
+    const CHOP: Sound = Sound::preset("wood_creak", "open_counter_chop");
+
+    const TOP_SURFACE: Slot = Slot::container([0.0, 0.0, 0.64]);
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
+
+    #[functional(prep, score = PREP_SCORE, guard = Self::can_prep)]
+    fn prep(&mut self, sim: &mut Sim) -> i16 {
+        self.meals_prepped += 1;
+        play_sound(CHOP);
+        return PREP_NUTRITION_BONUS;
+    }
+
+    fn can_prep(&self, sim: &Sim) -> bool {
+        !self.occupied
     }
 }

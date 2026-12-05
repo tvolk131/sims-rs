@@ -20,7 +20,7 @@ const UNUSED: &str = "unused_decl";
 /// A synthetic object holding `members`.
 fn obj(members: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0880;\n    price: 1;\n    state n: i16;\n    state m: i16;\n{members}\n}}\n"
+        "struct SynthProbe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0880;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -38,7 +38,7 @@ fn tree(body: &str) -> String {
 /// An interaction whose run body (`sim` is the Sim) is `body`.
 fn interaction(body: &str) -> String {
     obj(&format!(
-        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
+        "    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
     ))
 }
 
@@ -306,7 +306,7 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
                 "derived.antics",
                 "use crate::base::Base;\n\nobject \"Derived\" from Base {\n    guid: 0x7E00_0884;\n    price: 1;\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            me.person[32] = 1;\n        }\n    }\n    #[bhav(context = inherit)] fn probe() {\n        raw { local[0] := my.data[17]; }\n        temp[0] = local[0];\n    }\n}\n",
             ),
-            ("unrelated.antics", "template Base {}\n"),
+            ("unrelated.antics", "trait Base: Object {}\n"),
         ],
     );
     let found = pack.lint_files(&["derived.antics", "unrelated.antics"]);
@@ -324,7 +324,7 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
 fn a_template_body_create_object_may_be_the_objects_own() {
     // An object in another file extending the template may declare `create_object`, which
     // reads its argument: no function of this file takes the name, yet the read counts.
-    let source = "template Base {\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(here);\n        }\n    }\n}\n";
+    let source = "trait Base: Object {\n    fn init(&mut self) {\n        let here: i16;\n        create_object(here);\n    }\n}\n";
     assert!(unused_locals(source).is_empty(), "{source}");
     // Outside a template the builder is sure, and the mode name reads nothing.
     let source = tree_with(
@@ -544,7 +544,7 @@ fn a_create_object_an_import_may_bring_reads_its_mode() {
             ),
             (
                 "glob.antics",
-                "use crate::shared::base::*;\n\nobject \"Glob\" {\n    guid: 0x7E00_0883;\n    price: 1;\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(here);\n        }\n    }\n}\n",
+                "use crate::shared::base::*;\n\n#[derive(Default)]\nstruct Glob {}\n\nimpl Object for Glob {\n    const NAME: &str = \"Glob\";\n    const GUID: u32 = 0x7E00_0883;\n    const PRICE: u16 = 1;\n\n    fn init(&mut self) {\n        let here: i16;\n        create_object(here);\n    }\n}\n",
             ),
         ],
     );
@@ -609,7 +609,7 @@ fn temps_pass_through_is_no_local() {
     );
     // `f(sim, temps)` in a Sim's body.
     let source = obj(
-        "    #[bhav] fn act(&mut self, s: Sim, a: i16, b: i16) {\n        self.m = a + b;\n    }\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            self.act(sim, temps);\n        }\n    }",
+        "    #[bhav] fn act(&mut self, s: &mut Sim, a: i16, b: i16) {\n        self.m = a + b;\n    }\n\n    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {\n        self.act(sim, temps);\n    }",
     );
     none(&source, UNINIT);
     assert!(unused_locals(&source).is_empty(), "{source}");

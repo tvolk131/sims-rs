@@ -19,7 +19,7 @@ use sims_formats::iff::Iff;
 /// An object holding `items`.
 fn object(items: &str) -> String {
     format!(
-        "object \"Synth Kettle\" {{\n    guid: 0x7E38_0001;\n    price: 10;\n    state heat: i16 = 0;\n\n{items}}}\n"
+        "struct SynthKettle {{\n    heat: i16,\n}}\n\nimpl Default for SynthKettle {{\n    fn default() -> Self {{\n        Self {{\n            heat: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthKettle {{\n    const NAME: &str = \"Synth Kettle\";\n    const GUID: u32 = 0x7E38_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthKettle {{\n{items}\n}}\n"
     )
 }
 

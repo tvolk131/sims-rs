@@ -11,8 +11,15 @@ extern mod more_globals {
     #[id(300)] fn other() -> bool;
 }
 
-object "Fable Lamp" {
-    guid: 0x7E00_0130;
+#[derive(Default)]
+struct FableLamp {}
+
+impl Object for FableLamp {
+    const NAME: &str = "Fable Lamp";
+    const GUID: u32 = 0x7E00_0130;
+}
+
+impl FableLamp {
     #[bhav(id = 4300, label = "Use", locals = 0)]
     fn use_it(&mut self) {
         globals::claim_stack_object()?;
@@ -23,7 +30,8 @@ object "Fable Lamp" {
             temp[0] = 2;
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -51,8 +59,15 @@ extern mod more_globals {
     #[id(273)] fn exit_now() -> bool;
 }
 
-object "Fable Lamp" {
-    guid: 0x7E00_013A;
+#[derive(Default)]
+struct FableLamp {}
+
+impl Object for FableLamp {
+    const NAME: &str = "Fable Lamp";
+    const GUID: u32 = 0x7E00_013A;
+}
+
+impl FableLamp {
     #[bhav(id = 4300, label = "Use", locals = 0)]
     fn use_it(&mut self) {
         globals::claim_stack_object()?;
@@ -60,7 +75,8 @@ object "Fable Lamp" {
             temp[0] = 1;
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -82,15 +98,23 @@ fn std_globals_need_the_called_arity() {
     #[id(273)] fn exit_now() -> bool;
 }
 
-object "Fable Lamp" {
-    guid: 0x7E00_0131;
+#[derive(Default)]
+struct FableLamp {}
+
+impl Object for FableLamp {
+    const NAME: &str = "Fable Lamp";
+    const GUID: u32 = 0x7E00_0131;
+}
+
+impl FableLamp {
     #[bhav(id = 4300, label = "Use", locals = 0)]
     fn use_it(&mut self) {
         if globals::exit_now() {
             temp[0] = 1;
         }
     }
-}"#,
+}
+"#,
     );
     has(&lifted, &["extern mod globals {", "#[id(273)]"]);
     assert!(!lifted.contains("use std::globals"), "{lifted}");
@@ -99,24 +123,35 @@ object "Fable Lamp" {
 #[test]
 fn calls_and_flag_tests_are_returned_whole() {
     let lifted = lift_source(
-        r#"object "Fable Clock" {
-    guid: 0x7E00_0132;
+        r#"#[derive(Default)]
+struct FableClock {}
+
+impl Object for FableClock {
+    const NAME: &str = "Fable Clock";
+    const GUID: u32 = 0x7E00_0132;
+}
+
+impl FableClock {
     #[bhav(id = 4300, label = "Ready", locals = 0)]
     fn ready(&mut self) -> bool {
         return self.data[3] == 1;
     }
+
     #[bhav(id = 4301, label = "Ask", locals = 0)]
     fn ask(&mut self) -> bool {
         return self.ready();
     }
+
     #[bhav(id = 4302, label = "Ask Not", locals = 0)]
     fn ask_not(&mut self) -> bool {
         return !self.ready();
     }
+
     #[bhav(id = 4303, label = "Lit", locals = 0)]
     fn lit(&mut self) -> bool {
         return !self.data[8].has_bit(6);
     }
+
     #[bhav(id = 4304, label = "Either", locals = 0)]
     fn either(&mut self) -> bool {
         if self.data[4] == 0 {
@@ -127,7 +162,8 @@ fn calls_and_flag_tests_are_returned_whole() {
             return false;
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -143,12 +179,20 @@ fn calls_and_flag_tests_are_returned_whole() {
 #[test]
 fn a_standalone_call_keeps_its_false_exit() {
     let lifted = lift_source(
-        r#"object "Fable Clock" {
-    guid: 0x7E00_0133;
+        r#"#[derive(Default)]
+struct FableClock {}
+
+impl Object for FableClock {
+    const NAME: &str = "Fable Clock";
+    const GUID: u32 = 0x7E00_0133;
+}
+
+impl FableClock {
     #[bhav(id = 4300, label = "Ready", locals = 0)]
     fn ready(&mut self) -> bool {
         return self.data[3] == 1;
     }
+
     #[bhav(id = 4301, label = "Step", locals = 0)]
     fn step(&mut self) -> bool {
         if !self.ready() {
@@ -157,7 +201,8 @@ fn a_standalone_call_keeps_its_false_exit() {
         temp[0] = 1;
         return true;
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -188,16 +233,32 @@ fn raw_bare_calls_spell_out_the_false_exit() {
 #[test]
 fn a_sim_tree_that_moves_stack_obj_names_its_cells_by_stack_obj() {
     let lifted = lift_source(
-        r#"object "Fable Easel" {
-    guid: 0x7E00_0134;
-    state paint: i16;
+        r#"struct FableEasel {
+    paint: i16,
+}
+
+impl Default for FableEasel {
+    fn default() -> Self {
+        Self {
+            paint: 0,
+        }
+    }
+}
+
+impl Object for FableEasel {
+    const NAME: &str = "Fable Easel";
+    const GUID: u32 = 0x7E00_0134;
+}
+
+impl FableEasel {
     #[bhav(id = 4300, label = "Pick", locals = 0)]
-    fn pick(&mut self, sim: Sim) {
+    fn pick(&mut self, sim: &mut Sim) {
         stack_obj = temp[1];
         stack_obj.attr[0] = 2;
         sim.motive[1] = 3;
     }
-}"#,
+}
+"#,
     );
     has(&lifted, &["stack_obj = temp[1];", "stack_obj.attr[0] = 2;"]);
 }
@@ -205,8 +266,15 @@ fn a_sim_tree_that_moves_stack_obj_names_its_cells_by_stack_obj() {
 #[test]
 fn every_local_a_tree_uses_is_named() {
     let lifted = lift_source(
-        r#"object "Fable Kiln" {
-    guid: 0x7E00_013B;
+        r#"#[derive(Default)]
+struct FableKiln {}
+
+impl Object for FableKiln {
+    const NAME: &str = "Fable Kiln";
+    const GUID: u32 = 0x7E00_013B;
+}
+
+impl FableKiln {
     #[bhav(id = 4300, label = "Fire", locals = 2)]
     fn fire(&mut self) {
         raw {
@@ -216,7 +284,8 @@ fn every_local_a_tree_uses_is_named() {
             my.attr[2] := local[0];
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -233,8 +302,15 @@ fn every_local_a_tree_uses_is_named() {
 #[test]
 fn object_and_stack_cells_and_ids_leave_raw() {
     let lifted = lift_source(
-        r#"object "Fable Loom" {
-    guid: 0x7E00_013C;
+        r#"#[derive(Default)]
+struct FableLoom {}
+
+impl Object for FableLoom {
+    const NAME: &str = "Fable Loom";
+    const GUID: u32 = 0x7E00_013C;
+}
+
+impl FableLoom {
     #[bhav(id = 4300, label = "Weave", locals = 0)]
     fn weave(&mut self) {
         raw {
@@ -247,7 +323,8 @@ fn object_and_stack_cells_and_ids_leave_raw() {
             stack.motive[2] := 1;
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -266,8 +343,15 @@ fn object_and_stack_cells_and_ids_leave_raw() {
 #[test]
 fn padded_expressions_and_primitives_leave_raw() {
     let lifted = lift_source(
-        r#"object "Fable Lathe" {
-    guid: 0x7E00_013D;
+        r#"#[derive(Default)]
+struct FableLathe {}
+
+impl Object for FableLathe {
+    const NAME: &str = "Fable Lathe";
+    const GUID: u32 = 0x7E00_013D;
+}
+
+impl FableLathe {
     #[bhav(id = 4300, label = "Turn", locals = 0)]
     fn turn(&mut self) {
         raw {
@@ -278,7 +362,8 @@ fn padded_expressions_and_primitives_leave_raw() {
             }
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -296,17 +381,25 @@ fn padded_expressions_and_primitives_leave_raw() {
 #[test]
 fn a_sim_tree_whose_search_moves_stack_obj_names_its_cells_by_stack_obj() {
     let lifted = lift_source(
-        r#"object "Fable Quill" {
-    guid: 0x7E00_013E;
+        r#"#[derive(Default)]
+struct FableQuill {}
+
+impl Object for FableQuill {
+    const NAME: &str = "Fable Quill";
+    const GUID: u32 = 0x7E00_013E;
+}
+
+impl FableQuill {
     #[bhav(id = 4300, label = "Look", locals = 0)]
-    fn look(&mut self, sim: Sim) {
+    fn look(&mut self, sim: &mut Sim) {
         raw {
             if find_best_interaction() {
                 stack.data[25] := 100;
             }
         }
     }
-}"#,
+}
+"#,
     );
     // The lint names cell 25 (`in_use`, #541) on `stack_obj`.
     has(&lifted, &["stack_obj.in_use = 100;"]);
@@ -319,10 +412,17 @@ fn a_sim_tree_whose_step_search_or_creation_moves_stack_obj_names_its_cells_by_s
     // A step with no destination, a search, a creation and a direction read into
     // `stack_obj` all move it.
     let lifted = lift_source(
-        r#"object "Fable Quill" {
-    guid: 0x7E00_0143;
+        r#"#[derive(Default)]
+struct FableQuill {}
+
+impl Object for FableQuill {
+    const NAME: &str = "Fable Quill";
+    const GUID: u32 = 0x7E00_0143;
+}
+
+impl FableQuill {
     #[bhav(id = 4300, label = "Look", locals = 0)]
-    fn look(&mut self, sim: Sim) {
+    fn look(&mut self, sim: &mut Sim, lot: &Lot) {
         raw {
             my.motive[1] := 2;
             if set_to_next(person) {
@@ -330,8 +430,9 @@ fn a_sim_tree_whose_step_search_or_creation_moves_stack_obj_names_its_cells_by_s
             }
         }
     }
+
     #[bhav(id = 4301, label = "Seek", locals = 0)]
-    fn seek(&mut self, sim: Sim) {
+    fn seek(&mut self, sim: &mut Sim, lot: &Lot) {
         raw {
             my.motive[1] := 2;
             if find_best_object(0, 0) {
@@ -339,8 +440,9 @@ fn a_sim_tree_whose_step_search_or_creation_moves_stack_obj_names_its_cells_by_s
             }
         }
     }
+
     #[bhav(id = 4302, label = "Make", locals = 0)]
-    fn make(&mut self, sim: Sim) {
+    fn make(&mut self, sim: &mut Sim, lot: &mut Lot) {
         raw {
             my.motive[1] := 2;
             if create_object(0x7E00_0143) {
@@ -348,15 +450,17 @@ fn a_sim_tree_whose_step_search_or_creation_moves_stack_obj_names_its_cells_by_s
             }
         }
     }
+
     #[bhav(id = 4303, label = "Turn", locals = 0)]
-    fn turn(&mut self, sim: Sim) {
+    fn turn(&mut self, sim: &mut Sim) {
         raw {
             my.motive[1] := 2;
             get_direction_to(stack_obj);
             stack.data[28] := 100;
         }
     }
-}"#,
+}
+"#,
     );
     for i in 25..=28 {
         assert!(!lifted.contains(&format!("self.data[{i}]")), "{lifted}");
@@ -373,10 +477,17 @@ fn a_sim_tree_whose_step_search_or_creation_moves_stack_obj_names_its_cells_by_s
 #[test]
 fn bit_operations_and_sim_slots_leave_raw() {
     let lifted = lift_source(
-        r#"object "Fable Spool" {
-    guid: 0x7E00_013F;
+        r#"#[derive(Default)]
+struct FableSpool {}
+
+impl Object for FableSpool {
+    const NAME: &str = "Fable Spool";
+    const GUID: u32 = 0x7E00_013F;
+}
+
+impl FableSpool {
     #[bhav(id = 4300, label = "Tidy", locals = 0)]
-    fn tidy(&mut self, sim: Sim) {
+    fn tidy(&mut self, sim: &mut Sim) {
         raw {
             my.motive[1] := 2;
             my.motive[2] := 3;
@@ -389,7 +500,8 @@ fn bit_operations_and_sim_slots_leave_raw() {
             }
         }
     }
-}"#,
+}
+"#,
     );
     has(
         &lifted,
@@ -452,7 +564,7 @@ fn raw_local_lines_are_spelled_as_the_lint_spells_them() {
 
 #[test]
 fn lint_spellings_rewrite_both_question_mark_shapes_to_the_same_bytes() {
-    let text = "use std::globals::*;\n\nobject \"Fable Wave3 Query\" {\n    guid: 0x7E00_016B;\n    #[bhav(id = 4300)]\n    fn t(&mut self) {\n        if !globals::set_up_object() {\n            panic!();\n        }\n        if globals::set_up_object() {\n        } else {\n            panic!();\n        }\n        return;\n    }\n}\n";
+    let text = "use std::globals::*;\n\n#[derive(Default)]\nstruct FableWave3Query {}\n\nimpl Object for FableWave3Query {\n    const NAME: &str = \"Fable Wave3 Query\";\n    const GUID: u32 = 0x7E00_016B;\n}\n\nimpl FableWave3Query {\n    #[bhav(id = 4300)]\n    fn t(&mut self) {\n        if !globals::set_up_object() {\n            panic!();\n        }\n        if globals::set_up_object() {} else {\n            panic!();\n        }\n        return;\n    }\n}\n";
     let diags: Vec<_> = crate::v2::lint::lint_v2_spellings(text, "decompiled.antics")
         .unwrap()
         .into_iter()

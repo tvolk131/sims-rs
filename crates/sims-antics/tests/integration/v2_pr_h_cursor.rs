@@ -6,12 +6,28 @@ use sims_antics::{PackResolverConfig, compile_air, compile_v2_source};
 
 fn source(members: &str) -> String {
     format!(
-        r#"object "Cursor Probe" {{
-    guid: 0x7F40_0800;
-    state value: i16;
+        r#"struct CursorProbe {{
+    value: i16,
+}}
+
+impl Default for CursorProbe {{
+    fn default() -> Self {{
+        Self {{
+            value: 0,
+        }}
+    }}
+}}
+
+impl Object for CursorProbe {{
+    const NAME: &str = "Cursor Probe";
+    const GUID: u32 = 0x7F40_0800;
+}}
+
+impl CursorProbe {{
     const PROBE = 0x7F40_0801;
     {members}
-}}"#
+}}
+"#
     )
 }
 
@@ -48,15 +64,17 @@ fn compare_air(members: &str, air_body: &str) {
 #[test]
 fn for_else_targets_the_false_exit_without_a_flag() {
     compare_air(
-        r#"#[bhav(id = 4300)]
-fn scan(&mut self, sim: Sim) -> bool {
-            for visitor in lot.sims() {
-                if visitor.age >= 18 { break; }
-            } else {
-                return false;
+        r#"    #[bhav(id = 4300)]
+    fn scan(&mut self, sim: &mut Sim) -> bool {
+        for visitor in lot.sims() {
+            if visitor.age >= 18 {
+                break;
             }
-            return true;
-        }"#,
+        } else {
+            return false;
+        }
+        return true;
+    }"#,
         r#"stack_obj := 0;
         while true {
             if set_to_next(person, dest: stack_obj) {
@@ -136,17 +154,17 @@ fn for_else_restores_self_on_break_but_not_on_unmoved_exhaustion() {
     // Every iteration breaks after moving the cursor back, so exhaustion still has the entry
     // object and keeps the iterator's false result (no restore store replaces it).
     compare_air(
-        r#"#[bhav(id = 4300)]
-fn scan(&mut self, sim: Sim) {
-            for item in lot.sims() {
-                stack_obj = item;
-                temp[0] = stack_obj;
-                break;
-            } else {
-                self.value = 7;
-            }
-            temp[1] = self.value;
-        }"#,
+        r#"    #[bhav(id = 4300)]
+    fn scan(&mut self, sim: &mut Sim) {
+        for item in lot.sims() {
+            stack_obj = item;
+            temp[0] = stack_obj;
+            break;
+        } else {
+            self.value = 7;
+        }
+        temp[1] = self.value;
+    }"#,
         r#"let entry = stack_obj;
         let item = 0;
         while true {
@@ -167,14 +185,16 @@ fn scan(&mut self, sim: Sim) {
 #[test]
 fn explicit_steps_keep_the_current_cursor_and_allow_temp_writes() {
     compare_air(
-        r#"#[bhav(id = 4300, locals = 0)]
-fn scan(&mut self, sim: Sim) -> bool {
-            while SetToNext::guid(PROBE).step(&mut stack_obj) {
-                temp[0] = stack_obj;
-                if stack_obj.graphic == 3 { return true; }
+        r#"    #[bhav(id = 4300, locals = 0)]
+    fn scan(&mut self, sim: &mut Sim) -> bool {
+        while SetToNext::guid(PROBE).step(&mut stack_obj) {
+            temp[0] = stack_obj;
+            if stack_obj.graphic == 3 {
+                return true;
             }
-            return false;
-        }"#,
+        }
+        return false;
+    }"#,
         r#"while set_to_next(4, guid: 0x7f400801, dest: stack_obj) {
             temp[0] := stack_obj;
             if stack.data[0] == 3 { return true; }
@@ -235,14 +255,16 @@ fn spawn(&mut self) -> bool {
 #[test]
 fn sim_self_access_preserves_the_cursor_at_a_join_and_on_the_back_edge() {
     compare_air(
-        r#"#[bhav(id = 4300)]
-fn scan(&mut self, sim: Sim) {
-            while temp[1] != 0 {
-                if temp[2] != 0 { SetToNext::part().step(&mut stack_obj); }
-                self.value = 7;
-                temp[0] = stack_obj;
+        r#"    #[bhav(id = 4300)]
+    fn scan(&mut self, sim: &mut Sim) {
+        while temp[1] != 0 {
+            if temp[2] != 0 {
+                SetToNext::part().step(&mut stack_obj);
             }
-        }"#,
+            self.value = 7;
+            temp[0] = stack_obj;
+        }
+    }"#,
         r#"let entry = stack_obj;
         while temp[1] != 0 {
             if temp[2] != 0 { set_to_next(3, dest: stack_obj); }

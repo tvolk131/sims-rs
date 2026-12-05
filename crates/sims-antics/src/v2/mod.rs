@@ -29,6 +29,7 @@
 pub mod ast;
 mod attrs;
 mod cursor;
+pub mod cutover;
 pub mod decompile;
 pub mod fmt;
 pub mod lexer;
@@ -306,6 +307,16 @@ impl Drop for LegacySyntaxGuard {
     fn drop(&mut self) {
         LEGACY_SYNTAX.with(|a| a.set(self.previous));
     }
+}
+
+/// A scope in which this thread parses the forms .antics v3.0 retired, as the lifter's passes
+/// do ([`LegacySyntaxGuard`]): for the tests of those passes, of the lints they run, and of
+/// `sims-antics migrate`, whose inputs are written in the retired spelling, and of a v3.0
+/// form's bytes against the retired form it replaces. Never for a user build.
+#[doc(hidden)]
+#[must_use = "the retired forms parse only while the scope is held"]
+pub fn legacy_syntax_scope() -> impl Drop {
+    LegacySyntaxGuard::set(true)
 }
 
 /// Whether the retired v2 forms parse on this thread ([`LegacySyntaxGuard`]).

@@ -3,66 +3,78 @@
 
 use std::engine::RefreshMode;
 
-object "Open Pedal Trash Can" {
-    guid: 0x7F00_0071;
-    price: 45;
-    category: misc;
-    description: "A clean-room kitchen pedal bin with dispose and cancel-safe empty loops to keep rooms tidy.";
-    sprite: Sprite::procedural("trash_can", #A4AEB6, #C4CED4, #585E66);
+struct OpenPedalTrashCan {
+    occupied: bool,
+    trash_count: i16,
+    times_emptied: i16,
+}
 
-    const max_trash: i16 = 5;
-    const empty_ticks: i16 = 1;
-    /// The room impact (object data word 7) each bag in the can adds: the room score counts it.
-    const bag_room_impact: i16 = -1;
-
-    state occupied: bool = false;
-    state trash_count: i16 = 1;
-    state times_emptied: i16 = 0;
-
-    const lid: Sound = Sound::preset("soft_thud", "open_trash_lid");
-
-    const front: Slot = Slot::routing([0.0, -0.60, 0.0]);
-
-    impl Object {
-        fn init(&mut self) {
-            self.room_impact = self.trash_count * bag_room_impact;
+impl Default for OpenPedalTrashCan {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            trash_count: 1,
+            times_emptied: 0,
         }
     }
+}
+
+impl Object for OpenPedalTrashCan {
+    const NAME: &str = "Open Pedal Trash Can";
+    const GUID: u32 = 0x7F00_0071;
+    const PRICE: u16 = 45;
+    const CATEGORY: Category = Category::Misc;
+    const DESCRIPTION: &str = "A clean-room kitchen pedal bin with dispose and cancel-safe empty loops to keep rooms tidy.";
+    const SPRITE: Sprite = Sprite::procedural("trash_can", #A4AEB6, #C4CED4, #585E66);
+
+    fn init(&mut self) {
+        self.room_impact = self.trash_count * BAG_ROOM_IMPACT;
+    }
+}
+
+impl OpenPedalTrashCan {
+    const MAX_TRASH: i16 = 5;
+    const EMPTY_TICKS: i16 = 1;
+    /// The room impact (object data word 7) each bag in the can adds: the room score counts it.
+    const BAG_ROOM_IMPACT: i16 = -1;
+
+    const LID: Sound = Sound::preset("soft_thud", "open_trash_lid");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.60, 0.0]);
 
     /// Sets the room impact for the bags in the can and has the room recounted (a room keeps its
     /// score until then).
     fn update_room_impact(&mut self) {
-        self.room_impact = self.trash_count * bag_room_impact;
+        self.room_impact = self.trash_count * BAG_ROOM_IMPACT;
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    interaction "Dispose Trash" {
-        autonomy: 40,
-        lock: self.occupied,
-        guard(&self, sim) => self.trash_count < max_trash,
-        run(&mut self, sim) {
-            play_sound(lid);
-            self.trash_count += 1;
+    #[interaction("Dispose Trash", autonomy = 40, lock = self.occupied, guard = Self::can_dispose_trash)]
+    fn dispose_trash(&mut self, sim: &mut Sim) {
+        play_sound(LID);
+        self.trash_count += 1;
+        self.update_room_impact();
+    }
+
+    fn can_dispose_trash(&self, sim: &Sim) -> bool {
+        self.trash_count < MAX_TRASH
+    }
+
+    #[interaction("Empty Trash", autonomy = 65, advertises = [room +45], lock = self.occupied, guard = Self::can_empty_trash)]
+    fn empty_trash(&mut self, sim: &mut Sim) {
+        play_sound(LID);
+        while self.trash_count > 0 cancel_on_abort {
+            sleep(EMPTY_TICKS);
+            self.trash_count -= 1;
             self.update_room_impact();
+        }
+        if self.trash_count == 0 {
+            self.times_emptied += 1;
+            play_sound(LID);
         }
     }
 
-    interaction "Empty Trash" {
-        autonomy: 65,
-        advertises: [room +45],
-        lock: self.occupied,
-        guard(&self, sim) => self.trash_count > 0,
-        run(&mut self, sim) {
-            play_sound(lid);
-            while self.trash_count > 0 cancel_on_abort {
-                sleep(empty_ticks);
-                self.trash_count -= 1;
-                self.update_room_impact();
-            }
-            if self.trash_count == 0 {
-                self.times_emptied += 1;
-                play_sound(lid);
-            }
-        }
+    fn can_empty_trash(&self, sim: &Sim) -> bool {
+        self.trash_count > 0
     }
 }

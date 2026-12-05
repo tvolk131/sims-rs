@@ -11,10 +11,7 @@ use sims_antics::v2::lint::{LINT_RULES, LintInput, Severity, lint_v2_sources};
 /// Wraps object members in a synthetic object.
 fn obj(members: &str) -> String {
     format!(
-        "enum Mode {{ Off, Low, High }}\n\
-         object \"Synth Probe\" {{\n    guid: 0x7E00_0100;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
-         #[slot(2)] state level: i16;\n    state mode: Mode;\n{members}\n}}\n"
+        "enum Mode {{\n    Off,\n    Low,\n    High\n}}\n\nstruct SynthProbe {{\n    mode: Mode,\n    _pad_1: i16,\n    level: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            mode: Mode::Off,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0100;\n    const PRICE: u16 = 1;\n    const SPRITE: Sprite = Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -28,7 +25,7 @@ fn tree(body: &str) -> String {
 /// Wraps statements in a Sim-context tree.
 fn sim_tree(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
@@ -244,9 +241,7 @@ fn raw_remove_object_of_a_shadowed_name_stays_raw() {
     );
     // A user function named `remove_object` would take the call.
     let source = obj(
-        "    #[bhav(label = \"Gone\")] fn remove_object(&mut self, x: i16) { self.level = x; }\n    \
-         #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
-         raw { remove_object(1); }\n    }",
+        "    #[bhav(label = \"Gone\")] fn remove_object(&mut self, x: i16) {\n        self.level = x;\n    }\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { remove_object(1); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
 }
@@ -316,7 +311,7 @@ fn raw_find_best_object_has_a_builtin() {
 /// A Sim-context tree with two parameters.
 fn sim_tree_with_args(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
@@ -447,8 +442,7 @@ fn raw_job_and_search_forms_under_a_user_function_stay_raw() {
         ),
     ] {
         let source = obj(&format!(
-            "{helper}#[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
-             raw {{ {stmt} }}\n        self.level = 1;\n    }}"
+            "{helper}#[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw {{ {stmt} }}\n        self.level = 1;\n    }}"
         ));
         none(&source, "manual_raw_has_builtin");
     }
@@ -753,20 +747,20 @@ fn raw_edges_may_reach_code_after_a_return() {
 fn sim_parameters_and_event_bindings_shadow_builtin_names() {
     // A Sim parameter named `param` owns `param[0]`.
     let source = obj(
-        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, param: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
+        "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, param: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { set_to_next(person, dest: param[0]); }\n    }",
     );
     none(&source, "manual_raw_has_builtin");
     // An animation's `|me|` / `|param|` event binding owns the name in its handler.
     no_raw_builtin(
-        "        Anim::new(1).events(2).play_events(|me| {\n            raw { remove_object(0); }\n        });",
+        "        for me in Anim::new(1).events(2).event_param() {\n            raw { remove_object(0); }\n        }",
     );
     let source = sim_tree_with_args(
-        "        Anim::new(1).events(2).play_events(|param| {\n            raw { set_to_next(person, dest: param[0]); }\n        });",
+        "        for param in Anim::new(1).events(2).event_param() {\n            raw { set_to_next(person, dest: param[0]); }\n        }",
     );
     none(&source, "manual_raw_has_builtin");
     // Outside the handler, the builtin name is free again.
     let source = sim_tree(
-        "        Anim::new(1).events(2).play_events(|me| {\n            sim.person[1] = 1;\n        });\n        raw { remove_object(0); }",
+        "        for me in Anim::new(1).events(2).event_param() {\n            sim.person[1] = 1;\n        }\n        raw { remove_object(0); }",
     );
     one(&source, "manual_raw_has_builtin");
 }
@@ -803,7 +797,7 @@ fn another_files_methods_do_not_take_a_builtin_name() {
         path: None,
         pack_dir: None,
     };
-    let definer = "object \"Definer\" {\n    guid: 0x7E00_0121;\n    #[bhav(label = \"Gone\")] fn remove_object(&mut self, which: i16) { temp[0] = which; }\n    #[bhav(label = \"Roll\")] fn random_into(&mut self, a: i16, b: i16) { temp[2] = a + b; }\n    impl Object { fn init(&mut self) { self.remove_object(7); self.random_into(3, 4); } }\n}\n";
+    let definer = "#[derive(Default)]\nstruct Definer {}\n\nimpl Object for Definer {\n    const NAME: &str = \"Definer\";\n    const GUID: u32 = 0x7E00_0121;\n\n    fn init(&mut self) {\n        self.remove_object(7);\n        self.random_into(3, 4);\n    }\n}\n\nimpl Definer {\n    #[bhav(label = \"Gone\")] fn remove_object(&mut self, which: i16) {\n        temp[0] = which;\n    }\n\n    #[bhav(label = \"Roll\")] fn random_into(&mut self, a: i16, b: i16) {\n        temp[2] = a + b;\n    }\n}\n";
     let caller = obj(
         "    impl Object {\n        fn init(&mut self) {\n            raw { remove_object(0); }\n            let x = 3;\n            random(&mut x, 10);\n        }\n    }",
     );
@@ -857,7 +851,7 @@ fn a_template_outside_the_linted_files_may_take_any_builtin_name() {
 
 #[test]
 fn a_glob_import_does_not_turn_a_builtin_write_into_a_read() {
-    let source = "use crate::shared::base::*;\nobject \"Glob Probe\" {\n    guid: 0x7E00_1104;\n    impl Object {\n        fn init(&mut self) {\n            let x: i16;\n            random(&mut x, 10);\n            temp[1] = x;\n        }\n    }\n}\n";
+    let source = "use crate::shared::base::*;\n#[derive(Default)]\nstruct GlobProbe {}\n\nimpl Object for GlobProbe {\n    const NAME: &str = \"Glob Probe\";\n    const GUID: u32 = 0x7E00_1104;\n\n    fn init(&mut self) {\n        let x: i16;\n        random(&mut x, 10);\n        temp[1] = x;\n    }\n}\n";
     none(source, "uninitialized_local_read");
 }
 

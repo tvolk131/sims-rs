@@ -5,21 +5,32 @@ use super::*;
 /// An object that changes its room impact, with and without marking its room.
 const ROOMY: &str = r#"use std::engine::RefreshMode;
 
-object "Runner Roomy" {
-    guid: 0x7E00_7E10;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+struct RunnerRoomy {
+    level: i16,
+}
 
-    state level: i16 = 2;
-
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
+impl Default for RunnerRoomy {
+    fn default() -> Self {
+        Self {
+            level: 2,
         }
     }
+}
 
+impl Object for RunnerRoomy {
+    const NAME: &str = "Runner Roomy";
+    const GUID: u32 = 0x7E00_7E10;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl RunnerRoomy {
     #[bhav(id = 4500, label = "Raise")]
     fn raise(&mut self) {
         self.room_impact = 7;
@@ -42,18 +53,27 @@ object "Runner Roomy" {
 "#;
 
 /// A second object for `expect.objects`, never placed with a state name of its own.
-const OTHER: &str = r#"object "Runner Other" {
-    guid: 0x7E00_7E11;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+const OTHER: &str = r#"struct RunnerOther {
+    charge: i16,
+}
 
-    state charge: i16 = 9;
+impl Default for RunnerOther {
+    fn default() -> Self {
+        Self {
+            charge: 9,
+        }
+    }
+}
 
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
+impl Object for RunnerOther {
+    const NAME: &str = "Runner Other";
+    const GUID: u32 = 0x7E00_7E11;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    fn run(&mut self) {
+        loop {
+            sleep(1);
         }
     }
 }

@@ -9,7 +9,7 @@ use sims_antics::v2::lint::lint_v2_source;
 /// An object with `members` in it.
 fn object(members: &str) -> String {
     format!(
-        "object \"Synth Aliases\" {{\n    guid: 0x7E26_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+        "struct SynthAliases {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthAliases {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthAliases {{\n    const NAME: &str = \"Synth Aliases\";\n    const GUID: u32 = 0x7E26_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthAliases {{\n{members}\n}}\n"
     )
 }
 
@@ -19,7 +19,7 @@ fn object(members: &str) -> String {
 /// saved word and calls a tree on `self`.
 fn restore_after(decl: &str, write: &str) -> String {
     object(&format!(
-        "    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: Sim) {{\n        self.m = 1;\n    }}\n\n    fn bump(x: &mut i16) {{\n        *x = 3;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: Sim) {{\n{decl}        let mut saved: i16 = self;\n        {write}\n        stack_obj = saved;\n        self.callee(actor);\n    }}"
+        "    #[bhav(id = 4301)]\n    fn callee(&mut self, actor: &mut Sim) {{\n        self.m = 1;\n    }}\n\n    fn bump(x: &mut i16) {{\n        *x = 3;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {{\n{decl}        let mut saved: i16 = self;\n        {write}\n        stack_obj = saved;\n        self.callee(actor);\n    }}"
     ))
 }
 
@@ -123,7 +123,7 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
     assert_eq!(unread_entries(&linked), Vec::<String>::new());
     // Through a template of the same file.
     let derived = tuning(
-        "template SynthBase {\n    semi_global: \"SynthGlobals\";\n}\n",
+        "trait SynthBase: Object {\n    const SEMI_GLOBAL: &str = \"SynthGlobals\";\n}\n",
         &format!("{object} from SynthBase"),
         "",
     );
@@ -139,7 +139,7 @@ fn an_object_linking_a_semi_global_has_no_unread_bcon_entry() {
     assert_eq!(unread_entries(&imported), Vec::<String>::new());
     // A template without the link changes nothing.
     let unlinked = tuning(
-        "template SynthBase {\n    price: 2;\n}\n",
+        "trait SynthBase: Object {\n    const PRICE: u16 = 2;\n}\n",
         &format!("{object} from SynthBase"),
         "",
     );

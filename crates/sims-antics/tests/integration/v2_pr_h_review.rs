@@ -25,11 +25,27 @@ fn nodes(src: &str) -> (u16, Vec<Node>) {
 /// A synthetic object around `members`.
 fn obj(members: &str) -> String {
     format!(
-        r#"object "Review" {{
-    guid: 0x7F40_0800;
-    state value: i16;
+        r#"struct Review {{
+    value: i16,
+}}
+
+impl Default for Review {{
+    fn default() -> Self {{
+        Self {{
+            value: 0,
+        }}
+    }}
+}}
+
+impl Object for Review {{
+    const NAME: &str = "Review";
+    const GUID: u32 = 0x7F40_0800;
+}}
+
+impl Review {{
     #[strings(id = 301, label = "Notes")]
     const NOTES: &[&str] = &["T", "Was $Local:0"];
+
 {members}
 }}
 "#
@@ -69,7 +85,7 @@ fn cursor_loops_reread_indexed_self_cells() {
     let air = expand(
         "cursor_head.antics",
         &obj(r#"    #[bhav]
-    fn scan(&mut self, sim: Sim) {
+    fn scan(&mut self, sim: &mut Sim) {
         while self.attr[0] != 0 {
             self.attr[0] = 0;
             SetToNext::all().step(&mut stack_obj);
@@ -133,7 +149,7 @@ fn multiline_numeric_targets_keep_the_entry_save() {
     let air = expand(
         "multiline_targets.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         stack_obj = sim.container;
         raw {
             random(temp[0], 2) ->
@@ -229,14 +245,15 @@ fn entry_save_stays_when_locals_can_be_unwritten_or_observed() {
     let air = expand(
         "entry_save.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         let a: i16;
         stack_obj = sim.container;
         Rel::from_me().try_get(&mut a);
         raw { temp[0] := __v_a_0; }
     }
+
     #[bhav]
-    fn b(&mut self, sim: Sim) {
+    fn b(&mut self, sim: &mut Sim) {
         let a = 7;
         stack_obj = sim.container;
         raw {
@@ -246,8 +263,9 @@ fn entry_save_stays_when_locals_can_be_unwritten_or_observed() {
         let b = 8;
         raw { @skip: temp[1] := __v_b_1; }
     }
+
     #[bhav]
-    fn c(&mut self, sim: Sim) {
+    fn c(&mut self, sim: &mut Sim) {
         let a = 1;
         stack_obj = sim.container;
         raw { temp[0] := __v_a_0; }
@@ -269,8 +287,10 @@ fn for_else_keeps_the_last_result_for_its_exhaustion_block() {
     let air = expand(
         "for_else_result.antics",
         &obj(r#"    #[bhav]
-    fn scan(&mut self, sim: Sim) {
-        for item in lot.objects() {} else { raw { gosub_found_action(); } }
+    fn scan(&mut self, sim: &mut Sim) {
+        for item in lot.objects() {} else {
+            raw { gosub_found_action(); }
+        }
     }"#),
     );
     let body = tree(&air, "scan");
@@ -522,7 +542,7 @@ fn random_with_a_pointer_range_is_no_definite_write() {
     let air = expand(
         "entry_random.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         let a: i16;
         stack_obj = sim.container;
         raw { random(__v_a_0, global[34]); temp[1] := __v_a_0; }
@@ -541,10 +561,14 @@ fn for_else_field_reads_leave_no_exhaustion_restore() {
     let air = expand(
         "cursor_foreign.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         for item in lot.objects() {
-            if item.attr[0] == 1 { temp[1] = 1; }
-        } else { raw { gosub_found_action(); } }
+            if item.attr[0] == 1 {
+                temp[1] = 1;
+            }
+        } else {
+            raw { gosub_found_action(); }
+        }
     }"#),
     );
     let body = tree(&air, "a");
@@ -560,12 +584,17 @@ fn bool_helpers_with_defers_branch_on_a_saved_flag() {
     let air = expand(
         "bool_cleanup.antics",
         &obj(r#"    fn f() -> bool {
-        defer { temp[1] = 99; }
+        defer {
+            temp[1] = 99;
+        }
         return false;
     }
+
     #[bhav]
-    fn a(&mut self, sim: Sim) {
-        if f() {} else { gosub_found_action(); }
+    fn a(&mut self, sim: &mut Sim) {
+        if f() {} else {
+            gosub_found_action();
+        }
     }"#),
     );
     let body = tree(&air, "a");
@@ -735,7 +764,7 @@ fn raw_stack_obj_targets_restore_but_calls_do_not() {
         let air = expand(
             "cursor_raw.antics",
             &obj(&format!(
-                "    #[bhav]\n    fn a(&mut self, sim: Sim) {{\n        for item in lot.objects() {{ raw {{ {raw} }} }} else {{ raw {{ temp[1] := stack_obj; }} }}\n    }}"
+                "    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {{\n        for item in lot.objects() {{\n            raw {{ {raw} }}\n        }} else {{\n            raw {{ temp[1] := stack_obj; }}\n        }}\n    }}"
             )),
         );
         let body = tree(&air, "a");
@@ -746,12 +775,17 @@ fn raw_stack_obj_targets_restore_but_calls_do_not() {
     let air = expand(
         "cursor_call.antics",
         &obj(r#"    #[bhav(id = 4300)]
-    fn b(&mut self) { raw { stack_obj := 9; } }
+    fn b(&mut self) {
+        raw { stack_obj := 9; }
+    }
+
     #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         for item in lot.objects() {
             raw { if call 4300() { temp[1] := 1; } }
-        } else { gosub_found_action(); }
+        } else {
+            gosub_found_action();
+        }
     }"#),
     );
     assert!(
@@ -836,15 +870,18 @@ fn uninitialized_slots_keep_their_frame_word() {
 fn exhaustion_restores_follow_writes_and_paths() {
     assert!(restore_before(
         r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
-        for item in lot.objects() { raw { scope (10, 0):=9; } }
-        else { raw { temp[1] := stack_obj; } }
+    fn a(&mut self, sim: &mut Sim) {
+        for item in lot.objects() {
+            raw { scope (10, 0):=9; }
+        } else {
+            raw { temp[1] := stack_obj; }
+        }
     }"#,
         "temp[1] := stack_obj;",
     ));
     assert!(restore_before(
         r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         for item in lot.objects() {
             while temp[0] != 0 {
                 if temp[1] != 0 {
@@ -854,7 +891,9 @@ fn exhaustion_restores_follow_writes_and_paths() {
                 temp[2] = item.attr[0];
                 temp[0] = 0;
             }
-        } else { raw { temp[3] := stack_obj; } }
+        } else {
+            raw { temp[3] := stack_obj; }
+        }
     }"#,
         "temp[3] := stack_obj;",
     ));
@@ -865,7 +904,7 @@ fn exhaustion_restores_follow_writes_and_paths() {
         let air = expand(
             "cursor_quiet.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: Sim) {{\n        for item in lot.objects() {{ {body} }} else {{ gosub_found_action(); }}\n    }}"
+                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {{\n        for item in lot.objects() {{ {body} }} else {{ gosub_found_action(); }}\n    }}"
             )),
         );
         let body = tree(&air, "a");
@@ -882,8 +921,12 @@ fn raw_loop_exits_cannot_skip_loop_work() {
     expect_err_named(
         "raw_break.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
-        for item in lot.objects() { raw { stack_obj := 9; break; } } else { temp[2] = 1; }
+    fn a(&mut self, sim: &mut Sim) {
+        for item in lot.objects() {
+            raw { stack_obj := 9; break; }
+        } else {
+            temp[2] = 1;
+        }
         temp[1] = self.attr[0];
     }"#),
         "cannot break/continue out of a loop whose exits do work",
@@ -901,7 +944,7 @@ fn lock_helpers_branch_on_a_saved_flag() {
         with lock(self.occupied) { return temp[0] == 0; }
     }
     #[bhav]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         if self.f() {} else { gosub_found_action(); }
     }"#),
     );
@@ -988,7 +1031,7 @@ fn exhaustion_restores_skip_reads_unreachable_code_and_calls() {
         let air = expand(
             "cursor_quiet.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: Sim) {{\n        for item in lot.objects() {{\n            {body}\n        }} else {{ gosub_found_action(); }}\n    }}"
+                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {{\n        for item in lot.objects() {{\n            {body}\n        }} else {{ gosub_found_action(); }}\n    }}"
             )),
         );
         let body = tree(&air, "a");
@@ -1010,9 +1053,12 @@ fn raw_loop_exits_are_judged_per_edge() {
     );
     assert!(restore_before(
         r#"    #[bhav]
-    fn a(&mut self, sim: Sim) {
-        for item in lot.objects() { raw { stack_obj := 9; continue; } }
-        else { raw { temp[2] := stack_obj; } }
+    fn a(&mut self, sim: &mut Sim) {
+        for item in lot.objects() {
+            raw { stack_obj := 9; continue; }
+        } else {
+            raw { temp[2] := stack_obj; }
+        }
     }"#,
         "temp[2] := stack_obj;",
     ));
@@ -1155,7 +1201,7 @@ fn raw_constants_belong_to_one_block() {
     );
     let seeded = |body: &str| {
         nodes(&format!(
-            "object \"Review\" {{\n    guid: 0x7F40_0800;\n    const SEED = 7;\n{body}\n}}\n"
+            "#[derive(Default)]\nstruct Review {{}}\n\nimpl Object for Review {{\n    const NAME: &str = \"Review\";\n    const GUID: u32 = 0x7F40_0800;\n}}\n\nimpl Review {{\n    const SEED = 7;\n{body}\n}}\n"
         ))
     };
     seeded(
@@ -1166,7 +1212,7 @@ fn raw_constants_belong_to_one_block() {
     assert_eq!(
         seeded(
             r#"    #[bhav(id = 4300)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         raw { const K = literal(SEED); }
         raw { if gosub_found_action() { temp[1] := 3; } else { temp[1] := 4; } }
         stack_obj = sim.container;
@@ -1174,7 +1220,7 @@ fn raw_constants_belong_to_one_block() {
         ),
         seeded(
             r#"    #[bhav(id = 4300)]
-    fn a(&mut self, sim: Sim) {
+    fn a(&mut self, sim: &mut Sim) {
         raw { if gosub_found_action() { temp[1] := 3; } else { temp[1] := 4; } }
         stack_obj = sim.container;
     }"#

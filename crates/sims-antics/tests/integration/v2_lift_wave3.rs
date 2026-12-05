@@ -16,19 +16,28 @@ fn lift_both(source: &str) -> [String; 2] {
 
 #[test]
 fn typed_constants_need_no_imports_and_method_forms_replace_target_arguments() {
-    let source = r#"object "Fable Wave3 Lamp" {
-    guid: 0x7E00_0160;
-    const chime: Sound = Sound::fwav(0, "fable_chime");
+    let source = r#"#[derive(Default)]
+struct FableWave3Lamp {}
+
+impl Object for FableWave3Lamp {
+    const NAME: &str = "Fable Wave3 Lamp";
+    const GUID: u32 = 0x7E00_0160;
+}
+
+impl FableWave3Lamp {
+    const CHIME: Sound = Sound::fwav(0, "fable_chime");
+
     #[bhav(id = 4300)]
     fn lit(&mut self) {
         raw {
             my.data[8] flag_set 6;
         }
-        play_sound(chime, stack_obj);
+        play_sound(CHIME, stack_obj);
         refresh(1, 2);
         debit_funds(5, 3);
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -58,21 +67,30 @@ fn typed_constants_need_no_imports_and_method_forms_replace_target_arguments() {
 
 #[test]
 fn temp_indexed_cells_lift_to_their_names() {
-    let source = r#"object "Fable Wave3 Board" {
-    guid: 0x7E00_0161;
+    let source = r#"#[derive(Default)]
+struct FableWave3Board {}
+
+impl Object for FableWave3Board {
+    const NAME: &str = "Fable Wave3 Board";
+    const GUID: u32 = 0x7E00_0161;
+}
+
+impl FableWave3Board {
     #[bhav(id = 4300, args = 1)]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim) {
         temp[1] = self.sprite_flags[temp[3]];
         self.sprite_flags[temp[2]] = 1;
         temp[4] = sim.person[temp[5]];
         sim.person[temp[6]] = 2;
         temp[7] = stack_obj.person[temp[1]];
     }
+
     #[bhav(id = 4301)]
     fn o(&mut self) {
         temp[1] = stack_obj.sprite_flags[temp[0]];
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -91,10 +109,17 @@ fn temp_indexed_cells_lift_to_their_names() {
 
 #[test]
 fn neighbor_advertisement_and_fame_cells_lift_to_their_names() {
-    let source = r#"object "Fable Wave3 Desk" {
-    guid: 0x7E00_0162;
+    let source = r#"#[derive(Default)]
+struct FableWave3Desk {}
+
+impl Object for FableWave3Desk {
+    const NAME: &str = "Fable Wave3 Desk";
+    const GUID: u32 = 0x7E00_0162;
+}
+
+impl FableWave3Desk {
     #[bhav(id = 4300, args = 1)]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim, advert: &mut Advert) {
         temp[0] = stack_obj.neighbor.field[2];
         temp[1] = stack_obj.neighbor.field[3];
         temp[2] = stack_obj.neighbor.person[10];
@@ -105,7 +130,8 @@ fn neighbor_advertisement_and_fame_cells_lift_to_their_names() {
         temp[4] = advert.personality[1];
         temp[5] = advert.minimum[15];
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -128,8 +154,15 @@ fn neighbor_advertisement_and_fame_cells_lift_to_their_names() {
 
 #[test]
 fn pad_bytes_lift_as_pad_options() {
-    let source = r#"object "Fable Wave3 Bell" {
-    guid: 0x7E00_0163;
+    let source = r#"#[derive(Default)]
+struct FableWave3Bell {}
+
+impl Object for FableWave3Bell {
+    const NAME: &str = "Fable Wave3 Bell";
+    const GUID: u32 = 0x7E00_0163;
+}
+
+impl FableWave3Bell {
     #[bhav(id = 4300)]
     fn t(&mut self) {
         PlaySound::new(3).pad(3, 0x01).play();
@@ -137,7 +170,8 @@ fn pad_bytes_lift_as_pad_options() {
         clear_motive_changes([0x07, 0x07, 0x05, 0x01, 0x14, 0, 0x64, 0]);
         clear_motive_changes();
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -154,10 +188,17 @@ fn pad_bytes_lift_as_pad_options() {
 
 #[test]
 fn parameter_slots_of_reach_make_new_character_and_drop_onto_lift() {
-    let source = r#"object "Fable Wave3 Crib" {
-    guid: 0x7E00_0164;
+    let source = r#"#[derive(Default)]
+struct FableWave3Crib {}
+
+impl Object for FableWave3Crib {
+    const NAME: &str = "Fable Wave3 Crib";
+    const GUID: u32 = 0x7E00_0164;
+}
+
+impl FableWave3Crib {
     #[bhav(id = 4300, args = 2)]
-    fn t(&mut self, sim: Sim, a: i16, b: i16) {
+    fn t(&mut self, sim: &mut Sim, a: i16, b: i16, lot: &mut Lot) {
         drop_onto(0, b);
         drop_onto(a, 3);
         Reach::new(1).moves().slot(b).run();
@@ -167,7 +208,8 @@ fn parameter_slots_of_reach_make_new_character_and_drop_onto_lift() {
         let sex: i16 = a;
         make_new_character(skin, age, sex, 1);
     }
-}"#;
+}
+"#;
     for (lifted, p) in lift_both(source)
         .iter()
         .zip([["param_0", "param_1"], ["p0", "p1"]])
@@ -190,8 +232,15 @@ fn parameter_slots_of_reach_make_new_character_and_drop_onto_lift() {
 
 #[test]
 fn a_comparison_looping_on_itself_keeps_its_allow() {
-    let source = r#"object "Fable Wave3 Trap" {
-    guid: 0x7E00_0165;
+    let source = r#"#[derive(Default)]
+struct FableWave3Trap {}
+
+impl Object for FableWave3Trap {
+    const NAME: &str = "Fable Wave3 Trap";
+    const GUID: u32 = 0x7E00_0165;
+}
+
+impl FableWave3Trap {
     #[bhav(id = 4300)]
     fn t(&mut self) {
         temp[0] = 2;
@@ -200,7 +249,8 @@ fn a_comparison_looping_on_itself_keeps_its_allow() {
             expr(temp[0] dec_gt 0) -> true: @top, false: @top;
         }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -215,14 +265,22 @@ fn a_comparison_looping_on_itself_keeps_its_allow() {
 fn a_result_tree_whose_failure_is_only_passed_on_lifts_with_question_mark() {
     let source = r#"use std::globals::*;
 
-object "Fable Wave3 Bench" {
-    guid: 0x7E00_0166;
+#[derive(Default)]
+struct FableWave3Bench {}
+
+impl Object for FableWave3Bench {
+    const NAME: &str = "Fable Wave3 Bench";
+    const GUID: u32 = 0x7E00_0166;
+}
+
+impl FableWave3Bench {
     #[bhav(id = 4300)]
     fn t(&mut self) {
         globals::set_up_object()?;
         self.weight = 1000;
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(&lifted, &["globals::set_up_object()?;"]);
         lacks(&lifted, &["if !globals::set_up_object()", "raw {"]);
@@ -231,15 +289,23 @@ object "Fable Wave3 Bench" {
 
 #[test]
 fn make_new_character_names_locals_only_it_reads() {
-    let source = r#"object "Fable Wave3 Cradle" {
-    guid: 0x7E00_0167;
+    let source = r#"#[derive(Default)]
+struct FableWave3Cradle {}
+
+impl Object for FableWave3Cradle {
+    const NAME: &str = "Fable Wave3 Cradle";
+    const GUID: u32 = 0x7E00_0167;
+}
+
+impl FableWave3Cradle {
     #[bhav(id = 4300, args = 1, locals = 3)]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim, lot: &mut Lot) {
         raw {
             make_new_character(skin: local[0], age: local[1], sex: local[2], species: 0);
         }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(&lifted, &["make_new_character(slot_0, slot_1, slot_2);"]);
         lacks(&lifted, &["raw {"]);
@@ -248,16 +314,24 @@ fn make_new_character_names_locals_only_it_reads() {
 
 #[test]
 fn slot_parameter_0_lifts_inside_an_animation_handler() {
-    let source = r#"object "Fable Wave3 Shelf" {
-    guid: 0x7E00_0168;
+    let source = r#"#[derive(Default)]
+struct FableWave3Shelf {}
+
+impl Object for FableWave3Shelf {
+    const NAME: &str = "Fable Wave3 Shelf";
+    const GUID: u32 = 0x7E00_0168;
+}
+
+impl FableWave3Shelf {
     #[bhav(id = 4300, args = 1)]
-    fn t(&mut self, sim: Sim, a: i16) {
-        Anim::new(3).table(1).events(2).play_events(|event| {
+    fn t(&mut self, sim: &mut Sim, a: i16) {
+        for event in Anim::new(3).table(1).events(2).event_param() {
             Reach::new(1).moves().slot(a).run();
             drop_onto(a, 3);
-        });
+        }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         // Behavioral mode keeps the number too: the animation's events land in argument 0.
         has(
@@ -273,10 +347,17 @@ fn slot_parameter_0_lifts_inside_an_animation_handler() {
 
 #[test]
 fn an_inherit_tree_names_its_runners_temp_indexed_and_fame_words() {
-    let source = r#"object "Fable Wave3 Gong" {
-    guid: 0x7E00_0169;
+    let source = r#"#[derive(Default)]
+struct FableWave3Gong {}
+
+impl Object for FableWave3Gong {
+    const NAME: &str = "Fable Wave3 Gong";
+    const GUID: u32 = 0x7E00_0169;
+}
+
+impl FableWave3Gong {
     #[bhav(id = 4300, label = "Strike", locals = 0)]
-    fn strike(&mut self, sim: Sim) {
+    fn strike(&mut self, sim: &mut Sim) {
         raw {
             my.motive[1] := 2;
             if call 4301(temps) {
@@ -284,6 +365,7 @@ fn an_inherit_tree_names_its_runners_temp_indexed_and_fame_words() {
             }
         }
     }
+
     #[bhav(id = 4301, label = "Hum", locals = 0)]
     fn hum(&mut self) {
         raw {
@@ -295,7 +377,8 @@ fn an_inherit_tree_names_its_runners_temp_indexed_and_fame_words() {
             temp[4] := stack.person[81];
         }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -312,17 +395,25 @@ fn an_inherit_tree_names_its_runners_temp_indexed_and_fame_words() {
 
 #[test]
 fn a_stack_object_cursor_loop_names_its_binding_s_cells() {
-    let source = r#"object "Fable Wave3 Census" {
-    guid: 0x7E00_016A;
+    let source = r#"#[derive(Default)]
+struct FableWave3Census {}
+
+impl Object for FableWave3Census {
+    const NAME: &str = "Fable Wave3 Census";
+    const GUID: u32 = 0x7E00_016A;
+}
+
+impl FableWave3Census {
     #[bhav(id = 4300)]
-    fn t(&mut self, sim: Sim) {
+    fn t(&mut self, sim: &mut Sim, lot: &Lot) {
         for p in lot.sims() {
             temp[0] += p.person[temp[3]];
             temp[1] += p.neighbor.age;
             temp[2] += p.fame;
         }
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,
@@ -339,8 +430,15 @@ fn a_stack_object_cursor_loop_names_its_binding_s_cells() {
 
 #[test]
 fn an_inherit_tree_tests_its_runner_s_type_through_me_id() {
-    let source = r#"object "Fable Wave3 Kiosk" {
-    guid: 0x7E00_016C;
+    let source = r#"#[derive(Default)]
+struct FableWave3Kiosk {}
+
+impl Object for FableWave3Kiosk {
+    const NAME: &str = "Fable Wave3 Kiosk";
+    const GUID: u32 = 0x7E00_016C;
+}
+
+impl FableWave3Kiosk {
     #[bhav(id = 4300, label = "Ask", locals = 0)]
     fn ask(&mut self) {
         raw {
@@ -349,6 +447,7 @@ fn an_inherit_tree_tests_its_runner_s_type_through_me_id() {
             }
         }
     }
+
     #[bhav(id = 4301, label = "Kind", locals = 0)]
     fn kind(&mut self) -> bool {
         raw {
@@ -359,7 +458,8 @@ fn an_inherit_tree_tests_its_runner_s_type_through_me_id() {
         }
         return false;
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(
             &lifted,

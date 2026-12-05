@@ -24,10 +24,7 @@ use directives_cli::scratch;
 /// Wraps object members in a synthetic object.
 fn obj(members: &str) -> String {
     format!(
-        "enum Mode {{ Off, Low, High }}\n\
-         object \"Synth Probe\" {{\n    guid: 0x7E00_0100;\n    price: 1;\n    \
-         sprite: Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n    \
-         #[slot(2)] state level: i16;\n    state mode: Mode;\n{members}\n}}\n"
+        "enum Mode {{\n    Off,\n    Low,\n    High\n}}\n\nstruct SynthProbe {{\n    mode: Mode,\n    _pad_1: i16,\n    level: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            mode: Mode::Off,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0100;\n    const PRICE: u16 = 1;\n    const SPRITE: Sprite = Sprite::procedural(\"floor_lamp\", #101010, #202020, #303030);\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -41,6 +38,6 @@ fn tree(body: &str) -> String {
 /// Wraps statements in a Sim-context tree.
 fn sim_tree(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }

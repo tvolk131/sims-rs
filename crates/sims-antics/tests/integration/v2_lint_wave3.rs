@@ -17,7 +17,7 @@ const PREAMBLE: &str = "extern mod lib {\n    #[id(300)] fn must() -> Result;\n 
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
     format!(
-        "{uses}{PREAMBLE}object \"Synth Probe\" {{\n    guid: 0x7E00_0300;\n    price: 1;\n{members}\n}}\n"
+        "{uses}{PREAMBLE}\n#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0300;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -33,7 +33,9 @@ fn tree(uses: &str, body: &str) -> String {
 fn sim_tree(uses: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"),
+        &format!(
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
+        ),
     )
 }
 
@@ -292,7 +294,7 @@ fn every_std_global_declared_locally_is_a_duplicate() {
     let found = of(&source, "duplicate_std_global");
     assert_eq!(found.len(), 64, "{found:#?}");
     // Another ABI is another way to call the tree: no finding.
-    let source = "extern mod mine {\n    #[id(271)] fn set_up_object() -> bool;\n}\nobject \"Synth Probe\" {\n    guid: 0x7E00_0301;\n    price: 1;\n}\n";
+    let source = "extern mod mine {\n    #[id(271)] fn set_up_object() -> bool;\n}\n\n#[derive(Default)]\nstruct SynthProbe {}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0301;\n    const PRICE: u16 = 1;\n}\n";
     none(source, "duplicate_std_global");
 }
 
@@ -405,7 +407,7 @@ fn an_aliased_import_spells_the_alias_and_a_clashing_name_is_left_alone() {
     assert_eq!(import_of(&d), None);
     // The file's own `ObjectFlags2` is another type.
     let source = tree(
-        "bitflags ObjectFlags2 { Mine = 6 }\n",
+        "#[bitflags]\nenum ObjectFlags2 {\n    Mine = 6\n}\n",
         "        self.flags2.set_bit(6);",
     );
     none(&source, "untyped_engine_constant");
@@ -749,11 +751,11 @@ fn no_rewrite_in_code_built_elsewhere() {
         none(&source, "untyped_engine_field");
     }
     let source = format!(
-        "{PREAMBLE}pub fn helper() {{\n    temp[0] = stack_obj.data[41];\n}}\nobject \"Synth Probe\" {{\n    guid: 0x7E00_0300;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        helper();\n    }}\n}}\n"
+        "{PREAMBLE}pub fn helper() {{\n    temp[0] = stack_obj.data[41];\n}}\n\n#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0300;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        helper();\n    }}\n}}\n"
     );
     compile_bytes(&source);
     none(&source, "untyped_engine_field");
-    let source = "template Base {\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        temp[0] = stack_obj.data[41];\n    }\n}\nobject \"Synth Probe\" from Base {\n    guid: 0x7E00_0300;\n    price: 1;\n}\n";
+    let source = "trait Base: Object {\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        temp[0] = stack_obj.data[41];\n    }\n}\n\n#[derive(Default)]\nstruct SynthProbe {}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0300;\n    const PRICE: u16 = 1;\n}\n\nimpl Base for SynthProbe {}\n";
     compile_bytes(source);
     none(source, "untyped_engine_field");
 }

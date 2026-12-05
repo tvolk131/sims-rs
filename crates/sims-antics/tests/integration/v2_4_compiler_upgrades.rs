@@ -403,7 +403,7 @@ mod semi_global {
 
     #[test]
     fn link_and_library_blocks_format_idempotently() {
-        let src = "extern   \"ProbeGlobals\" mod probe {\n#[id(8201)] fn narrow(a: i16) -> Result;\n}\nobject \"V2.4 Probe\" {\nguid: 0x7F40_02E0;\nsemi_global:   \"ProbeGlobals\";\n}\n";
+        let src = "extern \"ProbeGlobals\" mod probe {\n    #[id(8201)] fn narrow(a: i16) -> Result;\n}\n\n#[derive(Default)]\nstruct V24Probe {}\n\nimpl Object for V24Probe {\n    const NAME: &str = \"V2.4 Probe\";\n    const GUID: u32 = 0x7F40_02E0;\n    const SEMI_GLOBAL: &str = \"ProbeGlobals\";\n}\n";
         let once = format_v2_source(src).expect("formats");
         assert!(is_v2_formatted(&once).expect("formats"), "{once}");
         assert!(

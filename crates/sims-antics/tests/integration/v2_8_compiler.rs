@@ -139,12 +139,36 @@ mod temps_pass_through {
     /// A Sim tree names the Sim first: `f(sim, temps)`.
     #[test]
     fn a_sim_tree_names_the_sim_first() {
-        let src = r#"object "V2.8 Sim Temps" {
-    guid: 0x7F40_0802;
-    state n: i16;
-    #[bhav(id = 4300)] fn helper(&mut self, sim: Sim, a: i16) -> bool { self.n = a; return true; }
-    #[bhav(id = 4200)] fn native(&mut self, sim: Sim) { self.helper(sim, temps)?; }
-    #[bhav(id = 4201)] fn raw_form(&mut self, sim: Sim) { raw { if !call 4300(temps) { return error; } } }
+        let src = r#"struct V28SimTemps {
+    n: i16,
+}
+
+impl Default for V28SimTemps {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for V28SimTemps {
+    const NAME: &str = "V2.8 Sim Temps";
+    const GUID: u32 = 0x7F40_0802;
+}
+
+impl V28SimTemps {
+    #[bhav(id = 4300)] fn helper(&mut self, sim: &mut Sim, a: i16) -> bool {
+        self.n = a;
+        return true;
+    }
+
+    #[bhav(id = 4200)] fn native(&mut self, sim: &mut Sim) {
+        self.helper(sim, temps)?;
+    }
+
+    #[bhav(id = 4201)] fn raw_form(&mut self, sim: &mut Sim) {
+        raw { if !call 4300(temps) { return error; } }
+    }
 }
 "#;
         let c = compile_object(src);
@@ -158,12 +182,32 @@ mod temps_pass_through {
     #[test]
     fn a_binding_named_temps_is_an_argument() {
         let src = format!(
-            r#"object "V2.8 Shadow" {{
-    guid: 0x7F40_0803;
-    state n: i16;
-    state m: i16;
+            r#"struct V28Shadow {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for V28Shadow {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for V28Shadow {{
+    const NAME: &str = "V2.8 Shadow";
+    const GUID: u32 = 0x7F40_0803;
+}}
+
+impl V28Shadow {{
     {CALLEES}
-    #[bhav(id = 4200)] fn t(&mut self) {{ let temps = 5; self.add(temps, temps)?; }}
+
+    #[bhav(id = 4200)] fn t(&mut self) {{
+        let temps = 5;
+        self.add(temps, temps)?;
+    }}
 }}
 "#
         );
@@ -171,13 +215,32 @@ mod temps_pass_through {
         let one = src.replace("self.add(temps, temps)", "self.add(temps)");
         expect_err(&one, "missing argument 'b'");
         let konst = format!(
-            r#"object "V2.8 Shadow" {{
-    guid: 0x7F40_0803;
-    state n: i16;
-    state m: i16;
-    const temps = 2;
+            r#"struct V28Shadow {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for V28Shadow {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for V28Shadow {{
+    const NAME: &str = "V2.8 Shadow";
+    const GUID: u32 = 0x7F40_0803;
+}}
+
+impl V28Shadow {{
+    const TEMPS = 2;
     {CALLEES}
-    #[bhav(id = 4200)] fn t(&mut self) {{ self.pick(temps)?; }}
+
+    #[bhav(id = 4200)] fn t(&mut self) {{
+        self.pick(TEMPS)?;
+    }}
 }}
 "#
         );
@@ -209,12 +272,36 @@ mod temps_pass_through {
     /// The callee reads the caller's temps as its arguments.
     #[test]
     fn the_callee_reads_the_callers_temps() {
-        let object = r#"object "V2.8 Temps VM" {
-    guid: 0x7F40_0805;
-    state n: i16;
-    state m: i16;
-    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool { self.n = a * 10 + b; return true; }
-    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) -> bool { self.m = x; return true; }
+        let object = r#"struct V28TempsVM {
+    n: i16,
+    m: i16,
+}
+
+impl Default for V28TempsVM {
+    fn default() -> Self {
+        Self {
+            n: 0,
+            m: 0,
+        }
+    }
+}
+
+impl Object for V28TempsVM {
+    const NAME: &str = "V2.8 Temps VM";
+    const GUID: u32 = 0x7F40_0805;
+}
+
+impl V28TempsVM {
+    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) -> bool {
+        self.n = a * 10 + b;
+        return true;
+    }
+
+    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) -> bool {
+        self.m = x;
+        return true;
+    }
+
     #[bhav(id = 4200)] fn go(&mut self) {
         temp[0] = 4;
         temp[1] = 7;
@@ -238,12 +325,31 @@ expect = { attrs = { n = 47, m = 9 } }
     #[test]
     fn fmt_keeps_it() {
         let src = format!(
-            r#"object "V2.8 Fmt" {{
-    guid: 0x7F40_0806;
-    state n: i16;
-    state m: i16;
+            r#"struct V28Fmt {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for V28Fmt {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for V28Fmt {{
+    const NAME: &str = "V2.8 Fmt";
+    const GUID: u32 = 0x7F40_0806;
+}}
+
+impl V28Fmt {{
     {CALLEES}
-    #[bhav(id = 4200)] fn t(&mut self) {{ add(temps)?; }}
+
+    #[bhav(id = 4200)] fn t(&mut self) {{
+        add(temps)?;
+    }}
 }}
 "#
         );
@@ -296,40 +402,120 @@ mod lifecycle_calls {
     #[test]
     fn names_and_contexts() {
         let collision = format!(
-            r#"object "V2.8 Init" {{
-    guid: 0x7F40_0810;
-    state n: i16;
-    state m: i16;
+            r#"struct V28Init {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for V28Init {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for V28Init {{
+    const NAME: &str = "V2.8 Init";
+    const GUID: u32 = 0x7F40_0810;
+}}
+
+impl V28Init {{
     {BLOCKS}
-    #[bhav(id = 4300)] fn init(&mut self) -> bool {{ self.m = 5; return true; }}
-    #[bhav(id = 4200)] fn t(&mut self) {{ self.init()?; }}
+
+    #[bhav(id = 4300)] fn init(&mut self) -> bool {{
+        self.m = 5;
+        return true;
+    }}
+
+    #[bhav(id = 4200)] fn t(&mut self) {{
+        self.init()?;
+    }}
 }}
 "#
         );
         expect_err(&collision, "collides with lifecycle hook");
-        let standalone = r#"object "V2.8 Init" {
-    guid: 0x7F40_0814;
-    state m: i16;
-    #[bhav(id = 4300)] fn init(&mut self) -> bool { self.m = 5; return true; }
-    #[bhav(id = 4200)] fn t(&mut self) { self.init()?; }
+        let standalone = r#"struct V28Init {
+    m: i16,
+}
+
+impl Default for V28Init {
+    fn default() -> Self {
+        Self {
+            m: 0,
+        }
+    }
+}
+
+impl Object for V28Init {
+    const NAME: &str = "V2.8 Init";
+    const GUID: u32 = 0x7F40_0814;
+}
+
+impl V28Init {
+    #[bhav(id = 4300)] fn init(&mut self) -> bool {
+        self.m = 5;
+        return true;
+    }
+
+    #[bhav(id = 4200)] fn t(&mut self) {
+        self.init()?;
+    }
 }
 "#;
         let c = compile_object(standalone);
         assert_eq!(c.behaviors[&4200].instructions[0].opcode, 4300);
-        let missing = r#"object "V2.8 Init" {
-    guid: 0x7F40_0811;
-    state n: i16;
-    #[bhav(id = 4200)] fn t(&mut self) { self.run()?; }
+        let missing = r#"struct V28Init {
+    n: i16,
+}
+
+impl Default for V28Init {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for V28Init {
+    const NAME: &str = "V2.8 Init";
+    const GUID: u32 = 0x7F40_0811;
+}
+
+impl V28Init {
+    #[bhav(id = 4200)] fn t(&mut self) {
+        self.run()?;
+    }
 }
 "#;
         expect_err(missing, "declares none");
         let sim = format!(
-            r#"object "V2.8 Init" {{
-    guid: 0x7F40_0812;
-    state n: i16;
-    state m: i16;
+            r#"struct V28Init {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for V28Init {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for V28Init {{
+    const NAME: &str = "V2.8 Init";
+    const GUID: u32 = 0x7F40_0812;
+}}
+
+impl V28Init {{
     {BLOCKS}
-    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {{ self.init()?; }}
+
+    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {{
+        self.init()?;
+    }}
 }}
 "#
         );
@@ -339,13 +525,31 @@ mod lifecycle_calls {
     /// The call runs the block (its state defaults first, as the object's init always does).
     #[test]
     fn the_call_runs_the_block() {
-        let object = r#"object "V2.8 Init VM" {
-    guid: 0x7F40_0813;
-    state n: i16 = 3;
-    state m: i16;
-    impl Object {
-        fn init(&mut self) -> bool { self.m += 1; return true; }
+        let object = r#"struct V28InitVM {
+    n: i16,
+    m: i16,
+}
+
+impl Default for V28InitVM {
+    fn default() -> Self {
+        Self {
+            n: 3,
+            m: 0,
+        }
     }
+}
+
+impl Object for V28InitVM {
+    const NAME: &str = "V2.8 Init VM";
+    const GUID: u32 = 0x7F40_0813;
+
+    fn init(&mut self) -> bool {
+        self.m += 1;
+        return true;
+    }
+}
+
+impl V28InitVM {
     #[bhav(id = 4200)] fn again(&mut self) {
         self.n = 9;
         self.init()?;
@@ -430,11 +634,29 @@ mod spellings {
             ],
         );
         // Any other bool word still converts only as a constant.
-        let src = r#"object "V2.8 Bool" {
-    guid: 0x7F40_0820;
-    state n: i16;
-    state b: bool;
-    #[bhav(id = 4200)] fn t(&mut self) { self.n = self.b as i16; }
+        let src = r#"struct V28Bool {
+    n: i16,
+    b: bool,
+}
+
+impl Default for V28Bool {
+    fn default() -> Self {
+        Self {
+            n: 0,
+            b: false,
+        }
+    }
+}
+
+impl Object for V28Bool {
+    const NAME: &str = "V2.8 Bool";
+    const GUID: u32 = 0x7F40_0820;
+}
+
+impl V28Bool {
+    #[bhav(id = 4200)] fn t(&mut self) {
+        self.n = self.b as i16;
+    }
 }
 "#;
         expect_err(src, "converts only a constant bool");
@@ -543,11 +765,34 @@ mod typed_names {
         ];
         for (name, n) in words {
             let src = format!(
-                r#"object "V2.8 Person Words" {{
-    guid: 0x7F40_0810;
-    state n: i16;
-    #[bhav(id = 4200)] fn native(&mut self, sim: Sim) {{ self.n = sim.{name}; if sim.{name} == 0 {{ sim.{name} = 2; }} }}
-    #[bhav(id = 4201)] fn raw_form(&mut self, sim: Sim) {{ raw {{ stack.attr[0] := my.person[{n}]; if my.person[{n}] == 0 {{ my.person[{n}] := 2; }} }} }}
+                r#"struct V28PersonWords {{
+    n: i16,
+}}
+
+impl Default for V28PersonWords {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for V28PersonWords {{
+    const NAME: &str = "V2.8 Person Words";
+    const GUID: u32 = 0x7F40_0810;
+}}
+
+impl V28PersonWords {{
+    #[bhav(id = 4200)] fn native(&mut self, sim: &mut Sim) {{
+        self.n = sim.{name};
+        if sim.{name} == 0 {{
+            sim.{name} = 2;
+        }}
+    }}
+
+    #[bhav(id = 4201)] fn raw_form(&mut self, sim: &mut Sim) {{
+        raw {{ stack.attr[0] := my.person[{n}]; if my.person[{n}] == 0 {{ my.person[{n}] := 2; }} }}
+    }}
 }}
 "#
             );
@@ -590,14 +835,32 @@ mod typed_names {
     fn engine_enums_are_their_numbers() {
         let src = r#"use std::engine::{GenericRoutine, InterfaceMode};
 
-object "V2.8 Engine Enums" {
-    guid: 0x7F40_0811;
-    state n: i16;
-    #[bhav(id = 4200)] fn native(&mut self) {
-        generic_call(GenericRoutine::AddFire);
-        if world.interface_mode == InterfaceMode::Buy as i16 { self.n = 1; }
+struct V28EngineEnums {
+    n: i16,
+}
+
+impl Default for V28EngineEnums {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
     }
-    #[bhav(id = 4201)] fn raw_form(&mut self) {
+}
+
+impl Object for V28EngineEnums {
+    const NAME: &str = "V2.8 Engine Enums";
+    const GUID: u32 = 0x7F40_0811;
+}
+
+impl V28EngineEnums {
+    #[bhav(id = 4200)] fn native(&mut self, world: &World) {
+        generic_call(GenericRoutine::AddFire);
+        if world.interface_mode == InterfaceMode::Buy as i16 {
+            self.n = 1;
+        }
+    }
+
+    #[bhav(id = 4201)] fn raw_form(&mut self, world: &mut World) {
         raw { if generic_call(10) { } if global[19] == 2 { my.attr[0] := 1; } }
     }
 }
@@ -760,14 +1023,24 @@ object "V2.8 Refusals" {{
         // A semi-global tree whose library block declares nothing: an untagged declaration
         // may still describe it.
         expect_err(
-            r#"object "V2.8 Wide Semi" {
-    guid: 0x7F40_0821;
-    semi_global: "TestSemiGlobals";
+            r#"#[derive(Default)]
+struct V28WideSemi {}
+
+impl Object for V28WideSemi {
+    const NAME: &str = "V2.8 Wide Semi";
+    const GUID: u32 = 0x7F40_0821;
+    const SEMI_GLOBAL: &str = "TestSemiGlobals";
+}
+
+impl V28WideSemi {
     extern mod e {
         #[id(8192)] #[frame(args = 9)] fn wide();
         #[id(8192)] #[frame(args = unknown)] fn alias(x: i16) -> bool;
     }
-    #[bhav(id = 4200)] fn go(&mut self) { e::alias(temps)?; }
+
+    #[bhav(id = 4200)] fn go(&mut self) {
+        e::alias(temps)?;
+    }
 }
 "#,
             "reads 9 argument words",

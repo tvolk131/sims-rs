@@ -10,11 +10,23 @@ fn tiers_1_2_sol_r1_regressions() {
     // while finite explicit nesting `f(f(1))` succeeds!
     let rec_def_err = compile_v2_source(
         "rec_default.antics",
-        r#"
-fn f(x: i16 = f()) -> i16 { return x; }
-object "Rec Def" {
-    guid: 0x7F42_0001;
-    interaction "Go" { run(&mut self, sim) { let v = f(); } }
+        r#"fn f(x: i16 = f()) -> i16 {
+    return x;
+}
+
+#[derive(Default)]
+struct RecDef {}
+
+impl Object for RecDef {
+    const NAME: &str = "Rec Def";
+    const GUID: u32 = 0x7F42_0001;
+}
+
+impl RecDef {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let v = f();
+    }
 }
 "#,
         &cfg,
@@ -29,12 +41,32 @@ object "Rec Def" {
 
     let finite_nest_obj = compile_v2_source(
         "finite_nest.antics",
-        r#"
-fn inc(x: i16 = 0) -> i16 { return x + 1; }
-object "Finite Nest" {
-    guid: 0x7F42_0002;
-    state out: i16 = 0;
-    interaction "Go" { run(&mut self, sim) { self.out = inc(inc(inc(1))); } }
+        r#"fn inc(x: i16 = 0) -> i16 {
+    return x + 1;
+}
+
+struct FiniteNest {
+    out: i16,
+}
+
+impl Default for FiniteNest {
+    fn default() -> Self {
+        Self {
+            out: 0,
+        }
+    }
+}
+
+impl Object for FiniteNest {
+    const NAME: &str = "Finite Nest";
+    const GUID: u32 = 0x7F42_0002;
+}
+
+impl FiniteNest {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        self.out = inc(inc(inc(1)));
+    }
 }
 "#,
         &cfg,
@@ -48,11 +80,23 @@ object "Finite Nest" {
     // P1-5: Default expression must NOT capture caller's `run(actor)` Sim binding!
     let sim_leak_err = compile_v2_source(
         "sim_leak_default.antics",
-        r#"
-fn f(x: i16 = actor.priority) -> i16 { return x; }
-object "Sim Leak" {
-    guid: 0x7F42_0003;
-    interaction "Go" { run(&mut self, actor) { let v = f(); } }
+        r#"fn f(x: i16 = actor.priority) -> i16 {
+    return x;
+}
+
+#[derive(Default)]
+struct SimLeak {}
+
+impl Object for SimLeak {
+    const NAME: &str = "Sim Leak";
+    const GUID: u32 = 0x7F42_0003;
+}
+
+impl SimLeak {
+    #[interaction("Go")]
+    fn go(&mut self, actor: &mut Sim) {
+        let v = f();
+    }
 }
 "#,
         &cfg,
@@ -70,33 +114,69 @@ object "Sim Leak" {
     for (name, src, expected) in [
         (
             "bool_add",
-            r#"
-fn bad() -> i16 { return true + 1; }
-object "Bool Add" {
-    guid: 0x7F42_0004;
-    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
+            r#"fn bad() -> i16 {
+    return true + 1;
+}
+
+#[derive(Default)]
+struct BoolAdd {}
+
+impl Object for BoolAdd {
+    const NAME: &str = "Bool Add";
+    const GUID: u32 = 0x7F42_0004;
+}
+
+impl BoolAdd {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x = bad();
+    }
 }
 "#,
             "cannot be applied to 'bool' operand",
         ),
         (
             "bool_neg",
-            r#"
-fn bad() -> i16 { return -true; }
-object "Bool Neg" {
-    guid: 0x7F42_0005;
-    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
+            r#"fn bad() -> i16 {
+    return -true;
+}
+
+#[derive(Default)]
+struct BoolNeg {}
+
+impl Object for BoolNeg {
+    const NAME: &str = "Bool Neg";
+    const GUID: u32 = 0x7F42_0005;
+}
+
+impl BoolNeg {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x = bad();
+    }
 }
 "#,
             "cannot apply unary '-' to 'bool'",
         ),
         (
             "bool_arith_default",
-            r#"
-fn bad(x: i16 = true + 1) -> i16 { return x; }
-object "Bool Default" {
-    guid: 0x7F42_0006;
-    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
+            r#"fn bad(x: i16 = true + 1) -> i16 {
+    return x;
+}
+
+#[derive(Default)]
+struct BoolDefault {}
+
+impl Object for BoolDefault {
+    const NAME: &str = "Bool Default";
+    const GUID: u32 = 0x7F42_0006;
+}
+
+impl BoolDefault {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x = bad();
+    }
 }
 "#,
             "cannot be applied to 'bool' operand",
@@ -110,8 +190,7 @@ object "Bool Default" {
     // while `return`/`break` directly escaping `defer` is STILL rejected!
     let defer_call_obj = compile_v2_source(
         "defer_call.antics",
-        r#"
-fn compute_cleanup() -> i16 {
+        r#"fn compute_cleanup() -> i16 {
     let mut n: i16 = 0;
     for _ in 0..5 {
         n += 1;
@@ -121,14 +200,29 @@ fn compute_cleanup() -> i16 {
     }
     return n * 10;
 }
-object "Defer Helper" {
-    guid: 0x7F42_0007;
-    state out: i16 = 0;
-    interaction "Go" {
-        run(&mut self, sim) {
-            defer {
-                self.out = compute_cleanup();
-            }
+
+struct DeferHelper {
+    out: i16,
+}
+
+impl Default for DeferHelper {
+    fn default() -> Self {
+        Self {
+            out: 0,
+        }
+    }
+}
+
+impl Object for DeferHelper {
+    const NAME: &str = "Defer Helper";
+    const GUID: u32 = 0x7F42_0007;
+}
+
+impl DeferHelper {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        defer {
+            self.out = compute_cleanup();
         }
     }
 }
@@ -143,14 +237,26 @@ object "Defer Helper" {
 
     let defer_escape_fn_err = compile_v2_source(
         "defer_escape_fn.antics",
-        r#"
-fn bad() -> i16 {
-    defer { return 1; }
+        r#"fn bad() -> i16 {
+    defer {
+        return 1;
+    }
     return 2;
 }
-object "Defer Escape Fn" {
-    guid: 0x7F42_0008;
-    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
+
+#[derive(Default)]
+struct DeferEscapeFn {}
+
+impl Object for DeferEscapeFn {
+    const NAME: &str = "Defer Escape Fn";
+    const GUID: u32 = 0x7F42_0008;
+}
+
+impl DeferEscapeFn {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x = bad();
+    }
 }
 "#,
         &cfg,
@@ -165,13 +271,20 @@ object "Defer Escape Fn" {
 
     let defer_escape_loop_err = compile_v2_source(
         "defer_escape_loop.antics",
-        r#"
-object "Defer Escape Loop" {
-    guid: 0x7F42_0009;
-    interaction "Go" {
-        run(&mut self, sim) {
-            for _ in 0..2 {
-                defer { break; }
+        r#"#[derive(Default)]
+struct DeferEscapeLoop {}
+
+impl Object for DeferEscapeLoop {
+    const NAME: &str = "Defer Escape Loop";
+    const GUID: u32 = 0x7F42_0009;
+}
+
+impl DeferEscapeLoop {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        for _ in 0..2 {
+            defer {
+                break;
             }
         }
     }
@@ -190,11 +303,28 @@ object "Defer Escape Loop" {
     // P2-1: Declaring state conflicting with built-in object property (`room`, `id`, etc.) is rejected!
     let state_room_err = compile_v2_source(
         "state_room.antics",
-        r#"
-object "State Room" {
-    guid: 0x7F42_000A;
-    state room: bool = false;
-    interaction "Go" { lock: self.room, run(&mut self, sim) { sleep(1); } }
+        r#"struct StateRoom {
+    room: bool,
+}
+
+impl Default for StateRoom {
+    fn default() -> Self {
+        Self {
+            room: false,
+        }
+    }
+}
+
+impl Object for StateRoom {
+    const NAME: &str = "State Room";
+    const GUID: u32 = 0x7F42_000A;
+}
+
+impl StateRoom {
+    #[interaction("Go", lock = self.room)]
+    fn go(&mut self, sim: &mut Sim) {
+        sleep(1);
+    }
 }
 "#,
         &cfg,
@@ -210,11 +340,21 @@ object "State Room" {
     // P2-2: Object `param` shadowing bare skill/motive name fails cleanly, while `Skill::...`/`Motive::...` works!
     let param_skill_err = compile_v2_source(
         "param_skill_shadow.antics",
-        r#"
-object "Param Skill Shadow" {
-    guid: 0x7F42_000B;
-    const cooking: i16 = 5;
-    interaction "Go" { run(&mut self, sim) { sim.skill[cooking] += 10; } }
+        r#"#[derive(Default)]
+struct ParamSkillShadow {}
+
+impl Object for ParamSkillShadow {
+    const NAME: &str = "Param Skill Shadow";
+    const GUID: u32 = 0x7F42_000B;
+}
+
+impl ParamSkillShadow {
+    const COOKING: i16 = 5;
+
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        sim.skill[COOKING] += 10;
+    }
 }
 "#,
         &cfg,
@@ -229,11 +369,21 @@ object "Param Skill Shadow" {
 
     let param_motive_err = compile_v2_source(
         "param_motive_shadow.antics",
-        r#"
-object "Param Motive Shadow" {
-    guid: 0x7F42_000C;
-    const energy: i16 = 5;
-    interaction "Go" { run(&mut self, sim) { sim.motive[energy] += 10; } }
+        r#"#[derive(Default)]
+struct ParamMotiveShadow {}
+
+impl Object for ParamMotiveShadow {
+    const NAME: &str = "Param Motive Shadow";
+    const GUID: u32 = 0x7F42_000C;
+}
+
+impl ParamMotiveShadow {
+    const ENERGY: i16 = 5;
+
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        sim.motive[ENERGY] += 10;
+    }
 }
 "#,
         &cfg,
@@ -248,16 +398,22 @@ object "Param Motive Shadow" {
 
     let explicit_enum_ok = compile_v2_source(
         "explicit_enum_shadow.antics",
-        r#"
-object "Explicit Enum Shadow" {
-    guid: 0x7F42_000D;
-    const cooking: i16 = 5;
-    const energy: i16 = 7;
-    interaction "Go" {
-        run(&mut self, sim) {
-            sim.skill[Skill::Cooking] += cooking;
-            sim.motive[Motive::Energy] += energy;
-        }
+        r#"#[derive(Default)]
+struct ExplicitEnumShadow {}
+
+impl Object for ExplicitEnumShadow {
+    const NAME: &str = "Explicit Enum Shadow";
+    const GUID: u32 = 0x7F42_000D;
+}
+
+impl ExplicitEnumShadow {
+    const COOKING: i16 = 5;
+    const ENERGY: i16 = 7;
+
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        sim.skill[Skill::Cooking] += COOKING;
+        sim.motive[Motive::Energy] += ENERGY;
     }
 }
 "#,
@@ -275,10 +431,21 @@ object "Explicit Enum Shadow" {
     // that iterates foreign objects (restoring `stack_obj` back to `self`).
     let peer_obj = compile_v2_source(
         "peer.antics",
-        r#"
-object "Peer Marker" {
-    guid: 0x7F42_000E;
-    state value: i16 = 13;
+        r#"struct PeerMarker {
+    value: i16,
+}
+
+impl Default for PeerMarker {
+    fn default() -> Self {
+        Self {
+            value: 13,
+        }
+    }
+}
+
+impl Object for PeerMarker {
+    const NAME: &str = "Peer Marker";
+    const GUID: u32 = 0x7F42_000E;
 }
 "#,
         &cfg,
@@ -286,8 +453,7 @@ object "Peer Marker" {
     .expect("compile peer");
     let order_and_foreign_obj = compile_v2_source(
         "order_and_foreign.antics",
-        r#"
-fn push_digit(log: &mut i16, d: i16) -> i16 {
+        r#"fn push_digit(log: &mut i16, d: i16) -> i16 {
     *log = *log * 10 + d;
     return d;
 }
@@ -304,19 +470,34 @@ fn combine(a: i16, b: i16, bonus: i16 = sum_peers()) -> i16 {
     return a * 100 + b * 10 + bonus;
 }
 
-object "Order And Foreign Default" {
-    guid: 0x7F42_000F;
-    state log: i16 = 0;
-    state result: i16 = 0;
-    state after_self_write: i16 = 0;
+struct OrderAndForeignDefault {
+    log: i16,
+    result: i16,
+    after_self_write: i16,
+}
 
-    interaction "Run" {
-        run(&mut self, sim) {
-            // Left-to-right positional evaluation: `log` records `1` then `2` (= 12)!
-            // Omitted `bonus` calls `sum_peers()` which clobbers `stack_obj`, then restores `__self_obj`!
-            self.result = combine(push_digit(&mut self.log, 1), push_digit(&mut self.log, 2));
-            self.after_self_write = 77;
+impl Default for OrderAndForeignDefault {
+    fn default() -> Self {
+        Self {
+            log: 0,
+            result: 0,
+            after_self_write: 0,
         }
+    }
+}
+
+impl Object for OrderAndForeignDefault {
+    const NAME: &str = "Order And Foreign Default";
+    const GUID: u32 = 0x7F42_000F;
+}
+
+impl OrderAndForeignDefault {
+    #[interaction("Run")]
+    fn run(&mut self, sim: &mut Sim, lot: &Lot) {
+        // Left-to-right positional evaluation: `log` records `1` then `2` (= 12)!
+        // Omitted `bonus` calls `sum_peers()` which clobbers `stack_obj`, then restores `__self_obj`!
+        self.result = combine(push_digit(&mut self.log, 1), push_digit(&mut self.log, 2));
+        self.after_self_write = 77;
     }
 }
 "#,
@@ -347,41 +528,56 @@ object "Order And Foreign Default" {
     // P2-3b: `lock:` + nested `with lock(self.inner)` + `defer` + `continue` & `break`!
     let nested_lock_obj = compile_v2_source(
         "nested_lock_loop.antics",
-        r#"
-object "Nested Lock Loop" {
-    guid: 0x7F42_0010;
-    state outer_lock: bool = false;
-    state inner_lock: bool = false;
-    state defer_runs: i16 = 0;
-    state outer_held_after_inner: i16 = 0;
-    state inner_free_after_iter: i16 = 0;
+        r#"struct NestedLockLoop {
+    outer_lock: bool,
+    inner_lock: bool,
+    defer_runs: i16,
+    outer_held_after_inner: i16,
+    inner_free_after_iter: i16,
+}
 
-    interaction "Loop Exits" {
-        lock: self.outer_lock,
-        run(&mut self, sim) {
-            let mut i: i16 = 0;
-            while i < 4 {
-                i += 1;
-                with lock(self.inner_lock) {
-                    defer {
-                        self.defer_runs += 1;
-                    }
-                    if i == 1 {
-                        continue;
-                    }
-                    if i == 2 {
-                        break;
-                    }
+impl Default for NestedLockLoop {
+    fn default() -> Self {
+        Self {
+            outer_lock: false,
+            inner_lock: false,
+            defer_runs: 0,
+            outer_held_after_inner: 0,
+            inner_free_after_iter: 0,
+        }
+    }
+}
+
+impl Object for NestedLockLoop {
+    const NAME: &str = "Nested Lock Loop";
+    const GUID: u32 = 0x7F42_0010;
+}
+
+impl NestedLockLoop {
+    #[interaction("Loop Exits", lock = self.outer_lock)]
+    fn loop_exits(&mut self, sim: &mut Sim) {
+        let mut i: i16 = 0;
+        while i < 4 {
+            i += 1;
+            with lock(self.inner_lock) {
+                defer {
+                    self.defer_runs += 1;
+                }
+                if i == 1 {
+                    continue;
+                }
+                if i == 2 {
+                    break;
                 }
             }
-            // After loop exits via continue (iter 1) and break (iter 2):
-            // - inner_lock must be 0, outer_lock must STILL be 1, defer_runs must be exactly 2!
-            if self.outer_lock {
-                self.outer_held_after_inner = 1;
-            }
-            if !self.inner_lock {
-                self.inner_free_after_iter = 1;
-            }
+        }
+        // After loop exits via continue (iter 1) and break (iter 2):
+        // - inner_lock must be 0, outer_lock must STILL be 1, defer_runs must be exactly 2!
+        if self.outer_lock {
+            self.outer_held_after_inner = 1;
+        }
+        if !self.inner_lock {
+            self.inner_free_after_iter = 1;
         }
     }
 }
@@ -493,11 +689,23 @@ object "Nested Lock Loop" {
     // target `self` rather than the foreign peer object!
     let r2_peer = compile_v2_source(
         "r2_peer.antics",
-        r#"
-object "R2 Peer" {
-    guid: 0x7F42_0011;
-    state val: i16 = 37;
-    state sentinel: i16 = 0;
+        r#"struct R2Peer {
+    val: i16,
+    sentinel: i16,
+}
+
+impl Default for R2Peer {
+    fn default() -> Self {
+        Self {
+            val: 37,
+            sentinel: 0,
+        }
+    }
+}
+
+impl Object for R2Peer {
+    const NAME: &str = "R2 Peer";
+    const GUID: u32 = 0x7F42_0011;
 }
 "#,
         &cfg,
@@ -505,24 +713,37 @@ object "R2 Peer" {
     .expect("compile r2_peer");
     let r2_reader = compile_v2_source(
         "r2_reader.antics",
-        r#"
-fn read_peer(sim: Object) -> i16 {
+        r#"fn read_peer(sim: Object) -> i16 {
     return sim.attr[0];
 }
 
-object "R2 Default Reader" {
-    guid: 0x7F42_0012;
-    state peer: ObjectId = 0;
-    state result: i16 = 0;
+struct R2DefaultReader {
+    peer: ObjectId,
+    result: i16,
+}
 
+impl Default for R2DefaultReader {
+    fn default() -> Self {
+        Self {
+            peer: 0,
+            result: 0,
+        }
+    }
+}
+
+impl Object for R2DefaultReader {
+    const NAME: &str = "R2 Default Reader";
+    const GUID: u32 = 0x7F42_0012;
+}
+
+impl R2DefaultReader {
     fn sample(&self, value: i16 = read_peer(self.peer)) -> i16 {
         return value;
     }
 
-    interaction "Sample" {
-        run(&mut self, actor) {
-            self.result = self.sample();
-        }
+    #[interaction("Sample")]
+    fn sample_2(&mut self, actor: &mut Sim) {
+        self.result = self.sample();
     }
 }
 "#,

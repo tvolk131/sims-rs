@@ -284,7 +284,7 @@ mod dead_false {
         let src = |fields: &str, body: &str| {
             object(fields, body).replace(
                 "    #[bhav(id = 4200",
-                "    #[bhav(id = 4201, args = 6)] fn wide(&mut self, sim: Sim, a: i16) -> bool { true }\n    #[bhav(id = 4200",
+                "    #[bhav(id = 4201, args = 6)] fn wide(&mut self, sim: &mut Sim, a: i16) -> bool { true }\n    #[bhav(id = 4200",
             )
         };
         let wide = "        self.wide(sim, 1); temp[1] = 1;";

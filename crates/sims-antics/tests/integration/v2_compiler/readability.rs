@@ -6,44 +6,141 @@ use super::*;
 // PR D: readability, zero-`raw` builtins, and proof-friendly lowering
 // ---------------------------------------------------------------------------
 
-const READABILITY_LIVE_V2: &str = r#"
-const BASE = 3;
+const READABILITY_LIVE_V2: &str = r#"const BASE = 3;
 
-bitflags Marks {
+#[bitflags]
+enum Marks {
     Low = 1,
     High = 14,
 }
 
-object "Counting Frame" {
-    guid: 0x7F40_0001;
+struct CountingFrame {
+    fwd: i16,
+    rev: i16,
+    incl: i16,
+    dyn_sum: i16,
+    banded: i16,
+    looped: i16,
+    uninit: i16,
+    tail: i16,
+    is_me: i16,
+    not_other: i16,
+    age: i16,
+    persons: i16,
+    objs: i16,
+    flagged: i16,
+    rnd: i16,
+    hand_empty: i16,
+    limit: i16,
+    seen_self: i16,
+}
+
+impl Default for CountingFrame {
+    fn default() -> Self {
+        Self {
+            fwd: 0,
+            rev: 0,
+            incl: 0,
+            dyn_sum: 0,
+            banded: 0,
+            looped: 0,
+            uninit: 0,
+            tail: 0,
+            is_me: 0,
+            not_other: 0,
+            age: 0,
+            persons: 0,
+            objs: 0,
+            flagged: 0,
+            rnd: 0,
+            hand_empty: 0,
+            limit: 4,
+            seen_self: 0,
+        }
+    }
+}
+
+impl Object for CountingFrame {
+    const NAME: &str = "Counting Frame";
+    const GUID: u32 = 0x7F40_0001;
+
+    fn init(&mut self, lot: &Lot) {
+        for i in 0..5 {
+            self.fwd += i;
+        }
+        for i in (0..5).rev() {
+            self.rev = self.rev * 2 + i;
+        }
+        for i in 1..=STEP {
+            self.incl += i;
+        }
+        let n = self.limit;
+        for i in BASE..n {
+            self.dyn_sum += i;
+        }
+        let a = band(-3);
+        let b = band(0);
+        let c = band(15);
+        let d = band(20);
+        self.banded = a * 1000 + b * 100 + c * 10 + d;
+        let k = 0;
+        loop {
+            k += 1;
+            if k == 7 {
+                break;
+            }
+        }
+        self.looped = k;
+        let u: i16;
+        u = 9;
+        self.uninit = u;
+        if above(self.limit, 3) {
+            self.tail = 1;
+        }
+        if self.is_type(0x7F40_0001) {
+            self.is_me = 1;
+        }
+        if !self.is_type(OTHER_KIND) {
+            self.not_other = 1;
+        }
+        for p in lot.sims() {
+            self.persons += 1;
+        }
+        for o in lot.objects() {
+            self.objs += 1;
+        }
+        self.flags.set(Marks::High);
+        if self.flags.contains(Marks::High) {
+            self.flagged = 1;
+        }
+        self.flags.clear(Marks::High);
+        if self.flags.contains(Marks::High) {
+            self.flagged = 2;
+        }
+        self.rnd = 5;
+        random(&mut self.rnd, 1);
+    }
+}
+
+impl CountingFrame {
     const STEP = 2;
     const OTHER_KIND = 0x7F40_0999;
-    state fwd: i16;
-    state rev: i16;
-    state incl: i16;
-    state dyn_sum: i16;
-    state banded: i16;
-    state looped: i16;
-    state uninit: i16;
-    state tail: i16;
-    state is_me: i16;
-    state not_other: i16;
-    state age: i16;
-    state persons: i16;
-    state objs: i16;
-    state flagged: i16;
-    state rnd: i16;
-    state hand_empty: i16;
-    state limit: i16 = 4;
-    state seen_self: i16;
 
     fn band(x: i16) -> i16 {
         let r = 0;
         match x {
-            -5..0 => { r = 1; }
-            0..=9 => { r = 2; }
-            10..20 => { r = 3; }
-            _ => { r = 4; }
+            -5..0 => {
+                r = 1;
+            }
+            0..=9 => {
+                r = 2;
+            }
+            10..20 => {
+                r = 3;
+            }
+            _ => {
+                r = 4;
+            }
         }
         return r;
     }
@@ -53,67 +150,8 @@ object "Counting Frame" {
         return d > 0;
     }
 
-    impl Object {
-        fn init(&mut self) {
-            for i in 0..5 {
-                self.fwd += i;
-            }
-            for i in (0..5).rev() {
-                self.rev = self.rev * 2 + i;
-            }
-            for i in 1..=STEP {
-                self.incl += i;
-            }
-            let n = self.limit;
-            for i in BASE..n {
-                self.dyn_sum += i;
-            }
-            let a = band(-3);
-            let b = band(0);
-            let c = band(15);
-            let d = band(20);
-            self.banded = a * 1000 + b * 100 + c * 10 + d;
-            let k = 0;
-            loop {
-                k += 1;
-                if k == 7 {
-                    break;
-                }
-            }
-            self.looped = k;
-            let u: i16;
-            u = 9;
-            self.uninit = u;
-            if above(self.limit, 3) {
-                self.tail = 1;
-            }
-            if self.is_type(0x7F40_0001) {
-                self.is_me = 1;
-            }
-            if !self.is_type(OTHER_KIND) {
-                self.not_other = 1;
-            }
-            for p in lot.sims() {
-                self.persons += 1;
-            }
-            for o in lot.objects() {
-                self.objs += 1;
-            }
-            self.flags.set(Marks::High);
-            if self.flags.contains(Marks::High) {
-                self.flagged = 1;
-            }
-            self.flags.clear(Marks::High);
-            if self.flags.contains(Marks::High) {
-                self.flagged = 2;
-            }
-            self.rnd = 5;
-            random(&mut self.rnd, 1);
-        }
-    }
-
     #[bhav(id = 4300, label = "Probe")]
-    fn probe(&mut self, sim: Sim) {
+    fn probe(&mut self, sim: &mut Sim) {
         self.age = sim.age;
         if sim.person[58] == 25 {
             self.age += 100;
@@ -218,18 +256,41 @@ fn readability_loops_ranges_consts_fields_and_builtins_run_live() {
     );
 }
 
-const READABILITY_SHAPE_V2: &str = r#"
-enum Mode {
+const READABILITY_SHAPE_V2: &str = r#"enum Mode {
     Quiet = 0,
     Loud = 1,
 }
 
-object "Shape Probe" {
-    guid: 0x7F40_0010;
+struct ShapeProbe {
+    n: i16,
+    got: i16,
+}
+
+impl Default for ShapeProbe {
+    fn default() -> Self {
+        Self {
+            n: 0,
+            got: 0,
+        }
+    }
+}
+
+impl Object for ShapeProbe {
+    const NAME: &str = "Shape Probe";
+    const GUID: u32 = 0x7F40_0010;
+
+    fn init(&mut self) {
+        self.helper();
+        if !self.helper() {
+            self.n = 9;
+        }
+        self.framed(4);
+    }
+}
+
+impl ShapeProbe {
     const KIND = 0x7F40_0011;
     const TABLE = 301;
-    state n: i16;
-    state got: i16;
 
     fn pick(&mut self, mode: Mode) {
         if mode == Mode::Loud {
@@ -243,17 +304,19 @@ object "Shape Probe" {
     fn pinned(&mut self) -> bool {
         return true;
     }
+
     #[bhav(label = "Helper")]
     fn helper(&mut self) -> bool {
         return true;
     }
+
     #[bhav(label = "Framed", args = 3, locals = 2, format = 0x8002, revision = 5)]
     fn framed(&mut self, a: i16) {
         self.n = a;
     }
 
     #[bhav(id = 4200, label = "Builtins")]
-    fn builtins(&mut self, sim: Sim) -> bool {
+    fn builtins(&mut self, sim: &mut Sim, lot: &mut Lot, world: &World, advert: &mut Advert) -> bool {
         let icon: i16 = 0;
         let ev: i16;
         PushInteraction::new(2, 1).priority(50).flags(4).icon(icon).run();
@@ -271,9 +334,9 @@ object "Shape Probe" {
             return false;
         }
         Anim::new(7).flags(0x10).events(1).play();
-        Anim::new(8).events(2).play_events(|event| {
+        for event in Anim::new(8).events(2).event_param() {
             self.got = event;
-        });
+        }
         Anim::new(9).events(1).play_events(&mut ev, |e| {
             if e == 3 {
                 break;
@@ -299,39 +362,31 @@ object "Shape Probe" {
         sim.person[40] = 3;
         refresh(sim, 0);
         random(&mut self.n, global[3]);
-            return true;
-}
+        return true;
+    }
 
     #[bhav(id = 4204, label = "Spawn Stack")]
-    fn spawn_stack(&mut self, sim: Sim) {
+    fn spawn_stack(&mut self, sim: &mut Sim, lot: &mut Lot) {
         if CreateObject::new(KIND).at(0).spawn_into_stack() {
             self.n = 5;
         }
         CreateObject::new(KIND).at(0).spawn_into_stack();
     }
 
-    impl Object {
-        fn init(&mut self) {
-            self.helper();
-            if !self.helper() {
-                self.n = 9;
-            }
-            self.framed(4);
-        }
-    }
-
     #[bhav(id = 4201, label = "Raw Safe")]
-    fn raw_safe(&mut self, sim: Sim) {
+    fn raw_safe(&mut self, sim: &mut Sim) {
         raw { my.attr[0] := 1; call 256(temps); }
         self.n = 1;
     }
+
     #[bhav(id = 4202, label = "Raw Clobber")]
-    fn raw_clobber(&mut self, sim: Sim) {
+    fn raw_clobber(&mut self, sim: &mut Sim, lot: &Lot) {
         raw { set_to_next(all); }
         self.n = 1;
     }
+
     #[bhav(id = 4203, label = "Manual Stack")]
-    fn manual_stack(&mut self, sim: Sim) {
+    fn manual_stack(&mut self, sim: &mut Sim) {
         let keep = stack_obj;
         stack_obj = sim;
         stack_obj = keep;
@@ -409,22 +464,36 @@ fn readability_builtins_animate_frame_and_raw_lower_exactly() {
 
     // Existing helpers and trees keep their names: a user `fn drop` / `tree grab` wins over
     // the new builtins of the same name.
-    let src = r#"
-object "Shadow" {
-    guid: 0x7F40_0012;
-    state n: i16;
+    let src = r#"struct Shadow {
+    n: i16,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for Shadow {
+    const NAME: &str = "Shadow";
+    const GUID: u32 = 0x7F40_0012;
+
+    fn init(&mut self) {
+        self.drop(3);
+        self.grab();
+    }
+}
+
+impl Shadow {
     fn drop(&mut self, x: i16) {
         self.n = x;
     }
+
     #[bhav(label = "Grab")]
     fn grab(&mut self) -> bool {
         return true;
-    }
-    impl Object {
-        fn init(&mut self) {
-            self.drop(3);
-            self.grab();
-        }
     }
 }
 "#;
@@ -448,7 +517,9 @@ fn readability_negative_diagnostics() {
         );
     };
     let obj = |members: &str| {
-        format!("object \"Neg\" {{\n    guid: 0x7F40_0020;\n    state n: i16;\n{members}\n}}\n")
+        format!(
+            "struct Neg {{\n    n: i16,\n}}\n\nimpl Default for Neg {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F40_0020;\n}}\n\nimpl Neg {{\n{members}\n}}\n"
+        )
     };
     let init = |body: &str| {
         obj(&format!(
@@ -457,7 +528,7 @@ fn readability_negative_diagnostics() {
     };
     let sim_tree = |body: &str| {
         obj(&format!(
-            "    #[bhav] fn t(&mut self, sim: Sim) {{\n{body}\n    }}"
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
         ))
     };
 
@@ -572,7 +643,7 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "event_readonly.antics",
-        &sim_tree("Anim::new(1).events(1).play_events(|e| { e = 2; });"),
+        &sim_tree("for e in Anim::new(1).events(1).event_param() { e = 2; }"),
         "the animation event 'e' is read-only",
     );
     expect_err(
@@ -603,7 +674,7 @@ fn readability_negative_diagnostics() {
     expect_err(
         "builtin_guid_const.antics",
         &obj(
-            "    const KIND = 0x7F40_0021;\n    #[bhav] fn t(&mut self, sim: Sim) { action_label(KIND, 1); }",
+            "    const KIND = 0x7F40_0021;\n\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        action_label(KIND, 1);\n    }",
         ),
         "const 'KIND' (0x7f400021) does not fit in i16",
     );

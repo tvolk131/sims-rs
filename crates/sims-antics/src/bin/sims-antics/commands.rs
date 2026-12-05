@@ -18,6 +18,82 @@ pub(super) fn cmd_expand(args: &[OsString]) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `sims-antics migrate [--dry-run] <pack-dir|file.antics...>`: the forms v3.0 retired in
+/// their v3.0 spelling, kept only where the build is byte-identical.
+pub(super) fn cmd_migrate(args: &[OsString]) -> Result<(), CliError> {
+    let mut dry_run = false;
+    let mut text = false;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for arg in &args[1..] {
+        match arg.to_str() {
+            Some("--dry-run") => dry_run = true,
+            Some("--text") => text = true,
+            Some("-h" | "--help") => {
+                print_usage();
+                return Ok(());
+            }
+            Some(other) if other.starts_with('-') => {
+                return Err(format!("unknown flag '{other}'").into());
+            }
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    if text {
+        // The textual migration of stdin (a fixture or a fragment of a file), unchecked.
+        let mut source = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut source)
+            .map_err(|e| format!("failed to read stdin: {e}"))?;
+        let out = sims_antics::v2::cutover::migrate_text(&source).map_err(|e| e.to_string())?;
+        let mut w = OutWriter::stdout();
+        w.write_str(&out)?;
+        w.flush()?;
+        return Ok(());
+    }
+    if paths.is_empty() {
+        return Err("migrate requires at least one <pack-dir|file.antics>"
+            .to_owned()
+            .into());
+    }
+    let mut out = OutWriter::stdout();
+    let mut changed = 0usize;
+    for path in &paths {
+        let shown = sanitize_path_display(path);
+        if path.is_dir() {
+            if !path.join("pack.toml").is_file() {
+                return Err(format!(
+                    "{shown}: a directory to migrate is a pack (it has no pack.toml)"
+                )
+                .into());
+            }
+            let files = sims_antics::v2::cutover::migrate_dir(path, dry_run)
+                .map_err(|e| format!("{shown}: {e}"))?;
+            for f in files.iter().filter(|f| f.changed) {
+                changed += 1;
+                out.writeln_str(&sanitize_path_display(&f.path))?;
+            }
+            continue;
+        }
+        let source =
+            std::fs::read_to_string(path).map_err(|e| format!("failed to read {shown}: {e}"))?;
+        let name = path
+            .file_name()
+            .map_or_else(|| shown.clone(), |n| n.to_string_lossy().into_owned());
+        if let Some(after) = sims_antics::v2::cutover::migrate_file(&name, &source)
+            .map_err(|e| format!("{shown}: {e}"))?
+        {
+            changed += 1;
+            out.writeln_str(&shown)?;
+            if !dry_run {
+                std::fs::write(path, after).map_err(|e| format!("failed to write {shown}: {e}"))?;
+            }
+        }
+    }
+    if dry_run && changed > 0 {
+        return Err(CliError::Exit(1));
+    }
+    Ok(())
+}
+
 pub(super) fn cmd_fmt(args: &[OsString]) -> Result<(), CliError> {
     let mut check = false;
     let mut to_stdout = false;
@@ -189,15 +265,17 @@ pub(super) fn cmd_test(args: &[OsString]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `sims-antics lint [--fix [--dry-run] [--cursor-handles] [--v3]] [--deny-warnings] [--deny-raw-registers] [--json] <path...>`:
-/// `.antics` v2 lints. `--deny-raw-registers` makes the purity findings (a raw register,
-/// frame word or index named outside `unsafe { }` / `raw { }`) errors: the quarantine
-/// check v3.0 Stage 3 makes the default. `--cursor-handles` also writes the cursor's reads
+/// `sims-antics lint [--fix [--dry-run] [--cursor-handles] [--v3]] [--deny-warnings] [--allow-raw-registers] [--json] <path...>`:
+/// `.antics` lints. The purity findings (a raw register, frame word or index named outside
+/// `unsafe { }` / `raw { }`) are errors, the quarantine check v3.0 makes the default;
+/// `--allow-raw-registers` reports them as warnings (`--deny-raw-registers`, the default
+/// since v3.0, is still accepted). `--cursor-handles` also writes the cursor's reads
 /// with handles after the other fixes (`cursor_handle`, as the behavioral lift does), each
 /// kept where the files build the same bytes. `--v3` then writes each file's v2 items in
 /// their v3.0 form (`v3_items`: `struct` + `impl Object for`, `trait`, `#[bitflags] enum`,
 /// `#[interaction]` methods, SCREAMING_SNAKE consts), kept where the file builds the same
-/// bytes.
+/// bytes: it reads the items v3.0 retired, so the whole run parses them, as
+/// `sims-antics migrate` does.
 pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     use sims_antics::v2::lint::{
         LintInput, Severity, V3_ITEMS, diagnostics_to_json, fix_v2_cursor_handles, fix_v2_inputs,
@@ -206,7 +284,7 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     let mut deny_warnings = false;
     let mut cursor_handles = false;
     let mut v3 = false;
-    let mut deny_raw_registers = false;
+    let mut deny_raw_registers = true;
     let mut json = false;
     let mut fix = false;
     let mut dry_run = false;
@@ -221,6 +299,10 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
                 }
                 "--deny-raw-registers" => {
                     deny_raw_registers = true;
+                    continue;
+                }
+                "--allow-raw-registers" => {
+                    deny_raw_registers = false;
                     continue;
                 }
                 "--json" => {
@@ -312,6 +394,8 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
         snapshots.push((snap_id, snap_len, snap_mtime));
     }
     let mut dry_run_would_modify = 0usize;
+    // `--v3` reads the v2 items v3.0 retired: a migration, as `sims-antics migrate` is.
+    let _legacy = v3.then(sims_antics::v2::legacy_syntax_scope);
     let diagnostics = if fix {
         let (mut outcomes, mut post_diags) = fix_v2_inputs(&inputs).map_err(|e| e.to_string())?;
         type Extra = fn(

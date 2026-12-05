@@ -17,13 +17,13 @@ use std::process::Command;
 
 fn wrap_obj(uses: &str, body: &str) -> String {
     format!(
-        "{uses}object \"Fable Fix Probe\" {{\n    guid: 0x7E00_0201;\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n{body}\n    }}\n}}\n"
+        "{uses}#[derive(Default)]\nstruct FableFixProbe {{}}\n\nimpl Object for FableFixProbe {{\n    const NAME: &str = \"Fable Fix Probe\";\n    const GUID: u32 = 0x7E00_0201;\n}}\n\nimpl FableFixProbe {{\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n{body}\n    }}\n}}\n"
     )
 }
 
 fn wrap_bool_obj(uses: &str, body: &str) -> String {
     format!(
-        "{uses}object \"Fable Fix Probe\" {{\n    guid: 0x7E00_0201;\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self) -> bool {{\n{body}\n    }}\n}}\n"
+        "{uses}#[derive(Default)]\nstruct FableFixProbe {{}}\n\nimpl Object for FableFixProbe {{\n    const NAME: &str = \"Fable Fix Probe\";\n    const GUID: u32 = 0x7E00_0201;\n}}\n\nimpl FableFixProbe {{\n    #[bhav(id = 4300)]\n    fn probe(&mut self) -> bool {{\n{body}\n    }}\n}}\n"
     )
 }
 
@@ -231,20 +231,19 @@ fn apply_fix_plan_deduplicates_imports_and_preserves_directives() {
     };
 
     // Already imported via braced group: no duplicate added.
-    let braced = "use std::flags::{Expansions, ObjectFlags};\n\nobject \"Fable\" {\n    guid: 0x7E00_0202;\n}\n";
+    let braced = "use std::flags::{Expansions, ObjectFlags};\n\n#[derive(Default)]\nstruct Fable {}\n\nimpl Object for Fable {\n    const NAME: &str = \"Fable\";\n    const GUID: u32 = 0x7E00_0202;\n}\n";
     let p = apply_fix_plan_raw(braced, &[&need_obj_flags]).unwrap();
     assert_eq!(p.imports_added, 0);
     assert_eq!(p.source, braced);
 
     // Already imported via wildcard: no duplicate added.
-    let glob = "use std::flags::*;\n\nobject \"Fable\" {\n    guid: 0x7E00_0202;\n}\n";
+    let glob = "use std::flags::*;\n\n#[derive(Default)]\nstruct Fable {}\n\nimpl Object for Fable {\n    const NAME: &str = \"Fable\";\n    const GUID: u32 = 0x7E00_0202;\n}\n";
     let p = apply_fix_plan_raw(glob, &[&need_obj_flags]).unwrap();
     assert_eq!(p.imports_added, 0);
     assert_eq!(p.source, glob);
 
     // Aliased import does NOT bring `ObjectFlags` into scope under that name: added.
-    let aliased =
-        "use std::flags::ObjectFlags as OF;\n\nobject \"Fable\" {\n    guid: 0x7E00_0202;\n}\n";
+    let aliased = "use std::flags::ObjectFlags as OF;\n\n#[derive(Default)]\nstruct Fable {}\n\nimpl Object for Fable {\n    const NAME: &str = \"Fable\";\n    const GUID: u32 = 0x7E00_0202;\n}\n";
     let p = apply_fix_plan_raw(aliased, &[&need_obj_flags]).unwrap();
     assert_eq!(p.imports_added, 1);
     assert!(p.source.contains("use std::flags::ObjectFlags;"));
@@ -261,8 +260,7 @@ fn apply_fix_plan_deduplicates_imports_and_preserves_directives() {
     );
 
     // File-level `//! antics-lint: allow(...)` stays above inserted `use`.
-    let with_file_allow =
-        "//! antics-lint: allow(unused_decl)\nobject \"Fable\" {\n    guid: 0x7E00_0202;\n}\n";
+    let with_file_allow = "//! antics-lint: allow(unused_decl)\n#[derive(Default)]\nstruct Fable {}\n\nimpl Object for Fable {\n    const NAME: &str = \"Fable\";\n    const GUID: u32 = 0x7E00_0202;\n}\n";
     let p = apply_fix_plan_raw(with_file_allow, &[&need_obj_flags]).unwrap();
     assert!(
         p.source
@@ -272,7 +270,7 @@ fn apply_fix_plan_deduplicates_imports_and_preserves_directives() {
     );
 
     // Zero edits + zero imports never reformats the file.
-    let unformatted = "object \"Fable\" { guid: 0x7E00_0202; }\n";
+    let unformatted = "#[derive(Default)]\nstruct Fable {}\n\nimpl Object for Fable {\n    const NAME: &str = \"Fable\";\n    const GUID: u32 = 0x7E00_0202;\n}\n";
     let unchanged = apply_fix_plan(unformatted, &[]).unwrap();
     assert_eq!(unchanged.source, unformatted);
 }
@@ -489,9 +487,15 @@ fn multi_pass_cascading_fixes_converge_with_imports_and_byte_parity() {
     // prefer_question_mark + prefer_if_let + manual_raw_has_builtin in one object.
     let src = r#"use std::globals::*;
 
-object "Fable Cascade" {
-    guid: 0x7E00_0205;
+#[derive(Default)]
+struct FableCascade {}
 
+impl Object for FableCascade {
+    const NAME: &str = "Fable Cascade";
+    const GUID: u32 = 0x7E00_0205;
+}
+
+impl FableCascade {
     #[bhav(id = 4300, args = 0, locals = 0, format = 0x8002)]
     fn cascade(&mut self) {
         if self.data[8].has_bit(3) {
@@ -808,7 +812,7 @@ fn fix_v2_inputs_rejects_duplicate_names_and_cli_deduplicates_duplicate_paths() 
     assert!(fix_v2_inputs(&dup).is_err());
 
     // CRLF blank lines after file header comments preserve the header and insert cleanly.
-    let crlf = "// Header comment\r\n\r\nobject \"Fable\" {\r\n    guid: 0x7E00_0209;\r\n}\r\n";
+    let crlf = "// Header comment\n\n#[derive(Default)]\nstruct Fable {}\n\nimpl Object for Fable {\n    const NAME: &str = \"Fable\";\n    const GUID: u32 = 0x7E00_0209;\n}\n";
     let imp = LintFix {
         edits: Vec::new(),
         imports: vec!["use std::flags::ObjectFlags;".to_owned()],
@@ -849,13 +853,28 @@ fn two_layout_pinning_raw_blocks_preserve_exact_iff_bytes_and_add_keep_layout() 
     // still pins the tree's layout), while replacing both without `keep_layout` changes bytes.
     // The byte-preserving autofix phase must bisect in pass 1, let pass 2 discover the
     // `keep_layout` pin for the remaining block, and preserve 100% identical compiled IFF bytes.
-    let src = r#"object "Fable Layout Pin" {
-    guid: 0x7E00_0210;
-    state n: i16 = 0;
-    state m: i16 = 0;
+    let src = r#"struct FableLayoutPin {
+    n: i16,
+    m: i16,
+}
 
+impl Default for FableLayoutPin {
+    fn default() -> Self {
+        Self {
+            n: 0,
+            m: 0,
+        }
+    }
+}
+
+impl Object for FableLayoutPin {
+    const NAME: &str = "Fable Layout Pin";
+    const GUID: u32 = 0x7E00_0210;
+}
+
+impl FableLayoutPin {
     #[bhav(id = 4300)]
-    fn probe(&mut self) {
+    fn probe(&mut self, lot: &mut Lot) {
         let a = self.n;
         let b = a + 1;
         self.m = b;

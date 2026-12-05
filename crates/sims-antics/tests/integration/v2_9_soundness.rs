@@ -20,7 +20,9 @@ fn tree_air(src: &str, id: u16) -> String {
 
 /// A synthetic object with `items` as members.
 fn object(items: &str) -> String {
-    format!("object \"V2.9 Probe\" {{\n    guid: 0x7F40_0901;\n    state n: i16;\n{items}\n}}\n")
+    format!(
+        "struct V29Probe {{\n    n: i16,\n}}\n\nimpl Default for V29Probe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29Probe {{\n    const NAME: &str = \"V2.9 Probe\";\n    const GUID: u32 = 0x7F40_0901;\n}}\n\nimpl V29Probe {{\n{items}\n}}\n"
+    )
 }
 
 /// A scratch directory for this process under the build's temp folder.
@@ -77,7 +79,7 @@ mod stack_cell_borrows {
     #[test]
     fn a_sim_trees_self_cell_keeps_its_object() {
         let src = object(&format!(
-            "{SET_AFTER_MOVE}    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) {{ set(&mut self.n, other); }}"
+            "{SET_AFTER_MOVE}    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {{\n        set(&mut self.n, other);\n    }}"
         ));
         let t = tree_air(&src, 4200);
         assert!(t.contains("let __ref_obj_p_0 = stack_obj;"), "{t}");
@@ -92,7 +94,7 @@ mod stack_cell_borrows {
     #[test]
     fn a_later_argument_that_moves_the_cursor() {
         let src = object(
-            "    fn change(other: ObjectId) -> i16 { stack_obj = other; return 99; }\n    fn set(p: &mut i16, val: i16) { *p = val; }\n    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { set(&mut stack_obj.person[3], change(other)); }",
+            "    fn change(other: ObjectId) -> i16 {\n        stack_obj = other;\n        return 99;\n    }\n\n    fn set(p: &mut i16, val: i16) {\n        *p = val;\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        set(&mut stack_obj.person[3], change(other));\n    }",
         );
         let t = tree_air(&src, 4200);
         let snap = t.find("let __ref_obj_p_0 = stack_obj;").expect(&t);
@@ -144,7 +146,7 @@ mod stack_cell_borrows {
                 "    fn change() -> ObjectId { stack_obj = 0; return 1; }\n    fn set(p: &mut i16, o: ObjectId = change()) { *p = 99; }\n    #[bhav(id = 4200)] fn t(&mut self) { set(&mut stack_obj.person[3]); }",
             ),
             object(
-                "    fn add(p: &mut i16, o: ObjectId) { *p += o.attr[1]; }\n    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { add(&mut self.n, other); }",
+                "    fn add(p: &mut i16, o: ObjectId) {\n        *p += o.attr[1];\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        add(&mut self.n, other);\n    }",
             ),
         ] {
             let t = tree_air(&src, 4200);
@@ -159,7 +161,7 @@ mod stack_cell_borrows {
         for (src, want) in [
             (
                 object(
-                    "    fn set(p: &mut i16, v: i16) { while *p < v { *p += 1; } }\n    #[bhav(id = 4200)] fn t(&mut self, actor: Sim) { set(&mut self.n, actor.attr[1]); }",
+                    "    fn set(p: &mut i16, v: i16) {\n        while *p < v {\n            *p += 1;\n        }\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim) {\n        set(&mut self.n, actor.attr[1]);\n    }",
                 ),
                 "while stack.attr[0] < __arg_v_0 {\n        stack.attr[0] += 1;",
             ),
@@ -182,7 +184,7 @@ mod stack_cell_borrows {
     fn a_snapshot_borrow_of_a_locked_cell_is_re_entrant() {
         expect_err(
             &object(
-                "    state busy: bool;\n    fn work(b: &mut bool, other: ObjectId) { stack_obj = other; with lock(*b) { temp[0] = 1; } }\n    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { with lock(self.busy) { work(&mut self.busy, other); temp[1] = 2; } }",
+                "    state busy: bool;\n    fn work(b: &mut bool, other: ObjectId) { stack_obj = other; with lock(*b) { temp[0] = 1; } }\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) { with lock(self.busy) { work(&mut self.busy, other); temp[1] = 2; } }",
             ),
             "re-entrant 'with lock(...)'",
         );
@@ -260,7 +262,7 @@ mod bcon_named_handles {
     #[test]
     fn a_handle_named_like_a_table_is_a_cursor_move() {
         let src = object(&format!(
-            "{TABLE}    #[bhav(id = 4200)] fn by_param(&mut self, actor: Sim, tuning: ObjectId) {{ self.n = tuning.person[3]; self.n = 2; }}\n    #[bhav(id = 4201)] fn by_let(&mut self, actor: Sim, other: ObjectId) {{ let tuning = other; self.n = tuning.person[3]; self.n = 2; }}\n    #[bhav(id = 4202)] fn type_attr(&mut self, actor: Sim, tuning: ObjectId) {{ self.n = tuning.type_attr[0]; self.n = 2; }}"
+            "{TABLE}    #[bhav(id = 4200)] fn by_param(&mut self, actor: &mut Sim, tuning: ObjectId) {{\n        self.n = tuning.person[3];\n        self.n = 2;\n    }}\n\n    #[bhav(id = 4201)] fn by_let(&mut self, actor: &mut Sim, other: ObjectId) {{\n        let tuning = other;\n        self.n = tuning.person[3];\n        self.n = 2;\n    }}\n\n    #[bhav(id = 4202)] fn type_attr(&mut self, actor: &mut Sim, tuning: ObjectId) {{\n        self.n = tuning.type_attr[0];\n        self.n = 2;\n    }}"
         ));
         for id in [4200, 4201, 4202] {
             let t = tree_air(&src, id);
@@ -276,7 +278,7 @@ mod bcon_named_handles {
     #[test]
     fn a_table_entry_is_still_a_constant() {
         let src = object(&format!(
-            "{TABLE}    #[bhav(id = 4200)] fn plain(&mut self, actor: Sim) {{ self.n = tuning.x; self.n = 2; }}"
+            "{TABLE}    #[bhav(id = 4200)] fn plain(&mut self, actor: &mut Sim) {{\n        self.n = tuning.x;\n        self.n = 2;\n    }}"
         ));
         let t = tree_air(&src, 4200);
         assert!(!t.contains("__self_obj"), "{t}");
@@ -289,7 +291,7 @@ mod temps_aliases {
 
     fn aliased(prelude: &str, typed: &str) -> String {
         format!(
-            "{prelude}object \"V2.9 Alias\" {{\n    guid: 0x7F40_0902;\n    extern mod e {{\n        #[id(300)] fn typed(x: {typed}) -> bool;\n        #[id(300)] fn alias(x: i16) -> bool;\n    }}\n    #[bhav(id = 4200)] fn go(&mut self) {{ temp[0] = 2; e::alias(temps)?; }}\n}}\n"
+            "{prelude}#[derive(Default)]\nstruct V29Alias {{}}\n\nimpl Object for V29Alias {{\n    const NAME: &str = \"V2.9 Alias\";\n    const GUID: u32 = 0x7F40_0902;\n}}\n\nimpl V29Alias {{\n    extern mod e {{\n        #[id(300)] fn typed(x: {typed}) -> bool;\n        #[id(300)] fn alias(x: i16) -> bool;\n    }}\n\n    #[bhav(id = 4200)] fn go(&mut self) {{\n        temp[0] = 2;\n        e::alias(temps)?;\n    }}\n}}\n"
         )
     }
 
@@ -324,7 +326,7 @@ mod lint_budget {
     fn crowded(n: usize) -> String {
         let block = "        if self.halve(self.level) {\n            self.level += temp[2];\n            self.level += temp[2];\n        }\n";
         format!(
-            "object \"V2.9 Lint\" {{\n    guid: 0x7E00_0901;\n    price: 1;\n    #[slot(2)] state level: i16;\n    #[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {{\n        if x < 2 {{ return None; }}\n        Some(x / 2)\n    }}\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{}        temp[0] = self.data[51];\n    }}\n}}\n",
+            "#[derive(Default)]\nstruct V29Lint {{\n    _pad_0: [i16; 2],\n    level: i16,\n}}\n\nimpl Object for V29Lint {{\n    const NAME: &str = \"V2.9 Lint\";\n    const GUID: u32 = 0x7E00_0901;\n    const PRICE: u16 = 1;\n}}\n\nimpl V29Lint {{\n    #[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {{\n        if x < 2 {{\n            return None;\n        }}\n        Some(x / 2)\n    }}\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{}        temp[0] = self.data[51];\n    }}\n}}\n",
             block.repeat(n)
         )
     }

@@ -11,8 +11,7 @@ fn sol_r1_lowering_correctness_in_vm() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "r1_pack::mods".to_owned(),
-        r#"
-fn private_tag(out: &mut i16) {
+        r#"fn private_tag(out: &mut i16) {
     *out = 100;
 }
 
@@ -20,7 +19,7 @@ pub fn call_module_private(out: &mut i16) {
     private_tag(out);
 }
 
-pub fn nested_sleep_helper(sim: Sim, inner_lock: &mut bool, after_sleep: &mut i16) {
+pub fn nested_sleep_helper(sim: &mut Sim, inner_lock: &mut bool, after_sleep: &mut i16) {
     with lock(*inner_lock) {
         for _ in 0..2 {
             sleep(2);
@@ -60,24 +59,36 @@ pub template InitBase {
         .to_owned(),
     );
 
-    let target_src = r#"
-object "R1 Target" {
-    guid: 0x7F30_0002;
-    price: 10;
-    description: "Target object for foreign attr & functional header tests.";
-    sprite: Sprite::procedural("box", #888888, #AAAAAA, #444444);
-    state val: i16 = 5;
-    state remaining: i16 = 2;
+    let target_src = r#"struct R1Target {
+    val: i16,
+    remaining: i16,
+}
 
-    functional prep {
-        score: 50,
-        run(&mut self, sim) {
-            if self.remaining <= 0 {
-                return false;
-            }
-            self.remaining -= 1;
-            return true;
+impl Default for R1Target {
+    fn default() -> Self {
+        Self {
+            val: 5,
+            remaining: 2,
         }
+    }
+}
+
+impl Object for R1Target {
+    const NAME: &str = "R1 Target";
+    const GUID: u32 = 0x7F30_0002;
+    const PRICE: u16 = 10;
+    const DESCRIPTION: &str = "Target object for foreign attr & functional header tests.";
+    const SPRITE: Sprite = Sprite::procedural("box", #888888, #AAAAAA, #444444);
+}
+
+impl R1Target {
+    #[functional(prep, score = 50)]
+    fn prep(&mut self, sim: &mut Sim) {
+        if self.remaining <= 0 {
+            return false;
+        }
+        self.remaining -= 1;
+        return true;
     }
 }
 "#;
@@ -304,10 +315,16 @@ fn sol_r1_safety_validation_and_cli_regressions() {
     // P1-9: container slot rejected in route_to
     let err = compile_v2_source(
         "bad_slot.antics",
-        r#"
-object "Bad Slot" {
-    guid: 0x7F31_0001;
-    const surface: Slot = Slot {
+        r#"#[derive(Default)]
+struct BadSlot {}
+
+impl Object for BadSlot {
+    const NAME: &str = "Bad Slot";
+    const GUID: u32 = 0x7F31_0001;
+}
+
+impl BadSlot {
+    const SURFACE: Slot = Slot {
         kind: container,
         offset: [0.0, 0.0, 0.5],
         standing: false,
@@ -315,7 +332,12 @@ object "Bad Slot" {
         ground: false,
         facing: north,
     };
-    interaction "Go" { run(&mut self, sim) { route_to(surface); return true; } }
+
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        route_to(SURFACE);
+        return true;
+    }
 }
 "#,
         &empty_cfg,
@@ -326,10 +348,20 @@ object "Bad Slot" {
     // P2-2: bool assigned to ObjectId / i16 indexed as foreign object / foreign attr in with lock
     let err = compile_v2_source(
         "bad_oid.antics",
-        r#"
-object "Bad Oid" {
-    guid: 0x7F31_0002;
-    interaction "Go" { run(&mut self, sim) { let x: ObjectId = true; return true; } }
+        r#"#[derive(Default)]
+struct BadOid {}
+
+impl Object for BadOid {
+    const NAME: &str = "Bad Oid";
+    const GUID: u32 = 0x7F31_0002;
+}
+
+impl BadOid {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let x: ObjectId = true;
+        return true;
+    }
 }
 "#,
         &empty_cfg,
@@ -339,10 +371,21 @@ object "Bad Oid" {
 
     let err = compile_v2_source(
         "bad_idx.antics",
-        r#"
-object "Bad Idx" {
-    guid: 0x7F31_0003;
-    interaction "Go" { run(&mut self, sim) { let n: i16 = 5; n.attr[0] = 1; return true; } }
+        r#"#[derive(Default)]
+struct BadIdx {}
+
+impl Object for BadIdx {
+    const NAME: &str = "Bad Idx";
+    const GUID: u32 = 0x7F31_0003;
+}
+
+impl BadIdx {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        let n: i16 = 5;
+        n.attr[0] = 1;
+        return true;
+    }
 }
 "#,
         &empty_cfg,
@@ -352,15 +395,24 @@ object "Bad Idx" {
 
     let err = compile_v2_source(
         "bad_lock.antics",
-        r#"
-object "Bad Lock" {
-    guid: 0x7F31_0004;
-    interaction "Go" {
-        run(&mut self, sim) {
-            let Some(other) = find_best_object(prep) else { return false; };
-            with lock(other.attr[0]) { sleep(1); }
-            return true;
+        r#"#[derive(Default)]
+struct BadLock {}
+
+impl Object for BadLock {
+    const NAME: &str = "Bad Lock";
+    const GUID: u32 = 0x7F31_0004;
+}
+
+impl BadLock {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim, lot: &Lot) {
+        let Some(other) = find_best_object(prep) else {
+            return false;
+        };
+        with lock(other.attr[0]) {
+            sleep(1);
         }
+        return true;
     }
 }
 "#,
@@ -372,15 +424,25 @@ object "Bad Lock" {
     // P2-3: missing return in `-> bool` helper
     let err = compile_v2_source(
         "missing_ret.antics",
-        r#"
-fn maybe_ok(flag: bool) -> bool {
+        r#"fn maybe_ok(flag: bool) -> bool {
     if flag {
         return true;
     }
 }
-object "Missing Ret" {
-    guid: 0x7F31_0005;
-    interaction "Go" { run(&mut self, sim) { return maybe_ok(true); } }
+
+#[derive(Default)]
+struct MissingRet {}
+
+impl Object for MissingRet {
+    const NAME: &str = "Missing Ret";
+    const GUID: u32 = 0x7F31_0005;
+}
+
+impl MissingRet {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        return maybe_ok(true);
+    }
 }
 "#,
         &empty_cfg,
@@ -393,15 +455,25 @@ object "Missing Ret" {
     );
 
     // P2-4: `self.parts()` inside `init` uses `my.id` (not `stack_obj`)
-    let init_parts_src = r#"
-object "Init Parts" {
-    guid: 0x7F31_0006;
-    state x: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            for p in self.parts() {
-                p.attr[0] = 1;
-            }
+    let init_parts_src = r#"struct InitParts {
+    x: i16,
+}
+
+impl Default for InitParts {
+    fn default() -> Self {
+        Self {
+            x: 0,
+        }
+    }
+}
+
+impl Object for InitParts {
+    const NAME: &str = "Init Parts";
+    const GUID: u32 = 0x7F31_0006;
+
+    fn init(&mut self) {
+        for p in self.parts() {
+            p.attr[0] = 1;
         }
     }
 }
@@ -423,19 +495,32 @@ object "Init Parts" {
     // P2-5: re-entrant `with lock` rejected
     let err = compile_v2_source(
         "reentrant_lock.antics",
-        r#"
-object "Reentrant Lock" {
-    guid: 0x7F31_0007;
-    state occupied: bool = false;
-    interaction "Go" {
-        run(&mut self, sim) {
-            with lock(self.occupied) {
-                with lock(self.occupied) {
-                    sleep(1);
-                }
-            }
-            return true;
+        r#"struct ReentrantLock {
+    occupied: bool,
+}
+
+impl Default for ReentrantLock {
+    fn default() -> Self {
+        Self {
+            occupied: false,
         }
+    }
+}
+
+impl Object for ReentrantLock {
+    const NAME: &str = "Reentrant Lock";
+    const GUID: u32 = 0x7F31_0007;
+}
+
+impl ReentrantLock {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        with lock(self.occupied) {
+            with lock(self.occupied) {
+                sleep(1);
+            }
+        }
+        return true;
     }
 }
 "#,
@@ -447,17 +532,30 @@ object "Reentrant Lock" {
     // P2-6: `raw` control-flow escape under `with lock` and `raw` inside `defer` rejected
     let err = compile_v2_source(
         "raw_escape.antics",
-        r#"
-object "Raw Escape" {
-    guid: 0x7F31_0008;
-    state occupied: bool = false;
-    interaction "Go" {
-        run(&mut self, sim) {
-            with lock(self.occupied) {
-                raw { return true; }
-            }
-            return true;
+        r#"struct RawEscape {
+    occupied: bool,
+}
+
+impl Default for RawEscape {
+    fn default() -> Self {
+        Self {
+            occupied: false,
         }
+    }
+}
+
+impl Object for RawEscape {
+    const NAME: &str = "Raw Escape";
+    const GUID: u32 = 0x7F31_0008;
+}
+
+impl RawEscape {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        with lock(self.occupied) {
+            raw { return true; }
+        }
+        return true;
     }
 }
 "#,
@@ -468,16 +566,21 @@ object "Raw Escape" {
 
     let err = compile_v2_source(
         "raw_defer.antics",
-        r#"
-object "Raw Defer" {
-    guid: 0x7F31_0009;
-    interaction "Go" {
-        run(&mut self, sim) {
-            defer {
-                raw { my.attr[0] := 1; }
-            }
-            return true;
+        r#"#[derive(Default)]
+struct RawDefer {}
+
+impl Object for RawDefer {
+    const NAME: &str = "Raw Defer";
+    const GUID: u32 = 0x7F31_0009;
+}
+
+impl RawDefer {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        defer {
+            raw { my.attr[0] := 1; }
         }
+        return true;
     }
 }
 "#,
@@ -492,18 +595,28 @@ object "Raw Defer" {
     // P2-7: `raw` block with `#` and `/* } */` comments containing unmatched braces compiles cleanly!
     compile_v2_source(
         "raw_comments.antics",
-        r#"
-object "Raw Comments" {
-    guid: 0x7F31_000A;
-    state a: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            raw {
-                # comment with } brace
-                /* block comment with { and } */
-                my.attr[0] := 7;
-            }
+        r#"struct RawComments {
+    a: i16,
+}
+
+impl Default for RawComments {
+    fn default() -> Self {
+        Self {
+            a: 0,
+        }
     }
+}
+
+impl Object for RawComments {
+    const NAME: &str = "Raw Comments";
+    const GUID: u32 = 0x7F31_000A;
+
+    fn init(&mut self) {
+        raw {
+            # comment with } brace
+            /* block comment with { and } */
+            my.attr[0] := 7;
+        }
     }
 }
 "#,
@@ -513,7 +626,7 @@ object "Raw Comments" {
 
     // P2-8: deeply nested expression rejected cleanly without stack overflow
     let deep_parens = format!(
-        "object \"Deep\" {{ guid: 0x7F31_000B; interaction \"G\" {{ run(&mut self, sim) {{ let x = {}1{}; return true; }} }} }}",
+        "#[derive(Default)]\nstruct Deep {{}}\n\nimpl Object for Deep {{\n    const NAME: &str = \"Deep\";\n    const GUID: u32 = 0x7F31_000B;\n}}\n\nimpl Deep {{\n    #[interaction(\"G\")]\n    fn g(&mut self, sim: &mut Sim) {{\n        let x = {}1{};\n        return true;\n    }}\n}}\n",
         "(".repeat(320),
         ")".repeat(320)
     );
@@ -524,17 +637,36 @@ object "Raw Comments" {
     // P2-11: multi-graphic + multi-tile implicit DGRP IDs must not collide
     let multi_gfx_tile = compile_v2_source(
         "multi_gfx_tile.antics",
-        r#"
-object "Multi Gfx Tile" {
-    guid: 0x7F31_000C;
-    master_id: 1;
-    graphics: [
+        r#"#[derive(Default)]
+struct MultiGfxTile {}
+
+impl Object for MultiGfxTile {
+    const NAME: &str = "Multi Gfx Tile";
+    const GUID: u32 = 0x7F31_000C;
+    const MASTER_ID: u16 = 1;
+    const GRAPHICS: &[Sprite] = &[
         Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
         Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
     ];
-    tiles: [
-        tile { name: "Left", guid: 0x7F31_000D, objd_id: 129, offset: [0, 0], lead: true, interaction_group: -1, shape: "cot" },
-        tile { name: "Right", guid: 0x7F31_000E, objd_id: 130, offset: [1, 0], lead: false, interaction_group: 1, shape: "cot" },
+    const TILES: &[Tile] = &[
+        Tile {
+            name: "Left",
+            guid: 0x7F31_000D,
+            objd_id: 129,
+            offset: [0, 0],
+            lead: true,
+            interaction_group: -1,
+            shape: "cot"
+        },
+        Tile {
+            name: "Right",
+            guid: 0x7F31_000E,
+            objd_id: 130,
+            offset: [1, 0],
+            lead: false,
+            interaction_group: 1,
+            shape: "cot"
+        },
     ];
 }
 "#,
@@ -550,10 +682,16 @@ object "Multi Gfx Tile" {
     // P2-12: invalid sound WAV filename rejected
     let err = compile_v2_source(
         "bad_wav.antics",
-        r#"
-object "Bad Wav" {
-    guid: 0x7F31_000F;
-    const evil: Sound = Sound::preset("ui_click", "../escape");
+        r#"#[derive(Default)]
+struct BadWav {}
+
+impl Object for BadWav {
+    const NAME: &str = "Bad Wav";
+    const GUID: u32 = 0x7F31_000F;
+}
+
+impl BadWav {
+    const EVIL: Sound = Sound::preset("ui_click", "../escape");
 }
 "#,
         &empty_cfg,
@@ -564,7 +702,7 @@ object "Bad Wav" {
     // P3-1: control character inside string literal escapes cleanly for `.air`
     compile_v2_source(
         "ctrl_str.antics",
-        "object \"Ctrl\" {\n    guid: 0x7F31_0010;\n    #[strings(id = 300)]\n    const CTRL: &[&str] = &[\n        \"hi\x07there\",\n    ];\n}\n",
+        "#[derive(Default)]\nstruct Ctrl {}\n\nimpl Object for Ctrl {\n    const NAME: &str = \"Ctrl\";\n    const GUID: u32 = 0x7F31_0010;\n}\n\nimpl Ctrl {\n    #[strings(id = 300)]\n    const CTRL: &[&str] = &[\n        \"hithere\",\n    ];\n}\n",
         &empty_cfg,
     )
     .expect("control char in string must escape cleanly");
@@ -597,7 +735,7 @@ object "Bad Wav" {
     std::fs::create_dir_all(&bare_dir).expect("mkdir bare");
     std::fs::write(
         bare_dir.join("demo.antics"),
-        "object \"Bare Demo\" { guid: 0x7F31_0021; }\n",
+        "#[derive(Default)]\nstruct BareDemo {}\n\nimpl Object for BareDemo {\n    const NAME: &str = \"Bare Demo\";\n    const GUID: u32 = 0x7F31_0021;\n}\n",
     )
     .expect("write bare demo");
     let bare_out = Command::new(cli_bin())
@@ -640,7 +778,7 @@ object "Bad Wav" {
     .expect("write dep pack.toml");
     std::fs::write(
         dep_pack.join("objects/o.antics"),
-        "object \"O\" { guid: 0x7F31_0022; }\n",
+        "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n    const GUID: u32 = 0x7F31_0022;\n}\n",
     )
     .expect("write o.antics");
     let err = compile_v2_pack_dir(&dep_pack).expect_err("absolute dependency path must fail");
@@ -661,7 +799,7 @@ object "Bad Wav" {
         .expect("write sym pack.toml");
         std::fs::write(
             sym_pack.join("main.antics"),
-            "use sym_pack::link_mod::h::noop;\nobject \"S\" { guid: 0x7F31_0023; }\n",
+            "use sym_pack::link_mod::h::noop;\n#[derive(Default)]\nstruct S {}\n\nimpl Object for S {\n    const NAME: &str = \"S\";\n    const GUID: u32 = 0x7F31_0023;\n}\n",
         )
         .expect("write main.antics");
         let err = compile_v2_object_file(&sym_pack.join("main.antics"), Some(&sym_pack))

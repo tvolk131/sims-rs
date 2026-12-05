@@ -404,8 +404,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
 
 #[test]
 fn const_arg_helper_inlining_folds_immutable_constants_and_spills_mutated_params() {
-    let src = r#"
-fn set_flag(flag: &mut bool, enabled: bool) {
+    let src = r#"fn set_flag(flag: &mut bool, enabled: bool) {
     *flag = enabled;
 }
 
@@ -414,26 +413,45 @@ fn mutate_copy(val: i16, out: &mut i16) {
     *out = val;
 }
 
-object "Const Fold Probe" {
-    guid: 0x7F34_0001;
-    state power: bool = false;
-    state total: i16 = 0;
+struct ConstFoldProbe {
+    power: bool,
+    total: i16,
+}
 
-    interaction "Power On" {
-        guard(&self, sim) => !self.power,
-        run(&mut self, sim) {
-            set_flag(&mut self.power, true);
-            mutate_copy(10, &mut self.total);
-            return true;
+impl Default for ConstFoldProbe {
+    fn default() -> Self {
+        Self {
+            power: false,
+            total: 0,
         }
     }
+}
 
-    interaction "Power Off" {
-        guard(&self, sim) => self.power,
-        run(&mut self, sim) {
-            set_flag(&mut self.power, false);
-            return true;
-        }
+impl Object for ConstFoldProbe {
+    const NAME: &str = "Const Fold Probe";
+    const GUID: u32 = 0x7F34_0001;
+}
+
+impl ConstFoldProbe {
+    #[interaction("Power On", guard = Self::can_power_on)]
+    fn power_on(&mut self, sim: &mut Sim) {
+        set_flag(&mut self.power, true);
+        mutate_copy(10, &mut self.total);
+        return true;
+    }
+
+    fn can_power_on(&self, sim: &Sim) -> bool {
+        !self.power
+    }
+
+    #[interaction("Power Off", guard = Self::can_power_off)]
+    fn power_off(&mut self, sim: &mut Sim) {
+        set_flag(&mut self.power, false);
+        return true;
+    }
+
+    fn can_power_off(&self, sim: &Sim) -> bool {
+        self.power
     }
 }
 "#;
@@ -512,22 +530,36 @@ object "Self Shadow Probe" {
 
     // Sol R1 P2-1b: `param index: i16 = 0` shadowed by helper param `index: i16` in `self.attr[index]`!
     // Constant arg `1` must write `attr[1]`, NOT `attr[0]`, and a runtime local must be rejected!
-    let idx_shadow_ok = r#"
-object "Index Shadow Ok" {
-    guid: 0x7F34_0003;
+    let idx_shadow_ok = r#"struct IndexShadowOk {
+    a0: i16,
+    a1: i16,
+}
+
+impl Default for IndexShadowOk {
+    fn default() -> Self {
+        Self {
+            a0: 0,
+            a1: 0,
+        }
+    }
+}
+
+impl Object for IndexShadowOk {
+    const NAME: &str = "Index Shadow Ok";
+    const GUID: u32 = 0x7F34_0003;
+}
+
+impl IndexShadowOk {
     const index: i16 = 0;
-    state a0: i16 = 0;
-    state a1: i16 = 0;
 
     fn write_at(&mut self, index: i16, val: i16) {
         self.attr[index] = val;
     }
 
-    interaction "Write One" {
-        run(&mut self, sim) {
-            self.write_at(1, 42);
-            return true;
-        }
+    #[interaction("Write One")]
+    fn write_one(&mut self, sim: &mut Sim) {
+        self.write_at(1, 42);
+        return true;
     }
 }
 "#;
@@ -547,18 +579,31 @@ object "Index Shadow Ok" {
         "helper param `index = 1` must shadow `param index = 0` and write attr[1]"
     );
 
-    let idx_shadow_runtime_err = r#"
-object "Index Shadow Runtime" {
-    guid: 0x7F34_0004;
-    const index: i16 = 0;
-    state a0: i16 = 0;
+    let idx_shadow_runtime_err = r#"struct IndexShadowRuntime {
+    a0: i16,
+}
 
-    interaction "Bad Dynamic Index" {
-        run(&mut self, sim) {
-            let index = self.a0;
-            self.attr[index] = 9;
-            return true;
+impl Default for IndexShadowRuntime {
+    fn default() -> Self {
+        Self {
+            a0: 0,
         }
+    }
+}
+
+impl Object for IndexShadowRuntime {
+    const NAME: &str = "Index Shadow Runtime";
+    const GUID: u32 = 0x7F34_0004;
+}
+
+impl IndexShadowRuntime {
+    const index: i16 = 0;
+
+    #[interaction("Bad Dynamic Index")]
+    fn bad_dynamic_index(&mut self, sim: &mut Sim) {
+        let index = self.a0;
+        self.attr[index] = 9;
+        return true;
     }
 }
 "#;
@@ -573,21 +618,25 @@ object "Index Shadow Runtime" {
     assert!(err.message.contains("non-constant variable"), "{err}");
 
     // Sol R1 P2-2: Calling a helper with literal `false` must NOT suppress diagnostics in the untaken `if` branch!
-    let dead_branch_err_src = r#"
-fn maybe_call(enabled: bool) {
+    let dead_branch_err_src = r#"fn maybe_call(enabled: bool) {
     if enabled {
         missing_helper();
     }
 }
 
-object "Dead Branch Diagnostic" {
-    guid: 0x7F34_0005;
+#[derive(Default)]
+struct DeadBranchDiagnostic {}
 
-    interaction "Go" {
-        run(&mut self, sim) {
-            maybe_call(false);
-            return true;
-        }
+impl Object for DeadBranchDiagnostic {
+    const NAME: &str = "Dead Branch Diagnostic";
+    const GUID: u32 = 0x7F34_0005;
+}
+
+impl DeadBranchDiagnostic {
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim) {
+        maybe_call(false);
+        return true;
     }
 }
 "#;
@@ -603,24 +652,29 @@ object "Dead Branch Diagnostic" {
     );
 
     // Sol R2 P2-1: Helpers can forward constant bool args into built-in compile-time options (`inform:`, `change_icon:`).
-    let fwd_opt_src = r#"
-fn show_notice(is_inform: bool) {
+    let fwd_opt_src = r#"fn show_notice(is_inform: bool) {
     Dialog::ok(PROBE_STR[0], PROBE_STR[1]).inform(is_inform).show();
 }
 
-object "Forward Option Probe" {
-    guid: 0x7F34_0006;
+#[derive(Default)]
+struct ForwardOptionProbe {}
+
+impl Object for ForwardOptionProbe {
+    const NAME: &str = "Forward Option Probe";
+    const GUID: u32 = 0x7F34_0006;
+}
+
+impl ForwardOptionProbe {
     #[strings(id = 301, label = "ProbeStr")]
     const PROBE_STR: &[&str] = &[
         "Notice",
         "Hello",
     ];
 
-    interaction "Notify" {
-        run(&mut self, sim) {
-            show_notice(true);
-            return true;
-        }
+    #[interaction("Notify")]
+    fn notify(&mut self, sim: &mut Sim) {
+        show_notice(true);
+        return true;
     }
 }
 "#;
@@ -637,18 +691,32 @@ object "Forward Option Probe" {
     );
 
     // Sol R2 P2-2: Renamed Sim binding (`run(actor)`) allows `param sim: i16 = 0` in `self.attr[sim]`.
-    let renamed_sim_src = r#"
-object "Renamed Sim Param" {
-    guid: 0x7F34_0007;
-    const sim: i16 = 1;
-    state a0: i16 = 0;
-    state a1: i16 = 0;
+    let renamed_sim_src = r#"struct RenamedSimParam {
+    a0: i16,
+    a1: i16,
+}
 
-    interaction "Write" {
-        run(&mut self, actor) {
-            self.attr[sim] = 77;
-            return true;
+impl Default for RenamedSimParam {
+    fn default() -> Self {
+        Self {
+            a0: 0,
+            a1: 0,
         }
+    }
+}
+
+impl Object for RenamedSimParam {
+    const NAME: &str = "Renamed Sim Param";
+    const GUID: u32 = 0x7F34_0007;
+}
+
+impl RenamedSimParam {
+    const SIM: i16 = 1;
+
+    #[interaction("Write")]
+    fn write(&mut self, actor: &mut Sim) {
+        self.attr[SIM] = 77;
+        return true;
     }
 }
 "#;

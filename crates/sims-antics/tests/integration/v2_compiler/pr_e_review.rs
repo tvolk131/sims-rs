@@ -6,42 +6,56 @@ use super::*;
 /// at the call, and functionals see the four-word frame.
 #[test]
 fn pr_e_review_fixes_lower_soundly() {
-    let src = r#"
-fn bump(flag: &mut i16, i: &mut i16) {
+    let src = r#"fn bump(flag: &mut i16, i: &mut i16) {
     *i = 0;
     *flag = 1;
 }
 
-object "Pr E Review" {
-    guid: 0x7F40_0170;
-    state n: i16;
-    state k: i16;
+struct PrEReview {
+    n: i16,
+    k: i16,
+}
 
+impl Default for PrEReview {
+    fn default() -> Self {
+        Self {
+            n: 0,
+            k: 0,
+        }
+    }
+}
+
+impl Object for PrEReview {
+    const NAME: &str = "Pr E Review";
+    const GUID: u32 = 0x7F40_0170;
+}
+
+impl PrEReview {
     #[bhav(id = 4400, label = "One Arm")]
-    fn one_arm(&mut self, sim: Sim) {
-        self.n = match sim.person[12] { _ => 4 };
+    fn one_arm(&mut self, sim: &mut Sim) {
+        self.n = match sim.person[12] {
+            _ => 4
+        };
     }
 
     #[bhav(id = 4401, label = "Sprite Ref")]
-    fn sprite_ref(&mut self, sim: Sim) {
+    fn sprite_ref(&mut self, sim: &mut Sim) {
         let i = self.k;
         bump(&mut self.sprite_flags[i], &mut i);
         self.n = i;
     }
 
     #[bhav(id = 4402, label = "Pinned")]
-    fn pinned(&mut self, sim: Sim) {
+    fn pinned(&mut self, sim: &mut Sim) {
         let o = stack_obj;
         stack_obj = sim;
         PushInteraction::new(0, o).priority(2).run();
     }
 
-    functional prep(a: i16) {
-        score: 10,
-        run(&mut self, sim) {
-            #[param(3)] let p3: i16;
-            self.n = p3;
-        }
+    #[functional(prep, score = 10)]
+    fn prep(&mut self, sim: &mut Sim, a: i16) {
+        #[param(3)] let p3: i16;
+        self.n = p3;
     }
 }
 "#;
@@ -85,24 +99,39 @@ object "Pr E Review" {
 
     // A helper argument bound to a tunable template param is a BCON read, not a constant: the
     // match inside the helper stays a run-time test.
-    let tuned = r#"
-fn pick(value: i16) -> i16 {
-    return match value { 3 => 31, _ => 17 };
+    let tuned = r#"fn pick(value: i16) -> i16 {
+    return match value {
+        3 => 31,
+        _ => 17
+    };
 }
 
-template Tuned {
-    const cycles: i16 = 3;
-    state n: i16;
-    impl Object {
-        fn init(&mut self) {
-            self.n = pick(cycles);
+trait Tuned: Object {
+    fn init(&mut self) {
+        self.n = pick(CYCLES);
+    }
+
+    const CYCLES: i16 = 3;
+}
+
+struct PrETuned {
+    n: i16,
+}
+
+impl Default for PrETuned {
+    fn default() -> Self {
+        Self {
+            n: 0,
         }
     }
 }
 
-object "Pr E Tuned" from Tuned {
-    guid: 0x7F40_0171;
+impl Object for PrETuned {
+    const NAME: &str = "Pr E Tuned";
+    const GUID: u32 = 0x7F40_0171;
 }
+
+impl Tuned for PrETuned {}
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects(
         "tuned.antics",
@@ -115,11 +144,24 @@ object "Pr E Tuned" from Tuned {
 
     // Trees whose bytes matter beyond `.air` semantics skip the backend pass: a raw block
     // (its literal calls may read the next instruction), or a literal call to a wide frame.
-    let layout = r#"
-object "Pr E Layout" {
-    guid: 0x7F40_0172;
-    state n: i16;
+    let layout = r#"struct PrELayout {
+    n: i16,
+}
 
+impl Default for PrELayout {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for PrELayout {
+    const NAME: &str = "Pr E Layout";
+    const GUID: u32 = 0x7F40_0172;
+}
+
+impl PrELayout {
     #[bhav(id = 4410, label = "Wide", args = 6, format = 0x8002)]
     fn wide(&mut self, a: i16) {
         #[param(5)] let p5: i16;
@@ -164,7 +206,7 @@ fn pr_e_review_negative_diagnostics() {
     let cfg = PackResolverConfig::default();
     let obj = |members: &str| {
         format!(
-            "object \"Pr E Review\" {{\n    guid: 0x7F40_0180;\n    state n: i16;\n{members}\n}}\n"
+            "struct PrEReview {{\n    n: i16,\n}}\n\nimpl Default for PrEReview {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrEReview {{\n    const NAME: &str = \"Pr E Review\";\n    const GUID: u32 = 0x7F40_0180;\n}}\n\nimpl PrEReview {{\n{members}\n}}\n"
         )
     };
     let expect_err = |name: &str, src: &str, needle: &str| {
@@ -178,7 +220,7 @@ fn pr_e_review_negative_diagnostics() {
     expect_err(
         "match_handle_i16.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { let x = match self.n { 0 => 1, _ => stack_obj }; }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let x = match self.n {\n            0 => 1,\n            _ => stack_obj\n        };\n    }",
         ),
         "different types",
     );
@@ -186,14 +228,14 @@ fn pr_e_review_negative_diagnostics() {
     expect_err(
         "pin_then_raw.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { let o = stack_obj; PushInteraction::new(0, o).run(); raw { my.attr[0] := 1; } }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let o = stack_obj;\n        PushInteraction::new(0, o).run();\n        raw { my.attr[0] := 1; }\n    }",
         ),
         "cannot share a tree",
     );
     expect_err(
         "raw_then_pin.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { raw { my.attr[0] := 1; } let o = stack_obj; PushInteraction::new(0, o).run(); }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        raw { my.attr[0] := 1; }\n        let o = stack_obj;\n        PushInteraction::new(0, o).run();\n    }",
         ),
         "cannot share a tree",
     );
@@ -201,7 +243,7 @@ fn pr_e_review_negative_diagnostics() {
     expect_err(
         "variant_sim_tree.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) { }\n    variant \"V\" { guid: 0x7F40_0181, init: t }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) { }\n    variant \"V\" { guid: 0x7F40_0181, init: t }",
         ),
         "object-self tree with no parameters",
     );
@@ -221,7 +263,7 @@ fn pr_e_review_negative_diagnostics() {
     // A raw block in folded-away code emits nothing, so it does not conflict with the pin.
     compile_v2_source(
         "pin_discarded_raw.antics",
-        &obj("    #[bhav] fn t(&mut self, sim: Sim) { match 0 { 1 => { raw { my.attr[0] := 1; } } _ => { } } let o = stack_obj; PushInteraction::new(0, o).run(); }"),
+        &obj("    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        match 0 {\n            1 => {\n                raw { my.attr[0] := 1; }\n            }\n            _ => {}\n        }\n        let o = stack_obj;\n        PushInteraction::new(0, o).run();\n    }"),
         &cfg,
     )
     .expect("discarded raw and a pinned push may share a tree");

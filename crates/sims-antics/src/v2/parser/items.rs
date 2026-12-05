@@ -84,6 +84,9 @@ impl Parser {
                 "param" => return Err(Error::at(kw_span, REMOVED_PARAM)),
                 "const" => items.push(V2Item::Const(self.parse_const(kw_span, is_pub)?)),
                 "fn" => items.push(V2Item::Fn(self.parse_fn(kw_span, is_pub, false)?)),
+                "template" if !crate::v2::legacy_syntax_allowed() => {
+                    return Err(Error::at(kw_span, RETIRED_TEMPLATE));
+                }
                 "template" => items.push(V2Item::Template(self.parse_template(kw_span, is_pub)?)),
                 "enum" if attrs.bitflags.is_some() => {
                     items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?));
@@ -99,7 +102,13 @@ impl Parser {
                     self.parse_struct(kw_span, &attrs, items.len())?;
                 }
                 "trait" => items.push(V2Item::Template(self.parse_trait(kw_span, is_pub)?)),
+                "bitflags" if !crate::v2::legacy_syntax_allowed() => {
+                    return Err(Error::at(kw_span, RETIRED_BITFLAGS));
+                }
                 "bitflags" => items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?)),
+                "object" if !crate::v2::legacy_syntax_allowed() => {
+                    return Err(Error::at(kw_span, RETIRED_OBJECT));
+                }
                 "object" => {
                     if is_pub {
                         return Err(Error::at(
@@ -645,7 +654,28 @@ impl Parser {
                 ));
             }
             self.expect(&TokenKind::Colon, "':'")?;
-            let ty = self.parse_type()?;
+            // An inline helper's Sim is the caller's, and takes the caller's spelling: v3.0
+            // writes `sim: &Sim` / `sim: &mut Sim`, v2's by-value `sim: Sim` is retired.
+            let ty_span = self.span();
+            let ty = if let Some(access) = self.try_parse_sim_ref() {
+                // Passing a Sim to a helper counts as changing it (the context check takes the
+                // runner as a value to escape), so `&Sim` would promise what nothing checks.
+                if access == SimAccess::Ref {
+                    return Err(Error::at(
+                        ty_span,
+                        format!(
+                            "an inline 'fn' helper's Sim is '{name}: &mut Sim': its caller passes its Sim on, which counts as changing it"
+                        ),
+                    ));
+                }
+                V2Type::Sim
+            } else {
+                let ty = self.parse_type()?;
+                if ty == V2Type::Sim && !crate::v2::legacy_syntax_allowed() {
+                    return Err(Error::at(ty_span, retired_sim_value(&name)));
+                }
+                ty
+            };
             if is_const && !matches!(ty, V2Type::I16 | V2Type::Bool | V2Type::Named(_)) {
                 return Err(Error::at(
                     span,

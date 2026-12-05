@@ -17,33 +17,45 @@ fn scratch(name: &str) -> ScratchDir {
     ScratchDir::new(name)
 }
 
-const PROBE: &str = r#"object "Runner Probe" {
-    guid: 0x7E00_7E02;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+const PROBE: &str = r#"struct RunnerProbe {
+    count: i16,
+    seen: i16,
+}
 
+impl Default for RunnerProbe {
+    fn default() -> Self {
+        Self {
+            count: 3,
+            seen: 0,
+        }
+    }
+}
+
+impl Object for RunnerProbe {
+    const NAME: &str = "Runner Probe";
+    const GUID: u32 = 0x7E00_7E02;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    // A main that does not return: the lot update between turns runs it.
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl RunnerProbe {
     extern mod g {
         #[id(300)] fn probe() -> bool;
     }
 
-    state count: i16 = 3;
-    state seen: i16 = 0;
-
-    // A main that does not return: the lot update between turns runs it.
-    impl Object {
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
-        }
-    }
-
-    const beep: Sound = Sound::preset("chime", "runner_beep");
+    const BEEP: Sound = Sound::preset("chime", "runner_beep");
 
     #[bhav(id = 4400, label = "Bump")]
     fn bump(&mut self) {
         self.count += 1;
-        play_sound(beep);
+        play_sound(BEEP);
     }
 
     #[bhav(id = 4401, label = "Nap")]
@@ -80,13 +92,15 @@ const PROBE: &str = r#"object "Runner Probe" {
         return false;
     }
 
-    interaction "Greet" {
-        guard(&self, sim) => self.count < 5,
-        run(&mut self, sim) {
-            sim.motive.social += 10;
-            Dialog::yes_no("Probe", "Hello?").buttons(("Yes", "No")).show();
-            self.seen = 1;
-        }
+    #[interaction("Greet", guard = Self::can_greet)]
+    fn greet(&mut self, sim: &mut Sim) {
+        sim.motive.social += 10;
+        Dialog::yes_no("Probe", "Hello?").buttons(("Yes", "No")).show();
+        self.seen = 1;
+    }
+
+    fn can_greet(&self, sim: &Sim) -> bool {
+        self.count < 5
     }
 }
 "#;

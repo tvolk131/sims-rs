@@ -1,68 +1,81 @@
 // Open Meal Plate (0x7F00_0023) — cooked meal plate spawned on-lot by Open Hearth Stove.
 
-object "Open Meal Plate" {
-    guid: 0x7F00_0023;
-    price: 0;
-    description: "A clean-room plated meal spawned by the stove that restores Hunger and cleans itself up after eating.";
-    sprite: Sprite::procedural("meal_plate", #F2F0EA, #C48044, #58924C);
+struct OpenMealPlate {
+    nutrition: i16,
+    is_full: bool,
+    occupied: bool,
+}
 
-    const default_nutrition: i16 = 40;
-    const bite_ticks: i16 = 1;
-    const bites: i16 = 2;
-
-    state nutrition: i16 = default_nutrition;
-    state is_full: bool = true;
-    state occupied: bool = false;
-
-    const eat_sfx: Sound = Sound::preset("chime", "open_plate_eat");
-    const dispose_sfx: Sound = Sound::preset("ui_click", "open_plate_dispose");
-
-    const front: Slot = Slot::routing([0.0, -0.55, 0.0]).sitting();
-
-    impl Object {
-        fn init(&mut self) {
-            self.allowed_heights = Height::Floor;
-            self.placement = Placement::Floor | Placement::Terrain;
+impl Default for OpenMealPlate {
+    fn default() -> Self {
+        Self {
+            nutrition: Self::DEFAULT_NUTRITION,
+            is_full: true,
+            occupied: false,
         }
     }
+}
+
+impl Object for OpenMealPlate {
+    const NAME: &str = "Open Meal Plate";
+    const GUID: u32 = 0x7F00_0023;
+    const PRICE: u16 = 0;
+    const DESCRIPTION: &str = "A clean-room plated meal spawned by the stove that restores Hunger and cleans itself up after eating.";
+    const SPRITE: Sprite = Sprite::procedural("meal_plate", #F2F0EA, #C48044, #58924C);
+
+    fn init(&mut self) {
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+    }
+}
+
+impl OpenMealPlate {
+    const DEFAULT_NUTRITION: i16 = 40;
+    const BITE_TICKS: i16 = 1;
+    const BITES: i16 = 2;
+
+    const EAT_SFX: Sound = Sound::preset("chime", "open_plate_eat");
+    const DISPOSE_SFX: Sound = Sound::preset("ui_click", "open_plate_dispose");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.55, 0.0]).sitting();
 
     fn dispose_plate(&mut self) {
-        play_sound(dispose_sfx);
+        play_sound(DISPOSE_SFX);
         destroy_self();
     }
 
-    interaction "Eat Meal" {
-        autonomy: 40,
-        advertises: [hunger +70],
-        lock: self.occupied,
-        guard(&self, sim) => self.is_full,
-        run(&mut self, sim) {
-            // Each bite takes its share off the plate, so a cancelled meal leaves the rest on a
-            // plate that is still there to finish.
-            let per_bite = self.nutrition / bites;
-            let mut eaten: i16 = 0;
-            while eaten < bites cancel_on_abort {
-                sleep(bite_ticks);
-                sim.motive.hunger += per_bite;
-                self.nutrition -= per_bite;
-                eaten += 1;
-            }
-            if eaten < bites {
-                return false;
-            }
-            sim.motive.hunger += self.nutrition;
-            play_sound(eat_sfx);
-
-            self.is_full = false;
-            self.dispose_plate();
+    #[interaction("Eat Meal", autonomy = 40, advertises = [hunger +70], lock = self.occupied, guard = Self::can_eat_meal)]
+    fn eat_meal(&mut self, sim: &mut Sim, lot: &mut Lot) {
+        // Each bite takes its share off the plate, so a cancelled meal leaves the rest on a
+        // plate that is still there to finish.
+        let per_bite = self.nutrition / BITES;
+        let mut eaten: i16 = 0;
+        while eaten < BITES cancel_on_abort {
+            sleep(BITE_TICKS);
+            sim.motive.hunger += per_bite;
+            self.nutrition -= per_bite;
+            eaten += 1;
         }
+        if eaten < BITES {
+            return false;
+        }
+        sim.motive.hunger += self.nutrition;
+        play_sound(EAT_SFX);
+
+        self.is_full = false;
+        self.dispose_plate();
     }
 
-    interaction "Clean Up" {
-        autonomy: 85,
-        guard(&self, sim) => !self.is_full,
-        run(&mut self, sim) {
-            self.dispose_plate();
-        }
+    fn can_eat_meal(&self, sim: &Sim) -> bool {
+        self.is_full
+    }
+
+    #[interaction("Clean Up", autonomy = 85, guard = Self::can_clean_up)]
+    fn clean_up(&mut self, sim: &mut Sim, lot: &mut Lot) {
+        self.dispose_plate();
+    }
+
+    fn can_clean_up(&self, sim: &Sim) -> bool {
+        !self.is_full
     }
 }

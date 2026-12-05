@@ -180,10 +180,25 @@ mod local_writes {
 
     #[test]
     fn a_pinned_push_interaction_refuses_it() {
-        let src = r#"object "V2.6 Probe" {
-    guid: 0x7F40_0600;
-    state n: i16;
-    #[bhav(id = 4200)] fn go(&mut self, sim: Sim) {
+        let src = r#"struct V26Probe {
+    n: i16,
+}
+
+impl Default for V26Probe {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for V26Probe {
+    const NAME: &str = "V2.6 Probe";
+    const GUID: u32 = 0x7F40_0600;
+}
+
+impl V26Probe {
+    #[bhav(id = 4200)] fn go(&mut self, sim: &mut Sim) {
         local[0] = 1;
         let o = stack_obj;
         stack_obj = sim;
@@ -413,8 +428,7 @@ mod dead_nodes {
     fn a_composed_lifecycle_tree_takes_one_footer() {
         let src = |object_init: &str, template_init: &str| {
             format!(
-                "template Base {{\n    state n: i16;\n    {template_init}\n}}\nobject \"V2.6 \
-                 Probe\" from Base {{\n    guid: 0x7F40_0600;\n    {object_init}\n}}\n"
+                "trait Base: Object {{\n    {template_init}\n}}\n\nstruct V26Probe {{\n    n: i16,\n}}\n\nimpl Default for V26Probe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for V26Probe {{\n    const NAME: &str = \"V2.6 Probe\";\n    const GUID: u32 = 0x7F40_0600;\n}}\n\nimpl Base for V26Probe {{\n    {object_init}\n}}\n"
             )
         };
         let header = tree_lines(

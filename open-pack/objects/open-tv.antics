@@ -3,43 +3,59 @@
 use crate::common::helpers::{restore_motive_tracked, set_toggle_state};
 use crate::templates::toggle::ToggleableDevice;
 
-object "Open Retro Television" from ToggleableDevice {
-    guid: 0x7F00_0052;
-    price: 380;
-    category: electronics;
-    description: "A clean-room cabinet television with on/off power state and a cancel-safe Fun watch loop.";
-    sprite: Sprite::procedural("television", #765438, #364856, #423022);
+struct OpenRetroTelevision {
+    occupied: bool,
+    power: bool,
+    watch_cycles: i16,
+}
 
-    const watch_ticks: i16 = 2;
-    const max_cycles: i16 = 4;
-    const fun_step: i16 = 24;
-    const max_entry_fun: i16 = 95;
-
-    state watch_cycles: i16 = 0;
-
-    const switch_click: Sound = Sound::preset("ui_click", "open_tv_click");
-    const jingle: Sound = Sound::preset("chime", "open_tv_jingle");
-
-    const viewer: Slot = Slot::routing([0.0, -1.25, 0.0]).sitting();
-
-    interaction "Watch TV" {
-        autonomy: 60,
-        advertises: [fun +75],
-        lock: self.occupied,
-        guard(&self, sim) => sim.motive.fun < max_entry_fun,
-        run(&mut self, sim) {
-            if !self.power {
-                set_toggle_state(&mut self.power, true, switch_click);
-            }
-            play_sound(jingle);
-            restore_motive_tracked(
-                sim,
-                Motive::Fun,
-                max_cycles,
-                fun_step,
-                &mut self.watch_cycles,
-                watch_ticks,
-            );
+impl Default for OpenRetroTelevision {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            power: Self::INITIAL_POWER,
+            watch_cycles: 0,
         }
+    }
+}
+
+impl Object for OpenRetroTelevision {
+    const NAME: &str = "Open Retro Television";
+    const GUID: u32 = 0x7F00_0052;
+    const PRICE: u16 = 380;
+    const CATEGORY: Category = Category::Electronics;
+    const DESCRIPTION: &str = "A clean-room cabinet television with on/off power state and a cancel-safe Fun watch loop.";
+    const SPRITE: Sprite = Sprite::procedural("television", #765438, #364856, #423022);
+}
+
+impl ToggleableDevice for OpenRetroTelevision {
+    const WATCH_TICKS: i16 = 2;
+    const MAX_CYCLES: i16 = 4;
+    const FUN_STEP: i16 = 24;
+    const MAX_ENTRY_FUN: i16 = 95;
+
+    const SWITCH_CLICK: Sound = Sound::preset("ui_click", "open_tv_click");
+    const JINGLE: Sound = Sound::preset("chime", "open_tv_jingle");
+
+    const VIEWER: Slot = Slot::routing([0.0, -1.25, 0.0]).sitting();
+
+    #[interaction("Watch TV", autonomy = 60, advertises = [fun +75], lock = self.occupied, guard = Self::can_watch_tv)]
+    fn watch_tv(&mut self, sim: &mut Sim) {
+        if !self.power {
+            set_toggle_state(&mut self.power, true, SWITCH_CLICK);
+        }
+        play_sound(JINGLE);
+        restore_motive_tracked(
+            sim,
+            Motive::Fun,
+            MAX_CYCLES,
+            FUN_STEP,
+            &mut self.watch_cycles,
+            WATCH_TICKS,
+        );
+    }
+
+    fn can_watch_tv(&self, sim: &Sim) -> bool {
+        sim.motive.fun < MAX_ENTRY_FUN
     }
 }

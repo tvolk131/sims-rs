@@ -15,7 +15,7 @@ use std::process::Command;
 /// A synthetic object with `items` as members (`n` is attribute 0, `m` attribute 1).
 fn object(items: &str) -> String {
     format!(
-        "object \"V2.9 Padded Sets\" {{\n    guid: 0x7F40_0941;\n    state n: i16;\n    state m: i16;\n{items}\n}}\n"
+        "struct V29PaddedSets {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V29PaddedSets {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29PaddedSets {{\n    const NAME: &str = \"V2.9 Padded Sets\";\n    const GUID: u32 = 0x7F40_0941;\n}}\n\nimpl V29PaddedSets {{\n{items}\n}}\n"
     )
 }
 
@@ -256,7 +256,7 @@ mod lint {
 
     fn dialog_tree(text: &str, body: &str) -> String {
         super::object(&format!(
-            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.n = 0;\n{body}\n        Dialog::ok(DLG[0], DLG[0]).show()?;\n    }}"
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.n = 0;\n{body}\n        Dialog::ok(DLG[0], DLG[0]).show()?;\n    }}"
         ))
     }
 
@@ -294,7 +294,7 @@ mod lint {
         let helper = "    fn expr(a: i16) -> i16 { a + 1 }\n    #[bhav(id = 4381)] fn use_it(&mut self) { self.n = expr(self.m); }";
         let two = |first: &str, second: &str| {
             format!(
-                "object \"V2.9 Helper Side\" {{\n    guid: 0x7F40_0942;\n    state n: i16;\n    state m: i16;\n{first}\n}}\nobject \"V2.9 Builtin Side\" {{\n    guid: 0x7F40_0943;\n    state n: i16;\n    state m: i16;\n{second}\n}}\n"
+                "struct V29HelperSide {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V29HelperSide {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29HelperSide {{\n    const NAME: &str = \"V2.9 Helper Side\";\n    const GUID: u32 = 0x7F40_0942;\n}}\n\nimpl V29HelperSide {{\n{first}\n}}\n\nstruct V29BuiltinSide {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V29BuiltinSide {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29BuiltinSide {{\n    const NAME: &str = \"V2.9 Builtin Side\";\n    const GUID: u32 = 0x7F40_0943;\n}}\n\nimpl V29BuiltinSide {{\n{second}\n}}\n"
             )
         };
         let alone = super::object(looped);
@@ -319,7 +319,7 @@ mod lint {
         let looped = "    #[bhav(id = 4382)] fn spin(&mut self) {\n        loop {\n            if expr(self.n > 2, 0xff) { self.m += 1; }\n        }\n    }";
         let with = |from: &str| {
             format!(
-                "template V29Helpers {{\n    fn expr(a: i16) -> bool {{ a > 1 }}\n}}\n\nobject \"V2.9 Template Side\"{from} {{\n    guid: 0x7F40_0944;\n    state n: i16;\n    state m: i16;\n{}\n}}\n",
+                "trait V29Helpers: Object {{\n    fn expr(a: i16) -> bool {{\n        a > 1\n    }}\n}}\n\nstruct V29TemplateSide {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V29TemplateSide {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29TemplateSide {{\n    const NAME: &str = \"V2.9 Template Side\";\n    const GUID: u32 = 0x7F40_0944;\n}}\n\nimpl V29TemplateSide {{\n{}\n}}\n",
                 if from.is_empty() {
                     looped.to_string()
                 } else {
@@ -398,7 +398,7 @@ mod lint {
     /// non-yielding builtins is flagged there as it was before the per-object scope.
     #[test]
     fn a_template_loop_of_builtins_is_still_flagged() {
-        let source = "template V29Spinner {\n    #[bhav(id = 4383)] fn spin(&mut self) {\n        loop {\n            refresh(0, 0);\n        }\n    }\n}\n";
+        let source = "trait V29Spinner: Object {\n    #[bhav(id = 4383)] fn spin(&mut self) {\n        loop {\n            refresh(0, 0);\n        }\n    }\n}\n";
         assert_eq!(
             of(source, "unbounded_loop_without_yield").len(),
             1,

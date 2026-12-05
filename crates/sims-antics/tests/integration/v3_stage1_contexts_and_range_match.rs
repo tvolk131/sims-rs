@@ -15,7 +15,7 @@ use sims_antics::v2::lint::{
 /// An object holding `items`.
 fn object(items: &str) -> String {
     format!(
-        "object \"Synth Kettle\" {{\n    guid: 0x7E38_0001;\n    price: 10;\n    state heat: i16 = 0;\n\n{items}}}\n"
+        "struct SynthKettle {{\n    heat: i16,\n}}\n\nimpl Default for SynthKettle {{\n    fn default() -> Self {{\n        Self {{\n            heat: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthKettle {{\n    const NAME: &str = \"Synth Kettle\";\n    const GUID: u32 = 0x7E38_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthKettle {{\n{items}\n}}\n"
     )
 }
 
@@ -236,7 +236,7 @@ fn context_parameters_take_no_frame_word() {
     let v2 = pair(
         "",
         "        let _ = g();\n        temp[1] = world.hour;\n        true\n",
-        "#[bhav(id = 4301, context = inherit)]",
+        "#[bhav(id = 4301)]",
         "() -> bool {\n        temp[0] = world.hour;\n        true\n",
     );
     let v3 = pair(
@@ -262,7 +262,7 @@ fn a_mut_me_runs_as_its_callers_runner_like_context_inherit() {
     let v2 = pair(
         "",
         &body.replace("g(me)", "g()"),
-        "#[bhav(id = 4301, context = inherit)]",
+        "#[bhav(id = 4301)]",
         &format!("() -> bool {{\n{g_body}"),
     );
     assert_eq!(compile_bytes(&v3), compile_bytes(&v2));
@@ -300,11 +300,11 @@ fn an_explicit_signature_declares_every_context_it_reaches() {
 fn a_stack_obj_call_reaches_what_its_tree_reaches() {
     let src = object(concat!(
         "    #[bhav(id = 4300)]\n",
-        "    fn vary(&mut self, sim: Sim) {\n",
+        "    fn vary(&mut self, sim: &mut Sim) {\n",
         "        advert.delta[1] = 2;\n",
         "    }\n\n",
         "    #[bhav(id = 4301)]\n",
-        "    fn watch(&mut self, sim: Sim, lot: &Lot) -> bool {\n",
+        "    fn watch(&mut self, sim: &mut Sim, lot: &Lot) -> bool {\n",
         "        stack_obj.vary(sim);\n",
         "        true\n",
         "    }\n",
@@ -391,7 +391,7 @@ fn guards_run_handlers_and_hooks_take_contexts() {
 fn context_parameter_spellings_are_checked() {
     for (sig, msg) in [
         (
-            "(me: &Actor, sim: Sim)",
+            "(me: &Actor, sim: &mut Sim)",
             "is only allowed as the first parameter",
         ),
         ("(&self, me: &Actor)", "takes no receiver or Sim parameter"),
@@ -412,9 +412,8 @@ fn context_parameter_spellings_are_checked() {
         let err = compile_err(&src);
         assert!(err.contains(msg), "{sig}: {err}");
     }
-    let both = object(
-        "    #[bhav(id = 4300, context = inherit)]\n    fn t(me: &Actor) -> bool {\n        true\n    }\n",
-    );
+    let both =
+        object("    #[bhav(id = 4300)]\n    fn t(me: &Actor) -> bool {\n        true\n    }\n");
     assert!(compile_err(&both).contains("drop 'context = inherit'"));
 }
 
@@ -429,7 +428,7 @@ fn ambient_object() -> String {
         "            temp[0] = world.hour;\n",
         "        }\n",
         "    }\n\n",
-        "    #[bhav(id = 4300, context = inherit)]\n",
+        "    #[bhav(id = 4300)]\n",
         "    fn g(x: i16) -> bool {\n",
         "        temp[0] = world.hour + x;\n",
         "        remove_object(stack_obj);\n",
@@ -441,12 +440,12 @@ fn ambient_object() -> String {
         "        true\n",
         "    }\n\n",
         "    #[bhav(id = 4302)]\n",
-        "    fn poke(&mut self, sim: Sim) -> bool {\n",
+        "    fn poke(&mut self, sim: &mut Sim) -> bool {\n",
         "        let _ = g(2);\n",
         "        sim.motive.energy < 50\n",
         "    }\n\n",
         "    #[bhav(id = 4303)]\n",
-        "    fn peek(&self, sim: Sim) -> bool {\n",
+        "    fn peek(&self, sim: &mut Sim) -> bool {\n",
         "        sim.motive.energy < 50\n",
         "    }\n",
     ))
@@ -641,7 +640,7 @@ fn a_name_lowering_may_read_two_ways_counts_both_ways() {
         "        temp[0] = random();\n",
     ));
     assert!(err.contains("add 'world: &World'"), "{err}");
-    let remove = "    #[bhav(id = 4301, context = inherit)]\n    fn remove() {}\n\n";
+    let remove = "    #[bhav(id = 4301)]\n    fn remove(me: &mut Actor) {}\n\n";
     let err = compile_err(&act_with(
         "lot: &Lot",
         remove,

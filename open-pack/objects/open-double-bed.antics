@@ -3,20 +3,37 @@
 
 use crate::templates::bed::BedBase;
 
-object "Open Double Bed" from BedBase {
-    guid: 0x7F00_0012;
-    price: 680;
-    description: "A clean-room two-tile double bed with left/right entry slots, shared occupancy tracking, and player cancel cleanup.";
-    sprite: Sprite::procedural("double_bed", #4C6C92, #ECE8DC, #5E3E2A);
+#[bitflags]
+enum BedSide {
+    Left = 1,
+    Right = 2,
+}
 
-    bitflags BedSide {
-        Left = 1,
-        Right = 2,
+struct OpenDoubleBed {
+    occupancy: BedSide,
+    reserved: i16, // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
+    completed_cycles: i16,
+}
+
+impl Default for OpenDoubleBed {
+    fn default() -> Self {
+        Self {
+            occupancy: BedSide::None,
+            reserved: 0,
+            completed_cycles: 0,
+        }
     }
+}
 
-    master_id: 1;
-    tiles: [
-        tile {
+impl Object for OpenDoubleBed {
+    const NAME: &str = "Open Double Bed";
+    const GUID: u32 = 0x7F00_0012;
+    const PRICE: u16 = 680;
+    const DESCRIPTION: &str = "A clean-room two-tile double bed with left/right entry slots, shared occupancy tracking, and player cancel cleanup.";
+    const SPRITE: Sprite = Sprite::procedural("double_bed", #4C6C92, #ECE8DC, #5E3E2A);
+    const MASTER_ID: u16 = 1;
+    const TILES: &[Tile] = &[
+        Tile {
             name: "Open Double Bed (Left Lead)",
             guid: 0x7F00_0010,
             objd_id: 129,
@@ -26,7 +43,7 @@ object "Open Double Bed" from BedBase {
             dgrp_id: 101,
             shape: "double_bed_left",
         },
-        tile {
+        Tile {
             name: "Open Double Bed (Right Slave)",
             guid: 0x7F00_0011,
             objd_id: 130,
@@ -37,22 +54,20 @@ object "Open Double Bed" from BedBase {
             shape: "double_bed_right",
         },
     ];
+}
 
-    const sleep_cycles: i16 = 5;
-    const energy_step: i16 = 24;
-    const comfort_step: i16 = 10;
-    const max_entry_energy: i16 = 85;
-    const wake_energy: i16 = 95;
+impl BedBase for OpenDoubleBed {
+    const SLEEP_CYCLES: i16 = 5;
+    const ENERGY_STEP: i16 = 24;
+    const COMFORT_STEP: i16 = 10;
+    const MAX_ENTRY_ENERGY: i16 = 85;
+    const WAKE_ENERGY: i16 = 95;
 
-    state occupancy: BedSide = BedSide::None;
-    state reserved: i16 = 0; // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
-    state completed_cycles: i16 = 0;
+    const SETTLE: Sound = Sound::preset("soft_thud", "open_double_bed_settle");
+    const WAKE: Sound = Sound::preset("wood_creak", "open_double_bed_wake");
 
-    const settle: Sound = Sound::preset("soft_thud", "open_double_bed_settle");
-    const wake: Sound = Sound::preset("wood_creak", "open_double_bed_wake");
-
-    const left_entry: Slot = Slot::routing([-0.85, 0.0, 0.0]).facing(west);
-    const right_entry: Slot = Slot::routing([1.85, 0.0, 0.0]).facing(east);
+    const LEFT_ENTRY: Slot = Slot::routing([-0.85, 0.0, 0.0]).facing(west);
+    const RIGHT_ENTRY: Slot = Slot::routing([1.85, 0.0, 0.0]).facing(east);
 
     fn sync_occupancy(&mut self) {
         for part in self.parts() {
@@ -60,35 +75,33 @@ object "Open Double Bed" from BedBase {
         }
     }
 
-    fn sleep_side(&mut self, sim: Sim, side: BedSide) {
+    fn sleep_side(&mut self, sim: &mut Sim, side: BedSide) {
         self.occupancy.set(side);
         self.sync_occupancy();
         defer {
             self.occupancy.clear(side);
             self.sync_occupancy();
-            play_sound(wake);
+            play_sound(WAKE);
         }
-        play_sound(settle);
+        play_sound(SETTLE);
         self.run_sleep_loop_tracked(sim, &mut self.completed_cycles);
     }
 
-    interaction "Sleep (Left Side)" {
-        autonomy: 60,
-        attenuation: 0.015,
-        advertises: [energy +90, comfort +40],
-        guard(&self, sim) => !self.occupancy.contains(BedSide::Left) && sim.motive.energy < max_entry_energy,
-        run(&mut self, sim) {
-            self.sleep_side(sim, BedSide::Left);
-        }
+    #[interaction("Sleep (Left Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90, comfort +40], guard = Self::can_sleep_left_side)]
+    fn sleep_left_side(&mut self, sim: &mut Sim) {
+        self.sleep_side(sim, BedSide::Left);
     }
 
-    interaction "Sleep (Right Side)" {
-        autonomy: 60,
-        attenuation: 0.015,
-        advertises: [energy +90, comfort +40],
-        guard(&self, sim) => !self.occupancy.contains(BedSide::Right) && sim.motive.energy < max_entry_energy,
-        run(&mut self, sim) {
-            self.sleep_side(sim, BedSide::Right);
-        }
+    fn can_sleep_left_side(&self, sim: &Sim) -> bool {
+        !self.occupancy.contains(BedSide::Left) && sim.motive.energy < MAX_ENTRY_ENERGY
+    }
+
+    #[interaction("Sleep (Right Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90, comfort +40], guard = Self::can_sleep_right_side)]
+    fn sleep_right_side(&mut self, sim: &mut Sim) {
+        self.sleep_side(sim, BedSide::Right);
+    }
+
+    fn can_sleep_right_side(&self, sim: &Sim) -> bool {
+        !self.occupancy.contains(BedSide::Right) && sim.motive.energy < MAX_ENTRY_ENERGY
     }
 }

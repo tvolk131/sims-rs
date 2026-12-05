@@ -3,54 +3,72 @@
 use crate::common::helpers::{record_fixture_wear, restore_motive_loop, run_timed_cycles};
 use crate::templates::plumbing::PlumbingFixture;
 
-object "Open Porcelain Toilet" from PlumbingFixture {
-    guid: 0x7F00_0050;
-    price: 300;
-    description: "A clean-room porcelain toilet with flush audio, clog/unclog state guards, and Mechanic-skill repair.";
-    sprite: Sprite::procedural("toilet", #EAEEF0, #C6D4DC, #949CA4);
+struct OpenPorcelainToilet {
+    occupied: bool,
+    wear: i16,
+    broken: bool,
+}
 
-    const break_threshold: i16 = 4;
-    const max_use_cycles: i16 = 2;
-    const motive_step: i16 = 55;
-    const max_entry_motive: i16 = 92;
-    const mechanic_xp: i16 = 12;
+impl Default for OpenPorcelainToilet {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            wear: 0,
+            broken: false,
+        }
+    }
+}
 
-    const unclog_cycles: i16 = 3;
+impl Object for OpenPorcelainToilet {
+    const NAME: &str = "Open Porcelain Toilet";
+    const GUID: u32 = 0x7F00_0050;
+    const PRICE: u16 = 300;
+    const DESCRIPTION: &str = "A clean-room porcelain toilet with flush audio, clog/unclog state guards, and Mechanic-skill repair.";
+    const SPRITE: Sprite = Sprite::procedural("toilet", #EAEEF0, #C6D4DC, #949CA4);
+}
 
-    const flush: Sound = Sound::preset("water_flush", "open_toilet_flush");
-    const plunge: Sound = Sound::preset("wrench_clank", "open_toilet_plunge");
+impl PlumbingFixture for OpenPorcelainToilet {
+    const BREAK_THRESHOLD: i16 = 4;
+    const MAX_USE_CYCLES: i16 = 2;
+    const MOTIVE_STEP: i16 = 55;
+    const MAX_ENTRY_MOTIVE: i16 = 92;
+    const MECHANIC_XP: i16 = 12;
 
-    const front: Slot = Slot::routing([0.0, -0.70, 0.0]).sitting();
+    const UNCLOG_CYCLES: i16 = 3;
 
-    interaction "Use Toilet" {
-        autonomy: 55,
-        advertises: [bladder +95],
-        lock: self.occupied,
-        guard(&self, sim) => !self.broken && sim.motive.bladder < max_entry_motive,
-        run(&mut self, sim) {
-            let cycles = restore_motive_loop(
-                sim,
-                Motive::Bladder,
-                max_use_cycles,
-                motive_step,
-                use_ticks,
-            );
-            if cycles > 0 {
-                play_sound(flush);
-                record_fixture_wear(&mut self.wear, &mut self.broken, break_threshold);
-            }
+    const FLUSH: Sound = Sound::preset("water_flush", "open_toilet_flush");
+    const PLUNGE: Sound = Sound::preset("wrench_clank", "open_toilet_plunge");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.70, 0.0]).sitting();
+
+    #[interaction("Use Toilet", autonomy = 55, advertises = [bladder +95], lock = self.occupied, guard = Self::can_use_toilet)]
+    fn use_toilet(&mut self, sim: &mut Sim) {
+        let cycles = restore_motive_loop(
+            sim,
+            Motive::Bladder,
+            MAX_USE_CYCLES,
+            MOTIVE_STEP,
+            USE_TICKS,
+        );
+        if cycles > 0 {
+            play_sound(FLUSH);
+            record_fixture_wear(&mut self.wear, &mut self.broken, BREAK_THRESHOLD);
         }
     }
 
-    interaction "Unclog Toilet" {
-        autonomy: 85,
-        lock: self.occupied,
-        guard(&self, sim) => self.broken,
-        run(&mut self, sim) {
-            play_sound(plunge);
-            if run_timed_cycles(unclog_cycles, repair_ticks) {
-                self.complete_fixture_repair(sim, flush);
-            }
+    fn can_use_toilet(&self, sim: &Sim) -> bool {
+        !self.broken && sim.motive.bladder < MAX_ENTRY_MOTIVE
+    }
+
+    #[interaction("Unclog Toilet", autonomy = 85, lock = self.occupied, guard = Self::can_unclog_toilet)]
+    fn unclog_toilet(&mut self, sim: &mut Sim) {
+        play_sound(PLUNGE);
+        if run_timed_cycles(UNCLOG_CYCLES, REPAIR_TICKS) {
+            self.complete_fixture_repair(sim, FLUSH);
         }
+    }
+
+    fn can_unclog_toilet(&self, sim: &Sim) -> bool {
+        self.broken
     }
 }

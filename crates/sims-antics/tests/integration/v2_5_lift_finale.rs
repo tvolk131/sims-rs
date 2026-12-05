@@ -67,7 +67,7 @@ fn the_last_layout_anchor_is_written_native_with_keep_layout() {
 fn a_catalog_arity_wider_than_a_byte_is_declared_unknown() {
     // `#[frame(args = N)]` takes a byte. No install gives a wider arity, but a caller's
     // catalog may; the declaration is then `unknown`, which proves no more.
-    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8205)] fn wide() -> Result;\n}\nobject \"V2.5 Lift Finale Wide Arity\" {\n    guid: 0x7E00_01D2;\n    semi_global: \"Finale Probe Lib\";\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        probe::wide()?;\n        self.n = 1;\n    }\n}\n";
+    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8205)] fn wide() -> Result;\n}\n\nstruct V25LiftFinaleWideArity {\n    n: i16,\n}\n\nimpl Default for V25LiftFinaleWideArity {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for V25LiftFinaleWideArity {\n    const NAME: &str = \"V2.5 Lift Finale Wide Arity\";\n    const GUID: u32 = 0x7E00_01D2;\n    const SEMI_GLOBAL: &str = \"Finale Probe Lib\";\n}\n\nimpl V25LiftFinaleWideArity {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        probe::wide()?;\n        self.n = 1;\n    }\n}\n";
     for behavioral in [false, true] {
         let options = DecompileV2Options {
             library_arities: [(8205, 300)].into(),

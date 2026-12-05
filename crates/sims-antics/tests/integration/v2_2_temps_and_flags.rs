@@ -701,11 +701,22 @@ fn tree_named(src: &str, name: &str) -> Vec<String> {
 fn objects_that_read_global_34_stage_in_the_copying_form() {
     // Every store is an Expression, which sets the scratch pointer a `global[34]` read sees:
     // the store of `temp[0]` into itself stays.
-    let src = r#"object "Scratch" {
-    guid: 0x7F40_02A1;
+    let src = r#"#[derive(Default)]
+struct Scratch {}
+
+impl Object for Scratch {
+    const NAME: &str = "Scratch";
+    const GUID: u32 = 0x7F40_02A1;
+}
+
+impl Scratch {
     #[bhav] fn sink(&mut self, a: i16, b: i16) {}
-    #[bhav] fn t(&mut self) { self.sink(temp[0], global[34]); }
-}"#;
+
+    #[bhav] fn t(&mut self, world: &World) {
+        self.sink(temp[0], global[34]);
+    }
+}
+"#;
     let t = tree_named(src, "t");
     assert_eq!(
         &t[..2],
@@ -713,12 +724,33 @@ fn objects_that_read_global_34_stage_in_the_copying_form() {
         "{t:#?}"
     );
     // So does a tree of an object whose other tree reads it: a call carries the pointer.
-    let src = r#"object "Scratch" {
-    guid: 0x7F40_02A1;
-    state n: i16;
-    #[bhav] fn sink(&mut self, a: i16) { self.n = global[34]; }
-    #[bhav] fn t(&mut self) { self.sink(temp[0]); }
-}"#;
+    let src = r#"struct Scratch {
+    n: i16,
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for Scratch {
+    const NAME: &str = "Scratch";
+    const GUID: u32 = 0x7F40_02A1;
+}
+
+impl Scratch {
+    #[bhav] fn sink(&mut self, a: i16, world: &World) {
+        self.n = global[34];
+    }
+
+    #[bhav] fn t(&mut self) {
+        self.sink(temp[0]);
+    }
+}
+"#;
     let t = tree_named(src, "t");
     assert_eq!(t[0], "temp[0] := temp[0];", "{t:#?}");
 }
@@ -729,16 +761,33 @@ fn trees_that_keep_their_layout_stage_in_the_copying_form() {
     // copying form's node count: target 3 is still the call.
     let staged = |raw: &str| {
         let src = format!(
-            r#"object "Layout" {{
-    guid: 0x7F40_02A2;
-    state n: i16;
+            r#"struct Layout {{
+    n: i16,
+}}
+
+impl Default for Layout {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for Layout {{
+    const NAME: &str = "Layout";
+    const GUID: u32 = 0x7F40_02A2;
+}}
+
+impl Layout {{
     #[bhav] fn sink(&mut self, x: i16, y: i16) {{}}
+
     #[bhav] fn t(&mut self, x: i16) {{
         {raw}
         self.sink(temp[0], temp[1]);
         self.n = 10;
     }}
-}}"#
+}}
+"#
         );
         tree_named(&src, "t")
     };
@@ -759,10 +808,28 @@ fn trees_that_keep_their_layout_stage_in_the_copying_form() {
 
 #[test]
 fn a_temp_loop_counter_staged_into_itself_is_still_written() {
-    let src = r#"object "Loop" {
-    guid: 0x7F40_02A3;
-    state n: i16;
-    #[bhav] fn rewind(&mut self, #[temp(0)] counter: i16) { temp[0] = -1; }
+    let src = r#"struct Loop {
+    n: i16,
+}
+
+impl Default for Loop {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for Loop {
+    const NAME: &str = "Loop";
+    const GUID: u32 = 0x7F40_02A3;
+}
+
+impl Loop {
+    #[bhav] fn rewind(&mut self, #[temp(0)] counter: i16) {
+        temp[0] = -1;
+    }
+
     #[bhav] fn t(&mut self) {
         #[temp(0)]
         for i in 0..3 {
@@ -770,38 +837,83 @@ fn a_temp_loop_counter_staged_into_itself_is_still_written() {
             self.rewind(i);
         }
     }
-}"#;
+}
+"#;
     expect_err_named("loop.antics", src, "writes its counter 'temp[0]'");
     // The same call in an inline helper's captured branch.
-    let src = r#"object "Loop" {
-    guid: 0x7F40_02A3;
-    state n: i16;
-    fn test(n: i16) -> bool { n < 2 }
-    #[bhav] fn rewind(&mut self, #[temp(0)] counter: i16) { temp[0] = -1; }
+    let src = r#"struct Loop {
+    n: i16,
+}
+
+impl Default for Loop {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for Loop {
+    const NAME: &str = "Loop";
+    const GUID: u32 = 0x7F40_02A3;
+}
+
+impl Loop {
+    fn test(n: i16) -> bool {
+        n < 2
+    }
+
+    #[bhav] fn rewind(&mut self, #[temp(0)] counter: i16) {
+        temp[0] = -1;
+    }
+
     #[bhav] fn t(&mut self) {
         #[temp(0)]
         for i in 0..3 {
-            if test(i) { self.rewind(i); }
+            if test(i) {
+                self.rewind(i);
+            }
         }
     }
-}"#;
+}
+"#;
     expect_err_named("loop-inline.antics", src, "writes its counter 'temp[0]'");
 }
 
 #[test]
 fn option_declarations_of_one_tree_must_agree_on_the_temp() {
     let src = r#"use std::globals::*;
+
 extern mod globals {
     #[id(282)] #[ret(temp = 7)] fn elapsed(period: i16) -> Option<i16>;
 }
-object "Merge" {
-    guid: 0x7F40_02A4;
-    state n: i16;
+
+struct Merge {
+    n: i16,
+}
+
+impl Default for Merge {
+    fn default() -> Self {
+        Self {
+            n: 0,
+        }
+    }
+}
+
+impl Object for Merge {
+    const NAME: &str = "Merge";
+    const GUID: u32 = 0x7F40_02A4;
+}
+
+impl Merge {
     #[bhav] fn t(&mut self) {
-        let Some(n) = globals::elapsed(30) else { return false; };
+        let Some(n) = globals::elapsed(30) else {
+            return false;
+        };
         self.n = n;
     }
-}"#;
+}
+"#;
     expect_err_named("merge.antics", src, "calls tree 282 two ways");
 }
 
@@ -831,13 +943,30 @@ fn frames_whose_words_are_observable_stage_in_the_copying_form() {
     };
     let object = |items: &str, t: &str| {
         format!(
-            r#"object "Frames" {{
-    guid: 0x7F40_02A5;
-    state n: i16;
+            r#"struct Frames {{
+    n: i16,
+}}
+
+impl Default for Frames {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for Frames {{
+    const NAME: &str = "Frames";
+    const GUID: u32 = 0x7F40_02A5;
+}}
+
+impl Frames {{
     #[bhav] fn sink(&mut self, a: i16, b: i16) {{}}
+
     {items}
     {t}
-}}"#
+}}
+"#
         )
     };
     // An argless object tree may be the object's bottom frame, which Create Object writes word

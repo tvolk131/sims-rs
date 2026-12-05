@@ -79,13 +79,30 @@ mod labels {
     /// out of a block through a lock's release.
     #[test]
     fn labelled_jumps_run_as_in_rust() {
-        let object = r#"object "V2.7 Labels" {
-    guid: 0x7F40_0702;
-    state n: i16;
-    state m: i16;
-    state k: i16;
-    state busy: bool;
+        let object = r#"struct V27Labels {
+    n: i16,
+    m: i16,
+    k: i16,
+    busy: bool,
+}
 
+impl Default for V27Labels {
+    fn default() -> Self {
+        Self {
+            n: 0,
+            m: 0,
+            k: 0,
+            busy: false,
+        }
+    }
+}
+
+impl Object for V27Labels {
+    const NAME: &str = "V2.7 Labels";
+    const GUID: u32 = 0x7F40_0702;
+}
+
+impl V27Labels {
     #[bhav(id = 4200)] fn nested(&mut self) {
         'outer: while self.n < 10 {
             self.n += 1;
@@ -303,7 +320,7 @@ expect = { attrs = { k = 2, busy = 0 } }
         expect_err(
             &obj(
                 "",
-                "'a: while self.n < 4 { Anim::new(3).table(1).play_events(|event| { if event == 2 { break 'a; } }); }",
+                "'a: while self.n < 4 { for event in Anim::new(3).table(1).event_param() { if event == 2 { break 'a; } } }",
             ),
             "cannot leave an 'animate' event handler",
         );
@@ -350,7 +367,7 @@ expect = { attrs = { k = 2, busy = 0 } }
         let lines = tree_lines(
             &air(&obj(
                 "",
-                "Anim::new(3).table(1).play_events(|event| { 'h: loop { if event == 2 { break 'h; } self.n += 1; } });",
+                "for event in Anim::new(3).table(1).event_param() { 'h: loop { if event == 2 { break 'h; } self.n += 1; } }",
             )),
             "t",
         );
@@ -704,10 +721,23 @@ mod spellings {
         );
         // A held place would read the argument word after code that may rewrite it.
         expect_err(
-            r#"object "V2.7 Held" {
-    guid: 0x7F40_0703;
-    fn bump(x: &mut i16) { *x += 1; }
-    #[bhav(id = 4200, args = 1)] fn t(&mut self) { #[param(0)] let p0: i16; bump(&mut stack_obj.attr[p0]); }
+            r#"#[derive(Default)]
+struct V27Held {}
+
+impl Object for V27Held {
+    const NAME: &str = "V2.7 Held";
+    const GUID: u32 = 0x7F40_0703;
+}
+
+impl V27Held {
+    fn bump(x: &mut i16) {
+        *x += 1;
+    }
+
+    #[bhav(id = 4200, args = 1)] fn t(&mut self) {
+        #[param(0)] let p0: i16;
+        bump(&mut stack_obj.attr[p0]);
+    }
 }
 "#,
             "cannot be held",

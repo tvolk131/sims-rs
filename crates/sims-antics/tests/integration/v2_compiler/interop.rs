@@ -7,8 +7,7 @@ use super::*;
 // tables, and standalone `tree` declarations. All fixtures are synthetic.
 // ---------------------------------------------------------------------------
 
-const INTEROP_LAMP_V2: &str = r#"
-extern mod light_globals {
+const INTEROP_LAMP_V2: &str = r#"extern mod light_globals {
     #[id(256)] #[ret(temp = 0)] fn add(a: i16, b: i16) -> i16;
     #[id(257)] fn is_dark(#[temp(4)] level: i16) -> bool;
     #[id(258)] fn try_light(power: i16) -> Result;
@@ -21,21 +20,59 @@ extern mod lamp_semi {
 #[bcon]
 extern mod light_consts {
     #[addr(16521)] const table_height_flag: i16;
-    #[bcon(257, 3)] const by_chunk: i16;
+    #[bcon(257, 3)] const BY_CHUNK: i16;
 }
 
-object "Interop Lamp" {
-    guid: 0x7F30_0001;
-    state quality: i16 = 3;
-    #[slot(9)] state glow: i16;
-    state sum_lit: i16;
-    state sum_tmp: i16;
-    state dark: bool;
-    state flag: i16;
-    state doubled: i16;
-    state scored: i16;
-    state fridge_hits: i16;
+struct InteropLamp {
+    quality: i16,
+    sum_lit: i16,
+    sum_tmp: i16,
+    dark: bool,
+    flag: i16,
+    doubled: i16,
+    scored: i16,
+    fridge_hits: i16,
+    _pad_8: i16,
+    glow: i16,
+}
 
+impl Default for InteropLamp {
+    fn default() -> Self {
+        Self {
+            quality: 3,
+            sum_lit: 0,
+            sum_tmp: 0,
+            dark: false,
+            flag: 0,
+            doubled: 0,
+            scored: 0,
+            fridge_hits: 0,
+        }
+    }
+}
+
+impl Object for InteropLamp {
+    const NAME: &str = "Interop Lamp";
+    const GUID: u32 = 0x7F30_0001;
+
+    fn init(&mut self) {
+        self.sum_lit = light_globals::add(2, LampTuning.cheap);
+        let q = self.quality;
+        self.sum_tmp = light_globals::add(q, lamp_tuning.bright);
+        if light_globals::is_dark(4) {
+            self.dark = true;
+        }
+        self.flag = light_consts.table_height_flag;
+        self.doubled = lamp_semi::doubled(self.quality)?;
+        light_globals::try_light(1)?;
+        self.scored = self.score();
+        if self.ct_is_fridge() {
+            self.glow = 5;
+        }
+    }
+}
+
+impl InteropLamp {
     #[bcon(id = 4097, label = "LampTuning")]
     mod LampTuning {
         const cheap: i16 = 10;
@@ -57,32 +94,13 @@ object "Interop Lamp" {
     }
 
     #[bhav(label = "Bump Hits")]
-    fn bump(&mut self, sim: Sim, n: i16) {
+    fn bump(&mut self, sim: &mut Sim, n: i16) {
         self.fridge_hits += n;
     }
 
-    impl Object {
-        fn init(&mut self) {
-            self.sum_lit = light_globals::add(2, LampTuning.cheap);
-            let q = self.quality;
-            self.sum_tmp = light_globals::add(q, lamp_tuning.bright);
-            if light_globals::is_dark(4) {
-                self.dark = true;
-            }
-            self.flag = light_consts.table_height_flag;
-            self.doubled = lamp_semi::doubled(self.quality)?;
-            light_globals::try_light(1)?;
-            self.scored = self.score();
-            if self.ct_is_fridge() {
-                self.glow = 5;
-            }
-        }
-    }
-
-    interaction "Bump" {
-        run(&mut self, sim) {
-            self.bump(sim, 2);
-        }
+    #[interaction("Bump")]
+    fn bump_2(&mut self, sim: &mut Sim) {
+        self.bump(sim, 2);
     }
 }
 "#;
@@ -123,22 +141,38 @@ tree 8192 "Doubled" (args: 1) {
 }
 "#;
 
-const INTEROP_PROBE_V2: &str = r#"
-object "Interop Probe" {
-    guid: 0x7F30_0002;
-    state quality: i16 = 4;
-    state flag: i16;
-    state got: i16;
+const INTEROP_PROBE_V2: &str = r#"struct InteropProbe {
+    quality: i16,
+    flag: i16,
+    got: i16,
+}
 
+impl Default for InteropProbe {
+    fn default() -> Self {
+        Self {
+            quality: 4,
+            flag: 0,
+            got: 0,
+        }
+    }
+}
+
+impl Object for InteropProbe {
+    const NAME: &str = "Interop Probe";
+    const GUID: u32 = 0x7F30_0002;
+}
+
+impl InteropProbe {
     extern mod g {
         #[id(258)] fn try_light(power: i16) -> Result;
     }
+
     extern mod s {
         #[id(8192)] #[ret(temp = 1)] fn doubled(x: i16) -> Result<i16>;
     }
 
     #[bhav(id = 4200, label = "Probe")]
-    fn probe(&mut self, sim: Sim, p: i16) -> Result {
+    fn probe(&mut self, sim: &mut Sim, p: i16) -> Result {
         g::try_light(p)?;
         self.flag = 1;
         let d = s::doubled(self.quality)?;
@@ -368,45 +402,86 @@ object "Sparse Holes" {
     assert!(air.contains("remove_object(me, flags: 3);"), "{air}");
 }
 
-const INTEROP_REVIEW_V2: &str = r#"
-object "Interop Review" {
-    guid: 0x7F30_0030;
-    state n: i16 = 1;
-    state seen: i16;
-    state r: i16;
-    state h: i16;
-    state cleaned: i16;
-    state got: i16;
-    state nv: i16;
-    state cleaned2: i16;
+const INTEROP_REVIEW_V2: &str = r#"struct InteropReview {
+    n: i16,
+    seen: i16,
+    r: i16,
+    h: i16,
+    cleaned: i16,
+    got: i16,
+    nv: i16,
+    cleaned2: i16,
+}
 
+impl Default for InteropReview {
+    fn default() -> Self {
+        Self {
+            n: 1,
+            seen: 0,
+            r: 0,
+            h: 0,
+            cleaned: 0,
+            got: 0,
+            nv: 0,
+            cleaned2: 0,
+        }
+    }
+}
+
+impl Object for InteropReview {
+    const NAME: &str = "Interop Review";
+    const GUID: u32 = 0x7F30_0030;
+
+    fn init(&mut self) {
+        let v = self.none_val()?;
+        self.nv = v;
+        // Positional arguments evaluate left to right in source order.
+        self.seen = self.take(self.change(), self.n);
+        if self.chk() {
+            self.r = 1;
+        } else {
+            self.r = 2;
+        }
+        if h(false) {
+            self.h = 1;
+        } else {
+            self.h = 2;
+        }
+    }
+}
+
+impl InteropReview {
     #[bhav(label = "Take", ret_temp = 4)]
     fn take(&mut self, a: i16, b: i16) -> i16 {
         return b;
     }
+
     #[bhav(label = "Change", ret_temp = 4)]
     fn change(&mut self) -> i16 {
         self.n = 5;
         return 0;
     }
+
     #[bhav(label = "Check")]
     fn chk(&mut self) -> bool {
         let error = false;
         return error;
     }
+
     fn h(error: bool) -> bool {
         return error;
     }
 
     #[bhav(id = 4210, label = "Read", ret_temp = 0)]
-    fn read(&mut self, sim: Sim, x: i16) -> Result<i16> {
+    fn read(&mut self, sim: &mut Sim, x: i16) -> Result<i16> {
         if x > 0 {
             return x;
         }
         return None;
     }
+
     #[bhav(id = 4211, label = "Use Read")]
-    fn use_read(&mut self, sim: Sim, x: i16) -> Result {
+    fn use_read(&mut self, sim: &mut Sim, x: i16) -> Result {
         defer {
             self.cleaned += 1;
         }
@@ -416,7 +491,7 @@ object "Interop Review" {
 
     // `cond?;` always takes the error exit, even with a local named `error` in scope.
     #[bhav(id = 4212, label = "Try Err")]
-    fn try_err(&mut self, sim: Sim) -> bool {
+    fn try_err(&mut self, sim: &mut Sim) -> bool {
         let error = true;
         defer {
             self.cleaned2 += 1;
@@ -424,29 +499,11 @@ object "Interop Review" {
         (self.n > 100)?;
         return false;
     }
+
     #[bhav(label = "None Val", ret_temp = 0)]
     fn none_val(&mut self) -> Result<i16> {
         let None = 7;
         return None;
-    }
-
-    impl Object {
-        fn init(&mut self) {
-            let v = self.none_val()?;
-            self.nv = v;
-            // Positional arguments evaluate left to right in source order.
-            self.seen = self.take(self.change(), self.n);
-            if self.chk() {
-                self.r = 1;
-            } else {
-                self.r = 2;
-            }
-            if h(false) {
-                self.h = 1;
-            } else {
-                self.h = 2;
-            }
-        }
     }
 }
 "#;
@@ -494,26 +551,43 @@ fn maxis_interop_review_regressions_run_live() {
 
     // Rebinding the Sim name turns `actor.count` into a foreign read that swaps stack_obj, so the
     // tree must save its own object first and write through the saved handle.
-    let src = r#"
-object "Rebind" {
-    guid: 0x7F30_0031;
-    state count: i16;
+    let src = r#"struct Rebind {
+    count: i16,
+}
+
+impl Default for Rebind {
+    fn default() -> Self {
+        Self {
+            count: 0,
+        }
+    }
+}
+
+impl Object for Rebind {
+    const NAME: &str = "Rebind";
+    const GUID: u32 = 0x7F30_0031;
+
+    fn run(&mut self) {
+        self.take(ext.second, 11);
+    }
+}
+
+impl Rebind {
     #[bhav(label = "Copy")]
-    fn copy(&mut self, actor: Sim, other: Self) {
+    fn copy(&mut self, actor: &mut Sim, other: Self) {
         let actor = other;
         let n = actor.count;
         self.count = n + 1;
     }
+
     #[bcon]
-    extern mod ext { #[bcon(257, 0)] const first: i16; #[bcon(257, 1)] const second: i16; }
+    extern mod ext {
+        #[bcon(257, 0)] const FIRST: i16;
+        #[bcon(257, 1)] const second: i16;
+    }
+
     #[bhav(label = "Take")]
-    fn take(&mut self, #[temp(1)] b: i16, #[temp(0)] a: i16) {
-    }
-    impl Object {
-        fn run(&mut self) {
-            self.take(ext.second, 11);
-        }
-    }
+    fn take(&mut self, #[temp(1)] b: i16, #[temp(0)] a: i16) {}
 }
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects("rebind.antics", src, &cfg)
@@ -537,7 +611,11 @@ fn maxis_interop_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let obj = |members: &str| format!("object \"Neg\" {{\n    guid: 0x7F30_0020;\n{members}\n}}\n");
+    let obj = |members: &str| {
+        format!(
+            "#[derive(Default)]\nstruct Neg {{}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F30_0020;\n}}\n\nimpl Neg {{\n{members}\n}}\n"
+        )
+    };
 
     expect_err(
         "dup_temp.antics",
@@ -595,7 +673,7 @@ fn maxis_interop_negative_diagnostics() {
     expect_err(
         "sim_tree_ctx.antics",
         &obj(
-            "    #[bhav] fn t(&mut self, sim: Sim) -> bool { return true; }\n    impl Object { fn init(&mut self) { self.t(); } }",
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) -> bool { return true; }\n    impl Object { fn init(&mut self) { self.t(); } }",
         ),
         "Sim-on-object context",
     );

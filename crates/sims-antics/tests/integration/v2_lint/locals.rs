@@ -240,7 +240,7 @@ fn relationship_reads_into_its_value_local() {
 /// A Sim tree whose dialog shows the string `hi`.
 fn dialog_tree(text: &str, body: &str) -> String {
     obj(&format!(
-        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        Dialog::ok(DLG[0], DLG[0]).show()?;\n    }}"
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        Dialog::ok(DLG[0], DLG[0]).show()?;\n    }}"
     ))
 }
 
@@ -259,7 +259,7 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
         ("", "action_label(431, 2);"),
     ] {
         let source = obj(&format!(
-            "{members}    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{unread}\n        {call}\n    }}"
+            "{members}    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{unread}\n        {call}\n    }}"
         ));
         none(&source, "unused_decl");
     }
@@ -271,13 +271,13 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
 #[test]
 fn a_local_read_by_an_action_label_token_is_used() {
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(431, 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(431, 1);\n    }",
     );
     none(&source, "unused_decl");
     none(&source, "dialog_local_slot_mismatch");
     // Show String formats no token: its text reads nothing.
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(431, 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(431, 1);\n    }",
     );
     one(&source, "unused_decl");
 }
@@ -342,14 +342,14 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
     assert!(d.message.contains("compiler temporary"), "{d:?}");
     // A dialog's numeric string is 1-based into `STR#` 301.
     let numeric = obj(
-        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        Dialog::ok(1, 1).show()?;\n    }",
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        Dialog::ok(1, 1).show()?;\n    }",
     );
     let d = one(&numeric, "dialog_local_slot_mismatch");
     assert!(d.message.contains("dialog string 1"), "{d:?}");
     // `kind: 2` is a number, not dialog string 2; a `buttons` tuple names strings.
     let two = |call: &str| {
         obj(&format!(
-            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"Go on?\", \"$Local:4\", \"No\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        {call}\n    }}"
+            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"Go on?\", \"$Local:4\", \"No\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        {call}\n    }}"
         ))
     };
     none(

@@ -15,7 +15,7 @@ use sims_formats::iff::Iff;
 /// An object holding `trees`.
 fn object(trees: &str) -> String {
     format!(
-        "object \"Synth Lamp\" {{\n    guid: 0x7E34_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state glow: i16 = 0;\n{trees}}}\n"
+        "struct SynthLamp {{\n    mood: i16,\n    glow: i16,\n}}\n\nimpl Default for SynthLamp {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n            glow: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLamp {{\n    const NAME: &str = \"Synth Lamp\";\n    const GUID: u32 = 0x7E34_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLamp {{\n{trees}\n}}\n"
     )
 }
 

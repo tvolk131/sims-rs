@@ -127,13 +127,13 @@ fn a_sim_tree_reading_param_in_raw_without_frame_args_is_flagged() {
     // declared parameters: fine.
     none(
         &obj(
-            "    #[bhav(label = \"Probe\", args = 1)] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
+            "    #[bhav(label = \"Probe\", args = 1)] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
         ),
         "missing_sim_frame_args",
     );
     none(
         &obj(
-            "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
+            "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
         ),
         "missing_sim_frame_args",
     );

@@ -97,7 +97,11 @@ impl Parser {
 
     /// An optional `: Sim` / `: &Sim` / `: &mut Sim` after a handler's Sim parameter `name`.
     pub(super) fn parse_sim_annotation(&mut self, name: &str) -> Result<SimAccess> {
+        let span = self.span();
         if !self.eat(&TokenKind::Colon) {
+            if !crate::v2::legacy_syntax_allowed() {
+                return Err(Error::at(span, retired_sim_value(name)));
+            }
             return Ok(SimAccess::Value);
         }
         if let Some(access) = self.try_parse_sim_ref() {
@@ -108,9 +112,12 @@ impl Parser {
             return Err(Error::at(
                 span,
                 format!(
-                    "'{name}' is the handler's Sim: write '{name}: Sim', '{name}: &Sim' or '{name}: &mut Sim'"
+                    "'{name}' is the handler's Sim: write '{name}: &Sim' or '{name}: &mut Sim'"
                 ),
             ));
+        }
+        if !crate::v2::legacy_syntax_allowed() {
+            return Err(Error::at(span, retired_sim_value(name)));
         }
         Ok(SimAccess::Value)
     }

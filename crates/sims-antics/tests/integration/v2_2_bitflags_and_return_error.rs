@@ -49,7 +49,7 @@ fn sim_obj(body: &str) -> String {
 object "Step Two" {{
     guid: 0x7F40_02B0;
     state n: i16;
-    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
 }}
 "#
     )
@@ -504,17 +504,25 @@ mod lint_and_lift {
     #[test]
     fn lift_writes_the_methods() {
         let source = r#"use std::flags::*;
-object "Fable Step Two" {
-    guid: 0x7E00_0190;
+#[derive(Default)]
+struct FableStepTwo {}
+
+impl Object for FableStepTwo {
+    const NAME: &str = "Fable Step Two";
+    const GUID: u32 = 0x7E00_0190;
+}
+
+impl FableStepTwo {
     #[bhav(id = 4300, locals = 0)]
-    fn t(&mut self) {
+    fn t(&mut self, world: &World) {
         self.wall_placement.set_bit(12);
         if world.expansions.has_bit(6) {
             temp[0] = 1;
         }
         stack_obj.wall_placement.clear_bit(5);
     }
-}"#;
+}
+"#;
         for behavioral in [false, true] {
             let options = DecompileV2Options {
                 behavioral,
@@ -566,9 +574,21 @@ mod return_error {
         );
         expect_err_named(
             "bool tree.antics",
-            r#"object "Step Two" {
-    guid: 0x7F40_02B0;
-    #[bhav] fn t(&mut self) -> bool { if temp[0] == 1 { return error; } return true; }
+            r#"#[derive(Default)]
+struct StepTwo {}
+
+impl Object for StepTwo {
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}
+
+impl StepTwo {
+    #[bhav] fn t(&mut self) -> bool {
+        if temp[0] == 1 {
+            return error;
+        }
+        return true;
+    }
 }
 "#,
             HINT,
@@ -588,9 +608,18 @@ mod return_error {
     fn a_binding_named_error_is_returned() {
         let tree = |body: &str| {
             format!(
-                r#"object "Step Two" {{
-    guid: 0x7F40_02B0;
-    #[bhav] fn t(&mut self) -> bool {{ {body} }}
+                r#"#[derive(Default)]
+struct StepTwo {{}}
+
+impl Object for StepTwo {{
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}}
+
+impl StepTwo {{
+    #[bhav] fn t(&mut self) -> bool {{
+{body}
+    }}
 }}
 "#
             )
@@ -606,10 +635,23 @@ mod return_error {
         // A parameter named `error`, and an `i16` value.
         let a = air_named(
             "param.antics",
-            r#"object "Step Two" {
-    guid: 0x7F40_02B0;
-    #[bhav] fn t(&mut self, error: bool) -> bool { return error; }
-    #[bhav] #[ret(temp = 0)] fn u(&mut self) -> i16 { let error = 7; return error; }
+            r#"#[derive(Default)]
+struct StepTwo {}
+
+impl Object for StepTwo {
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}
+
+impl StepTwo {
+    #[bhav] fn t(&mut self, error: bool) -> bool {
+        return error;
+    }
+
+    #[bhav] #[ret(temp = 0)] fn u(&mut self) -> i16 {
+        let error = 7;
+        return error;
+    }
 }
 "#,
         );
@@ -621,10 +663,20 @@ mod return_error {
     fn a_const_named_error_is_refused() {
         expect_err_named(
             "const.antics",
-            r#"object "Step Two" {
-    guid: 0x7F40_02B0;
-    const error = 7;
-    #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 { return error; }
+            r#"#[derive(Default)]
+struct StepTwo {}
+
+impl Object for StepTwo {
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}
+
+impl StepTwo {
+    const ERROR = 7;
+
+    #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 {
+        return ERROR;
+    }
 }
 "#,
             "'return error;' names only the const 'error', and was the error exit before v2.2",
@@ -655,10 +707,20 @@ mod return_error {
         for ret in ["return (error);", "error"] {
             let consts = |name: &str| {
                 format!(
-                    r#"object "Step Two" {{
-    guid: 0x7F40_02B0;
-    const {name} = 7;
-    #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 {{ {} }}
+                    r#"#[derive(Default)]
+struct StepTwo {{}}
+
+impl Object for StepTwo {{
+    const NAME: &str = "Step Two";
+    const GUID: u32 = 0x7F40_02B0;
+}}
+
+impl StepTwo {{
+    const __PH0__ = 7;
+
+    #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 {{
+{}
+    }}
 }}
 "#,
                     ret.replace("error", name)

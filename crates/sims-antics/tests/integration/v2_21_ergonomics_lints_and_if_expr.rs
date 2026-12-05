@@ -33,7 +33,7 @@ fn expand_air(src: &str) -> String {
 /// An object with `members` in it, after `prelude` (helpers, `use` lines).
 fn object(prelude: &str, members: &str) -> String {
     format!(
-        "{prelude}object \"Synth Ergonomics\" {{\n    guid: 0x7E21_0001;\n    price: 10;\n    state n: i16 = 0;\n    state m: i16 = 0;\n{members}\n}}\n"
+        "{prelude}struct SynthErgonomics {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthErgonomics {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthErgonomics {{\n    const NAME: &str = \"Synth Ergonomics\";\n    const GUID: u32 = 0x7E21_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthErgonomics {{\n{members}\n}}\n"
     )
 }
 
@@ -289,7 +289,7 @@ fn a_run_whose_earlier_value_needs_a_scratch_local_is_not_machine_applicable() {
     // A `self` field in a tree a Sim runs is the stack object's, whose read may fault.
     assert_fold_offered_only(&object(
         "",
-        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: Sim, other: ObjectId) {\n        stack_obj = other;\n        let a: i16;\n        let b: i16;\n        a = 1 + self.n;\n        b = a * 2;\n        self.m = b;\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim, other: ObjectId) {\n        stack_obj = other;\n        let a: i16;\n        let b: i16;\n        a = 1 + self.n;\n        b = a * 2;\n        self.m = b;\n    }",
     ));
 }
 
@@ -608,21 +608,21 @@ fn an_if_assigned_to_a_place_writes_each_branch_in_place() {
 fn an_if_assigned_where_the_copy_is_observable_keeps_its_temporary() {
     for members in [
         // A Global 34 read: an earlier Expression's pointer would retarget the store.
-        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: Sim) {\n        sim.motive.hunger += if temp[0] == 0 { global[34] } else { 1 };\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim) {\n        sim.motive.hunger += if temp[0] == 0 { global[34] } else { 1 };\n    }",
         // A fixed frame.
         "    #[bhav(id = 4300, kind = 4, args = 1, node_order = [0, 1, 2, 3])]\n    fn work(&mut self) {\n        self.m += if temp[0] == 0 { 2 } else { 3 };\n    }",
         // The condition may move the stack object.
-        "    fn move_cursor(&self) -> bool {\n        stack_obj = self;\n        return true;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&self, sim: Sim, other: ObjectId) {\n        stack_obj = other;\n        stack_obj.attr[0] = if self.move_cursor() == true { 2 } else { 3 };\n    }",
+        "    fn move_cursor(&self) -> bool {\n        stack_obj = self;\n        return true;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&self, sim: &mut Sim, other: ObjectId) {\n        stack_obj = other;\n        stack_obj.attr[0] = if self.move_cursor() == true { 2 } else { 3 };\n    }",
         // The index is a temp the condition may set.
-        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: Sim) {\n        sim.person[temp[1]] = if temp[0] == 0 { 2 } else { 3 };\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim) {\n        sim.person[temp[1]] = if temp[0] == 0 { 2 } else { 3 };\n    }",
         // A numbered raw branch keeps the layout: the jump to node 5 must land where it did.
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        raw {\n            random(temp[2], 1) -> true: 5, false: 5;\n        }\n        let k: i16 = self.n;\n        self.m = if k == 0 { 20 } else { 30 };\n        self.n = 1;\n        self.n += 2;\n    }",
         // An object handle: the cursor tracking would see each branch's store.
-        "    #[bhav(id = 4301)]\n    fn record(&self, runner: Sim) {\n        temp[3] = stack_obj;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&self, runner: Sim) -> bool {\n        let entry = self;\n        let _ = SetToNext::all().step();\n        stack_obj = entry;\n        let picked: ObjectId;\n        picked = if runner.id != 0 { runner.id } else { self };\n        stack_obj = picked;\n        self.record(runner);\n        return temp[3] == entry;\n    }",
+        "    #[bhav(id = 4301)]\n    fn record(&self, runner: &mut Sim) {\n        temp[3] = stack_obj;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&self, runner: &mut Sim) -> bool {\n        let entry = self;\n        let _ = SetToNext::all().step();\n        stack_obj = entry;\n        let picked: ObjectId;\n        picked = if runner.id != 0 { runner.id } else { self };\n        stack_obj = picked;\n        self.record(runner);\n        return temp[3] == entry;\n    }",
         // A store that may trap would leave the condition's result as the last result.
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        let k: i16 = self.n;\n        self.m /= if k == 0 { 1 } else { 0 };\n    }",
         // `self` is the stack object in a tree a Sim runs, and its store may fault.
-        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: Sim) {\n        let k: i16 = self.n;\n        self.m = if k == 0 { 1 } else { 2 };\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim) {\n        let k: i16 = self.n;\n        self.m = if k == 0 { 1 } else { 2 };\n    }",
         // With no local, the bottom frame would be left with no word at all.
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.m = if self.n == 0 { 1 } else { 2 };\n    }",
     ] {

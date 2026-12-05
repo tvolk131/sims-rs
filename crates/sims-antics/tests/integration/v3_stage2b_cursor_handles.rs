@@ -12,7 +12,7 @@ use sims_antics::v2::fmt::is_v2_formatted;
 /// An object holding `items`.
 fn object(items: &str) -> String {
     format!(
-        "object \"Synth Lantern\" {{\n    guid: 0x7E3B_0001;\n    price: 10;\n    state glow: i16 = 0;\n\n{items}}}\n"
+        "struct SynthLantern {{\n    glow: i16,\n}}\n\nimpl Default for SynthLantern {{\n    fn default() -> Self {{\n        Self {{\n            glow: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthLantern {{\n    const NAME: &str = \"Synth Lantern\";\n    const GUID: u32 = 0x7E3B_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthLantern {{\n{items}\n}}\n"
     )
 }
 
@@ -500,7 +500,7 @@ fn raw_code_cannot_sit_between_a_save_and_its_restore() {
 fn an_interaction_passes_the_cursor_to_a_sim_tree() {
     let with = |call: &str, poke: &str| {
         object(&format!(
-            "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        true\n    }}\n\n    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim{poke}) {{\n        stack_obj.attr[0] = 1;\n    }}\n\n    interaction \"Synth poke\" {{\n        run(&mut self, sim) {{\n            {call}\n        }}\n    }}\n"
+            "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        true\n    }}\n\n    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim{poke}) {{\n        stack_obj.attr[0] = 1;\n    }}\n\n    #[interaction(\"Synth poke\")]\n    fn synth_poke(&mut self, sim: &mut Sim) {{\n            {call}\n    }}\n"
         ))
     };
     assert_same_bytes(
@@ -527,7 +527,7 @@ fn defaults_and_expression_guards_pass_the_cursor() {
         format!(
             "extern mod ext {{\n    #[id(3000)]\n    fn probe(#[stack_obj] o: Object) -> bool;\n}}\n\nfn test(v: bool = ext::probe({default})) -> bool {{\n    v\n}}\n\n{}",
             object(&format!(
-                "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        test()\n    }}\n\n    interaction \"Synth probe\" {{\n        guard(&self, sim) => ext::probe({guard}),\n        run(&mut self, sim) {{}}\n    }}\n"
+                "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        test()\n    }}\n\n    #[interaction(\"Synth probe\", guard = Self::can_synth_probe)]\n    fn synth_probe(&mut self, sim: &mut Sim) {{}}\n\n    fn can_synth_probe(&self, sim: &Sim) -> bool {{\n        ext::probe({guard})\n    }}\n"
             ))
         )
     };
@@ -543,7 +543,7 @@ fn defaults_and_expression_guards_pass_the_cursor() {
 fn a_template_calls_its_objects_cursor_trees() {
     let file = |call: &str| {
         format!(
-            "template T {{\n    #[bhav(id = 4300)]\n    fn from_template(&mut self) {{\n        let o: Object = 11;\n        {call}\n    }}\n}}\n\nobject \"Synth Lantern\" from T {{\n    guid: 0x7E3B_0001;\n\n    #[bhav(id = 4301)]\n    fn apply(&mut self, #[stack_obj] o: Object) {{\n        o.attr[0] = 1;\n    }}\n}}\n"
+            "trait T: Object {{\n    #[bhav(id = 4300)]\n    fn from_template(&mut self) {{\n        let o: Object = 11;\n        {call}\n    }}\n}}\n\n#[derive(Default)]\nstruct SynthLantern {{}}\n\nimpl Object for SynthLantern {{\n    const NAME: &str = \"Synth Lantern\";\n    const GUID: u32 = 0x7E3B_0001;\n}}\n\nimpl T for SynthLantern {{\n    #[bhav(id = 4301)]\n    fn apply(&mut self, #[stack_obj] o: Object) {{\n        o.attr[0] = 1;\n    }}\n}}\n"
         )
     };
     compile_bytes(&file("self.apply(o);"));

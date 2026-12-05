@@ -1,53 +1,49 @@
-// Shared toggleable appliance/lighting templates with occupancy lock, power state, and hookable toggle helpers.
+// Shared toggleable appliance/lighting traits with occupancy lock, power state, and hookable toggle helpers.
 
 use crate::common::helpers::set_toggle_state;
 
-/// Power-state template with an overridable `on_power_changed` hook for objects with custom pie-menu labels.
-pub template ToggleablePower {
-    const initial_power: bool = false;
+/// Power-state trait with an overridable `on_power_changed` hook for objects with custom pie-menu labels.
+pub trait ToggleablePower: Object {
+    const INITIAL_POWER: bool = false;
 
-    state occupied: bool = false;
-    state power: bool = initial_power;
+    const SWITCH_CLICK: Sound = Sound::preset("ui_click");
 
-    const switch_click: Sound = Sound::preset("ui_click");
+    fn on_power_changed(&mut self, sim: &mut Sim, on: bool) {}
 
-    fn on_power_changed(&mut self, sim: Sim, on: bool) {}
-
-    fn apply_power(&mut self, sim: Sim, on: bool) {
-        set_toggle_state(&mut self.power, on, switch_click);
+    fn apply_power(&mut self, sim: &mut Sim, on: bool) {
+        set_toggle_state(&mut self.power, on, SWITCH_CLICK);
         self.on_power_changed(sim, on);
     }
 }
 
-/// Toggleable device template adding reusable `"Turn On"` / `"Turn Off"` pie-menu interactions.
-pub template ToggleableDevice {
-    const initial_power: bool = false;
+/// Toggleable device trait adding reusable `"Turn On"` / `"Turn Off"` pie-menu interactions.
+pub trait ToggleableDevice: Object {
+    const INITIAL_POWER: bool = false;
 
-    state occupied: bool = false;
-    state power: bool = initial_power;
+    const SWITCH_CLICK: Sound = Sound::preset("ui_click");
 
-    const switch_click: Sound = Sound::preset("ui_click");
+    fn on_power_changed(&mut self, sim: &mut Sim, on: bool) {}
 
-    fn on_power_changed(&mut self, sim: Sim, on: bool) {}
-
-    fn apply_power(&mut self, sim: Sim, on: bool) {
-        set_toggle_state(&mut self.power, on, switch_click);
+    fn apply_power(&mut self, sim: &mut Sim, on: bool) {
+        set_toggle_state(&mut self.power, on, SWITCH_CLICK);
         self.on_power_changed(sim, on);
     }
 
-    interaction "Turn On" {
-        autonomy: 30,
-        guard(&self, sim) => !self.power,
-        run(&mut self, sim) {
-            self.apply_power(sim, true);
-        }
+    #[interaction("Turn On", autonomy = 30, guard = Self::can_turn_on)]
+    fn turn_on(&mut self, sim: &mut Sim) {
+        self.apply_power(sim, true);
     }
 
-    interaction "Turn Off" {
-        autonomy: 20,
-        guard(&self, sim) => self.power && !self.occupied,
-        run(&mut self, sim) {
-            self.apply_power(sim, false);
-        }
+    fn can_turn_on(&self, sim: &Sim) -> bool {
+        !self.power
+    }
+
+    #[interaction("Turn Off", autonomy = 20, guard = Self::can_turn_off)]
+    fn turn_off(&mut self, sim: &mut Sim) {
+        self.apply_power(sim, false);
+    }
+
+    fn can_turn_off(&self, sim: &Sim) -> bool {
+        self.power && !self.occupied
     }
 }

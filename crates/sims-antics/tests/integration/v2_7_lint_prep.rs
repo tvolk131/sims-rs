@@ -18,7 +18,7 @@ const LOCAL_HELP: &str = "v2 reads and writes `local[N]` natively";
 /// A synthetic object holding `members`.
 fn obj(members: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    state m: i16;\n{members}\n}}\n"
+        "struct SynthProbe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0870;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -36,7 +36,7 @@ fn tree(body: &str) -> String {
 /// An interaction whose run body (`sim` is the Sim) is `body`.
 fn interaction(body: &str) -> String {
     obj(&format!(
-        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
+        "    #[interaction(\"Poke\")]\n    fn poke(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
     ))
 }
 
@@ -145,7 +145,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     stands(&source, raw, "SetToNext::guid(OTHER).step(&mut local[0]);");
     // The object's template hides the file's `OTHER` with another value: the literal.
     let source = format!(
-        "const OTHER = 0x7E00_0801;\n\ntemplate Base {{\n    const OTHER = 0x7E00_0802;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
+        "const OTHER = 0x7E00_0801;\n\ntrait Base: Object {{\n    const OTHER = 0x7E00_0802;\n}}\n\nstruct SynthProbe {{\n    n: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0870;\n    const PRICE: u16 = 1;\n}}\n\nimpl Base for SynthProbe {{\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
     );
     stands(
         &source,
@@ -154,7 +154,7 @@ fn set_to_next_skips_a_constant_name_another_scope_hides() {
     );
     // ...and its template's constant of the value is named.
     let source = format!(
-        "template Base {{\n    const BASE_PARTNER = 0x7E00_0801;\n}}\n\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0870;\n    price: 1;\n    state n: i16;\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
+        "trait Base: Object {{\n    const BASE_PARTNER = 0x7E00_0801;\n}}\n\nstruct SynthProbe {{\n    n: i16,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0870;\n    const PRICE: u16 = 1;\n}}\n\nimpl Base for SynthProbe {{\n    #[bhav] fn probe(&mut self) {{\n        {raw}\n        self.n = 1;\n    }}\n}}\n"
     );
     stands(
         &source,

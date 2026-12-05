@@ -10,7 +10,7 @@ use sims_antics::v2::PackResolverConfig;
 /// A synthetic object with `uses` before it and `members` in it.
 fn obj(uses: &str, members: &str) -> String {
     format!(
-        "{uses}object \"Synth Probe\" {{\n    guid: 0x7E00_0740;\n    price: 1;\n    #[slot(2)] state level: i16;\n{members}\n}}\n"
+        "{uses}#[derive(Default)]\nstruct SynthProbe {{\n    _pad_0: [i16; 2],\n    level: i16,\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0740;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n{members}\n}}\n"
     )
 }
 
@@ -263,14 +263,14 @@ fn a_shadowing_type_or_an_unknown_scope_has_no_flag_method() {
     none(&source, "prefer_method_syntax");
     // A file type `WallPlacement` hides it everywhere.
     let source = tree(
-        "bitflags WallPlacement {\n    Mine = 5,\n}\n",
+        "#[bitflags]\nenum WallPlacement {\n    Mine = 5,\n}\n",
         "",
         "        self.wall_placement.set_bit(WallPlacement::Mine);",
     );
     none(&source, "prefer_method_syntax");
     // A template's body: its objects may be in other files.
     let source = format!(
-        "{FLAGS}template Base {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        world.expansions.set_bit(Expansions::Pets);\n        self.wall_placement.set_bit(WallPlacement::NoCorner);\n    }}\n}}\n"
+        "{FLAGS}trait Base: Object {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        world.expansions.set_bit(Expansions::Pets);\n        self.wall_placement.set_bit(WallPlacement::NoCorner);\n    }}\n}}\n"
     );
     none(&source, "prefer_method_syntax");
     // `world . expansions` is other text than the rewrite's receiver.
@@ -291,7 +291,7 @@ fn if_let_tree(params: &str, body: &str) -> String {
     obj(
         FLAGS,
         &format!(
-            "    #[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {{\n        if x < 2 {{ return None; }}\n        Some(x / 2)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick(&mut self) -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick_for(&mut self, s: Sim) -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav(label = \"Probe\")] fn probe(&mut self, {params}) {{\n{body}\n    }}"
+            "    #[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {{\n        if x < 2 {{ return None; }}\n        Some(x / 2)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick(&mut self) -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav] #[ret(temp = 2)] fn pick_for(&mut self, s: &mut Sim) -> Option<ObjectId> {{\n        if self.level < 2 {{ return None; }}\n        Some(stack_obj)\n    }}\n    #[bhav(label = \"Probe\")] fn probe(&mut self, {params}) {{\n{body}\n    }}"
         ),
     )
 }

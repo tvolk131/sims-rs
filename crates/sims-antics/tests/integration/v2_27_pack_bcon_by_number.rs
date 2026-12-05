@@ -8,7 +8,7 @@ use sims_antics::v2::lint::{LintInput, lint_v2_sources};
 
 /// An object holding the table `Tuning` (entries `low` and `high`), whose one tree reads
 /// `Tuning::low`.
-const OBJECT: &str = "object \"Synth Pack Tuning\" {\n    guid: 0x7E27_0002;\n    price: 1;\n    state level: i16 = 0;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        self.level = Tuning::low;\n    }\n}\n";
+const OBJECT: &str = "struct SynthPackTuning {\n    level: i16,\n}\n\nimpl Default for SynthPackTuning {\n    fn default() -> Self {\n        Self {\n            level: 0,\n        }\n    }\n}\n\nimpl Object for SynthPackTuning {\n    const NAME: &str = \"Synth Pack Tuning\";\n    const GUID: u32 = 0x7E27_0002;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthPackTuning {\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {\n        const LOW: i16 = 1;\n        const HIGH: i16 = 9;\n    }\n\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        self.level = Tuning::LOW;\n    }\n}\n";
 
 /// The BCON entries `unused_decl` reports across `files` (name, source).
 fn unread_entries(files: &[(&str, &str)]) -> Vec<String> {
@@ -40,7 +40,7 @@ fn global_code_anywhere_in_a_pack_keeps_its_bcon_entries_quiet() {
         ["BCON entry `high` of table 4097 is never read"]
     );
     // Another object of the set that neither declares global trees nor reads by number.
-    let other = "object \"Synth Pack Other\" {\n    guid: 0x7E27_0003;\n    price: 1;\n    state level: i16 = 0;\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        self.level = 2;\n    }\n}\n";
+    let other = "struct SynthPackOther {\n    level: i16,\n}\n\nimpl Default for SynthPackOther {\n    fn default() -> Self {\n        Self {\n            level: 0,\n        }\n    }\n}\n\nimpl Object for SynthPackOther {\n    const NAME: &str = \"Synth Pack Other\";\n    const GUID: u32 = 0x7E27_0003;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthPackOther {\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        self.level = 2;\n    }\n}\n";
     assert_eq!(
         unread_entries(&[alone[0], ("objects/other.antics", other)]),
         ["BCON entry `high` of table 4097 is never read"]

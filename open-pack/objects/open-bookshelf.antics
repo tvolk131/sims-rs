@@ -2,70 +2,72 @@
 
 use crate::common::helpers::{gain_skill, restore_motive_loop};
 
-object "Open Timber Bookshelf" {
-    guid: 0x7F00_0053;
-    price: 340;
-    category: misc;
-    description: "A clean-room hardwood bookcase for reading novels (Fun) and studying Cooking or Mechanical skills.";
-    sprite: Sprite::procedural("bookshelf", #845A38, #AE5848, #4A3422);
+struct OpenTimberBookshelf {
+    occupied: bool,
+    sessions: i16,
+}
 
-    const read_ticks: i16 = 2;
-    const read_cycles: i16 = 3;
-    const novel_fun_step: i16 = 20;
-    const study_cycles: i16 = 3;
-    const study_skill_step: i16 = 25;
-    const study_fun_step: i16 = 6;
-    const max_skill: i16 = 1000;
+impl Default for OpenTimberBookshelf {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            sessions: 0,
+        }
+    }
+}
 
-    state occupied: bool = false;
-    state sessions: i16 = 0;
+impl Object for OpenTimberBookshelf {
+    const NAME: &str = "Open Timber Bookshelf";
+    const GUID: u32 = 0x7F00_0053;
+    const PRICE: u16 = 340;
+    const CATEGORY: Category = Category::Misc;
+    const DESCRIPTION: &str = "A clean-room hardwood bookcase for reading novels (Fun) and studying Cooking or Mechanical skills.";
+    const SPRITE: Sprite = Sprite::procedural("bookshelf", #845A38, #AE5848, #4A3422);
+}
 
-    const page_turn: Sound = Sound::preset("ui_click", "open_book_turn");
-    const skill_chime: Sound = Sound::preset("chime", "open_skill_chime");
+impl OpenTimberBookshelf {
+    const READ_TICKS: i16 = 2;
+    const READ_CYCLES: i16 = 3;
+    const NOVEL_FUN_STEP: i16 = 20;
+    const STUDY_CYCLES: i16 = 3;
+    const STUDY_SKILL_STEP: i16 = 25;
+    const STUDY_FUN_STEP: i16 = 6;
+    const MAX_SKILL: i16 = 1000;
 
-    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+    const PAGE_TURN: Sound = Sound::preset("ui_click", "open_book_turn");
+    const SKILL_CHIME: Sound = Sound::preset("chime", "open_skill_chime");
 
-    fn study_skill(&mut self, sim: Sim, skill: Skill) {
-        play_sound(page_turn);
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
+
+    fn study_skill(&mut self, sim: &mut Sim, skill: Skill) {
+        play_sound(PAGE_TURN);
         let mut cycles: i16 = 0;
-        for _ in 0..study_cycles cancel_on_abort {
-            sleep(read_ticks);
-            gain_skill(sim, skill, study_skill_step, max_skill);
-            sim.motive.fun += study_fun_step;
+        for _ in 0..STUDY_CYCLES cancel_on_abort {
+            sleep(READ_TICKS);
+            gain_skill(sim, skill, STUDY_SKILL_STEP, MAX_SKILL);
+            sim.motive.fun += STUDY_FUN_STEP;
             cycles += 1;
         }
         if cycles > 0 {
-            play_sound(skill_chime);
+            play_sound(SKILL_CHIME);
             self.sessions += 1;
         }
     }
 
-    interaction "Read Novel" {
-        autonomy: 50,
-        advertises: [fun +55],
-        lock: self.occupied,
-        run(&mut self, sim) {
-            play_sound(page_turn);
-            restore_motive_loop(sim, Motive::Fun, read_cycles, novel_fun_step, read_ticks);
-            self.sessions += 1;
-        }
+    #[interaction("Read Novel", autonomy = 50, advertises = [fun +55], lock = self.occupied)]
+    fn read_novel(&mut self, sim: &mut Sim) {
+        play_sound(PAGE_TURN);
+        restore_motive_loop(sim, Motive::Fun, READ_CYCLES, NOVEL_FUN_STEP, READ_TICKS);
+        self.sessions += 1;
     }
 
-    interaction "Study Cooking" {
-        autonomy: 35,
-        advertises: [fun +15],
-        lock: self.occupied,
-        run(&mut self, sim) {
-            self.study_skill(sim, Skill::Cooking);
-        }
+    #[interaction("Study Cooking", autonomy = 35, advertises = [fun +15], lock = self.occupied)]
+    fn study_cooking(&mut self, sim: &mut Sim) {
+        self.study_skill(sim, Skill::Cooking);
     }
 
-    interaction "Study Mechanical" {
-        autonomy: 35,
-        advertises: [fun +15],
-        lock: self.occupied,
-        run(&mut self, sim) {
-            self.study_skill(sim, Skill::Mechanical);
-        }
+    #[interaction("Study Mechanical", autonomy = 35, advertises = [fun +15], lock = self.occupied)]
+    fn study_mechanical(&mut self, sim: &mut Sim) {
+        self.study_skill(sim, Skill::Mechanical);
     }
 }

@@ -17,7 +17,7 @@ use sims_formats::iff::Iff;
 /// An object holding `trees`, after `head` (its `use` lines).
 fn object(head: &str, trees: &str) -> String {
     format!(
-        "{head}object \"Synth Shelf\" {{\n    guid: 0x7E33_0001;\n    price: 10;\n    state mood: i16 = 0;\n{trees}}}\n"
+        "{head}struct SynthShelf {{\n    mood: i16,\n}}\n\nimpl Default for SynthShelf {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthShelf {{\n    const NAME: &str = \"Synth Shelf\";\n    const GUID: u32 = 0x7E33_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthShelf {{\n{trees}\n}}\n"
     )
 }
 
@@ -111,7 +111,7 @@ fn a_zero_word_call_into_a_legacy_frame_tree_stays_raw() {
 fn a_zero_word_library_call_is_argless_when_the_library_says_so() {
     let src = object(
         "use std::globals::*;\n\n",
-        "    #[bhav(id = 4300, locals = 0)]\n    fn work(&mut self, sim: Sim) {\n        raw {\n            if !call 402(0, 0, 0, 0) {\n                return error;\n            }\n        }\n        self.mood = 2;\n    }\n",
+        "    #[bhav(id = 4300, locals = 0)]\n    fn work(&mut self, sim: &mut Sim) {\n        raw {\n            if !call 402(0, 0, 0, 0) {\n                return error;\n            }\n        }\n        self.mood = 2;\n    }\n",
     );
     let arities = BTreeMap::from([(402u16, 0usize)]);
     let unknown = lift_with(
@@ -177,7 +177,7 @@ fn strict_mode_keeps_the_inherit_caller() {
 fn strict_mode_keeps_a_second_lift_with_fewer_raw_calls() {
     let src = object(
         "",
-        "    #[bhav(id = 4300, locals = 0)]\n    fn play(&mut self, sim: Sim) {\n        stack_obj.attr[0] = 1;\n        stack_obj.attr[1] = 2;\n        raw {\n            if call 4301(temps) {\n                stack.attr[2] := 3;\n            }\n        }\n    }\n    #[bhav(id = 4301, locals = 0)]\n    fn tidy(&mut self) -> bool {\n        self.mood = 1;\n        if self.mood > 0 {\n            self.wipe()?;\n        }\n        self.mood = 2;\n        self.wipe()?;\n        return true;\n    }\n    #[bhav(id = 4302, locals = 0)]\n    fn wipe(&mut self) -> bool {\n        self.mood = 0;\n        destroy_self();\n        return true;\n    }\n",
+        "    #[bhav(id = 4300, locals = 0)]\n    fn play(&mut self, sim: &mut Sim) {\n        stack_obj.attr[0] = 1;\n        stack_obj.attr[1] = 2;\n        raw {\n            if call 4301(temps) {\n                stack.attr[2] := 3;\n            }\n        }\n    }\n\n    #[bhav(id = 4301, locals = 0)]\n    fn tidy(&mut self) -> bool {\n        self.mood = 1;\n        if self.mood > 0 {\n            self.wipe()?;\n        }\n        self.mood = 2;\n        self.wipe()?;\n        return true;\n    }\n\n    #[bhav(id = 4302, locals = 0)]\n    fn wipe(&mut self) -> bool {\n        self.mood = 0;\n        destroy_self();\n        return true;\n    }\n",
     );
     let report = lift(&src, false);
     proven(
@@ -199,7 +199,7 @@ fn strict_mode_keeps_a_second_lift_with_fewer_raw_calls() {
 fn strict_mode_keeps_the_first_lift_when_the_second_has_more_raw_calls() {
     let src = object(
         "",
-        "    #[bhav(id = 4300, locals = 0)]\n    fn play(&mut self, sim: Sim) {\n        stack_obj.attr[0] = 1;\n        raw {\n            if call 4301(temps) {\n                stack.attr[1] := 2;\n            }\n        }\n        stack_obj.attr[2] = 3;\n        raw {\n            if call 4301(temps) {\n                stack.attr[3] := 4;\n            }\n        }\n    }\n    #[bhav(id = 4301, locals = 0)]\n    fn tidy(&mut self) -> bool {\n        self.mood = 1;\n        if self.mood > 0 {\n            self.wipe()?;\n        }\n        return true;\n    }\n    #[bhav(id = 4302, locals = 0)]\n    fn wipe(&mut self) -> bool {\n        self.mood = 0;\n        destroy_self();\n        return true;\n    }\n",
+        "    #[bhav(id = 4300, locals = 0)]\n    fn play(&mut self, sim: &mut Sim) {\n        stack_obj.attr[0] = 1;\n        raw {\n            if call 4301(temps) {\n                stack.attr[1] := 2;\n            }\n        }\n        stack_obj.attr[2] = 3;\n        raw {\n            if call 4301(temps) {\n                stack.attr[3] := 4;\n            }\n        }\n    }\n\n    #[bhav(id = 4301, locals = 0)]\n    fn tidy(&mut self) -> bool {\n        self.mood = 1;\n        if self.mood > 0 {\n            self.wipe()?;\n        }\n        return true;\n    }\n\n    #[bhav(id = 4302, locals = 0)]\n    fn wipe(&mut self) -> bool {\n        self.mood = 0;\n        destroy_self();\n        return true;\n    }\n",
     );
     let report = lift(&src, false);
     proven(&report, &["(me: &", "call 4302(temps)"], &["call 4301"]);

@@ -13,46 +13,91 @@ pub(super) fn bhav_locals(obj: &CompiledObject, tree: u16) -> u16 {
     Behavior::parse(iff.data(chunk)).expect("BHAV parse").locals
 }
 
-const PR_E_MATCH_V2: &str = r#"
-enum Mode { Off, Low, High }
+const PR_E_MATCH_V2: &str = r#"enum Mode {
+    Off,
+    Low,
+    High
+}
 
-object "Match Probe" {
-    guid: 0x7F40_0110;
-    const DEFAULT = 2;
-    state mode: Mode;
-    state r0: i16;
-    state r1: i16;
-    state r2: i16;
-    state r3: i16;
-    state r4: i16;
-    state r5: i16;
-    state r6: i16;
+struct MatchProbe {
+    mode: Mode,
+    r0: i16,
+    r1: i16,
+    r2: i16,
+    r3: i16,
+    r4: i16,
+    r5: i16,
+    r6: i16,
+}
 
-    fn pick(mode: Mode) -> i16 {
-        return match mode { Mode::Off => 0, Mode::Low => 10, Mode::High => 20 };
+impl Default for MatchProbe {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Off,
+            r0: 0,
+            r1: 0,
+            r2: 0,
+            r3: 0,
+            r4: 0,
+            r5: 0,
+            r6: 0,
+        }
     }
+}
 
-    fn band(x: i16) -> i16 {
-        return match x { -32768..=-1 => -1, 0 => 0, 1..=9 => 1, _ => 2 };
-    }
+impl Object for MatchProbe {
+    const NAME: &str = "Match Probe";
+    const GUID: u32 = 0x7F40_0110;
 
-    impl Object {
-        fn init(&mut self) {
-            self.mode = Mode::Low;
-            self.r0 = pick(Mode::High);
-            match DEFAULT {
-                1 => { self.r1 = 100; }
-                2 => { self.r1 = 200; }
-                _ => { self.r1 = 300; }
+    fn init(&mut self) {
+        self.mode = Mode::Low;
+        self.r0 = pick(Mode::High);
+        match DEFAULT {
+            1 => {
+                self.r1 = 100;
+            }
+            2 => {
+                self.r1 = 200;
+            }
+            _ => {
+                self.r1 = 300;
             }
         }
     }
+}
+
+impl MatchProbe {
+    const DEFAULT = 2;
+
+    fn pick(mode: Mode) -> i16 {
+        return match mode {
+            Mode::Off => 0,
+            Mode::Low => 10,
+            Mode::High => 20
+        };
+    }
+
+    fn band(x: i16) -> i16 {
+        return match x {
+            -32768..=-1 => -1,
+            0 => 0,
+            1..=9 => 1,
+            _ => 2
+        };
+    }
 
     #[bhav(id = 4300, label = "Probe")]
-    fn probe(&mut self, sim: Sim, n: i16) {
+    fn probe(&mut self, sim: &mut Sim, n: i16) {
         self.r2 = band(n);
-        self.r3 = match self.mode { Mode::Off => n, Mode::Low => n * 2, Mode::High => n + 100 };
-        let big = match n { 0 => self.r3 > 3, _ => n > 5 };
+        self.r3 = match self.mode {
+            Mode::Off => n,
+            Mode::Low => n * 2,
+            Mode::High => n + 100
+        };
+        let big = match n {
+            0 => self.r3 > 3,
+            _ => n > 5
+        };
         self.r4 = 0;
         if big {
             self.r4 = 1;
@@ -119,26 +164,45 @@ fn pr_e_expression_match_and_coalescing_run_live() {
     assert!(bhav_locals(&obj, 4300) <= 4, "{air}");
 }
 
-const PR_E_GAPS_V2: &str = r#"
-object "Gap Probe" {
-    guid: 0x7F40_0120;
-    state ages: i16;
-    state visitors: i16;
-    state kinds: i16;
-    state slot0: i16;
-    state flag2: i16;
-    state counter: i16;
-    state twice: i16;
-    state seen: i16;
+const PR_E_GAPS_V2: &str = r#"struct GapProbe {
+    ages: i16,
+    visitors: i16,
+    kinds: i16,
+    slot0: i16,
+    flag2: i16,
+    counter: i16,
+    twice: i16,
+    seen: i16,
+}
 
-    interaction "Poke" {
-        run(&mut self, sim) {
-            return true;
+impl Default for GapProbe {
+    fn default() -> Self {
+        Self {
+            ages: 0,
+            visitors: 0,
+            kinds: 0,
+            slot0: 0,
+            flag2: 0,
+            counter: 0,
+            twice: 0,
+            seen: 0,
         }
+    }
+}
+
+impl Object for GapProbe {
+    const NAME: &str = "Gap Probe";
+    const GUID: u32 = 0x7F40_0120;
+}
+
+impl GapProbe {
+    #[interaction("Poke")]
+    fn poke(&mut self, sim: &mut Sim) {
+        return true;
     }
 
     #[bhav(id = 4300, label = "People")]
-    fn people(&mut self, sim: Sim) {
+    fn people(&mut self, sim: &mut Sim, lot: &Lot) {
         self.ages = 0;
         self.visitors = 0;
         self.kinds = 0;
@@ -153,7 +217,7 @@ object "Gap Probe" {
     }
 
     #[bhav(id = 4301, label = "Sprites")]
-    fn sprites(&mut self, sim: Sim) {
+    fn sprites(&mut self, sim: &mut Sim) {
         set_dynamic_sprite(2, 1);
         self.sprite_flags[3] = 1;
         self.flag2 = self.sprite_flags[2] + self.sprite_flags[3] * 10;
@@ -161,24 +225,23 @@ object "Gap Probe" {
     }
 
     #[bhav(id = 4304, label = "Slots")]
-    fn slots(&mut self, sim: Sim) {
+    fn slots(&mut self, sim: &mut Sim) {
         if self.slot[0] == 0 {
             self.slot0 = 1;
         }
     }
 
     #[bhav(id = 4302, label = "Pusher")]
-    fn pusher(&mut self, sim: Sim) {
+    fn pusher(&mut self, sim: &mut Sim) {
         let target = stack_obj;
         stack_obj = sim;
         PushInteraction::new(0, target).priority(2).run();
     }
 
     #[bhav(id = 4303, label = "Counters")]
-    fn counters(&mut self, sim: Sim, mut n: i16) {
+    fn counters(&mut self, sim: &mut Sim, mut n: i16) {
         self.counter = 0;
-        while inc_lt(&mut self.counter, 4) {
-        }
+        while inc_lt(&mut self.counter, 4) {}
         n += 5;
         self.twice = n;
         if dec_gt(&mut self.counter, 3) {
@@ -277,33 +340,50 @@ fn pr_e_zero_raw_gaps_run_live() {
     }
 }
 
-const PR_E_VARIANTS_V2: &str = r#"
-object "Lamp Line" {
-    guid: 0x7F40_0130;
-    price: 300;
-    state level: i16;
-    state kind: i16;
+const PR_E_VARIANTS_V2: &str = r#"struct LampLine {
+    level: i16,
+    kind: i16,
+}
 
-    impl Object {
-        fn init(&mut self) {
-            self.level = 5;
-            self.kind = 1;
+impl Default for LampLine {
+    fn default() -> Self {
+        Self {
+            level: 0,
+            kind: 0,
         }
     }
+}
 
+impl Object for LampLine {
+    const NAME: &str = "Lamp Line";
+    const GUID: u32 = 0x7F40_0130;
+    const PRICE: u16 = 300;
+    const VARIANTS: &[Variant] = &[
+        Variant {
+            name: "Budget Lamp",
+            guid: 0x7F40_0131,
+            price: 120,
+            description: "A cheaper lamp.",
+            init: init_budget
+        },
+        Variant {
+            name: "Same Lamp",
+            guid: 0x7F40_0132
+        },
+    ];
+
+    fn init(&mut self) {
+        self.level = 5;
+        self.kind = 1;
+    }
+}
+
+impl LampLine {
     #[bhav(label = "Init Budget")]
     fn init_budget(&mut self) {
         self.level = 2;
         self.kind = 2;
     }
-
-    variant "Budget Lamp" {
-        guid: 0x7F40_0131,
-        price: 120,
-        description: "A cheaper lamp.",
-        init: init_budget,
-    }
-    variant "Same Lamp" { guid: 0x7F40_0132 }
 }
 "#;
 
@@ -369,28 +449,41 @@ fn pr_e_multi_variant_iff_runs_live() {
 #[test]
 fn pr_e_helper_arguments_skip_copies_for_plain_locals() {
     let cfg = PackResolverConfig::default();
-    let src = r#"
-object "Arg Probe" {
-    guid: 0x7F40_0140;
-    state a: i16;
-    state b: i16;
+    let src = r#"struct ArgProbe {
+    a: i16,
+    b: i16,
+}
 
+impl Default for ArgProbe {
+    fn default() -> Self {
+        Self {
+            a: 0,
+            b: 0,
+        }
+    }
+}
+
+impl Object for ArgProbe {
+    const NAME: &str = "Arg Probe";
+    const GUID: u32 = 0x7F40_0140;
+
+    fn init(&mut self) {
+        let v = 3;
+        let w = 4;
+        self.a = add(v, w);
+        let k = 5;
+        bump(k, &mut k);
+        self.b = k;
+    }
+}
+
+impl ArgProbe {
     fn add(x: i16, y: i16) -> i16 {
         return x + y;
     }
+
     fn bump(x: i16, r: &mut i16) {
         *r += x;
-    }
-
-    impl Object {
-        fn init(&mut self) {
-            let v = 3;
-            let w = 4;
-            self.a = add(v, w);
-            let k = 5;
-            bump(k, &mut k);
-            self.b = k;
-        }
     }
 }
 "#;
@@ -421,7 +514,7 @@ fn pr_e_negative_diagnostics() {
     let cfg = PackResolverConfig::default();
     let obj = |members: &str| {
         format!(
-            "enum Mode {{ Off, Low, High }}\nobject \"Pr E\" {{\n    guid: 0x7F40_0150;\n    state n: i16;\n    state m: Mode;\n{members}\n}}\n"
+            "enum Mode {{\n    Off,\n    Low,\n    High\n}}\n\nstruct PrE {{\n    n: i16,\n    m: Mode,\n}}\n\nimpl Default for PrE {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: Mode::Off,\n        }}\n    }}\n}}\n\nimpl Object for PrE {{\n    const NAME: &str = \"Pr E\";\n    const GUID: u32 = 0x7F40_0150;\n}}\n\nimpl PrE {{\n{members}\n}}\n"
         )
     };
     let expect_err = |name: &str, src: &str, needle: &str| {
@@ -438,7 +531,7 @@ fn pr_e_negative_diagnostics() {
     };
     let sim_tree = |body: &str| {
         obj(&format!(
-            "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
+            "    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}"
         ))
     };
 
@@ -501,7 +594,7 @@ fn pr_e_negative_diagnostics() {
     expect_err("param_init.antics", &init("param[0] = 1;"), "param");
     expect_err(
         "param_range.antics",
-        &obj("    #[bhav] fn t(&mut self, sim: Sim, a: i16) { param[1] = 1; }"),
+        &obj("    #[bhav] fn t(&mut self, sim: &mut Sim, a: i16) {\n        param[1] = 1;\n    }"),
         "param",
     );
     // inc_lt takes a mutable i16 place.
@@ -532,15 +625,39 @@ fn pr_e_negative_diagnostics() {
         &obj("    variant \"V\" { guid: 0x7F40_0151, init: nowhere }"),
         "nowhere",
     );
-    let multi_tile = r#"
-object "Two Tiles" {
-    guid: 0x7F40_0160;
-    master_id: 1;
-    tiles: [
-        tile { name: "A", guid: 0x7F40_0161, objd_id: 129, offset: [0, 0], lead: true, interaction_group: -1, shape: "cot" },
-        tile { name: "B", guid: 0x7F40_0162, objd_id: 130, offset: [1, 0], lead: false, interaction_group: 1, shape: "cot" },
+    let multi_tile = r#"#[derive(Default)]
+struct TwoTiles {}
+
+impl Object for TwoTiles {
+    const NAME: &str = "Two Tiles";
+    const GUID: u32 = 0x7F40_0160;
+    const MASTER_ID: u16 = 1;
+    const TILES: &[Tile] = &[
+        Tile {
+            name: "A",
+            guid: 0x7F40_0161,
+            objd_id: 129,
+            offset: [0, 0],
+            lead: true,
+            interaction_group: -1,
+            shape: "cot"
+        },
+        Tile {
+            name: "B",
+            guid: 0x7F40_0162,
+            objd_id: 130,
+            offset: [1, 0],
+            lead: false,
+            interaction_group: 1,
+            shape: "cot"
+        },
     ];
-    variant "V" { guid: 0x7F40_0163 }
+    const VARIANTS: &[Variant] = &[
+        Variant {
+            name: "V",
+            guid: 0x7F40_0163
+        },
+    ];
 }
 "#;
     expect_err("variant_tiles.antics", multi_tile, "multi-tile");

@@ -25,7 +25,7 @@ object "Polish" {{
     guid: 0x7F40_0280;
     state n: i16;
     {items}
-    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
 }}
 "#
     )
@@ -139,9 +139,18 @@ mod panic_macro {
     fn panic_ignores_a_binding_named_error() {
         let tree = |body: &str| {
             format!(
-                r#"object "Polish" {{
-    guid: 0x7F40_0281;
-    #[bhav] #[ret(temp = 0)] fn t(&mut self, sim: Sim) -> i16 {{ {body} }}
+                r#"#[derive(Default)]
+struct Polish {{}}
+
+impl Object for Polish {{
+    const NAME: &str = "Polish";
+    const GUID: u32 = 0x7F40_0281;
+}}
+
+impl Polish {{
+    #[bhav] #[ret(temp = 0)] fn t(&mut self, sim: &mut Sim) -> i16 {{
+{body}
+    }}
 }}
 "#
             )
@@ -219,7 +228,7 @@ mod discard_let {
     #[id(258)] fn try_light(power: i16) -> Result;
 }"#;
 
-    const HELPERS: &str = "fn ok(&mut self) -> bool { self.n == 1 }\n    fn fallible(&mut self) -> Result { if self.n == 2 { panic!(); } true }\n    fn val(&mut self) -> i16 { self.n = 3; 7 }\n    fn noop(&mut self) { self.n = 4; }\n    #[bhav] fn b(&mut self, sim: Sim) -> bool { self.n == 5 }";
+    const HELPERS: &str = "    fn ok(&mut self) -> bool {\n        self.n == 1\n    }\n\n    fn fallible(&mut self) -> Result {\n        if self.n == 2 {\n            panic!();\n        }\n        true\n    }\n\n    fn val(&mut self) -> i16 {\n        self.n = 3;\n        7\n    }\n\n    fn noop(&mut self) {\n        self.n = 4;\n    }\n\n    #[bhav] fn b(&mut self, sim: &mut Sim) -> bool {\n        self.n == 5\n    }";
 
     /// A bool, `Result` or predicate expression: the same nodes as `if expr {}`.
     #[test]
@@ -368,8 +377,15 @@ mod discard_let {
     /// formats `$Local:N`.
     #[test]
     fn discard_in_a_const_region() {
-        let src = r#"object "Polish" {
-    guid: 0x7F40_0282;
+        let src = r#"#[derive(Default)]
+struct Polish {}
+
+impl Object for Polish {
+    const NAME: &str = "Polish";
+    const GUID: u32 = 0x7F40_0282;
+}
+
+impl Polish {
     #[bhav] fn t(&mut self) {
         let shown = 7;
         const K: i16 = 1;
@@ -387,11 +403,19 @@ mod discard_let {
     fn diagnostics_point_at_the_right_statement() {
         let src = |tail: &str| {
             format!(
-                r#"object "Polish" {{
-    guid: 0x7F40_0283;
+                r#"#[derive(Default)]
+struct Polish {{}}
+
+impl Object for Polish {{
+    const NAME: &str = "Polish";
+    const GUID: u32 = 0x7F40_0283;
+}}
+
+impl Polish {{
     const ding: Sound = Sound::preset("ui_click");
-    #[bhav(context = inherit)]
-    fn t() {{
+
+    #[bhav()]
+    fn t(me: &mut Actor) {{
         play_sound(ding);
         {tail}
     }}
@@ -449,7 +473,7 @@ mod discard_let {
     /// `let _ = f()?;` on a `Result<bool>` does not test the payload: it is `f()?;`.
     #[test]
     fn try_on_result_bool_does_not_test_the_payload() {
-        let items = "#[bhav] #[ret(temp = 1)] fn flag(&mut self, sim: Sim) -> Result<bool> { temp[1] == 2 }";
+        let items = "    #[bhav] #[ret(temp = 1)] fn flag(&mut self, sim: &mut Sim) -> Result<bool> {\n        temp[1] == 2\n    }";
         same_iff(
             "self.flag(sim)?",
             "",

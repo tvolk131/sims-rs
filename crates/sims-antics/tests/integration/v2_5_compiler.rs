@@ -183,7 +183,7 @@ mod get_up {
                 "",
                 "",
                 "",
-                "(sim: Sim)",
+                "(sim: &mut Sim)",
                 "if !globals::get_up() { return false; } self.n = 1;"
             )
         );
@@ -196,7 +196,7 @@ mod get_up {
         expect_err(
             &format!(
                 "{GLOBALS}\nextern mod globals {{ #[id(382)] fn stand() -> Result; }}\n{}",
-                obj("", "", "", "(sim: Sim)", "globals::stand()?;")
+                obj("", "", "", "(sim: &mut Sim)", "globals::stand()?;")
             ),
             "calls tree 382 two ways",
         );
@@ -219,7 +219,7 @@ mod temp_params_with_option {
                 "",
                 "",
                 "",
-                "(sim: Sim)",
+                "(sim: &mut Sim)",
                 "let Some(k) = g::f(self.n) else { return true; };
                  sim.person[28] -= k;
                  if let Some(o) = g::h(4, 7) { stack_obj = o; }"
@@ -412,19 +412,19 @@ mod extern_frame {
         expect_err(
             &format!(
                 "{GLOBALS}\nextern mod globals {{ #[id(382)] #[frame(args = 2)] fn get_up() -> bool; }}\n{}",
-                obj("", "", "", "(sim: Sim)", "")
+                obj("", "", "", "(sim: &mut Sim)", "")
             ),
             "declares fn 'get_up' twice, differently",
         );
         // The same width spelled out merges.
         compile_object(&format!(
             "{GLOBALS}\nextern mod globals {{ #[id(382)] #[frame(args = 0)] fn get_up() -> bool; }}\n{}",
-            obj("", "", "", "(sim: Sim)", "")
+            obj("", "", "", "(sim: &mut Sim)", "")
         ));
         expect_err(
             &format!(
                 "{GLOBALS}\nextern mod globals {{ #[id(382)] #[frame(args = unknown)] fn get_up() -> bool; }}\n{}",
-                obj("", "", "", "(sim: Sim)", "")
+                obj("", "", "", "(sim: &mut Sim)", "")
             ),
             "declares fn 'get_up' twice, differently",
         );
@@ -445,7 +445,7 @@ mod fixed_frame_option_alias {
                 "",
                 "#[bhav(id = 4201)] fn show(&mut self, x: i16) { Dialog::ok(\"T\", \"Value: $Local:0\").show(); }",
                 attrs,
-                "(sim: Sim)",
+                "(sim: &mut Sim)",
                 body,
             )
         )
@@ -549,7 +549,7 @@ mod fixed_frame_option_alias {
                     "",
                     "#[bhav(id = 4201)] fn show(&mut self, x: i16) { Dialog::ok(\"T\", \"Value: $Local:0\").show(); }",
                     fixed,
-                    "(sim: Sim, x: i16)",
+                    "(sim: &mut Sim, x: i16)",
                     &body(tail),
                 )
             )
@@ -566,11 +566,11 @@ mod fixed_frame_option_alias {
         for attrs in ["", FIXED, ", args = 0, locals = 1, format = 0x8002"] {
             let a = compile_object(&format!(
                 "{GLOBALS}\n{}",
-                obj("", "", attrs, "(sim: Sim)", LET_ELSE)
+                obj("", "", attrs, "(sim: &mut Sim)", LET_ELSE)
             ));
             let b = compile_object(&format!(
                 "{GLOBALS}\n{}",
-                obj("", "", attrs, "(sim: Sim)", LET_ELSE_MANUAL)
+                obj("", "", attrs, "(sim: &mut Sim)", LET_ELSE_MANUAL)
             ));
             assert_eq!(nodes(&a, 4200), nodes(&b, 4200), "{attrs}");
         }

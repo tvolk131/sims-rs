@@ -14,7 +14,7 @@ const RULE: &str = "collapsible_else_if";
 /// A synthetic object-context tree running `body`, with an `i16` argument `a`.
 fn tree(body: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0500;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n{body}\n    }}\n}}\n"
+        "#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0500;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n    #[bhav(label = \"Probe\")] fn probe(&mut self, a: i16) {{\n{body}\n    }}\n}}\n"
     )
 }
 

@@ -57,8 +57,15 @@ fn same_bytes_as_older_spelling(lifted: &str) {
 
 #[test]
 fn the_error_exit_is_panic() {
-    let source = r#"object "Fable Discard Exit" {
-    guid: 0x7E00_0175;
+    let source = r#"#[derive(Default)]
+struct FableDiscardExit {}
+
+impl Object for FableDiscardExit {
+    const NAME: &str = "Fable Discard Exit";
+    const GUID: u32 = 0x7E00_0175;
+}
+
+impl FableDiscardExit {
     #[bhav(id = 4300)]
     fn check(&mut self) {
         if temp[0] == 1 {
@@ -66,7 +73,8 @@ fn the_error_exit_is_panic() {
         }
         temp[1] = 2;
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         // Indentation aside: a behavioral lift keeps the temps in `unsafe { }`.
         let flat: String = lifted.lines().map(str::trim).collect::<Vec<_>>().join("\n");
@@ -78,8 +86,15 @@ fn the_error_exit_is_panic() {
 
 #[test]
 fn an_unused_call_result_is_let_underscore() {
-    let source = r#"object "Fable Discard Calls" {
-    guid: 0x7E00_0176;
+    let source = r#"#[derive(Default)]
+struct FableDiscardCalls {}
+
+impl Object for FableDiscardCalls {
+    const NAME: &str = "Fable Discard Calls";
+    const GUID: u32 = 0x7E00_0176;
+}
+
+impl FableDiscardCalls {
     #[bhav(id = 4300, label = "Serve")]
     fn serve(&mut self) {
         if self.make_food() {}
@@ -87,11 +102,13 @@ fn an_unused_call_result_is_let_underscore() {
         if temp[0] == 1 {}
         temp[1] = 1;
     }
+
     #[bhav(id = 4301, label = "Make Food")]
     fn make_food(&mut self) -> bool {
         return temp[2] == 3;
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(&lifted, &["let _ = self.make_food();"]);
         lacks(
@@ -106,19 +123,26 @@ fn an_unused_call_result_is_let_underscore() {
 
 #[test]
 fn a_result_call_that_fails_out_is_still_the_question_mark() {
-    let source = r#"object "Fable Discard Try" {
-    guid: 0x7E00_0177;
+    let source = r#"#[derive(Default)]
+struct FableDiscardTry {}
+
+impl Object for FableDiscardTry {
+    const NAME: &str = "Fable Discard Try";
+    const GUID: u32 = 0x7E00_0177;
+}
+
+impl FableDiscardTry {
     #[bhav(id = 4300, label = "Serve")]
     fn serve(&mut self) {
         if !self.make_food() {
             panic!();
         }
-        if self.make_food() {
-        } else {
+        if self.make_food() {} else {
             panic!();
         }
         temp[1] = 1;
     }
+
     #[bhav(id = 4301, label = "Make Food")]
     fn make_food(&mut self) -> Result {
         if temp[2] == 3 {
@@ -126,7 +150,8 @@ fn a_result_call_that_fails_out_is_still_the_question_mark() {
         }
         return true;
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         has(&lifted, &["make_food()?;"]);
         lacks(&lifted, &["return error", "let _ = make_food();"]);
@@ -135,8 +160,15 @@ fn a_result_call_that_fails_out_is_still_the_question_mark() {
 
 #[test]
 fn raw_code_keeps_its_own_syntax() {
-    let source = r#"object "Fable Discard Raw" {
-    guid: 0x7E00_0178;
+    let source = r#"#[derive(Default)]
+struct FableDiscardRaw {}
+
+impl Object for FableDiscardRaw {
+    const NAME: &str = "Fable Discard Raw";
+    const GUID: u32 = 0x7E00_0178;
+}
+
+impl FableDiscardRaw {
     #[bhav(id = 4300, label = "Count", locals = 0)]
     fn count(&mut self) {
         raw {
@@ -147,11 +179,13 @@ fn raw_code_keeps_its_own_syntax() {
             expr(temp[0] == 1) -> true: true, false: error;
         }
     }
+
     #[bhav(id = 4301, label = "Tick", locals = 0)]
     fn tick(&mut self) -> bool {
         return temp[2] == 3;
     }
-}"#;
+}
+"#;
     for lifted in lift_both(source) {
         // The raw block is `.air`, left as it is; the code around it takes the v2 forms.
         let raw = lifted.find("raw {").expect("a raw block");

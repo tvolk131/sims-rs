@@ -22,14 +22,14 @@ use sims_antics::v2::{PackResolverConfig, compile_v2_source};
 /// An object with `uses` above it and `members` in it.
 fn object(uses: &str, members: &str) -> String {
     format!(
-        "{uses}object \"Synth Purity\" {{\n    guid: 0x7E20_0001;\n    price: 10;\n    state n: i16 = 0;\n{members}\n}}\n"
+        "{uses}struct SynthPurity {{\n    n: i16,\n}}\n\nimpl Default for SynthPurity {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthPurity {{\n    const NAME: &str = \"Synth Purity\";\n    const GUID: u32 = 0x7E20_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthPurity {{\n{members}\n}}\n"
     )
 }
 
 /// A Sim tree (`me` is the Sim) with `body` in it.
 fn sim_tree(body: &str) -> String {
     format!(
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: Sim) -> bool {{\n{body}        return true;\n    }}"
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {{\n{body}        return true;\n    }}"
     )
 }
 
@@ -330,7 +330,7 @@ fn run_spec(name: &str, subject: &str, spec: &str) -> String {
 /// 0, where the trees' test calls the Sim a child and the engine's code an adult.
 #[test]
 fn age_zero_parts_the_trees_test_from_the_engines() {
-    let subject = "use std::sim::{is_adult, is_adult_native, is_child, is_child_native};\n\nobject \"Synth Age Probe\" {\n    guid: 0x7E20_0002;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn child(&mut self) -> bool {\n        return is_child(stack_obj);\n    }\n\n    #[bhav(id = 4301)]\n    fn child_native(&mut self) -> bool {\n        return is_child_native(stack_obj);\n    }\n\n    #[bhav(id = 4302)]\n    fn adult(&mut self) -> bool {\n        return is_adult(stack_obj);\n    }\n\n    #[bhav(id = 4303)]\n    fn adult_native(&mut self) -> bool {\n        return is_adult_native(stack_obj);\n    }\n}\n";
+    let subject = "use std::sim::{is_adult, is_adult_native, is_child, is_child_native};\n\n#[derive(Default)]\nstruct SynthAgeProbe {}\n\nimpl Object for SynthAgeProbe {\n    const NAME: &str = \"Synth Age Probe\";\n    const GUID: u32 = 0x7E20_0002;\n    const PRICE: u16 = 10;\n}\n\nimpl SynthAgeProbe {\n    #[bhav(id = 4300)]\n    fn child(&mut self) -> bool {\n        return is_child(stack_obj);\n    }\n\n    #[bhav(id = 4301)]\n    fn child_native(&mut self) -> bool {\n        return is_child_native(stack_obj);\n    }\n\n    #[bhav(id = 4302)]\n    fn adult(&mut self) -> bool {\n        return is_adult(stack_obj);\n    }\n\n    #[bhav(id = 4303)]\n    fn adult_native(&mut self) -> bool {\n        return is_adult_native(stack_obj);\n    }\n}\n";
     let table = [
         (0, [true, false, false, true]),
         (1, [true, true, false, false]),
@@ -720,7 +720,7 @@ fn a_temp_binding_hides_only_the_bare_name() {
     );
     let param = object(
         "",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, temp: Sim) -> bool {\n        self.n = temp.age;\n        return true;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, temp: &mut Sim) -> bool {\n        self.n = temp.age;\n        return true;\n    }",
     );
     compile_bytes(&param);
     assert!(of_rule(&lint(&param), DIRECT_TEMP_ACCESS).is_empty());
