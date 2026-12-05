@@ -185,9 +185,12 @@ impl ProbeBell {
   `id`, `guard_id`.
 - Several attributes on one method share its action tree, which the first one builds.
   The table gets one entry per attribute. Repeating the same `id` / `guard_id` on them
-  names that one tree. Two methods never share a tree, and a method name is declared once
-  across all of the object's `impl` blocks.
+  names that one tree, with or without a `lock`. Two methods never share a tree, and a
+  method name (interaction, functional or helper) is declared once across all of the
+  object's `impl` blocks.
 - `#[functional(kind, score = .., guard = Self::..)]` is a v2 `functional`.
+- Helper bodies get the same checks as v2 ones, such as a void call as a body's tail
+  needing its `;`.
 
 **On a `#[bhav] fn`.** An `#[interaction]` attribute on a `#[bhav] fn` is a table entry
 whose action is that tree. This is the form the lift writes:
@@ -230,10 +233,13 @@ fn read(&mut self, sim: Sim) -> bool { .. }
   - a const whose new name is already taken;
   - two consts whose new names coincide (`fooBar` and `foo_bar`).
 
-  Inside `raw { }` blocks, comments and strings are left as written.
+  Inside `raw { }` blocks, comments and strings are left as written. A const also keeps its
+  name when a raw block already spells the new name (its own `const TUNE`, which the
+  renamed reference would then mean), or reads the old one as a table field
+  (`values.limit`, where `values` is no const table the rename sees).
 
-  A single-file migration also keeps the names of the file's `pub` consts, which other
-  files may use. The lifted output has no lowercase const left (§8).
+  A single-file migration also keeps the names of the file's `pub` consts, including
+  those in a `pub mod` or `pub extern mod`, which other files may use. The lifted output has no lowercase const left (§8).
 - **Kept as they are:** `defer { }`, `with lock`, and `?` on a `-> bool` call.
 
 ## 5. The migration: `v3_items` and `lint --fix --v3`
@@ -276,14 +282,22 @@ the same bytes.
 - a state whose name starts with `_` (a struct field so named is padding);
 - a template helper named like a lifecycle hook (`fn load`, ..), which a trait would read
   as its hook;
+- a template with states that no object in the migrated files derives from (a trait has
+  no fields to keep them);
 - a comment it would lose.
 
 The lint and the lift check the migrated pack's bytes; `migrate_v3_pack` itself relies on
 these refusals.
 
 `lint --fix --v3` reports the reason as a `v3_items` warning, including when another
-fix rewrote the same file in that run. A migration whose bytes differ is reported the same
-way (`its v3.0 form builds other bytes`), with no fix payload under `--json`.
+fix rewrote the same file in that run. Under `--dry-run`, the warning points at the file
+on disk, not at the text the other fixes would write. A migration whose bytes differ is
+reported the same way (`its v3.0 form builds other bytes`), with no fix payload under
+`--json`. A file with no object has nothing of its own to build, so its byte check cannot
+run, and the warning says so (`it holds no object`).
+
+A comment trailing an interaction's or functional's block stays on its method's last
+line.
 
 ## 6. The lift's interaction table as attributes
 
@@ -310,7 +324,8 @@ Before Stage 3A, the lift listed the interaction table in a comment
 - every tree, sound, callback, string and other resource builds as before;
 - a definition changes only toward the original's, which is typically its table ID;
 - the table the file builds reads as the original's: each entry's action, guard, flags,
-  autonomy, attenuation, joining index, motives and US English label.
+  autonomy, attenuation, joining index, motives, US English label and string index. The
+  string index is also the entry's menu ID, which other entries' joining index names.
 
 The comment stays where the pass cannot write the table:
 - an action tree that is no member of the object (a global's or semi-global's);
@@ -325,17 +340,19 @@ The comment stays where the pass cannot write the table:
 
 Stage 2B's cursor desugar looked through only the file's own inline helpers. Now:
 - **Exported facts.** Each loaded module records its `pub` inline helpers that may move
-  the cursor (`LoadedModuleData::moving_fns`, computed after its own desugar).
+  the cursor (`LoadedModuleData::moving_fns`, computed after its own desugar), and, for
+  each `pub` template or trait, its helpers that may (`template_moving_fns`).
 - **Imports.** An importer seeds `CursorParams::moving_fns` with them, through `use`
-  names, aliases and globs. A local item, or a name another `use` binds explicitly,
-  shadows a glob's name.
+  names, aliases and globs, and with the moving helpers of each template or trait it
+  imports. A name is bound once, in Rust's order: a local item or an explicit `use` name
+  first, then globs in order, each glob binding only names nothing earlier bound.
 - **Desugar order.** The loader loads a module's imports before it desugars the module's
   handles (`parse_v2_for_loading`, then `cursor::desugar_file(file, &imported)`), so a
   handle used across a call of an imported moving helper is saved around it.
 - **Incremental trials** reuse the base's imported set
   (`ResolvedModule::imported_moving_fns`). A trial whose tree carries an `#[interaction]`
-  attribute falls back to the full build, because the attribute builds the table, not the
-  tree.
+  attribute (found by token, however it is spaced) falls back to the full build, because
+  the attribute builds the table, not the tree.
 - **Single-file lints** (`cursor_handle`) cannot resolve imports, so they are
   conservative (`params_in_unresolved_source`):
   - every name a file imports from a module other than `std` counts as a helper that may
@@ -345,19 +362,19 @@ Stage 2B's cursor desugar looked through only the file's own inline helpers. Now
 
 ## 8. Verification
 
-**v68 relift** (`--release`, 1,191 objects, `cache/track8/v68/r2_{beh,strict}`, compared
+**v68 relift** (`--release`, 1,191 objects, `cache/track8/v68/r5_{beh,strict}`, compared
 against `cache/track8/v67/r3_{beh,strict}`):
 
 | | v67 behavioral | v68 behavioral | v67 strict | v68 strict |
 | --- | --- | --- | --- | --- |
 | identical / equivalent / inconclusive | 1,153 / 6,393 / 18,659 | 1,153 / 6,393 / 18,659 | 4,814 / 2,732 / 18,659 | 4,814 / 2,732 / 18,659 |
 | omitted / different | 1 / 0 | 1 / 0 | 1 / 0 | 1 / 0 |
-| wall time | 4:30 | 5:07 | 4:09 | 4:11 |
+| wall time | 4:30 | 4:34 | 4:09 | 4:17 |
 
 - **Verdicts.** 0 per-tree verdict changes in either mode and 0 different.
 - **`raw {` regressions:** 0 (`raw_up == 0` in both modes).
-- **Wall time.** The behavioral lift is about 14% slower (4:30 → 5:07). It pays for the
-  table pass's attempts and the migration's whole-file build check.
+- **Wall time.** Within a few percent of v67 (4:30 → 4:34 behavioral, 4:09 → 4:17 strict),
+  which pays for the table pass's attempts and the migration's whole-file build check.
 
 **Census** (1,191 objects per mode):
 
@@ -369,12 +386,15 @@ against `cache/track8/v67/r3_{beh,strict}`):
 | `#[derive(Default)]` / `impl Default` | 0 / 0 | 1,191 / 0 | 1,191 / 0 |
 | padding fields (`_pad_N`) | — | 678 | 675 |
 | lowercase consts | 45,127 | 0 | 0 |
-| SCREAMING_SNAKE consts | 1,059 | 50,943 | 51,067 |
-| files with `#[interaction]` attributes | 0 | 363 | 363 |
-| `#[interaction]` attributes (of which several on one tree) | 0 | 2,236 (31) | 2,236 (31) |
-| files keeping the TTAB comment | 744 | 381 | 381 |
+| SCREAMING_SNAKE consts | 1,059 | 50,857 | 50,981 |
+| files with `#[interaction]` attributes | 0 | 272 | 272 |
+| `#[interaction]` attributes (of which several on one tree) | 0 | 1,010 (21) | 1,010 (21) |
+| files keeping the TTAB comment | 744 | 472 | 472 |
 | `#[functional]` / `#[bitflags] enum` / `trait` | 0 | 0 | 0 |
 
+- **Menu IDs.** Before round 2's fix (§9), 363 files carried 2,236 attributes. The 91
+  files whose tables give entries menu IDs out of entry order now keep the comment
+  (§10).
 - **Gaps.** No lifted object has a functional, bit-flag type or template: the lift writes
   each object on its own with its states as `i16` / `bool` fields. Those forms are
   exercised by the tests and by the open pack's migration (below).
@@ -538,17 +558,54 @@ regression test.
     check. This is documented (§1) rather than changed: the check keeps undeclared values
     out of enum states.
 
+**Round 2** (a fresh independent review, 14 findings, each reproduced on a synthetic
+fixture). Every fix has a regression test.
+
+1. **Menu IDs.** The table pass's acceptance ignored each entry's string index, which is
+   also its menu ID. It is now compared (§6). The 91 lifted files whose menu IDs are out
+   of entry order keep the TTAB comment (§8, §10).
+2. **Raw capture.** A renamed const could become a name a raw block declares itself. Such
+   a const keeps its name (§4).
+3. **Trait helpers.** An imported trait's helper that moves the cursor was not counted
+   for the objects implementing it. Modules now export them (§7).
+4. **Exported tables.** A single-file migration renamed a `pub extern mod`'s consts,
+   which importers name. They keep their names (§4).
+5. **Spaced attributes.** `#[ interaction(..)]` slipped past the incremental check. The
+   check now reads tokens (§7).
+6. **Glob order.** A later glob's moving helper stood for an earlier glob's calm one. The
+   first binding wins (§7).
+7. **Pins with a lock.** Repeated pins on one method with a `lock` were refused as
+   duplicates. They now name its one guard tree (§3).
+8. **Functional names.** Two functional methods of one name were accepted. They are now
+   refused like any duplicate method (§3).
+9. **Helper tails.** Deferred v3 helper bodies skipped the missing-`;` check. It now runs
+   after them (§3).
+10. **Raw table fields.** A raw block's lowercase `values.limit` broke when `limit` was
+    renamed. Such a const keeps its name (§4).
+11. **Underived templates.** A template's states were dropped when no object derived from
+    it. Such a template is now refused (§5).
+12. **Trailing comments.** A comment after an interaction's block moved to the next
+    method. It stays on its own (§5).
+13. **Dry-run lines.** Under `--dry-run`, a `v3_items` refusal pointed at a line of the
+    fixed text. It now points at the file on disk (§5).
+14. **Libraries.** A file with no object was refused as building other bytes. The warning
+    now says its byte check cannot run (§5).
+
 ## 10. Limits and Stage 3B
 
-- **TTAB comments.** 381 lifted files keep the TTAB comment (§6):
+- **TTAB comments.** 472 lifted files keep the TTAB comment (§6):
   - In 167, an entry runs a tree that is not a member of the object, which a member
     attribute cannot carry.
-  - Most of the other 214 hold several tables that differ. In 151 of them the comment
+  - Most of 214 more hold several tables that differ. In 151 of them the comment
     shows the difference; the rest differ only in fields the comment leaves out.
   - The remainder have an entry whose label index has no string, or a non-finite
     attenuation.
+  - In 91, the table gives entries menu IDs (string indices) out of entry order. The
+    compiler numbers an entry's menu ID by its place, so neither v2 nor v3 can spell
+    these tables.
 
-  A file-level spelling for these tables is left for Stage 3B.
+  A file-level spelling for these tables, and a key for an entry's menu ID, are left for
+  Stage 3B.
 - **Attenuation floats** are written as their shortest round-tripping decimal. The lexer
   has no exponent form, so a junk word that reads as a huge float is spelled out in full.
 - **Named-type states with no initial value** keep their v2 form (§5). No lifted object

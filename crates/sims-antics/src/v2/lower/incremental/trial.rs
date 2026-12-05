@@ -59,9 +59,7 @@ impl IncrementalV2Base {
                     };
                     // A tree's `#[interaction]` entries are the object's interaction table,
                     // which a trial does not rebuild.
-                    if trial_m.slice.contains("#[interaction")
-                        || base_m.slice.contains("#[interaction")
-                    {
+                    if has_interaction_attr(trial_m.slice) || has_interaction_attr(&base_m.slice) {
                         return IncrementalOutcome::Fallback;
                     }
                     dirty_trees.insert(tree_idx);
@@ -695,4 +693,17 @@ impl IncrementalV2Base {
         )
         .map(drop)
     }
+}
+
+/// Whether `slice` holds an `#[interaction ..]` attribute, however it is spaced (a slice that
+/// does not lex counts as one: the caller then falls back).
+fn has_interaction_attr(slice: &str) -> bool {
+    use crate::v2::lexer::TokenKind;
+    let Ok(toks) = crate::v2::lexer::tokenize(slice) else {
+        return true;
+    };
+    toks.windows(2).any(|w| {
+        w[0].kind == TokenKind::HashBracket
+            && matches!(&w[1].kind, TokenKind::Ident(n) if n == "interaction")
+    })
 }

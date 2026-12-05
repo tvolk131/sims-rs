@@ -655,11 +655,22 @@ pub fn fix_v2_v3_items(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec
         super::entry::lint_v2_v3_item_sources(&fixed)?
             .into_iter()
             .map(|mut d| {
-                // A fix still offered after the pass is one its byte check refused.
+                // A fix still offered after the pass is one its byte check refused, or (a file
+                // with no object: nothing of its own to build) one it could not run.
                 if d.fix.take().is_some() {
-                    d.message =
+                    let has_object = fixed.iter().find(|i| i.name == d.file).is_none_or(|i| {
+                        parse_v2_file(&i.source).is_ok_and(|f| {
+                            f.items
+                                .iter()
+                                .any(|item| matches!(item, crate::v2::ast::V2Item::Object(_)))
+                        })
+                    });
+                    d.message = if has_object {
                         "v2 items: the file is not written in its v3.0 form: its v3.0 form builds other bytes"
-                            .to_owned();
+                    } else {
+                        "v2 items: the file is not written in its v3.0 form: it holds no object, so its v3.0 form cannot be byte-checked on its own"
+                    }
+                    .to_owned();
                     d.help = None;
                 }
                 d

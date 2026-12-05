@@ -334,11 +334,15 @@ pub(crate) fn migrate_v3_sources(sources: &[&str], single_file: bool) -> Result<
             })
         })
         .collect::<Result<_>>()?;
-    // Every template's states, by name.
+    // Every template's states, by name, and the templates some object derives from.
     let mut templates: Templates = BTreeMap::new();
+    let mut derived: BTreeSet<String> = BTreeSet::new();
     for (at, f) in files.iter().enumerate() {
         for (first, last) in f.members(0, f.toks.len()) {
             let k = f.after_attrs(first, last)?;
+            if f.text(k) == "object" && k + 3 <= last && f.text(k + 2) == "from" {
+                derived.insert(f.text(k + 3).to_owned());
+            }
             if f.text(k) == "template" {
                 let name = f.text(k + 1).to_owned();
                 let open = k + 2;
@@ -363,6 +367,16 @@ pub(crate) fn migrate_v3_sources(sources: &[&str], single_file: bool) -> Result<
                 }
             }
         }
+    }
+    // A trait has no fields: a template's states live in its objects' structs, so a
+    // template no object derives from would lose them.
+    if let Some((name, _)) = templates
+        .iter()
+        .find(|(name, (_, states, _))| !states.is_empty() && !derived.contains(*name))
+    {
+        return Err(Error::new(format!(
+            "template '{name}' has states but no object derives from it: a trait has no fields to keep them"
+        )));
     }
     let mut out = Vec::with_capacity(files.len());
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
@@ -427,7 +441,7 @@ fn migrate_file(
     single_file: bool,
 ) -> Result<(String, Vec<(String, bool)>)> {
     let mut consts = Vec::new();
-    collect_consts(f, 0, f.toks.len(), &mut consts)?;
+    collect_consts(f, 0, f.toks.len(), false, &mut consts)?;
     // An object's `enum` / `bitflags` members become file items when the object is the
     // file's only item that could declare or see another type of that name.
     let mut items = 0usize;
@@ -478,11 +492,18 @@ fn migrate_file(
 }
 
 /// The consts declared in tokens `lo..hi` (and nested `mod`, `template` and `object`
-/// bodies), with whether each is `pub`.
-fn collect_consts(f: &File<'_>, lo: usize, hi: usize, out: &mut Vec<(String, bool)>) -> Result<()> {
+/// bodies), with whether each is exported: `pub` itself, or in a `pub` module (`in_pub`)
+/// whose entries other files name.
+fn collect_consts(
+    f: &File<'_>,
+    lo: usize,
+    hi: usize,
+    in_pub: bool,
+    out: &mut Vec<(String, bool)>,
+) -> Result<()> {
     for (first, last) in f.members(lo, hi) {
         let k = f.after_attrs(first, last)?;
-        let is_pub = k > first && f.text(k - 1) == "pub";
+        let is_pub = in_pub || (k > first && f.text(k - 1) == "pub");
         match f.text(k) {
             "const" if k < last && f.toks[k + 1].ident => {
                 // A sound named by default after its const keeps the name.
@@ -496,7 +517,8 @@ fn collect_consts(f: &File<'_>, lo: usize, hi: usize, out: &mut Vec<(String, boo
             "mod" | "template" | "object" | "extern" => {
                 if let Some(open) = (k..=last).find(|&i| f.text(i) == "{") {
                     let close = f.partner(open)?;
-                    collect_consts(f, open + 1, close, out)?;
+                    let exported = is_pub && matches!(f.text(k), "mod" | "extern");
+                    collect_consts(f, open + 1, close, exported, out)?;
                 }
             }
             _ => {}
@@ -634,13 +656,13 @@ fn sort_members(f: &File<'_>, open: usize, close: usize) -> Result<Members> {
             }
         } else if kw == "interaction" {
             m.rest.push(format!(
-                "{lead}{}{trail}",
-                interaction_method(f, first, k, last, &mut taken)?
+                "{lead}{}",
+                interaction_method(f, first, k, last, &mut taken, &trail)?
             ));
         } else if kw == "functional" {
             m.rest.push(format!(
-                "{lead}{}{trail}",
-                functional_method(f, first, k, last, &mut taken)?
+                "{lead}{}",
+                functional_method(f, first, k, last, &mut taken, &trail)?
             ));
         } else if kw == "variant" && k + 2 <= last && f.text(k + 2) == "{" {
             let fields = block_fields(f, k + 2)?;
@@ -858,12 +880,14 @@ fn pinned_ids(f: &File<'_>, first: usize, k: usize) -> Result<Vec<String>> {
 }
 
 /// An `interaction "Label" { .. }` as its `#[interaction]` method (and guard method).
+/// `trail` is the member's trailing comment, kept on the method's last line.
 fn interaction_method(
     f: &File<'_>,
     first: usize,
     k: usize,
     last: usize,
     taken: &mut BTreeSet<String>,
+    trail: &str,
 ) -> Result<String> {
     let label_tok = f.text(k + 1);
     let label = unquote(label_tok);
@@ -918,7 +942,7 @@ fn interaction_method(
     }
     let name = fresh(&base, taken);
     out.push_str(&format!(
-        "#[interaction({})]\nfn {name}({params}) {body}\n",
+        "#[interaction({})]\nfn {name}({params}) {body}{trail}\n",
         args.join(", ")
     ));
     if let Some((_, text)) = guard {
@@ -937,6 +961,7 @@ fn functional_method(
     k: usize,
     last: usize,
     taken: &mut BTreeSet<String>,
+    trail: &str,
 ) -> Result<String> {
     let kind = f.text(k + 1).to_owned();
     let mut i = k + 2;
@@ -973,7 +998,7 @@ fn functional_method(
         args.extend(pinned_ids(f, first, k)?);
         let name = fresh(&kind, taken);
         out.push_str(&format!(
-            "#[functional({})]\nfn {name}({}){ret} {}\n",
+            "#[functional({})]\nfn {name}({}){ret} {}{trail}\n",
             args.join(", "),
             header_params.join(", "),
             f.slice(open, close)
@@ -1024,7 +1049,7 @@ fn functional_method(
     args.extend(pinned_ids(f, first, k)?);
     let name = fresh(&kind, taken);
     out.push_str(&format!(
-        "#[functional({})]\nfn {name}({params}){ret} {body}\n",
+        "#[functional({})]\nfn {name}({params}){ret} {body}{trail}\n",
         args.join(", ")
     ));
     if let Some((_, text)) = guard {
@@ -1265,16 +1290,23 @@ fn migrate_object(
     Ok(out)
 }
 
-/// A `raw { .. }` block with its const names renamed: a bare name, or one after a table's
-/// `Table.` (an uppercase name and a dot); not a field (`x.name`), call, label or number.
-fn rename_in_raw(raw: &str, active: &BTreeMap<&str, &str>) -> String {
+/// How a word of a `raw { .. }` block reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawWord {
+    /// A bare name, or one after a table's `Table.` (an uppercase name and a dot).
+    Name,
+    /// A field (`x.name`) or call (`name(`): never a const the migration renames.
+    Other,
+}
+
+/// The words of a `raw { .. }` block (byte ranges), outside its comments and strings; not a
+/// label (`'name`) or number.
+fn raw_words(raw: &str) -> Vec<(usize, usize, RawWord)> {
     let b = raw.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut out = String::with_capacity(raw.len());
-    let mut at = 0;
+    let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        // A comment or string is left as written.
         if b[i..].starts_with(b"//") {
             while i < b.len() && b[i] != b'\n' {
                 i += 1;
@@ -1307,23 +1339,38 @@ fn rename_in_raw(raw: &str, active: &BTreeMap<&str, &str>) -> String {
         while i < b.len() && word(b[i]) {
             i += 1;
         }
-        let Some(new) = active.get(&raw[start..i]) else {
-            continue;
-        };
-        let table = start > 0 && b[start - 1] == b'.' && {
+        let dotted = start > 0 && b[start - 1] == b'.';
+        let table = dotted && {
             let mut j = start - 1;
             while j > 0 && word(b[j - 1]) {
                 j -= 1;
             }
             j < start - 1 && b[j].is_ascii_uppercase() && (j == 0 || !word(b[j - 1]))
         };
-        let dotted = start > 0 && b[start - 1] == b'.';
-        if (dotted && !table) || b.get(i) == Some(&b'(') {
+        let kind = if (dotted && !table) || b.get(i) == Some(&b'(') {
+            RawWord::Other
+        } else {
+            RawWord::Name
+        };
+        out.push((start, i, kind));
+    }
+    out
+}
+
+/// A `raw { .. }` block with its const names renamed (each [`RawWord::Name`] of `active`).
+fn rename_in_raw(raw: &str, active: &BTreeMap<&str, &str>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0;
+    for (start, end, kind) in raw_words(raw) {
+        if kind != RawWord::Name {
             continue;
         }
+        let Some(new) = active.get(&raw[start..end]) else {
+            continue;
+        };
         out.push_str(&raw[at..start]);
         out.push_str(new);
-        at = i;
+        at = end;
     }
     out.push_str(&raw[at..]);
     out
@@ -1361,6 +1408,18 @@ fn rename_consts(sources: &[String], renames: &BTreeMap<String, String>) -> Resu
                 _ => {}
             }
             if !t.ident {
+                if t.text.starts_with("raw") {
+                    // A raw block's names: a const's new name spelled there would bind to
+                    // it, and a const spelled there as a field (a lowercase table's entry)
+                    // or call keeps its name.
+                    for (start, end, kind) in raw_words(&t.text) {
+                        let w = &t.text[start..end];
+                        all_idents.insert(w);
+                        if kind == RawWord::Other && renames.contains_key(w) {
+                            blocked.insert(w);
+                        }
+                    }
+                }
                 continue;
             }
             all_idents.insert(&t.text);

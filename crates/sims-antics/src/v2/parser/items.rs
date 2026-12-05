@@ -126,13 +126,14 @@ impl Parser {
                 }
             }
         }
+        // The v3 items' deferred bodies parse in `finish_v3`: check the tails after them.
+        self.finish_v3(&mut items)?;
         if let Some(&span) = self.tails.first() {
             return Err(Error::at(
                 span,
                 "expected ';' after this expression (one without ';' is a tail expression, allowed only as the last statement of a function that returns a value)",
             ));
         }
-        self.finish_v3(&mut items)?;
         Ok(V2File { uses, items })
     }
 

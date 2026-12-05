@@ -418,7 +418,9 @@ impl Model {
                 .iter()
                 .zip(&original.interactions)
                 .all(|(a, b)| {
+                    // The string index is also the entry's menu ID (`joining_index` names it).
                     same_entry(a, b)
+                        && a.string_index == b.string_index
                         && texts.get(a.string_index as usize) == labels.get(b.string_index as usize)
                 });
         same.then_some((out, built))

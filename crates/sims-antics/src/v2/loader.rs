@@ -513,6 +513,9 @@ struct LoadedModuleData {
     /// The module's signature for the cursor desugar: its `pub` inline helpers that may move
     /// the cursor, which a module that imports one saves a handle around.
     moving_fns: BTreeSet<String>,
+    /// Each `pub` template's inline helpers that may move the cursor: an object made from the
+    /// template calls them as its own (`self.hop()`).
+    template_moving_fns: BTreeMap<String, BTreeSet<String>>,
     /// Complete scope visible inside this module.
     scope: ModuleScope,
 }
@@ -802,7 +805,11 @@ impl<'a> ModuleLoader<'a> {
         let imported = crate::v2::cursor::moving_imports(&file, |path| {
             keys.get(path)
                 .and_then(|key| self.loaded.get(key))
-                .map(|module| &module.moving_fns)
+                .map(|module| crate::v2::cursor::ModuleSignature {
+                    moving: &module.moving_fns,
+                    templates: &module.template_moving_fns,
+                    names: module.pub_names(),
+                })
         });
         let moving = crate::v2::cursor::desugar_file(&mut file, &imported)?;
         self.resolve_parsed_module(module_id, &file, is_root, imported, moving)
@@ -1196,6 +1203,22 @@ impl<'a> ModuleLoader<'a> {
         };
 
         if !is_root {
+            let template_moving_fns = pub_templates
+                .iter()
+                .map(|(name, t): (&String, &TemplateDecl)| {
+                    let fns = t
+                        .members
+                        .iter()
+                        .filter_map(|m| match m {
+                            crate::v2::ast::ObjectMember::Fn(f) if moving.contains(&f.name) => {
+                                Some(f.name.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    (name.clone(), fns)
+                })
+                .collect();
             let moving_fns = moving
                 .into_iter()
                 .filter(|name| pub_functions.contains_key(name))
@@ -1213,6 +1236,7 @@ impl<'a> ModuleLoader<'a> {
                     pub_consts,
                     all_local_names,
                     moving_fns,
+                    template_moving_fns,
                     scope: scope.clone(),
                 },
             );

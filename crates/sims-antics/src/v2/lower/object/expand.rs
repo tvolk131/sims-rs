@@ -1154,11 +1154,13 @@ pub(super) fn lower_object_with(
     }
     // The interactions of one method share its action tree and those naming one guard method
     // its guard tree: the same pin repeated on them reserves the tree once.
-    let mut shared_pins: Vec<(&str, Span, u16)> = Vec::new();
+    // Keyed as lowering shares them: the method's span for its action; the guard method's
+    // span (or, for a lock-only guard, the method's) with the `lock` composed in.
+    let mut shared_pins: Vec<(&str, Span, Option<String>, u16)> = Vec::new();
     for inter in &interactions {
-        let mut register_once = |key: Option<Span>, id: u16| -> Result<()> {
-            if let Some(key) = key {
-                let entry = (inter.owner_module.as_str(), key, id);
+        let mut register_once = |key: Option<(Span, Option<String>)>, id: u16| -> Result<()> {
+            if let Some((span, lock)) = key {
+                let entry = (inter.owner_module.as_str(), span, lock, id);
                 if shared_pins.contains(&entry) {
                     return Ok(());
                 }
@@ -1167,12 +1169,17 @@ pub(super) fn lower_object_with(
             register_pinned(id, inter.decl.span)
         };
         let method = inter.decl.method.as_ref().map(|(_, span)| *span);
+        let lock = inter.decl.lock.as_ref().map(|(_, f)| f.clone());
         if let Some(id) = inter.decl.pinned_guard_id {
-            let guard = method.and(inter.decl.guard.as_ref().map(|g| g.span));
+            let guard = match (&inter.decl.guard, &lock) {
+                (Some(g), _) => method.map(|_| (g.span, lock.clone())),
+                (None, Some(_)) => method.map(|m| (m, lock.clone())),
+                (None, None) => None,
+            };
             register_once(guard, id)?;
         }
         if let Some(id) = inter.decl.pinned_id {
-            register_once(method, id)?;
+            register_once(method.map(|m| (m, None)), id)?;
         }
     }
     for t in &tree_members {
@@ -1826,8 +1833,9 @@ pub(super) fn lower_object_with(
     // (action id, its `lock`).
     type MethodAction<'a> = (&'a str, &'a (String, Span), u16, Option<&'a str>);
     let mut method_actions: Vec<MethodAction<'_>> = Vec::new();
-    // One guard method guarding several interactions is one guard tree: (owner, its span).
-    let mut method_guards: Vec<(&str, Span, u16)> = Vec::new();
+    // One guard method guarding several interactions is one guard tree: (owner, its span,
+    // the `lock` composed into it). A method's lock-only guard is keyed by the method's span.
+    let mut method_guards: Vec<(&str, Span, Option<&str>, u16)> = Vec::new();
     for (idx, inter) in interactions.iter().enumerate() {
         let base_ident = sanitize_tree_ident(&inter.decl.label, idx);
         let shared_action = match &inter.decl.method {
@@ -1960,14 +1968,18 @@ pub(super) fn lower_object_with(
             (inter.decl.guard.clone(), inter.decl.run_body.clone())
         };
 
-        let shared_guard = match (&inter.decl.method, &inter.decl.guard, &inter.decl.lock) {
-            (Some(_), Some(g), None) => method_guards
-                .iter()
-                .find(|(o, gs, _)| *o == inter.owner_module && *gs == g.span)
-                .map(|&(_, _, id)| id)
-                .filter(|&id| inter.decl.pinned_guard_id.is_none_or(|p| p == id)),
+        let guard_key = match (&inter.decl.method, &inter.decl.guard, &inter.decl.lock) {
+            (Some(_), Some(g), lock) => Some((g.span, lock.as_ref().map(|(_, f)| f.as_str()))),
+            (Some((_, mspan)), None, Some((_, f))) => Some((*mspan, Some(f.as_str()))),
             _ => None,
         };
+        let shared_guard = guard_key.and_then(|(span, lock)| {
+            method_guards
+                .iter()
+                .find(|(o, gs, l, _)| *o == inter.owner_module && *gs == span && *l == lock)
+                .map(|&(_, _, _, id)| id)
+                .filter(|&id| inter.decl.pinned_guard_id.is_none_or(|p| p == id))
+        });
         let guard_id = if shared_guard.is_some() {
             shared_guard
         } else if let Some(guard) = &effective_guard {
@@ -1982,8 +1994,8 @@ pub(super) fn lower_object_with(
                 guard,
                 None,
             )?;
-            if inter.decl.method.is_some() && inter.decl.lock.is_none() {
-                method_guards.push((&inter.owner_module, guard.span, gid));
+            if let Some((span, lock)) = guard_key {
+                method_guards.push((&inter.owner_module, span, lock, gid));
             }
             Some(gid)
         } else {

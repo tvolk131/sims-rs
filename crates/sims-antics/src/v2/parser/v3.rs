@@ -78,7 +78,8 @@ enum Pending {
         is_pub: bool,
     },
     Interaction(Box<InteractionDecl>, Option<(Span, String)>),
-    Functional(Box<FunctionalDecl>, Option<(Span, String)>),
+    /// A functional method, with its name (and `fn` span) and its guard reference.
+    Functional(Box<FunctionalDecl>, (String, Span), Option<(Span, String)>),
 }
 
 /// `struct Name { field: Type, .. }`.
@@ -760,7 +761,11 @@ impl Parser {
             if let Some(f) = functional {
                 attrs.only(&["functional"], "a functional method")?;
                 let (decl, guard) = self.parse_functional_method(f)?;
-                out.push(Pending::Functional(Box::new(decl), guard));
+                out.push(Pending::Functional(
+                    Box::new(decl),
+                    (name.clone(), kw_span),
+                    guard,
+                ));
                 continue;
             }
             if !interactions.is_empty() {
@@ -944,7 +949,8 @@ impl Parser {
     ) -> Result<Vec<ObjectMember>> {
         let mut guard_names = BTreeSet::new();
         for p in blocks.iter().flatten() {
-            if let Pending::Interaction(_, Some((_, g))) | Pending::Functional(_, Some((_, g))) = p
+            if let Pending::Interaction(_, Some((_, g))) | Pending::Functional(_, _, Some((_, g))) =
+                p
             {
                 guard_names.insert(g.clone());
             }
@@ -963,7 +969,7 @@ impl Parser {
                     ObjectMember::Tree(t) => (t.ident.as_str(), t.span),
                     _ => continue,
                 },
-                Pending::Functional(..) => continue,
+                Pending::Functional(_, (name, span), _) => (name.as_str(), *span),
             };
             if declared.insert(name, span).is_some_and(|prev| prev != span) {
                 return Err(Error::at(span, format!("duplicate method '{name}'")));
@@ -1022,7 +1028,7 @@ impl Parser {
                     decl.guard = guard_of(g)?;
                     ObjectMember::Interaction(*decl)
                 }
-                Pending::Functional(mut decl, g) => {
+                Pending::Functional(mut decl, _, g) => {
                     decl.guard = guard_of(g)?;
                     ObjectMember::Functional(*decl)
                 }

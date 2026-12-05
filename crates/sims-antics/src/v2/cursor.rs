@@ -230,36 +230,61 @@ pub(crate) fn desugar_file(
     Ok(moving)
 }
 
+/// What a used module tells [`moving_imports`].
+pub(crate) struct ModuleSignature<'a> {
+    /// Its `pub` inline helpers that may move the cursor.
+    pub moving: &'a BTreeSet<String>,
+    /// Each `pub` template's inline helpers that may.
+    pub templates: &'a BTreeMap<String, BTreeSet<String>>,
+    /// Every name a glob of it binds.
+    pub names: BTreeSet<String>,
+}
+
 /// The names a module's `use`s bind (by local name) to inline helpers that may move the cursor,
-/// given `signature`: each used module's own such helpers (`None` for a module that does not
-/// load, whose `use` binds nothing). A name the file declares itself shadows a glob's.
+/// given `signature` (`None` for a module that does not load, whose `use` binds nothing). As
+/// the loader binds them: a glob binds no name the file declares, another `use` names
+/// explicitly or an earlier glob bound. An imported template's helpers are its objects' own
+/// methods.
 pub(crate) fn moving_imports<'a>(
     file: &V2File,
-    mut signature: impl FnMut(&[String]) -> Option<&'a BTreeSet<String>>,
+    mut signature: impl FnMut(&[String]) -> Option<ModuleSignature<'a>>,
 ) -> BTreeSet<String> {
-    // A glob's name is shadowed by a local item and by any name a `use` binds explicitly.
-    let mut local: BTreeSet<&str> = file.items.iter().filter_map(item_name).collect();
-    local.extend(file.uses.iter().flat_map(|u| {
+    let mut bound: BTreeSet<String> = file
+        .items
+        .iter()
+        .filter_map(item_name)
+        .map(str::to_owned)
+        .collect();
+    bound.extend(file.uses.iter().flat_map(|u| {
         u.items
             .iter()
             .filter(|i| i.name != "*")
-            .map(|i| i.alias.as_deref().unwrap_or(&i.name))
+            .map(|i| i.alias.clone().unwrap_or_else(|| i.name.clone()))
     }));
     let mut out = BTreeSet::new();
     for u in &file.uses {
-        let Some(moving) = signature(&u.module_path) else {
+        let Some(sig) = signature(&u.module_path) else {
             continue;
         };
         for item in &u.items {
             if item.name == "*" {
                 out.extend(
-                    moving
+                    sig.moving
                         .iter()
-                        .filter(|n| !local.contains(n.as_str()))
+                        .filter(|n| !bound.contains(n.as_str()))
                         .cloned(),
                 );
-            } else if moving.contains(&item.name) {
-                out.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+                for fns in sig.templates.values() {
+                    out.extend(fns.iter().cloned());
+                }
+                bound.extend(sig.names.iter().cloned());
+            } else {
+                if sig.moving.contains(&item.name) {
+                    out.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+                }
+                if let Some(fns) = sig.templates.get(&item.name) {
+                    out.extend(fns.iter().cloned());
+                }
             }
         }
     }

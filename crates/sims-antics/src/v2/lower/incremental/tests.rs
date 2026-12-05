@@ -631,14 +631,20 @@ object "Synth Probe" {
     fn act(&mut self, sim: Sim) -> bool { true }
 }
 "#;
-    let edited = original.replace("First", "Second");
-    let built =
-        IncrementalV2Base::build_with_compile("probe.antics", original).expect("base compiles");
-    let base = built.base.expect("incremental base");
-    let full = compile_v2_object_source("probe.antics", &edited, None).expect("full compiles");
-    assert_ne!(base.base_iff_bytes(), full.iff_bytes.as_slice());
-    assert!(matches!(
-        base.try_compile(&edited, true),
-        IncrementalOutcome::Fallback
-    ));
+    // Spaced inside its brackets, the attribute is the same token.
+    for original in [
+        original.to_owned(),
+        original.replace("#[interaction", "#[ interaction"),
+    ] {
+        let edited = original.replace("First", "Second");
+        let built = IncrementalV2Base::build_with_compile("probe.antics", &original)
+            .expect("base compiles");
+        let base = built.base.expect("incremental base");
+        let full = compile_v2_object_source("probe.antics", &edited, None).expect("full compiles");
+        assert_ne!(base.base_iff_bytes(), full.iff_bytes.as_slice());
+        assert!(matches!(
+            base.try_compile(&edited, true),
+            IncrementalOutcome::Fallback
+        ));
+    }
 }

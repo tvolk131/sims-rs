@@ -986,3 +986,208 @@ fn lint_fix_v3_json_offers_no_refused_fix() {
         assert_eq!(std::fs::read_to_string(&file).expect("read"), src);
     }
 }
+
+/// An entry's string index is also its menu ID (a `joining_index` names it): the table pass
+/// writes attributes only where the rebuilt table keeps every entry's index.
+#[test]
+fn the_table_pass_keeps_menu_ids() {
+    let src = format!(
+        "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\", joining_index = 0, flags = 0x2)]\n    fn first(&mut self) -> bool {{\n        true\n    }}\n\n    #[bhav(id = 4501)]\n    #[interaction(\"Pull\")]\n    fn second(&mut self) -> bool {{\n        true\n    }}\n}}\n"
+    );
+    let mut bytes = compile_bytes(&src);
+    // Swap the two entries' string indices (version 10 rows of 36 bytes after a 5-byte head).
+    let mut at = 64;
+    let mut swapped = false;
+    while at + 76 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[at + 4..at + 8].try_into().expect("size")) as usize;
+        if &bytes[at..at + 4] == b"TTAB" {
+            let rows = at + 76 + 5;
+            for (row, menu) in [(0usize, 1u32), (1, 0)] {
+                let entry = rows + row * 36;
+                bytes[entry + 12..entry + 16].copy_from_slice(&menu.to_le_bytes());
+            }
+            swapped = true;
+            break;
+        }
+        at += size.max(76);
+    }
+    assert!(swapped);
+    let iff = Iff::parse(bytes).expect("parse IFF");
+    let lifted = crate::v2_helpers::lift_report(&iff, false).source;
+    assert!(!lifted.contains("#[interaction("), "{lifted}");
+    assert!(lifted.contains("Interactions (TTAB)"), "{lifted}");
+}
+
+/// A raw block's names are the raw block's: a const of the file is not renamed onto a name a
+/// raw block declares or reads as a table field, and the file builds its bytes.
+#[test]
+fn raw_names_keep_their_consts() {
+    for v2 in [
+        "const tune = 2;\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            const TUNE = 5;\n            my.attr[0] := tune;\n        }\n        true\n    }\n}\n",
+        "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod values {\n        const limit: i16 = 3;\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            my.attr[0] := values.limit;\n        }\n        true\n    }\n}\n",
+    ] {
+        let m = &sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates")[0];
+        assert_eq!(compile_bytes(v2), compile_bytes(m), "{m}");
+    }
+}
+
+/// One file's `lint --fix --v3` keeps the names of its exported consts: another file names
+/// them.
+#[test]
+fn single_file_migration_keeps_exported_const_names() {
+    let src = "#[bcon]\npub extern mod Numbers {\n    #[addr(16514)] const limit: i16;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n}\n";
+    let input = sims_antics::v2::lint::LintInput {
+        name: "numbers.antics".to_owned(),
+        source: src.to_owned(),
+        path: None,
+        pack_dir: None,
+    };
+    let (outcomes, _) = sims_antics::v2::lint::fix_v2_v3_items(&[input]).expect("fixes");
+    let fixed = &outcomes[0].fixed_source;
+    assert!(fixed.contains("impl Object for SynthProbe"), "{fixed}");
+    assert!(fixed.contains("const limit: i16;"), "{fixed}");
+}
+
+/// A template's states live only in the objects derived from it: one no object derives from
+/// keeps its v2 form.
+#[test]
+fn an_underived_templates_states_are_not_dropped() {
+    let v2 = "template Unused {\n    state first: i16 = 9;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n}\n";
+    compile_bytes(v2);
+    let err = sims_antics::v2::migrate_v3_pack(&[v2]).expect_err("refuses");
+    assert!(
+        err.to_string().contains("no object derives from it"),
+        "{err}"
+    );
+}
+
+/// A comment trailing an interaction stays with its method.
+#[test]
+fn a_trailing_interaction_comment_stays_with_its_method() {
+    let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    interaction \"Press\" {\n        run(&mut self, sim) {}\n    } // Performs the press\n\n    interaction \"Pull\" {\n        run(&mut self, sim) {}\n    }\n}\n";
+    let m = &sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates")[0];
+    let line = m
+        .lines()
+        .find(|l| l.contains("// Performs the press"))
+        .expect("comment kept");
+    assert!(line.trim_start().starts_with("fn press("), "{m}");
+    assert_eq!(compile_bytes(v2), compile_bytes(m));
+}
+
+fn build_with_modules(modules: &[(&str, &str)], src: &str) -> Vec<u8> {
+    let mut cfg = sims_antics::v2::PackResolverConfig::default();
+    for (path, text) in modules {
+        cfg.virtual_modules
+            .insert((*path).to_owned(), (*text).to_owned());
+    }
+    match sims_antics::v2::compile_v2_source("hopper.antics", src, &cfg) {
+        Ok(object) => object.iff_bytes,
+        Err(e) => panic!("{e}\n{src}"),
+    }
+}
+
+/// A trait's helper that moves the cursor moves it in every object implementing the trait,
+/// from another module too: a handle held across its call is saved around it.
+#[test]
+fn an_imported_trait_helper_that_moves_the_cursor_is_saved_around() {
+    let modules = [(
+        "crate::owner",
+        "pub trait Move: Object {\n    fn hop(&mut self) {\n        stack_obj = 9;\n    }\n}\n",
+    )];
+    let head = "use crate::owner::Move;\n\n#[derive(Default)]\nstruct SynthHopper {}\n\nimpl Object for SynthHopper {\n    const NAME: &str = \"Synth Hopper\";\n    const GUID: u32 = 0x7E38_0307;\n}\n\nimpl Move for SynthHopper {}\n\nimpl SynthHopper {\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n";
+    let held = format!(
+        "{head}        let o: Object = self.id;\n        self.hop();\n        o.attr[1] = 2;\n        true\n    }}\n}}\n"
+    );
+    let saved = format!(
+        "{head}        stack_obj = self.id;\n        let saved = stack_obj;\n        self.hop();\n        stack_obj = saved;\n        stack_obj.attr[1] = 2;\n        true\n    }}\n}}\n"
+    );
+    assert_eq!(
+        build_with_modules(&modules, &held),
+        build_with_modules(&modules, &saved)
+    );
+}
+
+/// A glob binds only names nothing earlier bound: a later glob's moving helper does not stand
+/// for an earlier glob's calm one.
+#[test]
+fn an_earlier_glob_binds_its_helper_first() {
+    let modules = [
+        ("crate::calm", "pub fn hop() -> i16 {\n    2\n}\n"),
+        (
+            "crate::moving",
+            "pub fn hop() -> i16 {\n    stack_obj = 9;\n    1\n}\n",
+        ),
+    ];
+    let src = |uses: &str| {
+        format!(
+            "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        let o: Object = self.id;\n        o.attr[1] = hop();\n        true\n    }}\n}}\n"
+        )
+    };
+    assert_eq!(
+        build_with_modules(
+            &modules,
+            &src("use crate::calm::*;\nuse crate::moving::*;\n")
+        ),
+        build_with_modules(&modules, &src("use crate::calm::hop;\n"))
+    );
+}
+
+/// Repeated pins of one method with a `lock` name its one guard tree.
+#[test]
+fn repeated_pins_with_a_lock_share_their_guard() {
+    let table = ttab(
+        "#[derive(Default)]\nstruct SynthProbe {\n    busy: bool,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[interaction(\"Push\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: Sim) {}\n\n    fn allowed(&self, sim: Sim) -> bool {\n        true\n    }\n}\n",
+    );
+    assert_eq!(table.interactions.len(), 2);
+    for entry in &table.interactions {
+        assert_eq!([entry.action, entry.test], [4500, 4501]);
+    }
+}
+
+/// Functional methods are methods: one name each; and a v3 helper's body is checked like any
+/// other (a void call as its tail needs its `;`).
+#[test]
+fn functional_names_are_unique_and_helper_tails_are_checked() {
+    expect_err(
+        "#[derive(Default)]\nstruct SynthProbe {}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[functional(prep, score = 1)]\n    fn act(&mut self, sim: Sim) {}\n}\n\nimpl SynthProbe {\n    #[functional(cook, score = 1)]\n    fn act(&mut self, sim: Sim) {}\n}\n",
+        "duplicate method 'act'",
+    );
+    expect_err(
+        "#[derive(Default)]\nstruct SynthProbe {\n    busy: bool,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    fn bump(&mut self) {\n        self.busy = true;\n    }\n\n    fn helper(&mut self) {\n        self.bump()\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        self.helper();\n        true\n    }\n}\n",
+        "expected ';'",
+    );
+}
+
+/// `lint --fix --v3 --dry-run` points a refusal at the file on disk, and says why a file with
+/// no object keeps its v2 items.
+#[test]
+fn lint_fix_v3_refusals_point_at_the_file_on_disk() {
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("v3_stage3a_lint_cli_refusals");
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let stale = dir.join("stale.antics");
+    let library = dir.join("library.antics");
+    std::fs::write(
+        &stale,
+        "fn auxiliary(value: i16) -> i16 {\n    return value;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n    state _hidden: i16;\n\n    #[bhav(id = 4501)]\n    fn run(&mut self) {\n        self.act();\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        self._hidden = auxiliary(2);\n        true\n    }\n}\n",
+    )
+    .expect("write");
+    std::fs::write(&library, "pub bitflags Mode {\n    Active = 1,\n}\n").expect("write");
+    let run = |path: &std::path::Path| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+            .args(["lint", "--fix", "--dry-run", "--v3"])
+            .arg(path)
+            .output()
+            .expect("runs");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let out = run(&stale);
+    assert!(out.contains("leading '_'"), "{out}");
+    assert!(out.contains("stale.antics:5:1"), "{out}");
+    let out = run(&library);
+    assert!(out.contains("holds no object"), "{out}");
+}
