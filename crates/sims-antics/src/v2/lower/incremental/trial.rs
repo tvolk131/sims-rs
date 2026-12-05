@@ -57,6 +57,11 @@ impl IncrementalV2Base {
                     let Some(&tree_idx) = self.member_to_tree.get(&member_idx) else {
                         return IncrementalOutcome::Fallback;
                     };
+                    // A tree's `#[interaction]` entries are the object's interaction table,
+                    // which a trial does not rebuild.
+                    if has_interaction_attr(trial_m.slice) || has_interaction_attr(&base_m.slice) {
+                        return IncrementalOutcome::Fallback;
+                    }
                     dirty_trees.insert(tree_idx);
                     if &trial_m.slice[..sig_end] != self.trees[tree_idx].sig_slice.as_str() {
                         if trial_m.slice[..sig_end].contains("#[stack_obj]")
@@ -688,4 +693,17 @@ impl IncrementalV2Base {
         )
         .map(drop)
     }
+}
+
+/// Whether `slice` holds an `#[interaction ..]` attribute, however it is spaced (a slice that
+/// does not lex counts as one: the caller then falls back).
+fn has_interaction_attr(slice: &str) -> bool {
+    use crate::v2::lexer::TokenKind;
+    let Ok(toks) = crate::v2::lexer::tokenize(slice) else {
+        return true;
+    };
+    toks.windows(2).any(|w| {
+        w[0].kind == TokenKind::HashBracket
+            && matches!(&w[1].kind, TokenKind::Ident(n) if n == "interaction")
+    })
 }

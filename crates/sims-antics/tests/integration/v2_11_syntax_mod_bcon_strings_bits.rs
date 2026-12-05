@@ -278,12 +278,12 @@ object "Synth Bit Ops" {
     );
     for want in [
         "#[bcon]\nextern mod library_consts {",
-        "#[addr(16514)] const g257_2: i16;",
+        "#[addr(16514)] const G257_2: i16;",
         "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
-        "const e0: i16 = 3;",
+        "const E0: i16 = 3;",
         "#[strings(id = 301, label = \"Dialogs\")]\n    const STR_301: &[&str] = &[",
         "\"Done\",",
-        "#[pad4(0xff)] self.attr_0.set_bit(Tuning::e0);",
+        "#[pad4(0xff)] self.attr_0.set_bit(Tuning::E0);",
         "self.attr_0.clear_bit(2);",
         "expr(self.attr_0.has_bit(3), 0x06)",
         "self.flags.contains(ObjectFlags::InUse)",

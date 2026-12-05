@@ -9,13 +9,56 @@ impl Parser {
         let mut seen_impl_object = false;
         while !self.eat(&TokenKind::RBrace) {
             let attrs = self.parse_item_attrs()?;
+            self.parse_object_member(&attrs, &mut members, &mut seen_impl_object, false)?;
+        }
+        Ok(members)
+    }
+
+    /// One member of an `object` or `template` body (or, with `v3`, of a v3.0 `impl` or
+    /// `trait` block, which takes no `state`, meta field, `impl Object`, `interaction`,
+    /// `functional`, `multi_tile` or `variant` member: those are struct fields, associated
+    /// consts of `impl Object for`, and attributes on methods), after its attributes.
+    pub(super) fn parse_object_member(
+        &mut self,
+        attrs: &ItemAttrs,
+        members: &mut Vec<ObjectMember>,
+        seen_impl_object: &mut bool,
+        v3: bool,
+    ) -> Result<()> {
+        {
             let span = self.span();
             let pub_span = self.span();
             let is_pub = self.eat_ident("pub");
             let (kw, kw_span) = self.expect_ident("object or template member")?;
             let pinned_id = attrs.id.map(|(_, id)| id);
             let pinned_guard_id = attrs.guard_id.map(|(_, id)| id);
+            if v3 {
+                let moved = match kw.as_str() {
+                    "state" => Some("a field of the object's 'struct'"),
+                    "impl" => Some("a top-level 'impl Object for Name { .. }' block"),
+                    "interaction" => {
+                        Some("an '#[interaction(\"Label\", ..)]' attribute on a method")
+                    }
+                    "functional" => Some("a '#[functional(kind, ..)]' attribute on a method"),
+                    "multi_tile" | "variant" => Some(
+                        "an associated const of 'impl Object for Name' ('MASTER_ID', 'TILES', 'VARIANTS')",
+                    ),
+                    meta if is_meta_field_name(meta) => Some(
+                        "an associated const of 'impl Object for Name' ('const GUID: u32 = ..;')",
+                    ),
+                    _ => None,
+                };
+                if let Some(instead) = moved {
+                    return Err(Error::at(
+                        kw_span,
+                        format!(
+                            "'{kw}' is not a member of a v3 'impl' or 'trait' block: write {instead}"
+                        ),
+                    ));
+                }
+            }
             match kw.as_str() {
+                "enum" => attrs.only(&["bitflags"], "an 'enum'")?,
                 "init" | "main" | "load" | "reset" | "cleanup" => {
                     let target_fn = if kw == "main" { "run" } else { kw.as_str() };
                     return Err(Error::at(
@@ -38,7 +81,10 @@ impl Parser {
                 }
                 "fn" => {
                     if attrs.bhav.is_some() {
-                        attrs.only(&["bhav", "id", "frame", "context", "ret"], "a '#[bhav] fn'")?;
+                        attrs.only(
+                            &["bhav", "id", "frame", "context", "ret", "interaction"],
+                            "a '#[bhav] fn'",
+                        )?;
                     } else {
                         if let Some((name, aspan)) = attrs
                             .present
@@ -146,6 +192,9 @@ impl Parser {
                         self.parse_state_decl(kw_span, attrs.slot)?,
                     ));
                 }
+                "enum" if attrs.bitflags.is_some() => {
+                    members.push(ObjectMember::Bitflags(self.parse_bitflags(kw_span, false)?));
+                }
                 "enum" => {
                     members.push(ObjectMember::Enum(self.parse_enum(kw_span, false)?));
                 }
@@ -153,13 +202,13 @@ impl Parser {
                     members.push(ObjectMember::Bitflags(self.parse_bitflags(kw_span, false)?));
                 }
                 "impl" => {
-                    if seen_impl_object {
+                    if *seen_impl_object {
                         return Err(Error::at(
                             kw_span,
                             "duplicate 'impl Object' block: place all lifecycle hooks ('init', 'run', 'load', 'reset', 'cleanup') inside a single 'impl Object { ... }' block",
                         ));
                     }
-                    seen_impl_object = true;
+                    *seen_impl_object = true;
                     members.push(ObjectMember::ImplObject(
                         self.parse_impl_object_block(kw_span)?,
                     ));
@@ -179,7 +228,9 @@ impl Parser {
                     )?));
                 }
                 "fn" if attrs.bhav.is_some() => {
-                    let mut tree = self.parse_bhav_fn(kw_span, &attrs)?;
+                    // Taken before the body, whose own attributes would replace them.
+                    let entries = self.take_table_entries()?;
+                    let mut tree = self.parse_bhav_fn(kw_span, attrs)?;
                     if let Some(span) = attrs.inherit {
                         if tree.sim_binding.is_some() {
                             return Err(Error::at(
@@ -189,6 +240,7 @@ impl Parser {
                         }
                         tree.inherit_context = true;
                     }
+                    tree.interactions = entries;
                     members.push(ObjectMember::Tree(tree));
                 }
                 "fn" => {
@@ -223,7 +275,7 @@ impl Parser {
                     }
                 }
                 "multi_tile" => {
-                    self.parse_multi_tile_block(kw_span, &mut members)?;
+                    self.parse_multi_tile_block(kw_span, members)?;
                 }
                 "variant" if matches!(self.peek().kind, TokenKind::Str(_)) => {
                     members.push(ObjectMember::Variant(self.parse_variant_decl(kw_span)?));
@@ -249,7 +301,7 @@ impl Parser {
                 }
             }
         }
-        Ok(members)
+        Ok(())
     }
 
     /// Parses the built-in `impl Object { fn init(&mut self) { ... } fn run(&mut self) { ... } ... }` block.
@@ -268,6 +320,22 @@ impl Parser {
         let mut seen_kinds = BTreeSet::new();
         while !self.eat(&TokenKind::RBrace) {
             let attrs = self.parse_item_attrs()?;
+            hooks.push(self.parse_lifecycle_hook(&attrs, &mut seen_kinds)?);
+        }
+        Ok(ImplObjectDecl {
+            span: impl_span,
+            hooks,
+        })
+    }
+
+    /// One lifecycle hook `fn init|run|load|reset|cleanup(&mut self[, contexts]) [-> bool] {..}`
+    /// after its attributes, at its `fn`.
+    pub(super) fn parse_lifecycle_hook(
+        &mut self,
+        attrs: &ItemAttrs,
+        seen_kinds: &mut BTreeSet<LifecycleKind>,
+    ) -> Result<LifecycleBlock> {
+        {
             if self.is_ident("pub") {
                 return Err(Error::at(
                     self.span(),
@@ -392,7 +460,7 @@ impl Parser {
             self.bound_vars.clear();
             let (body, frame) =
                 self.parse_tree_body(attrs.frame.clone(), |p| p.parse_fn_body(returns_bool))?;
-            hooks.push(LifecycleBlock {
+            Ok(LifecycleBlock {
                 span: kw_span,
                 kind,
                 receiver,
@@ -401,12 +469,8 @@ impl Parser {
                 pinned_id,
                 frame,
                 body,
-            });
+            })
         }
-        Ok(ImplObjectDecl {
-            span: impl_span,
-            hooks,
-        })
     }
 
     /// `variant "Name" { guid: ..., price: ..., init: name, main: name, description: "..." }`
@@ -422,6 +486,33 @@ impl Parser {
             init: None,
             main: None,
         };
+        self.parse_variant_fields(&mut decl, false)?;
+        self.eat_member_terminator();
+        Ok(decl)
+    }
+
+    /// A variant's fields up to its closing `}`; with `named`, the first is `name: ".."`
+    /// (`Variant { name: "..", guid: .., .. }` in `VARIANTS`).
+    pub(super) fn parse_variant_fields(
+        &mut self,
+        decl: &mut VariantDecl,
+        named: bool,
+    ) -> Result<()> {
+        if named {
+            let (key, kspan) = self.expect_ident("'name'")?;
+            if key != "name" {
+                return Err(Error::at(
+                    kspan,
+                    "a 'Variant { .. }' starts with its catalog name: 'name: \"..\"'",
+                ));
+            }
+            self.expect(&TokenKind::Colon, "':'")?;
+            decl.name = self.expect_string("variant catalog name")?.0;
+            if !self.eat(&TokenKind::Comma) {
+                self.expect(&TokenKind::RBrace, "'}'")?;
+                return Ok(());
+            }
+        }
         while !self.eat(&TokenKind::RBrace) {
             let (key, kspan) = self.expect_ident("variant field")?;
             self.expect(&TokenKind::Colon, "':'")?;
@@ -464,8 +555,7 @@ impl Parser {
                 break;
             }
         }
-        self.eat_member_terminator();
-        Ok(decl)
+        Ok(())
     }
 
     pub(super) fn eat_member_terminator(&mut self) {

@@ -68,7 +68,14 @@ impl Parser {
                 format!("expected ':' or '=' after '{key}'"),
             ));
         }
-        let kind = match key {
+        let kind = self.parse_meta_value(key)?;
+        self.eat_member_terminator();
+        Ok(MetaField { span, kind })
+    }
+
+    /// A meta field's value, after its `:` / `=`.
+    pub(super) fn parse_meta_value(&mut self, key: &str) -> Result<MetaFieldKind> {
+        Ok(match key {
             "guid" => MetaFieldKind::Guid(self.parse_guid_value("guid")?),
             "price" => MetaFieldKind::Price(self.expect_u16("price")?),
             "description" => MetaFieldKind::Description(self.expect_string("description")?.0),
@@ -107,9 +114,7 @@ impl Parser {
                 MetaFieldKind::SemiGlobal(name)
             }
             _ => unreachable!("guarded by is_meta_field_name"),
-        };
-        self.eat_member_terminator();
-        Ok(MetaField { span, kind })
+        })
     }
 
     pub(super) fn parse_multi_tile_block(
@@ -163,7 +168,7 @@ impl Parser {
         let mut tiles = Vec::new();
         while !self.eat(&TokenKind::RBracket) {
             let tspan = self.span();
-            let _ = self.eat_ident("tile");
+            let _ = self.eat_ident("tile") || self.eat_ident("Tile");
             self.expect(&TokenKind::LBrace, "'{'")?;
             let mut guid: Option<u32> = None;
             let mut name: Option<String> = None;

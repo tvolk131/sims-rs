@@ -189,19 +189,23 @@ pub(super) fn cmd_test(args: &[OsString]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `sims-antics lint [--fix [--dry-run] [--cursor-handles]] [--deny-warnings] [--deny-raw-registers] [--json] <path...>`:
+/// `sims-antics lint [--fix [--dry-run] [--cursor-handles] [--v3]] [--deny-warnings] [--deny-raw-registers] [--json] <path...>`:
 /// `.antics` v2 lints. `--deny-raw-registers` makes the purity findings (a raw register,
 /// frame word or index named outside `unsafe { }` / `raw { }`) errors: the quarantine
 /// check v3.0 Stage 3 makes the default. `--cursor-handles` also writes the cursor's reads
 /// with handles after the other fixes (`cursor_handle`, as the behavioral lift does), each
-/// kept where the files build the same bytes.
+/// kept where the files build the same bytes. `--v3` then writes each file's v2 items in
+/// their v3.0 form (`v3_items`: `struct` + `impl Object for`, `trait`, `#[bitflags] enum`,
+/// `#[interaction]` methods, SCREAMING_SNAKE consts), kept where the file builds the same
+/// bytes.
 pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     use sims_antics::v2::lint::{
-        LintInput, Severity, diagnostics_to_json, fix_v2_cursor_handles, fix_v2_inputs,
-        lint_v2_sources, pack_dir_of, render_diagnostic,
+        LintInput, Severity, V3_ITEMS, diagnostics_to_json, fix_v2_cursor_handles, fix_v2_inputs,
+        fix_v2_v3_items, lint_v2_sources, lint_v2_v3_items, pack_dir_of, render_diagnostic,
     };
     let mut deny_warnings = false;
     let mut cursor_handles = false;
+    let mut v3 = false;
     let mut deny_raw_registers = false;
     let mut json = false;
     let mut fix = false;
@@ -235,6 +239,10 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
                     cursor_handles = true;
                     continue;
                 }
+                "--v3" => {
+                    v3 = true;
+                    continue;
+                }
                 "--" => {
                     end_of_flags = true;
                     continue;
@@ -256,6 +264,9 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     }
     if cursor_handles && !fix {
         return Err("--cursor-handles requires --fix".to_owned().into());
+    }
+    if v3 && !fix {
+        return Err("--v3 requires --fix".to_owned().into());
     }
     if paths.is_empty() {
         return Err("lint requires at least one <file.antics|dir>"
@@ -303,7 +314,20 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
     let mut dry_run_would_modify = 0usize;
     let diagnostics = if fix {
         let (mut outcomes, mut post_diags) = fix_v2_inputs(&inputs).map_err(|e| e.to_string())?;
-        if cursor_handles {
+        type Extra = fn(
+            &[LintInput],
+        ) -> sims_antics::Result<(
+            Vec<sims_antics::v2::lint::LintFixOutcome>,
+            Vec<sims_antics::v2::lint::LintDiagnostic>,
+        )>;
+        let extras: Vec<Extra> = [
+            cursor_handles.then_some(fix_v2_cursor_handles as Extra),
+            v3.then_some(fix_v2_v3_items as Extra),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        for extra in extras {
             let fixed: Vec<LintInput> = inputs
                 .iter()
                 .zip(&outcomes)
@@ -312,7 +336,7 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
                     ..i.clone()
                 })
                 .collect();
-            let (handled, diags) = fix_v2_cursor_handles(&fixed).map_err(|e| e.to_string())?;
+            let (handled, diags) = extra(&fixed).map_err(|e| e.to_string())?;
             for (o, h) in outcomes.iter_mut().zip(handled) {
                 o.changed |= h.changed;
                 o.fixed_source = h.fixed_source;
@@ -326,6 +350,32 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
             post_diags = diags;
         }
         let files_changed = outcomes.iter().filter(|o| o.changed).count();
+        // `--v3`'s own word on each file it left in its v2 form (why it cannot be written, or
+        // that its v3.0 form builds other bytes): the re-lint below is the ordinary one.
+        let mut v3_word: Vec<_> = post_diags
+            .iter()
+            .filter(|d| d.rule == V3_ITEMS)
+            .cloned()
+            .collect();
+        if dry_run {
+            // The word was said on the fixed text: under `--dry-run` the file on disk is the
+            // unfixed one, so point at its first v2 item there.
+            for d in &mut v3_word {
+                let Some((input, _)) = inputs
+                    .iter()
+                    .zip(&outcomes)
+                    .find(|(i, o)| o.changed && i.name == d.file)
+                else {
+                    continue;
+                };
+                let on_disk =
+                    lint_v2_v3_items(&input.source, &input.name).map_err(|e| e.to_string())?;
+                if let Some(at) = on_disk.iter().find(|o| o.rule == V3_ITEMS) {
+                    d.line = at.line;
+                    d.column = at.column;
+                }
+            }
+        }
         let mut wrote_any = false;
         if !dry_run {
             // Preflight every changed target before writing any file so symlink, hard-link,
@@ -424,6 +474,9 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
             if files_changed > 0 {
                 post_diags = lint_v2_sources(&inputs).map_err(|e| e.to_string())?;
             }
+        }
+        if wrote_any || (dry_run && files_changed > 0) {
+            post_diags.extend(v3_word);
         }
         if !json {
             let prefix = if dry_run { "would fix" } else { "fixed" };

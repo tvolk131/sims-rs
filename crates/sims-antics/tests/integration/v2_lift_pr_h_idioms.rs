@@ -30,6 +30,16 @@ fn lift_iff(iff: &Iff) -> (String, Vec<sims_antics::v2::DecompiledTree>) {
     (report.source, report.trees)
 }
 
+/// The lifted text from the object's own `impl <name> {` block (its trees) on: past the
+/// `impl Object for <name>` header, whose `const NAME`/`GUID`/... items always say `const`.
+fn trees_of<'a>(lifted: &'a str, name: &str) -> &'a str {
+    let header = format!("impl {name} {{");
+    let start = lifted
+        .find(&header)
+        .unwrap_or_else(|| panic!("missing {header:?} in:\n{lifted}"));
+    &lifted[start..]
+}
+
 /// `iff` with BHAV `id` relabelled `label`.
 fn relabel(iff: &Iff, id: u16, label: &str) -> Iff {
     let chunks: Vec<ChunkData> = iff
@@ -70,9 +80,9 @@ fn lifecycle_trees_stay_blocks_with_their_header() {
         &lifted,
         &[
             "#[bhav(id = 4200, args = 4, locals = 1, format = 0x8002, revision = ",
-            ")]\n        fn run(&self) {",
+            ")]\n    fn run(&self) {",
             // The default header reproduces `init`, so it takes no `#[frame]`.
-            "#[id(4201)]\n        fn init(&self) {",
+            "#[id(4201)]\n    fn init(&self) {",
             "temp[0] = param_1;",
         ],
     );
@@ -153,7 +163,10 @@ fn a_tail_if_with_literal_only_differences_is_one_assignment_or_branches() {
         &lifted,
         &["temp[1] = if temp[0] > 3 { 5 } else { 6 };", "temp[4] = 7;"],
     );
-    assert!(!lifted.contains("const"), "{lifted}");
+    assert!(
+        !trees_of(&lifted, "FableScale").contains("const"),
+        "{lifted}"
+    );
     // Two differing operands: no runtime `const` (Rust's `const` is compile-time only), so
     // the branches stay.
     let (lifted, _) = lift(
@@ -168,7 +181,10 @@ fn a_tail_if_with_literal_only_differences_is_one_assignment_or_branches() {
 }"#,
     );
     has(&lifted, &["temp[3] = 50;", "temp[3] = 60;", "temp[4] = 7;"]);
-    assert!(!lifted.contains("const"), "{lifted}");
+    assert!(
+        !trees_of(&lifted, "FableScale").contains("const"),
+        "{lifted}"
+    );
     // An `if` whose arms differ in more than literals stays an `if`.
     let (lifted, _) = lift(
         r#"object "Fable Scale" {
@@ -179,7 +195,10 @@ fn a_tail_if_with_literal_only_differences_is_one_assignment_or_branches() {
     }
 }"#,
     );
-    assert!(!lifted.contains("const"), "{lifted}");
+    assert!(
+        !trees_of(&lifted, "FableScale").contains("const"),
+        "{lifted}"
+    );
 }
 
 #[test]
@@ -277,9 +296,7 @@ fn a_lifecycle_tree_the_compiler_would_rename_is_not_proven() {
     );
     let report = report(&iff);
     assert!(
-        report
-            .source
-            .contains("#[id(4200)]\n        fn run(&self) {"),
+        report.source.contains("#[id(4200)]\n    fn run(&self) {"),
         "{}",
         report.source
     );
@@ -332,7 +349,7 @@ fn a_lifecycle_revision_is_kept() {
     }
 }"#,
     );
-    has(&lifted, &["revision = 7)]\n        fn run(&self) {"]);
+    has(&lifted, &["revision = 7)]\n    fn run(&self) {"]);
 }
 
 #[test]
@@ -359,7 +376,10 @@ fn signed_literals_lift_as_const_bindings_of_one_sign() {
     }
 }"#,
     );
-    assert!(!lifted.contains("const"), "{lifted}");
+    assert!(
+        !trees_of(&lifted, "FableGauge").contains("const"),
+        "{lifted}"
+    );
 }
 
 #[test]
@@ -737,7 +757,7 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
     // Semi-global calls and constants resolve through `GLOB`, and so do the global trees
     // a tree calls (they run with this object as their owner): with another link, no
     // tree of the object is proven, whatever it calls. Since v2.4 the lift writes the link
-    // as `semi_global: "Name";` when v2 can spell the name.
+    // as `const SEMI_GLOBAL: &str = "Name";` when v2 can spell the name.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0135;
     #[bhav(id = 4301, label = "Caller", locals = 0)]
@@ -767,7 +787,7 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
         assert!(
             linked
                 .source
-                .contains("    semi_global: \"FableGlobals\";\n"),
+                .contains("    const SEMI_GLOBAL: &str = \"FableGlobals\";\n"),
             "{}",
             linked.source
         );
@@ -781,7 +801,7 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
     let original = rebuild(&compile_iff(source), |_| {}, vec![glob(b"Fable/Globals\0")]);
     let unlinked = report(&original);
     assert!(
-        !unlinked.source.contains("semi_global:"),
+        !unlinked.source.contains("const SEMI_GLOBAL:"),
         "{}",
         unlinked.source
     );
@@ -795,7 +815,11 @@ fn a_semi_global_link_is_kept_or_no_tree_is_proven() {
     }
     // An empty name links nothing, like no `GLOB` at all.
     let empty = report(&rebuild(&compile_iff(source), |_| {}, vec![glob(b"\0")]));
-    assert!(!empty.source.contains("semi_global:"), "{}", empty.source);
+    assert!(
+        !empty.source.contains("const SEMI_GLOBAL:"),
+        "{}",
+        empty.source
+    );
     assert!(proven(check_of(&empty, 4302)), "{:?}", empty.trees);
 }
 

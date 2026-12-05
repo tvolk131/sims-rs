@@ -125,3 +125,4 @@ mod v3_stage2b_cursor_handles;
 mod v3_stage2b_extern_contexts;
 mod v3_stage2b_multi_return;
 mod v3_stage2b_unsafe_expr;
+mod v3_stage3a_struct_trait_impl;

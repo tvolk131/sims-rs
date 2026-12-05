@@ -68,7 +68,7 @@ fn a_semi_global_link_and_its_calls_are_lifted() {
         let report = lift(source, behavioral);
         let lifted = &report.source;
         assert!(
-            lifted.contains("    semi_global: \"Finale Probe Lib\";\n"),
+            lifted.contains("    const SEMI_GLOBAL: &str = \"Finale Probe Lib\";\n"),
             "{lifted}"
         );
         assert!(
@@ -134,6 +134,10 @@ fn semi_global_trees_of_unknown_width_declare_it_in_the_library_block() {
 fn an_object_without_a_link_gets_none() {
     let source = "object \"V2.4 Lift Finale No Link\" {\n    guid: 0x7E00_01AD;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        self.n = 1;\n    }\n}\n";
     let report = lift(source, false);
-    assert!(!report.source.contains("semi_global:"), "{}", report.source);
+    assert!(
+        !report.source.contains("const SEMI_GLOBAL:"),
+        "{}",
+        report.source
+    );
     assert_eq!(glob(compile_bytes(&report.source)), None);
 }

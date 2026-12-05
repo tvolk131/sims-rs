@@ -68,7 +68,7 @@ impl Parser {
         })
     }
 
-    fn parse_state_init_value(&mut self) -> Result<StateInitValue> {
+    pub(super) fn parse_state_init_value(&mut self) -> Result<StateInitValue> {
         let mut lhs = self.parse_state_init_primary()?;
         while self.peek().kind == TokenKind::Pipe {
             let pspan = self.bump().span;

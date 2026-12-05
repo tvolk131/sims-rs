@@ -264,6 +264,27 @@ impl Model {
         )
     }
 
+    /// The file's v2 items in their v3.0 form (`v3_items`: the `object` as `struct` +
+    /// `impl Default` + `impl Object for`, `bitflags` as `#[bitflags] enum`, consts in
+    /// SCREAMING_SNAKE), kept where the object builds `recompiled`'s bytes. Both modes; it
+    /// runs last, after every pass that reads the v2 spelling.
+    pub(super) fn v3_items(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::V3_ITEMS;
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_v3_items(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == V3_ITEMS)
+                    .collect()
+            },
+            1,
+            2,
+        )
+    }
+
     /// In behavioral mode, wraps raw register accesses in `unsafe { }` blocks or expressions
     /// where the object still builds `recompiled`'s bytes. Earlier passes see the unwrapped
     /// source. Strict mode keeps the faithful spelling.

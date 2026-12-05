@@ -1,6 +1,7 @@
 //! Expanding one object declaration: `lower_object_with`.
 
 use super::*;
+use crate::v2::ast::{AdvertiseDecl, TableGuard};
 
 /// [`lower_object`], finishing every tree with `text_reads` as the object's text facts (all
 /// reads, and those besides a `$Me` name's) when they are given, and otherwise with the fact the strings known before any tree is lowered give, and
@@ -763,7 +764,7 @@ pub(super) fn lower_object_with(
     let mut object_schemas: BTreeMap<String, ResolvedObjectSchema> = BTreeMap::new();
     for scope in resolved.module_scopes.values() {
         for (def_mod, odecl) in scope.objects.values() {
-            let type_name = object_type_ident(&odecl.name);
+            let type_name = odecl.type_ident();
             let key = format!("object::{def_mod}::{type_name}");
             if let std::collections::btree_map::Entry::Vacant(slot) = object_schemas.entry(key) {
                 let schema = build_object_schema(
@@ -780,7 +781,7 @@ pub(super) fn lower_object_with(
         }
     }
 
-    let self_type_name = object_type_ident(&obj.name);
+    let self_type_name = obj.type_ident();
     let self_object_key = format!("object::{}::{self_type_name}", resolved.module_id);
 
     // Helper closure to resolve a StateType / V2Type inside this object.
@@ -815,7 +816,7 @@ pub(super) fn lower_object_with(
                     if let Some((def_mod, od)) = sc.objects.get(tname) {
                         return Ok(ValueType::ObjectRef(format!(
                             "object::{def_mod}::{}",
-                            object_type_ident(&od.name)
+                            od.type_ident()
                         )));
                     }
                 }
@@ -1151,12 +1152,34 @@ pub(super) fn lower_object_with(
             register_pinned(id, f.decl.span)?;
         }
     }
+    // The interactions of one method share its action tree and those naming one guard method
+    // its guard tree: the same pin repeated on them reserves the tree once.
+    // Keyed as lowering shares them: the method's span for its action; the guard method's
+    // span (or, for a lock-only guard, the method's) with the `lock` composed in.
+    let mut shared_pins: Vec<(&str, Span, Option<String>, u16)> = Vec::new();
     for inter in &interactions {
+        let mut register_once = |key: Option<(Span, Option<String>)>, id: u16| -> Result<()> {
+            if let Some((span, lock)) = key {
+                let entry = (inter.owner_module.as_str(), span, lock, id);
+                if shared_pins.contains(&entry) {
+                    return Ok(());
+                }
+                shared_pins.push(entry);
+            }
+            register_pinned(id, inter.decl.span)
+        };
+        let method = inter.decl.method.as_ref().map(|(_, span)| *span);
+        let lock = inter.decl.lock.as_ref().map(|(_, f)| f.clone());
         if let Some(id) = inter.decl.pinned_guard_id {
-            register_pinned(id, inter.decl.span)?;
+            let guard = match (&inter.decl.guard, &lock) {
+                (Some(g), _) => method.map(|_| (g.span, lock.clone())),
+                (None, Some(_)) => method.map(|m| (m, lock.clone())),
+                (None, None) => None,
+            };
+            register_once(guard, id)?;
         }
         if let Some(id) = inter.decl.pinned_id {
-            register_pinned(id, inter.decl.span)?;
+            register_once(method.map(|m| (m, None)), id)?;
         }
     }
     for t in &tree_members {
@@ -1806,8 +1829,47 @@ pub(super) fn lower_object_with(
 
     // 8f. Interactions (guard + action trees + TTAB metadata).
     let mut interaction_specs = Vec::with_capacity(interactions.len());
+    // A v3 method with several `#[interaction]`s is one action tree: (owner, method) ->
+    // (action id, its `lock`).
+    type MethodAction<'a> = (&'a str, &'a (String, Span), u16, Option<&'a str>);
+    let mut method_actions: Vec<MethodAction<'_>> = Vec::new();
+    // One guard method guarding several interactions is one guard tree: (owner, its span,
+    // the `lock` composed into it). A method's lock-only guard is keyed by the method's span.
+    let mut method_guards: Vec<(&str, Span, Option<&str>, u16)> = Vec::new();
     for (idx, inter) in interactions.iter().enumerate() {
         let base_ident = sanitize_tree_ident(&inter.decl.label, idx);
+        let shared_action = match &inter.decl.method {
+            None => None,
+            Some(method) => {
+                let m = &method.0;
+                let lock = inter.decl.lock.as_ref().map(|(_, f)| f.as_str());
+                match method_actions
+                    .iter()
+                    .find(|(o, n, _, _)| *o == inter.owner_module && *n == method)
+                {
+                    None => None,
+                    Some(&(_, _, id, first_lock)) => {
+                        if first_lock != lock {
+                            return Err(Error::at(
+                                inter.decl.span,
+                                format!(
+                                    "the interactions of method '{m}' share its action, so they take the same 'lock'"
+                                ),
+                            ));
+                        }
+                        if inter.decl.pinned_id.is_some_and(|p| p != id) {
+                            return Err(Error::at(
+                                inter.decl.span,
+                                format!(
+                                    "the interactions of method '{m}' share its action tree {id} ('id' differs)"
+                                ),
+                            ));
+                        }
+                        Some(id)
+                    }
+                }
+            }
+        };
 
         // Validate optional declarative `lock: self.<bool_state>` and desugar into guard + `with lock(...)`.
         let (effective_guard, effective_run_body) = if let Some((lspan, ref field_name)) =
@@ -1906,7 +1968,21 @@ pub(super) fn lower_object_with(
             (inter.decl.guard.clone(), inter.decl.run_body.clone())
         };
 
-        let guard_id = if let Some(guard) = &effective_guard {
+        let guard_key = match (&inter.decl.method, &inter.decl.guard, &inter.decl.lock) {
+            (Some(_), Some(g), lock) => Some((g.span, lock.as_ref().map(|(_, f)| f.as_str()))),
+            (Some((_, mspan)), None, Some((_, f))) => Some((*mspan, Some(f.as_str()))),
+            _ => None,
+        };
+        let shared_guard = guard_key.and_then(|(span, lock)| {
+            method_guards
+                .iter()
+                .find(|(o, gs, l, _)| *o == inter.owner_module && *gs == span && *l == lock)
+                .map(|&(_, _, _, id)| id)
+                .filter(|&id| inter.decl.pinned_guard_id.is_none_or(|p| p == id))
+        });
+        let guard_id = if shared_guard.is_some() {
+            shared_guard
+        } else if let Some(guard) = &effective_guard {
             let gid = alloc_tree_id(inter.decl.pinned_guard_id, None, guard.span)?;
             let glabel = format!("Can_{base_ident}");
             emit_guard_tree(
@@ -1918,11 +1994,37 @@ pub(super) fn lower_object_with(
                 guard,
                 None,
             )?;
+            if let Some((span, lock)) = guard_key {
+                method_guards.push((&inter.owner_module, span, lock, gid));
+            }
             Some(gid)
         } else {
             None
         };
+        if let Some(action_id) = shared_action {
+            interaction_specs.push(InteractionSpec {
+                name: inter.decl.label.clone(),
+                action: TreeRef::Id(action_id),
+                test: guard_id.map(TreeRef::Id),
+                flags: inter.decl.flags,
+                flags2: inter.decl.flags2,
+                autonomy: inter.decl.autonomy,
+                attenuation_code: inter.decl.attenuation_code,
+                attenuation: inter.decl.attenuation,
+                joining_index: inter.decl.joining_index,
+                motives: resolve_advertises(&env, &inter.decl.advertises)?,
+            });
+            continue;
+        }
         let action_id = alloc_tree_id(inter.decl.pinned_id, None, inter.decl.span)?;
+        if let Some(m) = &inter.decl.method {
+            method_actions.push((
+                &inter.owner_module,
+                m,
+                action_id,
+                inter.decl.lock.as_ref().map(|(_, f)| f.as_str()),
+            ));
+        }
         let needs_self_save = stmts_may_clobber_stack_obj(
             &effective_run_body,
             &env,
@@ -1971,17 +2073,7 @@ pub(super) fn lower_object_with(
         trees_air.push_str(&ctx.finish()?);
         trees_air.push_str("}\n\n");
 
-        let mut motives = Vec::with_capacity(inter.decl.advertises.len());
-        for ad in &inter.decl.advertises {
-            let delta = env.resolve_const_int(&ad.delta, ad.span)?;
-            let minimum = env.resolve_const_int(&ad.minimum, ad.span)?;
-            motives.push(MotiveAdSpec {
-                motive_index: ad.motive_index,
-                minimum,
-                delta,
-                personality: ad.personality,
-            });
-        }
+        let motives = resolve_advertises(&env, &inter.decl.advertises)?;
         interaction_specs.push(InteractionSpec {
             name: inter.decl.label.clone(),
             action: TreeRef::Id(action_id),
@@ -2062,6 +2154,91 @@ pub(super) fn lower_object_with(
         }
     }
     check_inherit_calls(&env.inherit_calls.borrow())?;
+
+    // 8i. `#[interaction(..)]` on a `#[bhav] fn`: interaction-table entries whose action is
+    // the tree, after the interactions above, in source order or by their `index`.
+    // (`index = N`, the attribute's span, the entry)
+    type Entry = (Option<(Span, u16)>, Span, InteractionSpec);
+    let mut table: Vec<Entry> = Vec::new();
+    for t in &tree_members {
+        for e in &t.decl.interactions {
+            let test = match &e.guard {
+                None => None,
+                Some(TableGuard::Id(_, id)) => Some(TreeRef::Id(*id)),
+                Some(TableGuard::Tree(gspan, name)) => {
+                    let Some(g) = env.trees.get(name) else {
+                        return Err(Error::at(
+                            *gspan,
+                            format!("'guard = Self::{name}' names no '#[bhav] fn' of this object"),
+                        ));
+                    };
+                    Some(TreeRef::Id(g.id))
+                }
+            };
+            table.push((
+                e.index,
+                e.span,
+                InteractionSpec {
+                    name: e.label.clone(),
+                    action: TreeRef::Id(env.trees[&t.decl.ident].id),
+                    test,
+                    flags: e.flags,
+                    flags2: e.flags2,
+                    autonomy: e.autonomy,
+                    attenuation_code: e.attenuation_code,
+                    attenuation: e.attenuation,
+                    joining_index: e.joining_index,
+                    motives: resolve_advertises(&env, &e.advertises)?,
+                },
+            ));
+        }
+    }
+    if let Some(&(Some(_), _, _)) = table.first() {
+        let base = interaction_specs.len();
+        let mut seen = vec![false; table.len()];
+        for (index, espan, spec) in &table {
+            let Some((ispan, i)) = *index else {
+                return Err(Error::at(
+                    *espan,
+                    format!(
+                        "interaction-table entry '{}' has no 'index' (an object's entries are all indexed or none is)",
+                        spec.name
+                    ),
+                ));
+            };
+            let at = usize::from(i)
+                .checked_sub(base)
+                .filter(|&a| a < table.len());
+            match at {
+                Some(a) if !seen[a] => seen[a] = true,
+                _ => {
+                    return Err(Error::at(
+                        ispan,
+                        format!(
+                            "'index = {i}': the entries' indices are {base}..{} in some order, each once",
+                            base + table.len()
+                        ),
+                    ));
+                }
+            }
+        }
+        table.sort_by_key(|(index, _, _)| index.map(|(_, i)| i));
+    } else if let Some((Some((ispan, _)), _, _)) = table.iter().find(|(i, _, _)| i.is_some()) {
+        return Err(Error::at(
+            *ispan,
+            "an object's interaction-table entries are all indexed or none is",
+        ));
+    }
+    if !interactions.is_empty()
+        && let Some((_, espan, _)) = table.first()
+    {
+        // One table, one form: the entries' order would otherwise depend on the form.
+        return Err(Error::at(
+            *espan,
+            "an object's interaction table is written as interaction methods or as entries on '#[bhav] fn's, not both",
+        ));
+    }
+    interaction_specs.extend(table.into_iter().map(|(_, _, spec)| spec));
 
     // 8g. Assemble final `.air` output: header + BCON 4096 + STR# tables (including auto-interned 301) + trees.
     let mut air = String::new();
@@ -2383,4 +2560,18 @@ pub(super) fn lower_object_with(
         },
         captured,
     ))
+}
+
+/// An interaction's `advertises` list as the table's motive entries.
+fn resolve_advertises(env: &ObjectEnv<'_>, ads: &[AdvertiseDecl]) -> Result<Vec<MotiveAdSpec>> {
+    ads.iter()
+        .map(|ad| {
+            Ok(MotiveAdSpec {
+                motive_index: ad.motive_index,
+                minimum: env.resolve_const_int(&ad.minimum, ad.span)?,
+                delta: env.resolve_const_int(&ad.delta, ad.span)?,
+                personality: ad.personality,
+            })
+        })
+        .collect()
 }

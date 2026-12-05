@@ -13,9 +13,9 @@ use crate::v2::ast::{
     InteractionDecl, LifecycleBlock, LifecycleKind, MatchArm, MatchExprArm, MatchPattern,
     MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamAssignDecl, ParamDecl, ParamType,
     ParamValue, RangeEnd, ReturnAbi, SelfReceiver, SimAccess, SlotDecl, SoundDecl, SpriteDecl,
-    StateDecl, StateInitValue, StateType, StringsDecl, TemplateDecl, TileDecl, TreeFrame,
-    TreeMemberDecl, UseDecl, UseItem, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2Type,
-    V2UnaryOp, VariantDecl,
+    StateDecl, StateInitValue, StateType, StringsDecl, TableEntryDecl, TableGuard, TemplateDecl,
+    TileDecl, TreeFrame, TreeMemberDecl, UseDecl, UseItem, V2AssignOp, V2BinOp, V2Expr, V2File,
+    V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl,
 };
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
@@ -32,6 +32,7 @@ mod meta;
 mod object;
 mod state_slots;
 mod stmts;
+mod v3;
 
 const MAX_NESTING_DEPTH: usize = 300;
 
@@ -122,6 +123,8 @@ pub(crate) fn parse_v2_object_members_at(
             bare_unsafe_at: None,
             dead_nodes_depth: None,
             dead_nodes: None,
+            method_attrs: Vec::new(),
+            v3: v3::V3Items::default(),
         };
         let members = parser.parse_object_members()?;
         if !matches!(parser.peek_at(0).kind, TokenKind::Eof) {
@@ -148,10 +151,16 @@ pub(crate) fn parse_v2_std_file(source: &str) -> Result<V2File> {
 /// Compilation sees exactly the operand shape inside each unsafe expression. Erase the
 /// wrapper before parser and lowering decisions such as tail conversion and call staging.
 pub(super) fn parse_v2_for_lowering(source: &str, std_module: bool) -> Result<V2File> {
-    let mut file = parse_v2_source(source, std_module, true)?;
+    let mut file = parse_v2_for_loading(source, std_module)?;
     // Cursor handles read as the cursor (`let o: Object`, `#[stack_obj]` parameters).
-    crate::v2::cursor::desugar_file(&mut file)?;
+    crate::v2::cursor::desugar_file(&mut file, &std::collections::BTreeSet::new())?;
     Ok(file)
+}
+
+/// [`parse_v2_for_lowering`] before the cursor desugar, which the module loader runs once the
+/// file's imports (and the inline helpers of theirs that move the cursor) are known.
+pub(super) fn parse_v2_for_loading(source: &str, std_module: bool) -> Result<V2File> {
+    parse_v2_source(source, std_module, true)
 }
 
 fn parse_v2_source(source: &str, std_module: bool, erase_unsafe_exprs: bool) -> Result<V2File> {
@@ -227,6 +236,8 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         bare_unsafe_at: None,
         dead_nodes_depth: None,
         dead_nodes: None,
+        method_attrs: Vec::new(),
+        v3: v3::V3Items::default(),
     }
 }
 
@@ -262,6 +273,11 @@ struct Parser {
     dead_nodes_depth: Option<usize>,
     /// The entries of the `dead_nodes` block that ended the tree body, and its span.
     dead_nodes: Option<(Span, Vec<DeadNode>)>,
+    /// The `#[interaction(..)]` / `#[functional(..)]` attributes of the item being parsed, in
+    /// source order (v3.0 Stage 3A).
+    method_attrs: Vec<v3::MethodAttr>,
+    /// The v3.0 objects and traits being assembled (`struct`, `impl .. for`, `trait`).
+    v3: v3::V3Items,
 }
 
 impl Parser {
@@ -480,6 +496,17 @@ impl Parser {
             let span = self.span();
             self.bump();
             let (name, _) = self.expect_ident("attribute name")?;
+            if matches!(name.as_str(), "interaction" | "functional") {
+                let attr = self.parse_method_attr(span, &name)?;
+                self.method_attrs.push(attr);
+                self.expect(&TokenKind::RBracket, "']' closing the attribute")?;
+                out.push(Attr {
+                    span,
+                    name,
+                    args: None,
+                });
+                continue;
+            }
             let args = if self.eat(&TokenKind::LParen) {
                 let mut args = Vec::new();
                 while !self.eat(&TokenKind::RParen) {
@@ -555,6 +582,7 @@ impl Parser {
 
     /// Parses the attributes in front of an item into their facts.
     fn parse_item_attrs(&mut self) -> Result<ItemAttrs> {
+        self.method_attrs.clear();
         let attrs = self.parse_attrs()?;
         ItemAttrs::collect(attrs)
     }

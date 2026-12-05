@@ -638,6 +638,7 @@ impl Parser {
             body,
             frame,
             cursor_param: false,
+            interactions: Vec::new(),
         })
     }
 
@@ -693,6 +694,7 @@ impl Parser {
             name,
             from_template,
             members,
+            type_name: None,
         })
     }
 }

@@ -35,6 +35,7 @@ pub mod lexer;
 pub mod lint;
 pub mod loader;
 pub mod lower;
+pub(crate) mod migrate;
 mod mir;
 mod opt;
 pub mod parser;
@@ -56,6 +57,7 @@ pub use lint::{
 };
 pub use loader::{PackResolverConfig, ResolvedModule, resolve_v2_file, resolve_v2_source};
 pub use lower::{ExpandedV2Object, VariantSpec, lower_resolved_module};
+pub use migrate::migrate_v3_pack;
 pub use parser::parse_v2_file;
 
 use crate::compile::{

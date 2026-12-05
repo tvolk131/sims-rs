@@ -475,6 +475,22 @@ impl FileLinter<'_> {
         // Each object, template and helper by where it starts, with its own and visible
         // (including same-file and unambiguous cross-file inherited template) member constants.
         let mut scopes: Vec<ConstScope> = Vec::new();
+        // The `const` keywords of v3 catalog consts (`impl Object for X { const GUID: u32 =
+        // ..; }`, a trait's `const CATEGORY: Category = ..;`): object metadata, not block
+        // constants.
+        let mut catalog: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for item in &file.items {
+            let members = match item {
+                V2Item::Object(o) => &o.members,
+                V2Item::Template(t) => &t.members,
+                _ => continue,
+            };
+            for m in members {
+                if let ObjectMember::Meta(meta) = m {
+                    catalog.insert((meta.span.line, meta.span.column));
+                }
+            }
+        }
         for item in &file.items {
             match item {
                 V2Item::Const(c) => {
@@ -540,6 +556,7 @@ impl FileLinter<'_> {
             .values()
             .chain(scopes.iter().flat_map(|s| s.own.iter().map(|(_, at)| at)))
             .map(|at| (at.line, at.column))
+            .chain(catalog)
             .collect();
         for scope in &scopes {
             for (name, at) in &scope.own {

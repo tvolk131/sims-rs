@@ -4,6 +4,29 @@ use super::*;
 
 impl Parser {
     fn parse_guard(&mut self, span: Span, allow_autonomous: bool) -> Result<GuardDecl> {
+        let (receiver, sim_binding, autonomous_binding, ctx) =
+            self.parse_guard_head(allow_autonomous)?;
+        let kind = if self.eat(&TokenKind::FatArrow) {
+            GuardBody::Expr(self.parse_expr()?)
+        } else {
+            GuardBody::Block(self.parse_fn_body(true)?)
+        };
+        Ok(GuardDecl {
+            span,
+            receiver,
+            sim_binding,
+            autonomous_binding,
+            ctx,
+            kind,
+        })
+    }
+
+    /// A guard's parameters `(&self[, sim[, is_autonomous]][, contexts])`: its receiver, Sim
+    /// and autonomy bindings and contexts. The autonomy binding may be written `name: bool`.
+    pub(super) fn parse_guard_head(
+        &mut self,
+        allow_autonomous: bool,
+    ) -> Result<(SelfReceiver, String, Option<String>, ContextSig)> {
         let mut sim_binding = "sim".to_owned();
         let mut autonomous_binding: Option<String> = None;
         if !self.eat(&TokenKind::LParen) {
@@ -46,37 +69,34 @@ impl Parser {
                         ));
                     }
                     autonomous_binding = Some(auto_name);
+                    if self.eat(&TokenKind::Colon) {
+                        let (ty, tspan) = self.expect_ident("'bool'")?;
+                        if ty != "bool" {
+                            return Err(Error::at(
+                                tspan,
+                                "a guard's autonomy parameter is a 'bool'",
+                            ));
+                        }
+                    }
                     let _ = self.eat(&TokenKind::Comma);
                 }
             }
             self.parse_handler_contexts(&mut ctx, "a guard")?;
         }
         self.expect(&TokenKind::RParen, "')'")?;
-        let kind = if self.eat(&TokenKind::FatArrow) {
-            GuardBody::Expr(self.parse_expr()?)
-        } else {
-            GuardBody::Block(self.parse_fn_body(true)?)
-        };
-        Ok(GuardDecl {
-            span,
-            receiver,
-            sim_binding,
-            autonomous_binding,
-            ctx,
-            kind,
-        })
+        Ok((receiver, sim_binding, autonomous_binding, ctx))
     }
 
     /// Parses `(&mut self[, sim])` or `(&self[, sim])` on an `interaction` / `functional` `run` handler.
     /// Whether the next tokens open a context parameter (`lot: &Lot`).
-    fn at_context_param(&self) -> bool {
+    pub(super) fn at_context_param(&self) -> bool {
         matches!(&self.peek().kind, TokenKind::Ident(n) if Capability::from_param_name(n).is_some())
             && self.peek_at(1).kind == TokenKind::Colon
             && self.peek_at(2).kind == TokenKind::Amp
     }
 
     /// An optional `: Sim` / `: &Sim` / `: &mut Sim` after a handler's Sim parameter `name`.
-    fn parse_sim_annotation(&mut self, name: &str) -> Result<SimAccess> {
+    pub(super) fn parse_sim_annotation(&mut self, name: &str) -> Result<SimAccess> {
         if !self.eat(&TokenKind::Colon) {
             return Ok(SimAccess::Value);
         }
@@ -97,7 +117,11 @@ impl Parser {
 
     /// The trailing context parameters of a guard or `run` handler (`, lot: &Lot, world: &World`),
     /// after its receiver and Sim. `me` is refused: a handler runs as its object.
-    fn parse_handler_contexts(&mut self, ctx: &mut ContextSig, what: &str) -> Result<()> {
+    pub(super) fn parse_handler_contexts(
+        &mut self,
+        ctx: &mut ContextSig,
+        what: &str,
+    ) -> Result<()> {
         while let Some(cp) = self.try_parse_context_param()? {
             let (n, ty) = (cp.cap.param_name(), cp.cap.type_name());
             if cp.cap == Capability::Actor {
@@ -120,7 +144,9 @@ impl Parser {
         Ok(())
     }
 
-    fn parse_run_handler_params(&mut self) -> Result<(SelfReceiver, String, ContextSig)> {
+    pub(super) fn parse_run_handler_params(
+        &mut self,
+    ) -> Result<(SelfReceiver, String, ContextSig)> {
         if !self.eat(&TokenKind::LParen) {
             return Err(Error::at(
                 self.span(),
@@ -427,10 +453,11 @@ impl Parser {
             sim_binding,
             run_ctx,
             run_body,
+            method: None,
         })
     }
 
-    fn parse_advertise_entry(&mut self) -> Result<AdvertiseDecl> {
+    pub(super) fn parse_advertise_entry(&mut self) -> Result<AdvertiseDecl> {
         let (mname, span) = self.expect_ident("motive name")?;
         let motive_index = usize::from(
             motive_by_name(&mname)

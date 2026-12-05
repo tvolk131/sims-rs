@@ -230,7 +230,7 @@ impl<'a> ObjectEnv<'a> {
             if let Some((def_mod, decl)) = scope.objects.get(name) {
                 return Some(ResolvedNamedType::Object(format!(
                     "object::{def_mod}::{}",
-                    object_type_ident(&decl.name)
+                    decl.type_ident()
                 )));
             }
         }

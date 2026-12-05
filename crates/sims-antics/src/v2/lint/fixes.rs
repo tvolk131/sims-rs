@@ -635,6 +635,50 @@ pub fn fix_v2_cursor_handles(
     Ok((outcomes, diags))
 }
 
+/// [`fix_v2_inputs`] with the `v3_items` rule's rewrite alone (each file's v2 items in their
+/// v3.0 form), kept where the file builds the same bytes. The diagnostics returned are those
+/// of a full lint of the fixed files.
+pub fn fix_v2_v3_items(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<LintDiagnostic>)> {
+    let (outcomes, _) = fix_v2_inputs_with(inputs, &super::entry::lint_v2_v3_item_sources)?;
+    let fixed: Vec<LintInput> = inputs
+        .iter()
+        .zip(&outcomes)
+        .map(|(i, o)| LintInput {
+            source: o.fixed_source.clone(),
+            ..i.clone()
+        })
+        .collect();
+    let mut diags = lint_v2_sources(&fixed)?;
+    // What is left: a file the migration cannot write (and why), or whose v3.0 form builds
+    // other bytes.
+    diags.extend(
+        super::entry::lint_v2_v3_item_sources(&fixed)?
+            .into_iter()
+            .map(|mut d| {
+                // A fix still offered after the pass is one its byte check refused, or (a file
+                // with no object: nothing of its own to build) one it could not run.
+                if d.fix.take().is_some() {
+                    let has_object = fixed.iter().find(|i| i.name == d.file).is_none_or(|i| {
+                        parse_v2_file(&i.source).is_ok_and(|f| {
+                            f.items
+                                .iter()
+                                .any(|item| matches!(item, crate::v2::ast::V2Item::Object(_)))
+                        })
+                    });
+                    d.message = if has_object {
+                        "v2 items: the file is not written in its v3.0 form: its v3.0 form builds other bytes"
+                    } else {
+                        "v2 items: the file is not written in its v3.0 form: it holds no object, so its v3.0 form cannot be byte-checked on its own"
+                    }
+                    .to_owned();
+                    d.help = None;
+                }
+                d
+            }),
+    );
+    Ok((outcomes, diags))
+}
+
 /// [`fix_v2_inputs`] with the findings of `lint`.
 fn fix_v2_inputs_with(
     inputs: &[LintInput],

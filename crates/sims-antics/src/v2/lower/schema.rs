@@ -317,7 +317,7 @@ pub(super) fn build_object_schema(
                     if let Some((def_mod, od)) = sc.objects.get(tname) {
                         return Ok(ValueType::ObjectRef(format!(
                             "object::{def_mod}::{}",
-                            object_type_ident(&od.name)
+                            od.type_ident()
                         )));
                     }
                 }

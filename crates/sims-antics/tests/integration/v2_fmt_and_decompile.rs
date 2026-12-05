@@ -205,8 +205,8 @@ fn synthetic_lamp_round_trips_with_idioms() {
     for idiom in [
         // A lifecycle hook takes a header only when the default one does not do: `run`'s
         // `sleep(30)` stages its ticks in `param[0]`, which the default header gives it.
-        "#[id(4096)]\n        fn init(&mut self) {",
-        "#[id(4097)]\n        fn run(&mut self) {",
+        "#[id(4096)]\n    fn init(&mut self) {",
+        "#[id(4097)]\n    fn run(&mut self) {",
         "sleep(30);",
         "loop {",
         "if self.attr_0 != 0 {",
@@ -217,8 +217,8 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "random(&mut temp[2], 10);",
         "label = \"Can_TurnOn\"",
         "fn can_turn_on(&self, sim: &Sim) -> bool {",
-        "sim.motive.room += SynthLampTuning::e0;",
-        "guid: 0x7E00_0001;",
+        "sim.motive.room += SynthLampTuning::E0;",
+        "const GUID: u32 = 0x7E00_0001;",
         "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
         // The FWAV keeps its ID and event name.
         "= Sound::fwav(1, ",
@@ -233,13 +233,16 @@ fn synthetic_lamp_round_trips_with_idioms() {
 fn synthetic_counter_round_trips() {
     let source = assert_round_trip("synth-counter.antics", COUNTER);
     assert!(source.contains("while self.attr_3 > 0"), "{source}");
-    assert!(source.contains("#[slot(3)] state attr_3: i16;"), "{source}");
-    assert!(source.contains("Limits::e1"), "{source}");
+    assert!(
+        source.contains("    _pad_0: [i16; 3],\n    attr_3: i16,\n"),
+        "{source}"
+    );
+    assert!(source.contains("Limits::E1"), "{source}");
     // The census loop's cursor is `stack_obj` itself (no loop local) since v2 PR F.
     assert!(source.contains("for o in lot.objects() {"), "{source}");
     assert!(!source.contains("set_to_next"), "{source}");
     assert!(
-        source.contains("#[id(4096)]\n        fn init(&mut self) {"),
+        source.contains("#[id(4096)]\n    fn init(&mut self) {"),
         "{source}"
     );
 }
@@ -311,12 +314,12 @@ fn zero_local_loops_sounds_and_frame_kinds_round_trip() {
         "if p.kind == 0 {",
         "temp[1] += p.personality.playful;",
         "#[bhav(id = 4304, label = \"Kinded\", args = 0, locals = 0, format = 0x8002, revision = 0, kind = 3)]\n    fn kinded(&self) {",
-        "const sound_0: Sound = Sound::fwav(0, \"synth_chime\");",
-        "const sound_7: Sound = Sound::fwav(7, \"synth_chime\");",
-        "play_sound(sound_0);",
-        "play_sound(sound_7);",
+        "const SOUND_0: Sound = Sound::fwav(0, \"synth_chime\");",
+        "const SOUND_7: Sound = Sound::fwav(7, \"synth_chime\");",
+        "play_sound(SOUND_0);",
+        "play_sound(SOUND_7);",
         // In an interaction the default target is the object, `sim` the other one.
-        "        play_sound(sound_0);\n        sim.play_sound(sound_0);\n",
+        "        play_sound(SOUND_0);\n        sim.play_sound(SOUND_0);\n",
     ] {
         assert!(source.contains(idiom), "missing `{idiom}` in:\n{source}");
     }
@@ -445,7 +448,7 @@ fn constant_tables_follow_the_vm() {
         report.trees
     );
     assert!(
-        source.contains("#[bcon(id = 4100, label = \"Limits\")]\n    mod Limits {\n        const e0: i16 = 3;\n        const e1: i16 = 7;"),
+        source.contains("#[bcon(id = 4100, label = \"Limits\")]\n    mod Limits {\n        const E0: i16 = 3;\n        const E1: i16 = 7;"),
         "{source}"
     );
     assert!(
@@ -457,7 +460,7 @@ fn constant_tables_follow_the_vm() {
         "{source}"
     );
     assert!(
-        source.contains("const e127: i16 = 127;") && !source.contains("e128"),
+        source.contains("const E127: i16 = 127;") && !source.contains("E128"),
         "{source}"
     );
 }
@@ -535,9 +538,12 @@ fn the_attribute_count_is_kept_and_bounds_states() {
     let report =
         decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("decompile");
     let source = &report.source;
-    assert!(source.contains("attributes: 4;"), "{source}");
+    assert!(source.contains("const ATTRIBUTES: u16 = 4;"), "{source}");
     // A `state` past the count would grow the object, so attribute 20 stays `raw`.
-    assert!(source.contains("#[slot(2)] state attr_2: i16;"), "{source}");
+    assert!(
+        source.contains("    _pad_0: [i16; 2],\n    attr_2: i16,\n"),
+        "{source}"
+    );
     assert!(!source.contains("attr_20"), "{source}");
     assert!(
         report.trees.iter().all(|t| proven(&t.check)),
@@ -865,12 +871,12 @@ fn catalog_variants_round_trip() {
     );
     assert!(!source.contains("multi-tile"), "{source}");
     assert!(
-        source.contains("    variant \"Budget Dimmer\" {\n        guid: 0x7E00_0005,\n        price: 15,\n        description: \"A cheaper dimmer.\",\n        init: "),
+        source.contains("        Variant {\n            name: \"Budget Dimmer\",\n            guid: 0x7E00_0005,\n            price: 15,\n            description: \"A cheaper dimmer.\",\n            init: "),
         "{source}"
     );
     assert!(
         source.contains(
-            "    variant \"Plain Dimmer\" {\n        guid: 0x7E00_0006,\n        price: 40,\n"
+            "        Variant {\n            name: \"Plain Dimmer\",\n            guid: 0x7E00_0006,\n            price: 40,\n"
         ),
         "{source}"
     );
