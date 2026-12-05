@@ -400,6 +400,19 @@ impl FileLinter<'_> {
                 .find(|&i| toks[i].kind == TokenKind::HashBracket)?;
             first = open;
         }
+        // Only a block statement can end at its closing `}`; any other ends at its `;` (`x =
+        // if c { 1 } else { 2 } + 3;` goes on past the `}`).
+        let block_stmt = matches!(
+            s,
+            V2Stmt::IfLetSome { .. }
+                | V2Stmt::WithLock { .. }
+                | V2Stmt::Defer { .. }
+                | V2Stmt::While { .. }
+                | V2Stmt::ForEach { .. }
+                | V2Stmt::Block { .. }
+                | V2Stmt::If { .. }
+                | V2Stmt::Match { .. }
+        );
         let mut depth = 0i32;
         let mut i = self.token_at(stmt_span(s))?;
         let last = loop {
@@ -418,12 +431,12 @@ impl FileLinter<'_> {
                         // The enclosing block closed first: a tail value.
                         return None;
                     }
-                    if depth == 0 {
+                    if depth == 0 && block_stmt {
                         match &toks.get(i + 1)?.kind {
                             TokenKind::Ident(w) if w == "else" => {}
                             TokenKind::Semicolon => break i + 1,
-                            // A block statement ends at its `}`; a value block (`x = if ..
-                            // { } else { } + 1`) goes on.
+                            // A block statement used as a value (`if .. { } else { }.f()`)
+                            // goes on.
                             TokenKind::Dot | TokenKind::Question => {}
                             _ => break i,
                         }

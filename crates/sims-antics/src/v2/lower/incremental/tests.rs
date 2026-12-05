@@ -595,3 +595,26 @@ fn incremental_trials_of_a_file_with_contexts_run_the_capability_check() {
         IncrementalOutcome::Fallback
     ));
 }
+
+#[test]
+fn incremental_trials_fall_back_when_a_tree_is_renamed() {
+    // Renamed to a built-in `self.f()` method, the tree collides with it: the full build
+    // refuses that, so the trial must not accept it.
+    let src = base_source();
+    let built = IncrementalV2Base::build_with_compile("test.antics", &src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    let renamed = src.replace("fn unrelated(&mut self)", "fn refresh(&mut self)");
+    let err = compile_v2_object_source("test.antics", &renamed, None).expect_err("full fails");
+    assert!(err.message.contains("built-in"), "{err:?}");
+    assert!(matches!(
+        base.try_compile(&renamed, true),
+        IncrementalOutcome::Fallback
+    ));
+    // A harmless rename falls back too, and the full build takes it.
+    let harmless = src.replace("fn unrelated(&mut self)", "fn other(&mut self)");
+    compile_v2_object_source("test.antics", &harmless, None).expect("full compiles");
+    assert!(matches!(
+        base.try_compile(&harmless, true),
+        IncrementalOutcome::Fallback
+    ));
+}

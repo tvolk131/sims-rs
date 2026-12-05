@@ -70,16 +70,17 @@ impl IncrementalV2Base {
                             return IncrementalOutcome::Fallback;
                         };
                         let base_t = &self.trees[tree_idx];
-                        // Pinned ID and chunk label must stay unchanged; variant trees fall back.
+                        // Pinned ID, name and chunk label must stay unchanged; variant trees fall
+                        // back. A renamed tree goes through the full build: the object-level
+                        // name checks (a built-in `self.f()` method, a lifecycle hook, an inline
+                        // `fn` of the same name) are not repeated here.
                         if decl.pinned_id != Some(base_t.id)
+                            || decl.ident != base_t.ident
                             || self.captured.variant_tree_idents.contains(&base_t.ident)
                         {
                             return IncrementalOutcome::Fallback;
                         }
                         extra_dirty_idents.insert(base_t.ident.clone());
-                        if decl.ident != base_t.ident {
-                            extra_dirty_idents.insert(decl.ident.clone());
-                        }
                         sig_changed_trees.push((tree_idx, decl));
                     }
                 }
@@ -253,15 +254,6 @@ impl IncrementalV2Base {
         let mut parsed_decls: BTreeMap<usize, TreeMemberDecl> = BTreeMap::new();
         for (tree_idx, decl) in sig_changed_trees {
             let base_t = &self.trees[tree_idx];
-            if decl.ident != base_t.ident {
-                env.trees.remove(&base_t.ident);
-                if env.trees.contains_key(&decl.ident) {
-                    return IncrementalOutcome::V2Err {
-                        line: Some(decl.span.line),
-                        message: format!("duplicate tree '{}'", decl.ident),
-                    };
-                }
-            }
             let owned = OwnedTree {
                 owner_module: base_t.owner_module.clone(),
                 decl: decl.clone(),

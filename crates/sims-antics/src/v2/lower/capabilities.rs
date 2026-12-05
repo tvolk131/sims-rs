@@ -29,7 +29,10 @@
 //!   owner bytes of an `op 2` (Expression) node, every scoped operand of any other raw
 //!   `op N(..)` primitive (decoded by the verifier's operand table; one it does not model
 //!   reaches every context), the lot primitives by name or opcode, and a call of one of the
-//!   object's trees by number (`call N`, `op N`). An operand of a context counts as a write.
+//!   object's trees by number or label (`call N`, `op N`, `call label`, `subroutine(label,
+//!   ..)`). An operand of a context counts as a write. A primitive's engine state that no
+//!   operand names (Alter Budget's household funds, ..) is the runner's, raw or spelled by
+//!   name: the world is only what a `global[N]` names.
 //! - a call to one of the object's trees needs what that tree declares, or for a context it
 //!   does not declare, what it needs itself (to a fixed point over the object's call graph).
 //!   An inline `fn` is walked in place, in its own scope, with the defaults of the arguments a
@@ -170,6 +173,8 @@ struct Walker<'a, 'e> {
     sim_unit: bool,
     /// The object's trees by number, for a raw `call N`.
     tree_ids: &'a BTreeMap<u16, &'e str>,
+    /// The object's trees by `.air` label, for a raw `call label` / `subroutine(label, ..)`.
+    tree_labels: &'a BTreeMap<&'e str, &'e str>,
 }
 
 impl<'a> Walker<'a, '_> {
@@ -376,9 +381,18 @@ impl<'a> Walker<'a, '_> {
                         }
                     }
                 }
-                "call" => {
-                    if let Some(id) = int(i + 1) {
-                        self.raw_call(id, span);
+                // `call N`, `call label`, `call "label"`, `subroutine(N | label, ..)`: the
+                // `.air` compiler resolves a label by the object's tree labels.
+                "call" | "subroutine" => {
+                    let at = if w == "subroutine" && call {
+                        i + 2
+                    } else {
+                        i + 1
+                    };
+                    match kind(at) {
+                        Some(K::Int(id)) => self.raw_call(*id, span),
+                        Some(K::Ident(label) | K::Str(label)) => self.raw_call_label(label, span),
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -432,6 +446,14 @@ impl<'a> Walker<'a, '_> {
         };
         for &cap in caps {
             self.out.needs.note(cap, true, span);
+        }
+    }
+
+    /// A raw call of the tree labelled `label`: one of the object's trees is a call like any
+    /// other; any other label is a call by number of a tree outside this check, as `call N` is.
+    fn raw_call_label(&mut self, label: &str, span: Span) {
+        if let Some(name) = self.tree_labels.get(label) {
+            self.out.calls.push(((*name).to_owned(), span));
         }
     }
 
@@ -899,6 +921,11 @@ pub(super) fn check_object(
         .iter()
         .map(|(name, sig)| (sig.id, name.as_str()))
         .collect();
+    let tree_labels: BTreeMap<&str, &str> = trees
+        .iter()
+        .filter(|t| env.trees.contains_key(&t.decl.ident))
+        .map(|t| (t.decl.label.as_str(), t.decl.ident.as_str()))
+        .collect();
     let direct: Vec<Direct> = units
         .iter()
         .map(|u| {
@@ -919,6 +946,7 @@ pub(super) fn check_object(
                 inherit: matches!(u.runner, Runner::Inherit(_)),
                 sim_unit: matches!(u.runner, Runner::Sim(..)),
                 tree_ids: &tree_ids,
+                tree_labels: &tree_labels,
             };
             match u.body {
                 UnitBody::Stmts(b) => w.stmts(b),

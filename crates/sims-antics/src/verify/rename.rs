@@ -698,8 +698,9 @@ pub(super) fn candidates(
 /// Two slots interfere when a node names one (read or write: every slot a node names
 /// counts as written there, which only adds interference) on a branch after which the
 /// other is live. Liveness runs backward from the returns; only an `Expression` `:=`
-/// (op 5 or 20), Random Number's destination and Animate's event store end a live range,
-/// exactly the writes [`local_use`] counts. A slot [`local_use`] keeps fixed (read before
+/// (op 5 or 20) and Animate's event store end a live range. Random Number's destination
+/// does not (the engine may store the draw elsewhere and leave it as it was), so the
+/// value before it stays live across it. A slot [`local_use`] keeps fixed (read before
 /// it is written on some path, or named where renaming cannot follow) keeps its number,
 /// as does every slot outside `packable`. The result is [`renamed`] (every frame use
 /// rechecked), so the packed tree reads, at each read, the value the unpacked one wrote
@@ -713,11 +714,21 @@ pub(crate) fn pack_locals(
     let usage = local_use(bhav, &ctx)?;
     let locals = usage.locals;
     let len = bhav.instructions.len();
-    let uses: Vec<NodeUse> = bhav
+    let mut uses: Vec<NodeUse> = bhav
         .instructions
         .iter()
         .map(|ins| node_use(ins, bhav.id, locals, &ctx))
         .collect::<Result<_, _>>()?;
+    // Random Number may leave its destination as it was (the engine stores the draw in the
+    // range's cell when the range resolves as a word pointer), so its destination does not
+    // end a live range: the value before it may still be read after it.
+    for (u, ins) in uses.iter_mut().zip(&bhav.instructions) {
+        if ins.opcode == 8 {
+            let dst = std::mem::take(&mut u.writes_true);
+            u.writes_false.retain(|s| !dst.contains(s));
+            u.reads.extend(dst);
+        }
+    }
     let edges = |node: usize| -> Vec<(Option<usize>, &Vec<usize>)> {
         let ins = &bhav.instructions[node];
         let mut out = vec![(successor(ins.on_true, len), &uses[node].writes_true)];

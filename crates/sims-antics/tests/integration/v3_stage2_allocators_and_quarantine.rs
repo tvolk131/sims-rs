@@ -113,6 +113,36 @@ fn packed_fills_the_words_below_a_pin() {
 }
 
 #[test]
+fn packed_keeps_a_random_number_destination_live_across_the_draw() {
+    // The engine may store a Random Number draw in the range's cell and leave its destination
+    // as it was, so the draw's local holds its value from before the draw (the frame's 0)
+    // until it is read: it must not share `a`'s word, which `a` holds meanwhile.
+    let body = "        let a: i16 = self.heat + 1;\n        self.heat = a;\n        let b: i16 = random(10);\n        self.heat = b;\n        true\n";
+    let plain = tree(&act(body));
+    let packed = tree(&act_with(", packed", body));
+    assert_eq!(plain.locals, 2);
+    assert_eq!(format!("{packed:?}"), format!("{plain:?}"));
+}
+
+#[test]
+fn packed_checks_a_declared_frame_against_the_packed_locals() {
+    // Three locals unpacked, one packed: `locals = 1` holds them, `locals = 0` does not.
+    let packed = tree(&act_with(", packed, locals = 1", SEQUENTIAL));
+    assert_eq!(packed.locals, 1);
+    assert_eq!(
+        format!("{packed:?}"),
+        format!("{:?}", tree(&act_with(", packed", SEQUENTIAL)))
+    );
+    let wide = tree(&act_with(", packed, locals = 4", SEQUENTIAL));
+    assert_eq!(wide.locals, 4);
+    let err = compile_err(&act_with(", packed, locals = 0", SEQUENTIAL));
+    assert!(err.contains("requires at least 1 packed"), "{err}");
+    // Unpacked, the declared frame is checked against the numbered locals, as before.
+    let err = compile_err(&act_with(", locals = 1", SEQUENTIAL));
+    assert!(err.contains("requires at least 3"), "{err}");
+}
+
+#[test]
 fn unpacked_source_builds_the_bytes_it_did() {
     // `packed` is opt-in: without it the allocator numbers each `let` in turn, as before.
     let src = act(SEQUENTIAL);
@@ -233,6 +263,26 @@ fn quarantine_wraps_runs_of_raw_register_statements() {
 }
 
 #[test]
+fn quarantine_wraps_a_value_block_statement_through_its_semicolon() {
+    // A `}` inside an assignment's value does not end the statement.
+    let src = act("        self.heat = if temp[0] == 0 { 1 } else { 2 } + 3;\n        true\n");
+    let found: Vec<_> = lint_v2_quarantine(&src, "synth.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == QUARANTINE_RAW_REGISTERS)
+        .collect();
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert_eq!(
+        out,
+        act(
+            "        unsafe {\n            self.heat = if temp[0] == 0 { 1 } else { 2 } + 3;\n        }\n        true\n"
+        )
+    );
+    assert_eq!(compile_bytes(&out), compile_bytes(&src));
+}
+
+#[test]
 fn lifted_behavioral_sources_quarantine_their_registers() {
     let src = act(
         "        temp[0] = 3;\n        if temp[0] > self.heat {\n            self.heat = 1;\n        }\n        true\n",
@@ -286,6 +336,42 @@ fn a_raw_primitive_the_operand_table_does_not_model_reaches_every_context() {
         err.contains("World") || err.contains("Neighborhood"),
         "{err}"
     );
+}
+
+#[test]
+fn a_raw_budget_primitive_needs_what_the_typed_call_needs() {
+    // Alter Budget writes the household's funds, engine globals the source never names: in
+    // both spellings that is the Sim's effect (`&mut Sim`), not the world's.
+    let budget = |sim: &str, body: &str| {
+        object(&format!(
+            "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: {sim}, lot: &Lot) -> bool {{\n{body}        true\n    }}\n"
+        ))
+    };
+    let typed = "        sim.debit_funds(5);\n";
+    let raw = "        raw {\n            alter_budget(5, category: 0);\n        }\n";
+    let opcode = "        raw {\n            op 25(5, 0, 0, 0, 0, 0, 0, 0);\n        }\n";
+    for body in [typed, raw, opcode] {
+        compile_bytes(&budget("&mut Sim", body));
+        let err = compile_err(&budget("&Sim", body));
+        assert!(err.contains("&mut Sim"), "{err}");
+    }
+}
+
+#[test]
+fn a_raw_call_by_label_needs_what_its_callee_declares() {
+    let src = |call: &str| {
+        object(&format!(
+            "    #[bhav(id = 4301, label = \"Synth Writer\")]\n    fn writer(&mut self, world: &mut World) {{\n        world.hour = 1;\n        return;\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self, lot: &Lot) -> bool {{\n        raw {{\n            {call}\n        }}\n        true\n    }}\n"
+        ))
+    };
+    for call in [
+        "call 4301();",
+        "call \"Synth Writer\"();",
+        "subroutine(\"Synth Writer\");",
+    ] {
+        let err = compile_err(&src(call));
+        assert!(err.contains("world: &mut World"), "{call}: {err}");
+    }
 }
 
 #[test]
