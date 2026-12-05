@@ -30,7 +30,9 @@ fn bare_declaration_line(text: &str, at: usize) -> Option<TextEdit> {
     let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
     let line = text[start..end].trim();
     let rest = line.strip_prefix("#[slot(")?;
-    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(")]")?;
+    let rest = rest
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix(")]")?;
     let rest = rest.trim_start().strip_prefix("let ")?.trim_start();
     let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
     let decl = rest.strip_suffix(';')?;
@@ -53,7 +55,8 @@ fn let_pins(text: &str) -> Vec<Pin> {
         return Vec::new();
     };
     let offsets = TokenOffsets::new(text);
-    let word = |k: usize, w: &str| matches!(tokens.get(k).map(|t| &t.kind), Some(K::Ident(x)) if x == w);
+    let word =
+        |k: usize, w: &str| matches!(tokens.get(k).map(|t| &t.kind), Some(K::Ident(x)) if x == w);
     let mut out = Vec::new();
     for k in 0..tokens.len() {
         if !(matches!(tokens[k].kind, K::HashBracket)

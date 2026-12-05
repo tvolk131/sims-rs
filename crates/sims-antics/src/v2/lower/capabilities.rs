@@ -394,7 +394,12 @@ impl<'a> Walker<'a, '_> {
     fn raw_primitive(&mut self, opcode: i64, bytes: &[i64], span: Span) {
         use crate::verify::FrameUse;
         let ops: Option<[u8; 8]> = (bytes.len() == 8)
-            .then(|| bytes.iter().map(|&b| u8::try_from(b).ok()).collect::<Option<Vec<u8>>>())
+            .then(|| {
+                bytes
+                    .iter()
+                    .map(|&b| u8::try_from(b).ok())
+                    .collect::<Option<Vec<u8>>>()
+            })
             .flatten()
             .and_then(|v| v.try_into().ok());
         let (Some(ops), Ok(opcode)) = (ops, u16::try_from(opcode)) else {

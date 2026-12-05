@@ -657,9 +657,8 @@ pub(super) fn no_verdict_regressed(
     before.len() == after.len()
         && before.iter().all(|(id, b)| {
             after.get(id).is_some_and(|a| match (b, a) {
-                (TreeCheck::Inconclusive(_), _) | (TreeCheck::Identical | TreeCheck::Equivalent, _) => {
-                    rank(a) >= rank(b)
-                }
+                (TreeCheck::Inconclusive(_), _)
+                | (TreeCheck::Identical | TreeCheck::Equivalent, _) => rank(a) >= rank(b),
                 _ => a == b,
             })
         })

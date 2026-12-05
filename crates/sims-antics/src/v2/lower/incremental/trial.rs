@@ -630,7 +630,11 @@ pub(super) fn slice_mentions_ident(slice: &str, ident: &str) -> bool {
 impl IncrementalV2Base {
     /// [`super::capabilities::check_object`] over the base object's units, each tree of
     /// `dirty` (keyed by its base name) in place of the base's declaration.
-    fn check_contexts(&self, env: &ObjectEnv<'_>, dirty: &BTreeMap<String, OwnedTree>) -> Result<()> {
+    fn check_contexts(
+        &self,
+        env: &ObjectEnv<'_>,
+        dirty: &BTreeMap<String, OwnedTree>,
+    ) -> Result<()> {
         let units = &self.captured.units;
         let trees: Vec<OwnedTree> = units
             .trees
@@ -639,7 +643,13 @@ impl IncrementalV2Base {
             .collect();
         let hooks: Vec<(&'static str, &OwnedStmtBlock)> =
             units.hooks.iter().map(|(name, b)| (*name, b)).collect();
-        super::capabilities::check_object(env, &trees, &units.interactions, &units.functionals, &hooks)
-            .map(drop)
+        super::capabilities::check_object(
+            env,
+            &trees,
+            &units.interactions,
+            &units.functionals,
+            &hooks,
+        )
+        .map(drop)
     }
 }

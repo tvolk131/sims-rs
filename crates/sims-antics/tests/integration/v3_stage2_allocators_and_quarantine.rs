@@ -4,13 +4,15 @@
 //!
 //! Every object, identifier and GUID (`0x7E38_xxxx`) here is synthetic.
 
-use crate::v2_helpers::{air, compile_bytes, compile_err, compile_iff, compile_object, lift_source, of};
+use crate::equiv_helpers::behavioral;
+use crate::v2_helpers::{
+    air, compile_bytes, compile_err, compile_iff, compile_object, lift_source, of,
+};
 use sims_antics::v2::fmt::is_v2_formatted;
 use sims_antics::v2::lint::{
     DIRECT_TEMP_ACCESS, QUARANTINE_RAW_REGISTERS, RAW_REGISTER, UNUSED_UNSAFE, apply_fix_plan,
     lint_v2_quarantine,
 };
-use crate::equiv_helpers::behavioral;
 use sims_antics::verify::{EquivResult, LiveContext, check_bhav_live_equivalent};
 use sims_formats::iff::Iff;
 
@@ -96,7 +98,12 @@ fn packed_fills_the_words_below_a_pin() {
     let words = |t: &sims_antics::ir::BhavChunk| {
         t.instructions
             .iter()
-            .flat_map(|i| [(i.operands[6], i.operands[0]), (i.operands[7], i.operands[2])])
+            .flat_map(|i| {
+                [
+                    (i.operands[6], i.operands[0]),
+                    (i.operands[7], i.operands[2]),
+                ]
+            })
             .filter(|&(scope, _)| scope == 25)
             .map(|(_, word)| word)
             .collect::<std::collections::BTreeSet<u8>>()
@@ -139,7 +146,10 @@ fn behavioral_lifts_drop_layout_only_declarations_and_keep_identical_bytes() {
     // The bare word-1 declaration goes (the bytes stay the same). The word-2 pin stays: moving
     // that local would shrink the frame, and a tree proven `Identical` stays `Identical`.
     assert!(!behavioral.contains("slot_1"), "{behavioral}");
-    assert!(behavioral.contains("#[slot(2)] let mut slot_2: i16;"), "{behavioral}");
+    assert!(
+        behavioral.contains("#[slot(2)] let mut slot_2: i16;"),
+        "{behavioral}"
+    );
     assert!(is_v2_formatted(&behavioral).expect("fmt"), "{behavioral}");
     assert_eq!(compile_bytes(&behavioral), compile_bytes(&strict));
 }
@@ -153,8 +163,9 @@ fn lift_source_from(iff: &Iff, behavioral: bool) -> String {
 #[test]
 fn unsafe_blocks_build_what_their_statements_build() {
     let bare = act("        temp[0] = 3;\n        self.heat = temp[0];\n        true\n");
-    let quarantined =
-        act("        unsafe {\n            temp[0] = 3;\n            self.heat = temp[0];\n        }\n        true\n");
+    let quarantined = act(
+        "        unsafe {\n            temp[0] = 3;\n            self.heat = temp[0];\n        }\n        true\n",
+    );
     assert_eq!(compile_bytes(&bare), compile_bytes(&quarantined));
     assert!(is_v2_formatted(&quarantined).expect("fmt"));
 }
@@ -238,7 +249,10 @@ fn a_let_reading_a_register_stays_outside_unsafe() {
     // An `unsafe { }` block would end the `let`'s scope, so the lift leaves the binding out.
     let src = act("        temp[0] = 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
     let lifted = lift_source(&src, true);
-    assert!(lifted.contains("unsafe {\n            temp[0] = 3;\n        }"), "{lifted}");
+    assert!(
+        lifted.contains("unsafe {\n            temp[0] = 3;\n        }"),
+        "{lifted}"
+    );
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
 
@@ -247,8 +261,10 @@ fn a_let_reading_a_register_stays_outside_unsafe() {
 /// `act` declaring `lot: &Lot` (so the world, neighborhood and advertisement are checked too),
 /// holding a raw block of `air`.
 fn act_with_lot(air: &str) -> String {
-    act(&format!("        raw {{\n            {air}\n        }}\n        true\n"))
-        .replace("(&mut self)", "(&mut self, lot: &Lot)")
+    act(&format!(
+        "        raw {{\n            {air}\n        }}\n        true\n"
+    ))
+    .replace("(&mut self)", "(&mut self, lot: &Lot)")
 }
 
 #[test]
@@ -266,7 +282,10 @@ fn a_raw_primitive_writing_a_global_needs_the_world() {
 #[test]
 fn a_raw_primitive_the_operand_table_does_not_model_reaches_every_context() {
     let err = compile_err(&act_with_lot("op 255(0, 0, 0, 0, 0, 0, 0, 0);"));
-    assert!(err.contains("World") || err.contains("Neighborhood"), "{err}");
+    assert!(
+        err.contains("World") || err.contains("Neighborhood"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -296,7 +315,10 @@ fn quarantine_wraps_an_else_if_chain_whole() {
         "        if self.heat > 1 {\n            self.heat = 2;\n        } else if temp[0] == 3 {\n            self.heat = 4;\n        }\n        true\n",
     );
     let lifted = lift_source(&src, true);
-    assert!(lifted.contains("unsafe {\n            if self.attr_0 > 1 {"), "{lifted}");
+    assert!(
+        lifted.contains("unsafe {\n            if self.attr_0 > 1 {"),
+        "{lifted}"
+    );
     assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
@@ -308,7 +330,13 @@ fn quarantine_leaves_a_tail_if_and_wraps_inside_it() {
         "        if temp[0] == 0 {\n            temp[1] = 2;\n            false\n        } else {\n            self.heat = temp[0];\n            true\n        }\n",
     );
     let lifted = lift_source(&src, true);
-    assert!(lifted.contains("unsafe {\n                temp[1] = 2;\n            }"), "{lifted}");
-    assert!(lifted.contains("unsafe {\n                self.attr_0 = temp[0];\n            }"), "{lifted}");
+    assert!(
+        lifted.contains("unsafe {\n                temp[1] = 2;\n            }"),
+        "{lifted}"
+    );
+    assert!(
+        lifted.contains("unsafe {\n                self.attr_0 = temp[0];\n            }"),
+        "{lifted}"
+    );
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }

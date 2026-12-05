@@ -995,7 +995,9 @@ pub enum V2Stmt {
     /// `'label: { .. }`: a block that `break 'label;` inside leaves (it emits no node), or
     /// `unsafe { .. }` (`is_unsafe`, with an empty `label` no jump can name): the quarantine
     /// for raw register and frame access (`temp[N]`, `local[N]`, `param[N]`, `stack_obj`,
-    /// `.person[N]`, `.data[N]`), which builds exactly what its statements build unwrapped.
+    /// `.person[N]`, `.data[N]`). It emits no node: its statements lower as they do unwrapped,
+    /// and the shape checks that pick a lowering look through it. The lift keeps each
+    /// quarantine only where the object builds the same bytes.
     Block {
         span: Span,
         label: String,

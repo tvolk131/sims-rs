@@ -484,12 +484,13 @@ impl Model {
         live_opts.live_out_temps = self.live_out_temps.get(&t.id).copied().unwrap_or(0xFF)
             | meta_a.live_out_temps.get(&t.id).copied().unwrap_or(0xFF)
             | meta_b.live_out_temps.get(&t.id).copied().unwrap_or(0xFF);
-        live_opts.allow_locals_from_zero = match (&self.main_trees, &meta_a.main_trees, &meta_b.main_trees) {
-            (Some(m), Some(ma), Some(mb)) => {
-                !m.contains(&t.id) && !ma.contains(&t.id) && !mb.contains(&t.id)
-            }
-            _ => false,
-        };
+        live_opts.allow_locals_from_zero =
+            match (&self.main_trees, &meta_a.main_trees, &meta_b.main_trees) {
+                (Some(m), Some(ma), Some(mb)) => {
+                    !m.contains(&t.id) && !ma.contains(&t.id) && !mb.contains(&t.id)
+                }
+                _ => false,
+            };
         let effects = common_callee_temp_effects(
             &meta_a.merged_callee_temp_effects,
             &meta_b.merged_callee_temp_effects,

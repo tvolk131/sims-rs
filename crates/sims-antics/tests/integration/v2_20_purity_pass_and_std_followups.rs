@@ -52,7 +52,10 @@ fn places(diags: &[LintDiagnostic], rule: &str) -> Vec<(usize, usize, String)> {
 
 #[test]
 fn purity_rules_are_registered_as_warnings() {
-    assert_eq!(PURITY_RULES, [DIRECT_TEMP_ACCESS, RAW_STACK_OBJ, RAW_REGISTER]);
+    assert_eq!(
+        PURITY_RULES,
+        [DIRECT_TEMP_ACCESS, RAW_STACK_OBJ, RAW_REGISTER]
+    );
     assert!(is_purity_rule(DIRECT_TEMP_ACCESS) && is_purity_rule(RAW_STACK_OBJ));
     assert!(!is_purity_rule(PREFER_STD_SIM));
     for rule in [DIRECT_TEMP_ACCESS, RAW_STACK_OBJ, PREFER_STD_REL] {

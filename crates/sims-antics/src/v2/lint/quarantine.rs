@@ -88,7 +88,7 @@ impl FileLinter<'_> {
     /// `unused_unsafe`: an `unsafe { }` block whose statements name no raw register (or one
     /// inside another `unsafe { }`, which already covers it). The fix drops `unsafe {` and its
     /// `}` when the block declares nothing whose scope it ends and runs no `defer` at its end:
-    /// the block builds exactly what its statements build unwrapped.
+    /// the statements lower as they did inside it (`--fix` keeps it where the bytes match).
     pub(super) fn unused_unsafe(&mut self, s: &V2Stmt) {
         let V2Stmt::Block {
             span,
@@ -227,11 +227,10 @@ impl FileLinter<'_> {
     /// `quarantine_raw_registers`, the lift's own rule (proposed only in its mode): each
     /// tree's and hook's statements that name a raw register (see [`quarantined_here`]),
     /// run by run, inside `unsafe { }`. A statement whose own expressions name one is wrapped
-    /// whole; any other statement's nested blocks are searched. A `let` is never wrapped (the
+    /// whole (see [`Self::quarantine_list`]); any other statement's nested blocks are searched. A `let` is never wrapped (the
     /// block would end its scope), nor a tail value, so a run stops at either. An `unsafe { }`
-    /// block builds exactly what its statements build unwrapped; one proposal per body, kept
-    /// where the object builds the same bytes. A body that binds `temp`, `local` or `param`
-    /// is left alone.
+    /// block emits no node; one proposal per body, kept where the object builds the same
+    /// bytes. A body that binds `temp`, `local` or `param` is left alone.
     pub(super) fn quarantine_raw_registers(&mut self, members: &[ObjectMember]) {
         let mut bodies: Vec<(Span, &[V2Stmt])> = Vec::new();
         for m in members {
@@ -339,7 +338,10 @@ impl FileLinter<'_> {
 
     /// [`quarantined_here`] of `s` or of an `if` in its `else if` chain.
     fn chain_quarantined_here(&self, s: &V2Stmt) -> bool {
-        quarantined_here(s) || self.else_if(s).is_some_and(|i| self.chain_quarantined_here(i))
+        quarantined_here(s)
+            || self
+                .else_if(s)
+                .is_some_and(|i| self.chain_quarantined_here(i))
     }
 
     /// The statement lists nested in `s`, those of its `else if` chain's `if`s in place of

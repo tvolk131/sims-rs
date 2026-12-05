@@ -287,7 +287,10 @@ fn pack_tree_locals(
     let packed = crate::verify::pack_locals(chunk, packable, floor).map_err(|why| {
         Error::at(
             tree.span,
-            format!("tree '{}' has 'packed', but its locals cannot be packed: {why}", tree.label),
+            format!(
+                "tree '{}' has 'packed', but its locals cannot be packed: {why}",
+                tree.label
+            ),
         )
     })?;
     if let Some(packed) = packed {

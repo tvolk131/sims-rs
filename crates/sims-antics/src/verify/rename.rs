@@ -786,11 +786,7 @@ pub(crate) fn pack_locals(
         let to = candidates
             .iter()
             .copied()
-            .find(|&c| {
-                placed
-                    .iter()
-                    .all(|&o| map[o] != c || !interferes[s][o])
-            })
+            .find(|&c| placed.iter().all(|&o| map[o] != c || !interferes[s][o]))
             .unwrap_or(s);
         map[s] = to;
         placed.push(s);
@@ -798,7 +794,8 @@ pub(crate) fn pack_locals(
     if map.iter().enumerate().all(|(i, &m)| i == m) {
         return Ok(None);
     }
-    let mut out = renamed(bhav, &map).ok_or("a primitive names a local the packing cannot follow")?;
+    let mut out =
+        renamed(bhav, &map).ok_or("a primitive names a local the packing cannot follow")?;
     let needed = uses
         .iter()
         .flat_map(|u| u.touches.iter().chain(&u.reads))
