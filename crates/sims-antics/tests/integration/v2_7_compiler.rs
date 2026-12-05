@@ -26,15 +26,38 @@ fn nodes(c: &CompiledObject) -> Vec<Node> {
 
 /// A synthetic object with `items` as members and one tree `t` (id 4200).
 fn obj(items: &str, body: &str) -> String {
+    obj_in("", items, body)
+}
+
+/// [`obj`] whose tree `t` declares the contexts `ctx` after its receiver (`", lot: &Lot"`).
+fn obj_in(ctx: &str, items: &str, body: &str) -> String {
     format!(
-        r#"object "V2.7 Probe" {{
-    guid: 0x7F40_0700;
-    state n: i16;
-    state m: i16;
-    state k: i16;
-    state busy: bool;
+        r#"struct V27Probe {{
+    n: i16,
+    m: i16,
+    k: i16,
+    busy: bool,
+}}
+
+impl Default for V27Probe {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+            k: 0,
+            busy: false,
+        }}
+    }}
+}}
+
+impl Object for V27Probe {{
+    const NAME: &str = "V2.7 Probe";
+    const GUID: u32 = 0x7F40_0700;
+}}
+
+impl V27Probe {{
     {items}
-    #[bhav(id = 4200)] fn t(&mut self) {{ {body} }}
+    #[bhav(id = 4200)] fn t(&mut self{ctx}) {{ {body} }}
 }}
 "#
     )
@@ -250,7 +273,8 @@ expect = { attrs = { k = 2, busy = 0 } }
     /// first.
     #[test]
     fn crossing_jumps_restore_and_clean_up() {
-        let src = obj(
+        let src = obj_in(
+            ", lot: &Lot",
             "",
             "'r: for _ in 0..4 { self.n += 1; for p in objects_of::<Self>() { if p.n == 1 { continue 'r; } p.m = 2; } }",
         );
@@ -524,6 +548,12 @@ mod spellings {
     /// edges, all eight operand bytes) as the `raw { .. }` `.air` it stands for. Each pair is
     /// `(header attributes, native body, raw .air body)`.
     fn same_as_raw(pairs: &[(&str, &str, &str)]) {
+        same_as_raw_in("", "", pairs);
+    }
+
+    /// [`same_as_raw`] whose native tree declares `native_params` after its receiver, and its
+    /// raw tree `raw_params` (contexts, positional parameters).
+    fn same_as_raw_in(native_params: &str, raw_params: &str, pairs: &[(&str, &str, &str)]) {
         for (attrs, native, raw) in pairs {
             let is_bool = native.contains("return ");
             let ret = if is_bool { " -> bool" } else { "" };
@@ -536,12 +566,28 @@ mod spellings {
                 ""
             };
             let src = format!(
-                r#"object "V2.7 Spellings" {{
-    guid: 0x7F40_0701;
-    state n: i16;
-    state m: i16;
-    #[bhav(id = 4200{attrs})] fn native(&mut self){ret} {{ {native}{tail} }}
-    #[bhav(id = 4201{attrs})] fn raw_form(&mut self) {{ raw {{ {raw} }} }}
+                r#"struct V27Spellings {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for V27Spellings {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for V27Spellings {{
+    const NAME: &str = "V2.7 Spellings";
+    const GUID: u32 = 0x7F40_0701;
+}}
+
+impl V27Spellings {{
+    #[bhav(id = 4200{attrs})] fn native(&mut self{native_params}){ret} {{ {native}{tail} }}
+    #[bhav(id = 4201{attrs})] fn raw_form(&mut self{raw_params}) {{ raw {{ {raw} }} }}
 }}
 "#
             );
@@ -678,30 +724,47 @@ mod spellings {
             ),
             (
                 "",
-                "if temp[2] > stack_obj.definition[107] { temp[0] = neighborhood.data[15]; }",
-                "if temp[2] > scope(21, 107) { temp[0] := scope(34, 15); }",
-            ),
-            (
-                ", args = 2",
-                "#[param(0)] let p0: i16; #[param(1)] let p1: i16; stack_obj.attr[p1] = temp[2]; temp[1] = stack_obj.attr[p0];",
-                "scope(22, 1) := temp[2]; temp[1] := scope(22, 0);",
-            ),
-            (
-                ", args = 1",
-                "#[param(0)] let p0: i16; while stack_obj.attr[p0] < 5 { stack_obj.attr[p0] += 1; }",
-                "while scope(22, 0) < 5 { scope(22, 0) += 1; }",
-            ),
-            (
-                "",
                 "while me.type_attr[15] < 5 { me.type_attr[15] += 1; }",
                 "while scope(36, 15) < 5 { scope(36, 15) += 1; }",
             ),
-            (
-                "",
-                "temp[3] = neighborhood.data[1];",
-                "temp[3] := scope(34, 1);",
-            ),
         ]);
+        // Neighborhood reads declare the neighborhood (a raw tree's scope 34 read counts as a
+        // change).
+        same_as_raw_in(
+            ", neighborhood: &Neighborhood",
+            ", neighborhood: &mut Neighborhood",
+            &[
+                (
+                    "",
+                    "if temp[2] > stack_obj.definition[107] { temp[0] = neighborhood.data[15]; }",
+                    "if temp[2] > scope(21, 107) { temp[0] := scope(34, 15); }",
+                ),
+                (
+                    "",
+                    "temp[3] = neighborhood.data[1];",
+                    "temp[3] := scope(34, 1);",
+                ),
+            ],
+        );
+        // Argument words named as positional parameters.
+        same_as_raw_in(
+            ", p0: i16, p1: i16",
+            "",
+            &[(
+                ", args = 2",
+                "stack_obj.attr[p1] = temp[2]; temp[1] = stack_obj.attr[p0];",
+                "scope(22, 1) := temp[2]; temp[1] := scope(22, 0);",
+            )],
+        );
+        same_as_raw_in(
+            ", p0: i16",
+            "",
+            &[(
+                ", args = 1",
+                "while stack_obj.attr[p0] < 5 { stack_obj.attr[p0] += 1; }",
+                "while scope(22, 0) < 5 { scope(22, 0) += 1; }",
+            )],
+        );
         // `self` reads its definition through the stack object, as a named field does.
         let lines = tree_lines(&air(&obj("", "temp[1] = self.definition[3];")), "t");
         assert!(
@@ -709,14 +772,28 @@ mod spellings {
             "{lines:?}"
         );
         expect_err(&obj("", "stack_obj.definition[3] = 1;"), "read-only");
-        expect_err(&obj("", "neighborhood.data[3] = 1;"), "read-only");
-        expect_err(&obj("", "temp[0] = neighborhood.data[0];"), "out of range");
+        expect_err(
+            &obj_in(
+                ", neighborhood: &mut Neighborhood",
+                "",
+                "neighborhood.data[3] = 1;",
+            ),
+            "read-only",
+        );
+        expect_err(
+            &obj_in(
+                ", neighborhood: &Neighborhood",
+                "",
+                "temp[0] = neighborhood.data[0];",
+            ),
+            "out of range",
+        );
         expect_err(
             &obj("", "temp[0] = stack_obj.definition[108];"),
             "out of range",
         );
         expect_err(
-            &obj("", "#[param(0)] let p0: i16; temp[0] = stack_obj.attr[p0];"),
+            &obj("", "temp[0] = stack_obj.attr[unsafe { param[0] }];"),
             "outside this tree's 0 argument(s)",
         );
         // A held place would read the argument word after code that may rewrite it.
@@ -734,8 +811,7 @@ impl V27Held {
         *x += 1;
     }
 
-    #[bhav(id = 4200, args = 1)] fn t(&mut self) {
-        #[param(0)] let p0: i16;
+    #[bhav(id = 4200, args = 1)] fn t(&mut self, p0: i16) {
         bump(&mut stack_obj.attr[p0]);
     }
 }

@@ -198,7 +198,7 @@ impl Object for FableWave3Crib {
 
 impl FableWave3Crib {
     #[bhav(id = 4300, args = 2)]
-    fn t(&mut self, sim: &mut Sim, a: i16, b: i16, lot: &mut Lot) {
+    fn t(&mut self, sim: &mut Sim, lot: &mut Lot, a: i16, b: i16) {
         drop_onto(0, b);
         drop_onto(a, 3);
         Reach::new(1).moves().slot(b).run();

@@ -41,8 +41,15 @@ mod std_utils {
     fn node_tree(uses: &str, body: &str) -> String {
         format!(
             r#"{uses}
-object "Std Nodes" {{
-    guid: 0x7F40_0261;
+#[derive(Default)]
+struct StdNodes {{}}
+
+impl Object for StdNodes {{
+    const NAME: &str = "Std Nodes";
+    const GUID: u32 = 0x7F40_0261;
+}}
+
+impl StdNodes {{
     #[bhav(id = 4300)] fn t(&mut self) {{ {body} }}
 }}
 "#
@@ -68,10 +75,26 @@ object "Std Nodes" {{
     fn sim_tree(uses: &str, body: &str) -> String {
         format!(
             r#"{uses}
-object "Std Utils" {{
-    guid: 0x7F40_0260;
-    state n: i16;
-    state m: i16;
+struct StdUtils {{
+    n: i16,
+    m: i16,
+}}
+
+impl Default for StdUtils {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+            m: 0,
+        }}
+    }}
+}}
+
+impl Object for StdUtils {{
+    const NAME: &str = "Std Utils";
+    const GUID: u32 = 0x7F40_0260;
+}}
+
+impl StdUtils {{
     #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
 }}
 "#
@@ -666,22 +689,46 @@ mod pr_i4 {
         assert!(found, "{name}: missing\n{}\nin:\n{text}", lines.join("\n"));
     }
 
-    /// One object with Sim tree `t(sim: Sim)` running `body`, after `uses` and `extra` members.
+    /// One object with Sim tree `t(sim: &mut Sim)` running `body`, after `uses` and `extra` methods.
     fn sim_tree(uses: &str, extra: &str, body: &str) -> String {
+        sim_tree_in("", uses, extra, body)
+    }
+
+    /// [`sim_tree`] whose tree `t` declares the contexts `ctx` after its Sim (`", lot: &Lot"`).
+    fn sim_tree_in(ctx: &str, uses: &str, extra: &str, body: &str) -> String {
         format!(
             r#"{uses}
-object "Pr I4" {{
-    guid: 0x7F40_0262;
-    state n: i16;
+struct PrI4 {{
+    n: i16,
+}}
+
+impl Default for PrI4 {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for PrI4 {{
+    const NAME: &str = "Pr I4";
+    const GUID: u32 = 0x7F40_0262;
+}}
+
+impl PrI4 {{
 {extra}
-    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: &mut Sim{ctx}) {{ {body} }}
 }}
 "#
         )
     }
 
     fn t_air(name: &str, uses: &str, extra: &str, body: &str) -> String {
-        let air = expand(name, &sim_tree(uses, extra, body));
+        t_air_in("", name, uses, extra, body)
+    }
+
+    fn t_air_in(ctx: &str, name: &str, uses: &str, extra: &str, body: &str) -> String {
+        let air = expand(name, &sim_tree_in(ctx, uses, extra, body));
         tree(&air, "t").to_owned()
     }
 
@@ -767,7 +814,13 @@ object "Pr I4" {{
 
         #[test]
         fn advert_delta_is_scope_12() {
-            let t = t_air("advert.antics", "", "", "advert.delta[2] = 5;");
+            let t = t_air_in(
+                ", advert: &mut Advert",
+                "advert.antics",
+                "",
+                "",
+                "advert.delta[2] = 5;",
+            );
             assert!(t.contains("scope(12, 2) := 5;"), "{t}");
         }
     }
@@ -836,7 +889,7 @@ impl Object for PrI4Prims {
 }
 
 impl PrI4Prims {
-    #[bhav] fn t(&mut self, sim: &mut Sim, a: i16, b: i16, lot: &mut Lot) {
+    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot, a: i16, b: i16) {
         drop_onto(0, b);
         if drop_onto(1, a) {
             self.n = 1;
@@ -874,24 +927,27 @@ impl PrI4Prims {
 
         #[test]
         fn reach_and_make_new_character_check_their_arguments() {
-            for (name, body, needle) in [
+            for (name, ctx, body, needle) in [
                 (
                     "reach_no_slot",
+                    "",
                     "Reach::new(1).run();",
                     "Reach::new(1) reads the slot from a parameter",
                 ),
                 (
                     "reach_slot_mode0",
+                    "",
                     "Reach::new(0).slot(1).run();",
                     "Reach reads '.slot()' only in mode 1",
                 ),
                 (
                     "mnc_species",
+                    ", lot: &mut Lot",
                     "let s: i16 = 1; make_new_character(s, s, s, 3);",
                     "species 3 out of range 0..=2",
                 ),
             ] {
-                expect_err(name, &sim_tree("", "", body), needle);
+                expect_err(name, &sim_tree_in(ctx, "", "", body), needle);
             }
         }
     }
@@ -1038,22 +1094,38 @@ impl PrI4Cursor {
     mod inherit_calls {
         use super::*;
 
-        fn object(main: &str, inherit_body: &str) -> String {
+        /// `hooks` are members of the object's `impl Object for` block.
+        fn object(hooks: &str, inherit_body: &str) -> String {
             format!(
-                r#"object "Pr I4 Inherit" {{
-    guid: 0x7F40_0266;
-    state n: i16;
-    {main}
+                r#"struct PrI4Inherit {{
+    n: i16,
+}}
+
+impl Default for PrI4Inherit {{
+    fn default() -> Self {{
+        Self {{
+            n: 0,
+        }}
+    }}
+}}
+
+impl Object for PrI4Inherit {{
+    const NAME: &str = "Pr I4 Inherit";
+    const GUID: u32 = 0x7F40_0266;
+    {hooks}
+}}
+
+impl PrI4Inherit {{
     #[bhav(id = 4200, args = 1, locals = 1)]
-    fn open_door(&mut self, sim: Sim, event: i16) -> bool {{ self.n = event; return true; }}
+    fn open_door(&mut self, sim: &mut Sim, event: i16) -> bool {{ self.n = event; return true; }}
     #[bhav(id = 4201)]
-    fn plain(&mut self, sim: Sim) {{ self.n = 3; }}
-    #[bhav(id = 4202, context = inherit, locals = 1)]
-    fn sing() {{ {inherit_body} }}
-    #[bhav(id = 4203, context = inherit)]
-    fn sing_outer() {{ sing(); }}
+    fn plain(&mut self, sim: &mut Sim) {{ self.n = 3; }}
+    #[bhav(id = 4202, locals = 1)]
+    fn sing(me: &mut Actor) {{ {inherit_body} }}
+    #[bhav(id = 4203)]
+    fn sing_outer(me: &mut Actor) {{ sing(me); }}
     #[bhav(id = 4204)]
-    fn from_sim(&mut self, sim: Sim) {{ sing_outer(); }}
+    fn from_sim(&mut self, sim: &mut Sim) {{ sing_outer(sim); }}
 }}
 "#
             )
@@ -1093,14 +1165,8 @@ impl PrI4Cursor {
         #[test]
         fn object_trees_may_not_call_them() {
             for (name, main) in [
-                (
-                    "init_direct",
-                    "impl Object { fn init(&mut self) { sing(); } }",
-                ),
-                (
-                    "init_through",
-                    "impl Object { fn init(&mut self) { sing_outer(); } }",
-                ),
+                ("init_direct", "fn init(&mut self) { sing(me); }"),
+                ("init_through", "fn init(&mut self) { sing_outer(me); }"),
             ] {
                 expect_err(
                     name,
@@ -1111,10 +1177,7 @@ impl PrI4Cursor {
             // An inherit tree that names no Sim tree stays callable from anywhere.
             expand(
                 "init_free.antics",
-                &object(
-                    "impl Object { fn init(&mut self) { sing_outer(); } }",
-                    "temp[0] = 1;",
-                ),
+                &object("fn init(&mut self) { sing_outer(me); }", "temp[0] = 1;"),
             );
         }
     }
@@ -1124,7 +1187,8 @@ impl PrI4Cursor {
 
         #[test]
         fn pure_helpers_read_stable_cells_in_place() {
-            let t = t_air(
+            let t = t_air_in(
+                ", world: &World",
                 "zero_copy.antics",
                 "use std::math::*;",
                 "",
@@ -1169,9 +1233,15 @@ impl PrI4Cursor {
         use super::*;
 
         fn layout(raw: &str) -> String {
+            // A raw call of a tree the file does not declare may reach every context.
+            let ctx = if raw.contains("call ") {
+                ", lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert"
+            } else {
+                ""
+            };
             let air = expand(
                 "raw_layout.antics",
-                &sim_tree("", "", &format!("let unused = 5; {raw}")),
+                &sim_tree_in(ctx, "", "", &format!("let unused = 5; {raw}")),
             );
             tree(&air, "t").to_owned()
         }
@@ -1226,8 +1296,13 @@ impl PrI4Cursor {
         use super::*;
 
         fn object(members: &str) -> String {
+            object_with_hooks("", members)
+        }
+
+        /// [`object`] with `hooks` in its `impl Object for` block.
+        fn object_with_hooks(hooks: &str, members: &str) -> String {
             format!(
-                "struct PrI4R1 {{\n    n: i16,\n}}\n\nimpl Default for PrI4R1 {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrI4R1 {{\n    const NAME: &str = \"Pr I4 R1\";\n    const GUID: u32 = 0x7F40_0263;\n}}\n\nimpl PrI4R1 {{\n{members}\n}}\n"
+                "struct PrI4R1 {{\n    n: i16,\n}}\n\nimpl Default for PrI4R1 {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for PrI4R1 {{\n    const NAME: &str = \"Pr I4 R1\";\n    const GUID: u32 = 0x7F40_0263;\n{hooks}}}\n\nimpl PrI4R1 {{\n{members}\n}}\n"
             )
         }
 
@@ -1261,7 +1336,7 @@ impl PrI4Cursor {
         fn raw_cursor_stores_reach_the_exit() {
             let t = t_of(
                 "raw_exit.antics",
-                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        raw { find_best_object(4); stack_obj := 0; }\n    }",
+                "    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &Lot) {\n        raw { find_best_object(4); stack_obj := 0; }\n    }",
             );
             assert!(t.contains("stack_obj := 0;"), "{t}");
         }
@@ -1310,8 +1385,9 @@ impl PrI4Cursor {
             );
             let air = expand(
                 "arith_inherit.antics",
-                &object(
-                    "    #[bhav] fn t(me: &mut Actor) { temp[2] = 1 + me.motive.hunger; }\n    impl Object { fn run(&mut self) { t(me); } }",
+                &object_with_hooks(
+                    "    fn run(&mut self) { t(me); }\n",
+                    "    #[bhav] fn t(me: &mut Actor) { temp[2] = 1 + me.motive.hunger; }",
                 ),
             );
             let t = tree(&air, "t");
@@ -1334,7 +1410,7 @@ impl PrI4Cursor {
             expect_err(
                 "inherit_guard.antics",
                 &object(
-                    "    #[bhav] fn s(&mut self, sim: &mut Sim) -> bool {\n        sim.fame > 0\n    }\n\n    #[bhav] fn g(me: &mut Actor) -> bool {\n        s(me)\n    }\n\n    #[functional(cook, score = 50, guard = Self::can_cook)]\n    fn cook(&mut self, sim: &mut Sim) {}\n\n    fn can_cook(&self, sim: &Sim) -> bool {\n        g(sim)\n    }",
+                    "    #[bhav] fn s(&mut self, sim: &mut Sim) -> bool {\n        sim.fame > 0\n    }\n\n    #[bhav] fn g(me: &mut Actor) -> bool {\n        s(me)\n    }\n\n    #[functional(cook, score = 50, guard = Self::can_cook)]\n    fn cook(&mut self, sim: &mut Sim) {}\n\n    fn can_cook(&self, sim: &mut Sim) -> bool {\n        g(sim)\n    }",
                 ),
                 msg,
             );
@@ -1345,8 +1421,9 @@ impl PrI4Cursor {
         fn discarded_calls_add_no_inherit_facts() {
             expand(
                 "inherit_dead.antics",
-                &object(
-                    "    #[bhav] fn s(&mut self, sim: &mut Sim) { temp[0] = sim.fame; }\n    #[bhav] fn g(me: &mut Actor) { if false { s(me); } }\n    impl Object { fn run(&mut self) { g(me); } }",
+                &object_with_hooks(
+                    "    fn run(&mut self) { g(me); }\n",
+                    "    #[bhav] fn s(&mut self, sim: &mut Sim) { temp[0] = sim.fame; }\n    #[bhav] fn g(me: &mut Actor) { if false { s(me); } }",
                 ),
             );
         }
@@ -1392,7 +1469,7 @@ impl PrI4Cursor {
             expect_err(
                 "make_enum.antics",
                 &object(
-                    "    enum Look { Old = 3 }\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let i: Look = Look::Old;\n        make_new_character(i, i, i);\n    }",
+                    "    enum Look { Old = 3 }\n    #[bhav] fn t(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        let i: Look = Look::Old;\n        make_new_character(i, i, i);\n    }",
                 ),
                 "make_new_character skin must name an i16 local",
             );
@@ -1404,8 +1481,13 @@ impl PrI4Cursor {
         use super::*;
 
         fn object(members: &str) -> String {
+            object_with_fields("", members)
+        }
+
+        /// [`object`] whose struct declares `fields`.
+        fn object_with_fields(fields: &str, members: &str) -> String {
             format!(
-                "#[derive(Default)]\nstruct PrI4R2 {{}}\n\nimpl Object for PrI4R2 {{\n    const NAME: &str = \"Pr I4 R2\";\n    const GUID: u32 = 0x7F40_0264;\n}}\n\nimpl PrI4R2 {{\n{members}\n}}\n"
+                "#[derive(Default)]\nstruct PrI4R2 {{{fields}}}\n\nimpl Object for PrI4R2 {{\n    const NAME: &str = \"Pr I4 R2\";\n    const GUID: u32 = 0x7F40_0264;\n}}\n\nimpl PrI4R2 {{\n{members}\n}}\n"
             )
         }
 
@@ -1418,9 +1500,9 @@ impl PrI4Cursor {
         fn functional_person_reads_may_fault() {
             let t = air_of(
                 "functional_fault.antics",
-                "    fn ignore(x: i16) -> i16 { 7 }\n    functional cook {\n        score: 50,\n        \
-                 run(&mut self, sim) {\n            temp[0] = 1 + sim.age;\n            \
-                 temp[1] = ignore(sim.age);\n        }\n    }",
+                "    fn ignore(x: i16) -> i16 { 7 }\n    #[functional(cook, score = 50)]\n    \
+                 fn cook(&mut self, sim: &mut Sim) {\n        temp[0] = 1 + sim.age;\n        \
+                 temp[1] = ignore(sim.age);\n    }",
                 "Functional_Cook",
             );
             assert!(!t.contains("temp[0] := 1;"), "{t}");
@@ -1431,11 +1513,11 @@ impl PrI4Cursor {
         /// read.
         #[test]
         fn cursor_arguments_are_read_eagerly() {
-            let t = air_of(
-                "cursor_arg.antics",
-                "    state n: i16;\n    fn ignore(x: i16) -> i16 { 7 }\n    #[bhav] fn t(&mut self, sim: &mut Sim) { temp[1] = ignore(self.n); }",
-                "t",
+            let src = object_with_fields(
+                "\n    n: i16,\n",
+                "    fn ignore(x: i16) -> i16 { 7 }\n    #[bhav] fn t(&mut self, sim: &mut Sim) { temp[1] = ignore(self.n); }",
             );
+            let t = tree(&expand("cursor_arg.antics", &src), "t").to_owned();
             assert!(t.contains("= stack.attr[0];"), "{t}");
         }
 
@@ -1534,7 +1616,7 @@ impl PrI4Cursor {
         fn make_new_character_moves_the_cursor() {
             let t = air_of(
                 "make_cursor.antics",
-                "    #[bhav] fn t(&mut self, p: ObjectId) {\n        let skin = 0;\n        let age = 0;\n        \
+                "    #[bhav] fn t(&mut self, lot: &mut Lot, p: ObjectId) {\n        let skin = 0;\n        let age = 0;\n        \
                  let sex = 0;\n        \
                  if make_new_character(skin, age, sex) {\n            \
                  temp[0] = p.attr[0];\n            temp[1] = stack_obj.neighbor.age;\n        }\n    }",
@@ -1563,7 +1645,7 @@ impl PrI4Cursor {
             expect_err(
                 "bridge_functional.antics",
                 &object(&format!(
-                    "{members}    functional cook {{ run(&mut self, sim) {{ self.bridge(sim); }} }}"
+                    "{members}    #[functional(cook)]\n    fn cook(&mut self, sim: &mut Sim) {{ self.bridge(sim); }}"
                 )),
                 "a functional's action or guard may run on an object",
             );
@@ -1571,7 +1653,7 @@ impl PrI4Cursor {
             expand(
                 "bridge_interaction.antics",
                 &object(&format!(
-                    "{members}    interaction \"Go\" {{ run(&mut self, sim) {{ self.bridge(sim); }} }}"
+                    "{members}    #[interaction(\"Go\")]\n    fn go(&mut self, sim: &mut Sim) {{ self.bridge(sim); }}"
                 )),
             );
         }

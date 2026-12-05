@@ -183,11 +183,12 @@ mod refusals {
                 "only an indexed tree ('kind = 4') takes it",
             );
         }
-        // An inline helper has no header to take it.
+        // An inline helper has no header to take it. v3.0's parser refuses the attribute on an
+        // inline method with its generic "takes only '#[inline]'" message; this hint is the
+        // retired object form's, so it is checked in that form, in the legacy scope.
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
         expect_err(
-            &object(
-                "    #[frame(kind = 4, no_trailing_return)] fn f(&mut self) { self.n = 1; }\n    #[bhav(id = 4201)] fn g(&mut self) { self.f(); }",
-            ),
+            "object \"V2.9 Indexed\" {\n    guid: 0x7F40_0912;\n    state n: i16;\n    state m: i16;\n    #[frame(kind = 4, no_trailing_return)] fn f(&mut self) { self.n = 1; }\n    #[bhav(id = 4201)] fn g(&mut self) { self.f(); }\n}\n",
             "'#[frame]' describes a BHAV chunk",
         );
     }
@@ -277,10 +278,13 @@ mod refusals {
 
     #[test]
     fn a_lifecycle_tree_is_refused() {
+        // The lifecycle hook is a member of the object's `impl Object for` block.
+        let src = object("").replace(
+            "    const GUID: u32 = 0x7F40_0912;\n",
+            "    const GUID: u32 = 0x7F40_0912;\n    #[frame(kind = 4, no_trailing_return)]\n    fn run(&mut self) { self.n = 1; }\n",
+        );
         expect_err(
-            &object(
-                "    impl Object {\n        #[frame(kind = 4, no_trailing_return)]\n        fn run(&mut self) { self.n = 1; }\n    }",
-            ),
+            &src,
             "'no_trailing_return' is only allowed on a standalone '#[bhav] fn'",
         );
     }
