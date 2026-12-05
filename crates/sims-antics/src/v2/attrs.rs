@@ -443,6 +443,7 @@ impl ItemAttrs {
                 AttrValue::Ident(name) if name == "no_trailing_return" => {
                     Some((&mut frame.no_trailing_return, "no_trailing_return"))
                 }
+                AttrValue::Ident(name) if name == "packed" => Some((&mut frame.packed, "packed")),
                 _ => None,
             };
             if let Some((slot, name)) = flag {
@@ -457,7 +458,7 @@ impl ItemAttrs {
             return Err(Error::at(
                 arg.span,
                 format!(
-                    "expected 'key = value', 'empty', 'share_tails', 'keep_layout' or 'no_trailing_return' in '#[{attr}(..)]'"
+                    "expected 'key = value', 'empty', 'share_tails', 'keep_layout', 'no_trailing_return' or 'packed' in '#[{attr}(..)]'"
                 ),
             ));
         };
@@ -477,7 +478,7 @@ impl ItemAttrs {
         };
         if matches!(
             key,
-            "empty" | "share_tails" | "keep_layout" | "no_trailing_return"
+            "empty" | "share_tails" | "keep_layout" | "no_trailing_return" | "packed"
         ) {
             return Err(Error::at(
                 arg.span,
@@ -535,7 +536,7 @@ impl ItemAttrs {
                 return Err(Error::at(
                     arg.span,
                     format!(
-                        "unknown '#[{attr}(..)]' field '{other}' (expected {more}args, locals, format, revision, kind, node_order, dead_false, empty, share_tails, keep_layout, or no_trailing_return)"
+                        "unknown '#[{attr}(..)]' field '{other}' (expected {more}args, locals, format, revision, kind, node_order, dead_false, empty, share_tails, keep_layout, no_trailing_return, or packed)"
                     ),
                 ));
             }

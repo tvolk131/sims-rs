@@ -41,6 +41,8 @@ pub(crate) struct FrameFacts<'a> {
     pub(crate) raw_declared: &'a BTreeSet<String>,
     /// The tree has `#[slot(N)] let` locals, placed by `assign_frame_slots`.
     pub(crate) has_slots: bool,
+    /// The tree is `packed`: `assign_frame_slots` places only the `#[slot(N)]` locals.
+    pub(crate) packed: bool,
     /// The `#[slot(N)]` locals.
     pub(crate) pinned_locals: &'a BTreeMap<String, usize>,
     /// Each inlined helper local's declaration (`TreeLowerer::local_origins`).
@@ -68,7 +70,7 @@ pub(crate) fn finish_body(out: String, facts: &FrameFacts<'_>) -> String {
     }
     let out = consts + &body;
     if facts.has_slots {
-        assign_frame_slots(&out, facts.pinned_locals, facts.raw_declared)
+        assign_frame_slots(&out, facts.pinned_locals, facts.raw_declared, facts.packed)
     } else {
         out
     }
@@ -171,6 +173,7 @@ fn text_words_unmoved(before: &str, after: &str, facts: &FrameFacts<'_>) -> bool
             facts.pinned_locals,
             facts.raw_declared,
             facts.has_slots,
+            facts.packed,
             facts.min_locals,
         )
     };

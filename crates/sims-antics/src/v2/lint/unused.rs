@@ -72,7 +72,12 @@ impl FileLinter<'_> {
     /// unwrapped file builds the same bytes ([`unwrap_proofs`]).
     pub(super) fn unused_label(&mut self, s: &V2Stmt) {
         let (label, body, keyword): (&str, &[V2Stmt], Option<Span>) = match s {
-            V2Stmt::Block { label, body, .. } => (label, body, None),
+            V2Stmt::Block {
+                label,
+                body,
+                is_unsafe: false,
+                ..
+            } => (label, body, None),
             // A `for` loop's `else` block cannot name the loop (#532 refuses a jump there).
             V2Stmt::While {
                 label: Some(label),

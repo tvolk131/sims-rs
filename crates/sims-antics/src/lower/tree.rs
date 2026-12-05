@@ -72,6 +72,13 @@ pub(super) fn lower_tree(
     }
 
     let min_locals_needed = next_local;
+    // `packed: true` packs only the slots numbered just above, after `floor`.
+    let packable: Vec<usize> = named_locals.values().map(|&s| usize::from(s)).collect();
+    let floor = usage
+        .explicit_locals
+        .last()
+        .map_or(0, |m| m + 1)
+        .max(min_locals);
     let idle_scratch_local = if usage.uses_idle && usage.uses_param0 {
         let scratch = min_locals_needed;
         if scratch >= max_allowed_locals {
@@ -186,7 +193,9 @@ pub(super) fn lower_tree(
                         ),
                     ));
                 }
-                if usize::from(declared) < builder.max_local_needed {
+                // A packed tree's declared frame must hold the packed locals, which
+                // `pack_tree_locals` checks once they are packed.
+                if usize::from(declared) < builder.max_local_needed && !tree.header.packed {
                     return Err(Error::at(
                         tree.span,
                         format!(
@@ -241,7 +250,7 @@ pub(super) fn lower_tree(
         }
     };
 
-    Ok(BhavChunk {
+    let mut chunk = BhavChunk {
         id: tree.id,
         label: tree.label.clone(),
         format: tree.header.format,
@@ -251,5 +260,71 @@ pub(super) fn lower_tree(
         revision: tree.header.revision,
         instructions,
         trailing: tree.header.trailing.clone(),
-    })
+    };
+    if tree.header.packed {
+        pack_tree_locals(
+            tree,
+            &mut chunk,
+            &packable,
+            floor,
+            builder.max_local_needed,
+            checks_calls,
+        )?;
+    }
+    Ok(chunk)
+}
+
+/// `packed: true`: the tree's named locals packed by live range ([`crate::verify::pack_locals`]).
+/// A declared `locals: N` stays (it must hold the packed frame, `unpacked` words before
+/// packing); otherwise the frame shrinks to what the packed slots need.
+fn pack_tree_locals(
+    tree: &TreeDecl,
+    chunk: &mut BhavChunk,
+    packable: &[usize],
+    floor: usize,
+    unpacked: usize,
+    rewrites: bool,
+) -> Result<()> {
+    if rewrites {
+        return Err(Error::at(
+            tree.span,
+            format!(
+                "tree '{}' has 'packed' with 'share_tails', 'node_order', 'dead_nodes', 'dead_false' or 'no_trailing_return': pack its locals or keep its nodes, not both",
+                tree.label
+            ),
+        ));
+    }
+    // Packed over the frame the unpacked locals need, whatever the header declares.
+    let declared = chunk.locals;
+    chunk.locals = chunk
+        .locals
+        .max(u16::try_from(unpacked).unwrap_or(u16::MAX));
+    let packed = crate::verify::pack_locals(chunk, packable, floor).map_err(|why| {
+        Error::at(
+            tree.span,
+            format!(
+                "tree '{}' has 'packed', but its locals cannot be packed: {why}",
+                tree.label
+            ),
+        )
+    })?;
+    let needed = packed.as_ref().map_or(chunk.locals, |p| p.locals);
+    if let Some(packed) = packed {
+        chunk.instructions = packed.instructions;
+    }
+    chunk.locals = if tree.header.locals.is_some() {
+        if declared < needed {
+            return Err(Error::at(
+                tree.span,
+                format!(
+                    "tree '{}' declares {declared} locals but requires at least {needed} packed",
+                    tree.label
+                ),
+            ));
+        }
+        declared
+    } else {
+        needed
+    };
+    Ok(())
 }

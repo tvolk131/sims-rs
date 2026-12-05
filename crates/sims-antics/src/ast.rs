@@ -93,6 +93,11 @@ pub struct TreeHeader {
     /// bytes at their node numbers once the tree is built and its other header fields applied
     /// ([`crate::node_order::DeadNode`]). The body's nodes fill the other numbers in order.
     pub dead_nodes: Vec<crate::node_order::DeadNode>,
+    /// `packed: true`: the slots the compiler numbers for named `let`s share numbers where
+    /// their live ranges never meet (`crate::verify::pack_locals`), so the frame holds as
+    /// many as are ever live at once. Explicit `local[N]` words, `min_locals` and every slot
+    /// read before it is written keep their numbers.
+    pub packed: bool,
 }
 
 impl Default for TreeHeader {
@@ -113,6 +118,7 @@ impl Default for TreeHeader {
             keep_layout: false,
             no_trailing_return: false,
             dead_nodes: Vec::new(),
+            packed: false,
         }
     }
 }

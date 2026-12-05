@@ -1374,6 +1374,7 @@ pub(super) fn lower_object_with(
 
     // 7b. Explicit capability contexts (v3 Stage 1): every unit declares enough of what it
     // reaches; the needs found are kept for the lifter.
+    let captured_units: Option<incremental::CapturedUnits>;
     let context_needs = {
         let mut hooks: Vec<(&'static str, &OwnedStmtBlock)> = Vec::new();
         for (name, blocks) in [
@@ -1387,7 +1388,16 @@ pub(super) fn lower_object_with(
         if let Some(b) = &main_block {
             hooks.push(("run", b));
         }
-        capabilities::check_object(&env, &tree_members, &interactions, &functionals, &hooks)?
+        let needs =
+            capabilities::check_object(&env, &tree_members, &interactions, &functionals, &hooks)?;
+        // An incremental trial reruns the check with its dirty trees swapped in.
+        captured_units = capture.then(|| incremental::CapturedUnits {
+            trees: tree_members.clone(),
+            interactions: interactions.clone(),
+            functionals: functionals.clone(),
+            hooks: hooks.iter().map(|&(name, b)| (name, b.clone())).collect(),
+        });
+        needs
     };
 
     // 8. Validate definite initialization of object-local helper methods, then emit all trees
@@ -2300,6 +2310,7 @@ pub(super) fn lower_object_with(
             }
         }
         Some(incremental::CapturedObjectLower {
+            units: captured_units.expect("captured with the object"),
             name: env.name.clone(),
             i16_params: env.i16_params,
             i16_param_order: env.i16_param_order,

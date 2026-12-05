@@ -522,3 +522,99 @@ fn incremental_preamble_alias_to_another_const_of_the_module_is_not_the_base() {
     let edited = format!("use std::time::TICKS_PER_HOUR as Span;\n{src}");
     assert_preamble_rebind_matches_full(&base, &edited);
 }
+
+/// An object whose trees declare their contexts (v3 Stage 1).
+fn contexts_source() -> String {
+    r#"object "TestDial" {
+    guid: 0x0010_0002;
+    #[slot(0)] state level: i16;
+
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn reader(&mut self, world: &World) {
+        self.level = world.hour;
+        return;
+    }
+
+    #[bhav(id = 4097, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn helper(&mut self) {
+        self.level = 1;
+        return;
+    }
+
+    #[bhav(id = 4098, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn caller(&mut self, world: &World) {
+        self.helper();
+        return;
+    }
+}
+"#
+    .to_owned()
+}
+
+#[test]
+fn incremental_trials_of_a_file_with_contexts_run_the_capability_check() {
+    let base_src = contexts_source();
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+
+    // A body edit within the declared contexts builds incrementally, as a full build does.
+    let edited = base_src.replace("self.level = world.hour;", "self.level = world.hour + 1;");
+    let full = compile_v2_object_source("test.antics", &edited, None).expect("full compiles");
+    match base.try_compile(&edited, false) {
+        IncrementalOutcome::Recompiled {
+            iff_bytes,
+            dirty_ids,
+            ..
+        } => {
+            assert_eq!(dirty_ids, vec![4096]);
+            assert_eq!(iff_bytes, full.iff_bytes);
+        }
+        _ => panic!("expected an incremental compile"),
+    }
+
+    // A write through a read-only context is refused: the trial falls back to the full build,
+    // which reports it (a clean unit's base span may have moved).
+    let write = base_src.replace("self.level = world.hour;", "world.hour = 1;");
+    compile_v2_object_source("test.antics", &write, None).expect_err("full fails");
+    assert!(matches!(
+        base.try_compile(&write, true),
+        IncrementalOutcome::Fallback
+    ));
+
+    // A clean caller is checked too: its callee, which declares no contexts, now reaches the
+    // lot, which the caller (declaring only `world: &World`) does not declare.
+    let reach = base_src.replace(
+        "self.level = 1;",
+        "for _ in lot.sims() {\n            self.level = 1;\n        }",
+    );
+    let err = compile_v2_object_source("test.antics", &reach, None).expect_err("full fails");
+    assert!(err.message.contains("lot"), "{err:?}");
+    assert!(matches!(
+        base.try_compile(&reach, true),
+        IncrementalOutcome::Fallback
+    ));
+}
+
+#[test]
+fn incremental_trials_fall_back_when_a_tree_is_renamed() {
+    // Renamed to a built-in `self.f()` method, the tree collides with it: the full build
+    // refuses that, so the trial must not accept it.
+    let src = base_source();
+    let built = IncrementalV2Base::build_with_compile("test.antics", &src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    let renamed = src.replace("fn unrelated(&mut self)", "fn refresh(&mut self)");
+    let err = compile_v2_object_source("test.antics", &renamed, None).expect_err("full fails");
+    assert!(err.message.contains("built-in"), "{err:?}");
+    assert!(matches!(
+        base.try_compile(&renamed, true),
+        IncrementalOutcome::Fallback
+    ));
+    // A harmless rename falls back too, and the full build takes it.
+    let harmless = src.replace("fn unrelated(&mut self)", "fn other(&mut self)");
+    compile_v2_object_source("test.antics", &harmless, None).expect("full compiles");
+    assert!(matches!(
+        base.try_compile(&harmless, true),
+        IncrementalOutcome::Fallback
+    ));
+}

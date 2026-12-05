@@ -406,6 +406,10 @@ pub struct TreeFrame {
     /// No `#[frame]`/`#[bhav]` attribute was written: the frame exists only to carry the
     /// `dead_nodes` footer.
     pub footer_only: bool,
+    /// `#[bhav(packed)]` / `#[frame(packed)]`: the tree's `let` locals share frame words
+    /// where their live ranges never meet (`.air` `packed: true`). `#[slot(N)]` lets keep
+    /// their words.
+    pub packed: bool,
 }
 
 /// Zero-cost integer enum declaration (`[pub] enum Name { VariantA, VariantB = 2 }`).
@@ -988,11 +992,17 @@ pub enum V2Stmt {
         /// `'label: for ..`.
         label: Option<String>,
     },
-    /// `'label: { .. }`: a block that `break 'label;` inside leaves (it emits no node).
+    /// `'label: { .. }`: a block that `break 'label;` inside leaves (it emits no node), or
+    /// `unsafe { .. }` (`is_unsafe`, with an empty `label` no jump can name): the quarantine
+    /// for raw register and frame access (`temp[N]`, `local[N]`, `param[N]`, `stack_obj`,
+    /// `.person[N]`, `.data[N]`). It emits no node: its statements lower as they do unwrapped,
+    /// and the shape checks that pick a lowering look through it. The lift keeps each
+    /// quarantine only where the object builds the same bytes.
     Block {
         span: Span,
         label: String,
         body: Vec<V2Stmt>,
+        is_unsafe: bool,
     },
     If {
         span: Span,

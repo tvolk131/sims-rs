@@ -80,6 +80,13 @@ impl<'a> TreeLowerer<'a> {
             V2Stmt::Break { .. } | V2Stmt::Continue { .. } => {
                 self.jump_target_ignores_last_result(stmt)
             }
+            // An `unsafe { }` block lowers as its statements do (one that declares only, or
+            // nothing, is taken not to: what follows it is not looked at).
+            V2Stmt::Block {
+                body,
+                is_unsafe: true,
+                ..
+            } => self.stmts_ignore_last_result(body, false),
             _ => false,
         }
     }

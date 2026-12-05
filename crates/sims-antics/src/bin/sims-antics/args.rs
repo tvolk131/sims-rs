@@ -49,7 +49,7 @@ pub(super) fn print_usage() {
          sims-antics lift --v2 --batch <manifest.tsv|-> [--out-dir <dir>] [--jobs <N>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]   (batch-decompiles TSV manifest lines `<src>\\t<out>` or `<src>\\t<entry>\\t<out>` in one process,\n              sharing one install catalog, library analysis cache, and FAR directory cache across worker threads)\n  \
          sims-antics build <pack_dir> --out <dir>\n  \
          sims-antics fmt [--check] [--stdout] <file.antics|dir...>   (canonical .antics v2 layout; --check exits 1 if any file would change)\n  \
-         sims-antics lint [--fix [--dry-run]] [--deny-warnings] [--json] <file.antics|dir...>   (.antics v2 lints; --fix applies verified machine-applicable fixes and formats modified files; --dry-run exits 1 if any file would change; exits 1 on an error, or on any remaining finding with --deny-warnings)\n  \
+         sims-antics lint [--fix [--dry-run]] [--deny-warnings] [--deny-raw-registers] [--json] <file.antics|dir...>   (.antics v2 lints; --fix applies verified machine-applicable fixes and formats modified files; --dry-run exits 1 if any file would change; exits 1 on an error, or on any remaining finding with --deny-warnings; --deny-raw-registers makes a raw register, frame word or index named outside `unsafe {{ }}` / `raw {{ }}` an error)\n  \
          sims-antics test <file.test.toml|dir...>   (live sims-vm unit tests, needs the vm-replay feature; exits 1 on any failure)\n\
          lift arities: inside an install, global and semi-global callee arities come from its catalog;\n  \
          --globals/--semiglobal replace one range; --no-catalog disables catalog lookup (private arities\n  \

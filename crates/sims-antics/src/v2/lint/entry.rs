@@ -38,6 +38,10 @@ enum LintMode {
     IterAnys,
     /// [`Self::SpellingsOnly`] for `prefer_void_fn` alone: the lift's void `fn`s.
     VoidFns,
+    /// [`Self::SpellingsOnly`] for `quarantine_raw_registers` alone: the behavioral lift's
+    /// last rewrite, each run of statements naming a raw register inside `unsafe { }`. The
+    /// only mode that proposes the rule.
+    Quarantine,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -179,6 +183,20 @@ pub fn lint_v2_explicit_contexts(source: &str, filename: &str) -> Result<Vec<Lin
             pack_dir: None,
         }],
         LintMode::ExplicitContexts,
+    )
+}
+
+/// `quarantine_raw_registers`'s byte-checked proposals of one file (the lift's quarantine
+/// mode).
+pub fn lint_v2_quarantine(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::Quarantine,
     )
 }
 
@@ -531,6 +549,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             } else {
                 Vec::new()
             },
+            quarantine: mode == LintMode::Quarantine,
             object: None,
             object_template: None,
             object_template_params: None,
@@ -547,6 +566,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             body_has_defer: false,
             void_tail: None,
             in_block: 0,
+            in_unsafe: 0,
             in_cancel_loop: 0,
             consts: file_consts(ast),
             raw_bodies: directives.raw_bodies.clone(),
@@ -683,6 +703,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::AnimLoops
                 | LintMode::IterAnys
                 | LintMode::VoidFns
+                | LintMode::Quarantine
                 | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
@@ -699,6 +720,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::AnimLoops => &[MANUAL_ANIM_LOOP],
                         LintMode::IterAnys => &[MANUAL_ANY],
                         LintMode::VoidFns => &[PREFER_VOID_FN],
+                        LintMode::Quarantine => &[QUARANTINE_RAW_REGISTERS],
                         LintMode::LateGated => &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET],
                         // The spelling passes write these rules alone: a proposal of another
                         // rule would only spend builds they need.

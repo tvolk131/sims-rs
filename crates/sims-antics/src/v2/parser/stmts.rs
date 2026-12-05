@@ -223,6 +223,16 @@ impl Parser {
             match kw.as_str() {
                 "let" => return self.parse_let_stmt(span),
                 "with" => return self.parse_with_lock_stmt(span),
+                "unsafe" if self.peek_at(1).kind == TokenKind::LBrace => {
+                    self.bump();
+                    let body = self.parse_block()?;
+                    return Ok(V2Stmt::Block {
+                        span,
+                        label: String::new(),
+                        body,
+                        is_unsafe: true,
+                    });
+                }
                 "defer" => {
                     self.bump();
                     let body = self.parse_block()?;

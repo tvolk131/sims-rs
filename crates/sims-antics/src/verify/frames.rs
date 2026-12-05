@@ -68,9 +68,10 @@ pub(super) fn check_primitive_frame_reads(
 /// One frame-private operand a primitive touches (`sims-vm/src/primitives/*.rs`).
 ///
 /// Shared by the lockstep checker ([`check_primitive_frame_reads`]) and the live-output
-/// checker (`live`) so both model exactly the same per-primitive frame reads.
+/// checker (`live`) so both model exactly the same per-primitive frame reads, and by the
+/// capability check's decoding of a raw `op N(..)` node (`v2::lower::capabilities`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FrameUse {
+pub(crate) enum FrameUse {
     /// Reads `(scope, idx)`; scope 22 reads `param[idx]` as its indirection.
     Read(u8, i16, &'static str),
     /// Writes (or bounds-checks as a destination) `(scope, idx)`; scope 22 reads `param[idx]`.
@@ -82,7 +83,7 @@ pub(super) enum FrameUse {
 }
 
 /// Lists the frame-private operands primitive `opcode` reads or writes.
-pub(super) fn primitive_frame_uses(opcode: u16, ops: &[u8; 8]) -> Vec<FrameUse> {
+pub(crate) fn primitive_frame_uses(opcode: u16, ops: &[u8; 8]) -> Vec<FrameUse> {
     let mut uses = Vec::new();
     match opcode {
         0 => uses.push(FrameUse::Read(9, word_i16(ops, 0), "Sleep param")),

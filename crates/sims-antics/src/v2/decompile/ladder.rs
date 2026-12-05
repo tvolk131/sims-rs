@@ -391,6 +391,11 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: the pins left that the checker proves each tree does not need.
+    let (text, recompiled, checks) = model.unpin_slots(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // A local unpinned above may now be a range loop's counter or a `let` the lint folds
     // onto its assignment (a pinned one is neither).
     let text = if model.behavioral {
@@ -444,6 +449,11 @@ pub(super) fn finish_finalize_lift(
     }
     // Each tree's and hook's capability contexts, declared and passed at its calls.
     let text = model.explicit_contexts(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Each run of statements naming a raw register, inside `unsafe { }` (behavioral only).
+    let text = model.quarantine_registers(text, &recompiled);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

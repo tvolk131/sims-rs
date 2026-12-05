@@ -449,6 +449,67 @@ impl Model {
         check
     }
 
+    /// Whether tree `t` of `rebuilt` provably behaves as it does in `base`, a build of the same
+    /// object before a rewrite: the same bytes in the same context, or the behavioral checker
+    /// proves the two builds equivalent (`verify/rename.rs` renumbers clean locals). This is a
+    /// relative proof: whatever `check_tree` reports for `base` against the original holds for
+    /// `rebuilt` too, so a tree the checker leaves `Inconclusive` against the original can take
+    /// a rewrite that only moves its locals. Both sides use the conservative union of both
+    /// builds' callee temp effects and live-out temps; the revision must match.
+    pub(super) fn rebuild_equivalent(
+        &self,
+        t: &TreeModel,
+        base: &RecompiledFile,
+        rebuilt: &RecompiledFile,
+    ) -> bool {
+        let (Some(a), Some(b)) = (base.trees.get(&t.id), rebuilt.trees.get(&t.id)) else {
+            return false;
+        };
+        if a.revision != b.revision || a.kind != b.kind || a.format != b.format || a.args != b.args
+        {
+            return false;
+        }
+        let same_context = self.same_context_for(a, rebuilt) && self.same_context_for(a, base);
+        if same_context && same_tree_bytes(a, b) {
+            return true;
+        }
+        if !self.behavioral {
+            return false;
+        }
+        let (meta_a, meta_b) = (
+            self.recompiled_beh_meta(base),
+            self.recompiled_beh_meta(rebuilt),
+        );
+        let mut live_opts = lift_live_options(true);
+        live_opts.live_out_temps = self.live_out_temps.get(&t.id).copied().unwrap_or(0xFF)
+            | meta_a.live_out_temps.get(&t.id).copied().unwrap_or(0xFF)
+            | meta_b.live_out_temps.get(&t.id).copied().unwrap_or(0xFF);
+        live_opts.allow_locals_from_zero =
+            match (&self.main_trees, &meta_a.main_trees, &meta_b.main_trees) {
+                (Some(m), Some(ma), Some(mb)) => {
+                    !m.contains(&t.id) && !ma.contains(&t.id) && !mb.contains(&t.id)
+                }
+                _ => false,
+            };
+        let effects = common_callee_temp_effects(
+            &meta_a.merged_callee_temp_effects,
+            &meta_b.merged_callee_temp_effects,
+        );
+        let mut ca = base.ctx.clone();
+        let mut cb = rebuilt.ctx.clone();
+        ca.callee_temp_effects = Some(effects.clone());
+        cb.callee_temp_effects = Some(effects);
+        let (_, result) = check_bhav_equivalent_combined(
+            &without_unused_operands(a, &base.ctx),
+            &ca,
+            &without_unused_operands(b, &rebuilt.ctx),
+            &cb,
+            &EquivOptions::default(),
+            &live_opts,
+        );
+        matches!(result, EquivResult::Equivalent { .. })
+    }
+
     /// Checks every tree that is written: each tree's check, and the trees not proven.
     pub(super) fn check_all(
         &self,
