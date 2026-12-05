@@ -759,12 +759,12 @@ pub(crate) fn pack_locals(
         }
     }
     let mut interferes = vec![vec![false; locals]; locals];
-    for node in 0..len {
-        let named: Vec<usize> = uses[node]
+    for (node, u) in uses.iter().enumerate() {
+        let named: Vec<usize> = u
             .touches
             .iter()
-            .chain(&uses[node].writes_true)
-            .chain(&uses[node].writes_false)
+            .chain(&u.writes_true)
+            .chain(&u.writes_false)
             .copied()
             .collect();
         for (next, _) in edges(node) {

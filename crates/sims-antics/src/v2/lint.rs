@@ -786,7 +786,7 @@ struct FileLinter<'a> {
     /// (`ExpandedV2Object::context_needs`), for the lift-only `explicit_contexts` rewrite:
     /// empty when the file is not lowered.
     context_needs: Vec<crate::v2::lower::capabilities::ContextNeed>,
-    /// The lift's quarantine mode ([`entry::LintMode::Quarantine`]): the only one that
+    /// The lift's quarantine mode (`LintMode::Quarantine`): the only one that
     /// proposes `quarantine_raw_registers`.
     quarantine: bool,
     /// The object being linted.

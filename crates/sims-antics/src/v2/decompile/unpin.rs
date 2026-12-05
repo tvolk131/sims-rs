@@ -90,9 +90,12 @@ fn let_pins(text: &str) -> Vec<Pin> {
     out
 }
 
+/// Gated lint finding counts by tree (`None` outside one), and the lines `unused_decl` reports.
+type GatedFindings = (BTreeMap<Option<u16>, usize>, BTreeSet<usize>);
+
 /// Gated lint findings of `text`, by tree (`None` outside one), and the lines `unused_decl`
 /// reports.
-fn gated_findings(text: &str) -> Option<(BTreeMap<Option<u16>, usize>, BTreeSet<usize>)> {
+fn gated_findings(text: &str) -> Option<GatedFindings> {
     use crate::v2::lexer::tokenize;
     use crate::v2::lint::{UNUSED_DECL, gates_lift_rewrites, lint_v2_source};
     let diags = lint_v2_source(text, "decompiled.antics").ok()?;
