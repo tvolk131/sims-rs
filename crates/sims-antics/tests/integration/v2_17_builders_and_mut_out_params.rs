@@ -38,8 +38,15 @@ fn rejects_named_call_arguments_everywhere() {
         // User function call with named arg
         r#"
 fn helper(x: i16, y: i16) {}
-object "Named Call Reject 1" {
-    guid: 0x7E00_0401;
+#[derive(Default)]
+struct NamedCallReject1 {}
+
+impl Object for NamedCallReject1 {
+    const NAME: &str = "Named Call Reject 1";
+    const GUID: u32 = 0x7E00_0401;
+}
+
+impl NamedCallReject1 {
     #[bhav(id = 4096)]
     fn main(&mut self) {
         helper(1, y: 2);
@@ -48,39 +55,71 @@ object "Named Call Reject 1" {
 "#,
         // Primitive call with named arg
         r#"
-object "Named Call Reject 2" {
-    guid: 0x7E00_0402;
+#[derive(Default)]
+struct NamedCallReject2 {}
+
+impl Object for NamedCallReject2 {
+    const NAME: &str = "Named Call Reject 2";
+    const GUID: u32 = 0x7E00_0402;
+}
+
+impl NamedCallReject2 {
     #[bhav(id = 4096)]
-    fn main(&mut self, sim: Sim) {
+    fn main(&mut self, sim: &mut Sim) {
         debit_funds(10, category: 5);
     }
 }
 "#,
         // Sound::fwav with named arg
         r#"
-object "Named Call Reject 3" {
-    guid: 0x7E00_0403;
+#[derive(Default)]
+struct NamedCallReject3 {}
+
+impl Object for NamedCallReject3 {
+    const NAME: &str = "Named Call Reject 3";
+    const GUID: u32 = 0x7E00_0403;
+}
+
+impl NamedCallReject3 {
     const chime: Sound = Sound::fwav(1, wav: "bell");
 }
 "#,
         // Sprite::procedural with named arg
         r#"
-object "Named Call Reject 4" {
-    guid: 0x7E00_0404;
-    sprite: Sprite::procedural("chair", primary: #112233, accent: #445566, trim: #778899);
+#[derive(Default)]
+struct NamedCallReject4 {}
+
+impl Object for NamedCallReject4 {
+    const NAME: &str = "Named Call Reject 4";
+    const GUID: u32 = 0x7E00_0404;
+    const SPRITE: Sprite = Sprite::procedural("chair", primary: #112233, accent: #445566, trim: #778899);
 }
 "#,
         // Slot::routing with named arg
         r#"
-object "Named Call Reject 5" {
-    guid: 0x7E00_0405;
+#[derive(Default)]
+struct NamedCallReject5 {}
+
+impl Object for NamedCallReject5 {
+    const NAME: &str = "Named Call Reject 5";
+    const GUID: u32 = 0x7E00_0405;
+}
+
+impl NamedCallReject5 {
     const front: Slot = Slot::routing([0.0, -0.7, 0.0], facing: north);
 }
 "#,
         // Builder constructor with named arg
         r#"
-object "Named Call Reject 6" {
-    guid: 0x7E00_0406;
+#[derive(Default)]
+struct NamedCallReject6 {}
+
+impl Object for NamedCallReject6 {
+    const NAME: &str = "Named Call Reject 6";
+    const GUID: u32 = 0x7E00_0406;
+}
+
+impl NamedCallReject6 {
     #[bhav(id = 4096)]
     fn main(&mut self) {
         Dialog::ok(title: "Hi", message: "There").show();
@@ -120,7 +159,7 @@ impl AllBuildersShowcase {
     const OTHER = 0x7E00_0411;
 
     #[bhav(id = 4096)]
-    fn exercise(&mut self, sim: &mut Sim, slot_p: i16, lot: &mut Lot) -> bool {
+    fn exercise(&mut self, sim: &mut Sim, lot: &mut Lot, slot_p: i16) -> bool {
         let mut ev: i16 = 0;
         let mut cur: ObjectId = 0;
         let mut rel_val: i16 = 0;
@@ -284,7 +323,7 @@ impl Object for MutOutReject {{
 
 impl MutOutReject {{
     #[bhav(id = 4096)]
-    fn main(&mut self, sim: &mut Sim) {{
+    fn main(&mut self, sim: &mut Sim, lot: &Lot) {{
         let mut x: i16 = 0;
         let mut c: ObjectId = 0;
         {stmt}
@@ -441,11 +480,11 @@ impl ShorthandLint {
         .collect();
     let applied = apply_fix_plan_raw(src, &fixes).expect("apply fix ok");
     assert!(
-        applied.source.contains("route_to(front)"),
+        applied.source.contains("route_to(FRONT)"),
         "{}",
         applied.source
     );
-    assert!(applied.source.contains("snap(front)"), "{}", applied.source);
+    assert!(applied.source.contains("snap(FRONT)"), "{}", applied.source);
     assert!(applied.source.contains("animate(5);"), "{}", applied.source);
     assert_eq!(
         compile_ok(&applied.source),
@@ -1343,7 +1382,7 @@ impl AnimContinueCursor {
     // R3-P2-1, R3-P2-2, R3-P2-3: Lint definite-init regressions.
     let lint_has_uninit = |extra: &str, body: &str| {
         let src = format!(
-            "{extra}\nobject \"R3 Lint Probe\" {{\n    guid: 0x7E00_0472;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
+            "{extra}\n#[derive(Default)]\nstruct R3LintProbe {{}}\n\nimpl Object for R3LintProbe {{\n    const NAME: &str = \"R3 Lint Probe\";\n    const GUID: u32 = 0x7E00_0472;\n}}\n\nimpl R3LintProbe {{\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "r3_lint.antics")
             .expect("lint ok")
@@ -1513,7 +1552,7 @@ impl RangeContinueCursor {
 
     let lint_has_uninit = |extra: &str, body: &str| {
         let src = format!(
-            "{extra}\nobject \"R4 Lint Probe\" {{\n    guid: 0x7E00_0478;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+            "{extra}\n#[derive(Default)]\nstruct R4LintProbe {{}}\n\nimpl Object for R4LintProbe {{\n    const NAME: &str = \"R4 Lint Probe\";\n    const GUID: u32 = 0x7E00_0478;\n}}\n\nimpl R4LintProbe {{\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "r4_lint.antics")
             .expect("lint ok")
@@ -1656,7 +1695,7 @@ impl Object for ForElseBreakSafeElse {
 
 impl ForElseBreakSafeElse {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool, lot: &Lot) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool) {
         stack_obj = sim;
         for _o in lot.objects() {
             if cond {
@@ -1682,7 +1721,7 @@ impl Object for ForElseBreakUnsafeAfter {
 
 impl ForElseBreakUnsafeAfter {
     #[bhav(id = 4096)]
-    fn probe(&self, sim: &mut Sim, cond: bool, lot: &Lot) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, cond: bool) {
         stack_obj = sim;
         for _o in lot.objects() {
             if cond {
@@ -1704,7 +1743,7 @@ impl ForElseBreakUnsafeAfter {
 
     let lint_has_uninit = |extra: &str, body: &str| {
         let src = format!(
-            "{extra}\nobject \"R5 Lint Probe\" {{\n    guid: 0x7E00_0483;\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
+            "{extra}\n#[derive(Default)]\nstruct R5LintProbe {{}}\n\nimpl Object for R5LintProbe {{\n    const NAME: &str = \"R5 Lint Probe\";\n    const GUID: u32 = 0x7E00_0483;\n}}\n\nimpl R5LintProbe {{\n    #[bhav(id = 4096)]\n    fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool, n: i16) -> bool {{\n{body}\n    }}\n}}\n"
         );
         lint_v2_source(&src, "r5_lint.antics")
             .expect("lint ok")
@@ -1923,7 +1962,7 @@ impl Object for SynthR6MatchBreakElseSafe {
 
 impl SynthR6MatchBreakElseSafe {
     #[bhav]
-    fn probe(&self, sim: &mut Sim, tag: i16, lot: &Lot) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, tag: i16) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         for _o in lot.objects() {
@@ -2018,7 +2057,7 @@ impl Object for SynthR7WhileCondExit {
 
 impl SynthR7WhileCondExit {
     #[bhav]
-    fn probe(&self, sim: &mut Sim, ready: bool, lot: &Lot) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, ready: bool) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         while ready && !SetToNext::all().step(&mut stack_obj) {
@@ -2148,7 +2187,7 @@ impl Object for SynthR7FullI16MatchElse {
 
 impl SynthR7FullI16MatchElse {
     #[bhav]
-    fn probe(&self, sim: &mut Sim, tag: i16, lot: &Lot) {
+    fn probe(&self, sim: &mut Sim, lot: &Lot, tag: i16) {
         let _ = SetToNext::all().step(&mut stack_obj);
         stack_obj = sim;
         for _o in lot.objects() {
@@ -2189,7 +2228,7 @@ impl Object for SynthR7DeferWriteCoversBreak {
 
 impl SynthR7DeferWriteCoversBreak {
     #[bhav]
-    fn probe(&mut self, sim: &mut Sim, ready: bool, lot: &Lot) -> bool {
+    fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
         for _o in lot.objects() {
             defer {
@@ -2236,7 +2275,7 @@ impl Object for SynthR7DeferReadBeforeWrite {
 
 impl SynthR7DeferReadBeforeWrite {
     #[bhav]
-    fn probe(&mut self, sim: &mut Sim, ready: bool, lot: &Lot) -> bool {
+    fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
         for _o in lot.objects() {
             defer {

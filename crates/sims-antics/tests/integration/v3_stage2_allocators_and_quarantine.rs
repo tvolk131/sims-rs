@@ -19,7 +19,7 @@ use sims_formats::iff::Iff;
 /// An object holding `items`.
 fn object(items: &str) -> String {
     format!(
-        "struct SynthKettle {{\n    heat: i16,\n}}\n\nimpl Default for SynthKettle {{\n    fn default() -> Self {{\n        Self {{\n            heat: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthKettle {{\n    const NAME: &str = \"Synth Kettle\";\n    const GUID: u32 = 0x7E38_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthKettle {{\n{items}\n}}\n"
+        "struct SynthKettle {{\n    heat: i16,\n}}\n\nimpl Default for SynthKettle {{\n    fn default() -> Self {{\n        Self {{\n            heat: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthKettle {{\n    const NAME: &str = \"Synth Kettle\";\n    const GUID: u32 = 0x7E38_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthKettle {{\n{items}}}\n"
     )
 }
 
@@ -459,8 +459,13 @@ fn a_raw_call_of_a_hook_or_generated_tree_needs_what_it_reaches() {
     // cannot follow it and it may reach every context.
     let src = |call: &str| {
         object(&format!(
-            "    impl Object {{\n        fn init(&mut self, world: &mut World) {{\n            world.hour = 1;\n        }}\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self, lot: &mut Lot) -> bool {{\n        raw {{\n            {call}\n        }}\n        true\n    }}\n"
+            "    #[bhav(id = 4300)]\n    fn act(&mut self, lot: &mut Lot) -> bool {{\n        raw {{\n            {call}\n        }}\n        true\n    }}\n"
         ))
+        .replacen(
+            "    const PRICE: u16 = 10;\n}",
+            "    const PRICE: u16 = 10;\n\n    fn init(&mut self, world: &mut World) {\n        world.hour = 1;\n    }\n}",
+            1,
+        )
     };
     for call in [
         "call \"Init\"();",

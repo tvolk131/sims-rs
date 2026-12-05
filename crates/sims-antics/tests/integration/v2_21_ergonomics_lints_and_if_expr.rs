@@ -37,6 +37,15 @@ fn object(prelude: &str, members: &str) -> String {
     )
 }
 
+/// `source` (an [`object`]) whose `impl Object` block also holds `hooks`.
+fn with_hooks(source: &str, hooks: &str) -> String {
+    source.replacen(
+        "    const PRICE: u16 = 10;\n}",
+        &format!("    const PRICE: u16 = 10;\n\n{hooks}\n}}"),
+        1,
+    )
+}
+
 fn input(source: &str) -> LintInput {
     LintInput {
         name: "v2_21.antics".to_owned(),
@@ -122,9 +131,12 @@ fn the_new_rules_are_registered_and_advisory_where_they_have_no_fix() {
 
 #[test]
 fn needless_return_drops_the_last_return_of_void_trees_hooks_and_helpers() {
-    let src = object(
-        "fn bump(v: &mut i16) {\n    *v += 1;\n    return;\n}\n\n",
-        "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        if self.n > 0 {\n            self.m = 1;\n            return;\n        }\n        bump(&mut self.n);\n        return;\n    }\n\n    impl Object {\n        fn init(&mut self) {\n            self.n = 0;\n            return;\n        }\n    }",
+    let src = with_hooks(
+        &object(
+            "fn bump(v: &mut i16) {\n    *v += 1;\n    return;\n}\n\n",
+            "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        if self.n > 0 {\n            self.m = 1;\n            return;\n        }\n        bump(&mut self.n);\n        return;\n    }",
+        ),
+        "    fn init(&mut self) {\n        self.n = 0;\n        return;\n    }",
     );
     let diags = lint(&src);
     let found = of_rule(&diags, NEEDLESS_RETURN);
@@ -149,10 +161,7 @@ fn needless_return_drops_the_last_return_of_void_trees_hooks_and_helpers() {
         "{fixed}"
     );
     assert!(fixed.contains("    *v += 1;\n    return;\n}\n"), "{fixed}");
-    assert!(
-        fixed.contains("            self.n = 0;\n        }\n"),
-        "{fixed}"
-    );
+    assert!(fixed.contains("        self.n = 0;\n    }\n"), "{fixed}");
     assert_eq!(of_rule(&lint(&fixed), NEEDLESS_RETURN).len(), 1);
 }
 
@@ -408,7 +417,7 @@ fn an_else_if_tail_is_its_own_if() {
     let found = of_rule(&diags, IF_SAME_THEN_ELSE);
     assert_eq!(found.len(), 1, "{diags:#?}");
     assert_eq!(
-        found[0].line, 10,
+        found[0].line, 26,
         "the `else if` tail, not the head: {found:#?}"
     );
 }
@@ -575,9 +584,12 @@ fn the_void_rewrite_holds_for_a_tree_a_string_table_names() {
 fn the_void_rewrite_never_touches_an_entry_tree() {
     // The interaction's test tree is the engine's to run: it keeps `-> bool` though it
     // always returns true and nothing in the file calls it.
-    let src = object(
-        "",
-        "    impl Object {\n        fn run(&mut self) {\n            loop {\n                sleep(1);\n            }\n        }\n    }\n\n    interaction \"Use\" {\n        autonomy: 10,\n        guard(&self, sim) => true,\n        run(&mut self, sim) {\n            self.n += 1;\n        }\n    }",
+    let src = with_hooks(
+        &object(
+            "",
+            "    #[interaction(\"Use\", autonomy = 10, guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.n += 1;\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        true\n    }",
+        ),
+        "    fn run(&mut self) {\n        loop {\n            sleep(1);\n        }\n    }",
     );
     let lifted = lift(&src, true, true);
     assert!(lifted.contains("fn can_use(&self) -> bool {"), "{lifted}");
@@ -608,7 +620,7 @@ fn an_if_assigned_to_a_place_writes_each_branch_in_place() {
 fn an_if_assigned_where_the_copy_is_observable_keeps_its_temporary() {
     for members in [
         // A Global 34 read: an earlier Expression's pointer would retarget the store.
-        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim) {\n        sim.motive.hunger += if temp[0] == 0 { global[34] } else { 1 };\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim, world: &World) {\n        sim.motive.hunger += if temp[0] == 0 { global[34] } else { 1 };\n    }",
         // A fixed frame.
         "    #[bhav(id = 4300, kind = 4, args = 1, node_order = [0, 1, 2, 3])]\n    fn work(&mut self) {\n        self.m += if temp[0] == 0 { 2 } else { 3 };\n    }",
         // The condition may move the stack object.
@@ -618,7 +630,7 @@ fn an_if_assigned_where_the_copy_is_observable_keeps_its_temporary() {
         // A numbered raw branch keeps the layout: the jump to node 5 must land where it did.
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        raw {\n            random(temp[2], 1) -> true: 5, false: 5;\n        }\n        let k: i16 = self.n;\n        self.m = if k == 0 { 20 } else { 30 };\n        self.n = 1;\n        self.n += 2;\n    }",
         // An object handle: the cursor tracking would see each branch's store.
-        "    #[bhav(id = 4301)]\n    fn record(&self, runner: &mut Sim) {\n        temp[3] = stack_obj;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&self, runner: &mut Sim) -> bool {\n        let entry = self;\n        let _ = SetToNext::all().step();\n        stack_obj = entry;\n        let picked: ObjectId;\n        picked = if runner.id != 0 { runner.id } else { self };\n        stack_obj = picked;\n        self.record(runner);\n        return temp[3] == entry;\n    }",
+        "    #[bhav(id = 4301)]\n    fn record(&self, runner: &mut Sim) {\n        temp[3] = stack_obj;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&self, runner: &mut Sim, lot: &Lot) -> bool {\n        let entry = self;\n        let _ = SetToNext::all().step();\n        stack_obj = entry;\n        let picked: ObjectId;\n        picked = if runner.id != 0 { runner.id } else { self };\n        stack_obj = picked;\n        self.record(runner);\n        return temp[3] == entry;\n    }",
         // A store that may trap would leave the condition's result as the last result.
         "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        let k: i16 = self.n;\n        self.m /= if k == 0 { 1 } else { 0 };\n    }",
         // `self` is the stack object in a tree a Sim runs, and its store may fault.
