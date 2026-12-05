@@ -48,6 +48,7 @@ impl Parser {
         let mut params: Vec<AbiParam> = Vec::new();
         let mut seen_names = BTreeSet::new();
         let mut seen_temps: BTreeSet<u8> = BTreeSet::new();
+        let mut seen_stack_obj = false;
         let mut at_start = true;
         let mut first_non_recv = true;
         while !self.eat(&TokenKind::RParen) {
@@ -125,7 +126,7 @@ impl Parser {
             let mut_span = self.span();
             let is_mut = self.eat_ident("mut");
             let (name, span) = self.expect_binding_ident("parameter name")?;
-            attrs.only(&["temp"], &format!("parameter '{name}'"))?;
+            attrs.only(&["temp", "stack_obj"], &format!("parameter '{name}'"))?;
             if is_mut && !allow_mut {
                 return Err(Error::at(
                     mut_span,
@@ -176,7 +177,23 @@ impl Parser {
                 ctx.sim_access = sim_ref.unwrap_or_default();
                 sim_binding = Some(name);
             } else {
-                let slot = if let Some((_, t)) = attrs.temp {
+                let slot = if let Some(sspan) = attrs.stack_obj {
+                    if attrs.temp.is_some() || is_mut || ty != V2Type::Object {
+                        return Err(Error::at(
+                            sspan,
+                            format!(
+                                "'#[stack_obj]' parameter '{name}' is written '#[stack_obj] {name}: Object' (the object the caller's cursor holds; no '#[temp(N)]', not 'mut')"
+                            ),
+                        ));
+                    }
+                    if std::mem::replace(&mut seen_stack_obj, true) {
+                        return Err(Error::at(
+                            sspan,
+                            format!("{what} takes at most one '#[stack_obj]' parameter"),
+                        ));
+                    }
+                    AbiParamSlot::StackObj
+                } else if let Some((_, t)) = attrs.temp {
                     if !seen_temps.insert(t) {
                         return Err(Error::at(
                             span,

@@ -90,6 +90,8 @@ pub(crate) struct ItemAttrs {
     pub mac_resource: Option<Span>,
     /// `#[pad4(0xNN)]` on an assignment: its Expression node's operand byte 4.
     pub pad4: Option<(Span, u8)>,
+    /// `#[stack_obj]` on a parameter: the callee is entered with the object in the cursor.
+    pub stack_obj: Option<Span>,
 }
 
 /// Number of shared per-thread SimAntics temporaries (`temp[0..=7]`).
@@ -185,6 +187,12 @@ impl ItemAttrs {
                 }
                 set_once(&mut self.mac_resource, span, span, "#[mac_resource]")?;
             }
+            "stack_obj" => {
+                if args.is_some() {
+                    return Err(Error::at(span, "'#[stack_obj]' takes no arguments"));
+                }
+                set_once(&mut self.stack_obj, span, span, "#[stack_obj]")?;
+            }
             "id" | "guard_id" => {
                 let args = needs_args(args)?;
                 let arg = single_positional(span, &name, args)?;
@@ -217,6 +225,14 @@ impl ItemAttrs {
                 let [arg] = args.as_slice() else {
                     return Err(Error::at(span, "expected '#[ret(temp = N)]'"));
                 };
+                if arg.key.is_none()
+                    && matches!(&arg.value, AttrValue::Ident(n) if n == "stack_obj")
+                {
+                    return Err(Error::at(
+                        arg.span,
+                        "a tree cannot return an object in the cursor: a returning frame's stack object goes with the frame (the caller keeps its own), so return it as '#[ret(temp = N)] .. -> ObjectId'",
+                    ));
+                }
                 if arg.key.as_deref() != Some("temp") {
                     return Err(Error::at(arg.span, "expected '#[ret(temp = N)]'"));
                 }

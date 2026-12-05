@@ -8,6 +8,10 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
+        // A `#[stack_obj]` parameter changes its callers' arguments: the full build resolves it.
+        if trial_text.contains("#[stack_obj]") || self.base_text.contains("#[stack_obj]") {
+            return IncrementalOutcome::Fallback;
+        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };
@@ -313,6 +317,17 @@ impl IncrementalV2Base {
             if decl.pinned_id != Some(base_t.id) {
                 return IncrementalOutcome::Fallback;
             }
+            // Cursor handles read as the cursor (`crate::v2::cursor`), as in the full build.
+            let mut one = [ObjectMember::Tree(decl)];
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one) {
+                return IncrementalOutcome::V2Err {
+                    line: e.span.map(|s| s.line),
+                    message: e.message,
+                };
+            }
+            let [ObjectMember::Tree(decl)] = one else {
+                unreachable!("one tree member");
+            };
             let owned = OwnedTree {
                 owner_module: base_t.owner_module.clone(),
                 decl,

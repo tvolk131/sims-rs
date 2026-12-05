@@ -244,6 +244,9 @@ pub(super) fn lower_standalone_tree(
                 );
                 positional += 1;
             }
+            AbiParamSlot::StackObj => {
+                unreachable!("cursor::desugar_file removes '#[stack_obj]' parameters")
+            }
             AbiParamSlot::Temp(n) => {
                 if !stmts_mention_ident(&d.body, &p.name) {
                     // Unused `#[temp(n)]` pass-through parameter: emits zero snapshot instructions

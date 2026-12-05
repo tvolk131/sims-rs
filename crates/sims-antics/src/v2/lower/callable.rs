@@ -489,6 +489,9 @@ impl<'a> TreeLowerer<'a> {
             let dst = match sig.params[0].slot {
                 AbiParamSlot::Temp(t) => usize::from(t),
                 AbiParamSlot::Positional => 0,
+                AbiParamSlot::StackObj => {
+                    unreachable!("cursor::desugar_file removes '#[stack_obj]' parameters")
+                }
             };
             let dst_air = format!("temp[{dst}]");
             let staged_ty = if self.can_stage_arith_in_place(expr)
@@ -615,6 +618,9 @@ impl<'a> TreeLowerer<'a> {
                     .iter()
                     .position(|&x| x == i)
                     .expect("positional index"),
+                AbiParamSlot::StackObj => {
+                    unreachable!("cursor::desugar_file removes '#[stack_obj]' parameters")
+                }
             };
             moves.push((dst, operands[i].0.clone()));
         }

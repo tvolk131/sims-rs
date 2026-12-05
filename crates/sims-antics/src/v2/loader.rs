@@ -273,7 +273,8 @@ pub fn resolve_v2_source(
     source: &str,
     config: &PackResolverConfig,
 ) -> Result<ResolvedModule> {
-    let file = parse_v2_file(source).map_err(|e| e.with_context(root_name))?;
+    let mut file = parse_v2_file(source).map_err(|e| e.with_context(root_name))?;
+    crate::v2::cursor::desugar_file(&mut file).map_err(|e| e.with_context(root_name))?;
     let mut loader = ModuleLoader {
         config,
         loaded: BTreeMap::new(),
@@ -536,6 +537,7 @@ fn extern_fn_text(f: &ExternFnDecl) -> String {
         .map(|p| match p.slot {
             AbiParamSlot::Positional => format!("{}: {}", p.name, p.ty.display_name()),
             AbiParamSlot::Temp(n) => format!("#[temp({n})] {}: {}", p.name, p.ty.display_name()),
+            AbiParamSlot::StackObj => format!("#[stack_obj] {}: {}", p.name, p.ty.display_name()),
         })
         .collect();
     let ret = match &f.ret {
@@ -1209,7 +1211,10 @@ impl<'a> ModuleLoader<'a> {
 
         // 1. Check virtual in-memory modules first (for unit tests and virtual packs).
         if let Some(virtual_src) = self.config.virtual_modules.get(&canonical_key) {
-            let parsed = parse_v2_file(virtual_src).map_err(|e| e.with_context(&canonical_key))?;
+            let mut parsed =
+                parse_v2_file(virtual_src).map_err(|e| e.with_context(&canonical_key))?;
+            crate::v2::cursor::desugar_file(&mut parsed)
+                .map_err(|e| e.with_context(&canonical_key))?;
             self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
             return Ok(canonical_key);
         }
@@ -1253,7 +1258,9 @@ impl<'a> ModuleLoader<'a> {
 
         let file_path = resolve_module_file_in_root(root_canon, mod_segs, span)?;
         let src = read_regular_file_checked(&file_path, root_canon)?;
-        let parsed = parse_v2_file(&src).map_err(|e| e.with_context(file_path.display()))?;
+        let mut parsed = parse_v2_file(&src).map_err(|e| e.with_context(file_path.display()))?;
+        crate::v2::cursor::desugar_file(&mut parsed)
+            .map_err(|e| e.with_context(file_path.display()))?;
         self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
         Ok(canonical_key)
     }

@@ -95,12 +95,11 @@ use air_text::{
     air_code_only, air_literal, air_members, air_name_uses, air_words, blank_air_comments,
     compact_air, merge_enum, native_operands, raw_bcon_reads, raw_indexes, strip_air_comments,
 };
-pub(crate) use ast_walk::stmt_exprs;
 use ast_walk::{
     NON_YIELDING_CALLS, NON_YIELDING_METHODS, RAW_BUILTINS, any_expr, binop_str, flipped, is_ident,
-    mentions_ident, names_anywhere, pattern_text, place_key, print_expr, raw_names, stmt_blocks,
-    subexprs, walk_expr, walk_stmts,
+    mentions_ident, names_anywhere, pattern_text, place_key, print_expr, raw_names, subexprs,
 };
+pub(crate) use ast_walk::{stmt_blocks, stmt_exprs, walk_expr, walk_stmts};
 use body_facts::{
     analyze_raw_air_jumps, if_cond_is_pure, jumps_out, keeps_entry_object, let_init_value_reads,
     separate_let_init_same_bytes, tail_if,

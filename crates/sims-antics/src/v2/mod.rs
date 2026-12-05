@@ -28,6 +28,7 @@
 
 pub mod ast;
 mod attrs;
+mod cursor;
 pub mod decompile;
 pub mod fmt;
 pub mod lexer;
