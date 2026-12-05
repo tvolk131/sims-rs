@@ -419,6 +419,9 @@ impl FileLinter<'_> {
             }
             self.unused_let(list, i);
             self.unread_anim_event(list, i);
+            self.manual_anim_loop(list, i);
+            self.manual_any(list, i);
+            self.manual_any_cursor(list, i);
             self.let_mut(list, i);
             match s {
                 V2Stmt::If {
@@ -460,7 +463,7 @@ impl FileLinter<'_> {
                 } => {
                     let before = self.scope();
                     self.in_cancel_loop += usize::from(*cancel_on_abort);
-                    self.bind_name(binding, matches!(iter, ForEachIter::LotObjects));
+                    self.bind_name(binding, matches!(iter.base(), ForEachIter::LotObjects));
                     self.lint_list(body, false, true);
                     self.in_cancel_loop -= usize::from(*cancel_on_abort);
                     self.restore_scope(before);

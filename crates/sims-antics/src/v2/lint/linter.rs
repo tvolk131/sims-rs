@@ -257,6 +257,7 @@ impl FileLinter<'_> {
                 _ => {}
             }
         }
+        self.prefer_void_fn(file);
     }
 
     fn lint_fn(&mut self, f: &FnDecl) {

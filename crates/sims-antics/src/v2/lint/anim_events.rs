@@ -9,7 +9,7 @@ const EVENT_TERMINALS: [&str; 2] = ["play", "step"];
 /// How `rest` (the statements after a `let`) names `name`: how many times in all, and the
 /// `&mut name` arguments of `Anim` `.play()` / `.step()` among them (with their spans). A
 /// closure's body is walked too; `None` when a raw block names it or addresses `local[N]`.
-fn anim_event_uses(rest: &[V2Stmt], name: &str) -> Option<(usize, Vec<Span>)> {
+pub(super) fn anim_event_uses(rest: &[V2Stmt], name: &str) -> Option<(usize, Vec<Span>)> {
     let mut all = 0usize;
     let mut events = Vec::new();
     let mut raw = false;
@@ -144,7 +144,7 @@ impl FileLinter<'_> {
 
     /// Where the line of `stmt` starts, when only indentation and its attributes come before
     /// it there.
-    fn stmt_line_start(&self, stmt: &V2Stmt) -> Option<usize> {
+    pub(super) fn stmt_line_start(&self, stmt: &V2Stmt) -> Option<usize> {
         let from = self.offset(stmt_span(stmt))?;
         let line_start = self.source[..from].rfind('\n').map_or(0, |n| n + 1);
         let prefix = self.source[line_start..from].trim();

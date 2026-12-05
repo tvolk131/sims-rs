@@ -325,10 +325,6 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    let (text, recompiled, checks) = model.void_const_helpers(text, (recompiled, checks), cache);
-    if crate::v2::trial_exhausted() {
-        return Err(Error::new("trial build budget exhausted"));
-    }
     let (text, recompiled, checks) = model.flip_negations(text, (recompiled, checks), cache);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
@@ -406,6 +402,22 @@ pub(super) fn finish_finalize_lift(
     } else {
         text
     };
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A search loop over objects returning as soon as one passes, as the tree's `.any(..)`.
+    let text = model.iter_anys(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // An animation's step loop with a local of its own, as the loop over its events: after
+    // the passes that move a `let`.
+    let text = model.anim_loops(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A private always-`true` tree its calls drop the result of, as a void `fn`.
+    let text = model.void_fns(text, &recompiled);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

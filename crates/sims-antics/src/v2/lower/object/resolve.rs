@@ -303,15 +303,10 @@ pub(in crate::v2::lower) fn validate_helper_self_usage(
                     else_body,
                     ..
                 } => {
-                    let iter_hit = match iter {
-                        ForEachIter::ObjectsByGuid(e) => find_self_in_expr(e, shadowed),
-                        ForEachIter::Range { start, end, .. } => find_self_in_expr(start, shadowed)
-                            .or_else(|| find_self_in_expr(end, shadowed)),
-                        ForEachIter::ObjectsOf { .. }
-                        | ForEachIter::SelfParts
-                        | ForEachIter::LotSims
-                        | ForEachIter::LotObjects => None,
-                    };
+                    let iter_hit = iter
+                        .exprs()
+                        .into_iter()
+                        .find_map(|e| find_self_in_expr(e, shadowed));
                     if let Some(s) = iter_hit
                         .or_else(|| find_self_in_stmts(body, shadowed || binding == "self"))
                         .or_else(|| {

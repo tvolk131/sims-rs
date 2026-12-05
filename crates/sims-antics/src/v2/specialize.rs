@@ -19,7 +19,7 @@
 //!   `raw { }` (which substitution cannot reach), and may not declare a name its value reads.
 
 use crate::error::{Error, Result, Span};
-use crate::v2::ast::{CallArg, ForEachIter, MatchArm, MatchPattern, V2Expr, V2Stmt, V2UnaryOp};
+use crate::v2::ast::{CallArg, MatchArm, MatchPattern, V2Expr, V2Stmt, V2UnaryOp};
 
 /// A parsed block `const`, expanded against the statements after it by [`expand_block`].
 #[derive(Debug, Clone, PartialEq)]
@@ -230,14 +230,7 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Assign { target, value, .. } => vec![target, value],
         V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
-        V2Stmt::ForEach { iter, .. } => match iter {
-            ForEachIter::ObjectsByGuid(e) => vec![e],
-            ForEachIter::Range { start, end, .. } => vec![start, end],
-            ForEachIter::ObjectsOf { .. }
-            | ForEachIter::SelfParts
-            | ForEachIter::LotSims
-            | ForEachIter::LotObjects => vec![],
-        },
+        V2Stmt::ForEach { iter, .. } => iter.exprs(),
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value, .. } => value.iter().collect(),
         V2Stmt::Expr { expr, .. } => vec![expr],
@@ -653,16 +646,8 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             else_body,
             ..
         } => {
-            match iter {
-                ForEachIter::ObjectsByGuid(e) => subst_expr(e, pairs)?,
-                ForEachIter::Range { start, end, .. } => {
-                    subst_expr(start, pairs)?;
-                    subst_expr(end, pairs)?;
-                }
-                ForEachIter::ObjectsOf { .. }
-                | ForEachIter::SelfParts
-                | ForEachIter::LotSims
-                | ForEachIter::LotObjects => {}
+            for e in iter.exprs_mut() {
+                subst_expr(e, pairs)?;
             }
             subst_stmts(body, pairs)?;
             if let Some(else_body) = else_body {

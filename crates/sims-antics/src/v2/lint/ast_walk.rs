@@ -17,11 +17,7 @@ pub(crate) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Assign { target, value, .. } => vec![target, value],
         V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
-        V2Stmt::ForEach { iter, .. } => match iter {
-            ForEachIter::ObjectsByGuid(e) => vec![e],
-            ForEachIter::Range { start, end, .. } => vec![start, end],
-            _ => Vec::new(),
-        },
+        V2Stmt::ForEach { iter, .. } => iter.exprs(),
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value: Some(v), .. } => vec![v],
         V2Stmt::Expr { expr, .. } => vec![expr],

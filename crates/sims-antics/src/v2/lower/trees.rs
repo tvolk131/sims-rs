@@ -597,13 +597,10 @@ fn stmts_mention_ident(stmts: &[V2Stmt], name: &str) -> bool {
             else_body,
             ..
         } => {
-            let iter_hit = match iter {
-                ForEachIter::Range { start, end, .. } => {
-                    expr_mentions_ident(start, name) || expr_mentions_ident(end, name)
-                }
-                ForEachIter::ObjectsByGuid(guid) => expr_mentions_ident(guid, name),
-                _ => false,
-            };
+            let iter_hit = iter
+                .exprs()
+                .into_iter()
+                .any(|e| expr_mentions_ident(e, name));
             iter_hit
                 || stmts_mention_ident(body, name)
                 || else_body
@@ -638,7 +635,7 @@ fn stmts_mention_ident(stmts: &[V2Stmt], name: &str) -> bool {
     })
 }
 
-fn expr_mentions_ident(expr: &V2Expr, name: &str) -> bool {
+pub(super) fn expr_mentions_ident(expr: &V2Expr, name: &str) -> bool {
     match expr {
         V2Expr::Ident(_, n) => n == name,
         V2Expr::Path(_, segs) => segs.iter().any(|s| s == name),

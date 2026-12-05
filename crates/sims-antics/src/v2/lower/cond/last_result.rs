@@ -56,7 +56,12 @@ impl<'a> TreeLowerer<'a> {
             V2Stmt::If { cond, .. } | V2Stmt::While { cond, .. } => {
                 self.expr_starts_with_infallible_test(cond)
             }
-            V2Stmt::ForEach { iter, .. } => match iter {
+            V2Stmt::ForEach {
+                span,
+                binding,
+                iter,
+                ..
+            } => match iter {
                 ForEachIter::ObjectsByGuid(_)
                 | ForEachIter::LotSims
                 | ForEachIter::LotObjects
@@ -64,7 +69,12 @@ impl<'a> TreeLowerer<'a> {
                 ForEachIter::Range { start, end, .. } => {
                     self.is_infallible_plain_operand(start) && self.is_infallible_plain_operand(end)
                 }
-                ForEachIter::SelfParts => false,
+                // The counter's store comes first.
+                ForEachIter::SelfParts | ForEachIter::Take { .. } => false,
+                // The animation's step loop, as its `while` is.
+                ForEachIter::Anim(chain) => {
+                    self.expr_starts_with_infallible_test(&anim_step_cond(chain, binding, *span))
+                }
             },
             V2Stmt::Expr { expr, .. } => self.infallible_expr_stmt_ignores_last_result(expr),
             V2Stmt::Break { .. } | V2Stmt::Continue { .. } => {

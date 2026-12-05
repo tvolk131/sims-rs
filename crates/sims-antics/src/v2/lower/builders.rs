@@ -11,6 +11,7 @@ use super::*;
 
 mod anim;
 pub(super) use anim::ANIM_EVENT_SCRATCH;
+pub(crate) use anim::anim_step_cond;
 mod create_sound;
 mod dialog;
 mod dispatch;

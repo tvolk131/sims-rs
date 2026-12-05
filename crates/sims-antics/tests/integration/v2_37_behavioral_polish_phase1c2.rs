@@ -1,0 +1,351 @@
+//! Integration tests for v2.37 (Phase 1C-2 behavioral polish): `for event in Anim::..`
+//! with `manual_anim_loop`, the object-iterator combinators `.find` / `.any` / `.take` with
+//! `manual_any`, and void `fn`s for always-`true` private trees with `prefer_void_fn`.
+//!
+//! Every object, identifier and GUID (`0x7E37_xxxx`) here is synthetic.
+
+use sims_antics::v2::decompile::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report};
+use sims_antics::v2::fmt::{format_v2_source, is_v2_formatted};
+use sims_antics::v2::lint::{
+    ALWAYS_RETURNS_CONST, LintDiagnostic, MANUAL_ANIM_LOOP, MANUAL_ANY, PREFER_VOID_FN,
+    apply_fix_plan, lint_v2_source,
+};
+use sims_antics::v2::{PackResolverConfig, compile_v2_source};
+use sims_formats::iff::Iff;
+
+fn compile(src: &str) -> Vec<u8> {
+    compile_v2_source("v2_37.antics", src, &PackResolverConfig::default())
+        .map(|c| c.iff_bytes)
+        .unwrap_or_else(|e| panic!("expected compile ok, got: {e}\n--- source ---\n{src}"))
+}
+
+fn compile_err(src: &str) -> String {
+    match compile_v2_source("v2_37.antics", src, &PackResolverConfig::default()) {
+        Ok(_) => panic!("expected a compile error\n--- source ---\n{src}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// An object holding `items`.
+fn object(items: &str) -> String {
+    format!(
+        "object \"Synth Lantern\" {{\n    guid: 0x7E37_0001;\n    price: 10;\n    state lit: i16 = 0;\n\n{items}}}\n"
+    )
+}
+
+/// `act` (tree 4300, `-> bool`) holding `body`.
+fn act(body: &str) -> String {
+    object(&format!(
+        "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n"
+    ))
+}
+
+/// The `rule` diagnostics of `src`.
+fn findings(src: &str, rule: &str) -> Vec<LintDiagnostic> {
+    lint_v2_source(src, "v2_37.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == rule)
+        .collect()
+}
+
+/// `src` with every `rule` fix applied; the fixed text builds the bytes `src` does, and is
+/// formatted and lint clean of `rule`.
+fn fixed(src: &str, rule: &str) -> (Vec<LintDiagnostic>, String) {
+    let found = findings(src, rule);
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    assert_eq!(fixes.len(), found.len(), "{found:#?}");
+    let out = apply_fix_plan(src, &fixes).expect("apply").source;
+    assert_eq!(compile(&out), compile(src), "{out}");
+    assert!(is_v2_formatted(&out).expect("fmt"), "{out}");
+    assert!(findings(&out, rule).is_empty(), "{out}");
+    (found, out)
+}
+
+/// Lifts `src`'s object (behavioral or strict): every tree proven, the text formatted.
+fn lift(src: &str, behavioral: bool) -> String {
+    let iff = Iff::parse(compile(src)).expect("parse IFF");
+    let options = DecompileV2Options {
+        behavioral,
+        ..DecompileV2Options::default()
+    };
+    let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
+    assert!(report.compiled, "{}", report.source);
+    assert!(
+        report
+            .trees
+            .iter()
+            .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
+        "{:?}\n{}",
+        report.trees,
+        report.source
+    );
+    assert!(
+        is_v2_formatted(&report.source).expect("fmt"),
+        "{}",
+        report.source
+    );
+    report.source
+}
+
+// --- item 1: `for event in Anim::..` --------------------------------------------------------
+
+#[test]
+fn an_anim_for_loop_builds_the_step_loop() {
+    let step = act(
+        "        let mut ev: i16;\n        while !Anim::new(9).events(1).step(&mut ev) {\n            match ev {\n                0 => temp[1] = 1,\n                1 => continue,\n                _ => {}\n            }\n        }\n        true\n",
+    );
+    let for_loop = act(
+        "        for event in Anim::new(9).events(1) {\n            match event {\n                0 => temp[1] = 1,\n                1 => continue,\n                _ => {}\n            }\n        }\n        true\n",
+    );
+    assert_eq!(compile(&for_loop), compile(&step));
+    // `.play_events` still takes its closure.
+    compile(&act(
+        "        Anim::new(3).play_events(|e| {\n            temp[0] = e;\n        });\n        true\n",
+    ));
+}
+
+#[test]
+fn an_anim_for_loop_without_events_names_where_they_go() {
+    assert_eq!(
+        compile(&act(
+            "        for _ in Anim::new(4).ignore_events() {\n            temp[0] += 1;\n        }\n        true\n"
+        )),
+        compile(&act(
+            "        while !Anim::new(4).ignore_events().step() {\n            temp[0] += 1;\n        }\n        true\n"
+        )),
+    );
+    let err = compile_err(&act(
+        "        for _ in Anim::new(4) {\n            temp[0] += 1;\n        }\n        true\n",
+    ));
+    assert!(err.contains("'.ignore_events()'"), "{err}");
+    let err = compile_err(&act(
+        "        for event in Anim::new(4).events(event) {\n            temp[0] = event;\n        }\n        true\n",
+    ));
+    assert!(err.contains("name its own event 'event'"), "{err}");
+}
+
+#[test]
+fn manual_anim_loop_writes_the_for_loop_and_drops_the_let() {
+    let src = act(
+        "        let mut ev: i16;\n        while !Anim::new(9).step(&mut ev) {\n            temp[2] = ev;\n        }\n        true\n",
+    );
+    let (found, out) = fixed(&src, MANUAL_ANIM_LOOP);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        out.contains("for event in Anim::new(9) {\n            temp[2] = event;"),
+        "{out}"
+    );
+    assert!(!out.contains("let mut ev"), "{out}");
+    // `ignore_events`: the loop binds nothing.
+    let src = act(
+        "        while !Anim::new(4).ignore_events().step() {\n            temp[0] += 1;\n        }\n        true\n",
+    );
+    let (_, out) = fixed(&src, MANUAL_ANIM_LOOP);
+    assert!(
+        out.contains("for _ in Anim::new(4).ignore_events() {"),
+        "{out}"
+    );
+}
+
+#[test]
+fn manual_anim_loop_leaves_a_local_the_loop_writes_or_shares() {
+    for body in [
+        // The body writes the local.
+        "        let mut ev: i16;\n        while !Anim::new(9).step(&mut ev) {\n            ev = 4;\n            temp[1] = ev;\n        }\n        true\n",
+        // Read after the loop.
+        "        let mut ev: i16;\n        while !Anim::new(9).step(&mut ev) {\n            temp[1] = ev;\n        }\n        temp[2] = ev;\n        true\n",
+        // Two loops share it.
+        "        let mut ev: i16;\n        while !Anim::new(9).step(&mut ev) {\n            temp[1] = ev;\n        }\n        while !Anim::new(3).step(&mut ev) {\n            temp[2] = ev;\n        }\n        true\n",
+    ] {
+        let src = act(body);
+        assert!(findings(&src, MANUAL_ANIM_LOOP).is_empty(), "{src}");
+    }
+}
+
+// --- item 2: `.find` / `.any` / `.take` -----------------------------------------------------
+
+#[test]
+fn take_bounds_a_for_loop_with_a_counter() {
+    assert_eq!(
+        compile(&act(
+            "        for part in self.parts().take(3) {\n            part.attr[2] = 1;\n        }\n        true\n"
+        )),
+        compile(&act(
+            "        let mut k: i16 = 0;\n        for part in self.parts() {\n            if k >= 3 {\n                break;\n            }\n            k += 1;\n            part.attr[2] = 1;\n        }\n        true\n"
+        )),
+    );
+    let err = compile_err(&act(
+        "        for part in self.parts().take(3) {\n            part.attr[2] = 1;\n        } else {\n            temp[0] = 1;\n        }\n        true\n",
+    ));
+    assert!(err.contains("'.take(n)'"), "{err}");
+}
+
+#[test]
+fn find_binds_the_first_object_passing_its_test() {
+    let let_else = act(
+        "        let Some(part) = self.parts().find(|p| p.attr[3] == 1) else {\n            return false;\n        };\n        part.attr[4] = 2;\n        true\n",
+    );
+    compile(&let_else);
+    let if_let = act(
+        "        if let Some(o) = objects_by_guid(0x7E37_0001).find(|o| o.attr[0] > 2) {\n            o.attr[1] = 0;\n        } else {\n            temp[3] = 1;\n        }\n        true\n",
+    );
+    compile(&if_let);
+    // Anywhere else, a `.find` names the forms it has.
+    let err = compile_err(&act(
+        "        temp[0] = self.parts().find(|p| p.attr[3] == 1);\n        true\n",
+    ));
+    assert!(err.contains("'let Some(x) = ...find(..) else"), "{err}");
+}
+
+#[test]
+fn any_is_a_test_a_value_or_a_result() {
+    compile(&act(
+        "        if lot.sims().any(|s| s.attr[0] == 5) {\n            temp[1] = 1;\n        }\n        let busy = lot.objects().take(4).any(|o| o.attr[2] != 0);\n        if !busy {\n            temp[2] = 3;\n        }\n        true\n",
+    ));
+    let err = compile_err(&act(
+        "        while lot.sims().any(|s| s.attr[0] == 5) {\n            idle(1);\n        }\n        true\n",
+    ));
+    assert!(err.contains("'.any(|p| ..)' is an 'if' test"), "{err}");
+}
+
+#[test]
+fn any_as_a_result_builds_the_returning_loop() {
+    let manual = act(
+        "        for p in lot.sims() {\n            if p.age < 18 && p.room == self.room {\n                return true;\n            }\n        }\n        false\n",
+    );
+    assert_eq!(
+        compile(&act(
+            "        lot.sims().any(|p| p.age < 18 && p.room == self.room)\n"
+        )),
+        compile(&manual)
+    );
+    let negated = act(
+        "        for o in lot.objects() {\n            if o.attr[0] == 3 {\n                return false;\n            }\n        }\n        return true;\n",
+    );
+    assert_eq!(
+        compile(&act(
+            "        return !lot.objects().any(|o| o.attr[0] == 3);\n"
+        )),
+        compile(&negated)
+    );
+}
+
+#[test]
+fn manual_any_writes_the_search_as_the_result() {
+    let src = act(
+        "        temp[0] = 1;\n        for p in lot.sims() {\n            if p.age < 18 {\n                return true;\n            }\n        }\n        false\n",
+    );
+    let (found, out) = fixed(&src, MANUAL_ANY);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        out.contains("        lot.sims().any(|p| p.age < 18)\n    }"),
+        "{out}"
+    );
+    let src = act(
+        "        for o in self.parts() {\n            if o.attr[0] == 3 {\n                return false;\n            }\n        }\n        return true;\n",
+    );
+    let (_, out) = fixed(&src, MANUAL_ANY);
+    assert!(
+        out.contains("return !self.parts().any(|o| o.attr[0] == 3);"),
+        "{out}"
+    );
+}
+
+#[test]
+fn manual_any_reads_the_cursor_loop() {
+    let src = act(
+        "        stack_obj = 0;\n        while SetToNext::guid(0x7E37_0002).step(&mut stack_obj) {\n            if stack_obj.attr[1] == 4 {\n                return true;\n            }\n        }\n        false\n",
+    );
+    let (found, out) = fixed(&src, MANUAL_ANY);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        out.contains("        objects_by_guid(0x7E37_0002).any(|p| p.attr[1] == 4)\n    }"),
+        "{out}"
+    );
+    // A test that never names the cursor is left alone.
+    let src = act(
+        "        stack_obj = 0;\n        while SetToNext::guid(0x7E37_0002).step(&mut stack_obj) {\n            if temp[0] == 4 {\n                return true;\n            }\n        }\n        false\n",
+    );
+    assert!(findings(&src, MANUAL_ANY).is_empty(), "{src}");
+}
+
+#[test]
+fn manual_any_leaves_other_loops() {
+    for body in [
+        // The same value after the loop.
+        "        for p in lot.sims() {\n            if p.age < 18 {\n                return true;\n            }\n        }\n        true\n",
+        // More in the body.
+        "        for p in lot.sims() {\n            temp[0] += 1;\n            if p.age < 18 {\n                return true;\n            }\n        }\n        false\n",
+        // A range loop.
+        "        for i in 0..4 {\n            if temp[i] == 1 {\n                return true;\n            }\n        }\n        false\n",
+        // Something after the loop before the return.
+        "        for p in lot.sims() {\n            if p.age < 18 {\n                return true;\n            }\n        }\n        temp[0] = 1;\n        false\n",
+    ] {
+        let src = act(body);
+        assert!(findings(&src, MANUAL_ANY).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn combinators_format_as_written() {
+    let src = act(
+        "        let Some(part) = self.parts().find(|p| p.attr[3] == 1) else {\n            return false;\n        };\n        part.attr[4] = 2;\n        lot.sims().any(|s| s.attr[0] == 5)\n",
+    );
+    assert_eq!(format_v2_source(&src).expect("fmt"), src);
+}
+
+#[test]
+fn the_lift_writes_the_search_as_any() {
+    let src = act(
+        "        for p in lot.sims() {\n            if p.age < 18 {\n                return true;\n            }\n        }\n        false\n",
+    );
+    for behavioral in [false, true] {
+        let lifted = lift(&src, behavioral);
+        assert!(lifted.contains(".any(|p| "), "{lifted}");
+    }
+}
+
+// --- item 3: void `fn` ----------------------------------------------------------------------
+
+const HELPER: &str = "    #[bhav(id = 4301)]\n    fn tick(&mut self) -> bool {\n        if self.lit > 3 {\n            temp[0] = 1;\n            return true;\n        }\n        self.lit += 1;\n        true\n    }\n\n    #[bhav(id = 4302)]\n    fn work(&mut self) {\n        let _ = self.tick();\n        self.tick();\n        temp[1] = 2;\n    }\n";
+
+#[test]
+fn prefer_void_fn_makes_an_always_true_helper_void() {
+    let src = object(HELPER);
+    let (found, out) = fixed(&src, PREFER_VOID_FN);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(out.contains("fn tick(&mut self) {"), "{out}");
+    assert!(out.contains("            return;\n"), "{out}");
+    assert!(!out.contains("let _ ="), "{out}");
+    assert_eq!(out.matches("self.tick();").count(), 2, "{out}");
+    // One report: `always_returns_const` says nothing more where the fix stands.
+    assert!(findings(&src, ALWAYS_RETURNS_CONST).is_empty(), "{src}");
+}
+
+#[test]
+fn prefer_void_fn_leaves_entry_try_and_read_trees() {
+    for members in [
+        // Nothing in the file calls it: what runs it reads its result.
+        "    #[bhav(id = 4301)]\n    fn entry(&mut self) -> bool {\n        self.lit += 1;\n        true\n    }\n",
+        // A caller runs it as `f()?;`.
+        "    #[bhav(id = 4301)]\n    fn tick(&mut self) -> bool {\n        self.lit += 1;\n        true\n    }\n\n    #[bhav(id = 4302)]\n    fn work(&mut self) {\n        self.tick()?;\n    }\n",
+        // It can return false.
+        "    #[bhav(id = 4301)]\n    fn tick(&mut self) -> bool {\n        if self.lit > 3 {\n            return false;\n        }\n        true\n    }\n\n    #[bhav(id = 4302)]\n    fn work(&mut self) {\n        let _ = self.tick();\n    }\n",
+        // A caller reads the result.
+        "    #[bhav(id = 4301)]\n    fn tick(&mut self) -> bool {\n        self.lit += 1;\n        true\n    }\n\n    #[bhav(id = 4302)]\n    fn work(&mut self) {\n        if self.tick() {\n            temp[0] = 1;\n        }\n    }\n",
+    ] {
+        let src = object(members);
+        assert!(findings(&src, PREFER_VOID_FN).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn the_lift_writes_the_helper_void_in_both_modes() {
+    let src = object(HELPER);
+    for behavioral in [false, true] {
+        let lifted = lift(&src, behavioral);
+        assert!(!lifted.contains("-> bool"), "{lifted}");
+        assert!(!lifted.contains("let _ ="), "{lifted}");
+    }
+}

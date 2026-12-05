@@ -473,7 +473,14 @@ pub(super) fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<
                 return 0xFF;
             }
             let (iter_reads, iter_counter) = match iter {
-                ForEachIter::ObjectsByGuid(e) => (expr_temp_read_mask_env(e, env), 0u8),
+                ForEachIter::ObjectsByGuid(_) | ForEachIter::Anim(_) | ForEachIter::Take { .. } => {
+                    (
+                        iter.exprs()
+                            .into_iter()
+                            .fold(0u8, |m, e| m | expr_temp_read_mask_env(e, env)),
+                        0u8,
+                    )
+                }
                 ForEachIter::Range {
                     start, end, temp, ..
                 } => {

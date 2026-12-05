@@ -20,10 +20,30 @@ impl<'a> TreeLowerer<'a> {
             V2Stmt::Let {
                 span,
                 name,
+                ty: None | Some(V2Type::Bool),
+                init,
+                slot: None,
+            } if iter_combinator(init, "any").is_some() => {
+                let search = iter_combinator(init, "any").expect("matched above");
+                self.lower_any_let(*span, name, search)
+            }
+            V2Stmt::Let {
+                span,
+                name,
                 ty,
                 init,
                 slot,
             } => self.lower_let(*span, name, ty.as_ref(), init, *slot),
+            V2Stmt::LetSome {
+                span,
+                name,
+                ty: None,
+                init,
+                else_body,
+            } if iter_combinator(init, "find").is_some() => {
+                let search = iter_combinator(init, "find").expect("matched above");
+                self.lower_find_let_else(*span, name, search, else_body)
+            }
             V2Stmt::LetSome {
                 span,
                 name,
@@ -34,11 +54,39 @@ impl<'a> TreeLowerer<'a> {
             V2Stmt::IfLetSome {
                 span,
                 name,
+                ty: None,
+                init,
+                then_body,
+                else_body,
+            } if iter_combinator(init, "find").is_some() => {
+                let search = iter_combinator(init, "find").expect("matched above");
+                self.lower_find_if_let(*span, name, search, then_body, else_body)
+            }
+            V2Stmt::IfLetSome {
+                span,
+                name,
                 ty,
                 init,
                 then_body,
                 else_body,
             } => self.lower_if_let_some(*span, name, ty.as_ref(), init, then_body, else_body),
+            V2Stmt::If {
+                span,
+                cond,
+                then_body,
+                else_body,
+            } if any_test(cond).is_some() => {
+                let (negated, search) = any_test(cond).expect("matched above");
+                self.lower_any_if(*span, negated, search, then_body, else_body)
+            }
+            V2Stmt::Return {
+                span,
+                value: Some(value),
+                bare_error: false,
+            } if any_test(value).is_some() => {
+                let (negated, search) = any_test(value).expect("matched above");
+                self.lower_any_return(*span, negated, search)
+            }
             V2Stmt::LetUninit {
                 span,
                 name,
@@ -767,6 +815,20 @@ impl<'a> TreeLowerer<'a> {
                 else_body,
                 label,
             } => {
+                if let ForEachIter::Anim(chain) = iter {
+                    return self.lower_anim_for(*span, binding, chain, body, label.as_ref());
+                }
+                if let ForEachIter::Take { inner, count } = iter {
+                    return self.lower_take_for(
+                        *span,
+                        binding,
+                        inner,
+                        count,
+                        body,
+                        else_body.as_deref(),
+                        label.as_ref(),
+                    );
+                }
                 let jump = self.loop_label(*span, label.as_deref(), body)?;
                 let lp = air_label_prefix(jump.as_ref());
                 // Whether the cursor may rest off the entry object when the loop starts (a raw
@@ -881,7 +943,9 @@ impl<'a> TreeLowerer<'a> {
                     .get(&self.env.self_object_key)
                     .map(|s| s.lead_guid);
                 let (step, binding_ty) = match iter {
-                    ForEachIter::Range { .. } => unreachable!("handled above"),
+                    ForEachIter::Range { .. } | ForEachIter::Anim(_) | ForEachIter::Take { .. } => {
+                        unreachable!("handled above")
+                    }
                     ForEachIter::ObjectsByGuid(guid_expr) => {
                         let guid = self.resolve_guid_expr(guid_expr)?;
                         if own_lead_guid == Some(guid) {
@@ -1682,4 +1746,18 @@ impl<'a> TreeLowerer<'a> {
             }
         }
     }
+}
+
+/// `ITER.any(|p| test)` or `!ITER.any(|p| test)` as an `if` test: whether it is negated, and
+/// the search.
+fn any_test(cond: &V2Expr) -> Option<(bool, (ForEachIter, &str, &V2Expr))> {
+    if let V2Expr::Unary {
+        op: V2UnaryOp::Not,
+        inner,
+        ..
+    } = cond
+    {
+        return iter_combinator(inner, "any").map(|s| (true, s));
+    }
+    iter_combinator(cond, "any").map(|s| (false, s))
 }

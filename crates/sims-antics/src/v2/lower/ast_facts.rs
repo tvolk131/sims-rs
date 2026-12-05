@@ -59,7 +59,7 @@ pub(super) fn is_int_literal_expr(e: &V2Expr) -> bool {
 /// [`extract_builder_chain`]).
 pub(super) const LOCAL_WRITING_BUILTINS: &[&str] = &[];
 
-pub(super) fn stmts_mutate_or_borrow_ident(stmts: &[V2Stmt], target_name: &str) -> bool {
+pub(crate) fn stmts_mutate_or_borrow_ident(stmts: &[V2Stmt], target_name: &str) -> bool {
     stmts_mutate_or_borrow_ident_in(stmts, target_name, LOCAL_WRITING_BUILTINS)
 }
 
@@ -121,14 +121,10 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
             ..
         } => {
             binding == target_name
-                || match iter {
-                    ForEachIter::Range { start, end, .. } => {
-                        expr_borrows_ident_in(start, target_name, w)
-                            || expr_borrows_ident_in(end, target_name, w)
-                    }
-                    ForEachIter::ObjectsByGuid(e) => expr_borrows_ident_in(e, target_name, w),
-                    _ => false,
-                }
+                || iter
+                    .exprs()
+                    .into_iter()
+                    .any(|e| expr_borrows_ident_in(e, target_name, w))
                 || stmts_mutate_or_borrow_ident_in(body, target_name, w)
                 || else_body
                     .as_deref()
@@ -900,6 +896,22 @@ pub(super) fn stmts_may_clobber_stack_obj(
         } => {
             expr_may_clobber_stack_obj(start, env, owner_mod, allow_local_fns, sim_name, depth)
                 || expr_may_clobber_stack_obj(end, env, owner_mod, allow_local_fns, sim_name, depth)
+                || stmts_may_clobber_stack_obj(
+                    body,
+                    env,
+                    owner_mod,
+                    allow_local_fns,
+                    sim_name,
+                    depth,
+                )
+        }
+        // An animation's step loop, as its `while` is.
+        V2Stmt::ForEach {
+            iter: ForEachIter::Anim(chain),
+            body,
+            ..
+        } => {
+            expr_may_clobber_stack_obj(chain, env, owner_mod, allow_local_fns, sim_name, depth)
                 || stmts_may_clobber_stack_obj(
                     body,
                     env,

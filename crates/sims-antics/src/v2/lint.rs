@@ -58,10 +58,13 @@ mod flow;
 mod if_cleanups;
 mod layout;
 pub(crate) use layout::LAYOUT_BUDGET;
+mod anim_loop;
 mod let_init;
 mod linter;
+mod manual_any;
 mod manual_while;
 mod mut_bindings;
+mod void_fn;
 use manual_while::negate_test;
 mod match_chain;
 mod never_loop;
@@ -105,9 +108,10 @@ pub(crate) use definite_init::{check_stmts_definite_init, first_unassigned_read}
 use directives::{Directives, stale_allows, unsuppressible_note};
 use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
-    lint_v2_ast_only, lint_v2_engine_fields, lint_v2_late_gated, lint_v2_match_chains,
-    lint_v2_never_loops, lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_random_values,
-    lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings,
+    lint_v2_anim_loops, lint_v2_ast_only, lint_v2_engine_fields, lint_v2_iter_anys,
+    lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops, lint_v2_no_byte_trials,
+    lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
+    lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
 };
 pub use entry::{lint_v2_behavioral_idioms, lint_v2_paths, lint_v2_sources, pack_dir_of};
 use fields::{
@@ -289,6 +293,10 @@ pub const NEGATED_COMPARISON: &str = "negated_comparison";
 pub const MANUAL_WHILE: &str = "manual_while";
 pub const NEVER_LOOP: &str = "never_loop";
 pub const UNREAD_ANIM_EVENT: &str = "unread_anim_event";
+pub const MANUAL_ANIM_LOOP: &str = "manual_anim_loop";
+/// `for p in lot.sims() { if test { return true; } } false` instead of `lot.sims().any(|p| test)`.
+pub const MANUAL_ANY: &str = "manual_any";
+pub const PREFER_VOID_FN: &str = "prefer_void_fn";
 pub const PREFER_POSITIONAL_PARAM: &str = "prefer_positional_param";
 pub const MISSING_MUT: &str = "missing_mut";
 pub const NEEDLESS_MUT: &str = "needless_mut";
@@ -525,6 +533,18 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         PREFER_POSITIONAL_PARAM,
         "`#[param(N)] let x: T;` at a tree's top instead of its positional parameter `x: T`",
+    ),
+    warn(
+        PREFER_VOID_FN,
+        "a private `-> bool` tree that returns `true` on every exit, called only as a statement, instead of a void `fn`",
+    ),
+    warn(
+        MANUAL_ANIM_LOOP,
+        "`let ev: i16; while !Anim::..step(&mut ev) { .. }` instead of `for event in Anim::.. { .. }`",
+    ),
+    warn(
+        MANUAL_ANY,
+        "`for p in ITER { if test { return true; } } false` instead of `ITER.any(|p| test)`",
     ),
     warn(
         UNREAD_ANIM_EVENT,
@@ -971,13 +991,17 @@ fn std_engine_types() -> &'static StdEngineTypes {
 pub(crate) struct VoidHelperCandidate {
     /// Its pinned tree ID.
     pub(crate) id: u16,
+    /// Its name in its `fn` line.
+    pub(crate) at: Span,
+    /// Its name.
+    pub(crate) name: String,
     /// Its own edits (no `-> bool`; `return true;` is `return;`, or goes where it ends the
     /// body) and its calls' (`f(..)?;` and `let _ = f(..);` are `f(..);`).
     pub(crate) edits: Vec<TextEdit>,
-    /// The byte offset of each call's name, so the lift finds the calling trees.
-    pub(crate) calls: Vec<usize>,
     /// How many of the calls are `f(..)?;`: dropping a `?` changes the caller's bytes.
     pub(crate) tries: usize,
+    /// How many calls the file makes to it.
+    pub(crate) calls: usize,
 }
 
 /// The functions `std::globals` declares.
