@@ -1018,7 +1018,7 @@ impl Plan {
 }
 
 /// Whether `line` holds `word` as a whole identifier.
-fn names_word(line: &str, word: &str) -> bool {
+pub(super) fn names_word(line: &str, word: &str) -> bool {
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
     line.match_indices(word)
         .any(|(at, _)| !line[..at].ends_with(ident) && !line[at + word.len()..].starts_with(ident))

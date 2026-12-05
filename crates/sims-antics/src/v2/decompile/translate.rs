@@ -463,10 +463,9 @@ impl Translator<'_> {
                 skip_children(self);
                 return;
             }
-            Some((chain, event_local)) => match event_local {
-                Some(loc) => format!("{chain}.play_events(&mut {loc}, |event| {{"),
-                None => format!("{chain}.play_events(|event| {{"),
-            },
+            // A handler names its events by the tree's first argument word (flag 0x20 clear:
+            // `animate_loop` declines a handler whose events go to a local).
+            Some((chain, _)) => format!("for event in {chain}.event_param() {{"),
             None => match self.cond(cond) {
                 Some(c) => match label {
                     Some(l) => format!("'{l}: while {c} {{"),
@@ -493,7 +492,15 @@ impl Translator<'_> {
         self.loop_depth -= 1;
         self.flush_raw(out);
         out.indent -= 1;
-        out.line(if handler { "});" } else { "}" });
+        out.line("}".to_owned());
+        // A handler that never reads its event binds none.
+        if handler
+            && !out.lines[start + 1..]
+                .iter()
+                .any(|l| super::plan::names_word(l, "event"))
+        {
+            out.lines[start] = out.lines[start].replacen("for event in", "for _ in", 1);
+        }
         self.record(id, start, out);
     }
 

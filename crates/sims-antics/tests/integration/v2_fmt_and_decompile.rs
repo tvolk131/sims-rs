@@ -210,7 +210,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "sleep(30);",
         "loop {",
         "if self.attr_0 != 0 {",
-        "Anim::new(3).table(AnimTable::Global).play_events(|event| {",
+        "for event in Anim::new(3).table(AnimTable::Global).event_param() {",
         "temp[1] = event;",
         "if !can_afford(5) {",
         "debit_funds(5);",
