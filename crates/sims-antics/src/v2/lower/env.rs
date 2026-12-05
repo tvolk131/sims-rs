@@ -766,6 +766,7 @@ impl<'a> ObjectEnv<'a> {
             // `#[frame(args = )]`.
             frame_args: Some(positional),
             ctx: ContextSig::default(),
+            cursor_param: false,
         })
     }
 

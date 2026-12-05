@@ -1090,6 +1090,7 @@ pub(super) fn check_object(
         ret: ResolvedReturnAbi::Void,
         frame_args: None,
         ctx: u.ctx.clone(),
+        cursor_param: false,
     };
     // Each body a call of `name` runs: its signature and unit.
     let callees_of = |name: &str| -> Vec<(CallableSig, Option<usize>)> {

@@ -346,3 +346,120 @@ fn lint_fix_cursor_handles_writes_what_the_lift_writes() {
     assert!(is_v2_formatted(fixed).expect("parses"), "{fixed}");
     assert_same_bytes(fixed, &src);
 }
+
+/// A handle bound before another is put back in the cursor before its next use, even when the
+/// later handle's uses follow it (`a`, `b`, `a`'s use, `b`'s use).
+#[test]
+fn interleaved_handles_each_get_their_object() {
+    let handles = act(
+        "        let a: Object = self.id;\n        let b: Object = 7;\n        a.attr[1] = 1;\n        b.attr[2] = 2;\n        true\n",
+    );
+    let cursor = act(
+        "        stack_obj = self.id;\n        let sa = stack_obj;\n        stack_obj = 7;\n        let sb = stack_obj;\n        stack_obj = sa;\n        stack_obj.attr[1] = 1;\n        stack_obj = sb;\n        stack_obj.attr[2] = 2;\n        true\n",
+    );
+    assert_same_bytes(&handles, &cursor);
+    // A handle of an enclosing block, used in a nested one between an inner handle's
+    // binding and its use.
+    let handles = act(
+        "        let a: Object = self.id;\n        if self.glow == 1 {\n            let b: Object = 7;\n            a.attr[1] = 1;\n            b.attr[2] = 2;\n        }\n        true\n",
+    );
+    let err = compile_err(&handles);
+    assert!(err.contains("moves the cursor while it uses 'a'"), "{err}");
+}
+
+/// The local that saves the cursor never takes a name the body uses.
+#[test]
+fn a_saved_cursor_never_takes_a_name_of_the_body() {
+    let handles = act(
+        "        let o: Object = self.id;\n        stack_obj = 7;\n        let __cursor_o_0 = 9;\n        o.attr[1] = __cursor_o_0;\n        true\n",
+    );
+    let cursor = act(
+        "        stack_obj = self.id;\n        let saved = stack_obj;\n        stack_obj = 7;\n        let nine = 9;\n        stack_obj = saved;\n        stack_obj.attr[1] = nine;\n        true\n",
+    );
+    assert_same_bytes(&handles, &cursor);
+}
+
+/// A `defer` block runs as its block ends, when the cursor may hold another object.
+#[test]
+fn a_defer_block_cannot_name_a_handle() {
+    let err = compile_err(&act(
+        "        let o: Object = self.id;\n        defer {\n            o.attr[0] = 1;\n        }\n        stack_obj = 7;\n        true\n",
+    ));
+    assert!(
+        err.contains("a 'defer' block runs as its block ends"),
+        "{err}"
+    );
+}
+
+/// A raw label between a save and the use it serves could be jumped to past the save.
+#[test]
+fn a_raw_label_cannot_sit_between_a_save_and_its_restore() {
+    let err = compile_err(&act(
+        "        let o: Object = self.id;\n        raw { expr(temp[0] == 1) -> true: after, false: true; }\n        stack_obj = 7;\n        raw { after: stack_obj := 8; }\n        o.attr[0] = 2;\n        true\n",
+    ));
+    assert!(
+        err.contains("a jump to one of its labels would skip the save"),
+        "{err}"
+    );
+}
+
+/// An inline helper that binds a handle, or whose omitted parameter default steps the cursor,
+/// moves the caller's cursor.
+#[test]
+fn an_inline_helper_moving_through_a_handle_or_a_default_is_saved_around() {
+    for helper in [
+        "\n    fn hop(&mut self) {\n        let b: Object = 9;\n        b.attr[1] = 1;\n    }\n",
+        "\n    fn hop(&mut self, found: bool = SetToNext::all().step()) {\n        if found {\n            self.glow = 1;\n        }\n    }\n",
+    ] {
+        let handles = act_with(
+            "        let o: Object = self.id;\n        self.hop();\n        o.attr[0] = 2;\n        true\n",
+            helper,
+        );
+        let cursor = act_with(
+            "        stack_obj = self.id;\n        let saved = stack_obj;\n        self.hop();\n        stack_obj = saved;\n        stack_obj.attr[0] = 2;\n        true\n",
+            helper,
+        );
+        assert_same_bytes(&handles, &cursor);
+    }
+}
+
+/// A Sim tree's `self.f(sim, ..)` after the cursor moved enters `f` with the tree's own object,
+/// not the cursor a `#[stack_obj]` argument would pass; `o.f(sim, o)` enters it with `o`.
+#[test]
+fn a_sim_tree_passes_the_cursor_only_on_the_cursor() {
+    let poke = "    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim, #[stack_obj] o: Object) {\n        o.attr[1] = 1;\n    }\n";
+    let act_sim = |body: &str| {
+        object(&format!(
+            "{poke}    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) -> bool {{\n{body}    }}\n"
+        ))
+    };
+    let err = compile_err(&act_sim(
+        "        let _ = SetToNext::all().step();\n        let o: Object = 11;\n        self.poke(sim, o);\n        true\n",
+    ));
+    assert!(err.contains("is entered with its caller's cursor"), "{err}");
+    let handles = act_sim("        let o: Object = 11;\n        o.poke(sim, o);\n        true\n");
+    let cursor = object(&format!(
+        "{}    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) -> bool {{\n        stack_obj = 11;\n        stack_obj.poke(sim);\n        true\n    }}\n",
+        "    #[bhav(id = 4301)]\n    fn poke(&mut self, sim: &mut Sim) {\n        stack_obj.attr[1] = 1;\n    }\n"
+    ));
+    assert_same_bytes(&handles, &cursor);
+}
+
+/// A call must pass the `#[stack_obj]` argument.
+#[test]
+fn a_call_without_the_cursor_argument_is_refused() {
+    let err = compile_err(&act_with("        self.poke(5);\n        true\n", POKE));
+    assert!(err.contains("'poke' takes 2 argument(s)"), "{err}");
+}
+
+/// A handle may be bound in a diverging branch of a `let` initializer.
+#[test]
+fn a_handle_in_a_let_initializer_branch() {
+    let handles = act(
+        "        let x = if self.glow == 0 {\n            let o: Object = 11;\n            return o.attr[0] == 1;\n        } else {\n            0\n        };\n        self.glow = x;\n        true\n",
+    );
+    let cursor = act(
+        "        let x = if self.glow == 0 {\n            stack_obj = 11;\n            return stack_obj.attr[0] == 1;\n        } else {\n            0\n        };\n        self.glow = x;\n        true\n",
+    );
+    assert_same_bytes(&handles, &cursor);
+}

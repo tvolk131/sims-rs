@@ -830,6 +830,15 @@ impl<'a> TreeLowerer<'a> {
         if !wrap {
             return Ok(None);
         }
+        if sig.cursor_param {
+            return Err(Error::at(
+                span,
+                format!(
+                    "{} is entered with its caller's cursor ('#[stack_obj]'), and a 'self.' call after 'stack_obj' moved enters it with this tree's object instead: call it as 'stack_obj.<name>(..)' with the cursor on the object it gets",
+                    sig.display
+                ),
+            ));
+        }
         if !self.has_self_obj_local {
             return Err(Error::at(
                 span,

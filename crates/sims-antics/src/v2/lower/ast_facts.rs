@@ -1575,6 +1575,19 @@ pub(crate) fn raw_moves_cursor(code: &str) -> bool {
     super::raw::raw_air_may_clobber_stack_obj(code)
 }
 
+/// Whether a `raw { .. }` block defines a jump label (another raw block may branch to), or
+/// does not parse (for cursor handles: a save the compiler puts before it could be skipped).
+pub(crate) fn raw_defines_label(code: &str) -> bool {
+    match super::raw::parse_raw_air_stmts(code) {
+        Some(stmts) => {
+            let mut labels = BTreeSet::new();
+            super::raw::collect_raw_air_labels(&stmts, &mut labels);
+            !labels.is_empty()
+        }
+        None => true,
+    }
+}
+
 /// Whether a `SetToNext::...step(...)` builder chain steps `stack_obj`: it does when `.step()`
 /// takes no argument (implicit `stack_obj`) or takes `&mut stack_obj`.
 pub(super) fn set_to_next_builder_steps_stack_obj(chain: &BuilderChain<'_>) -> bool {

@@ -69,6 +69,60 @@ impl Parser {
         specialize::expand_block(items)
     }
 
+    /// `unsafe { expr }` ending its block (a tail value, as in Rust: `fn f(&self) -> bool {
+    /// unsafe { local[0] == 1 } }`), not an `unsafe { .. }` statement block: its braces hold
+    /// one expression (no `;` directly inside, and it does not open with a statement keyword)
+    /// and the block's `}` follows. A statement block holding only a bare expression was
+    /// refused (`expected ';'`), so no statement block parses differently.
+    fn at_unsafe_tail(&self) -> bool {
+        let opens_stmt = match &self.peek_at(2).kind {
+            TokenKind::Ident(kw) => matches!(
+                kw.as_str(),
+                "let"
+                    | "const"
+                    | "if"
+                    | "match"
+                    | "while"
+                    | "loop"
+                    | "for"
+                    | "raw"
+                    | "unsafe"
+                    | "defer"
+                    | "with"
+                    | "return"
+                    | "break"
+                    | "continue"
+                    | "panic"
+            ),
+            TokenKind::RBrace
+            | TokenKind::LBrace
+            | TokenKind::HashBracket
+            | TokenKind::Label(_)
+            | TokenKind::Eof => true,
+            _ => false,
+        };
+        if opens_stmt {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut k = 1;
+        loop {
+            match &self.peek_at(k).kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.peek_at(k + 1).kind == TokenKind::RBrace;
+                    }
+                }
+                TokenKind::Semicolon if depth == 1 => return false,
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+
     /// `const NAME = ..` or `const (A, B) = ..` inside a block.
     fn at_const_binding(&self) -> bool {
         self.is_ident("const")
@@ -223,7 +277,7 @@ impl Parser {
             match kw.as_str() {
                 "let" => return self.parse_let_stmt(span),
                 "with" => return self.parse_with_lock_stmt(span),
-                "unsafe" if self.peek_at(1).kind == TokenKind::LBrace => {
+                "unsafe" if self.peek_at(1).kind == TokenKind::LBrace && !self.at_unsafe_tail() => {
                     self.bump();
                     let body = self.parse_block()?;
                     return Ok(V2Stmt::Block {

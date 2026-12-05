@@ -64,7 +64,7 @@ mod trees;
 use self::air_text::*;
 use self::ast_facts::*;
 pub(crate) use self::ast_facts::{
-    node_moves_cursor_implicitly, pure_const_bool_lit, raw_moves_cursor,
+    node_moves_cursor_implicitly, pure_const_bool_lit, raw_defines_label, raw_moves_cursor,
     stmts_mutate_or_borrow_ident,
 };
 use self::builders::require_mut_ref;
@@ -448,6 +448,8 @@ struct CallableSig {
     /// The callee's explicit contexts: its context parameters are passed first (after its
     /// Sim) and take no frame word.
     ctx: ContextSig,
+    /// A tree entered with its caller's cursor (`#[stack_obj]`, [`TreeMemberDecl::cursor_param`]).
+    cursor_param: bool,
 }
 
 /// Private named BCON table (`bcon 4097 "LampTuning" { ... }`) resolved to operand addresses.

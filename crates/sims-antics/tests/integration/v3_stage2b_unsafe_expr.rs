@@ -160,3 +160,21 @@ fn behavioral_lift_checks_quarantined_tail_bytes() {
     assert!(lifted.contains("unsafe {"), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
+
+/// A bare `unsafe { expr }` ending a value body is its tail, as in Rust; a statement block
+/// that ends one still parses as a block.
+#[test]
+fn a_bare_unsafe_tail_is_the_value() {
+    let tail = source("unsafe { local[0] == 1 }");
+    let plain = source("local[0] == 1");
+    assert_eq!(compile_bytes(&tail), compile_bytes(&plain));
+    let formatted = format_v2_source(&tail).expect("formats");
+    assert!(
+        formatted.contains("unsafe { local[0] == 1 }"),
+        "{formatted}"
+    );
+    assert_purity_quiet(&tail);
+    let block = source("unsafe {\n    temp[1] = 2;\n}\ntrue");
+    let plain = source("temp[1] = 2;\ntrue");
+    assert_eq!(compile_bytes(&block), compile_bytes(&plain));
+}

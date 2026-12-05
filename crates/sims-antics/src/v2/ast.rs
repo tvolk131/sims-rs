@@ -395,6 +395,9 @@ pub struct TreeMemberDecl {
     /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `keep_layout`,
     /// `no_trailing_return` (see [`TreeFrame`]).
     pub frame: Option<TreeFrame>,
+    /// The tree took a `#[stack_obj]` parameter, which the compiler's cursor desugar removed:
+    /// it is entered with the object its caller's cursor holds.
+    pub cursor_param: bool,
 }
 
 /// Explicit BHAV header fields for a standalone `#[bhav] fn` (`#[frame(...)]`).

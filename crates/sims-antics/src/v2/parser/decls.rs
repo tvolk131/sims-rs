@@ -637,6 +637,7 @@ impl Parser {
             ret,
             body,
             frame,
+            cursor_param: false,
         })
     }
 
