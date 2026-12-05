@@ -119,9 +119,15 @@ const LINT_ROUNDS: usize = 4;
 
 impl Model {
     /// In behavioral mode, the final `text` without the `#[slot(N)] let` pins its trees are
-    /// proven not to need (the module doc). A pin stays where dropping it would add a gated
-    /// lint finding: a local only its pin used (`unused_decl`) keeps its pin, and a tree
-    /// with any other new finding keeps all of its pins. Strict mode keeps every pin.
+    /// proven not to need (the module doc), in two passes. First the pinned bare declarations
+    /// nothing else names (`#[slot(N)] let name: T;`, a word the strict lift keeps only for
+    /// the frame's layout) go whole, where their trees are proven as before without them.
+    /// Then the pins: one stays where dropping it would add a gated lint finding (a local
+    /// only its pin used, `unused_decl`, keeps its pin, and a tree with any other new finding
+    /// keeps all of its pins). The declarations go first: a pin above a layout word is often
+    /// redundant only while the word holds its slot (the allocator places unpinned locals
+    /// after the last pin), and dropping that pin first would leave the word needed. Strict
+    /// mode keeps every pin.
     pub(super) fn unpin_slots(
         &self,
         text: String,
@@ -131,13 +137,48 @@ impl Model {
         if !self.behavioral {
             return (text, recompiled, checks);
         }
-        let pins = let_pins(&text);
+        let (text, recompiled, checks) = self.unpin_pass(text, (recompiled, checks), cache, true);
+        if crate::v2::trial_exhausted() {
+            return (text, recompiled, checks);
+        }
+        self.unpin_pass(text, (recompiled, checks), cache, false)
+    }
+
+    /// One pass of [`Self::unpin_slots`]: the pins (`whole == false`), or the pinned bare
+    /// declarations only their pin names, each dropped whole (`whole == true`).
+    fn unpin_pass(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+        whole: bool,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        let mut pins = let_pins(&text);
+        if whole {
+            pins.retain(|p| p.whole.is_some());
+        }
         if pins.is_empty() {
             return (text, recompiled, checks);
         }
         let Some((base_by_tree, _)) = gated_findings(&text) else {
             return (text, recompiled, checks);
         };
+        if whole {
+            // Only a declaration nothing but its pin names: with every pin dropped, the lint
+            // reports it unused. (Dropping a pin removes no line.)
+            let fixes: Vec<LintFix> = pins.iter().map(|p| pin_fix(p, false)).collect();
+            let refs: Vec<&LintFix> = fixes.iter().collect();
+            let Ok(plan) = crate::v2::lint::apply_fix_plan_raw(&text, &refs) else {
+                return (text, recompiled, checks);
+            };
+            let Some((_, unused_lines)) = gated_findings(&plan.source) else {
+                return (text, recompiled, checks);
+            };
+            pins.retain(|p| unused_lines.contains(&p.line));
+            if pins.is_empty() {
+                return (text, recompiled, checks);
+            }
+        }
         let Ok(tokens) = crate::v2::lexer::tokenize(&text) else {
             return (text, recompiled, checks);
         };
@@ -149,24 +190,24 @@ impl Model {
             .filter_map(|(t, tree)| Some((offsets.of(t)?, (*tree)?)))
             .collect();
         let tree_of = |at: usize| tree_at.range(..=at).next_back().map(|(_, &t)| t);
-        // Pins left out: a local only its pin used, and every pin of a tree with another new
-        // finding. One finding can hide the next, so the lint runs until it reports no more.
+        // Edits left out: a local only its pin used (the pin pass), and every edit of a tree
+        // with another new finding. One finding can hide the next, so the lint runs until it
+        // reports no more.
         let mut keep: BTreeSet<usize> = BTreeSet::new();
-        // Bare declarations only their pin used: the whole line goes instead.
-        let mut whole: BTreeSet<usize> = BTreeSet::new();
         let mut keep_trees: BTreeSet<u16> = BTreeSet::new();
+        let kept = |i: &usize, p: &Pin, keep: &BTreeSet<usize>, keep_trees: &BTreeSet<u16>| {
+            keep.contains(i) || tree_of(p.edit.start).is_some_and(|t| keep_trees.contains(&t))
+        };
         for _ in 0..LINT_ROUNDS {
-            let dropped: Vec<(usize, &Pin)> = pins
+            let fixes: Vec<LintFix> = pins
                 .iter()
                 .enumerate()
-                .filter(|(i, p)| {
-                    !keep.contains(i) && tree_of(p.edit.start).is_none_or(|t| !keep_trees.contains(&t))
-                })
+                .filter(|(i, p)| !kept(i, p, &keep, &keep_trees))
+                .map(|(_, p)| pin_fix(p, whole))
                 .collect();
-            if dropped.is_empty() {
+            if fixes.is_empty() {
                 break;
             }
-            let fixes: Vec<LintFix> = dropped.iter().map(|&(i, p)| pin_fix(p, whole.contains(&i))).collect();
             let refs: Vec<&LintFix> = fixes.iter().collect();
             let Ok(plan) = crate::v2::lint::apply_fix_plan_raw(&text, &refs) else {
                 return (text, recompiled, checks);
@@ -175,24 +216,13 @@ impl Model {
                 return (text, recompiled, checks);
             };
             let mut moved = false;
-            // Dropping a pin removes no line, so a finding's line is the pinned `let`'s, less
-            // the whole lines dropped above it (a dropped line draws no finding of its own).
-            let gone: Vec<usize> = dropped
-                .iter()
-                .filter(|(j, _)| whole.contains(j))
-                .map(|(_, q)| q.line)
-                .collect();
-            let shifted = |line: usize| line - gone.iter().filter(|&&g| g < line).count();
-            for (i, p) in pins.iter().enumerate() {
-                if !unused_lines.contains(&shifted(p.line)) || whole.contains(&i) || keep.contains(&i) {
-                    continue;
+            // The pin pass drops no line, so a finding's line is the pinned `let`'s.
+            if !whole {
+                for (i, p) in pins.iter().enumerate() {
+                    if unused_lines.contains(&p.line) && keep.insert(i) {
+                        moved = true;
+                    }
                 }
-                if p.whole.is_some() {
-                    whole.insert(i);
-                } else {
-                    keep.insert(i);
-                }
-                moved = true;
             }
             if !moved {
                 for (tree, &n) in &by_tree {
@@ -211,10 +241,8 @@ impl Model {
         let fixes: Vec<LintFix> = pins
             .iter()
             .enumerate()
-            .filter(|(i, p)| {
-                !keep.contains(i) && tree_of(p.edit.start).is_none_or(|t| !keep_trees.contains(&t))
-            })
-            .map(|(i, p)| pin_fix(p, whole.contains(&i)))
+            .filter(|(i, p)| !kept(i, p, &keep, &keep_trees))
+            .map(|(_, p)| pin_fix(p, whole))
             .collect();
         self.behavioral_fixes_in(text, (recompiled, checks), cache, fixes, true, true)
     }

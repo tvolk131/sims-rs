@@ -168,6 +168,12 @@ impl<'a> TreeLowerer<'a> {
                         .chain(else_body)
                         .all(|s| self.cursor_stmt_ok(s, cursor))
             }
+            // An `unsafe { }` block builds what its statements build unwrapped.
+            V2Stmt::Block {
+                body,
+                is_unsafe: true,
+                ..
+            } => body.iter().all(|s| self.cursor_stmt_ok(s, cursor)),
             V2Stmt::Return { value, .. } => value
                 .as_ref()
                 .is_none_or(|v| self.cursor_expr_ok(v, cursor)),

@@ -276,7 +276,11 @@ impl FileLinter<'_> {
     }
 
     /// The edits wrapping each run of `list`'s quarantined statements (and those nested in
-    /// its other statements) in `unsafe { }`.
+    /// its other statements) in `unsafe { }`. A statement is wrapped whole when it names a
+    /// raw register itself, an `if` counting the tests of its `else if` chain (the chain is
+    /// one statement: `else unsafe { if .. }` does not parse); one that holds a tail value
+    /// (the `if c { ..; false } else { .. }` ending a body) is not, as the block would end
+    /// the value's statement, so its nested statements are searched instead.
     fn quarantine_list(&self, list: &[V2Stmt], edits: &mut Vec<TextEdit>) {
         let mut run: Option<(usize, usize)> = None;
         let close = |run: &mut Option<(usize, usize)>, edits: &mut Vec<TextEdit>| {
@@ -298,7 +302,8 @@ impl FileLinter<'_> {
                 s,
                 V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
             );
-            let range = (!is_let && quarantined_here(s))
+            let here = !is_let && self.chain_quarantined_here(s);
+            let range = (here && !self.holds_tail(s))
                 .then(|| self.stmt_text_range(s))
                 .flatten();
             match range {
@@ -308,7 +313,7 @@ impl FileLinter<'_> {
                 None => {
                     close(&mut run, edits);
                     if !is_let || !quarantined_here(s) {
-                        for b in stmt_blocks(s) {
+                        for b in self.chain_blocks(s) {
                             self.quarantine_list(b, edits);
                         }
                     }
@@ -316,6 +321,68 @@ impl FileLinter<'_> {
             }
         }
         close(&mut run, edits);
+    }
+
+    /// The `if` / `if let` that `s`'s `else` holds when it is spelled `else if ..` (one
+    /// statement with `s`, which only `s` can be wrapped around).
+    fn else_if<'s>(&self, s: &'s V2Stmt) -> Option<&'s V2Stmt> {
+        let (V2Stmt::If { else_body, .. } | V2Stmt::IfLetSome { else_body, .. }) = s else {
+            return None;
+        };
+        let [inner @ (V2Stmt::If { .. } | V2Stmt::IfLetSome { .. })] = else_body.as_slice() else {
+            return None;
+        };
+        let at = self.token_at(stmt_span(inner))?;
+        let before = self.tokens.get(at.checked_sub(1)?)?;
+        matches!(&before.kind, TokenKind::Ident(w) if w == "else").then_some(inner)
+    }
+
+    /// [`quarantined_here`] of `s` or of an `if` in its `else if` chain.
+    fn chain_quarantined_here(&self, s: &V2Stmt) -> bool {
+        quarantined_here(s) || self.else_if(s).is_some_and(|i| self.chain_quarantined_here(i))
+    }
+
+    /// The statement lists nested in `s`, those of its `else if` chain's `if`s in place of
+    /// the chain's `else` (whose one `if` is no statement of its own).
+    fn chain_blocks<'s>(&self, s: &'s V2Stmt) -> Vec<&'s [V2Stmt]> {
+        let Some(inner) = self.else_if(s) else {
+            return stmt_blocks(s);
+        };
+        let mut out = match s {
+            V2Stmt::If {
+                cond, then_body, ..
+            } => {
+                let mut out = crate::v2::specialize::closure_bodies(cond);
+                out.push(then_body.as_slice());
+                out
+            }
+            V2Stmt::IfLetSome {
+                init, then_body, ..
+            } => {
+                let mut out = crate::v2::specialize::closure_bodies(init);
+                out.push(then_body.as_slice());
+                out
+            }
+            _ => return stmt_blocks(s),
+        };
+        out.extend(self.chain_blocks(inner));
+        out
+    }
+
+    /// Whether statement `s` ends in a tail value (an expression without `;` closing one of
+    /// its blocks, or `s` itself), at any depth of its last statements.
+    fn holds_tail(&self, s: &V2Stmt) -> bool {
+        match s {
+            V2Stmt::If { .. }
+            | V2Stmt::IfLetSome { .. }
+            | V2Stmt::Match { .. }
+            | V2Stmt::Block { .. }
+            | V2Stmt::WithLock { .. } => stmt_blocks(s)
+                .into_iter()
+                .any(|b| b.last().is_some_and(|l| self.holds_tail(l))),
+            V2Stmt::Expr { .. } | V2Stmt::Return { .. } => self.stmt_text_range(s).is_none(),
+            _ => false,
+        }
     }
 
     /// The source range of statement `s` from its first token (an attribute before it

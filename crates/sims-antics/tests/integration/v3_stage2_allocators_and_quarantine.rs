@@ -268,3 +268,47 @@ fn a_raw_primitive_the_operand_table_does_not_model_reaches_every_context() {
     let err = compile_err(&act_with_lot("op 255(0, 0, 0, 0, 0, 0, 0, 0);"));
     assert!(err.contains("World") || err.contains("Neighborhood"), "{err}");
 }
+
+#[test]
+fn an_unsafe_block_keeps_a_cursor_loop_on_the_stack_object() {
+    // `for o in lot.objects()` runs on `stack_obj` itself only when its body is on the
+    // cursor whitelist; an `unsafe { }` block there must not knock it off.
+    let count = |init: &str, step: &str| {
+        object(&format!(
+            "    #[bhav(id = 4300)]\n    fn count(&self, lot: &Lot) -> bool {{\n{init}        for o in lot.objects() {{\n            if o.clean_score > 3 {{\n{step}            }}\n        }}\n        true\n    }}\n"
+        ))
+    };
+    let bare = count("        temp[0] = 0;\n", "                temp[0] += 1;\n");
+    let quarantined = count(
+        "        unsafe {\n            temp[0] = 0;\n        }\n",
+        "                unsafe {\n                    temp[0] += 1;\n                }\n",
+    );
+    assert_eq!(compile_bytes(&quarantined), compile_bytes(&bare));
+    let lifted = lift_source(&bare, true);
+    assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
+    assert_eq!(lifted.matches("unsafe {").count(), 2, "{lifted}");
+}
+
+#[test]
+fn quarantine_wraps_an_else_if_chain_whole() {
+    // `else unsafe { if .. }` does not parse: a test in the chain quarantines the whole `if`.
+    let src = act(
+        "        if self.heat > 1 {\n            self.heat = 2;\n        } else if temp[0] == 3 {\n            self.heat = 4;\n        }\n        true\n",
+    );
+    let lifted = lift_source(&src, true);
+    assert!(lifted.contains("unsafe {\n            if self.attr_0 > 1 {"), "{lifted}");
+    assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
+    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+}
+
+#[test]
+fn quarantine_leaves_a_tail_if_and_wraps_inside_it() {
+    // The `if` ending the body holds its value; its branches' statements are wrapped instead.
+    let src = act(
+        "        if temp[0] == 0 {\n            temp[1] = 2;\n            false\n        } else {\n            self.heat = temp[0];\n            true\n        }\n",
+    );
+    let lifted = lift_source(&src, true);
+    assert!(lifted.contains("unsafe {\n                temp[1] = 2;\n            }"), "{lifted}");
+    assert!(lifted.contains("unsafe {\n                self.attr_0 = temp[0];\n            }"), "{lifted}");
+    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+}
