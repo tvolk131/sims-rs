@@ -26,7 +26,7 @@ pub(crate) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
 }
 
 /// The statement lists nested in a statement.
-pub(super) fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
+pub(crate) fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
     match s {
         V2Stmt::IfLetSome {
             init,
@@ -93,6 +93,7 @@ pub(super) fn subexprs(e: &V2Expr) -> Vec<&V2Expr> {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => vec![inner],
         V2Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
         V2Expr::Call { callee, args, .. } => std::iter::once(callee.as_ref())
@@ -116,14 +117,14 @@ pub(super) fn subexprs(e: &V2Expr) -> Vec<&V2Expr> {
     }
 }
 
-pub(super) fn walk_expr<'a>(e: &'a V2Expr, f: &mut dyn FnMut(&'a V2Expr)) {
+pub(crate) fn walk_expr<'a>(e: &'a V2Expr, f: &mut dyn FnMut(&'a V2Expr)) {
     f(e);
     for c in subexprs(e) {
         walk_expr(c, f);
     }
 }
 
-pub(super) fn walk_stmts<'a>(list: &'a [V2Stmt], f: &mut dyn FnMut(&'a V2Stmt)) {
+pub(crate) fn walk_stmts<'a>(list: &'a [V2Stmt], f: &mut dyn FnMut(&'a V2Stmt)) {
     for s in list {
         f(s);
         for b in stmt_blocks(s) {
@@ -227,6 +228,7 @@ pub(crate) fn print_expr(e: &V2Expr) -> Option<String> {
         }
         V2Expr::Field { base, field, .. } => format!("{}.{field}", child(base)?),
         V2Expr::Index { base, index, .. } => format!("{}[{}]", child(base)?, print_expr(index)?),
+        V2Expr::Unsafe { inner, .. } => format!("unsafe {{ {} }}", print_expr(inner)?),
         V2Expr::Deref { inner, .. } => format!("*{}", child(inner)?),
         V2Expr::MutRef { inner, .. } => format!("&mut {}", child(inner)?),
         V2Expr::Unary { op, inner, .. } => {

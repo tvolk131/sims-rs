@@ -83,7 +83,7 @@ use promotion::{
     expr_temp_read_mask_stmt, stmt_blocks_temp_promo, temp_token_ranges_in_span,
     trailing_temp_prefix_with_stack_obj,
 };
-pub(super) use value_returns::value_return_groups_with_cache;
+pub(super) use value_returns::{tuple_return_groups_with_cache, value_return_groups_with_cache};
 
 /// A single byte-range source replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,7 +194,7 @@ struct LiveCtx {
     exit_live: u8,
     /// When the tree has `#[ret(temp = k)]` (value return in `temp[k]`), `return Some(e)` /
     /// `return e` overwrites `temp[k]` before returning.
-    ret_temp: Option<u8>,
+    return_temps: u8,
     break_live: u8,
     cont_live: u8,
     loop_depth: u8,

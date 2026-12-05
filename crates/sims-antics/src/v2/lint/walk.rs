@@ -96,11 +96,11 @@ impl FileLinter<'_> {
         };
         walk_stmts(body, &mut |s| {
             match s {
-                V2Stmt::Let { name, .. }
-                | V2Stmt::LetSome { name, .. }
-                | V2Stmt::IfLetSome { name, .. }
-                | V2Stmt::LetUninit { name, .. } => {
-                    lets.insert(name.clone());
+                V2Stmt::Let { .. }
+                | V2Stmt::LetSome { .. }
+                | V2Stmt::IfLetSome { .. }
+                | V2Stmt::LetUninit { .. } => {
+                    lets.extend(s.binding_names().cloned());
                 }
                 // A `raw` dialog, Set Action String or bare opcode shows strings this
                 // linter does not follow.
@@ -441,13 +441,14 @@ impl FileLinter<'_> {
                 }
                 // `if let Some(v) = f()` binds `v` in its `then` block alone.
                 V2Stmt::IfLetSome {
-                    name,
                     then_body,
                     else_body,
                     ..
                 } => {
                     let before = self.scope();
-                    self.bind_name(name, false);
+                    for name in s.binding_names() {
+                        self.bind_name(name, false);
+                    }
                     self.lint_list(then_body, false, after);
                     self.restore_scope(before);
                     let is_elif = matches!(
@@ -529,7 +530,10 @@ impl FileLinter<'_> {
                     }
                     for b in stmt_blocks(other) {
                         if !tests.iter().any(|t| std::ptr::eq(*t, b)) {
+                            let quiet = self.unsafe_exprs_enclosing_block(other, b);
+                            self.in_unsafe += quiet;
                             self.lint_list(b, false, after || looped);
+                            self.in_unsafe -= quiet;
                         }
                     }
                     self.restore_scope(before);
@@ -538,11 +542,13 @@ impl FileLinter<'_> {
                     self.in_cancel_loop -= usize::from(cancel_loop);
                 }
             }
-            if let V2Stmt::Let { name, .. }
-            | V2Stmt::LetSome { name, .. }
-            | V2Stmt::LetUninit { name, .. } = s
-            {
-                self.bind_name(name, false);
+            if matches!(
+                s,
+                V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
+            ) {
+                for name in s.binding_names() {
+                    self.bind_name(name, false);
+                }
             }
         }
         self.restore_scope(outer);
@@ -648,11 +654,7 @@ impl FileLinter<'_> {
     fn lint_expr(&mut self, e: &V2Expr) {
         let mut found: Vec<&V2Expr> = Vec::new();
         walk_expr(e, &mut |x| found.push(x));
-        let mut parents: BTreeMap<usize, &V2Expr> = BTreeMap::new();
-        for &x in &found {
-            for c in subexprs(x) {
-                parents.insert(addr(c), x);
-            }
+        for x in found {
             match x {
                 V2Expr::MutRef { inner, .. } => {
                     self.written.insert(addr(inner));
@@ -669,64 +671,74 @@ impl FileLinter<'_> {
                 _ => {}
             }
         }
-        for x in found {
-            let parent = parents.get(&addr(x)).copied();
-            self.untyped_engine_field(x, parent);
-            self.object_tree_me_field(x, parent);
-            self.prefer_prelude_shorthand(x);
-            self.prefer_std_predicate(x, parent);
-            self.prefer_std_rel(x);
-            self.purity_access(x, parent);
-            match x {
-                V2Expr::Binary {
-                    lhs,
-                    op: V2BinOp::FlagTest,
-                    rhs,
-                    ..
-                } => {
-                    self.flag_constant(lhs, rhs);
-                    self.flag_method(lhs, rhs, "has_bit", "contains");
-                }
-                V2Expr::Binary {
-                    lhs,
-                    op: V2BinOp::Eq | V2BinOp::Ne,
-                    rhs,
-                    ..
-                } => {
-                    self.interface_mode_constant(lhs, rhs);
-                    self.route_side_constant(lhs, rhs);
-                }
-                V2Expr::Call { .. } | V2Expr::MethodCall { .. } => {
-                    self.call_constants(x);
-                    self.builder_constants(x);
-                }
-                V2Expr::Int(span, v) if *v > 0xFFFF => {
-                    let text = self.text_at(*span);
-                    if text.starts_with("0x") || text.starts_with("0X") {
-                        self.emit(
-                            MAGIC_GUID_LITERAL,
-                            *span,
-                            format!("inline GUID literal `{}`", hex_guid(*v)),
-                            Some(format!(
-                                "name it: `const SOME_OBJECT = {};` and use the name here",
-                                hex_guid(*v)
-                            )),
-                            None,
-                            None,
-                        );
-                    }
-                }
-                V2Expr::Match { arms, .. } => {
-                    let pats: Vec<&MatchPattern> = arms.iter().map(|a| &a.pattern).collect();
-                    self.enum_wildcard(&pats);
-                }
-                V2Expr::If { else_value, .. } => {
-                    if let V2Expr::If { span, .. } = else_value.as_ref() {
-                        self.collapsible_else_if(*span);
-                    }
-                }
-                _ => {}
-            }
+        self.lint_expr_node(e, None);
+    }
+
+    fn lint_expr_node(&mut self, x: &V2Expr, parent: Option<&V2Expr>) {
+        let unsafe_expr = matches!(x, V2Expr::Unsafe { .. });
+        if let V2Expr::Unsafe { span, inner } = x {
+            self.unused_unsafe_expr(*span, inner, parent);
         }
+        self.untyped_engine_field(x, parent);
+        self.object_tree_me_field(x, parent);
+        self.prefer_prelude_shorthand(x);
+        self.prefer_std_predicate(x, parent);
+        self.prefer_std_rel(x);
+        self.purity_access(x, parent);
+        match x {
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::FlagTest,
+                rhs,
+                ..
+            } => {
+                self.flag_constant(lhs, rhs);
+                self.flag_method(lhs, rhs, "has_bit", "contains");
+            }
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::Eq | V2BinOp::Ne,
+                rhs,
+                ..
+            } => {
+                self.interface_mode_constant(lhs, rhs);
+                self.route_side_constant(lhs, rhs);
+            }
+            V2Expr::Call { .. } | V2Expr::MethodCall { .. } => {
+                self.call_constants(x);
+                self.builder_constants(x);
+            }
+            V2Expr::Int(span, v) if *v > 0xFFFF => {
+                let text = self.text_at(*span);
+                if text.starts_with("0x") || text.starts_with("0X") {
+                    self.emit(
+                        MAGIC_GUID_LITERAL,
+                        *span,
+                        format!("inline GUID literal `{}`", hex_guid(*v)),
+                        Some(format!(
+                            "name it: `const SOME_OBJECT = {};` and use the name here",
+                            hex_guid(*v)
+                        )),
+                        None,
+                        None,
+                    );
+                }
+            }
+            V2Expr::Match { arms, .. } => {
+                let pats: Vec<&MatchPattern> = arms.iter().map(|a| &a.pattern).collect();
+                self.enum_wildcard(&pats);
+            }
+            V2Expr::If { else_value, .. } => {
+                if let V2Expr::If { span, .. } = else_value.as_ref() {
+                    self.collapsible_else_if(*span);
+                }
+            }
+            _ => {}
+        }
+        self.in_unsafe += usize::from(unsafe_expr);
+        for child in subexprs(x) {
+            self.lint_expr_node(child, Some(x));
+        }
+        self.in_unsafe -= usize::from(unsafe_expr);
     }
 }

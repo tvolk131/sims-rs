@@ -555,17 +555,10 @@ fn collect_param_lets(list: &[V2Stmt], out: &mut Vec<(String, i64)>) {
 }
 
 fn collect_let_names(list: &[V2Stmt], out: &mut BTreeSet<String>) {
-    for_each_stmt(list, &mut |s| match s {
-        V2Stmt::Let { name, .. }
-        | V2Stmt::LetSome { name, .. }
-        | V2Stmt::IfLetSome { name, .. }
-        | V2Stmt::LetUninit {
-            name, param: None, ..
+    for_each_stmt(list, &mut |s| {
+        if !matches!(s, V2Stmt::LetUninit { param: Some(_), .. }) {
+            out.extend(s.binding_names().cloned());
         }
-        | V2Stmt::ForEach { binding: name, .. } => {
-            out.insert(name.clone());
-        }
-        _ => {}
     });
 }
 

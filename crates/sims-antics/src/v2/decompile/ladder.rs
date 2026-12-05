@@ -452,6 +452,11 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Each run of cursor reads written with a handle (behavioral only).
+    let text = model.cursor_handles(text, &recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Each run of statements naming a raw register, inside `unsafe { }` (behavioral only).
     let text = model.quarantine_registers(text, &recompiled);
     if crate::v2::trial_exhausted() {

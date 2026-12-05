@@ -104,8 +104,10 @@ impl Parser {
                 ty,
                 init,
                 slot: _,
+                tuple: None,
             } => Ok(V2Stmt::Let {
                 span,
+                tuple: None,
                 name,
                 ty,
                 init,
@@ -368,7 +370,7 @@ impl Parser {
 
     pub(super) fn parse_while_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'while'
-        let cond = self.parse_expr()?;
+        let cond = self.parse_expr_before_block()?;
         let cancel_on_abort = self.eat_ident("cancel_on_abort");
         let body = self.parse_block()?;
         Ok(V2Stmt::While {
@@ -833,7 +835,7 @@ impl Parser {
             ));
         }
         let end_pos = self.pos;
-        let end = match self.parse_expr() {
+        let end = match self.parse_expr_before_block() {
             Ok(e) => e,
             Err(e) => {
                 if let Some((method, span)) = self.find_unsupported_iter_method_ahead(end_pos) {

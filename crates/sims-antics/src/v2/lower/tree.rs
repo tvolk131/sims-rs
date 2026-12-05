@@ -41,6 +41,7 @@ impl<'a> TreeLowerer<'a> {
             sets_stack_obj: false,
             used_saved_stack_obj: false,
             value_return: None,
+            tuple_return: None,
             return_mode: TreeReturnMode::Flexible,
             em: mir::Emitter::new(1),
             raw_blocks: 0,
@@ -1224,24 +1225,10 @@ impl<'a> TreeLowerer<'a> {
 
     /// Records a statement that declares a local (see `seen_decls`).
     pub(super) fn note_decl(&mut self, stmt: &V2Stmt) {
-        let (span, name) = match stmt {
-            V2Stmt::Let { span, name, .. }
-            | V2Stmt::LetUninit { span, name, .. }
-            | V2Stmt::LetSome { span, name, .. }
-            | V2Stmt::IfLetSome { span, name, .. }
-            | V2Stmt::ForEach {
-                span,
-                binding: name,
-                ..
-            } => (*span, name.as_str()),
-            _ => return,
-        };
-        // `let _ = ..` declares only when it falls back to a hidden local
-        // (`lower_hidden_discard`).
-        if matches!(stmt, V2Stmt::Let { .. }) && name == "_" {
-            return;
+        // The declaration site is shared by all names in a tuple pattern.
+        if let Some(name) = stmt.binding_names().next() {
+            self.note_decl_named(crate::v2::specialize::stmt_span(stmt), name);
         }
-        self.note_decl_named(span, name);
     }
 
     /// Records a declaration at `span` (see [`Self::note_decl`]).

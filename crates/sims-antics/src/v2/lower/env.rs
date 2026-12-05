@@ -359,6 +359,64 @@ impl<'a> ObjectEnv<'a> {
             .map(|(m, decl)| (m.clone(), false, decl))
     }
 
+    /// Extern blocks from every lexical scope used by this object.
+    fn extern_mods(&self) -> impl Iterator<Item = (&str, bool, &ExternModDecl)> {
+        let scoped = self
+            .resolved
+            .module_scopes
+            .values()
+            .flat_map(|s| s.extern_mods.values())
+            .map(|(m, decl)| (m.as_str(), false, decl));
+        let local = self
+            .local_extern_mods
+            .values()
+            .map(|(m, decl)| (m.as_str(), true, decl));
+        scoped.chain(local)
+    }
+
+    pub(super) fn has_typed_externs(&self) -> bool {
+        self.extern_mods()
+            .any(|(_, _, decl)| decl.fns.iter().any(|f| !f.ctx.contexts.is_empty()))
+    }
+
+    /// Resolves a qualified call through the extern module visible at the call site.
+    pub(super) fn extern_callable_sig(
+        &self,
+        owner_module: &str,
+        allow_local: bool,
+        module: &str,
+        name: &str,
+        span: Span,
+    ) -> Result<Option<CallableSig>> {
+        let Some((decl_mod, is_local, decl)) =
+            self.lookup_extern_mod(owner_module, module, allow_local)
+        else {
+            return Ok(None);
+        };
+        let f = decl.fns.iter().find(|f| f.name == name).ok_or_else(|| {
+            Error::at(
+                span,
+                format!("extern mod '{}' has no fn '{name}'", decl.name),
+            )
+        })?;
+        self.check_extern_library(decl, span)?;
+        let sig = self.resolve_callable_sig(
+            format!("{module}::{name}"),
+            f.id,
+            CallContext::Extern,
+            &f.params,
+            &f.ret,
+            &decl_mod,
+            is_local,
+            f.span,
+        )?;
+        Ok(Some(CallableSig {
+            frame_args: f.frame_args(),
+            ctx: f.ctx.clone(),
+            ..sig
+        }))
+    }
+
     /// Whether tree `id`'s frame holds at most four arguments, by every declaration of it the
     /// object can see from anywhere: a sibling tree's frame, an `extern` fn's
     /// `#[frame(args = N)]` or else its positional parameters, in any module or in the object
@@ -412,7 +470,7 @@ impl<'a> ObjectEnv<'a> {
     /// [`Self::frame_is_narrow`]), each with its module, whether that is the object and its
     /// block's name, and whether they settle it: `false` for a semi-global ID with no link, or
     /// whose library declares nothing for it.
-    fn extern_declarations(
+    pub(super) fn extern_declarations(
         &self,
         id: u16,
     ) -> (Vec<(&str, bool, &str, &crate::v2::ast::ExternFnDecl)>, bool) {
@@ -421,19 +479,9 @@ impl<'a> ObjectEnv<'a> {
         } else {
             (None, true)
         };
-        let scoped = self
-            .resolved
-            .module_scopes
-            .values()
-            .flat_map(|s| s.extern_mods.values())
-            .map(|(m, decl)| (m, false, decl));
-        let local = self
-            .local_extern_mods
-            .values()
-            .map(|(m, decl)| (m, true, decl));
         let mut out = Vec::new();
         let mut library_declares = false;
-        for (module, is_local, decl) in scoped.chain(local) {
+        for (module, is_local, decl) in self.extern_mods() {
             match (&decl.library, &link) {
                 (Some(_), None) => continue,
                 (Some(lib), Some(link)) if !lib.eq_ignore_ascii_case(link) => continue,
@@ -444,7 +492,7 @@ impl<'a> ObjectEnv<'a> {
                 decl.fns
                     .iter()
                     .filter(|f| f.id == id)
-                    .map(|f| (module.as_str(), is_local, decl.name.as_str(), f)),
+                    .map(|f| (module, is_local, decl.name.as_str(), f)),
             );
         }
         (out, linked && (link.is_none() || library_declares))
@@ -677,6 +725,12 @@ impl<'a> ObjectEnv<'a> {
             }
         }
         let ret = match ret {
+            ReturnAbi::OptionTuple { fields } => ResolvedReturnAbi::OptionTuple {
+                fields: fields
+                    .iter()
+                    .map(|(ty, temp)| Ok((resolve(ty, span, "return value")?, *temp)))
+                    .collect::<Result<_>>()?,
+            },
             ReturnAbi::Void => ResolvedReturnAbi::Void,
             ReturnAbi::Bool => ResolvedReturnAbi::Bool,
             ReturnAbi::Result => ResolvedReturnAbi::Result,
@@ -712,6 +766,7 @@ impl<'a> ObjectEnv<'a> {
             // `#[frame(args = )]`.
             frame_args: Some(positional),
             ctx: ContextSig::default(),
+            cursor_param: false,
         })
     }
 

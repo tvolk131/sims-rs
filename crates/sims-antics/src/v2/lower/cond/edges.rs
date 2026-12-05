@@ -18,6 +18,7 @@ impl<'a> TreeLowerer<'a> {
         exits: [bool; 2],
         edge: &mut dyn FnMut(&mut Self, bool) -> Result<()>,
     ) -> Result<()> {
+        let expr = expr.without_unsafe();
         let value = match self.try_eval_const_bool(expr) {
             Some(value) => Some(value),
             None => match self.try_fold_literal_cond(expr) {

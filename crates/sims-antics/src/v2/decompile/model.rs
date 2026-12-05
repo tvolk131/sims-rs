@@ -260,6 +260,7 @@ pub(super) struct Model {
     /// Where the original's object definitions register each tree as a callback.
     pub(super) original_callbacks: Option<Callbacks>,
     pub(super) library_arities: BTreeMap<u16, usize>,
+    pub(super) library_contexts: BTreeMap<u16, ContextSig>,
     /// Trees are checked under the behavioral relation ([`DecompileV2Options::behavioral`]).
     pub(super) behavioral: bool,
     /// Per-tree conservative `live_out_temps` masks from the original IFF (behavioral only).
@@ -870,6 +871,11 @@ impl Model {
             live_out_temps,
             callee_temp_effects,
             library_temp_effects,
+            library_contexts: if behavioral {
+                options.library_contexts.clone()
+            } else {
+                BTreeMap::new()
+            },
             library_argless,
             library_private_callers: options.library_private_callers.clone(),
             main_trees,

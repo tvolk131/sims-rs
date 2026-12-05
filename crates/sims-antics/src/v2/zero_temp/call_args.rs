@@ -172,6 +172,8 @@ pub(super) fn param_temp_slots(slots: &[AbiParamSlot]) -> Vec<u8> {
                 pos += 1;
             }
             AbiParamSlot::Temp(k) => out.push(k),
+            // No word: the callee is entered with the caller's cursor.
+            AbiParamSlot::StackObj => {}
         }
     }
     out

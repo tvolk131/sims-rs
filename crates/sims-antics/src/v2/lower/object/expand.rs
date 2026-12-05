@@ -1365,6 +1365,7 @@ pub(super) fn lower_object_with(
                     },
                     frame_args: Some(args),
                     ctx: ContextSig::default(),
+                    cursor_param: false,
                 })
             };
             env.lifecycle_trees.insert(name, entry);

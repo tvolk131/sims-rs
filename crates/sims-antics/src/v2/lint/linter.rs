@@ -425,6 +425,9 @@ impl FileLinter<'_> {
             if self.quarantine {
                 self.quarantine_raw_registers(members);
             }
+            if self.cursor_handles {
+                self.cursor_handles(members);
+            }
         }
         for m in members {
             match m {

@@ -8,6 +8,13 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
+        // A `#[stack_obj]` parameter changes its callers' arguments: a trial that adds or drops
+        // one (or changes a signature or extern block holding one, below) is built in full.
+        if trial_text.matches("#[stack_obj]").count()
+            != self.base_text.matches("#[stack_obj]").count()
+        {
+            return IncrementalOutcome::Fallback;
+        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };
@@ -52,6 +59,11 @@ impl IncrementalV2Base {
                     };
                     dirty_trees.insert(tree_idx);
                     if &trial_m.slice[..sig_end] != self.trees[tree_idx].sig_slice.as_str() {
+                        if trial_m.slice[..sig_end].contains("#[stack_obj]")
+                            || self.trees[tree_idx].sig_slice.contains("#[stack_obj]")
+                        {
+                            return IncrementalOutcome::Fallback;
+                        }
                         let parsed = match parse_v2_object_members_at(
                             trial_m.slice,
                             trial_m.start_line,
@@ -85,6 +97,11 @@ impl IncrementalV2Base {
                     }
                 }
                 (SplitMemberKind::ExternMod, SplitMemberKind::ExternMod) => {
+                    if trial_m.slice.contains("#[stack_obj]")
+                        || base_m.slice.contains("#[stack_obj]")
+                    {
+                        return IncrementalOutcome::Fallback;
+                    }
                     let parsed = match parse_v2_object_members_at(
                         trial_m.slice,
                         trial_m.start_line,
@@ -313,6 +330,17 @@ impl IncrementalV2Base {
             if decl.pinned_id != Some(base_t.id) {
                 return IncrementalOutcome::Fallback;
             }
+            // Cursor handles read as the cursor (`crate::v2::cursor`), as in the full build.
+            let mut one = [ObjectMember::Tree(decl)];
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &self.cursor_params) {
+                return IncrementalOutcome::V2Err {
+                    line: e.span.map(|s| s.line),
+                    message: e.message,
+                };
+            }
+            let [ObjectMember::Tree(decl)] = one else {
+                unreachable!("one tree member");
+            };
             let owned = OwnedTree {
                 owner_module: base_t.owner_module.clone(),
                 decl,
@@ -392,14 +420,9 @@ impl IncrementalV2Base {
             dirty_compiled.insert(tree_idx, (bhav, encoded_bhav, facts));
         }
 
-        // 4b. The capability check reads the whole object: a file that declares contexts reruns
-        // it over the base's units with the dirty trees swapped in (only standalone trees and
-        // `extern mod`s reach here; any other member change falls back). A refusal falls back
-        // too: a clean unit's span is the base's, which an edit above it may have moved, so the
-        // full build reports the line.
-        if crate::v2::lower::capabilities::declares_contexts(trial_text)
-            && self.check_contexts(&env, &dirty_owned).is_err()
-        {
+        // 4b. Check the object-wide context contracts. On refusal the full build
+        // reports the line, since an edit may have moved a clean unit's source span.
+        if self.check_contexts(&env, &dirty_owned).is_err() {
             return IncrementalOutcome::Fallback;
         }
 
@@ -566,6 +589,7 @@ pub(super) fn extern_mod_equal(a: &ExternModDecl, b: &ExternModDecl) -> bool {
             && abi_params_equal(&x.params, &y.params)
             && x.ret == y.ret
             && x.frame == y.frame
+            && x.ctx.same_requirements(&y.ctx)
     })
 }
 
@@ -586,6 +610,7 @@ pub(super) fn collect_changed_extern_fn_names(
                 && abi_params_equal(&of.params, &f.params)
                 && of.ret == f.ret
                 && of.frame == f.frame
+                && of.ctx.same_requirements(&f.ctx)
         });
         if !unchanged {
             out.insert(f.name.clone());
@@ -628,11 +653,30 @@ impl IncrementalV2Base {
         dirty: &BTreeMap<String, OwnedTree>,
     ) -> Result<()> {
         let units = &self.captured.units;
-        let trees: Vec<OwnedTree> = units
+        let trees = units
             .trees
             .iter()
-            .map(|t| dirty.get(&t.decl.ident).unwrap_or(t).clone())
-            .collect();
+            .map(|t| dirty.get(&t.decl.ident).unwrap_or(t));
+        let explicit =
+            |ctx: &ContextSig| !ctx.contexts.is_empty() || ctx.sim_access != SimAccess::Value;
+        let handler = |run: &ContextSig, guard: Option<&GuardDecl>| {
+            explicit(run) || guard.is_some_and(|g| explicit(&g.ctx))
+        };
+        // A typed extern contributes needs but has no body of its own to check.
+        if !trees.clone().any(|t| explicit(&t.decl.ctx))
+            && !units.hooks.iter().any(|(_, b)| explicit(&b.ctx))
+            && !units
+                .interactions
+                .iter()
+                .any(|i| handler(&i.decl.run_ctx, i.decl.guard.as_ref()))
+            && !units
+                .functionals
+                .iter()
+                .any(|f| handler(&f.decl.run_ctx, f.decl.guard.as_ref()))
+        {
+            return Ok(());
+        }
+        let trees: Vec<OwnedTree> = trees.cloned().collect();
         let hooks: Vec<(&'static str, &OwnedStmtBlock)> =
             units.hooks.iter().map(|(name, b)| (*name, b)).collect();
         super::capabilities::check_object(

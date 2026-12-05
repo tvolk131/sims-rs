@@ -229,6 +229,7 @@ pub(super) fn same_abi(a: &ExternFnDecl, b: &ExternFnDecl) -> bool {
     a.id == b.id
         && a.frame_args() == b.frame_args()
         && a.ret == b.ret
+        && a.ctx.same_requirements(&b.ctx)
         && a.params.len() == b.params.len()
         && a.params
             .iter()

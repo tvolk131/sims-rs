@@ -348,7 +348,7 @@ fn is_simple_logic_leaf(e: &V2Expr) -> bool {
         {
             false
         }
-        V2Expr::Unary { inner, .. } => is_simple_logic_leaf(inner),
+        V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => is_simple_logic_leaf(inner),
         V2Expr::Binary { lhs, rhs, .. } => is_simple_logic_leaf(lhs) && is_simple_logic_leaf(rhs),
         _ => true,
     }

@@ -93,16 +93,16 @@ fn check_value(binding: &ConstBinding) -> Result<()> {
 /// against writes in the region), an enum path, or a field of a capitalized name (a tuning
 /// table, `Tuning.name`).
 fn is_const_operand(e: &V2Expr) -> bool {
-    match e {
+    match e.without_unsafe() {
         V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Str(..) | V2Expr::Ident(..) => true,
         V2Expr::Path(..) => true,
         V2Expr::Unary {
             op: V2UnaryOp::Neg,
             inner,
             ..
-        } => matches!(inner.as_ref(), V2Expr::Int(..)),
+        } => matches!(inner.without_unsafe(), V2Expr::Int(..)),
         V2Expr::Field { base, .. } => {
-            matches!(base.as_ref(), V2Expr::Ident(_, n) if n.starts_with(|c: char| c.is_ascii_uppercase()))
+            matches!(base.without_unsafe(), V2Expr::Ident(_, n) if n.starts_with(|c: char| c.is_ascii_uppercase()))
         }
         _ => false,
     }
@@ -111,8 +111,8 @@ fn is_const_operand(e: &V2Expr) -> bool {
 /// The name a block `const`'s value reads (a bare name, or the table of `Table.entry`), with
 /// its span.
 pub(crate) fn yielded_idents_at(binding: &ConstBinding) -> Vec<(Span, String)> {
-    let root = match &binding.value {
-        V2Expr::Field { base, .. } => base.as_ref(),
+    let root = match binding.value.without_unsafe() {
+        V2Expr::Field { base, .. } => base.without_unsafe(),
         other => other,
     };
     match root {
@@ -134,8 +134,11 @@ fn region_end(rest: &[V2Stmt], names: &[String]) -> usize {
         let new_end = last.max(end);
         let mut declared = Vec::new();
         for s in &rest[..new_end] {
-            if let Some(n) = declared_name(s) {
-                declared.push(n.to_owned());
+            if matches!(
+                s,
+                V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
+            ) {
+                declared.extend(s.binding_names().cloned());
             }
         }
         let grew = new_end != end || declared.iter().any(|d| !watched.contains(d));
@@ -148,15 +151,6 @@ fn region_end(rest: &[V2Stmt], names: &[String]) -> usize {
         if !grew {
             return end;
         }
-    }
-}
-
-fn declared_name(s: &V2Stmt) -> Option<&str> {
-    match s {
-        V2Stmt::Let { name, .. }
-        | V2Stmt::LetSome { name, .. }
-        | V2Stmt::LetUninit { name, .. } => Some(name),
-        _ => None,
     }
 }
 
@@ -263,6 +257,7 @@ pub(super) fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
             }
             V2Expr::Try { inner, .. }
             | V2Expr::Unary { inner, .. }
+            | V2Expr::Unsafe { inner, .. }
             | V2Expr::Deref { inner, .. }
             | V2Expr::MutRef { inner, .. } => walk(inner, out),
             V2Expr::Binary { lhs, rhs, .. } => {
@@ -350,6 +345,7 @@ pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
 pub(super) fn init_blocks(init: &V2Expr) -> Vec<&[V2Stmt]> {
     fn walk<'e>(e: &'e V2Expr, out: &mut Vec<&'e [V2Stmt]>) {
         match e {
+            V2Expr::Unsafe { inner, .. } => walk(inner, out),
             V2Expr::Block { body, .. } => out.push(body),
             V2Expr::If {
                 then_value,
@@ -440,6 +436,7 @@ pub(super) fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => visit_expr(inner, f),
         V2Expr::Binary { lhs, rhs, .. } => {
             visit_expr(lhs, f);
@@ -503,11 +500,7 @@ fn find_raw_mention(stmts: &[V2Stmt], name: &str) -> Option<Span> {
 /// A declaration of `name` anywhere in `stmts` (a `let`, a loop binding, an animation event).
 fn find_binding_of(stmts: &[V2Stmt], name: &str) -> Option<Span> {
     for s in stmts {
-        let mut binds = match s {
-            V2Stmt::ForEach { binding, .. } => binding == name,
-            V2Stmt::IfLetSome { name: n, .. } => n == name,
-            other => declared_name(other) == Some(name),
-        };
+        let mut binds = s.binds(name);
         if !binds {
             for e in stmt_exprs(s) {
                 visit_expr(e, &mut |x| {
@@ -536,7 +529,7 @@ fn root_ident(e: &V2Expr) -> Option<&str> {
     match e {
         V2Expr::Ident(_, n) => Some(n),
         V2Expr::Field { base, .. } | V2Expr::Index { base, .. } => root_ident(base),
-        V2Expr::Deref { inner, .. } => root_ident(inner),
+        V2Expr::Deref { inner, .. } | V2Expr::Unsafe { inner, .. } => root_ident(inner),
         _ => None,
     }
 }
@@ -701,7 +694,7 @@ fn subst_pattern(p: &mut MatchPattern, pairs: &[(String, V2Expr)]) -> Result<()>
             let Some((_, v)) = pairs.iter().find(|(k, _)| k == n) else {
                 return Ok(());
             };
-            *p = match v {
+            *p = match v.without_unsafe() {
                 V2Expr::Int(_, i) => MatchPattern::Int(*span, pattern_int(*span, *i)?),
                 V2Expr::Unary {
                     op: V2UnaryOp::Neg,
@@ -772,6 +765,7 @@ fn subst_expr(e: &mut V2Expr, pairs: &[(String, V2Expr)]) -> Result<()> {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => subst_expr(inner, pairs)?,
         V2Expr::Binary { lhs, rhs, .. } => {
             subst_expr(lhs, pairs)?;

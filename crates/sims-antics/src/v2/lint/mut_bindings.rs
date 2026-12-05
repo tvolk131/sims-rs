@@ -351,18 +351,11 @@ fn writes_anywhere(list: &[V2Stmt], name: &str) -> bool {
 fn binds_again(list: &[V2Stmt], name: &str) -> bool {
     let mut hit = false;
     visit_stmts(list, &mut |s| {
-        match s {
-            V2Stmt::Let { name: n, .. }
-            | V2Stmt::LetUninit { name: n, .. }
-            | V2Stmt::LetSome { name: n, .. }
-            | V2Stmt::IfLetSome { name: n, .. }
-            | V2Stmt::ForEach { binding: n, .. } => hit |= n == name,
-            V2Stmt::Match { arms, .. } => {
-                hit |= arms
-                    .iter()
-                    .any(|a| matches!(&a.pattern, MatchPattern::Ident(_, n) if n == name));
-            }
-            _ => {}
+        hit |= s.binds(name);
+        if let V2Stmt::Match { arms, .. } = s {
+            hit |= arms
+                .iter()
+                .any(|a| matches!(&a.pattern, MatchPattern::Ident(_, n) if n == name));
         }
         for e in stmt_exprs(s) {
             walk_expr(e, &mut |x| {
@@ -438,7 +431,12 @@ impl FileLinter<'_> {
     /// `missing_mut` / `needless_mut` on the `let` at `list[i]`.
     pub(super) fn let_mut(&mut self, list: &[V2Stmt], i: usize) {
         let (span, name, set) = match &list[i] {
-            V2Stmt::Let { span, name, .. } => (*span, name, true),
+            V2Stmt::Let {
+                span,
+                name,
+                tuple: None,
+                ..
+            } => (*span, name, true),
             V2Stmt::LetUninit {
                 span, name, param, ..
             } => (*span, name, param.is_some()),

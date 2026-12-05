@@ -198,8 +198,16 @@ impl<'a> TreeLowerer<'a> {
             } if matches!(method.as_str(), "set" | "clear" | "set_all" | "clear_all") => {
                 type_args.is_empty() && self.cursor_flag_method_ok(receiver, args, cursor)
             }
-            V2Stmt::Let { name, init, .. } => {
-                self.cursor_fresh_name(name, cursor) && self.cursor_expr_ok(init, cursor)
+            V2Stmt::Let {
+                name,
+                tuple: None,
+                init,
+                ..
+            } => self.cursor_fresh_name(name, cursor) && self.cursor_expr_ok(init, cursor),
+            V2Stmt::Let { init, .. } => {
+                stmt.binding_names()
+                    .all(|name| self.cursor_fresh_name(name, cursor))
+                    && self.cursor_expr_ok(init, cursor)
             }
             V2Stmt::LetUninit { name, .. } => self.cursor_fresh_name(name, cursor),
             V2Stmt::Assign { target, value, .. } => {
@@ -304,7 +312,9 @@ impl<'a> TreeLowerer<'a> {
                     None => name != "self",
                 }
             }
-            V2Expr::Unary { inner, .. } => self.cursor_expr_ok(inner, cursor),
+            V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+                self.cursor_expr_ok(inner, cursor)
+            }
             V2Expr::Binary { lhs, rhs, .. } => {
                 self.cursor_expr_ok(lhs, cursor) && self.cursor_expr_ok(rhs, cursor)
             }

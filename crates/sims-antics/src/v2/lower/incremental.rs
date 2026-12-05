@@ -20,7 +20,7 @@ use crate::lower::{
 };
 use crate::v2::ast::{ExternModDecl, ObjectMember, TreeMemberDecl};
 use crate::v2::loader::{PackResolverConfig, ResolvedModule, resolve_v2_source};
-use crate::v2::parser::{parse_v2_file, parse_v2_object_members_at};
+use crate::v2::parser::{parse_v2_for_lowering, parse_v2_object_members_at};
 use sims_formats::iff::{ChunkData, Iff};
 
 mod build;
@@ -191,6 +191,9 @@ struct CachedPreamble {
 pub(crate) struct IncrementalV2Base {
     source_name: String,
     base_text: String,
+    /// The base's `#[stack_obj]` signatures and inline helpers that may move the cursor (a
+    /// trial that changes either falls back), for desugaring a reparsed tree's cursor handles.
+    cursor_params: crate::v2::cursor::CursorParams,
     preamble: String,
     object_header: String,
     members: Vec<OwnedSplitMember>,

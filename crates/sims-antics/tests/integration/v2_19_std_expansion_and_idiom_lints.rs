@@ -364,7 +364,7 @@ fn lifter_spells_std_idioms_in_both_modes_and_rng_only_behaviorally() {
         );
         for spelled in ["is_child(sim)", "is_night()", "is_person(stack_obj)"] {
             assert!(
-                out.contains(spelled),
+                crate::common::spells(out, spelled),
                 "behavioral={behavioral}: `{spelled}`\n{out}"
             );
         }

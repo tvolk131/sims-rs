@@ -137,12 +137,13 @@ pub(super) fn lower_standalone_tree(
             ));
         }
     }
-    let must_return = !frame.empty
-        && !frame.no_trailing_return
-        && matches!(
-            d.ret,
-            ReturnAbi::Bool | ReturnAbi::Value { .. } | ReturnAbi::ResultValue { .. }
-        );
+    let must_return = matches!(d.ret, ReturnAbi::OptionTuple { .. })
+        || (!frame.empty
+            && !frame.no_trailing_return
+            && matches!(
+                d.ret,
+                ReturnAbi::Bool | ReturnAbi::Value { .. } | ReturnAbi::ResultValue { .. }
+            ));
     if must_return && !stmts_always_return(&d.body, env, &t.owner_module, true) {
         return Err(Error::at(
             d.span,
@@ -208,6 +209,7 @@ pub(super) fn lower_standalone_tree(
         usize::from,
     );
     match &sig.ret {
+        ResolvedReturnAbi::OptionTuple { fields } => ctx.tuple_return = Some(fields.clone()),
         ResolvedReturnAbi::Value { ty, temp }
         | ResolvedReturnAbi::ResultValue { ty, temp }
         | ResolvedReturnAbi::OptionValue { ty, temp } => {
@@ -243,6 +245,9 @@ pub(super) fn lower_standalone_tree(
                     },
                 );
                 positional += 1;
+            }
+            AbiParamSlot::StackObj => {
+                unreachable!("cursor::desugar_file removes '#[stack_obj]' parameters")
             }
             AbiParamSlot::Temp(n) => {
                 if !stmts_mention_ident(&d.body, &p.name) {
@@ -650,6 +655,7 @@ pub(super) fn expr_mentions_ident(expr: &V2Expr, name: &str) -> bool {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => expr_mentions_ident(inner, name),
         V2Expr::Binary { lhs, rhs, .. } => {
             expr_mentions_ident(lhs, name) || expr_mentions_ident(rhs, name)

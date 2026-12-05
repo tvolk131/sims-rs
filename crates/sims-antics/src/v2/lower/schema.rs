@@ -188,6 +188,7 @@ pub(super) fn resolve_tree_sigs(
         )?;
         sig.receiver = d.receiver;
         sig.ctx = d.ctx.clone();
+        sig.cursor_param = d.cursor_param;
         let positional = sig
             .params
             .iter()

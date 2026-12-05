@@ -607,6 +607,39 @@ fn apply_verified_fixes_with_mode(
 /// applying semantic-only rewrites such as `negated_comparison` / `redundant_bool_return`)
 /// and formatting modified files. Returns per-file outcomes and the final post-fix diagnostics.
 pub fn fix_v2_inputs(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<LintDiagnostic>)> {
+    fix_v2_inputs_with(inputs, &lint_v2_sources)
+}
+
+/// [`fix_v2_inputs`] with the `cursor_handle` rule's byte-checked rewrites alone (the
+/// behavioral lift's cursor handles: `let obj: Object = E;` for `stack_obj = E;`, handles of
+/// the cursor, a tree's `#[stack_obj]` parameter), each kept where the files build the same
+/// bytes. The diagnostics returned are those of a full lint of the fixed files.
+pub fn fix_v2_cursor_handles(
+    inputs: &[LintInput],
+) -> Result<(Vec<LintFixOutcome>, Vec<LintDiagnostic>)> {
+    let (outcomes, _) = fix_v2_inputs_with(inputs, &|current: &[LintInput]| {
+        Ok(super::entry::lint_v2_cursor_handle_sources(current)?
+            .into_iter()
+            .filter(|d| d.rule == CURSOR_HANDLE)
+            .collect())
+    })?;
+    let fixed: Vec<LintInput> = inputs
+        .iter()
+        .zip(&outcomes)
+        .map(|(i, o)| LintInput {
+            source: o.fixed_source.clone(),
+            ..i.clone()
+        })
+        .collect();
+    let diags = lint_v2_sources(&fixed)?;
+    Ok((outcomes, diags))
+}
+
+/// [`fix_v2_inputs`] with the findings of `lint`.
+fn fix_v2_inputs_with(
+    inputs: &[LintInput],
+    lint: &dyn Fn(&[LintInput]) -> Result<Vec<LintDiagnostic>>,
+) -> Result<(Vec<LintFixOutcome>, Vec<LintDiagnostic>)> {
     let mut unique_names = BTreeSet::new();
     for inp in inputs {
         if !unique_names.insert(inp.name.as_str()) {
@@ -638,7 +671,7 @@ pub fn fix_v2_inputs(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<L
         .collect();
 
     for _pass in 0..MAX_FIX_PASSES {
-        let diags = lint_v2_sources(&current)?;
+        let diags = lint(&current)?;
         let mut by_file: BTreeMap<&str, Vec<&LintDiagnostic>> = BTreeMap::new();
         for d in &diags {
             if let Some(fix) = &d.fix
@@ -734,7 +767,7 @@ pub fn fix_v2_inputs(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<L
             return Ok((outcomes, diags));
         }
     }
-    let final_diags = lint_v2_sources(&current)?;
+    let final_diags = lint(&current)?;
     Ok((outcomes, final_diags))
 }
 

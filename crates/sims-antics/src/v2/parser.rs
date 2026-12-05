@@ -116,6 +116,10 @@ pub(crate) fn parse_v2_object_members_at(
             tails: Vec::new(),
             arm_tails: Vec::new(),
             std_module: false,
+            erase_unsafe_exprs: true,
+            syntax: None,
+            block_boundary: None,
+            bare_unsafe_at: None,
             dead_nodes_depth: None,
             dead_nodes: None,
         };
@@ -132,22 +136,82 @@ pub(crate) fn parse_v2_object_members_at(
 
 /// Parses a `.antics` v2 source file into a [`V2File`] AST.
 pub fn parse_v2_file(source: &str) -> Result<V2File> {
-    parse_v2_source(source, false)
+    parse_v2_source(source, false, false)
 }
 
 /// Parses a built-in `std` module, which alone may declare the prelude types (`Height`,
 /// `Placement`).
 pub(crate) fn parse_v2_std_file(source: &str) -> Result<V2File> {
-    parse_v2_source(source, true)
+    parse_v2_source(source, true, false)
 }
 
-fn parse_v2_source(source: &str, std_module: bool) -> Result<V2File> {
-    crate::deep_stack::run(|| parse_v2_source_on_stack(source, std_module))
+/// Compilation sees exactly the operand shape inside each unsafe expression. Erase the
+/// wrapper before parser and lowering decisions such as tail conversion and call staging.
+pub(super) fn parse_v2_for_lowering(source: &str, std_module: bool) -> Result<V2File> {
+    let mut file = parse_v2_source(source, std_module, true)?;
+    // Cursor handles read as the cursor (`let o: Object`, `#[stack_obj]` parameters).
+    crate::v2::cursor::desugar_file(&mut file)?;
+    Ok(file)
 }
 
-fn parse_v2_source_on_stack(source: &str, std_module: bool) -> Result<V2File> {
-    let tokens = tokenize(source)?;
-    let mut parser = Parser {
+fn parse_v2_source(source: &str, std_module: bool, erase_unsafe_exprs: bool) -> Result<V2File> {
+    crate::deep_stack::run(|| {
+        file_parser(tokenize(source)?, std_module, erase_unsafe_exprs).parse_file()
+    })
+}
+
+#[derive(Default)]
+pub(super) struct ExprSyntax {
+    pub ranges: BTreeMap<(usize, usize), std::ops::Range<usize>>,
+    pub unsafe_openers: std::collections::BTreeSet<usize>,
+    pub unsafe_closers: std::collections::BTreeSet<usize>,
+}
+
+#[derive(Default)]
+struct ExprSyntaxTokens {
+    ranges: Vec<(Span, usize, usize)>,
+    unsafe_braces: Vec<(usize, usize)>,
+}
+
+/// Parses the source AST together with expression ranges needed for source edits and layout.
+pub(super) fn parse_v2_with_expr_syntax(source: &str) -> Result<(V2File, ExprSyntax)> {
+    crate::deep_stack::run(|| {
+        let mut ranges = Vec::new();
+        let tokens = crate::v2::lexer::tokenize_with_ranges(source, &mut ranges)?;
+        let mut parser = file_parser(tokens, false, false);
+        parser.syntax = Some(ExprSyntaxTokens::default());
+        let file = parser.parse_file()?;
+        let syntax = parser.syntax.expect("syntax collection enabled");
+        Ok((
+            file,
+            ExprSyntax {
+                ranges: syntax
+                    .ranges
+                    .into_iter()
+                    .filter_map(|(span, start, last)| {
+                        Some((
+                            (span.line, span.column),
+                            ranges.get(start)?.start..ranges.get(last)?.end,
+                        ))
+                    })
+                    .collect(),
+                unsafe_openers: syntax
+                    .unsafe_braces
+                    .iter()
+                    .map(|&(i, _)| ranges[i].start)
+                    .collect(),
+                unsafe_closers: syntax
+                    .unsafe_braces
+                    .iter()
+                    .map(|&(_, i)| ranges[i].start)
+                    .collect(),
+            },
+        ))
+    })
+}
+
+fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -> Parser {
+    Parser {
         tokens,
         pos: 0,
         depth: 0,
@@ -157,10 +221,13 @@ fn parse_v2_source_on_stack(source: &str, std_module: bool) -> Result<V2File> {
         tails: Vec::new(),
         arm_tails: Vec::new(),
         std_module,
+        erase_unsafe_exprs,
+        syntax: None,
+        block_boundary: None,
+        bare_unsafe_at: None,
         dead_nodes_depth: None,
         dead_nodes: None,
-    };
-    parser.parse_file()
+    }
 }
 
 struct Parser {
@@ -185,6 +252,11 @@ struct Parser {
     arm_tails: Vec<Span>,
     /// Parsing a built-in `std` module (`parse_v2_std_file`).
     std_module: bool,
+    erase_unsafe_exprs: bool,
+    syntax: Option<ExprSyntaxTokens>,
+    /// Depth of an expression followed by a block and the last ambiguous `unsafe` in it.
+    block_boundary: Option<(usize, Option<usize>)>,
+    bare_unsafe_at: Option<usize>,
     /// The nesting depth of the tree body being parsed, where a trailing `dead_nodes { .. }`
     /// block may end it ([`Parser::parse_tree_body`]); `None` outside one.
     dead_nodes_depth: Option<usize>,

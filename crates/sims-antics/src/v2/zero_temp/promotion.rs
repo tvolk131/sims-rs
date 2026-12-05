@@ -151,6 +151,7 @@ pub(super) fn stmt_blocks_temp_promo(
                 V2Expr::Deref { inner, .. }
                 | V2Expr::MutRef { inner, .. }
                 | V2Expr::Unary { inner, .. }
+                | V2Expr::Unsafe { inner, .. }
                 | V2Expr::Try { inner, .. } => walk(inner, k, callee_blocks, method_blocks),
                 V2Expr::Binary { lhs, rhs, .. } => {
                     walk(lhs, k, callee_blocks, method_blocks)
@@ -186,7 +187,7 @@ pub(super) fn stmt_blocks_temp_promo(
     match s {
         V2Stmt::RawAir { .. } | V2Stmt::ReturnError { .. } => true,
         V2Stmt::Return { value, .. } => {
-            let ret_overwrites = value.is_some() && ctx.ret_temp == Some(k);
+            let ret_overwrites = ctx.overwritten_on_return(value.as_ref()) & bit != 0;
             (!ret_overwrites && (ctx.exit_live & bit) != 0)
                 || value.as_ref().is_some_and(expr_blocks)
         }

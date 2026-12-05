@@ -330,13 +330,15 @@ pub(super) fn draw_sites(body: &[V2Stmt]) -> (DrawSites, bool) {
                     mark(format!("slot {name}"));
                 }
             }
-            V2Stmt::Let { name, .. }
-            | V2Stmt::LetSome { name, .. }
-            | V2Stmt::IfLetSome { name, .. }
-            | V2Stmt::ForEach { binding: name, .. } => {
-                let e = sites.entry(format!("let {name}")).or_default();
-                e.push((0, 0, false));
-                e.push((0, 0, false));
+            V2Stmt::Let { .. }
+            | V2Stmt::LetSome { .. }
+            | V2Stmt::IfLetSome { .. }
+            | V2Stmt::ForEach { .. } => {
+                for name in s.binding_names() {
+                    let e = sites.entry(format!("let {name}")).or_default();
+                    e.push((0, 0, false));
+                    e.push((0, 0, false));
+                }
             }
             V2Stmt::Assign {
                 target: target @ V2Expr::Ident(_, n),

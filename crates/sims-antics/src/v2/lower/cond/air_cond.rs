@@ -8,6 +8,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         expr: &V2Expr,
     ) -> Result<Option<String>> {
+        let expr = expr.without_unsafe();
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {
@@ -93,6 +94,13 @@ impl<'a> TreeLowerer<'a> {
                 }
                 if let Some(sig) = self.resolve_callable(callee, *span)? {
                     return match sig.ret {
+                        ResolvedReturnAbi::OptionTuple { .. } => Err(Error::at(
+                            *span,
+                            format!(
+                                "{} returns multiple values and requires tuple destructuring",
+                                sig.display
+                            ),
+                        )),
                         // An `Option<T>` call tests `Some` (its true exit), like `-> bool`.
                         ResolvedReturnAbi::Bool
                         | ResolvedReturnAbi::Result
@@ -239,6 +247,13 @@ impl<'a> TreeLowerer<'a> {
             {
                 if let Some((sig, wrap)) = self.resolve_method_callable(receiver, method, *span)? {
                     return match sig.ret {
+                        ResolvedReturnAbi::OptionTuple { .. } => Err(Error::at(
+                            *span,
+                            format!(
+                                "{} returns multiple values and requires tuple destructuring",
+                                sig.display
+                            ),
+                        )),
                         ResolvedReturnAbi::Bool
                         | ResolvedReturnAbi::Result
                         | ResolvedReturnAbi::OptionValue { .. } => {
@@ -315,6 +330,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         expr: &V2Expr,
     ) -> Result<Option<String>> {
+        let expr = expr.without_unsafe();
         if matches!(expr, V2Expr::MethodCall { .. })
             && let Some(prim) = self.format_builder_prim(expr)?
         {

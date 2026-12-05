@@ -188,6 +188,7 @@ impl IncrementalV2Base {
         Some(Self {
             source_name: source_name.to_owned(),
             base_text: base_text.to_owned(),
+            cursor_params: crate::v2::cursor::params_in_source(base_text),
             preamble: split.preamble.to_owned(),
             object_header: split.object_header.to_owned(),
             members,
@@ -226,7 +227,7 @@ impl IncrementalV2Base {
     }
 
     fn resolve_preamble_uncached(&self, preamble: &str) -> Option<CachedPreamble> {
-        let parsed_pre = parse_v2_file(preamble).ok()?;
+        let parsed_pre = parse_v2_for_lowering(preamble, false).ok()?;
         if !parsed_pre
             .uses
             .iter()

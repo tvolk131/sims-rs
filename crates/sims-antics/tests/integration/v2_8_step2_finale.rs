@@ -217,7 +217,7 @@ fn stack_object_type_attributes() {
             "stack_obj.type_attr[7] == 1",
             "stack_obj.type_attr[4] = self.attr_0;",
         ] {
-            assert!(cells.contains(text), "{text}\n{cells}");
+            assert!(crate::common::spells(cells, text), "{text}\n{cells}");
         }
         assert!(!cells.contains("scope("), "{cells}");
         let scan = function(&report.source, "scan");

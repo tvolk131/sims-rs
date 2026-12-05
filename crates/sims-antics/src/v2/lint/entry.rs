@@ -42,6 +42,10 @@ enum LintMode {
     /// last rewrite, each run of statements naming a raw register inside `unsafe { }`. The
     /// only mode that proposes the rule.
     Quarantine,
+    /// [`Self::SpellingsOnly`] for `cursor_handle` alone: the behavioral lift's runs of
+    /// cursor reads written with a handle, before [`Self::Quarantine`]. The only mode that
+    /// proposes the rule.
+    CursorHandles,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -198,6 +202,25 @@ pub fn lint_v2_quarantine(source: &str, filename: &str) -> Result<Vec<LintDiagno
         }],
         LintMode::Quarantine,
     )
+}
+
+/// `cursor_handle`'s byte-checked proposals of one file (the behavioral lift's runs of
+/// cursor reads written with a handle), and the other rules' diagnostics.
+pub fn lint_v2_cursor_handles(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::CursorHandles,
+    )
+}
+
+/// [`lint_v2_cursor_handles`] for files that may share a pack (`lint --fix --cursor-handles`).
+pub(crate) fn lint_v2_cursor_handle_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(inputs, LintMode::CursorHandles)
 }
 
 /// `manual_anim_loop`'s byte-checked proposals and the other rules' diagnostics of one file,
@@ -387,18 +410,19 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
 fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<LintDiagnostic>> {
     let mut parsed = Vec::with_capacity(inputs.len());
     for input in inputs {
-        let ast = parse_v2_file(&input.source).map_err(|e| {
-            let at = e
-                .span
-                .map(|s| format!(":{}:{}", s.line, s.column))
-                .unwrap_or_default();
-            Error::new(format!("{}{at}: {}", input.name, e.message))
-        })?;
+        let (ast, expr_syntax) = crate::v2::parser::parse_v2_with_expr_syntax(&input.source)
+            .map_err(|e| {
+                let at = e
+                    .span
+                    .map(|s| format!(":{}:{}", s.line, s.column))
+                    .unwrap_or_default();
+                Error::new(format!("{}{at}: {}", input.name, e.message))
+            })?;
         let tokens = tokenize(&input.source)?;
-        parsed.push((input, ast, tokens));
+        parsed.push((input, ast, tokens, expr_syntax));
     }
     let mut symbols = Symbols::default();
-    for (input, ast, tokens) in &parsed {
+    for (input, ast, tokens, _) in &parsed {
         symbols.add_file(ast, tokens);
         symbols
             .bcon_paths
@@ -406,7 +430,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
     }
 
     let mut out = Vec::new();
-    for (input, ast, tokens) in &parsed {
+    for (input, ast, tokens, expr_syntax) in &parsed {
         if !crate::v2::take_trial_build() {
             return Ok(Vec::new());
         }
@@ -524,6 +548,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let compiles = compiled.is_some();
         let frames = frames.map(|f| verified_frames(f, compiled.as_deref()));
         let mut cx = FileLinter {
+            expr_syntax,
             file: &input.name,
             inline_helpers: file_inline_helpers(ast),
             extern_mods: file_extern_mods(ast),
@@ -550,6 +575,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 Vec::new()
             },
             quarantine: mode == LintMode::Quarantine,
+            cursor_handles: mode == LintMode::CursorHandles,
             object: None,
             object_template: None,
             object_template_params: None,
@@ -704,6 +730,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::IterAnys
                 | LintMode::VoidFns
                 | LintMode::Quarantine
+                | LintMode::CursorHandles
                 | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
@@ -721,6 +748,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::IterAnys => &[MANUAL_ANY],
                         LintMode::VoidFns => &[PREFER_VOID_FN],
                         LintMode::Quarantine => &[QUARANTINE_RAW_REGISTERS],
+                        LintMode::CursorHandles => &[CURSOR_HANDLE],
                         LintMode::LateGated => &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET],
                         // The spelling passes write these rules alone: a proposal of another
                         // rule would only spend builds they need.

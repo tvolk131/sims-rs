@@ -90,6 +90,7 @@ pub(in crate::v2) fn private_param_groups_with_cache(
             V2Expr::Deref { inner, .. }
             | V2Expr::MutRef { inner, .. }
             | V2Expr::Unary { inner, .. }
+            | V2Expr::Unsafe { inner, .. }
             | V2Expr::Try { inner, .. } => {
                 walk_other_priv_calls(inner, private_names, head_spans, sites)
             }

@@ -69,27 +69,23 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
     w: &[&str],
 ) -> bool {
     stmts.iter().any(|s| match s {
-        V2Stmt::Let { name, init, .. } => {
-            name == target_name || expr_borrows_ident_in(init, target_name, w)
+        V2Stmt::Let { init, .. } => {
+            s.binds(target_name) || expr_borrows_ident_in(init, target_name, w)
         }
         V2Stmt::LetSome {
-            name,
-            init,
-            else_body,
-            ..
+            init, else_body, ..
         } => {
-            name == target_name
+            s.binds(target_name)
                 || expr_borrows_ident_in(init, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(else_body, target_name, w)
         }
         V2Stmt::IfLetSome {
-            name,
             init,
             then_body,
             else_body,
             ..
         } => {
-            name == target_name
+            s.binds(target_name)
                 || expr_borrows_ident_in(init, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(then_body, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(else_body, target_name, w)
@@ -168,24 +164,20 @@ pub(super) fn stmts_write_unshadowed(stmts: &[V2Stmt], name: &str, w: &[&str]) -
     let inner = |b: &[V2Stmt]| stmts_write_unshadowed(b, name, w);
     for s in stmts {
         let writes = match s {
-            V2Stmt::Let { name: n, init, .. } if n == name => return reads(init),
+            V2Stmt::Let { init, .. } if s.binds(name) => return reads(init),
             V2Stmt::LetUninit { name: n, .. } if n == name => return false,
             V2Stmt::LetSome {
-                name: n,
-                init,
-                else_body,
-                ..
-            } if n == name => return reads(init) || inner(else_body),
+                init, else_body, ..
+            } if s.binds(name) => return reads(init) || inner(else_body),
             V2Stmt::LetSome {
                 init, else_body, ..
             } => reads(init) || inner(else_body),
             V2Stmt::IfLetSome {
-                name: n,
                 init,
                 then_body,
                 else_body,
                 ..
-            } => reads(init) || (n != name && inner(then_body)) || inner(else_body),
+            } => reads(init) || (!s.binds(name) && inner(then_body)) || inner(else_body),
             V2Stmt::ForEach {
                 binding,
                 iter,
@@ -279,6 +271,7 @@ pub(super) fn strip_scopes(e: &mut V2Expr, out: &mut Vec<V2Expr>) {
         V2Expr::Deref { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::Try { inner, .. } => strip_scopes(inner, out),
         V2Expr::Binary { lhs, rhs, .. } => {
             strip_scopes(lhs, out);
@@ -338,6 +331,7 @@ pub(super) fn expr_borrows_ident_in(expr: &V2Expr, target_name: &str, w: &[&str]
         V2Expr::Field { base, .. }
         | V2Expr::Deref { inner: base, .. }
         | V2Expr::Unary { inner: base, .. }
+        | V2Expr::Unsafe { inner: base, .. }
         | V2Expr::Try { inner: base, .. } => expr_borrows_ident_in(base, target_name, w),
         V2Expr::Index { base, index, .. } => {
             expr_borrows_ident_in(base, target_name, w)
@@ -710,7 +704,9 @@ pub(super) fn helper_expr_has_no_writes(expr: &V2Expr) -> bool {
         | V2Expr::Str(..)
         | V2Expr::Path(..)
         | V2Expr::Ident(..) => true,
-        V2Expr::Unary { inner, .. } => helper_expr_has_no_writes(inner),
+        V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+            helper_expr_has_no_writes(inner)
+        }
         V2Expr::Binary { lhs, rhs, .. } => {
             helper_expr_has_no_writes(lhs) && helper_expr_has_no_writes(rhs)
         }
@@ -964,10 +960,8 @@ pub(super) fn stmts_may_clobber_stack_obj(
     stmts.iter().any(|s| match s {
         // Rebinding the Sim name makes later `sim.x` reads foreign-object reads (stack_obj swaps)
         // that the field check below would otherwise treat as plain Sim reads.
-        V2Stmt::Let { name, .. }
-        | V2Stmt::LetSome { name, .. }
-        | V2Stmt::IfLetSome { name, .. }
-            if Some(name.as_str()) == sim_name =>
+        V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::IfLetSome { .. }
+            if sim_name.is_some_and(|name| s.binds(name)) =>
         {
             true
         }
@@ -1378,6 +1372,7 @@ pub(super) fn expr_may_clobber_stack_obj(
         V2Expr::Deref { inner: base, .. }
         | V2Expr::MutRef { inner: base, .. }
         | V2Expr::Unary { inner: base, .. }
+        | V2Expr::Unsafe { inner: base, .. }
         | V2Expr::Try { inner: base, .. } => {
             expr_may_clobber_stack_obj(base, env, owner_mod, allow_local_fns, sim_name, depth)
         }
@@ -1555,6 +1550,41 @@ impl ExplicitStackOps {
                 || (self.assignments && name == "find_best_interaction")
                 || name == "make_new_character"
         }
+    }
+}
+
+/// Whether the node `expr` itself (not its subexpressions) may move the cursor without
+/// assigning it, as [`ExplicitStackOps`] counts for a call that is not one of the object's
+/// trees or inline helpers (a tree runs in a frame of its own): a `SetToNext` step of the
+/// cursor, `CreateObject..spawn_into_stack()`, Find Best Object, Find Best Interaction and
+/// Make New Character. For cursor handles (`crate::v2::cursor`).
+pub(crate) fn node_moves_cursor_implicitly(expr: &V2Expr) -> bool {
+    if let Some(chain) = extract_builder_chain(expr) {
+        return (chain.noun == "SetToNext"
+            && chain.terminal == "step"
+            && set_to_next_builder_steps_stack_obj(&chain))
+            || (chain.noun == "CreateObject" && chain.terminal == "spawn_into_stack");
+    }
+    matches!(expr, V2Expr::Call { callee, .. }
+        if matches!(callee.as_ref(), V2Expr::Ident(_, n)
+            if matches!(n.as_str(), "find_best_object" | "find_best_interaction" | "make_new_character")))
+}
+
+/// Whether a `raw { .. }` block may write the cursor (for cursor handles).
+pub(crate) fn raw_moves_cursor(code: &str) -> bool {
+    super::raw::raw_air_may_clobber_stack_obj(code)
+}
+
+/// Whether a `raw { .. }` block defines a jump label (another raw block may branch to), or
+/// does not parse (for cursor handles: a save the compiler puts before it could be skipped).
+pub(crate) fn raw_defines_label(code: &str) -> bool {
+    match super::raw::parse_raw_air_stmts(code) {
+        Some(stmts) => {
+            let mut labels = BTreeSet::new();
+            super::raw::collect_raw_air_labels(&stmts, &mut labels);
+            !labels.is_empty()
+        }
+        None => true,
     }
 }
 

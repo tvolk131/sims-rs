@@ -50,15 +50,22 @@ pub(super) fn names_raw_register(list: &[V2Stmt], bound: &dyn Fn(&str) -> bool) 
         if let V2Stmt::Assign { pad4: Some(_), .. } = s {
             return true;
         }
-        let mut found = false;
-        for e in stmt_exprs(s) {
-            walk_expr(e, &mut |x| found |= raw_register_place(x, bound).is_some());
-        }
-        found
+        stmt_exprs(s)
+            .into_iter()
+            .any(|e| names_raw_in_expr(e, bound))
             || stmt_blocks(s)
                 .into_iter()
                 .any(|b| names_raw_register(b, bound))
     })
+}
+
+fn names_raw_in_expr(e: &V2Expr, bound: &dyn Fn(&str) -> bool) -> bool {
+    raw_register_place(e, bound).is_some()
+        || subexprs(e)
+            .into_iter()
+            .any(|child| names_raw_in_expr(child, bound))
+        || matches!(e, V2Expr::Block { body, .. } | V2Expr::Closure { body, .. }
+            if names_raw_register(body, bound))
 }
 
 impl FileLinter<'_> {
@@ -125,6 +132,128 @@ impl FileLinter<'_> {
             "drop `unsafe {` and its `}`; the statements build the same nodes unwrapped".to_owned()
         };
         self.emit_with_fix(UNUSED_UNSAFE, *span, message, Some(help), None, None, fix);
+    }
+
+    pub(super) fn unused_unsafe_expr(
+        &mut self,
+        span: Span,
+        inner: &V2Expr,
+        parent: Option<&V2Expr>,
+    ) {
+        let nested = self.in_unsafe > 0;
+        let bound = |n: &str| self.bound.contains(n) || self.sim_bindings.contains(n);
+        if !nested && names_raw_in_expr(inner, &bound) {
+            return;
+        }
+        let message = if nested {
+            "this `unsafe { }` expression is inside another unsafe region"
+        } else {
+            "this `unsafe { }` expression names no raw register"
+        };
+        let fix = self.unwrap_unsafe_expr_fix(span, inner, parent);
+        self.emit_with_fix(
+            UNUSED_UNSAFE,
+            span,
+            message.to_owned(),
+            None,
+            None,
+            None,
+            fix,
+        );
+    }
+
+    fn unwrap_unsafe_expr_fix(
+        &self,
+        span: Span,
+        inner: &V2Expr,
+        parent: Option<&V2Expr>,
+    ) -> Option<LintFix> {
+        let (open, close) = self.unsafe_braces(span)?;
+        let start = self.offset(span)?;
+        let open_at = self.offset(self.tokens[open].span)?;
+        let end = self.offset(self.tokens[close].span)?;
+        // Keep grouping for operators and postfix receivers, and keep control expressions
+        // out of statement position. A literal `return error;` is a dedicated error exit.
+        let group = (parent.is_some()
+            && matches!(
+                inner,
+                V2Expr::Binary { .. }
+                    | V2Expr::Unary { .. }
+                    | V2Expr::Deref { .. }
+                    | V2Expr::MutRef { .. }
+            ))
+            || matches!(
+                inner,
+                V2Expr::If { .. } | V2Expr::Match { .. } | V2Expr::Unsafe { .. }
+            )
+            || matches!(inner, V2Expr::Ident(_, n) if n == "error" || n == "unsafe");
+        let (left, right) = if group {
+            ("(", ")")
+        } else if self
+            .source
+            .as_bytes()
+            .get(end + 1)
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        {
+            // The closing brace may have been the only separator before `as`.
+            ("", " ")
+        } else {
+            ("", "")
+        };
+        let prefix = self.source.get(start + "unsafe".len()..open_at)?;
+        let range = self
+            .expr_range(inner)
+            .filter(|r| r.start > open_at && r.end <= end);
+        let first = range
+            .as_ref()
+            .filter(|r| self.source[open_at + 1..r.start].trim().is_empty())
+            .map_or(open_at + 1, |r| r.start);
+        let last = range
+            .as_ref()
+            .filter(|r| self.source[r.end..end].trim().is_empty())
+            .map_or(end, |r| r.end);
+        let replacement = if prefix.trim().is_empty() {
+            left.to_owned()
+        } else {
+            format!("{prefix}{left}")
+        };
+        Some(LintFix {
+            edits: vec![
+                TextEdit {
+                    start,
+                    end: first,
+                    replacement,
+                },
+                TextEdit {
+                    start: last,
+                    end: end + 1,
+                    replacement: right.to_owned(),
+                },
+            ],
+            imports: Vec::new(),
+            applicability: Applicability::MachineApplicable,
+        })
+    }
+
+    /// Expression closures and diverging branches are linted in their own statement walks.
+    /// Carry across the unsafe expression scopes that enclose such a block.
+    pub(super) fn unsafe_exprs_enclosing_block(&self, s: &V2Stmt, body: &[V2Stmt]) -> usize {
+        let Some(at) = body.first().and_then(|s| self.offset(stmt_span(s))) else {
+            return 0;
+        };
+        let mut depth = 0;
+        for expr in stmt_exprs(s) {
+            walk_expr(expr, &mut |e| {
+                if let V2Expr::Unsafe { span, .. } = e
+                    && let Some((open, close)) = self.unsafe_braces(*span)
+                    && self.offset(self.tokens[open].span).is_some_and(|o| o < at)
+                    && self.offset(self.tokens[close].span).is_some_and(|c| at < c)
+                {
+                    depth += 1;
+                }
+            });
+        }
+        depth
     }
 
     /// The token indices of the `{` and `}` of the `unsafe { }` block at `at`.
@@ -213,24 +342,22 @@ fn quarantined_here(s: &V2Stmt) -> bool {
     if let V2Stmt::Assign { pad4: Some(_), .. } = s {
         return true;
     }
-    let mut found = false;
-    for e in stmt_exprs(s) {
-        walk_expr(e, &mut |x| {
-            found |=
-                raw_register_place(x, &|_| false).is_some_and(|(rule, _)| rule != RAW_STACK_OBJ);
-        });
-    }
-    found
+    stmt_exprs(s).into_iter().any(needs_quarantine)
+}
+
+fn needs_quarantine(e: &V2Expr) -> bool {
+    !matches!(e, V2Expr::Unsafe { .. })
+        && (raw_register_place(e, &|_| false).is_some_and(|(rule, _)| rule != RAW_STACK_OBJ)
+            || subexprs(e).into_iter().any(needs_quarantine))
 }
 
 impl FileLinter<'_> {
     /// `quarantine_raw_registers`, the lift's own rule (proposed only in its mode): each
     /// tree's and hook's statements that name a raw register (see [`quarantined_here`]),
     /// run by run, inside `unsafe { }`. A statement whose own expressions name one is wrapped
-    /// whole (see [`Self::quarantine_list`]); any other statement's nested blocks are searched. A `let` is never wrapped (the
-    /// block would end its scope), nor a tail value, so a run stops at either. An `unsafe { }`
-    /// block emits no node; one proposal per body, kept where the object builds the same
-    /// bytes. A body that binds `temp`, `local` or `param` is left alone.
+    /// whole when it can stand in a nested block. A binding or tail keeps its scope by
+    /// quarantining only its value. One proposal per body is kept where the object builds
+    /// the same bytes. A body that binds `temp`, `local` or `param` is left alone.
     pub(super) fn quarantine_raw_registers(&mut self, members: &[ObjectMember]) {
         let mut bodies: Vec<(Span, &[V2Stmt])> = Vec::new();
         for m in members {
@@ -245,11 +372,16 @@ impl FileLinter<'_> {
         for (span, body) in bodies {
             let mut binds = false;
             walk_stmts(body, &mut |s| {
-                if let V2Stmt::Let { name, .. }
-                | V2Stmt::LetSome { name, .. }
-                | V2Stmt::LetUninit { name, .. } = s
-                {
-                    binds |= matches!(name.as_str(), "temp" | "local" | "param");
+                if matches!(
+                    s,
+                    V2Stmt::Let { .. }
+                        | V2Stmt::LetSome { .. }
+                        | V2Stmt::LetUninit { .. }
+                        | V2Stmt::IfLetSome { tuple: Some(_), .. }
+                ) {
+                    binds |= s
+                        .binding_names()
+                        .any(|name| matches!(name.as_str(), "temp" | "local" | "param"));
                 }
             });
             if binds {
@@ -265,7 +397,8 @@ impl FileLinter<'_> {
                 QUARANTINE_RAW_REGISTERS,
                 span,
                 "raw register access outside `unsafe { }`".to_owned(),
-                "keep each run of statements that names a temp, a frame word or a `.person` / `.data` index in an `unsafe { }` block".to_owned(),
+                "keep raw frame words and indexed `.person` / `.data` accesses inside `unsafe { }`"
+                    .to_owned(),
                 String::new(),
                 edits,
                 None,
@@ -277,9 +410,8 @@ impl FileLinter<'_> {
     /// The edits wrapping each run of `list`'s quarantined statements (and those nested in
     /// its other statements) in `unsafe { }`. A statement is wrapped whole when it names a
     /// raw register itself, an `if` counting the tests of its `else if` chain (the chain is
-    /// one statement: `else unsafe { if .. }` does not parse); one that holds a tail value
-    /// (the `if c { ..; false } else { .. }` ending a body) is not, as the block would end
-    /// the value's statement, so its nested statements are searched instead.
+    /// one statement: `else unsafe { if .. }` does not parse). When a nested block would end
+    /// a binding's scope or hide a tail value, quarantine the expression itself.
     fn quarantine_list(&self, list: &[V2Stmt], edits: &mut Vec<TextEdit>) {
         let mut run: Option<(usize, usize)> = None;
         let close = |run: &mut Option<(usize, usize)>, edits: &mut Vec<TextEdit>| {
@@ -297,6 +429,16 @@ impl FileLinter<'_> {
             }
         };
         for s in list {
+            if matches!(
+                s,
+                V2Stmt::Block {
+                    is_unsafe: true,
+                    ..
+                }
+            ) {
+                close(&mut run, edits);
+                continue;
+            }
             let is_let = matches!(
                 s,
                 V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
@@ -311,8 +453,15 @@ impl FileLinter<'_> {
                 }
                 None => {
                     close(&mut run, edits);
-                    if !is_let || !quarantined_here(s) {
-                        for b in self.chain_blocks(s) {
+                    let mut covered = Vec::new();
+                    self.quarantine_values(s, edits, &mut covered);
+                    for b in self.chain_blocks(s) {
+                        if self.unsafe_exprs_enclosing_block(s, b) == 0
+                            && !b
+                                .first()
+                                .and_then(|s| self.offset(stmt_span(s)))
+                                .is_some_and(|at| covered.iter().any(|r| r.contains(&at)))
+                        {
                             self.quarantine_list(b, edits);
                         }
                     }
@@ -320,6 +469,57 @@ impl FileLinter<'_> {
             }
         }
         close(&mut run, edits);
+    }
+
+    fn expr_range(&self, expr: &V2Expr) -> Option<std::ops::Range<usize>> {
+        let span = expr.span();
+        self.expr_syntax
+            .ranges
+            .get(&(span.line, span.column))
+            .cloned()
+    }
+
+    fn quarantine_values(
+        &self,
+        stmt: &V2Stmt,
+        edits: &mut Vec<TextEdit>,
+        covered: &mut Vec<std::ops::Range<usize>>,
+    ) {
+        if let V2Stmt::Let { init: value, .. }
+        | V2Stmt::LetSome { init: value, .. }
+        | V2Stmt::IfLetSome { init: value, .. }
+        | V2Stmt::If { cond: value, .. }
+        | V2Stmt::Match {
+            scrutinee: value, ..
+        }
+        | V2Stmt::Return {
+            value: Some(value), ..
+        }
+        | V2Stmt::Expr { expr: value, .. } = stmt
+            && needs_quarantine(value)
+            && let (Some(range), Some(start)) =
+                (self.expr_range(value), self.offset(stmt_span(stmt)))
+            && range.start >= start
+        {
+            // A bare `unsafe {` at statement start is still a statement block. Use
+            // grouping to keep an implicit return (including a bare match arm) a value.
+            let (left, right) = if range.start == start {
+                ("(unsafe { ", " })")
+            } else {
+                ("unsafe { ", " }")
+            };
+            for (at, text) in [(range.start, left), (range.end, right)] {
+                edits.push(TextEdit {
+                    start: at,
+                    end: at,
+                    replacement: text.to_owned(),
+                });
+            }
+            covered.push(range);
+        }
+        if let Some(inner) = self.else_if(stmt) {
+            self.quarantine_values(inner, edits, covered);
+        }
     }
 
     /// The `if` / `if let` that `s`'s `else` holds when it is spelled `else if ..` (one
@@ -382,7 +582,14 @@ impl FileLinter<'_> {
             | V2Stmt::WithLock { .. } => stmt_blocks(s)
                 .into_iter()
                 .any(|b| b.last().is_some_and(|l| self.holds_tail(l))),
-            V2Stmt::Expr { .. } | V2Stmt::Return { .. } => self.stmt_text_range(s).is_none(),
+            V2Stmt::Return {
+                value: Some(value), ..
+            } => {
+                self.expr_range(value)
+                    .is_some_and(|r| self.offset(stmt_span(s)) == Some(r.start))
+                    || self.stmt_text_range(s).is_none()
+            }
+            V2Stmt::Expr { .. } => self.stmt_text_range(s).is_none(),
             _ => false,
         }
     }
@@ -438,7 +645,12 @@ impl FileLinter<'_> {
                         // The enclosing block closed first: a tail value.
                         return None;
                     }
-                    if depth == 0 && block_stmt {
+                    if depth == 0
+                        && block_stmt
+                        && !self
+                            .offset(t.span)
+                            .is_some_and(|at| self.expr_syntax.unsafe_closers.contains(&at))
+                    {
                         match &toks.get(i + 1)?.kind {
                             TokenKind::Ident(w) if w == "else" => {}
                             TokenKind::Semicolon => break i + 1,

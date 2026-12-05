@@ -176,7 +176,7 @@ fn spelled(n: u16, attrs: &str, body: &str, want: &str) {
 }}"#
     ));
     assert!(!text.contains("raw {"), "{text}");
-    assert!(text.contains(want), "want {want}\n{text}");
+    assert!(crate::common::spells(&text, want), "want {want}\n{text}");
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn the_objects_own_person_words_and_motives_get_their_names() {
 }}"#
         ));
         assert!(!text.contains("raw {"), "{text}");
-        assert!(text.contains(want), "want {want}\n{text}");
+        assert!(crate::common::spells(&text, want), "want {want}\n{text}");
     }
 }
 

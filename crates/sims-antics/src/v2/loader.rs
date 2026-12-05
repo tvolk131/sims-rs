@@ -9,7 +9,7 @@ use crate::v2::ast::{
     AbiParamSlot, BitflagsDecl, ConstDecl, EnumDecl, ExternBconDecl, ExternFnDecl, ExternModDecl,
     FnDecl, ObjectDecl, ReturnAbi, TemplateDecl, V2File, V2Item, V2Type, object_type_ident,
 };
-use crate::v2::parser::{parse_v2_file, parse_v2_std_file};
+use crate::v2::parser::parse_v2_for_lowering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -273,7 +273,7 @@ pub fn resolve_v2_source(
     source: &str,
     config: &PackResolverConfig,
 ) -> Result<ResolvedModule> {
-    let file = parse_v2_file(source).map_err(|e| e.with_context(root_name))?;
+    let file = parse_v2_for_lowering(source, false).map_err(|e| e.with_context(root_name))?;
     let mut loader = ModuleLoader {
         config,
         loaded: BTreeMap::new(),
@@ -531,14 +531,30 @@ impl LoadedModuleData {
 /// `#[id(N)] fn name(p: T, ..) -> R`, for merge diagnostics.
 fn extern_fn_text(f: &ExternFnDecl) -> String {
     let params: Vec<String> = f
-        .params
+        .ctx
+        .contexts
         .iter()
-        .map(|p| match p.slot {
+        .map(|cp| cp.declaration())
+        .chain(f.params.iter().map(|p| match p.slot {
             AbiParamSlot::Positional => format!("{}: {}", p.name, p.ty.display_name()),
             AbiParamSlot::Temp(n) => format!("#[temp({n})] {}: {}", p.name, p.ty.display_name()),
-        })
+            AbiParamSlot::StackObj => format!("#[stack_obj] {}: {}", p.name, p.ty.display_name()),
+        }))
         .collect();
     let ret = match &f.ret {
+        ReturnAbi::OptionTuple { fields } => {
+            let types = fields
+                .iter()
+                .map(|(ty, _)| ty.display_name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let temps = fields
+                .iter()
+                .map(|(_, temp)| temp.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" -> Option<({types})> (temps [{temps}])")
+        }
         ReturnAbi::Void => String::new(),
         ReturnAbi::Bool => " -> bool".to_owned(),
         ReturnAbi::Result => " -> Result".to_owned(),
@@ -575,7 +591,12 @@ fn extern_fn_text(f: &ExternFnDecl) -> String {
 /// still merges with one that types the value. Two `Option` declarations must agree on the type
 /// and the temp.
 fn same_extern_abi(a: &ExternFnDecl, b: &ExternFnDecl) -> bool {
-    let option = |r: &ReturnAbi| matches!(r, ReturnAbi::Value { option: true, .. });
+    let option = |r: &ReturnAbi| {
+        matches!(
+            r,
+            ReturnAbi::Value { option: true, .. } | ReturnAbi::OptionTuple { .. }
+        )
+    };
     let bool_and_option = |x: &ReturnAbi, y: &ReturnAbi| *x == ReturnAbi::Bool && option(y);
     (a.ret == b.ret || bool_and_option(&a.ret, &b.ret) || bool_and_option(&b.ret, &a.ret))
         && a.params.len() == b.params.len()
@@ -600,6 +621,7 @@ fn names_a_module_type(ty: &V2Type) -> bool {
 pub(crate) fn names_module_types(f: &ExternFnDecl) -> bool {
     f.params.iter().any(|p| names_a_module_type(&p.ty))
         || matches!(&f.ret, ReturnAbi::Value { ty, .. } | ReturnAbi::ResultValue { ty, .. } if names_a_module_type(ty))
+        || matches!(&f.ret, ReturnAbi::OptionTuple { fields } if fields.iter().any(|(ty, _)| names_a_module_type(ty)))
 }
 
 /// Merges two `extern mod` blocks bound to the same name, e.g. a local `extern mod globals { .. }`
@@ -677,6 +699,7 @@ pub(crate) fn merge_extern_mods(
             let same = b.id == f.id
                 && b.ret == f.ret
                 && b.frame_args() == f.frame_args()
+                && b.ctx.same_requirements(&f.ctx)
                 && same_extern_abi(b, f)
                 && b.params
                     .iter()
@@ -1209,7 +1232,8 @@ impl<'a> ModuleLoader<'a> {
 
         // 1. Check virtual in-memory modules first (for unit tests and virtual packs).
         if let Some(virtual_src) = self.config.virtual_modules.get(&canonical_key) {
-            let parsed = parse_v2_file(virtual_src).map_err(|e| e.with_context(&canonical_key))?;
+            let parsed = parse_v2_for_lowering(virtual_src, false)
+                .map_err(|e| e.with_context(&canonical_key))?;
             self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
             return Ok(canonical_key);
         }
@@ -1225,7 +1249,8 @@ impl<'a> ModuleLoader<'a> {
                     ),
                 ));
             };
-            let parsed = parse_v2_std_file(src).map_err(|e| e.with_context(&canonical_key))?;
+            let parsed =
+                parse_v2_for_lowering(src, true).map_err(|e| e.with_context(&canonical_key))?;
             self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
             return Ok(canonical_key);
         }
@@ -1253,7 +1278,8 @@ impl<'a> ModuleLoader<'a> {
 
         let file_path = resolve_module_file_in_root(root_canon, mod_segs, span)?;
         let src = read_regular_file_checked(&file_path, root_canon)?;
-        let parsed = parse_v2_file(&src).map_err(|e| e.with_context(file_path.display()))?;
+        let parsed =
+            parse_v2_for_lowering(&src, false).map_err(|e| e.with_context(file_path.display()))?;
         self.resolve_parsed_module(canonical_key.clone(), &parsed, false)?;
         Ok(canonical_key)
     }

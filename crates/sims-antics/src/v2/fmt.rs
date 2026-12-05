@@ -15,18 +15,19 @@
 //! See `docs/decisions/20261123-antics-v2-fmt-and-decompiler.md`.
 
 use super::lexer::{TokenKind, tokenize};
-use super::parser::parse_v2_file;
+use super::parser::parse_v2_with_expr_syntax;
 use crate::error::{Error, Result};
+use std::collections::BTreeSet;
 
 /// Formats `.antics` v2 source text into its canonical layout.
 ///
 /// The input must parse as v2 (`parse_v2_file`). Comments are preserved verbatim and the
 /// output is checked to lex to the same token sequence as the input.
 pub fn format_v2_source(source: &str) -> Result<String> {
-    parse_v2_file(source)?;
+    let (_, syntax) = parse_v2_with_expr_syntax(source)?;
     let mut scanned = scan(source)?;
-    reattach_end_of_line_comments(&mut scanned);
-    let out = Printer::new(&scanned).print();
+    reattach_end_of_line_comments(&mut scanned, &syntax.unsafe_openers);
+    let out = Printer::new(&scanned, &syntax.unsafe_openers).print();
 
     // Self-checks: identical tokens (modulo raw-body indentation) and identical comments.
     let before = tokenize(source)?;
@@ -151,6 +152,7 @@ enum Class {
 
 #[derive(Debug, Clone)]
 struct Tok {
+    start: usize,
     /// Exact source text (for `Raw`: the body between the braces).
     text: String,
     class: Class,
@@ -203,6 +205,7 @@ fn scan(source: &str) -> Result<Scanned> {
             _ => (Class::Punct, pos + punct_len(bytes, pos)?),
         };
         let mut tok = Tok {
+            start,
             text: source[start..end].to_owned(),
             class,
             raw_prefix: Vec::new(),
@@ -245,7 +248,7 @@ fn scan(source: &str) -> Result<Scanned> {
 /// The comment moves only past tokens without comments of their own, so the comment order
 /// is unchanged; once moved it follows a `{` whose block spans lines, so a second pass
 /// leaves it alone.
-fn reattach_end_of_line_comments(s: &mut Scanned) {
+fn reattach_end_of_line_comments(s: &mut Scanned, unsafe_openers: &BTreeSet<usize>) {
     let toks = &s.tokens;
     let n = toks.len();
     if n == 0 {
@@ -263,7 +266,7 @@ fn reattach_end_of_line_comments(s: &mut Scanned) {
             + t.raw_lines;
         line.push(Some(at));
     }
-    let a = analyze(toks);
+    let a = analyze(toks, unsafe_openers);
     let mut moves: Vec<(usize, usize)> = Vec::new(); // (from token j, to token o + 1)
     for j in 1..=n {
         let first_comment = if j == n {
@@ -541,11 +544,15 @@ enum Frame {
     BrokenGroup,
     /// `{ value }`: an arm of a one-line `if .. { a } else { b }` value.
     InlineBlock,
+    /// An unsafe expression with inline braces.
+    InlineUnsafe,
+    /// A multiline `unsafe { expr }` whose closing brace can be followed by more expression.
+    ExprBlock,
 }
 
 impl Frame {
     fn indents(self) -> bool {
-        matches!(self, Self::Block | Self::BrokenGroup)
+        matches!(self, Self::Block | Self::ExprBlock | Self::BrokenGroup)
     }
 }
 
@@ -601,7 +608,7 @@ struct Analysis {
     dead_entry: Vec<bool>,
 }
 
-fn analyze(toks: &[Tok]) -> Analysis {
+fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
     let n = toks.len();
     let text = |i: usize| toks[i].text.as_str();
     let is_punct = |i: usize, s: &str| toks[i].class == Class::Punct && toks[i].text == s;
@@ -642,6 +649,20 @@ fn analyze(toks: &[Tok]) -> Analysis {
         let kind = if text(o) == "{" {
             if o > 0 && is_punct(o - 1, "::") {
                 Frame::UseBrace
+            } else if unsafe_openers.contains(&toks[o].start) {
+                let single_line = (o + 1..=c).all(|k| {
+                    toks[k].leading.is_empty()
+                        && !matches!(
+                            frame[k],
+                            Some(Frame::Block | Frame::ExprBlock | Frame::BrokenGroup)
+                        )
+                }) && toks[o..=c].iter().map(|t| t.text.len() + 1).sum::<usize>()
+                    <= 88;
+                if single_line {
+                    Frame::InlineUnsafe
+                } else {
+                    Frame::ExprBlock
+                }
             } else {
                 Frame::Block
             }
@@ -675,7 +696,7 @@ fn analyze(toks: &[Tok]) -> Analysis {
                     break;
                 }
                 if k < c
-                    && frame[k] == Some(Frame::Block)
+                    && matches!(frame[k], Some(Frame::Block | Frame::ExprBlock))
                     && partner[k].is_some_and(|kc| non_empty(k, kc))
                 {
                     broken = true;
@@ -1045,11 +1066,11 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    fn new(s: &'a Scanned) -> Self {
+    fn new(s: &'a Scanned, unsafe_openers: &BTreeSet<usize>) -> Self {
         Self {
             toks: &s.tokens,
             trailing: &s.trailing,
-            a: analyze(&s.tokens),
+            a: analyze(&s.tokens, unsafe_openers),
             out: String::new(),
             indent: 0,
             at_line_start: true,
@@ -1129,11 +1150,23 @@ impl<'a> Printer<'a> {
             return Sep::Newline;
         }
 
-        // One-line `if` value arms: `{ a }`.
-        if p_punct && pt == "{" && self.frame(p) == Some(Frame::InlineBlock) {
+        // Inline expression braces: `{ a }`.
+        if p_punct
+            && pt == "{"
+            && matches!(
+                self.frame(p),
+                Some(Frame::InlineBlock | Frame::InlineUnsafe)
+            )
+        {
             return Sep::Space;
         }
-        if n_punct && nt == "}" && self.frame(i) == Some(Frame::InlineBlock) {
+        if n_punct
+            && nt == "}"
+            && matches!(
+                self.frame(i),
+                Some(Frame::InlineBlock | Frame::InlineUnsafe)
+            )
+        {
             return Sep::Space;
         }
         if p_punct && pt == "}" && self.frame(p) == Some(Frame::InlineBlock) {
@@ -1143,15 +1176,24 @@ impl<'a> Printer<'a> {
                 Sep::Space
             };
         }
+        if p_punct
+            && pt == "}"
+            && matches!(self.frame(p), Some(Frame::InlineUnsafe | Frame::ExprBlock))
+            && n_punct
+            && matches!(nt, "(" | "[")
+            && self.frame(i) != Some(Frame::BrokenGroup)
+        {
+            return Sep::None;
+        }
         // Block braces.
-        if p_punct && pt == "{" && self.frame(p) == Some(Frame::Block) {
+        if p_punct && pt == "{" && matches!(self.frame(p), Some(Frame::Block | Frame::ExprBlock)) {
             return if self.a.partner[p] == Some(i) {
                 Sep::None
             } else {
                 Sep::Newline
             };
         }
-        if n_punct && nt == "}" && self.frame(i) == Some(Frame::Block) {
+        if n_punct && nt == "}" && matches!(self.frame(i), Some(Frame::Block | Frame::ExprBlock)) {
             return Sep::Newline;
         }
         // Broken groups.
@@ -1249,6 +1291,14 @@ impl<'a> Printer<'a> {
         }
         if p_punct && (self.a.unary[p] || self.a.sign_op[p]) {
             return Sep::None;
+        }
+        if n_punct
+            && nt == "("
+            && pt == "let"
+            && self.a.partner[i]
+                .is_some_and(|close| self.toks.get(close + 1).is_some_and(|t| t.text == "="))
+        {
+            return Sep::Space;
         }
         if n_punct && matches!(nt, "(" | "[") {
             let tight = match self.toks[p].class {

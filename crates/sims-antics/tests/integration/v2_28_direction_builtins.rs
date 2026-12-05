@@ -284,7 +284,10 @@ fn the_lift_spells_the_node_as_the_builtins() {
             "temp[1] = direction_from(",
             "direction_from(temp[2], stack_obj);",
         ] {
-            assert!(lifted.contains(want), "missing {want:?}:\n{lifted}");
+            assert!(
+                crate::common::spells(lifted, want),
+                "missing {want:?}:\n{lifted}"
+            );
         }
         assert!(!lifted.contains("raw {"), "{lifted}");
         compile_bytes(lifted);
@@ -378,12 +381,18 @@ fn the_lift_spells_a_distance_from_an_id_word() {
         );
         let lifted = &report.source;
         assert!(
-            lifted.contains("Distance::to(stack_obj).from(slot_1).into(&mut self.attr_0);"),
+            crate::common::spells(
+                lifted,
+                "Distance::to(stack_obj).from(slot_1).into(&mut self.attr_0);"
+            ),
             "{lifted}"
         );
         if behavioral {
             assert!(
-                lifted.contains("temp[0] = Distance::to(stack_obj).from(self.data[6]).get();"),
+                crate::common::spells(
+                    lifted,
+                    "temp[0] = Distance::to(stack_obj).from(self.data[6]).get();"
+                ),
                 "{lifted}"
             );
             assert!(!lifted.contains("raw {"), "{lifted}");

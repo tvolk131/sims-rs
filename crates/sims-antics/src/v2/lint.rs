@@ -46,6 +46,7 @@ mod collapsible;
 mod common_tail;
 mod consts;
 mod control;
+mod cursor_handle;
 mod decls;
 mod definite_init;
 mod directives;
@@ -95,12 +96,11 @@ use air_text::{
     air_code_only, air_literal, air_members, air_name_uses, air_words, blank_air_comments,
     compact_air, merge_enum, native_operands, raw_bcon_reads, raw_indexes, strip_air_comments,
 };
-pub(crate) use ast_walk::stmt_exprs;
 use ast_walk::{
     NON_YIELDING_CALLS, NON_YIELDING_METHODS, RAW_BUILTINS, any_expr, binop_str, flipped, is_ident,
-    mentions_ident, names_anywhere, pattern_text, place_key, print_expr, raw_names, stmt_blocks,
-    subexprs, walk_expr, walk_stmts,
+    mentions_ident, names_anywhere, pattern_text, place_key, print_expr, raw_names, subexprs,
 };
+pub(crate) use ast_walk::{stmt_blocks, stmt_exprs, walk_expr, walk_stmts};
 use body_facts::{
     analyze_raw_air_jumps, if_cond_is_pure, jumps_out, keeps_entry_object, let_init_value_reads,
     separate_let_init_same_bytes, tail_if,
@@ -119,8 +119,8 @@ pub(crate) use entry::{
     lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
 };
 pub use entry::{
-    lint_v2_behavioral_idioms, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
-    lint_v2_sources, pack_dir_of,
+    lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_explicit_contexts, lint_v2_paths,
+    lint_v2_quarantine, lint_v2_sources, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -136,8 +136,8 @@ use file_scope::{
 pub(crate) use fixes::find_negated_comparison_edit;
 use fixes::insert_imports_dedup;
 pub use fixes::{
-    apply_fix_plan, apply_fix_plan_raw, apply_verified_fixes, fix_v2_input, fix_v2_inputs,
-    select_non_overlapping_fixes,
+    apply_fix_plan, apply_fix_plan_raw, apply_verified_fixes, fix_v2_cursor_handles, fix_v2_input,
+    fix_v2_inputs, select_non_overlapping_fixes,
 };
 use flow::{
     addr, draw_sites, ends_list, jumps_out_of_loop, jumps_to, nested_lists, raw_balanced,
@@ -348,6 +348,7 @@ pub const RAW_STACK_OBJ: &str = "raw_stack_obj";
 pub const RAW_REGISTER: &str = "raw_register";
 pub const UNUSED_UNSAFE: &str = "unused_unsafe";
 pub const QUARANTINE_RAW_REGISTERS: &str = "quarantine_raw_registers";
+pub const CURSOR_HANDLE: &str = "cursor_handle";
 
 /// `std::rel`'s non-creating reads. Each is one `Rel::...try_get(&mut *value)` chain, so a
 /// call that surely names the `std` helper (the definite-init check's `user` callback says it
@@ -669,6 +670,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "the behavioral lift's runs of statements naming a raw register, inside `unsafe { }`; proposed by the lift alone",
     ),
     warn(
+        CURSOR_HANDLE,
+        "the behavioral lift's runs of statements reading the object a `stack_obj = ..;` put in the cursor, written with a cursor handle (`let obj: Object = ..;`); proposed by the lift alone",
+    ),
+    warn(
         UNUSED_UNSAFE,
         "an `unsafe { }` block that names no raw register (or sits inside another one)",
     ),
@@ -789,6 +794,9 @@ struct FileLinter<'a> {
     /// The lift's quarantine mode (`LintMode::Quarantine`): the only one that
     /// proposes `quarantine_raw_registers`.
     quarantine: bool,
+    /// The lift's cursor-handle mode (`LintMode::CursorHandles`): the only one that proposes
+    /// `cursor_handle`.
+    cursor_handles: bool,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
@@ -858,6 +866,7 @@ struct FileLinter<'a> {
     unwrap_tried: BTreeSet<(usize, usize)>,
     /// The token index of each `}` by the index of its `{`.
     brace_pairs: BTreeMap<usize, usize>,
+    expr_syntax: &'a crate::v2::parser::ExprSyntax,
     /// The byte offset each source line starts at.
     line_starts: Vec<usize>,
     /// The names that are the running Sim in the body being linted: its Sim binding, and

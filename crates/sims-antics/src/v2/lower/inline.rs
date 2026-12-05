@@ -364,10 +364,11 @@ impl<'a> TreeLowerer<'a> {
         let name = param.name.as_str();
         let rebinds_or_opaque = |s: &V2Stmt| match s {
             V2Stmt::RawAir { .. } => true,
-            V2Stmt::LetUninit { name: n, .. }
-            | V2Stmt::LetSome { name: n, .. }
-            | V2Stmt::IfLetSome { name: n, .. } => n == name,
-            V2Stmt::ForEach { binding, .. } => binding == name,
+            V2Stmt::Let { tuple: Some(_), .. }
+            | V2Stmt::LetUninit { .. }
+            | V2Stmt::LetSome { .. }
+            | V2Stmt::IfLetSome { .. }
+            | V2Stmt::ForEach { .. } => s.binds(name),
             _ => super::specialize::stmt_exprs(s).into_iter().any(|e| {
                 let mut closure = false;
                 super::specialize::visit_expr(e, &mut |x| {
@@ -957,6 +958,7 @@ impl<'a> TreeLowerer<'a> {
         else_body: &[V2Stmt],
         terminal: bool,
     ) -> Result<bool> {
+        let cond = cond.without_unsafe();
         // A synthetic loop cannot host caller arms that jump to an enclosing loop.
         // An enclosing inline return also uses a relative break target.
         if self.active_inline_fn.is_some()
@@ -1628,14 +1630,15 @@ fn param_field_reads(body: &[V2Stmt], name: &str) -> Option<BTreeSet<String>> {
     let other = Cell::new(false);
     crate::v2::specialize::stmts_any(body, &|s| {
         match s {
-            V2Stmt::LetUninit { name: n, .. }
-            | V2Stmt::LetSome { name: n, .. }
-            | V2Stmt::IfLetSome { name: n, .. }
-                if n == name =>
+            V2Stmt::Let { tuple: Some(_), .. }
+            | V2Stmt::LetUninit { .. }
+            | V2Stmt::LetSome { .. }
+            | V2Stmt::IfLetSome { .. }
+            | V2Stmt::ForEach { .. }
+                if s.binds(name) =>
             {
-                other.set(true);
+                other.set(true)
             }
-            V2Stmt::ForEach { binding, .. } if binding == name => other.set(true),
             V2Stmt::RawAir { .. } => other.set(true),
             _ => {}
         }

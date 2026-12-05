@@ -221,38 +221,13 @@ impl<'a> TreeLowerer<'a> {
                         format!("'Self' has no '#[bhav] fn {}'", segs[1]),
                     ));
                 }
-                let Some((decl_mod, is_local, decl)) =
-                    self.env
-                        .lookup_extern_mod(&self.owner_module, &segs[0], self.in_object_scope)
-                else {
-                    return Ok(None);
-                };
-                let f = decl.fns.iter().find(|f| f.name == segs[1]).ok_or_else(|| {
-                    Error::at(
-                        span,
-                        format!("extern mod '{}' has no fn '{}'", segs[0], segs[1]),
-                    )
-                })?;
-                self.env.check_extern_library(decl, span)?;
-                self.env
-                    .resolve_callable_sig(
-                        format!("{}::{}", segs[0], segs[1]),
-                        f.id,
-                        CallContext::Extern,
-                        &f.params,
-                        &f.ret,
-                        &decl_mod,
-                        is_local,
-                        f.span,
-                    )
-                    .map(|sig| {
-                        // `#[frame(args = ..)]` gives the callee's frame where the positional
-                        // parameters do not.
-                        Some(CallableSig {
-                            frame_args: f.frame_args(),
-                            ..sig
-                        })
-                    })
+                self.env.extern_callable_sig(
+                    &self.owner_module,
+                    self.in_object_scope,
+                    &segs[0],
+                    &segs[1],
+                    span,
+                )
             }
             _ => Ok(None),
         }
@@ -442,7 +417,10 @@ impl<'a> TreeLowerer<'a> {
             }
             CallContext::Inherit | CallContext::ObjectSelf | CallContext::Extern => {}
         }
-        args = self.strip_context_args(sig, args, span)?;
+        // Externs describe the contexts the engine already supplies to a library call.
+        if sig.context != CallContext::Extern {
+            args = self.strip_context_args(sig, args, span)?;
+        }
 
         // `f(temps)` passes the caller's temps through as the arguments, whatever the callee's
         // parameters: the native `call ID(temps)` with nothing staged and no locals copied. The
@@ -489,6 +467,9 @@ impl<'a> TreeLowerer<'a> {
             let dst = match sig.params[0].slot {
                 AbiParamSlot::Temp(t) => usize::from(t),
                 AbiParamSlot::Positional => 0,
+                AbiParamSlot::StackObj => {
+                    unreachable!("cursor::desugar_file removes '#[stack_obj]' parameters")
+                }
             };
             let dst_air = format!("temp[{dst}]");
             let staged_ty = if self.can_stage_arith_in_place(expr)
@@ -615,6 +596,9 @@ impl<'a> TreeLowerer<'a> {
                     .iter()
                     .position(|&x| x == i)
                     .expect("positional index"),
+                AbiParamSlot::StackObj => {
+                    unreachable!("cursor::desugar_file removes '#[stack_obj]' parameters")
+                }
             };
             moves.push((dst, operands[i].0.clone()));
         }
@@ -746,7 +730,9 @@ impl<'a> TreeLowerer<'a> {
                     V2Expr::Ident(_, n) => n != "temp",
                     V2Expr::Index { base, index, .. } => walk(base) && walk(index),
                     V2Expr::Field { base, .. } => walk(base),
-                    V2Expr::Unary { inner, .. } | V2Expr::Deref { inner, .. } => walk(inner),
+                    V2Expr::Unary { inner, .. }
+                    | V2Expr::Unsafe { inner, .. }
+                    | V2Expr::Deref { inner, .. } => walk(inner),
                     V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Path(..) => true,
                     _ => false,
                 }
@@ -844,6 +830,15 @@ impl<'a> TreeLowerer<'a> {
         if !wrap {
             return Ok(None);
         }
+        if sig.cursor_param {
+            return Err(Error::at(
+                span,
+                format!(
+                    "{} is entered with its caller's cursor ('#[stack_obj]'), and a 'self.' call after 'stack_obj' moved enters it with this tree's object instead: call it as 'stack_obj.<name>(..)' with the cursor on the object it gets",
+                    sig.display
+                ),
+            ));
+        }
         if !self.has_self_obj_local {
             return Err(Error::at(
                 span,
@@ -904,6 +899,13 @@ impl<'a> TreeLowerer<'a> {
         wrap_self_cursor: bool,
     ) -> Result<()> {
         match (&sig.ret, is_try) {
+            (ResolvedReturnAbi::OptionTuple { .. }, _) => Err(Error::at(
+                span,
+                format!(
+                    "{} returns multiple values and requires tuple destructuring",
+                    sig.display
+                ),
+            )),
             (ResolvedReturnAbi::Result | ResolvedReturnAbi::ResultValue { .. }, false) => {
                 Err(Error::at(
                     span,
@@ -962,6 +964,13 @@ impl<'a> TreeLowerer<'a> {
         wrap_self_cursor: bool,
     ) -> Result<(String, ValueType)> {
         match (&sig.ret, is_try) {
+            (ResolvedReturnAbi::OptionTuple { .. }, _) => Err(Error::at(
+                span,
+                format!(
+                    "{} returns multiple values and requires tuple destructuring",
+                    sig.display
+                ),
+            )),
             (ResolvedReturnAbi::Value { ty, temp }, false) => {
                 let (ty, temp) = (ty.clone(), *temp);
                 let call = self.prepare_callable_call(sig, args, span)?;
@@ -1159,6 +1168,102 @@ impl<'a> TreeLowerer<'a> {
             self.in_object_scope,
             *span,
         )
+    }
+
+    pub(super) fn lower_tuple_return(
+        &mut self,
+        span: Span,
+        value: Option<&V2Expr>,
+        fields: &[(ValueType, u8)],
+    ) -> Result<()> {
+        if matches!(value, Some(V2Expr::Ident(_, name)) if name == "None" && self.lookup_var(name).is_none())
+        {
+            self.emit_all_cleanups()?;
+            self.line("return false;".to_owned());
+            return Ok(());
+        }
+        let values = match value {
+            Some(V2Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            }) if type_args.is_empty()
+                && matches!(callee.as_ref(), V2Expr::Ident(_, name) if name == "Some")
+                && let [
+                    CallArg {
+                        value: V2Expr::Tuple(_, values),
+                        ..
+                    },
+                ] = args.as_slice() =>
+            {
+                values
+            }
+            _ => {
+                return Err(Error::at(
+                    span,
+                    "a multi-return tree requires 'return Some((..));' or 'return None;'",
+                ));
+            }
+        };
+        if values.len() != fields.len() {
+            return Err(Error::at(
+                span,
+                format!(
+                    "return tuple arity {} does not match declared arity {}",
+                    values.len(),
+                    fields.len()
+                ),
+            ));
+        }
+
+        let dests = fields
+            .iter()
+            .map(|(_, temp)| format!("temp[{temp}]"))
+            .collect::<Vec<_>>();
+        let snapshot = self.has_active_cleanups()
+            || values.iter().enumerate().skip(1).any(|(i, value)| {
+                dests[..i]
+                    .iter()
+                    .any(|dest| self.expr_may_read_or_clobber_air(value, dest))
+            });
+        let mut staged = Vec::new();
+        for ((value, (ty, _)), dest) in values.iter().zip(fields).zip(&dests) {
+            let local = snapshot.then(|| self.fresh("fret"));
+            let output = local.as_deref().unwrap_or(dest);
+            let actual = if is_compound_arith_or_neg(value)
+                && (snapshot || self.can_lower_arith_in_place(dest, value, false))
+            {
+                self.lower_arith_into_dest(value, output, snapshot)?
+            } else {
+                let (air, actual) = self.lower_value_expr(value)?;
+                if snapshot {
+                    self.emit_let(output, &air);
+                } else {
+                    self.emit_store(output, ":=", &air);
+                }
+                actual
+            };
+            if !types_compatible_for_assign(ty, &actual) {
+                return Err(Error::at(
+                    value.span(),
+                    format!(
+                        "tuple return value for {dest} has type '{}', expected '{}'",
+                        self.env.display_value_type(&actual),
+                        self.env.display_value_type(ty),
+                    ),
+                ));
+            }
+            staged.extend(local);
+        }
+        if snapshot {
+            self.emit_all_cleanups()?;
+            for (dest, local) in dests.iter().zip(staged) {
+                self.emit_store(dest, ":=", &local);
+            }
+        }
+        self.line("return true;".to_owned());
+        Ok(())
     }
 
     /// Lowers `return [expr];` inside a body that returns its value in `temp[N]`.

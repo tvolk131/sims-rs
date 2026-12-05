@@ -173,7 +173,8 @@ pub(in crate::v2::lower) fn validate_helper_self_usage(
             | V2Expr::Try { inner: base, .. }
             | V2Expr::MutRef { inner: base, .. }
             | V2Expr::Deref { inner: base, .. }
-            | V2Expr::Unary { inner: base, .. } => find_self_in_expr(base, shadowed),
+            | V2Expr::Unary { inner: base, .. }
+            | V2Expr::Unsafe { inner: base, .. } => find_self_in_expr(base, shadowed),
             V2Expr::Index { base, index, .. } => {
                 find_self_in_expr(base, shadowed).or_else(|| find_self_in_expr(index, shadowed))
             }
@@ -217,43 +218,39 @@ pub(in crate::v2::lower) fn validate_helper_self_usage(
     fn find_self_in_stmts(stmts: &[V2Stmt], mut shadowed: bool) -> Option<Span> {
         for stmt in stmts {
             match stmt {
-                V2Stmt::Let { name, init, .. } => {
+                V2Stmt::Let { init, .. } => {
                     if let Some(s) = find_self_in_expr(init, shadowed) {
                         return Some(s);
                     }
-                    if name == "self" {
+                    if stmt.binds("self") {
                         shadowed = true;
                     }
                 }
-                V2Stmt::LetUninit { name, .. } => {
-                    if name == "self" {
+                V2Stmt::LetUninit { .. } => {
+                    if stmt.binds("self") {
                         shadowed = true;
                     }
                 }
                 V2Stmt::LetSome {
-                    name,
-                    init,
-                    else_body,
-                    ..
+                    init, else_body, ..
                 } => {
                     if let Some(s) = find_self_in_expr(init, shadowed)
                         .or_else(|| find_self_in_stmts(else_body, shadowed))
                     {
                         return Some(s);
                     }
-                    if name == "self" {
+                    if stmt.binds("self") {
                         shadowed = true;
                     }
                 }
                 V2Stmt::IfLetSome {
-                    name,
                     init,
                     then_body,
                     else_body,
                     ..
                 } => {
                     if let Some(s) = find_self_in_expr(init, shadowed)
-                        .or_else(|| find_self_in_stmts(then_body, shadowed || name == "self"))
+                        .or_else(|| find_self_in_stmts(then_body, shadowed || stmt.binds("self")))
                         .or_else(|| find_self_in_stmts(else_body, shadowed))
                     {
                         return Some(s);

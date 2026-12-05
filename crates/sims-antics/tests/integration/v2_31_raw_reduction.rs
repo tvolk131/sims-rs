@@ -44,7 +44,7 @@ fn lifts_in(src: &str, modes: &[bool], want: &[&str], not: &[&str]) {
             report.trees
         );
         for w in want {
-            assert!(lifted.contains(w), "missing {w:?}:\n{lifted}");
+            assert!(crate::common::spells(lifted, w), "missing {w:?}:\n{lifted}");
         }
         for n in not {
             assert!(!lifted.contains(n), "unexpected {n:?}:\n{lifted}");

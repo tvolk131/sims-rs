@@ -239,11 +239,34 @@ impl Model {
         )
     }
 
-    /// In behavioral mode, the final `text` with each run of statements naming a raw
-    /// register (a temp, a frame word, a `.person` / `.data` index) inside `unsafe { }`
-    /// (`quarantine_raw_registers`), kept where the object builds `recompiled`'s bytes. The
-    /// last rewrite: every pass before it reads the unwrapped statements. Strict mode keeps
-    /// the faithful spelling.
+    /// In behavioral mode, writes the cursor's reads with cursor handles (`cursor_handle`:
+    /// `let obj: Object = E;` for `stack_obj = E;`, a handle of the cursor after a move that
+    /// names nothing, a tree's `#[stack_obj] obj: Object` parameter), kept where the object
+    /// still builds `recompiled`'s bytes. Strict mode keeps the cursor spelling.
+    pub(super) fn cursor_handles(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !self.behavioral || !text.contains("stack_obj") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_cursor_handles(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::CURSOR_HANDLE)
+                    .collect()
+            },
+            // A `stack_obj` a tree's new `#[stack_obj]` parameter has its callers pass is
+            // named in the next pass, once the stretch it is in has its handle.
+            3,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// In behavioral mode, wraps raw register accesses in `unsafe { }` blocks or expressions
+    /// where the object still builds `recompiled`'s bytes. Earlier passes see the unwrapped
+    /// source. Strict mode keeps the faithful spelling.
     pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
         if !self.behavioral {
             return text;

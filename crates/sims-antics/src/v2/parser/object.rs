@@ -320,6 +320,7 @@ impl Parser {
                 .map(|(s, _)| *s)
                 .or(attrs.inherit)
                 .or(attrs.ret_temp.map(|(s, _)| s))
+                .or(attrs.ret_tuple_temps.as_ref().map(|(s, _)| *s))
             {
                 return Err(Error::at(
                     span,

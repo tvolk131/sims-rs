@@ -69,6 +69,66 @@ impl Parser {
         specialize::expand_block(items)
     }
 
+    /// `unsafe { expr }` ending its block (a tail value, as in Rust: `fn f(&self) -> bool {
+    /// unsafe { local[0] == 1 } }`), not an `unsafe { .. }` statement block: its braces hold
+    /// one expression (no `;` directly inside, and it does not open with a statement keyword
+    /// or a raw block) and the block's `}` (or the tree's `dead_nodes` footer) follows. A statement block holding only a bare expression was
+    /// refused (`expected ';'`), so no statement block parses differently.
+    fn at_unsafe_tail(&self) -> bool {
+        let opens_stmt = match &self.peek_at(2).kind {
+            TokenKind::Ident(kw) => matches!(
+                kw.as_str(),
+                "let"
+                    | "const"
+                    | "if"
+                    | "match"
+                    | "while"
+                    | "loop"
+                    | "for"
+                    | "raw"
+                    | "unsafe"
+                    | "defer"
+                    | "with"
+                    | "return"
+                    | "break"
+                    | "continue"
+                    | "panic"
+            ),
+            TokenKind::RBrace
+            | TokenKind::LBrace
+            | TokenKind::HashBracket
+            | TokenKind::Label(_)
+            | TokenKind::RawBlock(_)
+            | TokenKind::Eof => true,
+            _ => false,
+        };
+        if opens_stmt {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut k = 1;
+        loop {
+            match &self.peek_at(k).kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        // The block's `}`, or the tree's `dead_nodes { .. }` footer.
+                        let next = &self.peek_at(k + 1).kind;
+                        return *next == TokenKind::RBrace
+                            || (self.dead_nodes_depth == Some(self.depth)
+                                && matches!(next, TokenKind::Ident(w) if w == "dead_nodes")
+                                && self.peek_at(k + 2).kind == TokenKind::LBrace);
+                    }
+                }
+                TokenKind::Semicolon if depth == 1 => return false,
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+
     /// `const NAME = ..` or `const (A, B) = ..` inside a block.
     fn at_const_binding(&self) -> bool {
         self.is_ident("const")
@@ -121,7 +181,7 @@ impl Parser {
         let value = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "';'")?;
         // The value's type, where it is known here: a literal's, or another block `const`'s.
-        let value_ty = match &value {
+        let value_ty = match value.without_unsafe() {
             V2Expr::Bool(..) => Some("bool"),
             V2Expr::Int(..) | V2Expr::Unary { .. } => Some("i16"),
             V2Expr::Ident(_, m) => match self.block_consts.iter().rev().find(|(k, _)| k == m) {
@@ -132,7 +192,7 @@ impl Parser {
         };
         // A typed `const` is a value; a register bank (`const bank = temp;`) is an alias,
         // which has no type, and a bank's words are read at run time.
-        if let (Some(t), V2Expr::Ident(_, m)) = (ty, &value)
+        if let (Some(t), V2Expr::Ident(_, m)) = (ty, value.without_unsafe())
             && value_ty.is_none()
             && matches!(
                 m.as_str(),
@@ -223,7 +283,7 @@ impl Parser {
             match kw.as_str() {
                 "let" => return self.parse_let_stmt(span),
                 "with" => return self.parse_with_lock_stmt(span),
-                "unsafe" if self.peek_at(1).kind == TokenKind::LBrace => {
+                "unsafe" if self.peek_at(1).kind == TokenKind::LBrace && !self.at_unsafe_tail() => {
                     self.bump();
                     let body = self.parse_block()?;
                     return Ok(V2Stmt::Block {
@@ -383,17 +443,53 @@ impl Parser {
         Some(op)
     }
 
+    pub(super) fn parse_some_binding(
+        &mut self,
+    ) -> Result<(String, Option<Vec<String>>, Option<V2Type>)> {
+        if self.peek().kind == TokenKind::LParen {
+            return Ok((String::new(), Some(self.parse_tuple_binding()?), None));
+        }
+        let (name, _) = self.expect_binding_ident("binding name")?;
+        let ty = if self.eat(&TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        Ok((name, None, ty))
+    }
+
+    fn parse_tuple_binding(&mut self) -> Result<Vec<String>> {
+        let span = self.span();
+        self.expect(&TokenKind::LParen, "'('")?;
+        let mut names = Vec::new();
+        while !self.eat(&TokenKind::RParen) {
+            let name = if self.eat_ident("_") {
+                "_".to_owned()
+            } else {
+                let (name, at) = self.expect_binding_ident("tuple binding name")?;
+                if names.contains(&name) {
+                    return Err(Error::at(at, format!("duplicate tuple binding '{name}'")));
+                }
+                name
+            };
+            names.push(name);
+            if !self.eat(&TokenKind::Comma) {
+                self.expect(&TokenKind::RParen, "')'")?;
+                break;
+            }
+        }
+        if !(2..=8).contains(&names.len()) {
+            return Err(Error::at(span, "tuple pattern needs 2 to 8 elements"));
+        }
+        Ok(names)
+    }
+
     pub(super) fn parse_let_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'let'
         // `let Some(name [: Type]) = expr else { ... };`
         if self.eat_ident("Some") {
             self.expect(&TokenKind::LParen, "'('")?;
-            let (name, _) = self.expect_binding_ident("binding name")?;
-            let ty = if self.eat(&TokenKind::Colon) {
-                Some(self.parse_type()?)
-            } else {
-                None
-            };
+            let (name, tuple, ty) = self.parse_some_binding()?;
             self.expect(&TokenKind::RParen, "')'")?;
             self.expect(&TokenKind::Assign, "'='")?;
             let init = self.parse_expr()?;
@@ -408,12 +504,27 @@ impl Parser {
             return Ok(V2Stmt::LetSome {
                 span,
                 name,
+                tuple,
                 ty,
                 init,
                 else_body,
             });
         }
 
+        if self.peek().kind == TokenKind::LParen {
+            let tuple = self.parse_tuple_binding()?;
+            self.expect(&TokenKind::Assign, "'='")?;
+            let init = self.parse_expr()?;
+            self.expect(&TokenKind::Semicolon, "';'")?;
+            return Ok(V2Stmt::Let {
+                span,
+                name: String::new(),
+                tuple: Some(tuple),
+                ty: None,
+                init,
+                slot: None,
+            });
+        }
         let is_mut = self.eat_ident("mut");
         if self.is_ident("_") {
             // `let _ = expr;`: evaluate and discard; `_` binds nothing.
@@ -443,6 +554,7 @@ impl Parser {
             return Ok(V2Stmt::Let {
                 span,
                 name: "_".to_owned(),
+                tuple: None,
                 ty: None,
                 init,
                 slot: None,
@@ -476,6 +588,7 @@ impl Parser {
         Ok(V2Stmt::Let {
             span,
             name,
+            tuple: None,
             ty,
             init,
             slot: None,

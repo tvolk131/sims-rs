@@ -1,5 +1,6 @@
 //! The statement dispatcher: lowering one statement of any kind.
 
+use super::option::OptionPattern;
 use super::*;
 
 impl<'a> TreeLowerer<'a> {
@@ -12,10 +13,17 @@ impl<'a> TreeLowerer<'a> {
         match stmt {
             V2Stmt::Let {
                 span,
+                tuple: Some(names),
+                init,
+                ..
+            } => self.lower_tuple_let(*span, names, init),
+            V2Stmt::Let {
+                span,
                 name,
                 ty: None,
                 init,
                 slot: None,
+                ..
             } if name == "_" => self.lower_discard_let(*span, init),
             V2Stmt::Let {
                 span,
@@ -23,6 +31,7 @@ impl<'a> TreeLowerer<'a> {
                 ty: None | Some(V2Type::Bool),
                 init,
                 slot: None,
+                ..
             } if iter_combinator(init, "any").is_some() => {
                 let search = iter_combinator(init, "any").expect("matched above");
                 self.lower_any_let(*span, name, search)
@@ -33,13 +42,22 @@ impl<'a> TreeLowerer<'a> {
                 ty,
                 init,
                 slot,
+                ..
             } => self.lower_let(*span, name, ty.as_ref(), init, *slot),
+            V2Stmt::LetSome {
+                span,
+                tuple: Some(names),
+                init,
+                else_body,
+                ..
+            } => self.lower_tuple_let_some(*span, names, init, else_body),
             V2Stmt::LetSome {
                 span,
                 name,
                 ty: None,
                 init,
                 else_body,
+                ..
             } if iter_combinator(init, "find").is_some() => {
                 let search = iter_combinator(init, "find").expect("matched above");
                 self.lower_find_let_else(*span, name, search, else_body)
@@ -50,10 +68,12 @@ impl<'a> TreeLowerer<'a> {
                 ty,
                 init,
                 else_body,
+                ..
             } => self.lower_let_some(*span, name, ty.as_ref(), init, else_body),
             V2Stmt::IfLetSome {
                 span,
                 name,
+                tuple: None,
                 ty: None,
                 init,
                 then_body,
@@ -65,11 +85,18 @@ impl<'a> TreeLowerer<'a> {
             V2Stmt::IfLetSome {
                 span,
                 name,
+                tuple,
                 ty,
                 init,
                 then_body,
                 else_body,
-            } => self.lower_if_let_some(*span, name, ty.as_ref(), init, then_body, else_body),
+            } => {
+                let pattern = tuple.as_deref().map_or(
+                    OptionPattern::Single(name, ty.as_ref()),
+                    OptionPattern::Tuple,
+                );
+                self.lower_if_let_some(*span, pattern, init, then_body, else_body)
+            }
             V2Stmt::If {
                 span,
                 cond,
@@ -83,7 +110,7 @@ impl<'a> TreeLowerer<'a> {
                 span,
                 value: Some(value),
                 bare_error: false,
-            } if any_test(value).is_some() => {
+            } if self.tuple_return.is_none() && any_test(value).is_some() => {
                 let (negated, search) = any_test(value).expect("matched above");
                 self.lower_any_return(*span, negated, search)
             }
@@ -1543,6 +1570,9 @@ impl<'a> TreeLowerer<'a> {
                 // Value-returning `functional kind(...) -> T` tree / `#[bhav] fn .. -> T` with `#[ret(temp = N)]`:
                 // `return None;` / `return false;` (functionals, non-bool T) exits with `return false;`
                 // `return Some(expr);` / `return expr;` writes `temp[N] := val;` and exits `return true;`
+                if let Some(fields) = self.tuple_return.clone() {
+                    return self.lower_tuple_return(*span, value.as_ref(), &fields);
+                }
                 if let Some(abi) = self.value_return.clone() {
                     return self.lower_value_return(*span, value.as_ref(), &abi);
                 }

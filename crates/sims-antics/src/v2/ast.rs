@@ -49,6 +49,10 @@ pub enum AbiParamSlot {
     Positional,
     /// Written into the shared thread temporary `temp[N]` (`0..=7`) before the call.
     Temp(u8),
+    /// `#[stack_obj] o: Object`: the object the caller's cursor holds at the call, which the
+    /// callee is entered with (a frame inherits its caller's stack object). It takes no word:
+    /// the compiler's cursor desugar removes it, and its argument, before lowering.
+    StackObj,
 }
 
 /// One parameter of an `extern mod` function or standalone `#[bhav] fn` declaration.
@@ -79,6 +83,8 @@ pub enum ReturnAbi {
     Value { ty: V2Type, temp: u8, option: bool },
     /// `#[ret(temp = N)] .. -> Result<T>`: true exit = success with the value in `temp[N]`, false = failure.
     ResultValue { ty: V2Type, temp: u8 },
+    /// `#[ret(temp = [..])] -> Option<(..)>`: each field occupies its own temp on the true exit.
+    OptionTuple { fields: Vec<(V2Type, u8)> },
 }
 
 /// One callable external BHAV inside an `extern mod` block (`#[id(N)] fn name(...) -> Abi;`).
@@ -87,6 +93,8 @@ pub struct ExternFnDecl {
     pub span: Span,
     pub id: u16,
     pub name: String,
+    /// Zero-slot requirements on the caller's implicit contexts.
+    pub ctx: ContextSig,
     pub params: Vec<AbiParam>,
     pub ret: ReturnAbi,
     /// `#[frame(args = N)]` / `#[frame(args = unknown)]`: the callee's frame width, when the
@@ -306,6 +314,19 @@ pub struct ContextParam {
     pub mutable: bool,
 }
 
+impl ContextParam {
+    /// The parameter's source spelling.
+    #[must_use]
+    pub(crate) fn declaration(self) -> String {
+        format!(
+            "{}: &{}{}",
+            self.cap.param_name(),
+            if self.mutable { "mut " } else { "" },
+            self.cap.type_name()
+        )
+    }
+}
+
 /// How a Sim parameter is written: `sim: Sim` (v2, unchecked), `sim: &Sim` (read-only) or
 /// `sim: &mut Sim`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -330,6 +351,16 @@ impl ContextSig {
     #[must_use]
     pub fn get(&self, cap: Capability) -> Option<&ContextParam> {
         self.contexts.iter().find(|c| c.cap == cap)
+    }
+
+    /// Whether two signatures have the same context contract, ignoring source positions.
+    pub(crate) fn same_requirements(&self, other: &Self) -> bool {
+        self.sim_access == other.sim_access
+            && self.contexts.len() == other.contexts.len()
+            && self
+                .contexts
+                .iter()
+                .all(|c| other.get(c.cap).is_some_and(|d| c.mutable == d.mutable))
     }
 
     /// Whether the signature opts into explicit checking of the lot, world, neighborhood and
@@ -364,6 +395,9 @@ pub struct TreeMemberDecl {
     /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `keep_layout`,
     /// `no_trailing_return` (see [`TreeFrame`]).
     pub frame: Option<TreeFrame>,
+    /// The tree took a `#[stack_obj]` parameter, which the compiler's cursor desugar removed:
+    /// it is entered with the object its caller's cursor holds.
+    pub cursor_param: bool,
 }
 
 /// Explicit BHAV header fields for a standalone `#[bhav] fn` (`#[frame(...)]`).
@@ -931,6 +965,9 @@ pub enum V2Stmt {
     Let {
         span: Span,
         name: String,
+        /// The names of a multi-return pattern, including `_` discards. When present,
+        /// the single binding fields do not apply.
+        tuple: Option<Vec<String>>,
         ty: Option<V2Type>,
         init: V2Expr,
         /// `#[slot(N)] let ..`: the frame word (`local[N]`) the variable lives in.
@@ -939,6 +976,9 @@ pub enum V2Stmt {
     LetSome {
         span: Span,
         name: String,
+        /// The names of a multi-return pattern, including `_` discards. When present,
+        /// the single binding fields do not apply.
+        tuple: Option<Vec<String>>,
         ty: Option<V2Type>,
         init: V2Expr,
         else_body: Vec<V2Stmt>,
@@ -949,6 +989,9 @@ pub enum V2Stmt {
     IfLetSome {
         span: Span,
         name: String,
+        /// The names of a multi-return pattern, including `_` discards. When present,
+        /// the single binding fields do not apply.
+        tuple: Option<Vec<String>>,
         ty: Option<V2Type>,
         init: V2Expr,
         then_body: Vec<V2Stmt>,
@@ -1190,6 +1233,28 @@ pub struct CallArg {
     pub value: V2Expr,
 }
 
+impl V2Stmt {
+    /// Names introduced by a declaration, including `if let`'s then-only bindings.
+    pub(crate) fn binding_names(&self) -> impl Iterator<Item = &String> {
+        let names = match self {
+            Self::Let { name, tuple, .. }
+            | Self::LetSome { name, tuple, .. }
+            | Self::IfLetSome { name, tuple, .. } => tuple
+                .as_deref()
+                .unwrap_or_else(|| std::slice::from_ref(name)),
+            Self::LetUninit { name, .. } | Self::ForEach { binding: name, .. } => {
+                std::slice::from_ref(name)
+            }
+            _ => &[],
+        };
+        names.iter().filter(|name| name.as_str() != "_")
+    }
+
+    pub(crate) fn binds(&self, name: &str) -> bool {
+        self.binding_names().any(|bound| bound == name)
+    }
+}
+
 /// Expressions in `.antics` v2.
 #[derive(Debug, Clone, PartialEq)]
 pub enum V2Expr {
@@ -1245,6 +1310,11 @@ pub enum V2Expr {
         type_args: Vec<V2Type>,
         args: Vec<CallArg>,
     },
+    /// Expression whose raw register accesses are explicitly acknowledged.
+    Unsafe {
+        span: Span,
+        inner: Box<V2Expr>,
+    },
     /// Postfix `expr?`: exits through `return error;` when `expr` is false / fails.
     Try {
         span: Span,
@@ -1279,6 +1349,14 @@ pub enum V2Expr {
 }
 
 impl V2Expr {
+    pub(crate) fn without_unsafe(&self) -> &Self {
+        let mut expr = self;
+        while let Self::Unsafe { inner, .. } = expr {
+            expr = inner;
+        }
+        expr
+    }
+
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -1297,6 +1375,7 @@ impl V2Expr {
             | Self::Binary { span: s, .. }
             | Self::Call { span: s, .. }
             | Self::MethodCall { span: s, .. }
+            | Self::Unsafe { span: s, .. }
             | Self::Try { span: s, .. }
             | Self::Match { span: s, .. }
             | Self::If { span: s, .. }
@@ -1371,7 +1450,7 @@ pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> b
         matches!(e, V2Expr::Ident(_, b)
             if matches!(b.as_str(), "self" | "me" | "stack_obj") && !shadowed(b))
     };
-    match range {
+    match range.without_unsafe() {
         V2Expr::Int(..) | V2Expr::Ident(..) | V2Expr::Path(..) => true,
         V2Expr::Unary {
             op: V2UnaryOp::Neg,
@@ -1402,7 +1481,9 @@ pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> b
 pub(crate) fn plain_random_range_reads(range: &V2Expr, name: &str) -> bool {
     match range {
         V2Expr::Ident(_, n) => n == name,
-        V2Expr::Unary { inner, .. } => plain_random_range_reads(inner, name),
+        V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
+            plain_random_range_reads(inner, name)
+        }
         _ => false,
     }
 }
