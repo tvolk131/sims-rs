@@ -542,6 +542,7 @@ impl Parser {
             ));
         }
         self.expect(&TokenKind::Semicolon, "';'")?;
+        self.item_consts.insert(name.clone(), "i16");
         Ok(ConstDecl {
             span,
             is_pub,

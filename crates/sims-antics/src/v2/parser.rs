@@ -19,7 +19,7 @@ use crate::v2::ast::{
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
 use crate::v2::specialize::{self, BlockItem, ConstBinding};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod branches;
 mod decls;
@@ -111,6 +111,7 @@ pub(crate) fn parse_v2_object_members_at(
             depth: 0,
             bound_vars: std::collections::BTreeSet::new(),
             block_consts: Vec::new(),
+            item_consts: BTreeMap::new(),
             tails: Vec::new(),
             arm_tails: Vec::new(),
             std_module: false,
@@ -151,6 +152,7 @@ fn parse_v2_source_on_stack(source: &str, std_module: bool) -> Result<V2File> {
         depth: 0,
         bound_vars: std::collections::BTreeSet::new(),
         block_consts: Vec::new(),
+        item_consts: BTreeMap::new(),
         tails: Vec::new(),
         arm_tails: Vec::new(),
         std_module,
@@ -172,6 +174,8 @@ struct Parser {
     /// The block `const`s in scope, innermost last, with their type where it is known
     /// (declared, or that of a literal or another block `const`).
     block_consts: Vec<(String, Option<&'static str>)>,
+    /// The `const` items (file and object members) parsed so far, with their type.
+    item_consts: BTreeMap<String, &'static str>,
     /// Expression statements written without `;` before a `}`: only a value-returning
     /// function body's last one is allowed (a tail expression, `return` of it).
     tails: Vec<Span>,

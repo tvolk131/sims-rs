@@ -501,3 +501,60 @@ fn positional_parameters_rewrite_only_their_objects_calls() {
     assert_eq!(out.matches("self.score(temps);").count(), 1, "{out}");
     assert_eq!(out.matches("self.score();").count(), 1, "{out}");
 }
+
+#[test]
+fn a_path_is_an_enum_variant_only_where_the_enum_is_in_scope() {
+    // `Ext` is an enum only inside the template; in the object it is the extern table.
+    let src = format!(
+        "#[bcon]\nextern mod Ext {{\n    #[addr(16896)] const word: i16;\n}}\n\ntemplate Other {{\n    enum Ext {{ word, other }}\n}}\n\n{}",
+        act(
+            "        if !(temp[0] > 0) {\n            temp[1] = Ext::word;\n        } else {\n            temp[1] = 1;\n        }\n",
+        )
+    );
+    assert!(findings(&src, NEGATED_COMPARISON).is_empty());
+    let enum_arm = act(
+        "        if !(temp[0] > 0) {\n            temp[1] = 2;\n        } else {\n            temp[1] = 1;\n        }\n",
+    );
+    assert_eq!(findings(&enum_arm, NEGATED_COMPARISON).len(), 1);
+}
+
+#[test]
+fn a_bcon_arm_covers_nothing_at_compile_time() {
+    let top = |rest: &str| {
+        object(&format!(
+            "    #[bcon(id = 4098, label = \"Top\")]\n    mod Top {{\n        const top: i16 = 32767;\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        match temp[0] {{\n            -32768..=32766 => {{\n                sleep(1);\n            }}\n            Top::top => {{\n                sleep(2);\n            }}\n{rest}        }}\n    }}\n"
+        ))
+    };
+    // Without a `_` arm the entry's test would be the fallback: it reads the word at run time.
+    assert_eq!(compile(&top("            _ => {}\n")), compile(&top("")),);
+}
+
+#[test]
+fn a_block_const_names_no_register_and_keeps_its_type() {
+    let err = compile_err(&act(
+        "        const REGS: i16 = temp;\n        temp[0] = REGS[1];\n",
+    ));
+    assert!(err.contains("read at run time"), "{err}");
+    let err = compile_err(&object(concat!(
+        "    const OUTER: i16 = 7;\n\n",
+        "    #[bhav(id = 4300)]\n",
+        "    fn act(&mut self) {\n",
+        "        const B: bool = OUTER;\n",
+        "        temp[1] = B;\n",
+        "    }\n",
+    )));
+    assert!(err.contains("declared as bool"), "{err}");
+    // A `let` of a closed block is out of scope.
+    compile(&object(concat!(
+        "    const OUTER: i16 = 7;\n\n",
+        "    #[bhav(id = 4300)]\n",
+        "    fn act(&mut self) {\n",
+        "        if temp[0] > 0 {\n",
+        "            let OUTER: i16 = 2;\n",
+        "            temp[1] = OUTER;\n",
+        "        }\n",
+        "        const NEXT: i16 = OUTER;\n",
+        "        temp[2] = NEXT;\n",
+        "    }\n",
+    )));
+}

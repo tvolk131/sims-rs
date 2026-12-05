@@ -504,6 +504,10 @@ impl Parser {
                     } else {
                         ParamType::Bool
                     };
+                    self.item_consts.insert(
+                        name.clone(),
+                        if ty == ParamType::I16 { "i16" } else { "bool" },
+                    );
                     let default = if self.eat(&TokenKind::Assign) {
                         let val = self.parse_param_value()?;
                         match (ty, val) {
@@ -589,6 +593,7 @@ impl Parser {
             ));
         }
         self.expect(&TokenKind::Semicolon, "';'")?;
+        self.item_consts.insert(name.clone(), "i16");
         Ok(ObjectMember::Const(ConstDecl {
             span,
             is_pub: false,

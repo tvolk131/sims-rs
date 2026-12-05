@@ -9,6 +9,8 @@ impl Parser {
         let mut items = Vec::new();
         let mut binds = false;
         let consts_in_scope = self.block_consts.len();
+        // A `let` of this block goes out of scope at its end.
+        let vars_in_scope = self.bound_vars.clone();
         let res = loop {
             if self.eat(&TokenKind::RBrace) {
                 break Ok(());
@@ -53,6 +55,7 @@ impl Parser {
         };
         self.leave_nesting();
         self.block_consts.truncate(consts_in_scope);
+        self.bound_vars = vars_in_scope;
         res?;
         if !binds {
             return Ok(items
@@ -121,14 +124,37 @@ impl Parser {
         let value_ty = match &value {
             V2Expr::Bool(..) => Some("bool"),
             V2Expr::Int(..) | V2Expr::Unary { .. } => Some("i16"),
-            V2Expr::Ident(_, m) => self
-                .block_consts
-                .iter()
-                .rev()
-                .find(|(k, _)| k == m)
-                .and_then(|&(_, t)| t),
+            V2Expr::Ident(_, m) => match self.block_consts.iter().rev().find(|(k, _)| k == m) {
+                Some(&(_, t)) => t,
+                None => self.item_consts.get(m).copied(),
+            },
             _ => None,
         };
+        // A typed `const` is a value; a register bank (`const bank = temp;`) is an alias,
+        // which has no type, and a bank's words are read at run time.
+        if let (Some(t), V2Expr::Ident(_, m)) = (ty, &value)
+            && value_ty.is_none()
+            && matches!(
+                m.as_str(),
+                "temp"
+                    | "temps"
+                    | "local"
+                    | "param"
+                    | "self"
+                    | "me"
+                    | "my"
+                    | "sim"
+                    | "world"
+                    | "bcon"
+            )
+        {
+            return Err(Error::at(
+                value.span(),
+                format!(
+                    "const '{n}' declared as {t} cannot name '{m}', which is read at run time; use a 'let'"
+                ),
+            ));
+        }
         match (ty, value_ty) {
             (Some("i16"), Some("bool")) => {
                 return Err(Error::at(

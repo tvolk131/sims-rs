@@ -488,3 +488,63 @@ pub(super) fn file_enums(
     }
     local
 }
+
+/// The enums a path value `E::V` surely names in every body of `file`, where a BCON table of
+/// the same name could otherwise be meant (an extern entry's read faults when it is missing):
+/// the file's top-level enums and those `std` brings in (an enum wins the path from a table),
+/// and an object's or template's own enum where no table and no other import has its name.
+pub(super) fn file_enum_value_heads(
+    file: &V2File,
+    enums: &BTreeMap<String, Option<Vec<String>>>,
+) -> BTreeSet<String> {
+    let mut tables: BTreeSet<String> = BTreeSet::new();
+    let mut members: Vec<String> = Vec::new();
+    let mut out = BTreeSet::new();
+    let mut add_members = |ms: &[ObjectMember], tables: &mut BTreeSet<String>| {
+        for m in ms {
+            match m {
+                ObjectMember::Bcon(b) => tables.extend(super::consts::bcon_names(&b.name)),
+                ObjectMember::ExternBcon(b) => {
+                    tables.insert(b.name.clone());
+                }
+                ObjectMember::Enum(e) => members.push(e.name.clone()),
+                _ => {}
+            }
+        }
+    };
+    for item in &file.items {
+        match item {
+            V2Item::Enum(e) => {
+                out.insert(e.name.clone());
+            }
+            V2Item::ExternBcon(b) => {
+                tables.insert(b.name.clone());
+            }
+            V2Item::Object(o) => add_members(&o.members, &mut tables),
+            V2Item::Template(t) => add_members(&t.members, &mut tables),
+            _ => {}
+        }
+    }
+    let mut imported: BTreeSet<&str> = BTreeSet::new();
+    let mut glob = false;
+    for u in &file.uses {
+        let from_std = u.module_path.first().is_some_and(|m| m == "std");
+        for item in &u.items {
+            let name = item.alias.as_deref().unwrap_or(&item.name);
+            if from_std && enums.contains_key(name) {
+                out.insert(name.to_owned());
+            } else {
+                glob |= item.name == "*";
+                imported.insert(name);
+            }
+        }
+    }
+    if !glob {
+        for m in members {
+            if !tables.contains(&m) && !imported.contains(m.as_str()) {
+                out.insert(m);
+            }
+        }
+    }
+    out
+}

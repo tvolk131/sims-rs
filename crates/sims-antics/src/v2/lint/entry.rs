@@ -411,6 +411,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             std_rel_try: file_std_rel_try(ast),
             std_rel_column: file_std_rel_column(ast),
             enums: file_enums(input, ast),
+            enum_value_heads: BTreeSet::new(),
             states: file_states(ast),
             body_scope: None,
             frames,
@@ -492,6 +493,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             draw_sites: BTreeMap::new(),
             draw_opaque: false,
         };
+        cx.enum_value_heads = file_enum_value_heads(ast, &cx.enums);
         cx.lint_file(ast);
         cx.const_scopes(ast, tokens);
         cx.duplicate_std_globals(ast);

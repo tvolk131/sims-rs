@@ -117,9 +117,9 @@ use fields::{
 };
 use file_scope::{
     BodyScope, body_scope, cell_text_is, file_callables, file_callables_with, file_consts,
-    file_enums, file_extern_mods, file_has_foreign_uses, file_inline_helpers, file_slot_names,
-    file_states, file_std_rel_column, file_std_rel_try, file_sure_callables, foreign_template,
-    resolve_imported_template_name,
+    file_enum_value_heads, file_enums, file_extern_mods, file_has_foreign_uses,
+    file_inline_helpers, file_slot_names, file_states, file_std_rel_column, file_std_rel_try,
+    file_sure_callables, foreign_template, resolve_imported_template_name,
 };
 pub(crate) use fixes::find_negated_comparison_edit;
 use fixes::insert_imports_dedup;
@@ -712,6 +712,8 @@ struct FileLinter<'a> {
     std_rel_column: bool,
     /// Enums this file can name (see `file_enums`).
     enums: BTreeMap<String, Option<Vec<String>>>,
+    /// The enums a path value surely names in every body ([`file_enum_value_heads`]).
+    enum_value_heads: BTreeSet<String>,
     /// The file's object states by name, with their type (`None` when two disagree).
     states: BTreeMap<String, Option<StateType>>,
     /// What the linted object's body declares, with its template's (`None` outside an

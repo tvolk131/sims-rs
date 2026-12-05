@@ -365,10 +365,12 @@ impl<'a> TreeLowerer<'a> {
             exhaustive_without_wildcard = true;
         }
         if val_ty == ValueType::I16 && wildcard.is_none() {
+            // A BCON entry's arm tests the word it reads at run time, so it covers nothing here.
             let mut ranges: Vec<(i32, i32)> = cases
                 .iter()
-                .flat_map(|c| c.alts.iter())
-                .map(|&(lo, hi)| (i32::from(lo), i32::from(hi)))
+                .flat_map(|c| c.alts.iter().zip(&c.operands))
+                .filter(|(_, operand)| operand.is_none())
+                .map(|(&(lo, hi), _)| (i32::from(lo), i32::from(hi)))
                 .collect();
             ranges.sort_unstable();
             let mut next = i32::from(i16::MIN);
