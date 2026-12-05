@@ -218,6 +218,27 @@ impl Model {
         )
     }
 
+    /// The final `text` with each tree and lifecycle hook declaring the capability contexts it
+    /// reaches (`me: &mut Actor`, `sim: &Sim`, `lot: &Lot`, `world: &World`, ..) in place of
+    /// `context = inherit`, `sim: Sim` and the ambient access, and each call of a tree passing
+    /// the caller's (`explicit_contexts`), kept where the object builds `recompiled`'s bytes.
+    /// It runs last, after [`Self::positional_params`] (whose calls it then extends).
+    pub(super) fn explicit_contexts(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_explicit_contexts(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::EXPLICIT_CONTEXTS)
+                    .collect()
+            },
+            1,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// The final `text` with each animation's step loop whose events go to a local of its own
     /// (`let v: i16; .. while !Anim::..step(&mut v) { .. }`) written as the loop over its
     /// events `for event in Anim::.. { .. }` (`manual_anim_loop`), kept where the object builds
@@ -383,12 +404,47 @@ impl Model {
             text = formatted;
         }
         let chained = self.match_chains(text.clone(), recompiled, POLISH_FINAL_GATED_BUILDS);
-        if chained == text {
-            return text;
-        }
-        // A loop whose body a `match` now ends may never go round again (`never_loop`
-        // reads a final `match` whose arms all leave it).
-        self.never_loops(chained, recompiled)
+        let chained = if chained == text {
+            chained
+        } else {
+            // A loop whose body a `match` now ends may never go round again (`never_loop`
+            // reads a final `match` whose arms all leave it).
+            self.never_loops(chained, recompiled)
+        };
+        self.common_tails(chained, recompiled)
+    }
+
+    /// `text` with each tail chain (an `if` chain ending in `else`, a `match` with a `_` arm)
+    /// whose every branch ends in the same `return X;` written with that statement once after
+    /// it, as lint `hoist_common_tail` asks (its byte-checked fix), kept where the object
+    /// builds `recompiled`'s bytes: outermost first, a chain in a branch on the next round.
+    /// The same rounds join what a hoist leaves: an `if` holding only an `if`
+    /// (`collapsible_if`) or an `else` holding only one (`collapsible_else_if`).
+    pub(super) fn common_tails(&self, text: String, recompiled: &RecompiledFile) -> String {
+        // A chain nested in a branch is hoisted the round after its parent, and the `if` a
+        // hoist leaves joined the round after that: at most a round per chain and per join,
+        // and a round that keeps nothing is the last.
+        let rounds = 2 * (text.matches("} else {").count() + text.matches("_ => ").count()) + 1;
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_common_tails(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        [
+                            crate::v2::lint::HOIST_COMMON_TAIL,
+                            crate::v2::lint::COLLAPSIBLE_IF,
+                            crate::v2::lint::COLLAPSIBLE_ELSE_IF,
+                        ]
+                        .contains(&d.rule)
+                    })
+                    .collect()
+            },
+            rounds,
+            POLISH_FINAL_GATED_BUILDS,
+        )
     }
 
     /// `text` with each `if x == a { } else if x == b { } else if x == c { }` chain on one

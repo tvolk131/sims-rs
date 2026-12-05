@@ -486,7 +486,7 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
     }
 }"#;
     let lifted = lift_with(source, true);
-    let body = fn_body(&lifted, "fn scan(&self)");
+    let body = fn_body(&lifted, "fn scan(&self, lot: &Lot)");
     assert_arms_are_no_consts(body);
 }
 

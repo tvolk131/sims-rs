@@ -59,6 +59,52 @@ fn negated_guard(trimmed: &str) -> Option<&str> {
     })
 }
 
+/// The test of a guard line `if a op b {` written with the opposite comparison (`a <= b`
+/// for `a > b`): the polarity a negated node keeps once [`Model::flip_negations`] wrote its
+/// `!(a > b)` as `a <= b`, so the collapsed `else if` names the node's own compare. `None`
+/// unless one comparison is the whole condition (`&&`, `||` and `!` are left alone).
+///
+/// [`Model::flip_negations`]: super::Model
+fn flipped_guard(trimmed: &str) -> Option<String> {
+    use crate::v2::lexer::{TokenKind as K, tokenize};
+    let cond = trimmed.strip_prefix("if ")?.strip_suffix(" {")?;
+    if cond.starts_with("let ") || cond.contains("//") {
+        return None;
+    }
+    let tokens = tokenize(cond).ok()?;
+    let mut depth = 0i32;
+    let mut found = None;
+    for t in &tokens {
+        match t.kind {
+            K::LParen | K::LBracket | K::LBrace => depth += 1,
+            K::RParen | K::RBracket | K::RBrace => depth -= 1,
+            K::AndAnd | K::OrOr if depth == 0 => return None,
+            K::EqEq | K::BangEq | K::Lt | K::LtEq | K::Gt | K::GtEq if depth == 0 => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(t);
+            }
+            _ => {}
+        }
+    }
+    let t = found?;
+    let (op, flip) = match t.kind {
+        K::EqEq => ("==", "!="),
+        K::BangEq => ("!=", "=="),
+        K::Lt => ("<", ">="),
+        K::LtEq => ("<=", ">"),
+        K::Gt => (">", "<="),
+        K::GtEq => (">=", "<"),
+        _ => return None,
+    };
+    // The guard is one line, so the column (1-based, in bytes) places the operator.
+    let at = t.span.column.checked_sub(1)?;
+    let rest = cond.get(at..)?.strip_prefix(op)?;
+    let lhs = &cond[..at];
+    (lhs.ends_with(' ') && rest.starts_with(' ')).then(|| format!("{lhs}{flip}{rest}"))
+}
+
 /// A one-line statement that leaves the block: `return ..;`, `continue;`, `break;` (with or
 /// without a label) or `panic!(..);`.
 fn is_exit(trimmed: &str) -> bool {
@@ -98,7 +144,10 @@ pub(super) fn else_guards(text: &str) -> Vec<ElseGuard> {
         {
             continue;
         }
-        let Some(cond) = negated_guard(guard.trim_start()) else {
+        let Some(cond) = negated_guard(guard.trim_start())
+            .map(str::to_string)
+            .or_else(|| flipped_guard(guard.trim_start()))
+        else {
             continue;
         };
         let close_line = format!("{pad}}}");

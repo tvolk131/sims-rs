@@ -711,6 +711,7 @@ impl<'a> ObjectEnv<'a> {
             // An `extern` declares its callee's whole frame; standalone trees refine this from
             // `#[frame(args = )]`.
             frame_args: Some(positional),
+            ctx: ContextSig::default(),
         })
     }
 

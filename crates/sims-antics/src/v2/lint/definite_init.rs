@@ -144,7 +144,7 @@ pub(crate) fn first_unassigned_read(
         fn collect_i16_ranges(pat: &MatchPattern, out: &mut Vec<(i32, i32)>) {
             match pat {
                 MatchPattern::Int(_, n) => out.push((i32::from(*n), i32::from(*n))),
-                MatchPattern::Range(_, lo, hi) => out.push((i32::from(*lo), i32::from(*hi))),
+                MatchPattern::Range(_, lo, hi, ..) => out.push((i32::from(*lo), i32::from(*hi))),
                 MatchPattern::Or(_, alts) => {
                     for p in alts {
                         collect_i16_ranges(p, out);

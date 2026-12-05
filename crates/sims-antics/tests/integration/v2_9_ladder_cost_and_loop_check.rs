@@ -640,8 +640,8 @@ mod cost_aware_callee_inherit {
             );
         }
         assert!(
-            report.source.contains("context = inherit"),
-            "callee 4310 should retain context = inherit:\n{}",
+            report.source.contains("fn shared_step(me: &"),
+            "callee 4310 should keep its `me` parameter:\n{}",
             report.source
         );
     }
@@ -699,7 +699,7 @@ EXTRA_CALLERS
         //    initially eligible for `context = inherit`.
         let report_beh = compile_and_lift(&single_caller, true);
         assert!(
-            report_beh.source.contains("context = inherit"),
+            report_beh.source.contains("fn check_helper(me: &"),
             "callee 4310 must be inherit-eligible in behavioral mode:\n{}",
             report_beh.source
         );
@@ -722,8 +722,8 @@ EXTRA_CALLERS
             report_single.trees
         );
         assert!(
-            !report_single.source.contains("context = inherit"),
-            "strict mode should drop context = inherit from 4310:\n{}",
+            !report_single.source.contains("fn check_helper(me: &"),
+            "strict mode should drop the `me` parameter of 4310:\n{}",
             report_single.source
         );
         let strict_4300 = report_single
@@ -793,8 +793,8 @@ EXTRA_CALLERS
             report_many.trees
         );
         assert!(
-            report_many.source.contains("context = inherit"),
-            "with extra Sim callers, 4310 must keep context = inherit:\n{}",
+            report_many.source.contains("fn check_helper(me: &"),
+            "with extra Sim callers, 4310 must keep its `me` parameter:\n{}",
             report_many.source
         );
         for cid in [4301, 4302, 4303, 4310] {

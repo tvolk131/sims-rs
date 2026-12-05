@@ -210,7 +210,7 @@ impl FileLinter<'_> {
 
     /// The token index of the `{` opening the block of the statement whose first token is
     /// `at` (`while c {` / `if c {`): the first `{` outside groups.
-    fn head_brace(&self, at: usize) -> Option<usize> {
+    pub(super) fn head_brace(&self, at: usize) -> Option<usize> {
         let mut depth = 0i32;
         for (k, t) in self.tokens.iter().enumerate().skip(at + 1) {
             match t.kind {

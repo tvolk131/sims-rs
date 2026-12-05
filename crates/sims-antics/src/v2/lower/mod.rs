@@ -13,13 +13,14 @@ use crate::manifest::{
 };
 use crate::parser::{motive_by_name, person_field_by_name, skill_by_name};
 use crate::v2::ast::{
-    AbiParam, AbiParamSlot, BconTableDecl, BitflagsDecl, CallArg, ConstIntExpr, EnumDecl,
-    ExternBconDecl, ExternModDecl, FLAG_LIST_METHODS, FnDecl, ForEachIter, FunctionalDecl,
-    GuardBody, GuardDecl, GuidValue, InteractionDecl, LifecycleKind, MatchArm, MatchExprArm,
-    MatchPattern, MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamType, ParamValue,
-    ReturnAbi, SelfReceiver, SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType,
-    StringsDecl, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr,
-    V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl, object_type_ident,
+    AbiParam, AbiParamSlot, BconTableDecl, BitflagsDecl, CallArg, CapSet, Capability, ConstIntExpr,
+    ContextParam, ContextSig, EnumDecl, ExternBconDecl, ExternModDecl, FLAG_LIST_METHODS, FnDecl,
+    ForEachIter, FunctionalDecl, GuardBody, GuardDecl, GuidValue, InteractionDecl, LifecycleKind,
+    MatchArm, MatchExprArm, MatchPattern, MetaField, MetaFieldKind, ObjectDecl, ObjectMember,
+    ParamType, ParamValue, RangeEnd, ReturnAbi, SelfReceiver, SimAccess, SlotDecl, SoundDecl,
+    SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl, TemplateDecl, TileDecl,
+    TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2Item, V2Stmt, V2Type, V2UnaryOp,
+    VariantDecl, object_type_ident,
 };
 use crate::v2::loader::{ModuleScope, ResolvedModule};
 use crate::v2::parser::snake_case_ident;
@@ -36,6 +37,7 @@ mod ast_facts;
 pub(crate) mod builders;
 mod builtins;
 mod callable;
+pub(crate) mod capabilities;
 mod cond;
 mod consteval;
 mod dialog;
@@ -110,6 +112,10 @@ pub struct ExpandedV2Object {
     /// the '!', the comparison printed)`. Diagnostic-only metadata for `lint`'s
     /// `negated_comparison`; never read by lowering or compilation.
     pub(crate) quiet_negations: BTreeSet<(usize, usize, String)>,
+    /// Each tree's, hook's, guard's and `run` handler's capability contexts as lowering found
+    /// them ([`capabilities`]), keyed by its declaration. Diagnostic-only metadata for the
+    /// lifter's `explicit_contexts` rewrite; never read by lowering or compilation.
+    pub(crate) context_needs: Vec<capabilities::ContextNeed>,
     /// The other whole-condition `!(a op b)` tests lowered: another object of the file may
     /// lower the same source test (a shared helper) where it is not quiet, which `lint`
     /// subtracts. Diagnostic-only, like [`Self::quiet_negations`].
@@ -182,6 +188,7 @@ struct OwnedStmtBlock {
     owner_module: String,
     span: Span,
     receiver: SelfReceiver,
+    ctx: ContextSig,
     returns_bool: bool,
     stmts: Vec<V2Stmt>,
 }
@@ -432,6 +439,9 @@ struct CallableSig {
     /// `extern` fn, else the positional parameter count (an `extern` is trusted to declare its
     /// whole frame). `None` when unknown (`#[frame(args = unknown)]`).
     frame_args: Option<usize>,
+    /// The callee's explicit contexts: its context parameters are passed first (after its
+    /// Sim) and take no frame word.
+    ctx: ContextSig,
 }
 
 /// Private named BCON table (`bcon 4097 "LampTuning" { ... }`) resolved to operand addresses.
@@ -1298,6 +1308,11 @@ struct MatchCase<'a> {
     /// itself: a BCON entry pattern (`Table::entry`) reads the table's word (`bcon[N]`), as
     /// `x == Table::entry` does.
     operands: Vec<Option<String>>,
+    /// Per alternative, a range pattern's end as written (`..hi` / `..=hi`), in a `match` with
+    /// an open-start range arm (`None` in a v2 `match`): where the arms before it cover every
+    /// value below it, its test is that one compare (`< hi` / `<= hi`), as the `if` ladder it
+    /// stands for tests.
+    ends: Vec<Option<RangeEnd>>,
     body: ArmBody<'a>,
 }
 

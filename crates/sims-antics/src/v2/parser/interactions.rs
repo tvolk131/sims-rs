@@ -22,26 +22,34 @@ impl Parser {
                 ));
             }
         };
+        let mut ctx = ContextSig::default();
         if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
-            sim_binding = self.expect_binding_ident("guard sim parameter")?.0;
-            if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
-                let (auto_name, aspan) =
-                    self.expect_binding_ident("guard is_autonomous parameter")?;
-                if !allow_autonomous {
-                    return Err(Error::at(
-                        aspan,
-                        "functional guards do not support a second 'is_autonomous' parameter (only interaction guards do)",
-                    ));
+            if !self.at_context_param() {
+                sim_binding = self.expect_binding_ident("guard sim parameter")?.0;
+                ctx.sim_access = self.parse_sim_annotation(&sim_binding)?;
+                if self.eat(&TokenKind::Comma)
+                    && self.peek().kind != TokenKind::RParen
+                    && !self.at_context_param()
+                {
+                    let (auto_name, aspan) =
+                        self.expect_binding_ident("guard is_autonomous parameter")?;
+                    if !allow_autonomous {
+                        return Err(Error::at(
+                            aspan,
+                            "functional guards do not support a second 'is_autonomous' parameter (only interaction guards do)",
+                        ));
+                    }
+                    if auto_name == sim_binding {
+                        return Err(Error::at(
+                            aspan,
+                            format!("duplicate guard parameter name '{auto_name}'"),
+                        ));
+                    }
+                    autonomous_binding = Some(auto_name);
+                    let _ = self.eat(&TokenKind::Comma);
                 }
-                if auto_name == sim_binding {
-                    return Err(Error::at(
-                        aspan,
-                        format!("duplicate guard parameter name '{auto_name}'"),
-                    ));
-                }
-                autonomous_binding = Some(auto_name);
-                let _ = self.eat(&TokenKind::Comma);
             }
+            self.parse_handler_contexts(&mut ctx, "a guard")?;
         }
         self.expect(&TokenKind::RParen, "')'")?;
         let kind = if self.eat(&TokenKind::FatArrow) {
@@ -54,12 +62,65 @@ impl Parser {
             receiver,
             sim_binding,
             autonomous_binding,
+            ctx,
             kind,
         })
     }
 
     /// Parses `(&mut self[, sim])` or `(&self[, sim])` on an `interaction` / `functional` `run` handler.
-    fn parse_run_handler_params(&mut self) -> Result<(SelfReceiver, String)> {
+    /// Whether the next tokens open a context parameter (`lot: &Lot`).
+    fn at_context_param(&self) -> bool {
+        matches!(&self.peek().kind, TokenKind::Ident(n) if Capability::from_param_name(n).is_some())
+            && self.peek_at(1).kind == TokenKind::Colon
+            && self.peek_at(2).kind == TokenKind::Amp
+    }
+
+    /// An optional `: Sim` / `: &Sim` / `: &mut Sim` after a handler's Sim parameter `name`.
+    fn parse_sim_annotation(&mut self, name: &str) -> Result<SimAccess> {
+        if !self.eat(&TokenKind::Colon) {
+            return Ok(SimAccess::Value);
+        }
+        if let Some(access) = self.try_parse_sim_ref() {
+            return Ok(access);
+        }
+        let (ty, span) = self.expect_ident("Sim parameter type")?;
+        if ty != "Sim" {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'{name}' is the handler's Sim: write '{name}: Sim', '{name}: &Sim' or '{name}: &mut Sim'"
+                ),
+            ));
+        }
+        Ok(SimAccess::Value)
+    }
+
+    /// The trailing context parameters of a guard or `run` handler (`, lot: &Lot, world: &World`),
+    /// after its receiver and Sim. `me` is refused: a handler runs as its object.
+    fn parse_handler_contexts(&mut self, ctx: &mut ContextSig, what: &str) -> Result<()> {
+        while let Some(cp) = self.try_parse_context_param()? {
+            let (n, ty) = (cp.cap.param_name(), cp.cap.type_name());
+            if cp.cap == Capability::Actor {
+                return Err(Error::at(
+                    cp.span,
+                    format!("{what} runs as its object and its Sim, so it takes no 'me: &{ty}'"),
+                ));
+            }
+            if ctx.get(cp.cap).is_some() {
+                return Err(Error::at(
+                    cp.span,
+                    format!("duplicate context parameter '{n}'"),
+                ));
+            }
+            ctx.contexts.push(cp);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_run_handler_params(&mut self) -> Result<(SelfReceiver, String, ContextSig)> {
         if !self.eat(&TokenKind::LParen) {
             return Err(Error::at(
                 self.span(),
@@ -77,12 +138,17 @@ impl Parser {
             }
         };
         let mut sim_binding = "sim".to_owned();
+        let mut ctx = ContextSig::default();
         if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
-            sim_binding = self.expect_binding_ident("sim parameter name")?.0;
-            let _ = self.eat(&TokenKind::Comma);
+            if !self.at_context_param() {
+                sim_binding = self.expect_binding_ident("sim parameter name")?.0;
+                ctx.sim_access = self.parse_sim_annotation(&sim_binding)?;
+                let _ = self.eat(&TokenKind::Comma);
+            }
+            self.parse_handler_contexts(&mut ctx, "a 'run' handler")?;
         }
         self.expect(&TokenKind::RParen, "')'")?;
-        Ok((receiver, sim_binding))
+        Ok((receiver, sim_binding, ctx))
     }
 
     pub(super) fn parse_functional_decl(
@@ -135,6 +201,7 @@ impl Parser {
                 guard: None,
                 run_receiver: shorthand_recv,
                 sim_binding: "sim".to_owned(),
+                run_ctx: ContextSig::default(),
                 body,
             });
         }
@@ -152,6 +219,7 @@ impl Parser {
         let mut guard = None;
         let mut run_receiver = SelfReceiver::MutRef;
         let mut sim_binding = "sim".to_owned();
+        let mut run_ctx = ContextSig::default();
         let mut body: Option<Vec<V2Stmt>> = None;
 
         while !self.eat(&TokenKind::RBrace) {
@@ -173,9 +241,10 @@ impl Parser {
                     if body.is_some() {
                         return Err(Error::at(fspan, "duplicate 'run' in functional block"));
                     }
-                    let (recv, sim_name) = self.parse_run_handler_params()?;
+                    let (recv, sim_name, handler_ctx) = self.parse_run_handler_params()?;
                     run_receiver = recv;
                     sim_binding = sim_name;
+                    run_ctx = handler_ctx;
                     body = Some(self.parse_block()?);
                     self.eat_member_terminator();
                 }
@@ -207,6 +276,7 @@ impl Parser {
             guard,
             run_receiver,
             sim_binding,
+            run_ctx,
             body,
         })
     }
@@ -230,6 +300,7 @@ impl Parser {
         let mut guard = None;
         let mut run_receiver = SelfReceiver::MutRef;
         let mut sim_binding = "sim".to_owned();
+        let mut run_ctx = ContextSig::default();
         let mut run_body: Option<Vec<V2Stmt>> = None;
 
         while !self.eat(&TokenKind::RBrace) {
@@ -317,9 +388,10 @@ impl Parser {
                             format!("duplicate 'run' in interaction '{label}'"),
                         ));
                     }
-                    let (recv, sim_name) = self.parse_run_handler_params()?;
+                    let (recv, sim_name, handler_ctx) = self.parse_run_handler_params()?;
                     run_receiver = recv;
                     sim_binding = sim_name;
+                    run_ctx = handler_ctx;
                     run_body = Some(self.parse_block()?);
                     self.eat_member_terminator();
                 }
@@ -353,6 +425,7 @@ impl Parser {
             guard,
             run_receiver,
             sim_binding,
+            run_ctx,
             run_body,
         })
     }

@@ -43,6 +43,7 @@ pub(crate) use ast_walk::{flipped as flipped_comparison, print_expr as print_lin
 mod body_facts;
 mod builder_args;
 mod collapsible;
+mod common_tail;
 mod consts;
 mod control;
 mod decls;
@@ -66,6 +67,7 @@ mod manual_while;
 mod mut_bindings;
 mod void_fn;
 use manual_while::negate_test;
+mod explicit_contexts;
 mod match_chain;
 mod never_loop;
 mod positional_params;
@@ -109,12 +111,15 @@ pub(crate) use definite_init::{check_stmts_definite_init, first_unassigned_read}
 use directives::{Directives, stale_allows, unsuppressible_note};
 use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
-    lint_v2_anim_loops, lint_v2_ast_only, lint_v2_engine_fields, lint_v2_iter_anys,
-    lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops, lint_v2_no_byte_trials,
-    lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
+    lint_v2_anim_loops, lint_v2_ast_only, lint_v2_common_tails, lint_v2_engine_fields,
+    lint_v2_iter_anys, lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops,
+    lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_random_values, lint_v2_range_loops,
     lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
 };
-pub use entry::{lint_v2_behavioral_idioms, lint_v2_paths, lint_v2_sources, pack_dir_of};
+pub use entry::{
+    lint_v2_behavioral_idioms, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_sources,
+    pack_dir_of,
+};
 use fields::{
     DEFINITION_WORDS, ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
     SIM_GROUP_WORDS, SIM_WORDS, TypedField, hex_guid, may_fold, one_or_two_tests, reads_ident,
@@ -285,6 +290,7 @@ pub(crate) const FRAME_LOCAL_WARN: u16 = 12;
 pub const WHILE_TRUE: &str = "while_true";
 pub const REDUNDANT_BOOL_RETURN: &str = "redundant_bool_return";
 pub const COLLAPSIBLE_IF_CHAIN: &str = "collapsible_if_chain";
+pub const HOIST_COMMON_TAIL: &str = "hoist_common_tail";
 pub const COLLAPSIBLE_ELSE_IF: &str = "collapsible_else_if";
 pub const COLLAPSIBLE_GUARD_CHAIN: &str = "collapsible_guard_chain";
 pub const COLLAPSIBLE_IF: &str = "collapsible_if";
@@ -299,6 +305,8 @@ pub const MANUAL_ANIM_LOOP: &str = "manual_anim_loop";
 pub const MANUAL_ANY: &str = "manual_any";
 pub const PREFER_VOID_FN: &str = "prefer_void_fn";
 pub const PREFER_POSITIONAL_PARAM: &str = "prefer_positional_param";
+/// The lift's v3 explicit capability contexts (proposed only in the lift's own mode).
+pub const EXPLICIT_CONTEXTS: &str = "explicit_contexts";
 pub const MISSING_MUT: &str = "missing_mut";
 pub const NEEDLESS_MUT: &str = "needless_mut";
 pub const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
@@ -504,6 +512,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "an `else { .. }` holding only an `if`, instead of `else if`",
     ),
     warn(
+        HOIST_COMMON_TAIL,
+        "a tail `if` chain or `match` whose every branch ends in the same `return X;`",
+    ),
+    warn(
         COLLAPSIBLE_GUARD_CHAIN,
         "consecutive `if` guards with the same diverging body, instead of `||`",
     ),
@@ -534,6 +546,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         PREFER_POSITIONAL_PARAM,
         "`#[param(N)] let x: T;` at a tree's top instead of its positional parameter `x: T`",
+    ),
+    warn(
+        EXPLICIT_CONTEXTS,
+        "a tree or hook reaching a context (its runner, the lot, world, neighborhood or advertisement) its signature leaves ambient (the lift's rewrite; not reported by `lint` before the v3 cutover)",
     ),
     warn(
         PREFER_VOID_FN,
@@ -749,6 +765,10 @@ struct FileLinter<'a> {
     /// The `!(a op b)` tests lowering found quiet, by `(line, column, comparison)`
     /// (`ExpandedV2Object::quiet_negations`): empty when the file is not lowered.
     quiet_negations: BTreeSet<(usize, usize, String)>,
+    /// Each tree's and hook's capability contexts as lowering found them
+    /// (`ExpandedV2Object::context_needs`), for the lift-only `explicit_contexts` rewrite:
+    /// empty when the file is not lowered.
+    context_needs: Vec<crate::v2::lower::capabilities::ContextNeed>,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.

@@ -34,7 +34,18 @@ fn an_inherit_trees_callees_inherit_and_its_sounds_name_me() {
     );
     assert!(!lifted.contains("raw {"), "{lifted}");
     has(&lifted, &["me.play_sound(5);"]);
-    assert_eq!(lifted.matches("context = inherit").count(), 2, "{lifted}");
+    // Both callees run as their caller's runner: `me: &mut Actor` (v3), not `context = inherit`.
+    assert_eq!(lifted.matches("context = inherit").count(), 0, "{lifted}");
+    has(
+        &lifted,
+        &[
+            "fn ring(&self, sim: &mut Sim)",
+            "chime_4301(sim)",
+            "fn chime_4301(me: &mut Actor)",
+            "tone(me)",
+            "fn tone(me: &mut Actor)",
+        ],
+    );
 }
 
 #[test]
@@ -337,8 +348,11 @@ fn a_callee_that_fails_as_inherit_keeps_its_other_idioms() {
     }
 }"#,
     );
-    // The leaf drops back to the object's context and keeps its idioms.
-    let leaf = &lifted[lifted.find("fn fade(&mut self)").expect("leaf")..];
+    // The leaf drops back to the object's context and keeps its idioms; its
+    // `destroy_self()` writes the lot.
+    let leaf = &lifted[lifted
+        .find("fn fade(&mut self, lot: &mut Lot)")
+        .expect(&lifted)..];
     assert!(!leaf.contains("raw {"), "{lifted}");
     has(leaf, &["self.attr_2 = 1;", "play_sound(5);"]);
 }

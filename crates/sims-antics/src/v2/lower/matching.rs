@@ -28,6 +28,50 @@ pub(super) fn pattern_alternatives(p: &MatchPattern) -> &[MatchPattern] {
     }
 }
 
+/// The test of an alternative `lo..=hi` on `scrut` after the arms `prior`, when one compare
+/// suffices. In a `match` with an open-start arm (`end` is then given), a range pattern whose
+/// start is open (`..hi`), or whose values below are every one an earlier arm's (`5..10`
+/// after `..5`), tests its end as written (`< 10` / `<= 9`), which is the `if` ladder's test;
+/// other alternatives, and every one of a v2 `match`, as [`single_range_test`] does. A BCON entry's
+/// arm reads its word at run time, so it covers nothing here.
+pub(super) fn range_test(
+    scrut: &str,
+    lo: i16,
+    hi: i16,
+    end: Option<RangeEnd>,
+    prior: &[MatchCase<'_>],
+) -> Option<String> {
+    if let Some(end) = end
+        && (lo == i16::MIN || covers_below(prior, lo))
+    {
+        return Some(match end {
+            // `..32768` cannot be written `< 32768` (out of `i16`): it is `<= 32767`.
+            RangeEnd::Exclusive if hi < i16::MAX => format!("{scrut} < {}", i32::from(hi) + 1),
+            RangeEnd::Exclusive | RangeEnd::Inclusive => format!("{scrut} <= {hi}"),
+        });
+    }
+    single_range_test(scrut, lo, hi)
+}
+
+/// Whether the value alternatives of `prior` cover every `i16` below `lo`.
+fn covers_below(prior: &[MatchCase<'_>], lo: i16) -> bool {
+    let mut ranges: Vec<(i32, i32)> = prior
+        .iter()
+        .flat_map(|c| c.alts.iter().zip(&c.operands))
+        .filter(|(_, operand)| operand.is_none())
+        .map(|(&(a, b), _)| (i32::from(a), i32::from(b)))
+        .collect();
+    ranges.sort_unstable();
+    let mut next = i32::from(i16::MIN);
+    for (a, b) in ranges {
+        if a > next {
+            break;
+        }
+        next = next.max(b + 1);
+    }
+    next >= i32::from(lo)
+}
+
 /// `scrut` in `lo..=hi` as one compare, when one suffices.
 pub(super) fn single_range_test(scrut: &str, lo: i16, hi: i16) -> Option<String> {
     if lo == hi {

@@ -38,12 +38,13 @@ impl Parser {
         what: &str,
         allow_sim: bool,
         allow_receiver: bool,
-    ) -> Result<(SelfReceiver, Option<String>, Vec<AbiParam>)> {
+    ) -> Result<(SelfReceiver, Option<String>, ContextSig, Vec<AbiParam>)> {
         // Only a tree with a body (`allow_sim`) has parameter words of its own to assign.
         let allow_mut = allow_sim;
         self.expect(&TokenKind::LParen, "'('")?;
         let mut receiver = SelfReceiver::None;
         let mut sim_binding = None;
+        let mut ctx = ContextSig::default();
         let mut params: Vec<AbiParam> = Vec::new();
         let mut seen_names = BTreeSet::new();
         let mut seen_temps: BTreeSet<u8> = BTreeSet::new();
@@ -72,6 +73,54 @@ impl Parser {
                 continue;
             }
             at_start = false;
+            if let Some(cp) = self.try_parse_context_param()? {
+                let (n, ty) = (cp.cap.param_name(), cp.cap.type_name());
+                if !allow_sim {
+                    return Err(Error::at(
+                        cp.span,
+                        format!(
+                            "{what} has no body, so it takes no context parameter '{n}: &{ty}'"
+                        ),
+                    ));
+                }
+                if !params.is_empty() {
+                    return Err(Error::at(
+                        cp.span,
+                        format!(
+                            "context parameter '{n}: &{ty}' must come before the value parameters of {what}"
+                        ),
+                    ));
+                }
+                if ctx.get(cp.cap).is_some() || !seen_names.insert(n.to_owned()) {
+                    return Err(Error::at(
+                        cp.span,
+                        format!("duplicate context parameter '{n}'"),
+                    ));
+                }
+                if cp.cap == Capability::Actor && !ctx.contexts.is_empty() {
+                    return Err(Error::at(
+                        cp.span,
+                        format!("'me: &{ty}' must be the first parameter of {what}"),
+                    ));
+                }
+                if cp.cap == Capability::Actor
+                    && (receiver != SelfReceiver::None || sim_binding.is_some())
+                {
+                    return Err(Error::at(
+                        cp.span,
+                        format!(
+                            "'me: &{ty}' runs {what} as its caller's runner (it replaces 'context = inherit'), so it takes no receiver or Sim parameter"
+                        ),
+                    ));
+                }
+                ctx.contexts.push(cp);
+                first_non_recv = false;
+                if !self.eat(&TokenKind::Comma) {
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    break;
+                }
+                continue;
+            }
             let attrs = self.parse_item_attrs()?;
             let mut_span = self.span();
             let is_mut = self.eat_ident("mut");
@@ -93,7 +142,11 @@ impl Parser {
                 ));
             }
             self.expect(&TokenKind::Colon, "':'")?;
-            let ty = self.parse_type()?;
+            let sim_ref = self.try_parse_sim_ref();
+            let ty = match sim_ref {
+                Some(_) => V2Type::Sim,
+                None => self.parse_type()?,
+            };
             if is_mut && matches!(ty, V2Type::Sim | V2Type::MutRef(_)) {
                 return Err(Error::at(
                     mut_span,
@@ -120,6 +173,7 @@ impl Parser {
                         ),
                     ));
                 }
+                ctx.sim_access = sim_ref.unwrap_or_default();
                 sim_binding = Some(name);
             } else {
                 let slot = if let Some((_, t)) = attrs.temp {
@@ -155,7 +209,7 @@ impl Parser {
                 break;
             }
         }
-        Ok((receiver, sim_binding, params))
+        Ok((receiver, sim_binding, ctx, params))
     }
 
     /// Parses an optional `-> bool | -> Result | -> T | -> Result<T> | -> Option<T>` ABI. A value
@@ -306,7 +360,7 @@ impl Parser {
                 ));
             }
             let what = format!("extern fn '{name}::{fname}'");
-            let (_, _, params) = self.parse_abi_params(&what, false, false)?;
+            let (_, _, _, params) = self.parse_abi_params(&what, false, false)?;
             let ret = self.parse_return_abi(&what, attrs.ret_temp)?;
             self.expect(&TokenKind::Semicolon, "';' after extern fn signature")?;
             if let Some((fspan, ExternFrame::Args(n))) = frame {
@@ -496,12 +550,22 @@ impl Parser {
         }
         let is_inherit = attrs.inherit.is_some();
         let params_span = self.span();
-        let (receiver, sim_binding, params) = self.parse_abi_params(&what, true, !is_inherit)?;
-        if !is_inherit && receiver == SelfReceiver::None {
+        let (receiver, sim_binding, ctx, params) =
+            self.parse_abi_params(&what, true, !is_inherit)?;
+        let me = ctx.get(Capability::Actor).map(|c| c.span);
+        if let (Some(span), Some(_)) = (me, attrs.inherit) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'me' already runs {what} as its caller's runner: drop 'context = inherit'"
+                ),
+            ));
+        }
+        if !is_inherit && me.is_none() && receiver == SelfReceiver::None {
             return Err(Error::at(
                 params_span,
                 format!(
-                    "{what} requires an explicit '&self' or '&mut self' receiver (write 'fn {ident}(&mut self, ...)' or 'fn {ident}(&self, ...)', or add 'context = inherit' for a context-independent tree)"
+                    "{what} requires an explicit '&self' or '&mut self' receiver (write 'fn {ident}(&mut self, ...)' or 'fn {ident}(&self, ...)', or 'me: &mut Actor' for a tree that runs as its caller's runner)"
                 ),
             ));
         }
@@ -516,7 +580,8 @@ impl Parser {
             label,
             receiver,
             sim_binding,
-            inherit_context: false,
+            inherit_context: me.is_some(),
+            ctx,
             params,
             ret,
             body,

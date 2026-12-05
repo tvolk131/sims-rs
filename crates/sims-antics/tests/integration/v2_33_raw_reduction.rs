@@ -152,8 +152,11 @@ fn an_inherit_tree_calling_an_object_tree_is_lifted_again_in_its_callers_context
     let report = lift(&object("", INHERIT_CALLER), true);
     proven(
         &report,
-        &["fn tally(&mut self) -> bool", "self.wipe()"],
-        &["raw {", "call 4302", "context = inherit"],
+        &[
+            "fn tally(&mut self, lot: &mut Lot) -> bool",
+            "self.wipe(lot)",
+        ],
+        &["raw {", "call 4302", "(me: &"],
     );
 }
 
@@ -180,11 +183,11 @@ fn strict_mode_keeps_a_second_lift_with_fewer_raw_calls() {
     proven(
         &report,
         &[
-            "fn tidy(&mut self) -> bool",
-            "self.wipe()",
+            "fn tidy(&mut self, lot: &mut Lot) -> bool",
+            "self.wipe(lot)",
             "call 4301(temps)",
         ],
-        &["call 4302", "context = inherit"],
+        &["call 4302", "(me: &"],
     );
 }
 
@@ -199,9 +202,5 @@ fn strict_mode_keeps_the_first_lift_when_the_second_has_more_raw_calls() {
         "    #[bhav(id = 4300, locals = 0)]\n    fn play(&mut self, sim: Sim) {\n        stack_obj.attr[0] = 1;\n        raw {\n            if call 4301(temps) {\n                stack.attr[1] := 2;\n            }\n        }\n        stack_obj.attr[2] = 3;\n        raw {\n            if call 4301(temps) {\n                stack.attr[3] := 4;\n            }\n        }\n    }\n    #[bhav(id = 4301, locals = 0)]\n    fn tidy(&mut self) -> bool {\n        self.mood = 1;\n        if self.mood > 0 {\n            self.wipe()?;\n        }\n        return true;\n    }\n    #[bhav(id = 4302, locals = 0)]\n    fn wipe(&mut self) -> bool {\n        self.mood = 0;\n        destroy_self();\n        return true;\n    }\n",
     );
     let report = lift(&src, false);
-    proven(
-        &report,
-        &["context = inherit", "call 4302(temps)"],
-        &["call 4301"],
-    );
+    proven(&report, &["(me: &", "call 4302(temps)"], &["call 4301"]);
 }

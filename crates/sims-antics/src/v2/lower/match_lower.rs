@@ -308,6 +308,13 @@ impl<'a> TreeLowerer<'a> {
         let mut seen_vals = BTreeSet::new();
         let mut alts_scratch: Vec<(i16, i16)> = Vec::new();
         let mut operands_scratch: Vec<Option<String>> = Vec::new();
+        let mut ends_scratch: Vec<Option<RangeEnd>> = Vec::new();
+        // Only a v3 `match` (one with an open-start range arm) tests a range by its end alone.
+        let ladder = arms.iter().any(|&(_, p, _)| {
+            pattern_alternatives(p)
+                .iter()
+                .any(|a| matches!(a, MatchPattern::Range(.., true)))
+        });
 
         for &(arm_span, pattern, body) in arms {
             if wildcard.is_some() {
@@ -322,15 +329,21 @@ impl<'a> TreeLowerer<'a> {
             }
             alts_scratch.clear();
             operands_scratch.clear();
+            ends_scratch.clear();
             for alt in pattern_alternatives(pattern) {
                 let (range, operand) =
                     self.match_alt_range(alt, &val_ty, &mut seen_vals, &cases, &alts_scratch)?;
                 alts_scratch.push(range);
                 operands_scratch.push(operand);
+                ends_scratch.push(match alt {
+                    MatchPattern::Range(.., end, _) if ladder => Some(*end),
+                    _ => None,
+                });
             }
             cases.push(MatchCase {
                 alts: alts_scratch.clone(),
                 operands: operands_scratch.clone(),
+                ends: ends_scratch.clone(),
                 body,
             });
         }
@@ -533,7 +546,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok((*v, *v))
             }
-            MatchPattern::Range(pspan, lo, hi) => {
+            MatchPattern::Range(pspan, lo, hi, ..) => {
                 if *val_ty != ValueType::I16 {
                     return Err(Error::at(
                         *pspan,
@@ -671,15 +684,13 @@ impl<'a> TreeLowerer<'a> {
         let mut tests: Vec<Option<String>> = Vec::new();
         for (idx, case) in cases.iter().enumerate() {
             tests.clear();
-            tests.extend(
-                case.alts
-                    .iter()
-                    .zip(&case.operands)
-                    .map(|(&(lo, hi), operand)| match operand {
-                        Some(op) => Some(format!("{scrut} == {op}")),
-                        None => single_range_test(scrut, lo, hi),
-                    }),
-            );
+            let prior = &cases[..idx];
+            tests.extend(case.alts.iter().zip(&case.operands).zip(&case.ends).map(
+                |((&(lo, hi), operand), end)| match operand {
+                    Some(op) => Some(format!("{scrut} == {op}")),
+                    None => range_test(scrut, lo, hi, *end, prior),
+                },
+            ));
             let is_last_exhaustive = exhaustive && wildcard.is_none() && idx == last_idx && idx > 0;
             if is_last_exhaustive {
                 self.line("} else {".to_owned());

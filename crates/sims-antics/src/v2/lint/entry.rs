@@ -22,9 +22,16 @@ enum LintMode {
     /// [`Self::SpellingsOnly`] for `collapsible_if_chain` alone: the lift's `match` of an
     /// `if x == a .. else if x == b ..` chain on one place.
     MatchChains,
+    /// [`Self::SpellingsOnly`] for `hoist_common_tail` alone: the lift's tail chains (a
+    /// `match` [`Self::MatchChains`] wrote among them) with their shared last statement once.
+    CommonTails,
     /// [`Self::SpellingsOnly`] for `prefer_positional_param` alone: the lift's last rewrite,
     /// after the `mut` of every binding is settled.
     PositionalParams,
+    /// [`Self::SpellingsOnly`] for `explicit_contexts` alone: the lift's v3 capability
+    /// contexts, after [`Self::PositionalParams`]. The only mode lowering's context needs
+    /// reach the linter in, so no other mode proposes the rule.
+    ExplicitContexts,
     /// [`Self::SpellingsOnly`] for `manual_anim_loop` alone: the lift's loops over an
     /// animation's events, after the passes that move a `let`.
     AnimLoops,
@@ -159,6 +166,22 @@ pub(crate) fn lint_v2_positional_params(
     )
 }
 
+/// `explicit_contexts`' byte-checked proposals for one file: the lift's last rewrite, which
+/// declares each tree's and hook's capability contexts (v3 Stage 1) and passes them at its
+/// calls. No other entry point proposes the rule, so `lint` does not report it before the v3
+/// cutover.
+pub fn lint_v2_explicit_contexts(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::ExplicitContexts,
+    )
+}
+
 /// `manual_anim_loop`'s byte-checked proposals and the other rules' diagnostics of one file,
 /// as [`lint_v2_spellings`] finds them: the lift writes each animation's step loop with a
 /// local of its own as the loop over its events, after the passes that move a `let`.
@@ -201,6 +224,22 @@ pub(crate) fn lint_v2_void_fns(source: &str, filename: &str) -> Result<Vec<LintD
             pack_dir: None,
         }],
         LintMode::VoidFns,
+    )
+}
+
+/// `hoist_common_tail`'s and `collapsible_if`'s byte-checked proposals and the other rules'
+/// diagnostics of one file, as [`lint_v2_spellings`] finds them: the lift writes a tail
+/// chain's shared last statement once, after its chains became `match`es, and joins the
+/// nested `if` (or `else { if .. }`) the hoist leaves.
+pub(crate) fn lint_v2_common_tails(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::CommonTails,
     )
 }
 
@@ -366,83 +405,101 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 .filter(|i| matches!(i, V2Item::Object(_)))
                 .count()
                 == 1;
-        let (lower_error, lowers, frames, (self_attr_indices, quiet_negations), compiled) =
-            if matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms) {
-                (None, false, None, (BTreeMap::new(), BTreeSet::new()), None)
-            } else if fast_single
-                && let Ok(built) = crate::v2::lower::IncrementalV2Base::build_with_compile(
-                    &input.name,
-                    &input.source,
-                )
-            {
-                let frames = BTreeMap::from([(
-                    built.compiled.name.clone(),
-                    parse_air_frames(&built.air_source),
-                )]);
-                let self_attr_indices =
-                    BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
-                inc_base = built.base;
+        let (
+            lower_error,
+            lowers,
+            frames,
+            (self_attr_indices, quiet_negations, context_needs),
+            compiled,
+        ) = if matches!(mode, LintMode::AstOnly | LintMode::BehavioralIdioms) {
+            (
+                None,
+                false,
+                None,
+                (BTreeMap::new(), BTreeSet::new(), Vec::new()),
+                None,
+            )
+        } else if fast_single
+            && let Ok(built) =
+                crate::v2::lower::IncrementalV2Base::build_with_compile(&input.name, &input.source)
+        {
+            let frames = BTreeMap::from([(
+                built.compiled.name.clone(),
+                parse_air_frames(&built.air_source),
+            )]);
+            let self_attr_indices =
+                BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
+            inc_base = built.base;
+            (
+                None,
+                true,
+                Some(frames),
                 (
-                    None,
-                    true,
-                    Some(frames),
-                    (self_attr_indices, built.quiet_negations),
-                    Some(vec![built.compiled]),
-                )
-            } else {
-                let lowered = expand_for_lint(input);
-                let lower_error = lowered.as_ref().err().copied();
-                let expanded = lowered.ok();
-                let lowers = expanded.is_some();
-                let frames = expanded.as_ref().map(|objects| {
+                    self_attr_indices,
+                    built.quiet_negations,
+                    built.context_needs,
+                ),
+                Some(vec![built.compiled]),
+            )
+        } else {
+            let lowered = expand_for_lint(input);
+            let lower_error = lowered.as_ref().err().copied();
+            let expanded = lowered.ok();
+            let lowers = expanded.is_some();
+            let frames = expanded.as_ref().map(|objects| {
+                objects
+                    .iter()
+                    .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
+                    .collect()
+            });
+            let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
+                .as_ref()
+                .map(|objects| {
                     objects
                         .iter()
-                        .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
+                        .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Quiet only where no object lowers the test loud (a shared helper's copies).
+            let loud: BTreeSet<&(usize, usize, String)> = expanded
+                .iter()
+                .flatten()
+                .flat_map(|e| &e.loud_negations)
+                .collect();
+            let quiet_negations: BTreeSet<(usize, usize, String)> = expanded
+                .iter()
+                .flatten()
+                .flat_map(|e| &e.quiet_negations)
+                .filter(|k| !loud.contains(k))
+                .cloned()
+                .collect();
+            let context_needs: Vec<crate::v2::lower::capabilities::ContextNeed> = expanded
+                .iter()
+                .flatten()
+                .flat_map(|e| e.context_needs.iter().cloned())
+                .collect();
+            let compiled: Option<Vec<crate::compile::CompiledObject>> =
+                expanded.and_then(|objects| {
+                    objects
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            if i > 0 && !crate::v2::take_trial_build() {
+                                return None;
+                            }
+                            crate::v2::compile_expanded_v2_object_for_check(e).ok()
+                        })
                         .collect()
                 });
-                let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
-                    .as_ref()
-                    .map(|objects| {
-                        objects
-                            .iter()
-                            .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // Quiet only where no object lowers the test loud (a shared helper's copies).
-                let loud: BTreeSet<&(usize, usize, String)> = expanded
-                    .iter()
-                    .flatten()
-                    .flat_map(|e| &e.loud_negations)
-                    .collect();
-                let quiet_negations: BTreeSet<(usize, usize, String)> = expanded
-                    .iter()
-                    .flatten()
-                    .flat_map(|e| &e.quiet_negations)
-                    .filter(|k| !loud.contains(k))
-                    .cloned()
-                    .collect();
-                let compiled: Option<Vec<crate::compile::CompiledObject>> =
-                    expanded.and_then(|objects| {
-                        objects
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, e)| {
-                                if i > 0 && !crate::v2::take_trial_build() {
-                                    return None;
-                                }
-                                crate::v2::compile_expanded_v2_object_for_check(e).ok()
-                            })
-                            .collect()
-                    });
-                (
-                    lower_error,
-                    lowers,
-                    frames,
-                    (self_attr_indices, quiet_negations),
-                    compiled,
-                )
-            };
+            (
+                lower_error,
+                lowers,
+                frames,
+                (self_attr_indices, quiet_negations, context_needs),
+                compiled,
+            )
+        };
         if crate::v2::trial_exhausted() {
             return Ok(Vec::new());
         }
@@ -468,6 +525,12 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             frames,
             self_attr_indices,
             quiet_negations,
+            // The lift's mode alone: no other mode proposes `explicit_contexts`.
+            context_needs: if mode == LintMode::ExplicitContexts {
+                context_needs
+            } else {
+                Vec::new()
+            },
             object: None,
             object_template: None,
             object_template_params: None,
@@ -614,7 +677,9 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::RangeLoops
                 | LintMode::NeverLoops
                 | LintMode::MatchChains
+                | LintMode::CommonTails
                 | LintMode::PositionalParams
+                | LintMode::ExplicitContexts
                 | LintMode::AnimLoops
                 | LintMode::IterAnys
                 | LintMode::VoidFns
@@ -628,7 +693,9 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::RangeLoops => &[MANUAL_RANGE_LOOP],
                         LintMode::NeverLoops => &[NEVER_LOOP],
                         LintMode::MatchChains => &[COLLAPSIBLE_IF_CHAIN],
+                        LintMode::CommonTails => &[HOIST_COMMON_TAIL, COLLAPSIBLE_IF],
                         LintMode::PositionalParams => &[PREFER_POSITIONAL_PARAM],
+                        LintMode::ExplicitContexts => &[EXPLICIT_CONTEXTS],
                         LintMode::AnimLoops => &[MANUAL_ANIM_LOOP],
                         LintMode::IterAnys => &[MANUAL_ANY],
                         LintMode::VoidFns => &[PREFER_VOID_FN],
