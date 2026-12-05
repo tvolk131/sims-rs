@@ -215,7 +215,42 @@ impl Parser {
     /// Parses an optional `-> bool | -> Result | -> T | -> Result<T> | -> Option<T>` ABI. A value
     /// result (`-> T`, `-> Result<T>`, `-> Option<T>`) names the temporary the callee leaves it in with `ret_temp`
     /// (`#[ret(temp = N)]` or `#[bhav(ret_temp = N)]`).
-    fn parse_return_abi(&mut self, what: &str, ret_temp: Option<(Span, u8)>) -> Result<ReturnAbi> {
+    fn parse_return_abi(&mut self, what: &str, attrs: &ItemAttrs) -> Result<ReturnAbi> {
+        if let Some((span, temps)) = &attrs.ret_tuple_temps {
+            if !self.eat(&TokenKind::Arrow)
+                || !self.eat_ident("Option")
+                || !self.eat(&TokenKind::Lt)
+                || !self.eat(&TokenKind::LParen)
+            {
+                return Err(Error::at(
+                    *span,
+                    "a list of return temps requires '-> Option<(T0, T1, ...)>'",
+                ));
+            }
+            let mut types = Vec::new();
+            while !self.eat(&TokenKind::RParen) {
+                types.push(self.parse_type()?);
+                if !self.eat(&TokenKind::Comma) {
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    break;
+                }
+            }
+            self.expect(&TokenKind::Gt, "'>'")?;
+            if types.len() != temps.len() {
+                return Err(Error::at(
+                    *span,
+                    format!(
+                        "return tuple arity {} does not match {} temps",
+                        types.len(),
+                        temps.len()
+                    ),
+                ));
+            }
+            return Ok(ReturnAbi::OptionTuple {
+                fields: types.into_iter().zip(temps.iter().copied()).collect(),
+            });
+        }
+        let ret_temp = attrs.ret_temp;
         let no_value = |ret: ReturnAbi| match ret_temp {
             Some((span, _)) => Err(Error::at(
                 span,
@@ -251,6 +286,12 @@ impl Parser {
         {
             self.bump();
             self.bump();
+            if self.peek().kind == TokenKind::LParen {
+                return Err(Error::at(
+                    rspan,
+                    "an Option tuple return requires '#[ret(temp = [..])]'",
+                ));
+            }
             let ty = self.parse_type()?;
             self.expect(&TokenKind::Gt, "'>'")?;
             let Some((_, temp)) = ret_temp else {
@@ -361,7 +402,7 @@ impl Parser {
             }
             let what = format!("extern fn '{name}::{fname}'");
             let (_, _, _, params) = self.parse_abi_params(&what, false, false)?;
-            let ret = self.parse_return_abi(&what, attrs.ret_temp)?;
+            let ret = self.parse_return_abi(&what, &attrs)?;
             self.expect(&TokenKind::Semicolon, "';' after extern fn signature")?;
             if let Some((fspan, ExternFrame::Args(n))) = frame {
                 let positional = params
@@ -569,7 +610,7 @@ impl Parser {
                 ),
             ));
         }
-        let ret = self.parse_return_abi(&what, attrs.ret_temp)?;
+        let ret = self.parse_return_abi(&what, attrs)?;
         let (body, frame) = self.parse_tree_body(attrs.frame.clone(), |p| {
             p.parse_fn_body(ret != ReturnAbi::Void)
         })?;

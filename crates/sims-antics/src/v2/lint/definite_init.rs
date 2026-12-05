@@ -337,10 +337,10 @@ pub(crate) fn first_unassigned_read(
             } => {
                 flags.remove(k.as_str());
             }
-            V2Stmt::Let { name, .. }
-            | V2Stmt::LetSome { name, .. }
-            | V2Stmt::LetUninit { name, .. } => {
-                flags.remove(name.as_str());
+            V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. } => {
+                for name in s.binding_names() {
+                    flags.remove(name.as_str());
+                }
             }
             V2Stmt::WithLock {
                 lock_expr: V2Expr::Ident(_, k),
@@ -926,7 +926,7 @@ pub(crate) fn first_unassigned_read(
                 // A new binding of the name ends this one's scope for what follows.
                 // Its initializer, and the diverging branches in it, run first and see this
                 // binding. Any active `defer` of the outer binding still runs at scope exit.
-                V2Stmt::Let { name: n, init, .. } if n == name => {
+                V2Stmt::Let { init, .. } if s.binds(name) => {
                     let mut init_ev = Vec::new();
                     let mut init_flags = flags.clone();
                     expr_events(init, &step_cx, &mut init_flags, &mut init_ev, active_breaks);
@@ -966,11 +966,8 @@ pub(crate) fn first_unassigned_read(
                     invalidate_mutated_flags(s, flags);
                 }
                 V2Stmt::LetSome {
-                    name: n,
-                    init,
-                    else_body,
-                    ..
-                } if n == name => {
+                    init, else_body, ..
+                } if s.binds(name) => {
                     expr_events(init, &step_cx, flags, out, active_breaks);
                     let mut sub_flags = flags.clone();
                     stmt_events(
@@ -993,12 +990,17 @@ pub(crate) fn first_unassigned_read(
                     out.push(Event::Shadow);
                     invalidate_mutated_flags(s, flags);
                 }
-                V2Stmt::Let { name: n, init, .. } => {
+                V2Stmt::Let {
+                    name: n,
+                    tuple,
+                    init,
+                    ..
+                } => {
                     let (wt, wf) = expr_events(init, &step_cx, flags, out, active_breaks);
                     scan_expr_closures(init, &step_cx, flags, out, active_breaks);
                     let (on_t, on_f) = (wt == CondWrite::Written, wf == CondWrite::Written);
                     invalidate_mutated_flags(s, flags);
-                    if n != "_" && (on_t || on_f) {
+                    if tuple.is_none() && n != "_" && (on_t || on_f) {
                         flags.insert(n.clone(), (on_t, on_f));
                     }
                 }
@@ -1040,7 +1042,6 @@ pub(crate) fn first_unassigned_read(
                 // inside `then_body` alone; isolate `then_body` and `else_body` so a one-branch
                 // assignment cannot satisfy definite initialization.
                 V2Stmt::IfLetSome {
-                    name: n,
                     init,
                     then_body,
                     else_body,
@@ -1049,7 +1050,12 @@ pub(crate) fn first_unassigned_read(
                     expr_events(init, &step_cx, flags, out, active_breaks);
                     let mut t_ev = Vec::new();
                     let mut t_flags = flags.clone();
-                    let then_cx = if n == name {
+                    if matches!(s, V2Stmt::IfLetSome { tuple: Some(_), .. }) {
+                        for binding in s.binding_names() {
+                            t_flags.remove(binding.as_str());
+                        }
+                    }
+                    let then_cx = if s.binds(name) {
                         Cx {
                             name: "",
                             ..step_cx

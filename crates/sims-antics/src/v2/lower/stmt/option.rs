@@ -2,6 +2,17 @@
 
 use super::*;
 
+pub(super) enum OptionPattern<'a> {
+    Single(&'a str, Option<&'a V2Type>),
+    Tuple(&'a [String]),
+}
+
+type BindingCall<'a> = (CallableSig, Span, &'a [CallArg], bool);
+
+const TUPLE_BINDING_CALL: &str =
+    "tuple destructuring requires a call returning 'Option<(...)>' with '#[ret(temp = [..])]'";
+const TUPLE_LET_CALL: &str = "'let (..) = ..' requires a multi-return call followed by '?'";
+
 impl<'a> TreeLowerer<'a> {
     /// `restore_stack` as for [`Self::emit_cancel_propagation`].
     pub(in crate::v2::lower) fn emit_inline_fn_return_propagation(
@@ -56,56 +67,177 @@ impl<'a> TreeLowerer<'a> {
         Ok(expected)
     }
 
-    /// `if let Some(v) = f(..) { .. } else { .. }` on a `#[ret(temp = N)] -> Option<T>` tree:
-    /// the call's true exit binds `v` to `temp[N]` for the then block only, and its false exit
-    /// runs the else block. The same nodes and locals as `let Some(v) = f(..) else { .. }`.
-    pub(in crate::v2::lower) fn lower_if_let_some(
-        &mut self,
-        span: Span,
-        name: &str,
-        ty_ann: Option<&V2Type>,
-        init: &V2Expr,
-        then_body: &[V2Stmt],
-        else_body: &[V2Stmt],
-    ) -> Result<()> {
-        let (sig, cspan, args, wrap) = match init {
+    fn binding_callable<'b>(&mut self, init: &'b V2Expr) -> Result<Option<BindingCall<'b>>> {
+        match init {
             V2Expr::Call {
-                span: cspan,
+                span,
                 callee,
                 type_args,
                 args,
-            } if type_args.is_empty() => {
-                let Some(sig) = self.resolve_callable(callee, *cspan)? else {
-                    return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
-                };
-                (sig, *cspan, args.as_slice(), false)
-            }
+            } if type_args.is_empty() => Ok(self
+                .resolve_callable(callee, *span)?
+                .map(|sig| (sig, *span, args.as_slice(), false))),
             V2Expr::MethodCall {
-                span: cspan,
+                span,
                 receiver,
                 method,
                 type_args,
                 args,
-            } if type_args.is_empty() && !is_self_builtin_method(method) => {
-                let Some((sig, wrap)) = self.resolve_method_callable(receiver, method, *cspan)?
-                else {
-                    return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
-                };
-                (sig, *cspan, args.as_slice(), wrap)
-            }
-            _ => return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE)),
+            } if type_args.is_empty() && !is_self_builtin_method(method) => Ok(self
+                .resolve_method_callable(receiver, method, *span)?
+                .map(|(sig, wrap)| (sig, *span, args.as_slice(), wrap))),
+            _ => Ok(None),
+        }
+    }
+
+    fn tuple_binding_fields<'b>(
+        &self,
+        span: Span,
+        names: &'b [String],
+        sig: &CallableSig,
+    ) -> Result<Vec<(&'b str, ValueType, u8)>> {
+        let ResolvedReturnAbi::OptionTuple { fields } = &sig.ret else {
+            return Err(Error::at(
+                span,
+                format!("{TUPLE_BINDING_CALL}, but {} does not", sig.display),
+            ));
         };
-        let ResolvedReturnAbi::OptionValue { ty, temp } = &sig.ret else {
+        if names.len() != fields.len() {
             return Err(Error::at(
                 span,
                 format!(
-                    "'if let Some({name}) = ..' needs a call returning 'Option<T>' with '#[ret(temp = N)]', but {} does not",
-                    sig.display
+                    "tuple pattern arity {} does not match return arity {}",
+                    names.len(),
+                    fields.len()
                 ),
             ));
+        }
+        Ok(names
+            .iter()
+            .zip(fields)
+            .filter(|(name, _)| name.as_str() != "_")
+            .map(|(name, (ty, temp))| (name.as_str(), ty.clone(), *temp))
+            .collect())
+    }
+
+    fn bind_option_temp(&mut self, name: &str, ty: ValueType, temp: u8) {
+        let air_name = self.fresh(&format!("v_{name}"));
+        self.emit_let(&air_name, &format!("temp[{temp}]"));
+        self.record_option_alias(&air_name);
+        self.bind_var(name.to_owned(), Binding::Local { air_name, ty });
+    }
+
+    pub(super) fn lower_tuple_let(
+        &mut self,
+        span: Span,
+        names: &[String],
+        init: &V2Expr,
+    ) -> Result<()> {
+        let V2Expr::Try { inner, .. } = init else {
+            return Err(Error::at(span, TUPLE_LET_CALL));
         };
-        let temp = *temp;
-        let final_ty = self.some_binding_type("if let", span, name, ty_ann, ty.clone())?;
+        let Some((sig, cspan, args, wrap)) = self.binding_callable(inner)? else {
+            return Err(Error::at(span, TUPLE_LET_CALL));
+        };
+        let bindings = self.tuple_binding_fields(span, names, &sig)?;
+        let call = self.prepare_callable_call(&sig, args, cspan)?;
+        let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
+        self.emit_try_fail_branch_restore(&call, saved.as_deref(), cspan)?;
+        for (name, ty, temp) in bindings {
+            self.bind_option_temp(name, ty, temp);
+        }
+        Ok(())
+    }
+
+    pub(super) fn lower_tuple_let_some(
+        &mut self,
+        span: Span,
+        names: &[String],
+        init: &V2Expr,
+        else_body: &[V2Stmt],
+    ) -> Result<()> {
+        if !stmts_unconditionally_diverge(
+            else_body,
+            self.env,
+            &self.owner_module,
+            self.in_object_scope,
+        ) {
+            return Err(Error::at(
+                span,
+                "'let Some((..)) = ... else { ... }' else-block must diverge (end with return, break, or continue)",
+            ));
+        }
+        let Some((sig, cspan, args, wrap)) = self.binding_callable(init)? else {
+            return Err(Error::at(span, TUPLE_BINDING_CALL));
+        };
+        let bindings = self.tuple_binding_fields(span, names, &sig)?;
+        let call = self.prepare_callable_call(&sig, args, cspan)?;
+        let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
+        self.emit_option_else(&call, saved.as_deref(), else_body)?;
+        for (name, ty, temp) in bindings {
+            self.bind_option_temp(name, ty, temp);
+        }
+        Ok(())
+    }
+
+    fn emit_option_else(
+        &mut self,
+        call: &str,
+        saved: Option<&str>,
+        else_body: &[V2Stmt],
+    ) -> Result<()> {
+        self.line(format!("if !{call} {{"));
+        self.em.indent();
+        if let Some(s) = saved {
+            self.stack_op(mir::StackObjOp::Set(s));
+        }
+        self.push_scope(ScopeFrame::block());
+        let r = self.lower_stmts(else_body);
+        let p = self.pop_scope_and_run_cleanups();
+        self.em.dedent();
+        self.line("}".to_owned());
+        if let Some(s) = saved {
+            self.stack_op(mir::StackObjOp::Set(s));
+        }
+        r.and(p)
+    }
+
+    /// `if let Some(v) = f(..) { .. } else { .. }` on a `#[ret(temp = N)] -> Option<T>` tree:
+    /// the call's true exit binds `v` to `temp[N]` for the then block only, and its false exit
+    /// runs the else block. The same nodes and locals as `let Some(v) = f(..) else { .. }`.
+    pub(super) fn lower_if_let_some(
+        &mut self,
+        span: Span,
+        pattern: OptionPattern<'_>,
+        init: &V2Expr,
+        then_body: &[V2Stmt],
+        else_body: &[V2Stmt],
+    ) -> Result<()> {
+        let Some((sig, cspan, args, wrap)) = self.binding_callable(init)? else {
+            return Err(Error::at(
+                span,
+                match pattern {
+                    OptionPattern::Single(..) => IF_LET_NEEDS_OPTION_TREE,
+                    OptionPattern::Tuple(_) => TUPLE_BINDING_CALL,
+                },
+            ));
+        };
+        let bindings = match pattern {
+            OptionPattern::Tuple(names) => self.tuple_binding_fields(span, names, &sig)?,
+            OptionPattern::Single(name, ty_ann) => {
+                let ResolvedReturnAbi::OptionValue { ty, temp } = &sig.ret else {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "'if let Some({name}) = ..' needs a call returning 'Option<T>' with '#[ret(temp = N)]', but {} does not",
+                            sig.display
+                        ),
+                    ));
+                };
+                let ty = self.some_binding_type("if let", span, name, ty_ann, ty.clone())?;
+                vec![(name, ty, *temp)]
+            }
+        };
         let call = self.prepare_callable_call(&sig, args, cspan)?;
         let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
         if let Some(s) = &saved {
@@ -123,16 +255,9 @@ impl<'a> TreeLowerer<'a> {
         }
         self.em.indent();
         self.push_scope(ScopeFrame::block());
-        let air_name = self.fresh(&format!("v_{name}"));
-        self.emit_let(&air_name, &format!("temp[{temp}]"));
-        self.record_option_alias(&air_name);
-        self.bind_var(
-            name.to_owned(),
-            Binding::Local {
-                air_name,
-                ty: final_ty,
-            },
-        );
+        for (name, ty, temp) in bindings {
+            self.bind_option_temp(name, ty, temp);
+        }
         let before_stack_self = self.stack_obj_may_be_self;
         let before_cursor_moved = self.cursor_moved_here;
         let r1 = self.lower_stmts(then_body);
@@ -281,27 +406,7 @@ impl<'a> TreeLowerer<'a> {
         // Form 3: `let Some(v) = f(..) else { ... };` or `let Some(v) = self.f(..) else { ... };`
         // on a `#[ret(temp = N)] -> Option<T>` tree: the call's false exit runs the else block,
         // and `v` is the value its true exit left in `temp[N]`.
-        let opt_callable = match init {
-            V2Expr::Call {
-                span: cspan,
-                callee,
-                type_args,
-                args,
-            } if type_args.is_empty() => self
-                .resolve_callable(callee, *cspan)?
-                .map(|sig| (sig, *cspan, args.as_slice(), false)),
-            V2Expr::MethodCall {
-                span: cspan,
-                receiver,
-                method,
-                type_args,
-                args,
-            } if type_args.is_empty() && !is_self_builtin_method(method) => self
-                .resolve_method_callable(receiver, method, *cspan)?
-                .map(|(sig, wrap)| (sig, *cspan, args.as_slice(), wrap)),
-            _ => None,
-        };
-        if let Some((sig, cspan, args, wrap)) = opt_callable {
+        if let Some((sig, cspan, args, wrap)) = self.binding_callable(init)? {
             let ResolvedReturnAbi::OptionValue { ty, temp } = &sig.ret else {
                 return Err(Error::at(
                     span,
@@ -315,30 +420,8 @@ impl<'a> TreeLowerer<'a> {
             let final_ty = self.some_binding_type("let", span, name, ty_ann, ty.clone())?;
             let call = self.prepare_callable_call(&sig, args, cspan)?;
             let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
-            self.line(format!("if !{call} {{"));
-            self.em.indent();
-            if let Some(s) = &saved {
-                self.stack_op(mir::StackObjOp::Set(s));
-            }
-            self.push_scope(ScopeFrame::block());
-            let r = self.lower_stmts(else_body);
-            let p = self.pop_scope_and_run_cleanups();
-            self.em.dedent();
-            self.line("}".to_owned());
-            if let Some(s) = &saved {
-                self.stack_op(mir::StackObjOp::Set(s));
-            }
-            r.and(p)?;
-            let air_name = self.fresh(&format!("v_{name}"));
-            self.emit_let(&air_name, &format!("temp[{temp}]"));
-            self.record_option_alias(&air_name);
-            self.bind_var(
-                name.to_owned(),
-                Binding::Local {
-                    air_name,
-                    ty: final_ty,
-                },
-            );
+            self.emit_option_else(&call, saved.as_deref(), else_body)?;
+            self.bind_option_temp(name, final_ty, temp);
             return Ok(());
         }
 

@@ -12,7 +12,7 @@ impl Model {
             TextRewrite, ZeroTempCache, builtin_temp_arg_rewrites_with_cache,
             distance_and_if_expr_rewrites_with_cache, existing_param_call_arg_rewrites_with_cache,
             extern_temp_param_groups_with_cache, private_param_groups_with_cache,
-            value_return_groups_with_cache,
+            tuple_return_groups_with_cache, value_return_groups_with_cache,
         };
         if !text.contains("temp[") {
             return text;
@@ -292,6 +292,14 @@ impl Model {
                     .into_iter()
                     .map(|g| g.into_iter().map(to_rw).collect())
                     .collect();
+            text = apply_groups_fast(text, groups);
+        }
+
+        if self.behavioral && !crate::v2::trial_exhausted() {
+            let groups = tuple_return_groups_with_cache(&text, &mut zt_cache)
+                .into_iter()
+                .map(|g| g.into_iter().map(to_rw).collect())
+                .collect();
             text = apply_groups_fast(text, groups);
         }
 

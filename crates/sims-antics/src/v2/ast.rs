@@ -79,6 +79,8 @@ pub enum ReturnAbi {
     Value { ty: V2Type, temp: u8, option: bool },
     /// `#[ret(temp = N)] .. -> Result<T>`: true exit = success with the value in `temp[N]`, false = failure.
     ResultValue { ty: V2Type, temp: u8 },
+    /// `#[ret(temp = [..])] -> Option<(..)>`: each field occupies its own temp on the true exit.
+    OptionTuple { fields: Vec<(V2Type, u8)> },
 }
 
 /// One callable external BHAV inside an `extern mod` block (`#[id(N)] fn name(...) -> Abi;`).
@@ -931,6 +933,9 @@ pub enum V2Stmt {
     Let {
         span: Span,
         name: String,
+        /// The names of a multi-return pattern, including `_` discards. When present,
+        /// the single binding fields do not apply.
+        tuple: Option<Vec<String>>,
         ty: Option<V2Type>,
         init: V2Expr,
         /// `#[slot(N)] let ..`: the frame word (`local[N]`) the variable lives in.
@@ -939,6 +944,9 @@ pub enum V2Stmt {
     LetSome {
         span: Span,
         name: String,
+        /// The names of a multi-return pattern, including `_` discards. When present,
+        /// the single binding fields do not apply.
+        tuple: Option<Vec<String>>,
         ty: Option<V2Type>,
         init: V2Expr,
         else_body: Vec<V2Stmt>,
@@ -949,6 +957,9 @@ pub enum V2Stmt {
     IfLetSome {
         span: Span,
         name: String,
+        /// The names of a multi-return pattern, including `_` discards. When present,
+        /// the single binding fields do not apply.
+        tuple: Option<Vec<String>>,
         ty: Option<V2Type>,
         init: V2Expr,
         then_body: Vec<V2Stmt>,
@@ -1188,6 +1199,28 @@ impl ForEachIter {
 pub struct CallArg {
     pub span: Span,
     pub value: V2Expr,
+}
+
+impl V2Stmt {
+    /// Names introduced by a declaration, including `if let`'s then-only bindings.
+    pub(crate) fn binding_names(&self) -> impl Iterator<Item = &String> {
+        let names = match self {
+            Self::Let { name, tuple, .. }
+            | Self::LetSome { name, tuple, .. }
+            | Self::IfLetSome { name, tuple, .. } => tuple
+                .as_deref()
+                .unwrap_or_else(|| std::slice::from_ref(name)),
+            Self::LetUninit { name, .. } | Self::ForEach { binding: name, .. } => {
+                std::slice::from_ref(name)
+            }
+            _ => &[],
+        };
+        names.iter().filter(|name| name.as_str() != "_")
+    }
+
+    pub(crate) fn binds(&self, name: &str) -> bool {
+        self.binding_names().any(|bound| bound == name)
+    }
 }
 
 /// Expressions in `.antics` v2.

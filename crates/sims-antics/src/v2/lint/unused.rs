@@ -243,13 +243,27 @@ impl FileLinter<'_> {
 
     /// `let` bindings never read, and `let x: T;` read before any assignment.
     pub(super) fn unused_let(&mut self, list: &[V2Stmt], i: usize) {
-        let (span, name, uninit) = match &list[i] {
-            V2Stmt::Let { span, name, .. }
-            | V2Stmt::LetSome { span, name, .. }
-            | V2Stmt::IfLetSome { span, name, .. } => (*span, name, None),
-            V2Stmt::LetUninit { span, name, ty, .. } => (*span, name, Some(ty)),
+        let stmt = &list[i];
+        let (span, uninit) = match stmt {
+            V2Stmt::Let { span, .. }
+            | V2Stmt::LetSome { span, .. }
+            | V2Stmt::IfLetSome { span, .. } => (*span, None),
+            V2Stmt::LetUninit { span, ty, .. } => (*span, Some(ty)),
             _ => return,
         };
+        for name in stmt.binding_names() {
+            self.unused_binding(list, i, span, name, uninit);
+        }
+    }
+
+    fn unused_binding(
+        &mut self,
+        list: &[V2Stmt],
+        i: usize,
+        span: Span,
+        name: &str,
+        uninit: Option<&V2Type>,
+    ) {
         // `#[slot(N)] let`: the frame word is pinned so that code addressing it by number
         // (raw `op` bytes, a primitive, another tree sharing the frame) can read or fill
         // it; the source does not say which, and the build keeps every store to it. A
@@ -324,7 +338,14 @@ impl FileLinter<'_> {
         // `else` bodies of `let Some` cannot see the binding; its own uses are in `rest`.
         if !read && !self.read_by_string_token(name) {
             let note = self.string_token_note(name);
-            let help = if if_let {
+            let help = if matches!(
+                &list[i],
+                V2Stmt::Let { tuple: Some(_), .. }
+                    | V2Stmt::LetSome { tuple: Some(_), .. }
+                    | V2Stmt::IfLetSome { tuple: Some(_), .. }
+            ) {
+                "use `_` to discard this element".to_owned()
+            } else if if_let {
                 // A name the block already uses (an outer `_v` it reads) would be captured.
                 let fresh = std::iter::once(format!("_{name}"))
                     .chain((2..).map(|n| format!("_{name}{n}")))

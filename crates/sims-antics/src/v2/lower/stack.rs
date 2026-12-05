@@ -198,8 +198,16 @@ impl<'a> TreeLowerer<'a> {
             } if matches!(method.as_str(), "set" | "clear" | "set_all" | "clear_all") => {
                 type_args.is_empty() && self.cursor_flag_method_ok(receiver, args, cursor)
             }
-            V2Stmt::Let { name, init, .. } => {
-                self.cursor_fresh_name(name, cursor) && self.cursor_expr_ok(init, cursor)
+            V2Stmt::Let {
+                name,
+                tuple: None,
+                init,
+                ..
+            } => self.cursor_fresh_name(name, cursor) && self.cursor_expr_ok(init, cursor),
+            V2Stmt::Let { init, .. } => {
+                stmt.binding_names()
+                    .all(|name| self.cursor_fresh_name(name, cursor))
+                    && self.cursor_expr_ok(init, cursor)
             }
             V2Stmt::LetUninit { name, .. } => self.cursor_fresh_name(name, cursor),
             V2Stmt::Assign { target, value, .. } => {

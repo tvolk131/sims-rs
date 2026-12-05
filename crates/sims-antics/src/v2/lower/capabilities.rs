@@ -201,23 +201,19 @@ impl<'a> Walker<'a, '_> {
 
     fn stmt(&mut self, s: &V2Stmt) {
         match s {
-            V2Stmt::Let { name, init, .. } => {
+            V2Stmt::Let { init, .. } => {
                 self.expr(init);
                 self.escape(init);
-                self.bound.insert(name.clone());
+                self.bound.extend(s.binding_names().cloned());
             }
             V2Stmt::LetSome {
-                name,
-                init,
-                else_body,
-                ..
+                init, else_body, ..
             } => {
                 self.expr(init);
                 self.block(else_body);
-                self.bound.insert(name.clone());
+                self.bound.extend(s.binding_names().cloned());
             }
             V2Stmt::IfLetSome {
-                name,
                 init,
                 then_body,
                 else_body,
@@ -225,7 +221,7 @@ impl<'a> Walker<'a, '_> {
             } => {
                 self.expr(init);
                 let saved = self.bound.clone();
-                self.bound.insert(name.clone());
+                self.bound.extend(s.binding_names().cloned());
                 self.stmts(then_body);
                 self.bound = saved;
                 self.block(else_body);

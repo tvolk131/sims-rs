@@ -1025,7 +1025,7 @@ pub(super) fn collect_behavioral_block_edits(
                 collect_behavioral_block_edits(
                     idx,
                     else_body,
-                    LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
+                    LiveCtx::for_tree(ctx.exit_live, ctx.return_temps),
                     env,
                     used_tmp_names,
                     edits,
@@ -1037,7 +1037,7 @@ pub(super) fn collect_behavioral_block_edits(
                 let bctx = LiveCtx {
                     live_out: loop_in,
                     exit_live: ctx.exit_live,
-                    ret_temp: ctx.ret_temp,
+                    return_temps: ctx.return_temps,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: 0,
@@ -1055,7 +1055,7 @@ pub(super) fn collect_behavioral_block_edits(
                 let bctx = LiveCtx {
                     live_out: loop_in,
                     exit_live: ctx.exit_live,
-                    ret_temp: ctx.ret_temp,
+                    return_temps: ctx.return_temps,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: 0,
@@ -1069,7 +1069,7 @@ pub(super) fn collect_behavioral_block_edits(
                 let bctx = LiveCtx {
                     live_out: post,
                     exit_live: ctx.exit_live,
-                    ret_temp: ctx.ret_temp,
+                    return_temps: ctx.return_temps,
                     break_live: post | ctx.break_live,
                     cont_live: ctx.cont_live,
                     loop_depth: ctx.loop_depth,
@@ -1080,7 +1080,7 @@ pub(super) fn collect_behavioral_block_edits(
                 collect_behavioral_block_edits(
                     idx,
                     body,
-                    LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
+                    LiveCtx::for_tree(ctx.exit_live, ctx.return_temps),
                     env,
                     used_tmp_names,
                     edits,
@@ -1091,7 +1091,7 @@ pub(super) fn collect_behavioral_block_edits(
                     collect_behavioral_block_edits(
                         idx,
                         b,
-                        LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
+                        LiveCtx::for_tree(ctx.exit_live, ctx.return_temps),
                         env,
                         used_tmp_names,
                         edits,

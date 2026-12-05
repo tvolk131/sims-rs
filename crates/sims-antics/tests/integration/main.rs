@@ -121,3 +121,4 @@ mod v2_rust_syntax;
 mod v2_typed_std;
 mod v3_stage1_contexts_and_range_match;
 mod v3_stage2_allocators_and_quarantine;
+mod v3_stage2b_multi_return;

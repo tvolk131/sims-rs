@@ -677,6 +677,12 @@ impl<'a> ObjectEnv<'a> {
             }
         }
         let ret = match ret {
+            ReturnAbi::OptionTuple { fields } => ResolvedReturnAbi::OptionTuple {
+                fields: fields
+                    .iter()
+                    .map(|(ty, temp)| Ok((resolve(ty, span, "return value")?, *temp)))
+                    .collect::<Result<_>>()?,
+            },
             ReturnAbi::Void => ResolvedReturnAbi::Void,
             ReturnAbi::Bool => ResolvedReturnAbi::Bool,
             ReturnAbi::Result => ResolvedReturnAbi::Result,

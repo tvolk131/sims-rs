@@ -72,6 +72,8 @@ pub(crate) struct ItemAttrs {
     pub inherit: Option<Span>,
     /// `#[ret(temp = N)]` or `bhav(ret_temp = N)`.
     pub ret_temp: Option<(Span, u8)>,
+    /// `#[ret(temp = [..])]` on a tuple-returning tree.
+    pub ret_tuple_temps: Option<(Span, Vec<u8>)>,
     /// `#[slot(N)]`.
     pub slot: Option<(Span, i64)>,
     /// `#[param(N)]`: a `let` naming the frame's argument word `param[N]`.
@@ -166,6 +168,9 @@ impl ItemAttrs {
                             set_once(&mut self.inherit, arg.span, arg.span, "context")?;
                         }
                         Some("ret_temp") => {
+                            if self.ret_tuple_temps.is_some() {
+                                return Err(Error::at(arg.span, "duplicate return temp"));
+                            }
                             let t = arg_temp(&arg, "return")?;
                             set_once(&mut self.ret_temp, arg.span, (arg.span, t), "return temp")?;
                         }
@@ -220,8 +225,31 @@ impl ItemAttrs {
                 if arg.key.as_deref() != Some("temp") {
                     return Err(Error::at(arg.span, "expected '#[ret(temp = N)]'"));
                 }
-                let t = arg_temp(arg, "return")?;
-                set_once(&mut self.ret_temp, span, (arg.span, t), "return temp")?;
+                if self.ret_temp.is_some() || self.ret_tuple_temps.is_some() {
+                    return Err(Error::at(arg.span, "duplicate return temp"));
+                }
+                if let AttrValue::List(values) = &arg.value {
+                    if !(2..=8).contains(&values.len()) {
+                        return Err(Error::at(arg.span, "tuple return needs 2 to 8 temps"));
+                    }
+                    let mut temps = Vec::with_capacity(values.len());
+                    for &value in values {
+                        if !(0..=7).contains(&value) {
+                            return Err(Error::at(arg.span, "return temp must be 0..=7"));
+                        }
+                        let temp = value as u8;
+                        if temps.contains(&temp) {
+                            return Err(Error::at(
+                                arg.span,
+                                format!("duplicate return temp {temp}"),
+                            ));
+                        }
+                        temps.push(temp);
+                    }
+                    self.ret_tuple_temps = Some((arg.span, temps));
+                } else {
+                    self.ret_temp = Some((arg.span, arg_temp(arg, "return")?));
+                }
             }
             "slot" => {
                 let arg = single_positional(span, &name, needs_args(args)?)?;

@@ -539,6 +539,19 @@ fn extern_fn_text(f: &ExternFnDecl) -> String {
         })
         .collect();
     let ret = match &f.ret {
+        ReturnAbi::OptionTuple { fields } => {
+            let types = fields
+                .iter()
+                .map(|(ty, _)| ty.display_name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let temps = fields
+                .iter()
+                .map(|(_, temp)| temp.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" -> Option<({types})> (temps [{temps}])")
+        }
         ReturnAbi::Void => String::new(),
         ReturnAbi::Bool => " -> bool".to_owned(),
         ReturnAbi::Result => " -> Result".to_owned(),
@@ -575,7 +588,12 @@ fn extern_fn_text(f: &ExternFnDecl) -> String {
 /// still merges with one that types the value. Two `Option` declarations must agree on the type
 /// and the temp.
 fn same_extern_abi(a: &ExternFnDecl, b: &ExternFnDecl) -> bool {
-    let option = |r: &ReturnAbi| matches!(r, ReturnAbi::Value { option: true, .. });
+    let option = |r: &ReturnAbi| {
+        matches!(
+            r,
+            ReturnAbi::Value { option: true, .. } | ReturnAbi::OptionTuple { .. }
+        )
+    };
     let bool_and_option = |x: &ReturnAbi, y: &ReturnAbi| *x == ReturnAbi::Bool && option(y);
     (a.ret == b.ret || bool_and_option(&a.ret, &b.ret) || bool_and_option(&b.ret, &a.ret))
         && a.params.len() == b.params.len()
@@ -600,6 +618,7 @@ fn names_a_module_type(ty: &V2Type) -> bool {
 pub(crate) fn names_module_types(f: &ExternFnDecl) -> bool {
     f.params.iter().any(|p| names_a_module_type(&p.ty))
         || matches!(&f.ret, ReturnAbi::Value { ty, .. } | ReturnAbi::ResultValue { ty, .. } if names_a_module_type(ty))
+        || matches!(&f.ret, ReturnAbi::OptionTuple { fields } if fields.iter().any(|(ty, _)| names_a_module_type(ty)))
 }
 
 /// Merges two `extern mod` blocks bound to the same name, e.g. a local `extern mod globals { .. }`

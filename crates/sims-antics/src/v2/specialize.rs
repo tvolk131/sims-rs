@@ -134,8 +134,11 @@ fn region_end(rest: &[V2Stmt], names: &[String]) -> usize {
         let new_end = last.max(end);
         let mut declared = Vec::new();
         for s in &rest[..new_end] {
-            if let Some(n) = declared_name(s) {
-                declared.push(n.to_owned());
+            if matches!(
+                s,
+                V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
+            ) {
+                declared.extend(s.binding_names().cloned());
             }
         }
         let grew = new_end != end || declared.iter().any(|d| !watched.contains(d));
@@ -148,15 +151,6 @@ fn region_end(rest: &[V2Stmt], names: &[String]) -> usize {
         if !grew {
             return end;
         }
-    }
-}
-
-fn declared_name(s: &V2Stmt) -> Option<&str> {
-    match s {
-        V2Stmt::Let { name, .. }
-        | V2Stmt::LetSome { name, .. }
-        | V2Stmt::LetUninit { name, .. } => Some(name),
-        _ => None,
     }
 }
 
@@ -503,11 +497,7 @@ fn find_raw_mention(stmts: &[V2Stmt], name: &str) -> Option<Span> {
 /// A declaration of `name` anywhere in `stmts` (a `let`, a loop binding, an animation event).
 fn find_binding_of(stmts: &[V2Stmt], name: &str) -> Option<Span> {
     for s in stmts {
-        let mut binds = match s {
-            V2Stmt::ForEach { binding, .. } => binding == name,
-            V2Stmt::IfLetSome { name: n, .. } => n == name,
-            other => declared_name(other) == Some(name),
-        };
+        let mut binds = s.binds(name);
         if !binds {
             for e in stmt_exprs(s) {
                 visit_expr(e, &mut |x| {

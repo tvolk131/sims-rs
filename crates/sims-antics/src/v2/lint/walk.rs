@@ -96,11 +96,11 @@ impl FileLinter<'_> {
         };
         walk_stmts(body, &mut |s| {
             match s {
-                V2Stmt::Let { name, .. }
-                | V2Stmt::LetSome { name, .. }
-                | V2Stmt::IfLetSome { name, .. }
-                | V2Stmt::LetUninit { name, .. } => {
-                    lets.insert(name.clone());
+                V2Stmt::Let { .. }
+                | V2Stmt::LetSome { .. }
+                | V2Stmt::IfLetSome { .. }
+                | V2Stmt::LetUninit { .. } => {
+                    lets.extend(s.binding_names().cloned());
                 }
                 // A `raw` dialog, Set Action String or bare opcode shows strings this
                 // linter does not follow.
@@ -441,13 +441,14 @@ impl FileLinter<'_> {
                 }
                 // `if let Some(v) = f()` binds `v` in its `then` block alone.
                 V2Stmt::IfLetSome {
-                    name,
                     then_body,
                     else_body,
                     ..
                 } => {
                     let before = self.scope();
-                    self.bind_name(name, false);
+                    for name in s.binding_names() {
+                        self.bind_name(name, false);
+                    }
                     self.lint_list(then_body, false, after);
                     self.restore_scope(before);
                     let is_elif = matches!(
@@ -538,11 +539,13 @@ impl FileLinter<'_> {
                     self.in_cancel_loop -= usize::from(cancel_loop);
                 }
             }
-            if let V2Stmt::Let { name, .. }
-            | V2Stmt::LetSome { name, .. }
-            | V2Stmt::LetUninit { name, .. } = s
-            {
-                self.bind_name(name, false);
+            if matches!(
+                s,
+                V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
+            ) {
+                for name in s.binding_names() {
+                    self.bind_name(name, false);
+                }
             }
         }
         self.restore_scope(outer);
