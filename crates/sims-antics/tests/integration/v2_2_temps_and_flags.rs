@@ -38,6 +38,11 @@ fn t_frame(src: &str) -> (usize, u16) {
 /// A synthetic object: `items` as object members, then one object-context tree `t` running
 /// `body` (no Sim, so no entry save of the stack object).
 fn obj(uses: &str, items: &str, body: &str) -> String {
+    obj_with(uses, "", items, body)
+}
+
+/// [`obj`] with `fields` after its `n` field.
+fn obj_with(uses: &str, fields: &str, items: &str, body: &str) -> String {
     let is_bool = body.contains("return ");
     let ret = if is_bool { " -> bool" } else { "" };
     let tail = if is_bool
@@ -50,9 +55,17 @@ fn obj(uses: &str, items: &str, body: &str) -> String {
     };
     format!(
         r#"{uses}
-object "Temps And Flags" {{
-    guid: 0x7F40_02A0;
-    state n: i16;
+#[derive(Default)]
+struct TempsAndFlags {{
+    n: i16,{fields}
+}}
+
+impl Object for TempsAndFlags {{
+    const NAME: &str = "Temps And Flags";
+    const GUID: u32 = 0x7F40_02A0;
+}}
+
+impl TempsAndFlags {{
     {items}
     #[bhav] fn t(&mut self){ret} {{ {body}{tail} }}
 }}
@@ -62,7 +75,12 @@ object "Temps And Flags" {{
 
 /// Asserts that two bodies of `t` compile to the same `.iff` bytes.
 fn same_iff(case: &str, uses: &str, items: &str, a: &str, b: &str) {
-    let (sa, sb) = (obj(uses, items, a), obj(uses, items, b));
+    same_iff_of(case, |body| obj(uses, items, body), a, b);
+}
+
+/// [`same_iff`] over the sources `src` builds around each body.
+fn same_iff_of(case: &str, src: impl Fn(&str) -> String, a: &str, b: &str) {
+    let (sa, sb) = (src(a), src(b));
     let (ia, ib) = (iff("a.antics", &sa), iff("b.antics", &sb));
     assert!(
         ia == ib,
@@ -187,14 +205,12 @@ fn flag_lists_lower_exactly_as_the_union_forms() {
 
 #[test]
 fn flag_lists_work_on_mut_refs_and_declared_bitflags() {
-    let items = "bitflags Moods { Calm = 1, Bright = 3, Keen = 5 }
-    state m: Moods;
-    fn mark(m: &mut Moods) { m.set_all([Moods::Calm, Moods::Keen]); }
+    let moods = "#[bitflags]\nenum Moods { Calm = 1, Bright = 3, Keen = 5 }";
+    let items = "fn mark(m: &mut Moods) { m.set_all([Moods::Calm, Moods::Keen]); }
     fn unmark(m: &mut Moods) { m.clear(Moods::Calm | Moods::Keen); }";
-    same_iff(
+    same_iff_of(
         "mut ref",
-        "",
-        items,
+        |body| obj_with(moods, "\n    m: Moods,", items, body),
         "mark(&mut self.m); if self.m.contains_any([Moods::Bright, Moods::Keen]) { unmark(&mut self.m); }",
         "self.m.set(Moods::Calm | Moods::Keen); if self.m.intersects(Moods::Bright | Moods::Keen) { self.m.clear_all([Moods::Calm, Moods::Keen]); }",
     );
@@ -333,9 +349,17 @@ fn arguments_already_in_their_temps_need_no_copy() {
     // The same in a tree that declares no locals at all.
     let src = format!(
         r#"{EXTERNS}
-object "Temps And Flags" {{
-    guid: 0x7F40_02A1;
-    state n: i16;
+#[derive(Default)]
+struct TempsAndFlags {{
+    n: i16,
+}}
+
+impl Object for TempsAndFlags {{
+    const NAME: &str = "Temps And Flags";
+    const GUID: u32 = 0x7F40_02A1;
+}}
+
+impl TempsAndFlags {{
     #[bhav(locals = 0)]
     fn t(&mut self) {{ if g::three(temp[0], temp[1], temp[2]) {{ self.n = 1; }} }}
 }}
@@ -742,12 +766,12 @@ impl Object for Scratch {
 }
 
 impl Scratch {
-    #[bhav] fn sink(&mut self, a: i16, world: &World) {
+    #[bhav] fn sink(&mut self, world: &World, a: i16) {
         self.n = global[34];
     }
 
-    #[bhav] fn t(&mut self) {
-        self.sink(temp[0]);
+    #[bhav] fn t(&mut self, world: &World) {
+        self.sink(world, temp[0]);
     }
 }
 "#;

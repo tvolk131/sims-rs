@@ -35,8 +35,13 @@ fn lines(v: &[&str]) -> Vec<String> {
 const HALVE: &str = "#[bhav] #[ret(temp = 2)] fn halve(&mut self, x: i16) -> Option<i16> {\n        if x < 2 { return None; }\n        Some(x / 2)\n    }";
 
 /// A synthetic object: `items` as object members, then one object-context tree `t` running
-/// `body` (no Sim, so no entry save of the stack object).
+/// `body` (no Sim, so no entry save of the stack object; the lot when `body` reads it).
 fn obj(uses: &str, items: &str, body: &str) -> String {
+    let lot = if body.contains("lot.") || body.contains("find_best_object(") {
+        ", lot: &Lot"
+    } else {
+        ""
+    };
     let is_bool = body.contains("return ");
     let ret = if is_bool { " -> bool" } else { "" };
     let tail = if is_bool
@@ -49,11 +54,19 @@ fn obj(uses: &str, items: &str, body: &str) -> String {
     };
     format!(
         r#"{uses}
-object "V2.3 Step One" {{
-    guid: 0x7F40_02C0;
-    state n: i16;
+#[derive(Default)]
+struct V23StepOne {{
+    n: i16,
+}}
+
+impl Object for V23StepOne {{
+    const NAME: &str = "V2.3 Step One";
+    const GUID: u32 = 0x7F40_02C0;
+}}
+
+impl V23StepOne {{
     {items}
-    #[bhav] fn t(&mut self){ret} {{ {body}{tail} }}
+    #[bhav] fn t(&mut self{lot}){ret} {{ {body}{tail} }}
 }}
 "#
     )
@@ -445,9 +458,9 @@ impl ConstantLeaf {
 mod functional_calls_a_sim_tree {
     use super::*;
 
-    fn object(members: &str) -> String {
+    fn object(fields: &str, members: &str) -> String {
         format!(
-            "#[derive(Default)]\nstruct FunctionalSim {{}}\n\nimpl Object for FunctionalSim {{\n    const NAME: &str = \"Functional Sim\";\n    const GUID: u32 = 0x7F40_02C3;\n}}\n\nimpl FunctionalSim {{\n{members}\n}}\n"
+            "#[derive(Default)]\nstruct FunctionalSim {{{fields}}}\n\nimpl Object for FunctionalSim {{\n    const NAME: &str = \"Functional Sim\";\n    const GUID: u32 = 0x7F40_02C3;\n}}\n\nimpl FunctionalSim {{\n{members}\n}}\n"
         )
     }
 
@@ -455,14 +468,16 @@ mod functional_calls_a_sim_tree {
     /// object asks, so neither may call a Sim tree.
     #[test]
     fn is_refused() {
-        let sim_tree = "    #[bhav] fn needs_sim(&self, sim: &mut Sim) -> bool {\n        sim.fame > 0\n    }\n";
+        let sim_tree =
+            "    #[bhav] fn needs_sim(&self, sim: &Sim) -> bool {\n        sim.fame > 0\n    }\n";
         for functional in [
-            "functional cook { run(&mut self, sim) { self.needs_sim(sim); } }",
-            "functional cook { guard(&self, sim) { self.needs_sim(sim) } run(&mut self, sim) { } }",
+            "#[functional(cook)]\n    fn cook(&mut self, sim: &mut Sim) { self.needs_sim(sim); }",
+            "#[functional(cook, guard = Self::can_cook)]\n    fn cook(&mut self, sim: &mut Sim) {}\n    \
+             fn can_cook(&self, sim: &Sim) -> bool { self.needs_sim(sim) }",
         ] {
             expect_err_named(
                 "functional.antics",
-                &object(&format!("{sim_tree}    {functional}")),
+                &object("", &format!("{sim_tree}    {functional}")),
                 "a functional's action or guard may run on an object",
             );
         }
@@ -470,8 +485,9 @@ mod functional_calls_a_sim_tree {
         iff(
             "helper.antics",
             &object(
-                "    state n: i16;\n    fn bump(&mut self) { self.n += 1; }\n    \
-                 functional cook { run(&mut self, sim) { self.bump(); } }",
+                "\n    n: i16,\n",
+                "    fn bump(&mut self) { self.n += 1; }\n    \
+                 #[functional(cook)]\n    fn cook(&mut self, sim: &mut Sim) { self.bump(); }",
             ),
         );
     }

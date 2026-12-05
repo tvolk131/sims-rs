@@ -2,26 +2,38 @@
 // calls global trees the spec supplies as stubs, and pushes an interaction on a Sim
 // (`push_interaction` takes the primitive's priority code: 3 is priority 50).
 
-object "Stub Probe" {
-    guid: 0x7E00_7E01;
-    price: 1;
-    sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+struct StubProbe {
+    hits: i16,
+    misses: i16,
+}
 
+impl Default for StubProbe {
+    fn default() -> Self {
+        Self {
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
+impl Object for StubProbe {
+    const NAME: &str = "Stub Probe";
+    const GUID: u32 = 0x7E00_7E01;
+    const PRICE: u16 = 1;
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    // A run that does not return, so the lot update has a thread to run between turns.
+    fn run(&mut self) {
+        loop {
+            sleep(1);
+        }
+    }
+}
+
+impl StubProbe {
     extern mod g {
         #[id(300)] fn probe() -> bool;
         #[id(301)] fn rate(a: i16) -> bool;
-    }
-
-    state hits: i16 = 0;
-    state misses: i16 = 0;
-
-    impl Object {
-        // A run that does not return, so the lot update has a thread to run between turns.
-        fn run(&mut self) {
-            loop {
-                sleep(1);
-            }
-        }
     }
 
     #[bhav(id = 4400, label = "Ask")]
@@ -47,11 +59,10 @@ object "Stub Probe" {
         PushInteraction::new(0, self).priority(3).run();
     }
 
-    interaction "Poke" {
-        run(&mut self, sim) {
-            if g::probe() {
-                self.hits += 1;
-            }
+    #[interaction("Poke")]
+    fn poke(&mut self, sim: &mut Sim) {
+        if g::probe() {
+            self.hits += 1;
         }
     }
 }

@@ -16,6 +16,14 @@ use sims_antics::v2::lint::{
 /// An object holding `items` (trees and tables).
 fn object(items: &str) -> String {
     format!(
+        "enum Mode {{ Off, Low, High }}\n\nstruct SynthRelay {{\n    mood: i16,\n    mode: Mode,\n}}\n\nimpl Default for SynthRelay {{\n    fn default() -> Self {{\n        Self {{\n            mood: 0,\n            mode: Mode::Off,\n        }}\n    }}\n}}\n\nimpl Object for SynthRelay {{\n    const NAME: &str = \"Synth Relay\";\n    const GUID: u32 = 0x7E36_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthRelay {{\n    #[bcon(id = 4097, label = \"Steps\")]\n    mod Steps {{\n        const e0: i16 = 0;\n        const e1: i16 = 2;\n        const e2: i16 = 4;\n    }}\n\n{items}}}\n"
+    )
+}
+
+/// [`object`] in the spelling v3.0 retired, for `prefer_positional_param`, whose input is the
+/// retired `#[param(N)]` binding: build it in `sims_antics::v2::legacy_syntax_scope()`.
+fn legacy_object(items: &str) -> String {
+    format!(
         "enum Mode {{ Off, Low, High }}\nobject \"Synth Relay\" {{\n    guid: 0x7E36_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state mode: Mode;\n\n    #[bcon(id = 4097, label = \"Steps\")]\n    mod Steps {{\n        const e0: i16 = 0;\n        const e1: i16 = 2;\n        const e2: i16 = 4;\n    }}\n\n{items}}}\n"
     )
 }
@@ -213,7 +221,10 @@ fn a_loop_its_match_arms_leave_never_loops() {
 
 #[test]
 fn param_bindings_become_positional_parameters() {
-    let src = object(concat!(
+    // The subject is `prefer_positional_param`, whose input is the retired `#[param(N)]`
+    // binding: it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let src = legacy_object(concat!(
         "    #[bhav(id = 4301, args = 3)]\n",
         "    fn tally(&mut self) {\n",
         "        #[param(0)] let mut count: i16;\n",
@@ -252,14 +263,17 @@ fn param_bindings_become_positional_parameters() {
 
 #[test]
 fn a_nested_binding_or_a_short_pin_stays() {
-    let nested = object(concat!(
+    // The subject is `prefer_positional_param`, whose input is the retired `#[param(N)]`
+    // binding: it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let nested = legacy_object(concat!(
         "    #[bhav(id = 4301)]\n",
         "    fn tally(&mut self) {\n",
         "        if self.mood > 0 {\n            #[param(0)] let count: i16;\n            self.mood = count;\n        }\n",
         "    }\n",
     ));
     assert!(of(&nested, PREFER_POSITIONAL_PARAM).is_empty());
-    let short = object(concat!(
+    let short = legacy_object(concat!(
         "    #[bhav(id = 4301, args = 1)]\n",
         "    fn tally(&mut self) {\n",
         "        #[param(1)] let count: i16;\n",
@@ -277,14 +291,19 @@ fn several_unused_parameters_may_be_underscores() {
         "        self.mood = step;\n",
         "    }\n",
     ));
-    let bound = object(concat!(
+    // The retired `#[param(N)]` binding is the oracle: it builds in the legacy scope.
+    let bound = legacy_object(concat!(
         "    #[bhav(id = 4301, args = 3)]\n",
         "    fn tally(&mut self) {\n",
         "        #[param(2)] let step: i16;\n",
         "        self.mood = step;\n",
         "    }\n",
     ));
-    assert_eq!(compile_bytes(&src), compile_bytes(&bound));
+    let bound = {
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        compile_bytes(&bound)
+    };
+    assert_eq!(compile_bytes(&src), bound);
     let dup = object(
         "    #[bhav(id = 4301)]\n    fn tally(&mut self, step: i16, step: i16) {\n        self.mood = step;\n    }\n",
     );
@@ -297,7 +316,7 @@ fn several_unused_parameters_may_be_underscores() {
 fn the_new_engine_words_name_their_cells() {
     let tree = |body: &str| {
         object(&format!(
-            "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {{\n        {body}\n    }}\n"
+            "    #[bhav(id = 4300)]\n    fn act(&mut self, sim: &mut Sim) {{\n        {body}\n    }}\n"
         ))
     };
     for (named, numbered) in [
@@ -397,7 +416,7 @@ fn an_extern_bcon_read_may_fault() {
 fn a_shared_helper_is_quiet_only_where_every_object_lowers_it_quiet() {
     let tree = |guid: u32, arg: &str| {
         format!(
-            "object \"Synth Relay {guid:x}\" {{\n    guid: {guid:#x};\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        shared({arg});\n    }}\n}}\n"
+            "#[derive(Default)]\nstruct SynthRelay{guid:x} {{}}\n\nimpl Object for SynthRelay{guid:x} {{\n    const NAME: &str = \"Synth Relay {guid:x}\";\n    const GUID: u32 = {guid:#x};\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthRelay{guid:x} {{\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        shared({arg});\n    }}\n}}\n"
         )
     };
     let helper = "fn shared(x: i16) {\n    temp[2] = 0;\n    if !(temp[0] > 0) {\n        temp[1] = 1;\n    }\n    if x > 0 {\n        sleep(1);\n    }\n}\n\n";
@@ -457,6 +476,9 @@ fn a_block_const_is_typed_and_scoped() {
 
 #[test]
 fn positional_parameters_rewrite_only_their_objects_calls() {
+    // The subject is `prefer_positional_param`, whose input is the retired `#[param(N)]`
+    // binding: it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let relay = |guid: u32| {
         format!(
             "object \"Synth Relay {guid:x}\" {{\n    guid: {guid:#x};\n    price: 10;\n    state mood: i16 = 0;\n\n    #[bhav(id = 4301, args = 1)]\n    fn score(&mut self) {{\n        #[param(0)] let points: i16;\n        self.mood = points;\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        self.score();\n    }}\n}}\n"
@@ -473,9 +495,9 @@ fn positional_parameters_rewrite_only_their_objects_calls() {
 
 #[test]
 fn a_path_is_an_enum_variant_only_where_the_enum_is_in_scope() {
-    // `Ext` is an enum only inside the template; in the object it is the extern table.
+    // `Ext` is an enum only inside the trait; in the object it is the extern table.
     let src = format!(
-        "#[bcon]\nextern mod Ext {{\n    #[addr(16896)] const word: i16;\n}}\n\ntemplate Other {{\n    enum Ext {{ word, other }}\n}}\n\n{}",
+        "#[bcon]\nextern mod Ext {{\n    #[addr(16896)] const word: i16;\n}}\n\ntrait Other: Object {{\n    enum Ext {{ word, other }}\n}}\n\n{}",
         act(
             "        if !(temp[0] > 0) {\n            temp[1] = Ext::word;\n        } else {\n            temp[1] = 1;\n        }\n",
         )

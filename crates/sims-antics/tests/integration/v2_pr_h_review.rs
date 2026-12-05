@@ -24,17 +24,15 @@ fn nodes(src: &str) -> (u16, Vec<Node>) {
 
 /// A synthetic object around `members`.
 fn obj(members: &str) -> String {
-    format!(
-        r#"struct Review {{
-    value: i16,
-}}
+    obj_with("", members)
+}
 
-impl Default for Review {{
-    fn default() -> Self {{
-        Self {{
-            value: 0,
-        }}
-    }}
+/// [`obj`] with `fields` after its `value` field.
+fn obj_with(fields: &str, members: &str) -> String {
+    format!(
+        r#"#[derive(Default)]
+struct Review {{
+    value: i16,{fields}
 }}
 
 impl Object for Review {{
@@ -85,7 +83,7 @@ fn cursor_loops_reread_indexed_self_cells() {
     let air = expand(
         "cursor_head.antics",
         &obj(r#"    #[bhav]
-    fn scan(&mut self, sim: &mut Sim) {
+    fn scan(&mut self, sim: &mut Sim, lot: &Lot) {
         while self.attr[0] != 0 {
             self.attr[0] = 0;
             SetToNext::all().step(&mut stack_obj);
@@ -123,11 +121,11 @@ fn inline_returns_from_for_else_leave_the_helper() {
         return false;
     }
     #[bhav]
-    fn a(&mut self) {
+    fn a(&mut self, lot: &Lot) {
         temp[0] = f();
     }
     #[bhav]
-    fn b(&mut self) {
+    fn b(&mut self, lot: &Lot) {
         if g() { temp[3] = 1; } else { temp[3] = 2; }
     }"#),
     );
@@ -287,7 +285,7 @@ fn for_else_keeps_the_last_result_for_its_exhaustion_block() {
     let air = expand(
         "for_else_result.antics",
         &obj(r#"    #[bhav]
-    fn scan(&mut self, sim: &mut Sim) {
+    fn scan(&mut self, sim: &mut Sim, lot: &Lot) {
         for item in lot.objects() {} else {
             raw { gosub_found_action(); }
         }
@@ -369,7 +367,7 @@ fn raw_consts_leave_air_words_and_targets_alone() {
         &obj(r#"    const part = 0;
     const done = 0;
     #[bhav]
-    fn a(&mut self) {
+    fn a(&mut self, lot: &Lot) {
         raw {
             set_to_next(part, dest: stack_obj);
             random(temp[0], 2) ->
@@ -392,11 +390,11 @@ fn raw_consts_leave_air_words_and_targets_alone() {
         nodes(&obj(r#"    const part = 0;
     const done = 0;
     #[bhav(id = 4300)]
-    fn a(&mut self) {
+    fn a(&mut self, lot: &Lot) {
         raw { set_to_next(part, dest: stack_obj); temp[1] := done; }
     }"#)),
         nodes(&obj(r#"    #[bhav(id = 4300)]
-    fn a(&mut self) {
+    fn a(&mut self, lot: &Lot) {
         raw { set_to_next(part, dest: stack_obj); temp[1] := 0; }
     }"#)),
         "operands still resolve"
@@ -542,7 +540,7 @@ fn random_with_a_pointer_range_is_no_definite_write() {
     let air = expand(
         "entry_random.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, world: &mut World) {
         let a: i16;
         stack_obj = sim.container;
         raw { random(__v_a_0, global[34]); temp[1] := __v_a_0; }
@@ -561,7 +559,7 @@ fn for_else_field_reads_leave_no_exhaustion_restore() {
     let air = expand(
         "cursor_foreign.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) {
         for item in lot.objects() {
             if item.attr[0] == 1 {
                 temp[1] = 1;
@@ -651,9 +649,9 @@ fn raw_consts_follow_tokens_not_text() {
     assert_eq!(
         nodes(&obj(r#"    const part = 7;
     #[bhav(id = 4300)]
-    fn a(&mut self) { raw { set_to_next(part, dest: stack_obj); temp[0] := part; } }"#)),
+    fn a(&mut self, lot: &Lot) { raw { set_to_next(part, dest: stack_obj); temp[0] := part; } }"#)),
         nodes(&obj(
-            "    #[bhav(id = 4300)] fn a(&mut self) { raw { set_to_next(part, dest: stack_obj); temp[0] := 7; } }"
+            "    #[bhav(id = 4300)] fn a(&mut self, lot: &Lot) { raw { set_to_next(part, dest: stack_obj); temp[0] := 7; } }"
         )),
     );
 }
@@ -669,7 +667,7 @@ fn raw_nested_loops_do_not_exit_a_for_else() {
         expand(
             "for_raw.antics",
             &obj(&format!(
-                "    #[bhav]\n    fn a(&mut self) {{\n        for item in lot.sims() {{}} else {{ {raw} }}\n    }}"
+                "    #[bhav]\n    fn a(&mut self, lot: &Lot) {{\n        for item in lot.sims() {{}} else {{ {raw} }}\n    }}"
             )),
         );
     }
@@ -764,7 +762,7 @@ fn raw_stack_obj_targets_restore_but_calls_do_not() {
         let air = expand(
             "cursor_raw.antics",
             &obj(&format!(
-                "    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {{\n        for item in lot.objects() {{\n            raw {{ {raw} }}\n        }} else {{\n            raw {{ temp[1] := stack_obj; }}\n        }}\n    }}"
+                "    #[bhav]\n    fn a(&mut self, sim: &mut Sim, lot: &Lot) {{\n        for item in lot.objects() {{\n            raw {{ {raw} }}\n        }} else {{\n            raw {{ temp[1] := stack_obj; }}\n        }}\n    }}"
             )),
         );
         let body = tree(&air, "a");
@@ -780,7 +778,7 @@ fn raw_stack_obj_targets_restore_but_calls_do_not() {
     }
 
     #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) {
         for item in lot.objects() {
             raw { if call 4300() { temp[1] := 1; } }
         } else {
@@ -818,7 +816,7 @@ fn air_constants_cannot_name_cells() {
 fn unparsed_raw_exhaustion_blocks_keep_the_loop_shape() {
     let src = obj(r#"    const K = 7;
     #[bhav]
-    fn a(&mut self) {
+    fn a(&mut self, lot: &Lot) {
         for item in lot.objects() {}
         else { raw { refresh(target: K); } }
     }"#);
@@ -870,7 +868,7 @@ fn uninitialized_slots_keep_their_frame_word() {
 fn exhaustion_restores_follow_writes_and_paths() {
     assert!(restore_before(
         r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) {
         for item in lot.objects() {
             raw { scope (10, 0):=9; }
         } else {
@@ -881,7 +879,7 @@ fn exhaustion_restores_follow_writes_and_paths() {
     ));
     assert!(restore_before(
         r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) {
         for item in lot.objects() {
             while temp[0] != 0 {
                 if temp[1] != 0 {
@@ -904,7 +902,7 @@ fn exhaustion_restores_follow_writes_and_paths() {
         let air = expand(
             "cursor_quiet.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {{\n        for item in lot.objects() {{ {body} }} else {{ gosub_found_action(); }}\n    }}"
+                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: &mut Sim, lot: &Lot) {{\n        for item in lot.objects() {{ {body} }} else {{ gosub_found_action(); }}\n    }}"
             )),
         );
         let body = tree(&air, "a");
@@ -921,7 +919,7 @@ fn raw_loop_exits_cannot_skip_loop_work() {
     expect_err_named(
         "raw_break.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) {
         for item in lot.objects() {
             raw { stack_obj := 9; break; }
         } else {
@@ -939,14 +937,16 @@ fn raw_loop_exits_cannot_skip_loop_work() {
 fn lock_helpers_branch_on_a_saved_flag() {
     let air = expand(
         "lock_result.antics",
-        &obj(r#"    state occupied: bool;
-    fn f(&mut self) -> bool {
+        &obj_with(
+            "\n    occupied: bool,",
+            r#"    fn f(&mut self) -> bool {
         with lock(self.occupied) { return temp[0] == 0; }
     }
     #[bhav]
     fn a(&mut self, sim: &mut Sim) {
         if self.f() {} else { gosub_found_action(); }
-    }"#),
+    }"#,
+        ),
     );
     let body = tree(&air, "a");
     let ls = lines(body);
@@ -995,7 +995,7 @@ fn air_constants_index_strings_and_stay_read_only() {
     #[bhav(id = 4300)]
     fn a(&mut self) { f(); }"#)),
         nodes(&obj(
-            "    #[bhav(id = 4300)] fn a(&mut self) { raw { temp[0] := 9; } }"
+            "    #[bhav(id = 4300)] fn a(&mut self, lot: &Lot) { raw { temp[0] := 9; } }"
         )),
     );
     for stmt in [
@@ -1031,7 +1031,7 @@ fn exhaustion_restores_skip_reads_unreachable_code_and_calls() {
         let air = expand(
             "cursor_quiet.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {{\n        for item in lot.objects() {{\n            {body}\n        }} else {{ gosub_found_action(); }}\n    }}"
+                "    #[bhav(id = 4300)]\n    fn b(&mut self) -> bool {{ return true; }}\n    #[bhav]\n    fn a(&mut self, sim: &mut Sim, lot: &Lot) {{\n        for item in lot.objects() {{\n            {body}\n        }} else {{ gosub_found_action(); }}\n    }}"
             )),
         );
         let body = tree(&air, "a");
@@ -1053,7 +1053,7 @@ fn raw_loop_exits_are_judged_per_edge() {
     );
     assert!(restore_before(
         r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) {
         for item in lot.objects() {
             raw { stack_obj := 9; continue; }
         } else {
@@ -1174,7 +1174,13 @@ fn raw_constants_belong_to_one_block() {
     expect_err_named(
         "text_op_shared.antics",
         &obj(r#"    #[bhav]
-    fn a(&mut self) {
+    fn a(
+        &mut self,
+        lot: &mut Lot,
+        world: &mut World,
+        neighborhood: &mut Neighborhood,
+        advert: &mut Advert,
+    ) {
         raw { const TextOp = 50; }
         raw { op TextOp (45, 1, 0, 0, 1, 0, 0, 0); }
     }"#),

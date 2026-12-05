@@ -11,8 +11,13 @@ use sims_formats::iff::Iff;
 /// Asserts `v3` compiles to the `.air` and bytes of `v2`.
 #[track_caller]
 fn same(v3: &str, v2: &str) {
-    assert_eq!(crate::v2_helpers::air(v3), crate::v2_helpers::air(v2));
-    assert!(compile_bytes(v3) == compile_bytes(v2), "bytes differ");
+    // `v2` is the retired spelling `v3` replaces: the oracle builds in the legacy scope.
+    let (air, bytes) = {
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        (crate::v2_helpers::air(v2), compile_bytes(v2))
+    };
+    assert_eq!(crate::v2_helpers::air(v3), air);
+    assert!(compile_bytes(v3) == bytes, "bytes differ");
 }
 
 /// The interaction table `src` compiles to.
@@ -55,25 +60,25 @@ const V3_TRAIT: &str = r#"
 pub trait Toggle: Object {
     const INITIAL_POWER: bool = false;
 
-    fn apply(&mut self, sim: Sim, on: bool) {
+    fn apply(&mut self, sim: &mut Sim, on: bool) {
         self.power = on;
     }
 
     #[interaction("Turn On", autonomy = 30, guard = Self::can_turn_on)]
-    fn turn_on(&mut self, sim: Sim) {
+    fn turn_on(&mut self, sim: &mut Sim) {
         self.apply(sim, true);
     }
 
-    fn can_turn_on(&self, sim: Sim) -> bool {
+    fn can_turn_on(&self, sim: &Sim) -> bool {
         !self.power
     }
 
     #[interaction("Turn Off", autonomy = 20, guard = Self::can_turn_off)]
-    fn turn_off(&mut self, sim: Sim) {
+    fn turn_off(&mut self, sim: &mut Sim) {
         self.apply(sim, false);
     }
 
-    fn can_turn_off(&self, sim: Sim) -> bool {
+    fn can_turn_off(&self, sim: &Sim) -> bool {
         self.power && !self.occupied
     }
 }
@@ -142,11 +147,11 @@ impl Toggle for ProbeLamp {{
     const INITIAL_POWER: bool = true;
 
     #[interaction("Dim", advertises = [room +40], guard = Self::can_dim)]
-    fn dim(&mut self, sim: Sim) {{
+    fn dim(&mut self, sim: &mut Sim) {{
         self.level = 1;
     }}
 
-    fn can_dim(&self, sim: Sim) -> bool {{
+    fn can_dim(&self, sim: &Sim) -> bool {{
         self.power
     }}
 }}
@@ -243,10 +248,10 @@ impl Object for ProbeBell {
 impl ProbeBell {
     #[interaction("Ring", id = 4500, guard = Self::can_ring)]
     #[interaction("Ring Loudly", autonomy = 10, guard = Self::can_ring)]
-    fn ring(&mut self, sim: Sim) {
+    fn ring(&mut self, sim: &mut Sim) {
         self.rung += 1;
     }
-    fn can_ring(&self, sim: Sim) -> bool {
+    fn can_ring(&self, sim: &Sim) -> bool {
         self.rung < 3
     }
 }
@@ -274,18 +279,18 @@ impl Object for ProbeDesk {
 impl ProbeDesk {
     #[bhav(id = 4600)]
     #[interaction("Write", guard = Self::can_use, index = 1, flags = 4)]
-    fn write(&mut self, sim: Sim) -> bool {
+    fn write(&mut self, sim: &mut Sim) -> bool {
         self.used += 1;
         return true;
     }
     #[bhav(id = 4601)]
     #[interaction("Read", guard = 265, index = 0, advertises = [fun +20])]
-    fn read(&mut self, sim: Sim) -> bool {
+    fn read(&mut self, sim: &mut Sim) -> bool {
         self.used += 2;
         return true;
     }
     #[bhav(id = 4602)]
-    fn can_use(&self, sim: Sim) -> bool {
+    fn can_use(&self, sim: &Sim) -> bool {
         return self.used < 9;
     }
 }
@@ -346,10 +351,10 @@ impl Object for ProbeOven {
 }
 impl ProbeOven {
     #[functional(cook, score = 5, guard = Self::can_cook)]
-    fn cook(&mut self, sim: Sim) {
+    fn cook(&mut self, sim: &mut Sim) {
         self.heat -= 1;
     }
-    fn can_cook(&self, sim: Sim) -> bool {
+    fn can_cook(&self, sim: &Sim) -> bool {
         self.heat > 0
     }
 }
@@ -532,7 +537,7 @@ impl Object for ProbeShelf {
 impl ProbeShelf {
     #[bhav(id = 4610)]
     #[interaction("Stack")]
-    fn stack(&mut self, sim: Sim) -> bool {
+    fn stack(&mut self, sim: &mut Sim) -> bool {
         #[slot(0)]
         let mut count: i16;
         count = self.used;
@@ -544,6 +549,13 @@ impl ProbeShelf {
     let parsed = ttab(v3);
     assert_eq!(parsed.interactions.len(), 1);
     assert_eq!(parsed.interactions[0].action, 4610);
+}
+
+/// The object `Synth Hopper` with `fields`, whose tree 4300 runs `body`, after `uses`.
+fn hopper(uses: &str, fields: &str, body: &str) -> String {
+    format!(
+        "{uses}\n#[derive(Default)]\nstruct SynthHopper {{ {fields} }}\n\nimpl Object for SynthHopper {{\n    const NAME: &str = \"Synth Hopper\";\n    const GUID: u32 = 0x7E38_0307;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthHopper {{\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n}}\n"
+    )
 }
 
 /// An object holding a handle across `call` (a helper `crate::hops` exports), built against
@@ -558,9 +570,7 @@ fn hop_bytes(hops: &str, uses: &str, call: &str, save: bool) -> Vec<u8> {
             "        let o: Object = self.id;\n        {call};\n        o.attr[1] = 2;\n        true\n"
         )
     };
-    let src = format!(
-        "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n    state glow: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n}}\n"
-    );
+    let src = hopper(uses, "glow: i16", &body);
     let mut cfg = sims_antics::v2::PackResolverConfig::default();
     cfg.virtual_modules
         .insert("crate::hops".to_owned(), hops.to_owned());
@@ -593,8 +603,10 @@ fn an_imported_inline_helper_that_moves_the_cursor_is_saved_around() {
         let mut cfg = sims_antics::v2::PackResolverConfig::default();
         cfg.virtual_modules
             .insert("crate::hops".to_owned(), hops.to_owned());
-        let src = format!(
-            "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n    state glow: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        stack_obj = self.id;\n        calm();\n        stack_obj.attr[1] = 2;\n        true\n    }}\n}}\n"
+        let src = hopper(
+            uses,
+            "glow: i16",
+            "        stack_obj = self.id;\n        calm();\n        stack_obj.attr[1] = 2;\n        true\n",
         );
         sims_antics::v2::compile_v2_source("hopper.antics", &src, &cfg)
             .expect("compiles")
@@ -614,8 +626,9 @@ fn no_std_helper_moves_the_cursor() {
     .iter()
     .map(|m| format!("use std::{m}::*;\n"))
     .collect();
-    let src =
-        format!("{uses}\nobject \"Synth Probe\" {{\n    guid: 0x7E38_0308;\n    price: 10;\n}}\n");
+    let src = format!(
+        "{uses}\n#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0308;\n    const PRICE: u16 = 10;\n}}\n"
+    );
     let resolved = sims_antics::v2::resolve_v2_source(
         "probe.antics",
         &src,
@@ -633,6 +646,9 @@ fn no_std_helper_moves_the_cursor() {
 /// names what keeps a file it cannot rewrite.
 #[test]
 fn the_v3_items_lint_rewrites_a_file_and_keeps_its_bytes() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     use sims_antics::v2::lint::{LintInput, V3_ITEMS, fix_v2_v3_items, lint_v2_v3_items};
     let v2 = "object \"Synth Lamp\" {\n    guid: 0x7E38_0309;\n    price: 10;\n    state glow: i16 = 1; // lit\n    state level: i16;\n\n    bitflags Mode {\n        Dim = 1,\n        Warm = 2,\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.level = 2;\n        true\n    }\n}\n";
     let diags = lint_v2_v3_items(v2, "lamp.antics").expect("lints");
@@ -686,6 +702,9 @@ fn the_v3_items_lint_rewrites_a_file_and_keeps_its_bytes() {
 /// table's `Table.name`), and nowhere it names something else (`x.name`, a call).
 #[test]
 fn constants_are_renamed_inside_raw_blocks() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let v2 = "object \"Synth Raw\" {\n    guid: 0x7E38_030A;\n    price: 10;\n    state level: i16;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod Tuning {\n        const e1: i16 = 3;\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        raw {\n            temp[0] := Tuning.e1;\n        }\n        self.level = Tuning::e1;\n        true\n    }\n}\n";
     let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
     let m = &migrated[0];
@@ -699,6 +718,9 @@ fn constants_are_renamed_inside_raw_blocks() {
 /// `MASTER_ID`, `TILES`) and build the same bytes.
 #[test]
 fn variants_and_tiles_migrate_to_object_consts() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let v2 = "object \"Synth Bench\" {\n    guid: 0x7E38_0310;\n    price: 40;\n    multi_tile {\n        master_id: 1,\n        tiles: [\n            tile {\n                name: \"Synth Bench (Left)\",\n                guid: 0x7E38_0311,\n                objd_id: 129,\n                offset: [0, 0],\n                lead: true,\n                interaction_group: -1,\n                dgrp_id: 0,\n            },\n            tile {\n                name: \"Synth Bench (Right)\",\n                guid: 0x7E38_0312,\n                objd_id: 130,\n                offset: [1, 0],\n                lead: false,\n                interaction_group: 1,\n                dgrp_id: 0,\n            },\n        ],\n    }\n    state seat: i16 = 0;\n}\n";
     let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
     let m = &migrated[0];
@@ -728,6 +750,9 @@ fn variants_and_tiles_migrate_to_object_consts() {
 /// of its body, and a file whose comment the rewrite would drop is not rewritten.
 #[test]
 fn migration_keeps_every_comment_or_refuses() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0316;\n    price: 10;\n    state glow: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.glow = 1;\n        true\n    }\n\n    // tree 4400 \"Long\" is not written: too long.\n}\n";
     let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
     assert!(
@@ -756,18 +781,18 @@ impl Object for ProbeDesk {
 impl ProbeDesk {
     #[bhav(id = 4600)]
     #[interaction("Write", guard = Self::can_use, index = 1, flags = 4)]
-    fn write(&mut self, sim: Sim) -> bool {
+    fn write(&mut self, sim: &mut Sim) -> bool {
         self.used += 1;
         return true;
     }
     #[bhav(id = 4601)]
     #[interaction("Read", guard = 265, index = 0, advertises = [fun +20])]
-    fn read(&mut self, sim: Sim) -> bool {
+    fn read(&mut self, sim: &mut Sim) -> bool {
         self.used += 2;
         return true;
     }
     #[bhav(id = 4602)]
-    fn can_use(&self, sim: Sim) -> bool {
+    fn can_use(&self, sim: &Sim) -> bool {
         return self.used < 9;
     }
 }
@@ -846,13 +871,13 @@ const SYNTH_HEAD: &str = "#[derive(Default)]\nstruct SynthProbe {}\n\nimpl Objec
 fn interaction_methods_are_one_name_each_with_their_own_trees() {
     expect_err(
         &format!(
-            "{SYNTH_HEAD}impl SynthProbe {{\n    #[interaction(\"Push\")]\n    fn act(&mut self, sim: Sim) {{}}\n}}\n\nimpl SynthProbe {{\n    #[interaction(\"Pull\")]\n    fn act(&mut self, sim: Sim) {{}}\n}}\n"
+            "{SYNTH_HEAD}impl SynthProbe {{\n    #[interaction(\"Push\")]\n    fn act(&mut self, sim: &mut Sim) {{}}\n}}\n\nimpl SynthProbe {{\n    #[interaction(\"Pull\")]\n    fn act(&mut self, sim: &mut Sim) {{}}\n}}\n"
         ),
         "duplicate method 'act'",
     );
     // The same pins on two attributes of one method name its one tree.
     let shared = ttab(&format!(
-        "{SYNTH_HEAD}impl SynthProbe {{\n    #[interaction(\"Push\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: Sim) {{}}\n\n    fn allowed(&self, sim: Sim) -> bool {{\n        true\n    }}\n}}\n"
+        "{SYNTH_HEAD}impl SynthProbe {{\n    #[interaction(\"Push\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: &mut Sim) {{}}\n\n    fn allowed(&self, sim: &Sim) -> bool {{\n        true\n    }}\n}}\n"
     ));
     assert_eq!(shared.interactions.len(), 2);
     assert_eq!(
@@ -871,13 +896,13 @@ fn interaction_methods_are_one_name_each_with_their_own_trees() {
 fn table_forms_are_not_mixed_and_private_guards_are_named() {
     expect_err(
         &format!(
-            "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\")]\n    fn first(&mut self, sim: Sim) -> bool {{\n        true\n    }}\n\n    #[interaction(\"Pull\")]\n    fn second(&mut self, sim: Sim) {{}}\n}}\n"
+            "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\")]\n    fn first(&mut self, sim: &mut Sim) -> bool {{\n        true\n    }}\n\n    #[interaction(\"Pull\")]\n    fn second(&mut self, sim: &mut Sim) {{}}\n}}\n"
         ),
         "not both",
     );
     expect_err(
         &format!(
-            "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\", guard = 8191)]\n    fn first(&mut self, sim: Sim) -> bool {{\n        true\n    }}\n}}\n"
+            "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\", guard = 8191)]\n    fn first(&mut self, sim: &mut Sim) -> bool {{\n        true\n    }}\n}}\n"
         ),
         "private range",
     );
@@ -895,6 +920,9 @@ fn trailing_padding_is_refused() {
 /// What a struct or trait cannot spell, the migration refuses and says why (the v2 builds).
 #[test]
 fn migration_refuses_what_v3_cannot_spell() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     for (v2, why) in [
         (
             "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n    state _hidden: i16;\n}\n",
@@ -921,6 +949,9 @@ fn migration_refuses_what_v3_cannot_spell() {
 /// not renamed; both files build their bytes.
 #[test]
 fn const_renames_keep_distinct_names_and_raw_comments() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let collide = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    const fooBar: i16 = 1;\n    const foo_bar: i16 = 2;\n    state value: i16 = foo_bar;\n}\n";
     let m = &sims_antics::v2::migrate_v3_pack(&[collide]).expect("migrates")[0];
     assert!(
@@ -949,8 +980,10 @@ fn an_explicit_import_shadows_a_moving_glob_helper() {
             "crate::calm".to_owned(),
             "pub fn hop() -> i16 {\n    2\n}\n".to_owned(),
         );
-        let src = format!(
-            "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        let o: Object = self.id;\n        o.attr[1] = hop();\n        true\n    }}\n}}\n"
+        let src = hopper(
+            uses,
+            "",
+            "        let o: Object = self.id;\n        o.attr[1] = hop();\n        true\n",
         );
         match sims_antics::v2::compile_v2_source("hopper.antics", &src, &cfg) {
             Ok(object) => object.iff_bytes,
@@ -1070,6 +1103,9 @@ fn menu_ids_place_labels_and_are_all_or_none() {
 /// raw block declares or reads as a table field, and the file builds its bytes.
 #[test]
 fn raw_names_keep_their_consts() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     for v2 in [
         "const tune = 2;\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            const TUNE = 5;\n            my.attr[0] := tune;\n        }\n        true\n    }\n}\n",
         "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod values {\n        const limit: i16 = 3;\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            my.attr[0] := values.limit;\n        }\n        true\n    }\n}\n",
@@ -1083,6 +1119,9 @@ fn raw_names_keep_their_consts() {
 /// them.
 #[test]
 fn single_file_migration_keeps_exported_const_names() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let src = "#[bcon]\npub extern mod Numbers {\n    #[addr(16514)] const limit: i16;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n}\n";
     let input = sims_antics::v2::lint::LintInput {
         name: "numbers.antics".to_owned(),
@@ -1100,6 +1139,9 @@ fn single_file_migration_keeps_exported_const_names() {
 /// keeps its v2 form.
 #[test]
 fn an_underived_templates_states_are_not_dropped() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let v2 = "template Unused {\n    state first: i16 = 9;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n}\n";
     compile_bytes(v2);
     let err = sims_antics::v2::migrate_v3_pack(&[v2]).expect_err("refuses");
@@ -1112,6 +1154,9 @@ fn an_underived_templates_states_are_not_dropped() {
 /// A comment trailing an interaction stays with its method.
 #[test]
 fn a_trailing_interaction_comment_stays_with_its_method() {
+    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
+    // the Stage 3A one): it runs in the legacy scope.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    interaction \"Press\" {\n        run(&mut self, sim) {}\n    } // Performs the press\n\n    interaction \"Pull\" {\n        run(&mut self, sim) {}\n    }\n}\n";
     let m = &sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates")[0];
     let line = m
@@ -1167,8 +1212,10 @@ fn an_earlier_glob_binds_its_helper_first() {
         ),
     ];
     let src = |uses: &str| {
-        format!(
-            "{uses}\nobject \"Synth Hopper\" {{\n    guid: 0x7E38_0307;\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {{\n        let o: Object = self.id;\n        o.attr[1] = hop();\n        true\n    }}\n}}\n"
+        hopper(
+            uses,
+            "",
+            "        let o: Object = self.id;\n        o.attr[1] = hop();\n        true\n",
         )
     };
     assert_eq!(
@@ -1184,7 +1231,7 @@ fn an_earlier_glob_binds_its_helper_first() {
 #[test]
 fn repeated_pins_with_a_lock_share_their_guard() {
     let table = ttab(
-        "#[derive(Default)]\nstruct SynthProbe {\n    busy: bool,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[interaction(\"Push\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: Sim) {}\n\n    fn allowed(&self, sim: Sim) -> bool {\n        true\n    }\n}\n",
+        "#[derive(Default)]\nstruct SynthProbe {\n    busy: bool,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[interaction(\"Push\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: &mut Sim) {}\n\n    fn allowed(&self, sim: &Sim) -> bool {\n        true\n    }\n}\n",
     );
     assert_eq!(table.interactions.len(), 2);
     for entry in &table.interactions {
@@ -1197,7 +1244,7 @@ fn repeated_pins_with_a_lock_share_their_guard() {
 #[test]
 fn functional_names_are_unique_and_helper_tails_are_checked() {
     expect_err(
-        "#[derive(Default)]\nstruct SynthProbe {}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[functional(prep, score = 1)]\n    fn act(&mut self, sim: Sim) {}\n}\n\nimpl SynthProbe {\n    #[functional(cook, score = 1)]\n    fn act(&mut self, sim: Sim) {}\n}\n",
+        "#[derive(Default)]\nstruct SynthProbe {}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[functional(prep, score = 1)]\n    fn act(&mut self, sim: &mut Sim) {}\n}\n\nimpl SynthProbe {\n    #[functional(cook, score = 1)]\n    fn act(&mut self, sim: &mut Sim) {}\n}\n",
         "duplicate method 'act'",
     );
     expect_err(

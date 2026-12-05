@@ -70,10 +70,10 @@ fn idle_main_prints_an_assume_line_with_every_case() {
     let dir = scratch("idle-main");
     let pack = open_pack();
     let source = std::fs::read_to_string(pack.join("objects/open-mailbox.antics")).unwrap();
-    let at = source.find("    impl Object {\n").expect("an impl Object");
-    let insert = at + "    impl Object {\n".len();
+    let at = source.find("\nimpl Object for ").expect("an impl Object");
+    let insert = at + source[at..].find("\n    fn ").expect("a hook") + 1;
     let returning = format!(
-        "{}        fn run(&mut self) {{\n            return;\n        }}\n\n{}",
+        "{}    fn run(&mut self) {{\n        return;\n    }}\n\n{}",
         &source[..insert],
         &source[insert..]
     );

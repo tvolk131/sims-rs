@@ -197,11 +197,24 @@ impl V27Step3Deep {{
 /// Lifts a tree whose body is the raw `.air` `body`, asserting it is proven and idiomatic
 /// with no raw code left, and that it reads `want`.
 fn spelled(n: u16, attrs: &str, body: &str, want: &str) {
+    // A raw block naming the neighborhood's scope counts as changing it.
+    let ctx = if body.contains("scope(34,") {
+        ", neighborhood: &mut Neighborhood"
+    } else {
+        ""
+    };
     let text = lift_proven(&format!(
-        r#"object "V2.7 Step3 Spelling {n}" {{
-    guid: 0x7E00_{n:04X};
+        r#"#[derive(Default)]
+struct V27Step3Spelling{n} {{}}
+
+impl Object for V27Step3Spelling{n} {{
+    const NAME: &str = "V2.7 Step3 Spelling {n}";
+    const GUID: u32 = 0x7E00_{n:04X};
+}}
+
+impl V27Step3Spelling{n} {{
     #[bhav(id = 4300{attrs})]
-    fn t(&mut self) {{
+    fn t(&mut self{ctx}) {{
         raw {{
             {body}
         }}
@@ -298,14 +311,17 @@ fn the_objects_own_person_words_and_motives_get_their_names() {
         (0x0331, "scope(14, 2) += 5;", "me.motive["),
     ] {
         let text = lift_proven(&format!(
-            r#"object "V2.7 Step3 Own Cells {n}" {{
-    guid: 0x7E00_{n:04X};
-    impl Object {{
-        #[id(4300)]
-        fn init(&mut self) {{
-            raw {{
-                {body}
-            }}
+            r#"#[derive(Default)]
+struct V27Step3OwnCells{n} {{}}
+
+impl Object for V27Step3OwnCells{n} {{
+    const NAME: &str = "V2.7 Step3 Own Cells {n}";
+    const GUID: u32 = 0x7E00_{n:04X};
+
+    #[id(4300)]
+    fn init(&mut self) {{
+        raw {{
+            {body}
         }}
     }}
 }}"#

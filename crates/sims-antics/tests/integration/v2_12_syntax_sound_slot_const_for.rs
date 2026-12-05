@@ -93,7 +93,7 @@ impl Base for Demo {
     // Blank line separation between `const ...: Sound` and `const ...: Slot` groups is preserved.
     assert!(
         formatted.contains(
-            "    const click: Sound = Sound::preset(\"ui_click\");\n    const chime: Sound = Sound::fwav(7, \"base_chime\");\n\n    const front: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(north);\n    const surface: Slot = Slot::container([0.0, 0.0, 0.64]);"),
+            "    const CLICK: Sound = Sound::preset(\"ui_click\");\n    const CHIME: Sound = Sound::fwav(7, \"base_chime\");\n\n    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]).facing(north);\n    const SURFACE: Slot = Slot::container([0.0, 0.0, 0.64]);"),
         "unexpected grouping:\n{formatted}"
     );
     let lints = lint_v2_source(src, "sound_slot.antics").expect("lint sound_slot");
@@ -169,10 +169,10 @@ impl TuningBase for Tuned {{
     };
 
     let typed = make_src(
-        "    const req_step: i16 = 25;\n    const req_flag: bool = true;\n    const opt_step: i16 = 15;\n    const opt_flag: bool = true;",
+        "    const REQ_STEP: i16 = 25;\n    const REQ_FLAG: bool = true;\n    const OPT_STEP: i16 = 15;\n    const OPT_FLAG: bool = true;",
     );
     let untyped = make_src(
-        "    const req_step = 25;\n    const req_flag = true;\n    const opt_step = 15;\n    const opt_flag = true;",
+        "    const REQ_STEP = 25;\n    const REQ_FLAG = true;\n    const OPT_STEP = 15;\n    const OPT_FLAG = true;",
     );
 
     let typed_iff = compile_ok("typed.antics", &typed);
@@ -205,10 +205,17 @@ impl TuningBase for Tuned {{
     );
     let foreign_obj = r#"use crate::tpl::TuningBase;
 
-object "ForeignTuned" from TuningBase {
-    guid: 0x7F90_0003;
-    const req_step = 25;
-    const req_flag = true;
+#[derive(Default)]
+struct ForeignTuned {}
+
+impl Object for ForeignTuned {
+    const NAME: &str = "ForeignTuned";
+    const GUID: u32 = 0x7F90_0003;
+}
+
+impl TuningBase for ForeignTuned {
+    const REQ_STEP = 25;
+    const REQ_FLAG = true;
 }
 "#;
     let foreign_lints = lint_v2_source(foreign_obj, "foreign.antics").expect("lint foreign");
@@ -598,6 +605,12 @@ fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
             "#[derive(Default)]\nstruct Neg {{}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F90_0020;\n}}\n\nimpl Neg {{\n{members}\n}}\n"
         )
     };
+    // The object with `body` as its `init` hook.
+    let init = |body: &str| {
+        format!(
+            "#[derive(Default)]\nstruct Neg {{}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F90_0020;\n\n    fn init(&mut self) {{ {body} }}\n}}\n"
+        )
+    };
 
     // Removed `sound`, `slot`, `param`, bare binding, `repeat`.
     expect_err(
@@ -652,12 +665,12 @@ fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
     );
     expect_err(
         "removed_repeat.antics",
-        &obj("    impl Object { fn init(&mut self) { repeat 3 { sleep(1); } } }"),
+        &init("repeat 3 { sleep(1); }"),
         "the 'repeat' keyword was removed",
     );
     expect_err(
         "removed_labelled_repeat.antics",
-        &obj("    impl Object { fn init(&mut self) { 'r: repeat 3 { sleep(1); } } }"),
+        &init("'r: repeat 3 { sleep(1); }"),
         "the 'repeat' keyword was removed",
     );
 
@@ -725,7 +738,7 @@ impl T for O {
     const STEP: i16;
 }
 "#,
-        "const override 'step' in object 'O' must provide a value",
+        "const override 'STEP' in object 'O' must provide a value",
     );
     expect_err(
         "override_type_mismatch_typed.antics",
@@ -745,7 +758,7 @@ impl T for O {
     const STEP: bool = true;
 }
 "#,
-        "const 'step' expects i16, found bool",
+        "const 'STEP' expects i16, found bool",
     );
     expect_err(
         "override_type_mismatch_untyped_int.antics",
@@ -765,7 +778,7 @@ impl T for O {
     const FLAG = 1;
 }
 "#,
-        "const 'flag' expects bool, found integer",
+        "const 'FLAG' expects bool, found integer",
     );
     expect_err(
         "override_type_mismatch_untyped_bool.antics",
@@ -785,7 +798,7 @@ impl T for O {
     const STEP = true;
 }
 "#,
-        "const 'step' expects i16, found bool",
+        "const 'STEP' expects i16, found bool",
     );
     expect_err(
         "override_i16_overflow.antics",
@@ -805,7 +818,7 @@ impl T for O {
     const STEP = 70000;
 }
 "#,
-        "const 'step' expects i16, value 70000 is out of range",
+        "const 'STEP' expects i16, value 70000 is out of range",
     );
     expect_err(
         "template_untyped_bool.antics",
@@ -1032,7 +1045,7 @@ impl Clash {
     const X: i16 = 3;
 }
 "#,
-        "duplicate const 'x'",
+        "duplicate const 'X'",
     );
     expect_err(
         "cross_kind_sound_slot.antics",
@@ -1050,7 +1063,7 @@ impl Clash {
     const X: Slot = Slot::routing([0.0, 0.0, 0.0]);
 }
 "#,
-        "duplicate const 'x'",
+        "duplicate const 'X'",
     );
     expect_err(
         "cross_kind_inherited_param_sound.antics",
@@ -1070,7 +1083,7 @@ impl Base for Clash {
     const X: Sound = Sound::fwav(7);
 }
 "#,
-        "duplicate const 'x'",
+        "duplicate const 'X'",
     );
     expect_err(
         "cross_kind_inherited_sound_param.antics",
@@ -1090,7 +1103,7 @@ impl Base for Clash {
     const X: i16 = 3;
 }
 "#,
-        "duplicate const 'x'",
+        "duplicate const 'X'",
     );
     expect_err(
         "cross_kind_inherited_slot_const.antics",
@@ -1110,7 +1123,7 @@ impl Base for Clash {
     const X = 1;
 }
 "#,
-        "duplicate const 'x'",
+        "duplicate const 'X'",
     );
 
     // Low 1: `repeat` is usable as a local variable or function name in statements, while
@@ -1153,13 +1166,16 @@ impl RepeatIdent {
     compile_ok("repeat_ident.antics", repeat_as_ident);
     expect_err(
         "removed_repeat_paren.antics",
-        r#"object "Bad" {
-    guid: 0x7F90_0047;
-    impl Object {
-        fn init(&mut self) {
-            repeat (1 + 2) {
-                sleep(1);
-            }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7F90_0047;
+
+    fn init(&mut self) {
+        repeat (1 + 2) {
+            sleep(1);
         }
     }
 }"#,
@@ -1244,14 +1260,17 @@ impl Object for RepeatExpr {
     compile_ok("repeat_in_expr.antics", repeat_in_expr);
     expect_err(
         "removed_repeat_expr_count.antics",
-        r#"object "Bad" {
-    guid: 0x7F90_0051;
-    impl Object {
-        fn init(&mut self) {
-            let n: i16 = 2;
-            repeat n + 1 {
-                sleep(1);
-            }
+        r#"#[derive(Default)]
+struct Bad {}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7F90_0051;
+
+    fn init(&mut self) {
+        let n: i16 = 2;
+        repeat n + 1 {
+            sleep(1);
         }
     }
 }"#,
@@ -1295,22 +1314,29 @@ impl Base for Probe {
     // Low 1: cross-file template inheritance reports both `unused_decl` on non-override consts
     // and `shadowed_const` on block consts shadowing inherited template constants when both
     // files are linted together (while still avoiding false positives on legitimate overrides).
-    let base_src = r#"pub template Base {
+    let base_src = r#"pub trait Base: Object {
     const Z: i16 = 3;
 }
 "#;
     let child_src = r#"use crate::base::Base;
 
-object "Probe" from Base {
-    guid: 0x7F90_0053;
-    const UNUSED = 1;
+#[derive(Default)]
+struct Probe {}
 
-    impl Object {
-        fn init(&mut self) {
-            const Z: i16 = 1;
-            self.graphic = Z;
-        }
+impl Object for Probe {
+    const NAME: &str = "Probe";
+    const GUID: u32 = 0x7F90_0053;
+
+    fn init(&mut self) {
+        const Z: i16 = 1;
+        self.graphic = Z;
     }
+}
+
+impl Base for Probe {}
+
+impl Probe {
+    const UNUSED = 1;
 }
 "#;
     let cross_diags = lint_v2_sources(&[
@@ -1345,14 +1371,18 @@ object "Probe" from Base {
     // failing with `expected expression, found Pipe`.
     expect_err(
         "for_iter_map_closure.antics",
-        r#"object "Bad" {
-    guid: 0x7F90_0054;
-    state n: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            for i in values.iter().map(|x| x) {
-                self.n += i;
-            }
+        r#"#[derive(Default)]
+struct Bad {
+    n: i16,
+}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7F90_0054;
+
+    fn init(&mut self) {
+        for i in values.iter().map(|x| x) {
+            self.n += i;
         }
     }
 }"#,
@@ -1360,14 +1390,18 @@ object "Probe" from Base {
     );
     expect_err(
         "for_filter_closure.antics",
-        r#"object "Bad" {
-    guid: 0x7F90_0055;
-    state n: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            for i in values.filter(|x| x > 0) {
-                self.n += i;
-            }
+        r#"#[derive(Default)]
+struct Bad {
+    n: i16,
+}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7F90_0055;
+
+    fn init(&mut self) {
+        for i in values.filter(|x| x > 0) {
+            self.n += i;
         }
     }
 }"#,
@@ -1375,14 +1409,18 @@ object "Probe" from Base {
     );
     expect_err(
         "for_range_filter_closure.antics",
-        r#"object "Bad" {
-    guid: 0x7F90_0056;
-    state n: i16 = 0;
-    impl Object {
-        fn init(&mut self) {
-            for i in 0..5.filter(|x| x > 0) {
-                self.n += i;
-            }
+        r#"#[derive(Default)]
+struct Bad {
+    n: i16,
+}
+
+impl Object for Bad {
+    const NAME: &str = "Bad";
+    const GUID: u32 = 0x7F90_0056;
+
+    fn init(&mut self) {
+        for i in 0..5.filter(|x| x > 0) {
+            self.n += i;
         }
     }
 }"#,

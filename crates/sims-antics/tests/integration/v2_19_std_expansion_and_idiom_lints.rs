@@ -38,6 +38,11 @@ fn sim_tree(cond: &str) -> String {
     )
 }
 
+/// [`sim_tree`] that also reads the world (`world: &World`).
+fn world_tree(cond: &str) -> String {
+    sim_tree(cond).replace("sim: &mut Sim)", "sim: &mut Sim, world: &World)")
+}
+
 fn input(name: &str, source: &str) -> LintInput {
     LintInput {
         name: name.to_owned(),
@@ -99,8 +104,8 @@ fn std_time_predicates_hours_and_sleeps() {
         ),
     ];
     for (helper, inline) in cases {
-        let with = object("use std::time::*;\n\n", &sim_tree(helper));
-        let without = object("", &sim_tree(inline));
+        let with = object("use std::time::*;\n\n", &world_tree(helper));
+        let without = object("", &world_tree(inline));
         assert_eq!(
             compile_bytes(&with),
             compile_bytes(&without),
@@ -160,7 +165,7 @@ fn prefer_std_sim_and_time_fix_merge_imports_and_keep_bytes() {
     }
     let src = object(
         "use std::sim::is_pet;\n\n",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        if sim.age < 18 {\n            self.n = 1;\n        }\n        if !(stack_obj.age >= 18) {\n            self.n = 2;\n        }\n        if stack_obj == 0 || stack_obj.object_type == 2 {\n            self.n = 3;\n        }\n        if world.time_of_day == 2 {\n            self.n = 4;\n        }\n        if is_pet(stack_obj) {\n            self.n = 5;\n        }\n        return stack_obj.visitor_kind > 0;\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim, world: &World) -> bool {\n        if sim.age < 18 {\n            self.n = 1;\n        }\n        if !(stack_obj.age >= 18) {\n            self.n = 2;\n        }\n        if stack_obj == 0 || stack_obj.object_type == 2 {\n            self.n = 3;\n        }\n        if world.time_of_day == 2 {\n            self.n = 4;\n        }\n        if is_pet(stack_obj) {\n            self.n = 5;\n        }\n        return stack_obj.visitor_kind > 0;\n    }",
     );
     let diags = lint_v2_source(&src, "idioms.antics").expect("lint");
     let sim = of_rule(&diags, PREFER_STD_SIM);
@@ -552,7 +557,7 @@ fn std_imports_keep_their_order() {
     // keeps it; moving the glob up would make the alias a duplicate.
     let src = object(
         "use std::time::is_night as min;\nuse std::math::*;\n\n",
-        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim) -> bool {\n        self.m = max(1, 2);\n        return sim.age < 18 && min();\n    }",
+        "    #[bhav(id = 4300)]\n    fn probe(&mut self, sim: &mut Sim, world: &World) -> bool {\n        self.m = max(1, 2);\n        return sim.age < 18 && min();\n    }",
     );
     let _ = compile_bytes(&src);
     let fixed = fix_v2_input(&input("order.antics", &src)).expect("fix");

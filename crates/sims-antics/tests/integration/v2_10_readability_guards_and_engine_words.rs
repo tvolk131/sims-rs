@@ -1278,8 +1278,8 @@ impl V210RejectedOuterIf {
             "rejected outer `if true` must still report exactly 1 inner collapsible_if: {diags:#?}"
         );
         assert_eq!(
-            ci[0].line, 7,
-            "collapsible_if must point at `if temp[0] == 1` (line 7), not `if true` (line 6): {ci:#?}"
+            ci[0].line, 13,
+            "collapsible_if must point at `if temp[0] == 1` (line 13), not `if true` (line 12): {ci:#?}"
         );
 
         // 5 (Low #2): Committed transactional trial must rebase `stmt_marks` so context-dependent
@@ -1316,8 +1316,8 @@ impl V210RebasedStmtMarks {
         );
         let span = err.span.expect("diagnostic must carry a source span");
         assert_eq!(
-            span.line, 8,
-            "rebased stmt_marks must report line 8 (`if temp[0] == 1 || self.attr[0] == 2`), not line 9 (`break;`): {err:?}"
+            span.line, 14,
+            "rebased stmt_marks must report line 14 (`if temp[0] == 1 || self.attr[0] == 2`), not line 15 (`break;`): {err:?}"
         );
     }
 }

@@ -319,7 +319,12 @@ mod lint {
         let looped = "    #[bhav(id = 4382)] fn spin(&mut self) {\n        loop {\n            if expr(self.n > 2, 0xff) { self.m += 1; }\n        }\n    }";
         let with = |from: &str| {
             format!(
-                "trait V29Helpers: Object {{\n    fn expr(a: i16) -> bool {{\n        a > 1\n    }}\n}}\n\nstruct V29TemplateSide {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V29TemplateSide {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29TemplateSide {{\n    const NAME: &str = \"V2.9 Template Side\";\n    const GUID: u32 = 0x7F40_0944;\n}}\n\nimpl V29TemplateSide {{\n{}\n}}\n",
+                "trait V29Helpers: Object {{\n    fn expr(a: i16) -> bool {{\n        a > 1\n    }}\n}}\n\nstruct V29TemplateSide {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Default for V29TemplateSide {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29TemplateSide {{\n    const NAME: &str = \"V2.9 Template Side\";\n    const GUID: u32 = 0x7F40_0944;\n}}\n\n{}impl V29TemplateSide {{\n{}\n}}\n",
+                if from.is_empty() {
+                    String::new()
+                } else {
+                    format!("impl{from} for V29TemplateSide {{}}\n\n")
+                },
                 if from.is_empty() {
                     looped.to_string()
                 } else {
@@ -333,7 +338,7 @@ mod lint {
             1,
             "{unrelated}"
         );
-        let extended = with(" from V29Helpers");
+        let extended = with(" V29Helpers");
         assert!(
             of(&extended, "unbounded_loop_without_yield").is_empty(),
             "{extended}"
@@ -353,7 +358,7 @@ mod lint {
         std::fs::write(dir.join("pack.toml"), "[pack]\nname = \"V29 Probe\"\n").unwrap();
         std::fs::write(
             dir.join("mixin.antics"),
-            "pub template V29Base {\n    fn bump(a: i16) -> i16 { a + 1 }\n}\n",
+            "pub trait V29Base: Object {\n    fn bump(a: i16) -> i16 { a + 1 }\n}\n",
         )
         .unwrap();
         for (file, import, base, guid) in [
@@ -379,7 +384,7 @@ mod lint {
             std::fs::write(
                 dir.join(file),
                 format!(
-                    "{import}\n\nobject \"V2.9 Imported {file}\" from {base} {{\n    guid: {guid};\n    price: 1;\n    #[bhav(id = 4384)] fn spin(&mut self) {{\n        loop {{\n            refresh(0, 0);\n        }}\n    }}\n}}\n"
+                    "{import}\n\n#[derive(Default)]\nstruct V29Imported {{}}\n\nimpl Object for V29Imported {{\n    const NAME: &str = \"V2.9 Imported {file}\";\n    const GUID: u32 = {guid};\n    const PRICE: u16 = 1;\n}}\n\nimpl {base} for V29Imported {{}}\n\nimpl V29Imported {{\n    #[bhav(id = 4384)] fn spin(&mut self) {{\n        loop {{\n            refresh(0, 0);\n        }}\n    }}\n}}\n"
                 ),
             )
             .unwrap();

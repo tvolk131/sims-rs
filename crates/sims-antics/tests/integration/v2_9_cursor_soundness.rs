@@ -172,7 +172,7 @@ mod object_loops {
     #[test]
     fn exits_put_back_the_cursor_the_loop_started_on() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
+            "    #[bhav(id = 4200)] fn t(&mut self, lot: &Lot, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
         ));
         assert!(
             t.contains("stack_obj := param[0];\n    let __pre_stack_obj_0 = stack_obj;"),
@@ -184,7 +184,7 @@ mod object_loops {
         );
         assert!(!t.contains("__saved_stack_obj"), "{t}");
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            if p.m > 0 {\n                break;\n            }\n            p.m = 2;\n        } else {\n            temp[0] = 1;\n        }\n    }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            if p.m > 0 {\n                break;\n            }\n            p.m = 2;\n        } else {\n            temp[0] = 1;\n        }\n    }",
         ));
         assert_eq!(
             t.matches("stack_obj := __pre_stack_obj_0;").count(),
@@ -198,7 +198,7 @@ mod object_loops {
     #[test]
     fn jumps_out_of_the_loop_put_back_the_cursor_too() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        stack_obj = other;\n        'o: while temp[1] < 2 {\n            for p in objects_of::<Self>() {\n                if p.m > 0 {\n                    break 'o;\n                }\n                p.m = 2;\n            }\n            temp[1] += 1;\n        }\n    }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        'o: while temp[1] < 2 {\n            for p in objects_of::<Self>() {\n                if p.m > 0 {\n                    break 'o;\n                }\n                p.m = 2;\n            }\n            temp[1] += 1;\n        }\n    }",
         ));
         assert_eq!(
             t.matches("stack_obj := __pre_stack_obj_1;").count(),
@@ -207,7 +207,7 @@ mod object_loops {
         );
         assert!(!t.contains("__self_obj"), "{t}");
         let t = tree_air(&object(
-            "    fn find(o: ObjectId) -> i16 {\n        stack_obj = o;\n        for p in objects_of::<Self>() {\n            if p.m > 0 {\n                return 3;\n            }\n        }\n        return 1;\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        temp[0] = find(other);\n    }",
+            "    fn find(o: ObjectId) -> i16 {\n        stack_obj = o;\n        for p in objects_of::<Self>() {\n            if p.m > 0 {\n                return 3;\n            }\n        }\n        return 1;\n    }\n\n    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        temp[0] = find(other);\n    }",
         ));
         assert!(!t.contains("__self_obj"), "{t}");
         // The save before the loop, and its restore on the way to the return check.
@@ -227,7 +227,7 @@ mod object_loops {
     #[test]
     fn a_break_past_a_diverging_else_puts_back_the_cursor() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            if temp[0] > 0 {\n                mv(p);\n                break;\n            }\n        } else {\n            return;\n        }\n        self.n = 4;\n    }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            if temp[0] > 0 {\n                mv(p);\n                break;\n            }\n        } else {\n            return;\n        }\n        self.n = 4;\n    }",
         ));
         assert!(
             t.contains("    }\n    stack_obj := __pre_stack_obj_0;\n    stack.attr[0] := 4;"),
@@ -240,7 +240,7 @@ mod object_loops {
     #[test]
     fn nested_loops_each_put_back_their_own_cursor() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            for q in objects_of::<Self>() {\n                q.m = 2;\n            }\n            p.m = 1;\n        } else {\n            temp[3] = 1;\n        }\n    }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot, other: ObjectId) {\n        stack_obj = other;\n        for p in objects_of::<Self>() {\n            for q in objects_of::<Self>() {\n                q.m = 2;\n            }\n            p.m = 1;\n        } else {\n            temp[3] = 1;\n        }\n    }",
         ));
         assert!(
             t.contains("let __pre_stack_obj_2 = stack_obj;\n            let __v_q_3 = 0;"),
@@ -261,7 +261,7 @@ mod object_loops {
     #[test]
     fn raw_moves_count_only_before_the_loop() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim) {\n        raw { stack_obj := 9; }\n        for p in objects_of::<Self>() {\n            p.m = 2;\n        }\n    }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot) {\n        raw { stack_obj := 9; }\n        for p in objects_of::<Self>() {\n            p.m = 2;\n        }\n    }",
         ));
         assert!(
             t.contains("stack_obj := 9;\n    let __pre_stack_obj_0 = stack_obj;"),
@@ -272,7 +272,7 @@ mod object_loops {
             "{t}"
         );
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim) {\n        for p in objects_of::<Self>() {\n            raw { stack_obj := 9; }\n        } else {\n            temp[1] = 1;\n        }\n    }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, lot: &Lot) {\n        for p in objects_of::<Self>() {\n            raw { stack_obj := 9; }\n        } else {\n            temp[1] = 1;\n        }\n    }",
         ));
         assert!(!t.contains("__pre_stack_obj"), "{t}");
         assert!(
@@ -285,7 +285,7 @@ mod object_loops {
     #[test]
     fn a_tree_that_keeps_the_cursor_restores_the_entry_object() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(&mut self) { for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
+            "    #[bhav(id = 4200)] fn t(&mut self, lot: &Lot) { for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
         ));
         assert!(!t.contains("__pre_stack_obj"), "{t}");
         assert!(
@@ -301,7 +301,7 @@ mod object_loops {
         run_specs(
             "loop",
             &object(
-                "    #[bhav(id = 4200)] fn go(&mut self, actor: &mut Sim) {\n        mv(actor);\n        with lock(self.busy) {\n            for p in objects_of::<Self>() {\n                p.m = 2;\n            }\n        }\n    }",
+                "    #[bhav(id = 4200)] fn go(&mut self, actor: &mut Sim, lot: &Lot) {\n        mv(actor);\n        with lock(self.busy) {\n            for p in objects_of::<Self>() {\n                p.m = 2;\n            }\n        }\n    }",
             ),
             r#"[[test]]
 name = "unlocks the Sim it locked"
@@ -321,7 +321,7 @@ expect = { attrs = { busy = 1 }, sim = { attrs = { 2 = 0 } } }
         run_specs(
             "loop-exits",
             &object(
-                "    fn first() -> i16 {\n        for p in objects_of::<Self>() {\n            if p.m == 0 {\n                mv(p);\n                return 3;\n            }\n        }\n        return 1;\n    }\n\n    #[bhav(id = 4200)] fn brk(&mut self, actor: &mut Sim) {\n        mv(actor);\n        for p in objects_of::<Self>() {\n            if p.m == 0 {\n                mv(p);\n                break;\n            }\n        } else {\n            return;\n        }\n        self.n = 4;\n    }\n\n    #[bhav(id = 4201)] fn ret(&mut self, actor: &mut Sim) {\n        mv(actor);\n        temp[0] = first();\n        self.n = 4;\n    }",
+                "    fn first() -> i16 {\n        for p in objects_of::<Self>() {\n            if p.m == 0 {\n                mv(p);\n                return 3;\n            }\n        }\n        return 1;\n    }\n\n    #[bhav(id = 4200)] fn brk(&mut self, actor: &mut Sim, lot: &Lot) {\n        mv(actor);\n        for p in objects_of::<Self>() {\n            if p.m == 0 {\n                mv(p);\n                break;\n            }\n        } else {\n            return;\n        }\n        self.n = 4;\n    }\n\n    #[bhav(id = 4201)] fn ret(&mut self, actor: &mut Sim, lot: &Lot) {\n        mv(actor);\n        temp[0] = first();\n        self.n = 4;\n    }",
             ),
             r#"[[test]]
 name = "a break past a diverging else"

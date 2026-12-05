@@ -247,6 +247,8 @@ fn a_raw_local_store_the_locals_pass_left_is_written_native() {
     // its own (a native statement comes between them), which builds the same bytes written
     // natively, as lint `manual_raw_has_builtin` asks (#515).
     let tree = shuffled_locals_tree_with(4200, "t", false, false)
+        // The `set_to_next` step below reads the lot.
+        .replace("sim: &mut Sim) {", "sim: &mut Sim, lot: &Lot) {")
         .replace(
             "expr(local[1] := stack_obj) -> true: @n4,",
             "expr(local[1] := stack_obj) pad 0xff -> true: @n6,",
@@ -291,6 +293,9 @@ fn an_unchecked_lift_keeps_no_guid_constant_for_a_raw_step() {
     let iff = Iff::parse(compile_bytes(source)).expect("parse IFF");
     let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
     assert!(!report.source.contains("const GUID_"), "{}", report.source);
+    // Without validation the lift's own v3.0 pass never runs, so its output keeps the
+    // lifter's retired spelling.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
     assert!(
         lints.iter().all(|d| d.rule != "unused_decl"),

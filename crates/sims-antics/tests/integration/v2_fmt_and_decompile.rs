@@ -86,7 +86,7 @@ impl SynthLamp {
     fn turn_on(&mut self, sim: &mut Sim, lot: &Lot) {
         self.power = true;
         sim.motive.room += BOOST;
-        self.helper(sim);
+        self.helper(sim, lot);
     }
 
     fn can_turn_on(&self, sim: &Sim) -> bool {
@@ -297,8 +297,8 @@ impl Object for SynthCursor {
     fn run(&mut self, lot: &Lot) {
         loop {
             sleep(10);
-            self.census();
-            self.people();
+            self.census(lot);
+            self.people(lot);
             self.kinded();
         }
     }
@@ -988,10 +988,10 @@ fn formatter_handles_match_expressions_and_variants() {
     for expected in [
         "        return match mode {\n            Mode::Off => 0,\n            Mode::Low => 10,\n            Mode::High => 20\n        };\n",
         "            -32768..=-1 => -1,\n",
-        "                Mode::Low => -band(3) * 2, // the usual case\n",
-        "                _ => !(self.level > 5)\n            };\n",
-        "\n\n    variant \"Budget Dimmer\" {\n        guid: 0x7E00_0005,\n        price: 15,\n",
-        "\n\n    /// Same trees, another price.\n    variant \"Plain Dimmer\" {\n        guid: 0x7E00_0006\n    }\n}\n",
+        "            Mode::Low => -band(3) * 2, // the usual case\n",
+        "            _ => !(self.level > 5)\n        };\n",
+        "    const VARIANTS: &[Variant] = &[\n        Variant {\n            name: \"Budget Dimmer\",\n            guid: 0x7E00_0005,\n            price: 15,\n",
+        "\n        },\n        /// Same trees, another price.\n        Variant {\n            name: \"Plain Dimmer\",\n            guid: 0x7E00_0006\n        },\n    ];\n",
     ] {
         assert!(
             formatted.contains(expected),
@@ -1101,6 +1101,9 @@ fn validation_off_still_writes_formatted_source() {
             .iter()
             .all(|t| t.check == TreeCheck::NotChecked && t.style == TreeStyle::Idiomatic)
     );
+    // Without validation the lift's own v3.0 pass never runs, so its output keeps the
+    // lifter's retired spelling.
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     assert!(is_v2_formatted(&report.source).expect("parses"));
 }
 
@@ -1109,10 +1112,14 @@ fn validation_off_still_writes_formatted_source() {
 // ---------------------------------------------------------------------------------------
 
 const MESSY: &str = r#"/// Doc comment on the object.
-object   "Synth Messy"{guid:0x7E00_0003;price:5;
-sprite: Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+#[derive(Default)]
+struct   SynthMessy{
     // A line comment before a state.
-  #[slot(3)] state n: i16; /* trailing block /* nested */ comment */
+  _pad_0: [i16;3], n: i16, /* trailing block /* nested */ comment */
+}
+impl Object for SynthMessy{const NAME:&str="Synth Messy";const GUID:u32=0x7E00_0003;const PRICE:u16=5;
+const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);}
+impl SynthMessy {
     #[bcon(id = 4097, label = "K")]
     mod K { const a: i16 = 1; const b: i16 = 2; }
     #[bhav(id = 4200, label = "T")]

@@ -100,7 +100,12 @@ fn a_mut_parameter_builds_as_its_param_binding_and_an_immutable_one_refuses_writ
     let by_binding = object(
         "    #[bhav(id = 4300, args = 1)]\n    fn work(&mut self) {\n        #[param(0)] let mut a: i16;\n        a += 1;\n        self.n = a;\n    }",
     );
-    assert_eq!(compile_bytes(&by_signature), compile_bytes(&by_binding));
+    // The binding is the retired spelling the parameter replaces: its bytes are the oracle.
+    let binding_bytes = {
+        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        compile_bytes(&by_binding)
+    };
+    assert_eq!(compile_bytes(&by_signature), binding_bytes);
     let immutable = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, a: i16) {\n        a += 1;\n        self.n = a;\n    }",
     );
@@ -135,10 +140,13 @@ fn ambient_param_words_are_refused_outside_raw() {
 #[test]
 fn a_param_binding_names_one_argument_word_once() {
     let outside = object(
-        "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        #[param(0)] let w: i16;\n        self.n = w;\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.n = unsafe { param[0] };\n    }",
     );
     let e = compile_err(&outside);
     assert!(e.contains("outside this tree's 0 argument(s)"), "{e}");
+    // Naming a word twice is an error of the retired binding alone (an `unsafe` read of
+    // the word by number names nothing).
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let twice = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, a: i16) {\n        #[param(0)] let w: i16;\n        self.n = w;\n    }",
     );
@@ -314,12 +322,12 @@ fn a_routing_slot_keeps_its_name_over_a_parameter_of_the_same_name() {
 #[test]
 fn set_to_next_steps_only_a_parameter_that_can_hold_any_object() {
     let flag = object(
-        "    #[bhav(id = 4300)]\n    fn work(&mut self, mut flag: bool) {\n        let _ = SetToNext::person().step(&mut flag);\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self, lot: &Lot, mut flag: bool) {\n        let _ = SetToNext::person().step(&mut flag);\n    }",
     );
     let e = compile_err(&flag);
     assert!(e.contains("needs an i16 or ObjectId parameter"), "{e}");
     compile_bytes(&object(
-        "    #[bhav(id = 4300)]\n    fn work(&mut self, mut cursor: ObjectId) {\n        let _ = SetToNext::person().step(&mut cursor);\n    }",
+        "    #[bhav(id = 4300)]\n    fn work(&mut self, lot: &Lot, mut cursor: ObjectId) {\n        let _ = SetToNext::person().step(&mut cursor);\n    }",
     ));
 }
 
@@ -332,16 +340,13 @@ fn a_parameter_holding_self_is_read_only_in_a_ref_self_tree() {
     assert!(e.contains("'&mut self'"), "{e}");
     // A stepped cursor is not taken for `self`, as for a local or `&mut param[0]` (a lifted
     // `&self` tree steps its argument word and writes through it).
-    let stepped = |cell: &str, decl: &str| {
+    let stepped = |cell: &str, params: &str, decl: &str| {
         object(&format!(
-            "    #[bhav(id = 4300, args = 1)]\n    fn work(&self) {{\n{decl}        let _ = SetToNext::all().step(&mut {cell});\n        stack_obj = {cell};\n        stack_obj.graphic = 1;\n    }}"
+            "    #[bhav(id = 4300, args = 1)]\n    fn work(&self, lot: &Lot{params}) {{\n{decl}        let _ = SetToNext::all().step(&mut {cell});\n        stack_obj = {cell};\n        stack_obj.graphic = 1;\n    }}"
         ))
     };
-    compile_bytes(&stepped(
-        "id",
-        "        #[param(0)] let mut id: ObjectId;\n",
-    ));
-    compile_bytes(&stepped("c", "        let mut c: ObjectId = 0;\n"));
+    compile_bytes(&stepped("id", ", mut id: ObjectId", ""));
+    compile_bytes(&stepped("c", "", "        let mut c: ObjectId = 0;\n"));
 }
 
 #[test]
@@ -361,7 +366,7 @@ fn a_guard_expression_and_an_inline_default_may_not_read_an_ambient_word() {
 #[test]
 fn a_functional_s_header_counts_a_word_read_as_a_slot() {
     compile_bytes(&object(
-        "    functional prep(&mut self, a: i16) {\n        #[param(3)] let slot: i16;\n        let _ = Route::to(slot).run();\n        self.n = a;\n    }",
+        "    #[functional(prep)]\n    fn prep(&mut self, a: i16) {\n        let _ = Route::to(unsafe { param[3] }).run();\n        self.n = a;\n    }",
     ));
 }
 
@@ -392,7 +397,7 @@ fn the_slot_analysis_follows_writes_in_tests_helpers_and_literal_range() {
     assert!(d.is_empty(), "{d:#?}");
     // An inline helper may write the caller's word.
     let d = slot_diags(
-        "    fn reset(&mut self) {\n        #[param(0)] let mut word: i16;\n        word = 3;\n    }\n\n",
+        "    fn reset(&mut self) {\n        unsafe {\n            param[0] = 3;\n        }\n    }\n\n",
         "        slot = 2;\n        self.reset();\n        let _ = Snap::to(slot).run();",
     );
     assert!(d.is_empty(), "{d:#?}");
@@ -439,6 +444,9 @@ fn an_empty_if_reading_the_lockout_word_is_not_needless() {
 
 #[test]
 fn a_positional_word_stays_named_when_its_name_is_shadowed() {
+    // Naming a word twice is an error of the retired binding alone (an `unsafe` write of
+    // the word by number names nothing).
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let shadowed = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, a: i16, ready: bool) {\n        if ready {\n            let a = 0;\n            #[param(0)] let alias: i16;\n            alias = 3;\n            self.m = a;\n        }\n        self.n = a;\n    }",
     );
@@ -448,6 +456,9 @@ fn a_positional_word_stays_named_when_its_name_is_shadowed() {
 
 #[test]
 fn an_inline_helper_may_not_bind_its_caller_s_immutable_word() {
+    // Binding the caller's word is the retired spelling's alone (an `unsafe` write of the
+    // word by number makes no such promise).
+    let _legacy = sims_antics::v2::legacy_syntax_scope();
     let caller = |a: &str| {
         object(&format!(
             "    fn reset(&mut self) {{\n        #[param(0)] let mut word: i16;\n        word = 3;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, {a}: i16) {{\n        self.reset();\n        self.n = a;\n    }}"
@@ -470,7 +481,7 @@ fn a_deref_of_a_word_holding_self_is_read_only_in_a_ref_self_tree() {
 #[test]
 fn a_functional_s_header_counts_a_word_read_as_an_object_handle() {
     compile_bytes(&object(
-        "    functional prep(&mut self, a: i16) {\n        #[param(3)] let id: ObjectId;\n        id.graphic = 1;\n        self.n = a;\n    }",
+        "    #[functional(prep)]\n    fn prep(&mut self, a: i16) {\n        let id: ObjectId = unsafe { param[3] };\n        id.graphic = 1;\n        self.n = a;\n    }",
     ));
 }
 
@@ -484,7 +495,7 @@ fn slot_diags_in(src: &str) -> Vec<LintDiagnostic> {
 
 #[test]
 fn the_slot_analysis_follows_deferred_and_closure_helpers_aliases_and_slot_names() {
-    let reset = "    fn reset(&mut self) {\n        #[param(2)] let mut word: i16;\n        word = 3;\n    }\n\n";
+    let reset = "    fn reset(&mut self) {\n        unsafe {\n            param[2] = 3;\n        }\n    }\n\n";
     let tree = |prelude: &str, body: &str| {
         object(&format!(
             "{prelude}    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim, a: i16, mut slot: i16) {{\n        self.m = a;\n{body}\n    }}"

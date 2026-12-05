@@ -37,13 +37,13 @@ fn global_code_anywhere_in_a_pack_keeps_its_bcon_entries_quiet() {
     let alone = [("objects/tuning.antics", OBJECT)];
     assert_eq!(
         unread_entries(&alone),
-        ["BCON entry `high` of table 4097 is never read"]
+        ["BCON entry `HIGH` of table 4097 is never read"]
     );
     // Another object of the set that neither declares global trees nor reads by number.
     let other = "struct SynthPackOther {\n    level: i16,\n}\n\nimpl Default for SynthPackOther {\n    fn default() -> Self {\n        Self {\n            level: 0,\n        }\n    }\n}\n\nimpl Object for SynthPackOther {\n    const NAME: &str = \"Synth Pack Other\";\n    const GUID: u32 = 0x7E27_0003;\n    const PRICE: u16 = 1;\n}\n\nimpl SynthPackOther {\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {\n        self.level = 2;\n    }\n}\n";
     assert_eq!(
         unread_entries(&[alone[0], ("objects/other.antics", other)]),
-        ["BCON entry `high` of table 4097 is never read"]
+        ["BCON entry `HIGH` of table 4097 is never read"]
     );
     // A shared module declaring the pack's global trees.
     let globals = "extern mod pack_globals {\n    #[id(300)] fn tune() -> bool;\n}\n";

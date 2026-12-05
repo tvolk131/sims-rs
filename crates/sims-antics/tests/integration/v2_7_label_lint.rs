@@ -27,6 +27,13 @@ fn tree(body: &str) -> String {
     ))
 }
 
+/// [`tree`] whose `probe` reads the lot (`lot: &Lot`).
+fn lot_tree(body: &str) -> String {
+    obj(&format!(
+        "    #[bhav] fn probe(&mut self, lot: &Lot) {{\n{body}\n    }}"
+    ))
+}
+
 /// Asserts `source` builds and has no finding of `rule`.
 fn none(source: &str, rule: &str) {
     compile_each(source);
@@ -411,7 +418,7 @@ fn a_label_on_a_loop_inside_a_labelled_block_is_judged_by_its_own_body() {
     );
     one(&source, UNUSED_LABEL, "'l: while");
     // A `for ... else` loop named from its body is used (#532 refuses a jump in the `else`).
-    let source = tree(
+    let source = lot_tree(
         "        'l: for x in lot.objects() {
             if self.m > 0 {
                 break 'l;
@@ -481,7 +488,7 @@ fn a_same_spelled_label_in_a_nested_scope_hides_the_outer_one() {
     one(&source, UNUSED_LABEL, "'b: {");
     one(&source, "unreachable_code", "self.m = 2");
     // A `for` loop's `else` block may declare its own `'l`.
-    let source = tree(
+    let source = lot_tree(
         "        'l: for x in lot.objects() {
             self.n += 1;
         } else {
@@ -944,7 +951,7 @@ fn a_tree_that_keeps_its_entry_object_has_no_clobber() {
             }",
     ] {
         let source = obj(&format!(
-            "    #[bhav] fn probe(&mut self, sim: &mut Sim) {{\n        if find_best_object(cook) {{\n{body}\n        }}\n    }}"
+            "    #[bhav] fn probe(&mut self, sim: &mut Sim, lot: &Lot) {{\n        if find_best_object(cook) {{\n{body}\n        }}\n    }}"
         ));
         none(&source, "stack_obj_clobber_after_self");
     }
