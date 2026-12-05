@@ -190,15 +190,15 @@ fn rejects_unproven_frame_assumptions() {
     );
     expect_err(
         "#[bhav()] fn a(me: &mut Actor) { self.charge = 1; }",
-        "'context = inherit' fn 'a' depends on the caller's context",
+        "fn 'a', which takes 'me', depends on the caller's context",
     );
     expect_err(
         "#[bhav()] fn a(me: &mut Actor) { b(); } #[bhav] fn b(&mut self) {}",
-        "'context = inherit' fn 'a' depends on the caller's context",
+        "fn 'a', which takes 'me', depends on the caller's context",
     );
     expect_err(
         "#[bhav()] fn a(me: &mut Actor, lot: &mut Lot) { destroy_self(); }",
-        "'context = inherit' fn 'a' depends on the caller's context",
+        "fn 'a', which takes 'me', depends on the caller's context",
     );
     {
         // The retired `context = inherit` / `#[context(inherit)]` forms name these diagnostics.

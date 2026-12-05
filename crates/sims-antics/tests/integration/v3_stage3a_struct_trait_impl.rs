@@ -464,6 +464,9 @@ fn legacy_items(src: &str) -> Vec<String> {
         .collect()
 }
 
+/// The open pack is written in v3.0 (Stage 3B migrated it, its 65 objects SHA-identical to the
+/// v2 build): every file keeps no v2 item, is formatted, and migrates to itself; the copy the
+/// migration writes builds the same bytes.
 #[test]
 fn open_pack_migrates_to_the_same_bytes() {
     let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../open-pack");
@@ -501,7 +504,7 @@ fn open_pack_migrates_to_the_same_bytes() {
         changed += usize::from(before != after);
         std::fs::write(dir.join(rel), after).expect("write migrated");
     }
-    assert!(changed >= 20, "only {changed} files changed");
+    assert_eq!(changed, 0, "the open pack is written in v3.0");
     // A second migration leaves every file as it is.
     let again: Vec<&str> = migrated.iter().map(String::as_str).collect();
     assert_eq!(

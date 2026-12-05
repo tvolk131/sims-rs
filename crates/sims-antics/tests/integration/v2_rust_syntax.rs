@@ -1255,7 +1255,7 @@ fn remove_object_names_me_or_the_stack_object() {
     );
     expect_err(
         &obj("    #[bhav()] fn a(me: &mut Actor, lot: &mut Lot) { self.remove(); }"),
-        "'context = inherit' tree runs on whichever object calls it",
+        "a tree that takes 'me' runs on whichever object calls it",
     );
     expect_err(
         &obj(

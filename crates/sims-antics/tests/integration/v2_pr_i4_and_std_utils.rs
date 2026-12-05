@@ -1158,7 +1158,7 @@ impl PrI4Inherit {{
             expect_err(
                 "inherit_stack.antics",
                 &object("", "plain(stack_obj);"),
-                "tree 'plain' expects 'me' (the inherit tree's runner) as its first argument",
+                "tree 'plain' expects 'me' (the runner its caller passes) as its first argument",
             );
         }
 
@@ -1171,7 +1171,7 @@ impl PrI4Inherit {{
                 expect_err(
                     name,
                     &object(main, "plain(me);"),
-                    "is 'context = inherit' but runs a Sim tree on its runner",
+                    "takes 'me' but runs a Sim tree on its runner",
                 );
             }
             // An inherit tree that names no Sim tree stays callable from anywhere.
@@ -1398,8 +1398,7 @@ impl PrI4Inherit {{
         /// Object), so neither may call an inherit tree that runs a Sim tree.
         #[test]
         fn functionals_cannot_reach_sim_only_inherit_trees() {
-            let msg =
-                "so it can only be called from interactions, Sim trees, or other inherit trees";
+            let msg = "so it can only be called from interactions, Sim trees, or other trees that take 'me'";
             expect_err(
                 "inherit_functional.antics",
                 &object(

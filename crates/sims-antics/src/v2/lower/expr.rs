@@ -1346,7 +1346,7 @@ impl<'a> TreeLowerer<'a> {
             if self.inherit_tree {
                 return Err(Error::at(
                     span,
-                    "a 'context = inherit' tree runs on whichever object calls it; read the field through 'stack_obj'",
+                    "a tree that takes 'me' runs on whichever object calls it; read the field through 'me' or 'stack_obj'",
                 ));
             }
             self.check_self_readable(handle, span)?;

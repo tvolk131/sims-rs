@@ -989,7 +989,7 @@ impl<'a> TreeLowerer<'a> {
             return Err(Error::at(
                 span,
                 format!(
-                    "'self' is not available in a 'context = inherit' tree: call '{callee_name}(...)' or 'Self::{callee_name}(...)'"
+                    "'self' is not available in a tree that takes 'me' (it runs as its caller's runner): call '{callee_name}(me, ...)' or 'Self::{callee_name}(me, ...)'"
                 ),
             ));
         }

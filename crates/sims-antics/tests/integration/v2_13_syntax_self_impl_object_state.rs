@@ -463,7 +463,7 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
         &wrap(
             "    #[bhav] fn on_obj(&self) {}\n\n    #[bhav()] fn bad(me: &mut Actor) {\n        self.on_obj();\n    }",
         ),
-        "'self' is not available in a 'context = inherit' tree",
+        "'self' is not available in a tree that takes 'me'",
     );
 
     // `let _ = self.method()` allocates zero locals for both bool helpers and `#[bhav]` trees.
@@ -1362,7 +1362,7 @@ impl InheritObj {
     }
 }
 "#,
-        "mutates 'me'",
+        "takes 'me' and mutates it",
     );
     expect_err_named(
         "inherit_mut_stack_from_ro_sim",

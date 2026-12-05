@@ -234,3 +234,409 @@ fn a_cursor_move_quarantined_with_a_handles_last_use_builds_the_same() {
         "this statement moves the cursor while it uses 'obj'",
     );
 }
+
+// --- the retired forms ---------------------------------------------------------------------------
+
+/// The hint each retired form's error ends with.
+const MIGRATE_HINT: &str = "'sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form";
+
+/// An item-level form v3.0 retired: an error naming its v3.0 spelling, and the migrate hint.
+#[track_caller]
+fn retired(src: &str, needle: &str) {
+    expect_err(src, needle);
+    expect_err(src, MIGRATE_HINT);
+}
+
+#[test]
+fn each_retired_item_names_its_v3_spelling() {
+    // `object "Name" [from T] { .. }` (its states, `from`, interaction and functional blocks).
+    retired(
+        &legacy("    #[bhav(id = 4300)]\n    fn act(&mut self) {\n        self.mood = 1;\n    }\n"),
+        "v3.0 retired 'object \"Name\" [from T] { .. }': declare the object as 'struct Name { fields }'",
+    );
+    retired(
+        "object \"Synth Relay\" from SynthBase {\n    guid: 0x7E36_0031;\n}\n",
+        "v3.0 retired 'object \"Name\" [from T] { .. }'",
+    );
+    retired(
+        "object \"Synth Relay\" {\n    guid: 0x7E36_0031;\n\n    interaction \"Poke\" {\n        run = act;\n    }\n}\n",
+        "v3.0 retired 'object \"Name\" [from T] { .. }'",
+    );
+    retired(
+        "template SynthBase {\n    state level: i16 = 0;\n}\n",
+        "v3.0 retired 'template T { .. }': declare 'trait T: Object { consts and methods }'",
+    );
+    retired(
+        &format!(
+            "bitflags SynthFlags: u16 {{\n    A = 1,\n}}\n\n{}",
+            probe("        self.n = 1;\n")
+        ),
+        "v3.0 retired the 'bitflags' keyword: declare '#[bitflags] enum Name { Flag = bit, .. }'",
+    );
+}
+
+#[test]
+fn each_retired_tree_form_names_its_v3_spelling() {
+    let tree = |attr: &str, sig: &str, body: &str| {
+        format!(
+            "{HEAD}        self.n = 1;\n    }}\n\n    {attr}\n    fn take({sig}) {{\n{body}    }}\n}}\n"
+        )
+    };
+    let inherit = "v3.0 retired 'context = inherit': a tree that runs as whoever runs its caller takes 'me: &mut Actor'";
+    // `context = inherit` among `#[bhav]`'s arguments, alone, and as its own attribute.
+    retired(
+        &tree("#[bhav(id = 4097, context = inherit)]", "", ""),
+        inherit,
+    );
+    retired(&tree("#[bhav(context = inherit)]", "", ""), inherit);
+    retired(
+        &tree("#[bhav(id = 4097)]\n    #[context(inherit)]", "", ""),
+        inherit,
+    );
+    // The by-value Sim: a tree, an interaction's `run`, and a guard.
+    let by_value =
+        "v3.0 retired the by-value Sim 'sim: Sim': write 'sim: &mut Sim', or 'sim: &Sim'";
+    retired(
+        &tree("#[bhav(id = 4097)]", "&mut self, sim: Sim", ""),
+        by_value,
+    );
+    retired(
+        &tree(
+            "#[interaction(\"Poke\")]",
+            "&mut self, sim: Sim",
+            "        self.n = 2;\n",
+        ),
+        by_value,
+    );
+    retired(
+        &format!(
+            "{HEAD}        self.n = 1;\n    }}\n\n    #[interaction(\"Poke\", guard = Self::can_poke)]\n    fn poke(&mut self, sim: &mut Sim) {{\n        self.n = 2;\n    }}\n\n    fn can_poke(&self, sim: Sim) -> bool {{\n        self.n > 0\n    }}\n}}\n"
+        ),
+        by_value,
+    );
+    // `#[param(N)] let`.
+    retired(
+        &tree(
+            "#[bhav(id = 4097, args = 1)]",
+            "&mut self",
+            "        #[param(0)] let p: i16;\n        self.n = p;\n",
+        ),
+        "v3.0 retired '#[param(N)] let': name the tree's argument words as its positional parameters",
+    );
+    // `.play_events(|event| { .. })`.
+    retired(
+        &probe(
+            "        Anim::new(3).play_events(|event| {\n            self.n += event;\n        });\n",
+        ),
+        "v3.0 retired 'Anim::...play_events(|event| { .. })': loop over the animation's events with 'for event in Anim::...event_param() { .. }'",
+    );
+}
+
+/// Every unit declares the contexts it reaches, and a Sim it changes is `&mut Sim`: the
+/// check is always on.
+#[test]
+fn explicit_contexts_are_always_checked() {
+    let tree = |sig: &str, body: &str| {
+        format!(
+            "{HEAD}        self.n = 1;\n    }}\n\n    #[bhav(id = 4097)]\n    fn take({sig}) {{\n{body}    }}\n}}\n"
+        )
+    };
+    let next = "        let _ = SetToNext::part().step(&mut stack_obj);\n";
+    expect_err(
+        &tree("&mut self", next),
+        "tree 'take' reads the lot here, but its signature does not declare 'lot': add 'lot: &Lot'",
+    );
+    compile_bytes(&tree("&mut self, lot: &Lot", next));
+    expect_err(
+        &tree("&mut self, sim: &Sim", "        sim.motive[2] = 3;\n"),
+        "tree 'take' changes its Sim here",
+    );
+    expect_err(
+        &tree("&mut self, sim: &Sim", "        sim.motive[2] = 3;\n"),
+        "declares 'sim: &Sim': declare 'sim: &mut Sim'",
+    );
+    compile_bytes(&tree(
+        "&mut self, sim: &mut Sim",
+        "        sim.motive[2] = 3;\n",
+    ));
+}
+
+/// v3.0 parser hints the cutover kept: a functional guard takes no `is_autonomous` word, a
+/// functional parameter has no default, and a chunk attribute on a plain `fn` asks for
+/// `#[bhav]`.
+#[test]
+fn the_v3_parser_explains_what_a_member_cannot_say() {
+    let guarded = |guard_params: &str| {
+        format!(
+            "{HEAD}        self.n = 1;\n    }}\n\n    #[functional(cook, score = 5, guard = Self::can_cook)]\n    fn cook(&mut self, sim: &mut Sim) {{\n        self.n -= 1;\n    }}\n\n    fn can_cook({guard_params}) -> bool {{\n        self.n > 0\n    }}\n}}\n"
+        )
+    };
+    compile_bytes(&guarded("&self, sim: &Sim"));
+    expect_err(
+        &guarded("&self, sim: &Sim, auto: bool"),
+        "functional guards do not support a second 'is_autonomous' parameter (only interaction guards do)",
+    );
+    // An interaction guard may take it.
+    compile_bytes(
+        &guarded("&self, sim: &Sim, auto: bool")
+            .replace("#[functional(cook, score = 5, ", "#[interaction(\"Cook\", "),
+    );
+    expect_err(
+        &format!(
+            "{HEAD}        self.n = 1;\n    }}\n\n    #[functional(cook, score = 5)]\n    fn cook(&mut self, sim: &mut Sim, x: i16 = 3) {{\n        self.n -= 1;\n    }}\n}}\n"
+        ),
+        "functional parameter 'x' cannot have a default value",
+    );
+    for attr in ["#[frame(locals = 2)]", "#[id(4097)]", "#[ret(temp = 0)]"] {
+        expect_err(
+            &format!(
+                "{HEAD}        self.n = 1;\n    }}\n\n    {attr}\n    fn cook(&mut self) {{\n        self.n -= 1;\n    }}\n}}\n"
+            ),
+            "describes a BHAV chunk: mark the fn '#[bhav]' (a plain 'fn' is an inline helper)",
+        );
+    }
+}
+
+// --- migrate -------------------------------------------------------------------------------------
+
+/// A legacy object in every retired spelling `migrate` rewrites by itself: the object item,
+/// a by-value Sim, an inherit tree and its call, and a `play_events` handler.
+const LEGACY_RELAY: &str = "object \"Synth Relay\" {\n    guid: 0x7E36_0031;\n    price: 10;\n    state mood: i16 = 0;\n\n    #[bhav(id = 4301, context = inherit)]\n    fn ready() -> bool {\n        true\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self, sim: Sim) {\n        Anim::new(3).play_events(|event| {\n            self.mood += event;\n        });\n        let _ = ready();\n    }\n}\n";
+
+/// The bytes of a source written in the retired forms.
+fn legacy_bytes(src: &str) -> Vec<u8> {
+    let _legacy = legacy_syntax_scope();
+    compile_bytes(src)
+}
+
+#[test]
+fn migrate_text_writes_each_retired_form_in_its_v3_spelling() {
+    use sims_antics::v2::cutover::migrate_text;
+    let out = migrate_text(LEGACY_RELAY).expect("migrate");
+    for want in [
+        "struct SynthRelay {",
+        "impl Object for SynthRelay {",
+        "    const PRICE: u16 = 10;",
+        "    #[bhav(id = 4301)]\n    fn ready(me: &mut Actor) -> bool {",
+        "    fn act(&mut self, sim: &mut Sim) {",
+        "        for event in Anim::new(3).event_param() {",
+        "        let _ = ready(sim);",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+    for gone in ["object \"", "context = inherit", "sim: Sim", "play_events"] {
+        assert!(!out.contains(gone), "kept {gone:?} in:\n{out}");
+    }
+    assert!(
+        compile_bytes(&out) == legacy_bytes(LEGACY_RELAY),
+        "bytes differ"
+    );
+    // Its own output is v3.0 already.
+    assert_eq!(migrate_text(&out).expect("again"), out);
+}
+
+/// `#[bhav(context = inherit)]` loses its parentheses with its only argument; a fragment with
+/// no item of its own is still rewritten.
+#[test]
+fn cutover_drops_an_only_inherit_argument_with_its_parentheses() {
+    use sims_antics::v2::cutover::{cutover_text, migrate_text};
+    let frag = "    #[bhav(context = inherit)]\n    fn ready() -> bool {\n        true\n    }\n";
+    for out in [
+        cutover_text(frag).expect("cutover"),
+        migrate_text(frag).expect("migrate"),
+    ] {
+        assert!(
+            out.contains("#[bhav]\n    fn ready(me: &mut Actor) -> bool {"),
+            "{out}"
+        );
+        assert!(!out.contains("#[bhav()]"), "{out}");
+    }
+    // A tree naming its runner already keeps one `me`.
+    let named = "    #[bhav(id = 4097, context = inherit)]\n    fn ready(me: &Actor) -> bool {\n        true\n    }\n";
+    let out = cutover_text(named).expect("cutover");
+    assert!(
+        out.contains("#[bhav(id = 4097)]\n    fn ready(me: &Actor) -> bool {"),
+        "{out}"
+    );
+}
+
+/// `migrate_file` keeps a file's v3.0 form only when it builds the same bytes, and reports a
+/// file written in v3.0 as unchanged.
+#[test]
+fn migrate_file_keeps_only_a_form_that_builds_the_same_bytes() {
+    use sims_antics::v2::cutover::migrate_file;
+    let out = migrate_file("relay.antics", LEGACY_RELAY)
+        .expect("migrate")
+        .expect("changed");
+    assert!(
+        compile_bytes(&out) == legacy_bytes(LEGACY_RELAY),
+        "bytes differ"
+    );
+    assert!(migrate_file("relay.antics", &out).expect("again").is_none());
+    // `migrate` adds no context: a tree reaching the lot does not build in v3.0.
+    let lot = LEGACY_RELAY.replace(
+        "        let _ = ready();\n",
+        "        let _ = SetToNext::part().step(&mut stack_obj);\n",
+    );
+    let err = migrate_file("relay.antics", &lot).expect_err("no lot context");
+    assert!(
+        err.to_string().contains("its v3.0 form does not build")
+            && err.to_string().contains("add 'lot: &Lot'"),
+        "{err}"
+    );
+}
+
+/// A scratch pack holding one object `relay` written as `source`.
+fn scratch_pack(name: &str, source: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("stage3b-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("objects")).expect("mkdir objects");
+    std::fs::write(
+        dir.join("pack.toml"),
+        "[pack]\nname = \"Synth Mig\"\nversion = \"0.1.0\"\nauthor = \"x\"\nlicense = \"MIT\"\narchive = \"synth.far\"\nobjects = [\"relay\"]\n",
+    )
+    .expect("write pack.toml");
+    std::fs::write(dir.join("objects/relay.antics"), source).expect("write relay");
+    dir
+}
+
+#[test]
+fn migrate_dir_rewrites_a_pack_to_the_same_bytes_or_puts_it_back() {
+    use sims_antics::v2::cutover::migrate_dir;
+    let relay = |dir: &std::path::Path| {
+        std::fs::read_to_string(dir.join("objects/relay.antics")).expect("read relay")
+    };
+    let dir = scratch_pack("migrate", LEGACY_RELAY);
+    let before = {
+        let _legacy = legacy_syntax_scope();
+        sims_antics::compile_pack_dir(&dir)
+            .expect("legacy pack")
+            .far_bytes
+    };
+    // A dry run lists the file and leaves it.
+    let listed = migrate_dir(&dir, true).expect("dry run");
+    assert_eq!(listed.iter().filter(|f| f.changed).count(), 1);
+    assert_eq!(relay(&dir), LEGACY_RELAY);
+    // The run rewrites it to the same archive bytes; a second run changes nothing.
+    assert_eq!(
+        migrate_dir(&dir, false)
+            .expect("migrate")
+            .iter()
+            .filter(|f| f.changed)
+            .count(),
+        1
+    );
+    assert_ne!(relay(&dir), LEGACY_RELAY);
+    assert!(
+        sims_antics::compile_pack_dir(&dir)
+            .expect("v3 pack")
+            .far_bytes
+            == before,
+        "archive bytes differ"
+    );
+    assert!(
+        migrate_dir(&dir, false)
+            .expect("again")
+            .iter()
+            .all(|f| !f.changed)
+    );
+    // A pack whose v3.0 form does not build is put back as it was.
+    let lot = LEGACY_RELAY.replace(
+        "        let _ = ready();\n",
+        "        let _ = SetToNext::part().step(&mut stack_obj);\n",
+    );
+    let dir = scratch_pack("restore", &lot);
+    let err = migrate_dir(&dir, false).expect_err("no lot context");
+    assert!(
+        err.to_string().contains("the migrated pack does not build")
+            && err.to_string().contains("every file was put back"),
+        "{err}"
+    );
+    assert_eq!(relay(&dir), lot);
+}
+
+// --- the CLI -------------------------------------------------------------------------------------
+
+fn cli(args: &[&str], stdin: Option<&str>) -> std::process::Output {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run sims-antics");
+    if let Some(text) = stdin {
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(text.as_bytes())
+            .expect("write stdin");
+    }
+    drop(child.stdin.take());
+    child.wait_with_output().expect("wait")
+}
+
+/// `lint` denies a raw register outside `unsafe { }` by default; `--allow-raw-registers`
+/// makes it a warning.
+#[test]
+fn the_cli_lint_denies_raw_registers_by_default() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("stage3b-raw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("probe.antics");
+    std::fs::write(
+        &path,
+        probe("        temp[0] = 1;\n        self.n = temp[0];\n"),
+    )
+    .expect("write probe");
+    let path = path.to_str().expect("utf-8 path");
+    let denied = cli(&["lint", path], None);
+    assert!(!denied.status.success(), "{denied:?}");
+    let out = String::from_utf8_lossy(&denied.stdout);
+    assert!(out.contains("error"), "{out}");
+    let allowed = cli(&["lint", "--allow-raw-registers", path], None);
+    let out = String::from_utf8_lossy(&allowed.stdout);
+    assert!(allowed.status.success(), "{allowed:?}");
+    assert!(out.contains("warning") && !out.contains("error"), "{out}");
+    // `--deny-raw-registers` spells the default.
+    assert!(
+        !cli(&["lint", "--deny-raw-registers", path], None)
+            .status
+            .success()
+    );
+}
+
+/// `migrate --text` rewrites stdin; `migrate` on a pack rewrites it in place, and
+/// `--dry-run` lists what it would change and exits 1.
+#[test]
+fn the_cli_migrates_text_files_and_packs() {
+    let text = cli(&["migrate", "--text"], Some(LEGACY_RELAY));
+    assert!(text.status.success(), "{text:?}");
+    let out = String::from_utf8(text.stdout).expect("utf-8");
+    assert_eq!(
+        out,
+        sims_antics::v2::cutover::migrate_text(LEGACY_RELAY).expect("migrate")
+    );
+    let dir = scratch_pack("cli", LEGACY_RELAY);
+    let shown = dir.to_str().expect("utf-8 path");
+    let dry = cli(&["migrate", "--dry-run", shown], None);
+    assert_eq!(dry.status.code(), Some(1), "{dry:?}");
+    assert!(String::from_utf8_lossy(&dry.stdout).contains("relay.antics"));
+    let relay = dir.join("objects/relay.antics");
+    assert_eq!(std::fs::read_to_string(&relay).expect("read"), LEGACY_RELAY);
+    let run = cli(&["migrate", shown], None);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(std::fs::read_to_string(&relay).expect("read"), out);
+    let again = cli(&["migrate", "--dry-run", shown], None);
+    assert!(again.status.success(), "{again:?}");
+    // A directory with no pack.toml is not a pack.
+    let bare = cli(
+        &["migrate", dir.join("objects").to_str().expect("utf-8")],
+        None,
+    );
+    assert!(!bare.status.success());
+    assert!(String::from_utf8_lossy(&bare.stderr).contains("it has no pack.toml"));
+}

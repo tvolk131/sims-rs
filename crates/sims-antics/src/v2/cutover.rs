@@ -362,7 +362,10 @@ fn inherit_trees(source: &str) -> Result<String> {
                 text: String::new(),
             });
         } else if let Some(j) = arg {
-            let (start, end) = if t.text(j - 1) == "," {
+            let (start, end) = if t.text(j - 1) == "(" && t.text(j + 3) == ")" {
+                // The only argument: `#[bhav(context = inherit)]` becomes `#[bhav]`.
+                (t.start(j - 1), t.end(j + 3))
+            } else if t.text(j - 1) == "," {
                 (t.end(j - 2), t.end(j + 2))
             } else if t.text(j + 3) == "," {
                 (t.start(j), t.start(j + 4))

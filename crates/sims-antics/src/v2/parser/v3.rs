@@ -822,6 +822,18 @@ impl Parser {
                 }
                 continue;
             }
+            if let Some((name, aspan)) = attrs
+                .present
+                .iter()
+                .find(|(n, _)| matches!(n.as_str(), "id" | "frame" | "context" | "ret"))
+            {
+                return Err(Error::at(
+                    *aspan,
+                    format!(
+                        "'#[{name}]' describes a BHAV chunk: mark the fn '#[bhav]' (a plain 'fn' is an inline helper)"
+                    ),
+                ));
+            }
             attrs.only(&["inline"], "an inline 'fn'")?;
             let pos = self.pos;
             self.skip_fn()?;
@@ -907,6 +919,12 @@ impl Parser {
                 let (pname, pspan) = self.expect_binding_ident("parameter name")?;
                 self.expect(&TokenKind::Colon, "':'")?;
                 let ty = self.parse_type()?;
+                if self.peek().kind == TokenKind::Assign {
+                    return Err(Error::at(
+                        self.span(),
+                        format!("functional parameter '{pname}' cannot have a default value"),
+                    ));
+                }
                 params.push(FnParam {
                     span: pspan,
                     is_const: false,
@@ -1037,6 +1055,16 @@ impl Parser {
                 }
                 Pending::Functional(mut decl, _, g) => {
                     decl.guard = guard_of(g)?;
+                    if let Some(guard) = decl
+                        .guard
+                        .as_ref()
+                        .filter(|g| g.autonomous_binding.is_some())
+                    {
+                        return Err(Error::at(
+                            guard.span,
+                            "functional guards do not support a second 'is_autonomous' parameter (only interaction guards do)",
+                        ));
+                    }
                     ObjectMember::Functional(*decl)
                 }
                 Pending::Member(_) | Pending::Fn { .. } => unreachable!("placed above"),
