@@ -124,15 +124,12 @@ fn a_match_on_a_literal_goes_raw_with_the_other_literal_comparisons() {
 
 #[test]
 fn inline_selector_spellings_moves_a_chain_into_an_assignment_operand() {
-    let src = r#"#[derive(Default)]
-struct FableUnit {}
+    // A lift pass, run on the lift's own text in its legacy spelling: the object header
+    // writes no `const`, so the pass is seen to add none.
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+    let src = r#"object "Fable Unit" {
+    guid: 0x7E36_0001;
 
-impl Object for FableUnit {
-    const NAME: &str = "Fable Unit";
-    const GUID: u32 = 0x7E36_0001;
-}
-
-impl FableUnit {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) -> bool {
         if temp[0] == 1 {
@@ -696,6 +693,9 @@ impl FinalCheckObj {
 "#;
     let compiled = compile_source(src);
     let iff = Iff::parse(compiled.bytes).expect("iff");
+    // The model compiles the generator's own text, in the lift's legacy spelling, as the
+    // lift does under its `LegacySyntaxGuard`.
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let plan = Plan::initial(&model);
     let generated = model.generate(&plan);
@@ -739,7 +739,11 @@ fn a_tree_without_its_extras_spells_the_padded_idle_notice() {
     let text = tree_text(&generated);
     assert!(text.contains("notify_out_of_idle();"), "{text}");
     assert!(!text.contains("pad 0xff"), "{text}");
-    let rebuilt = compile_source(&generated.text);
+    // The generator's own text is in the lift's legacy spelling.
+    let rebuilt = {
+        let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+        compile_source(&generated.text)
+    };
     let bytes = |iff: &Iff| {
         iff.data(iff.get(b"BHAV", 4200).expect("BHAV 4200"))
             .to_vec()

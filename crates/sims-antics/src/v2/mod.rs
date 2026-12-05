@@ -838,7 +838,7 @@ mod tests {
             // A mistyped keyword goes to the v2 parser and its diagnostic.
             "objekt \"A\" {}",
             // A nested v2 comment hiding a line `.air` would read as a tree.
-            "/* a /* b */\ntree x\n*/\nobject \"A\" { guid: 1; }",
+            "/* a /* b */\ntree x\n*/\n#[derive(Default)]\nstruct A {}\nimpl Object for A { const NAME: &str = \"A\"; const GUID: u32 = 1; }",
         ] {
             assert!(is_v2_source(source), "{source:?} is v2");
         }

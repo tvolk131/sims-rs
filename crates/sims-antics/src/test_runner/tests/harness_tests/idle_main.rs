@@ -251,10 +251,7 @@ fn idle_main_replaces_only_the_definitions_given_it() {
     // A second definition of the subject's file whose Main returns too: the subject's
     // key is not its, so it still stops the case, naming it.
     let dir = scratch("idle-main-sibling");
-    let (_, beta) = two_definitions_with(
-        &dir,
-        "impl Object {\n    fn run(&mut self) {\n            return;\n        }\n}",
-    );
+    let (_, beta) = two_definitions_with(&dir, "fn run(&mut self) {\n        return;\n    }");
     let path = dir.join("sibling.test.toml");
     std::fs::write(
         &path,

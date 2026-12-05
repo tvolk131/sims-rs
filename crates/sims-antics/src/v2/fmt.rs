@@ -1538,6 +1538,9 @@ mod tests {
 
     #[test]
     fn reflows_object_members_and_statements() {
+        // The layout of the retired object members (`guid:`, `state`, `interaction "..")`,
+        // which `sims-antics migrate` and the lift still format in the legacy scope.
+        let _legacy = crate::v2::LegacySyntaxGuard::set(true);
         let src = "object \"Synth\"{guid:0x7E00_0001;price:10;\nconst a:i16=-5;state b:bool=false;\ninteraction \"Go\"{autonomy:5,advertises:[fun +5],guard(&self,sim)=>!self.b,run(&mut self,sim){if self.b{return false;}else{self.b=true;}}}}";
         let out = fmt(src);
         let expected = "object \"Synth\" {\n    guid: 0x7E00_0001;\n    price: 10;\n    const a: i16 = -5;\n\n    state b: bool = false;\n\n    interaction \"Go\" {\n        autonomy: 5,\n        advertises: [fun +5],\n        guard(&self, sim) => !self.b,\n        run(&mut self, sim) {\n            if self.b {\n                return false;\n            } else {\n                self.b = true;\n            }\n        }\n    }\n}\n";
@@ -1546,7 +1549,7 @@ mod tests {
 
     #[test]
     fn keeps_comments_and_raw_bodies() {
-        let src = "// header\n\n/// doc\nobject \"S\" { // trailing\n    guid: 1; /* inline */\n    impl Object {\n        fn init(&mut self) {\n            raw {\n                  x := 1;\n                    y := 2; # air comment\n            }\n            /* own line */\n        }\n    }\n}\n";
+        let src = "// header\n\n/// doc\n#[derive(Default)]\nstruct S {} // trailing\n\nimpl Object for S {\n    const NAME: &str = \"S\";\n    const GUID: u32 = 1; /* inline */\n\n    fn init(&mut self) {\n        raw {\n              x := 1;\n                y := 2; # air comment\n        }\n        /* own line */\n    }\n}\n";
         let out = fmt(src);
         for c in [
             "// header",
@@ -1558,6 +1561,6 @@ mod tests {
         ] {
             assert!(out.contains(c), "lost {c}:\n{out}");
         }
-        assert!(out.contains("            raw {\n                x := 1;\n                  y := 2; # air comment\n            }\n"), "{out}");
+        assert!(out.contains("        raw {\n            x := 1;\n              y := 2; # air comment\n        }\n"), "{out}");
     }
 }

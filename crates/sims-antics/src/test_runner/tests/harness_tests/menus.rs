@@ -356,7 +356,7 @@ expect = { attrs = { count = 4, 0 = 9 } }
 fn two_definitions(dir: &Path) -> (PathBuf, u32) {
     two_definitions_with(
         dir,
-        "impl Object {\n    fn run(&mut self) {\n            loop {\n                sleep(1);\n            }\n        }\n}",
+        "fn run(&mut self) {\n        loop {\n            sleep(1);\n        }\n    }",
     )
 }
 
@@ -380,11 +380,11 @@ impl Object for RunnerAlpha {{
     const GUID: u32 = 0x7E00_7E10;
     const PRICE: u16 = 1;
     const SPRITE: Sprite = Sprite::procedural("floor_lamp", #101010, #202020, #303030);
+
+    {main}
 }}
 
 impl RunnerAlpha {{
-    {main}
-
     #[interaction("Alpha", guard = Self::can_alpha)]
     fn alpha(&mut self, sim: &mut Sim) {{
         self.n += 1;

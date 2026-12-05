@@ -286,7 +286,10 @@ fn cells_and_typed_flags_are_written_by_name() {
 
 #[test]
 fn frame_groups_skip_raw_frame_reads_written_arguments_and_called_trees() {
-    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300, args = 2, locals = 1)]\n    fn a(&mut self, sim: &mut Sim) {\n        #[slot(0)] let slot_0: i16;\n        slot_0 = param[1];\n        temp[0] = slot_0;\n    }\n\n    #[bhav(id = 4301, args = 1, locals = 1)]\n    fn b(&mut self) {\n        #[slot(0)] let slot_0: i16;\n        raw {\n            local[0] := param[0];\n        }\n    }\n\n    #[bhav(id = 4302, args = 1)]\n    fn c(&mut self) {\n        param[0] += 1;\n    }\n\n    #[bhav(id = 4303, args = 1)]\n    fn d(&mut self) {\n        temp[0] = param[0];\n    }\n\n    #[bhav(id = 4304, args = 1)]\n    fn e(&mut self) {\n        self.d();\n        temp[0] = param[0];\n    }\n\n    #[bhav(id = 4305, args = 1, locals = 1)]\n    fn f(&mut self) {\n        #[slot(0)] let slot_0: i16;\n        temp[0] = slot_0;\n    }\n}\n";
+    // Both passes run on the lift's own text, in its legacy spelling (a by-value
+    // `sim: Sim` before the positional parameters), which `unpinned_locals` parses.
+    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+    let text = "object \"O\" {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(&mut self, sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    slot_0 = param[1];\n    temp[0] = slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c(&mut self) {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d(&mut self) {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e(&mut self) {\n    self.d();\n    temp[0] = param[0];\n}\n#[bhav(id = 4305, args = 1, locals = 1)]\nfn f(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = slot_0;\n}\n}\n";
     let show = |groups: Vec<FrameGroup>| -> Vec<String> {
         groups
             .into_iter()
@@ -333,7 +336,7 @@ fn negations_flip_only_as_a_whole_test() {
 #[test]
 fn a_flip_belongs_to_the_tree_whose_attribute_comes_before_it_in_code() {
     // A quoted label that spells another tree's attribute does not count.
-    let text = "object \"O\" {\n#[id(4300)]\nfn a() {\n}\n#[bhav(id = 4301, label = \"Other #[id(4300)]\")]\nfn b(&mut self) {\n    if !(temp[0] > 1) {\n    }\n}\n}\n";
+    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n#[id(4300)]\nfn a() {\n}\n#[bhav(id = 4301, label = \"Other #[id(4300)]\")]\nfn b(&mut self) {\n    if !(temp[0] > 1) {\n    }\n}\n}\n";
     let trees: Vec<u16> = negated_comparisons(text).iter().map(|f| f.tree).collect();
     assert_eq!(trees, [4301]);
     // `id` after other fields and in hex; an unpinned helper after a tree is in no tree;
@@ -353,7 +356,7 @@ fn a_flip_belongs_to_the_tree_whose_attribute_comes_before_it_in_code() {
     let trees: Vec<u16> = negated_comparisons(text).iter().map(|f| f.tree).collect();
     assert_eq!(trees, [4300, 4301]);
     // A line with a multibyte character gets no offsets, so nothing on it is flipped.
-    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300, label = \"é\")] fn a(&mut self) {\n        if !(temp[0] > 1) {}\n    }\n}\n";
+    let text = "#[derive(Default)]\nstruct O {}\n\nimpl Object for O {\n    const NAME: &str = \"O\";\n}\n\nimpl O {\n    #[bhav(id = 4300, label = \"é\")] fn a(&mut self) { if !(temp[0] > 1) {}\n    }\n}\n";
     assert!(negated_comparisons(text).is_empty());
     // Before any tree attribute, a test has no tree and is never flipped.
     assert!(
