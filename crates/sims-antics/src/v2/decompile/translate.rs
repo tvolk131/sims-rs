@@ -492,7 +492,7 @@ impl Translator<'_> {
         self.loop_depth -= 1;
         self.flush_raw(out);
         out.indent -= 1;
-        out.line("}".to_owned());
+        out.line("}");
         // A handler that never reads its event binds none.
         if handler
             && !out.lines[start + 1..]

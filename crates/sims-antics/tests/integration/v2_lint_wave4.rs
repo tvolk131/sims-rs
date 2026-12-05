@@ -321,12 +321,9 @@ fn scope_cells_have_a_builtin() {
         ),
     ] {
         // A scope 12 cell is the advert's: its trees declare the advert they read or change.
-        let (sim_wrap, obj_wrap): (fn(&str) -> String, fn(&str) -> String) =
-            if raw.contains("scope(12,") {
-                (advert_sim_tree, advert_tree)
-            } else {
-                (sim_tree, tree)
-            };
+        let advert = raw.contains("scope(12,");
+        let sim_wrap: fn(&str) -> String = if advert { advert_sim_tree } else { sim_tree };
+        let obj_wrap: fn(&str) -> String = if advert { advert_tree } else { tree };
         same_as_raw(sim_wrap, raw, help, v2);
         same_as_raw(obj_wrap, raw, help, v2);
     }

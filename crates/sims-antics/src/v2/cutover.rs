@@ -3,8 +3,9 @@
 //! (`docs/decisions/20261205-antics-v3-stage3b-cutover-and-open-pack.md`).
 //!
 //! The v2 items (`object`, `template`, `bitflags`, `interaction`, `functional`) become their
-//! v3.0 items ([`super::migrate`]); then each file's contexts are written out in full
-//! ([`cutover_text`]).
+//! v3.0 items (the Stage 3A `v3_items` migration); then [`cutover_text`] rewrites each file's
+//! by-value Sims, inherit trees and `play_events` handlers. It adds no context and leaves
+//! `#[param(N)]` bindings as they are.
 
 use crate::error::{Error, Result};
 use crate::v2::fmt::{RangeTok, scan_ranges};

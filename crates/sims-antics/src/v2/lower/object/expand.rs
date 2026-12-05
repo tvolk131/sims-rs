@@ -2243,7 +2243,7 @@ pub(super) fn lower_object_with(
     }
     // Menu IDs: every entry names one or none does; an ID names one label.
     {
-        let named: Vec<(Span, &str, Option<(Span, u16)>)> = interactions
+        let named: Vec<MenuIdEntry<'_>> = interactions
             .iter()
             .map(|i| (i.decl.span, i.decl.label.as_str(), i.decl.menu_id))
             .chain(tree_members.iter().flat_map(|t| {
@@ -2593,9 +2593,12 @@ fn resolve_advertises(env: &ObjectEnv<'_>, ads: &[AdvertiseDecl]) -> Result<Vec<
         .collect()
 }
 
+/// An interaction-table entry's span, label and `menu_id` key (with its span).
+type MenuIdEntry<'a> = (Span, &'a str, Option<(Span, u16)>);
+
 /// The `menu_id` keys of one object's interaction-table entries: each entry names one or none
 /// does, and one ID names one label (it indexes the table's strings).
-fn check_menu_ids(entries: &[(Span, &str, Option<(Span, u16)>)]) -> Result<()> {
+fn check_menu_ids(entries: &[MenuIdEntry<'_>]) -> Result<()> {
     let Some(first) = entries.iter().find(|e| e.2.is_some()) else {
         return Ok(());
     };

@@ -108,6 +108,10 @@ pub(super) fn member_type_names(members: &[ObjectMember]) -> BTreeSet<String> {
         .collect()
 }
 
+/// An object or template body: its token ranges (a v3.0 object's `struct` and each `impl`
+/// of its type; a trait's block), its key, and the types in scope in it.
+type BodyRanges = (Vec<(usize, usize)>, String, BTreeSet<String>);
+
 /// The two-segment paths `A::b` in a file that may read BCON entry `b` of a table named
 /// `A`, as `(body, A, b)`. `body` is `object:<file>:Name` or `template:Name` (a BCON table
 /// is in scope only in its object, and its template's body), or `module` for a path outside
@@ -210,7 +214,7 @@ pub(super) fn bcon_path_reads(
     };
     // Each object or template body's token ranges (a v3.0 object's `struct` and each `impl`
     // of its type; a trait's block), its key, and the types in scope in it.
-    let mut bodies: Vec<(Vec<(usize, usize)>, String, BTreeSet<String>)> = Vec::new();
+    let mut bodies: Vec<BodyRanges> = Vec::new();
     for item in &file.items {
         let (span, key, members, from, ty) = match item {
             V2Item::Object(o) => (
