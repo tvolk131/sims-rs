@@ -39,6 +39,7 @@ pub(super) struct InteractionAttr {
     flags: u32,
     flags2: u32,
     joining_index: i32,
+    menu_id: Option<(Span, u16)>,
     advertises: Vec<AdvertiseDecl>,
     lock: Option<(Span, String)>,
     guard: Option<GuardRef>,
@@ -206,6 +207,7 @@ impl Parser {
             flags: 0,
             flags2: 0,
             joining_index: -1,
+            menu_id: None,
             advertises: Vec::new(),
             lock: None,
             guard: None,
@@ -225,6 +227,10 @@ impl Parser {
                 "flags" => attr.flags = self.expect_u32("interaction flags")?,
                 "flags2" => attr.flags2 = self.expect_u32("interaction flags2")?,
                 "joining_index" => attr.joining_index = self.expect_i32("joining_index")?,
+                "menu_id" => {
+                    let mspan = self.span();
+                    attr.menu_id = Some((mspan, self.expect_u16("menu_id")?));
+                }
                 "advertises" => {
                     self.expect(&TokenKind::LBracket, "'['")?;
                     while !self.eat(&TokenKind::RBracket) {
@@ -802,6 +808,7 @@ impl Parser {
                         flags: a.flags,
                         flags2: a.flags2,
                         joining_index: a.joining_index,
+                        menu_id: a.menu_id,
                         advertises: a.advertises,
                         lock: a.lock,
                         guard: None,
@@ -1292,6 +1299,7 @@ fn table_entry(a: InteractionAttr) -> Result<TableEntryDecl> {
         flags: a.flags,
         flags2: a.flags2,
         joining_index: a.joining_index,
+        menu_id: a.menu_id,
         advertises: a.advertises,
         index: a.index,
     })

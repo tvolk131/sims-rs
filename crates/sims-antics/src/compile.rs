@@ -803,7 +803,7 @@ fn compile_object_from_manifest_options(
         ttab_entries.push(Interaction {
             action,
             test,
-            string_index: idx as u32,
+            string_index: inter.menu_id.map_or(idx as u32, u32::from),
             flags: inter.flags,
             autonomy: inter.autonomy,
             attenuation_code: inter.attenuation_code,
@@ -812,7 +812,27 @@ fn compile_object_from_manifest_options(
             motives,
             flags2: inter.flags2,
         });
-        ttas_entries.push(StringEntry::english(&inter.name));
+        if inter.menu_id.is_none() {
+            ttas_entries.push(StringEntry::english(&inter.name));
+        }
+    }
+    // Entries that name their menu IDs put each label at its ID; an ID no entry names keeps
+    // an empty string.
+    if manifest.interactions.iter().any(|i| i.menu_id.is_some()) {
+        let len = manifest
+            .interactions
+            .iter()
+            .filter_map(|i| i.menu_id)
+            .map(|m| usize::from(m) + 1)
+            .max()
+            .unwrap_or(0);
+        let mut labels = vec![""; len];
+        for inter in &manifest.interactions {
+            if let Some(m) = inter.menu_id {
+                labels[usize::from(m)] = &inter.name;
+            }
+        }
+        ttas_entries = labels.into_iter().map(StringEntry::english).collect();
     }
     let ttab = TtabChunk::new(
         manifest.ttab_id,

@@ -2012,6 +2012,7 @@ pub(super) fn lower_object_with(
                 attenuation_code: inter.decl.attenuation_code,
                 attenuation: inter.decl.attenuation,
                 joining_index: inter.decl.joining_index,
+                menu_id: inter.decl.menu_id.map(|(_, m)| m),
                 motives: resolve_advertises(&env, &inter.decl.advertises)?,
             });
             continue;
@@ -2084,6 +2085,7 @@ pub(super) fn lower_object_with(
             attenuation_code: inter.decl.attenuation_code,
             attenuation: inter.decl.attenuation,
             joining_index: inter.decl.joining_index,
+            menu_id: inter.decl.menu_id.map(|(_, m)| m),
             motives,
         });
     }
@@ -2188,6 +2190,7 @@ pub(super) fn lower_object_with(
                     attenuation_code: e.attenuation_code,
                     attenuation: e.attenuation,
                     joining_index: e.joining_index,
+                    menu_id: e.menu_id.map(|(_, m)| m),
                     motives: resolve_advertises(&env, &e.advertises)?,
                 },
             ));
@@ -2237,6 +2240,20 @@ pub(super) fn lower_object_with(
             *espan,
             "an object's interaction table is written as interaction methods or as entries on '#[bhav] fn's, not both",
         ));
+    }
+    // Menu IDs: every entry names one or none does; an ID names one label.
+    {
+        let named: Vec<(Span, &str, Option<(Span, u16)>)> = interactions
+            .iter()
+            .map(|i| (i.decl.span, i.decl.label.as_str(), i.decl.menu_id))
+            .chain(tree_members.iter().flat_map(|t| {
+                t.decl
+                    .interactions
+                    .iter()
+                    .map(|e| (e.span, e.label.as_str(), e.menu_id))
+            }))
+            .collect();
+        check_menu_ids(&named)?;
     }
     interaction_specs.extend(table.into_iter().map(|(_, _, spec)| spec));
 
@@ -2574,4 +2591,35 @@ fn resolve_advertises(env: &ObjectEnv<'_>, ads: &[AdvertiseDecl]) -> Result<Vec<
             })
         })
         .collect()
+}
+
+/// The `menu_id` keys of one object's interaction-table entries: each entry names one or none
+/// does, and one ID names one label (it indexes the table's strings).
+fn check_menu_ids(entries: &[(Span, &str, Option<(Span, u16)>)]) -> Result<()> {
+    let Some(first) = entries.iter().find(|e| e.2.is_some()) else {
+        return Ok(());
+    };
+    let mut labels: BTreeMap<u16, &str> = BTreeMap::new();
+    for (span, label, menu_id) in entries {
+        let Some((mspan, id)) = *menu_id else {
+            return Err(Error::at(
+                *span,
+                format!(
+                    "interaction '{label}' has no 'menu_id' (an object's entries all name their menu ID or none does; another names 'menu_id = {}')",
+                    first.2.map_or(0, |(_, m)| m)
+                ),
+            ));
+        };
+        if let Some(other) = labels.insert(id, label)
+            && other != *label
+        {
+            return Err(Error::at(
+                mspan,
+                format!(
+                    "'menu_id = {id}' names the label '{other}' already: a menu ID indexes one label"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }

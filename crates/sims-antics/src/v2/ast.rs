@@ -913,6 +913,9 @@ pub struct InteractionDecl {
     pub flags: u32,
     pub flags2: u32,
     pub joining_index: i32,
+    /// `menu_id = N`: the entry's menu ID, the index of its label in the table's strings
+    /// (every entry of the table has one, or none does and each entry's is its place).
+    pub menu_id: Option<(Span, u16)>,
     pub advertises: Vec<AdvertiseDecl>,
     /// Optional declarative occupancy lock (`lock: self.<bool_state>`).
     pub lock: Option<(Span, String)>,
@@ -942,6 +945,8 @@ pub struct TableEntryDecl {
     pub flags: u32,
     pub flags2: u32,
     pub joining_index: i32,
+    /// `menu_id = N`: as [`InteractionDecl::menu_id`].
+    pub menu_id: Option<(Span, u16)>,
     pub advertises: Vec<AdvertiseDecl>,
     /// `index = N`: the entry's place in the table (every entry has one, or none does).
     pub index: Option<(Span, u16)>,

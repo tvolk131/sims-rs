@@ -1012,10 +1012,58 @@ fn the_table_pass_keeps_menu_ids() {
         at += size.max(76);
     }
     assert!(swapped);
-    let iff = Iff::parse(bytes).expect("parse IFF");
+    let iff = Iff::parse(bytes.clone()).expect("parse IFF");
     let lifted = crate::v2_helpers::lift_report(&iff, false).source;
-    assert!(!lifted.contains("#[interaction("), "{lifted}");
-    assert!(lifted.contains("Interactions (TTAB)"), "{lifted}");
+    // The entries name their menu IDs (Stage 3B), and the file builds the swapped table.
+    assert!(lifted.contains("menu_id = 1"), "{lifted}");
+    assert!(lifted.contains("menu_id = 0"), "{lifted}");
+    assert!(!lifted.contains("Interactions (TTAB)"), "{lifted}");
+    let swapped = Iff::parse(bytes).expect("parse IFF");
+    let rebuilt = Iff::parse(compile_bytes(&lifted)).expect("parse IFF");
+    let indices = |iff: &Iff| -> Vec<u32> {
+        let c = iff.chunks.iter().find(|c| &c.tag == b"TTAB").expect("TTAB");
+        InteractionTable::parse(&iff.bytes[c.payload.clone()])
+            .expect("TTAB parses")
+            .interactions
+            .iter()
+            .map(|i| i.string_index)
+            .collect()
+    };
+    assert_eq!(indices(&rebuilt), indices(&swapped));
+    assert_eq!(indices(&rebuilt), [1, 0]);
+}
+
+/// `menu_id = N` puts an entry's label at its menu ID in the table's strings; every entry
+/// names one or none does, and one ID names one label.
+#[test]
+fn menu_ids_place_labels_and_are_all_or_none() {
+    let src = |push: &str, pull: &str| {
+        format!(
+            "{SYNTH_HEAD}impl SynthProbe {{\n    #[bhav(id = 4500)]\n    #[interaction(\"Push\"{push})]\n    fn first(&mut self) -> bool {{\n        true\n    }}\n\n    #[bhav(id = 4501)]\n    #[interaction(\"Pull\"{pull})]\n    fn second(&mut self) -> bool {{\n        true\n    }}\n}}\n"
+        )
+    };
+    let table = ttab(&src(", menu_id = 3", ", menu_id = 1"));
+    assert_eq!(
+        table
+            .interactions
+            .iter()
+            .map(|i| i.string_index)
+            .collect::<Vec<_>>(),
+        [3, 1]
+    );
+    let iff = Iff::parse(compile_bytes(&src(", menu_id = 3", ", menu_id = 1"))).expect("IFF");
+    let c = iff.chunks.iter().find(|c| &c.tag == b"TTAs").expect("TTAs");
+    let strings =
+        sims_formats::strings::StringTable::parse_chunk(&iff.bytes[c.payload.clone()], c.flags)
+            .expect("TTAs parses");
+    assert_eq!(strings.get(3, 1), Some("Push"));
+    assert_eq!(strings.get(1, 1), Some("Pull"));
+    assert_eq!(strings.get(0, 1), Some(""));
+    expect_err(&src(", menu_id = 3", ""), "has no 'menu_id'");
+    expect_err(
+        &src(", menu_id = 2", ", menu_id = 2"),
+        "names the label 'Push' already",
+    );
 }
 
 /// A raw block's names are the raw block's: a const of the file is not renamed onto a name a

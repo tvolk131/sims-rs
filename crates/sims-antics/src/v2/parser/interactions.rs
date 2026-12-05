@@ -446,6 +446,7 @@ impl Parser {
             flags,
             flags2,
             joining_index,
+            menu_id: None,
             advertises,
             lock,
             guard,
