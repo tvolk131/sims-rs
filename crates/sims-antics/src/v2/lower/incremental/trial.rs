@@ -319,7 +319,7 @@ impl IncrementalV2Base {
             }
             // Cursor handles read as the cursor (`crate::v2::cursor`), as in the full build.
             let mut one = [ObjectMember::Tree(decl)];
-            if let Err(e) = crate::v2::cursor::desugar_members(&mut one) {
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &self.cursor_moving_fns) {
                 return IncrementalOutcome::V2Err {
                     line: e.span.map(|s| s.line),
                     message: e.message,

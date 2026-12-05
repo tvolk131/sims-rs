@@ -191,6 +191,9 @@ struct CachedPreamble {
 pub(crate) struct IncrementalV2Base {
     source_name: String,
     base_text: String,
+    /// The base's inline helpers that may move the cursor (a trial that changes a helper
+    /// falls back), for desugaring a reparsed tree's cursor handles.
+    cursor_moving_fns: BTreeSet<String>,
     preamble: String,
     object_header: String,
     members: Vec<OwnedSplitMember>,

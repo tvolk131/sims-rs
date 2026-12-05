@@ -1553,6 +1553,28 @@ impl ExplicitStackOps {
     }
 }
 
+/// Whether the node `expr` itself (not its subexpressions) may move the cursor without
+/// assigning it, as [`ExplicitStackOps`] counts for a call that is not one of the object's
+/// trees or inline helpers (a tree runs in a frame of its own): a `SetToNext` step of the
+/// cursor, `CreateObject..spawn_into_stack()`, Find Best Object, Find Best Interaction and
+/// Make New Character. For cursor handles (`crate::v2::cursor`).
+pub(crate) fn node_moves_cursor_implicitly(expr: &V2Expr) -> bool {
+    if let Some(chain) = extract_builder_chain(expr) {
+        return (chain.noun == "SetToNext"
+            && chain.terminal == "step"
+            && set_to_next_builder_steps_stack_obj(&chain))
+            || (chain.noun == "CreateObject" && chain.terminal == "spawn_into_stack");
+    }
+    matches!(expr, V2Expr::Call { callee, .. }
+        if matches!(callee.as_ref(), V2Expr::Ident(_, n)
+            if matches!(n.as_str(), "find_best_object" | "find_best_interaction" | "make_new_character")))
+}
+
+/// Whether a `raw { .. }` block may write the cursor (for cursor handles).
+pub(crate) fn raw_moves_cursor(code: &str) -> bool {
+    super::raw::raw_air_may_clobber_stack_obj(code)
+}
+
 /// Whether a `SetToNext::...step(...)` builder chain steps `stack_obj`: it does when `.step()`
 /// takes no argument (implicit `stack_obj`) or takes `&mut stack_obj`.
 pub(super) fn set_to_next_builder_steps_stack_obj(chain: &BuilderChain<'_>) -> bool {

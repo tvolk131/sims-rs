@@ -24,7 +24,7 @@
 //! a returning frame's stack object goes with the frame (the caller's frame keeps its own),
 //! so a tree cannot hand an object back in the cursor (`#[ret(temp = N)] -> ObjectId` does).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result, Span};
 use crate::v2::ast::{
@@ -44,9 +44,29 @@ pub(crate) struct CursorParams {
     trees: BTreeMap<String, (usize, usize)>,
     /// `extern mod` fns by `(module, name)` (`module::name(..)`).
     externs: BTreeMap<(String, String), (usize, usize)>,
+    /// The file's inline helpers (`fn`, lowered in place) that may move the cursor.
+    moving_fns: BTreeSet<String>,
 }
 
 impl CursorParams {
+    /// Notes which of `fns` (a file's inline helpers) may move the cursor, through each other
+    /// too (to a fixed point).
+    fn note_fns(&mut self, fns: &[&crate::v2::ast::FnDecl]) {
+        loop {
+            let before = self.moving_fns.len();
+            for f in fns {
+                if !self.moving_fns.contains(&f.name)
+                    && f.body.iter().any(|s| moves_cursor(s, &self.moving_fns))
+                {
+                    self.moving_fns.insert(f.name.clone());
+                }
+            }
+            if self.moving_fns.len() == before {
+                break;
+            }
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.trees.is_empty() && self.externs.is_empty()
     }
@@ -80,6 +100,7 @@ fn stack_obj_param(params: &[crate::v2::ast::AbiParam]) -> Option<usize> {
 /// Rewrites every cursor handle of `file` to the cursor (see the module docs).
 pub(crate) fn desugar_file(file: &mut V2File) -> Result<()> {
     let mut params = CursorParams::default();
+    params.note_fns(&file_fns(file));
     for item in &file.items {
         match item {
             V2Item::Object(o) => params.note_members(&o.members),
@@ -112,13 +133,53 @@ pub(crate) fn desugar_file(file: &mut V2File) -> Result<()> {
     Ok(())
 }
 
-/// [`desugar_file`] for one object's members alone (an incremental build's reparsed tree):
-/// `Err` when a member takes or passes a `#[stack_obj]` parameter, which needs the whole
-/// object's signatures.
-pub(crate) fn desugar_members(members: &mut [ObjectMember]) -> Result<()> {
+/// The inline helpers (`fn`) a file declares, at the top level and in its objects and
+/// templates.
+fn file_fns(file: &V2File) -> Vec<&crate::v2::ast::FnDecl> {
+    let mut out = Vec::new();
+    for item in &file.items {
+        match item {
+            V2Item::Fn(f) => out.push(f),
+            V2Item::Object(o) => out.extend(member_fns(&o.members)),
+            V2Item::Template(t) => out.extend(member_fns(&t.members)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn member_fns(members: &[ObjectMember]) -> impl Iterator<Item = &crate::v2::ast::FnDecl> {
+    members.iter().filter_map(|m| match m {
+        ObjectMember::Fn(f) => Some(f),
+        _ => None,
+    })
+}
+
+/// The names of `source`'s inline helpers that may move the cursor (empty when it does not
+/// parse), for [`desugar_members`].
+pub(crate) fn moving_fns_in_source(source: &str) -> BTreeSet<String> {
+    let Ok(file) = crate::v2::parser::parse_v2_file(source) else {
+        return BTreeSet::new();
+    };
     let mut params = CursorParams::default();
+    params.note_fns(&file_fns(&file));
+    params.moving_fns
+}
+
+/// [`desugar_file`] for one object's members alone (an incremental build's reparsed tree),
+/// with the names of the file's inline helpers that may move the cursor
+/// ([`moving_fns_in_source`]): `Err` when a member takes or passes a `#[stack_obj]`
+/// parameter, which needs the whole object's signatures.
+pub(crate) fn desugar_members(
+    members: &mut [ObjectMember],
+    moving_fns: &BTreeSet<String>,
+) -> Result<()> {
+    let mut params = CursorParams {
+        moving_fns: moving_fns.clone(),
+        ..CursorParams::default()
+    };
     params.note_members(members);
-    if !params.is_empty() {
+    if !(params.trees.is_empty() && params.externs.is_empty()) {
         return Err(Error::new(
             "a '#[stack_obj]' parameter needs the whole object's signatures",
         ));
@@ -138,6 +199,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
                         V2Stmt::Let {
                             span: p.span,
                             name: p.name,
+                            tuple: None,
                             ty: Some(V2Type::Object),
                             init: V2Expr::Ident(p.span, CURSOR.to_owned()),
                             slot: None,
@@ -182,7 +244,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
 /// One body: its handles, then its calls' `#[stack_obj]` arguments.
 fn desugar_body(body: &mut Vec<V2Stmt>, params: &CursorParams) -> Result<()> {
     let mut fresh = 0usize;
-    desugar_block(body, &mut fresh)?;
+    desugar_block(body, &mut fresh, &params.moving_fns)?;
     if !params.is_empty() {
         strip_block(body, params)?;
     }
@@ -246,12 +308,16 @@ fn raw_word(code: &str, name: &str) -> bool {
 }
 
 /// Whether `s` may move the cursor: an assignment to it, a `&mut stack_obj` destination, an
-/// object loop (which leaves the cursor where its exits put it), or a raw block naming it.
-fn moves_cursor(s: &V2Stmt) -> bool {
+/// object loop (which leaves the cursor where its exits put it), a builtin that moves it
+/// without naming it (`find_best_object(..)`, `CreateObject..spawn_into_stack()`, a
+/// `SetToNext` step: [`crate::v2::lower::node_moves_cursor_implicitly`]), a call of one of
+/// `moving_fns` (inline helpers that do), or a raw block that may write it. A call of a tree
+/// never does: the callee's frame has a stack object of its own.
+fn moves_cursor(s: &V2Stmt, moving_fns: &BTreeSet<String>) -> bool {
     let list = std::slice::from_ref(s);
     let mut found = false;
     walk_stmts(list, &mut |st| match st {
-        V2Stmt::RawAir { code, .. } => found |= raw_word(code, CURSOR),
+        V2Stmt::RawAir { code, .. } => found |= crate::v2::lower::raw_moves_cursor(code),
         V2Stmt::Assign { target, .. } if is_cursor(target) => found = true,
         V2Stmt::ForEach { iter, .. }
             if !matches!(
@@ -264,7 +330,9 @@ fn moves_cursor(s: &V2Stmt) -> bool {
         _ => {
             for e in stmt_exprs(st) {
                 walk_expr(e, &mut |x| {
-                    found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner));
+                    found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner))
+                        || crate::v2::lower::node_moves_cursor_implicitly(x)
+                        || calls_one_of(x, moving_fns);
                 });
             }
         }
@@ -272,18 +340,27 @@ fn moves_cursor(s: &V2Stmt) -> bool {
     found
 }
 
+/// Whether `e` calls one of `fns` (`f(..)` or `self.f(..)`).
+fn calls_one_of(e: &V2Expr, fns: &BTreeSet<String>) -> bool {
+    match e {
+        V2Expr::Call { callee, .. } => {
+            matches!(callee.as_ref(), V2Expr::Ident(_, n) if fns.contains(n))
+        }
+        V2Expr::MethodCall {
+            receiver, method, ..
+        } => {
+            matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self")
+                && fns.contains(method)
+        }
+        _ => false,
+    }
+}
+
 /// Whether `list` (nested statements and closures included) binds `name` again.
 fn rebinds(list: &[V2Stmt], name: &str) -> Option<Span> {
     let mut at = None;
     walk_stmts(list, &mut |s| {
-        let bound = match s {
-            V2Stmt::Let { name: n, span, .. }
-            | V2Stmt::LetSome { name: n, span, .. }
-            | V2Stmt::IfLetSome { name: n, span, .. }
-            | V2Stmt::LetUninit { name: n, span, .. } => (n == name).then_some(*span),
-            V2Stmt::ForEach { binding, span, .. } => (binding == name).then_some(*span),
-            _ => None,
-        };
+        let bound = s.binds(name).then(|| stmt_span(s));
         at = at.or(bound);
         for e in stmt_exprs(s) {
             walk_expr(e, &mut |x| {
@@ -326,6 +403,7 @@ fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
         V2Stmt::Let {
             span,
             name,
+            tuple: None,
             ty: Some(V2Type::Object),
             init,
             slot: None,
@@ -339,10 +417,14 @@ fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
 /// Nested lists go first, then this list's handles last to first: a handle's rest of block
 /// then holds only the cursor spellings of the handles bound after it, whose cursor moves it
 /// sees as moves (and a later handle of the same name has already taken its own uses).
-fn desugar_block(list: &mut Vec<V2Stmt>, fresh: &mut usize) -> Result<()> {
+fn desugar_block(
+    list: &mut Vec<V2Stmt>,
+    fresh: &mut usize,
+    moving_fns: &BTreeSet<String>,
+) -> Result<()> {
     for s in list.iter_mut() {
         for b in blocks_mut(s) {
-            desugar_block(b, fresh)?;
+            desugar_block(b, fresh, moving_fns)?;
         }
     }
     let mut i = list.len();
@@ -398,8 +480,8 @@ fn desugar_block(list: &mut Vec<V2Stmt>, fresh: &mut usize) -> Result<()> {
                     }
                     let reads_then_moves = k == last
                         && matches!(s, V2Stmt::Assign { target, op: V2AssignOp::Set, value, .. }
-                            if is_cursor(target) && !moves_cursor_expr(value));
-                    if moves_cursor(s) && !reads_then_moves {
+                            if is_cursor(target) && !moves_cursor_expr(value, moving_fns));
+                    if moves_cursor(s, moving_fns) && !reads_then_moves {
                         return Err(Error::at(
                             stmt_span(s),
                             format!(
@@ -407,7 +489,7 @@ fn desugar_block(list: &mut Vec<V2Stmt>, fresh: &mut usize) -> Result<()> {
                             ),
                         ));
                     }
-                } else if saved_at.is_none() && moves_cursor(s) {
+                } else if saved_at.is_none() && moves_cursor(s, moving_fns) {
                     saved_at = Some(k);
                 }
             }
@@ -440,6 +522,7 @@ fn desugar_block(list: &mut Vec<V2Stmt>, fresh: &mut usize) -> Result<()> {
                 V2Stmt::Let {
                     span: sspan,
                     name: saved,
+                    tuple: None,
                     ty: None,
                     init: V2Expr::Ident(sspan, CURSOR.to_owned()),
                     slot: None,
@@ -475,10 +558,12 @@ fn raw_names(list: &[V2Stmt], name: &str) -> Option<Span> {
     at
 }
 
-fn moves_cursor_expr(e: &V2Expr) -> bool {
+fn moves_cursor_expr(e: &V2Expr, moving_fns: &BTreeSet<String>) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
-        found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner));
+        found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner))
+            || crate::v2::lower::node_moves_cursor_implicitly(x)
+            || calls_one_of(x, moving_fns);
     });
     found
 }
@@ -582,6 +667,7 @@ fn children_mut(e: &mut V2Expr) -> Vec<&mut V2Expr> {
         V2Expr::Field { base, .. } => vec![base],
         V2Expr::Index { base, index, .. } => vec![base, index],
         V2Expr::Deref { inner, .. }
+        | V2Expr::Unsafe { inner, .. }
         | V2Expr::MutRef { inner, .. }
         | V2Expr::Unary { inner, .. }
         | V2Expr::Try { inner, .. } => vec![inner],

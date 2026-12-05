@@ -63,7 +63,10 @@ mod trees;
 
 use self::air_text::*;
 use self::ast_facts::*;
-pub(crate) use self::ast_facts::{pure_const_bool_lit, stmts_mutate_or_borrow_ident};
+pub(crate) use self::ast_facts::{
+    node_moves_cursor_implicitly, pure_const_bool_lit, raw_moves_cursor,
+    stmts_mutate_or_borrow_ident,
+};
 use self::builders::require_mut_ref;
 pub(crate) use self::builders::{
     BuilderChain, anim_step_cond, extract_builder_chain, is_builder_noun,
