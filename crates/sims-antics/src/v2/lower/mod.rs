@@ -1215,6 +1215,9 @@ struct TreeLowerer<'a> {
     keep_layout: bool,
     /// `#[bhav(keep_layout)]`: `finish` sets `keep_layout`.
     pinned_layout: bool,
+    /// `#[bhav(packed)]`: `.air` packs the named locals by live range, so `#[slot(N)]`
+    /// placement leaves them named (`mir::FrameFacts::packed`).
+    packed: bool,
     /// Trees this tree calls with inline arguments whose frame holds at most four arguments
     /// (the `.air` header's `narrow_callees`, which `share_tails`, `node_order` and
     /// `dead_false` need).

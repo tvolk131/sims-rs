@@ -14,7 +14,7 @@ use std::process::Command;
 use crate::v2_helpers::{compile_bytes, compile_err, lint, of_rule};
 use sims_antics::v2::lint::{
     DIRECT_TEMP_ACCESS, LintDiagnostic, LintInput, PREFER_STD_REL, PREFER_STD_RNG, PREFER_STD_SIM,
-    PURITY_RULES, RAW_STACK_OBJ, apply_fix_plan, fix_v2_input, is_purity_rule,
+    PURITY_RULES, RAW_REGISTER, RAW_STACK_OBJ, apply_fix_plan, fix_v2_input, is_purity_rule,
     lint_v2_behavioral_idioms,
 };
 use sims_antics::v2::{PackResolverConfig, compile_v2_source};
@@ -52,7 +52,7 @@ fn places(diags: &[LintDiagnostic], rule: &str) -> Vec<(usize, usize, String)> {
 
 #[test]
 fn purity_rules_are_registered_as_warnings() {
-    assert_eq!(PURITY_RULES, [DIRECT_TEMP_ACCESS, RAW_STACK_OBJ]);
+    assert_eq!(PURITY_RULES, [DIRECT_TEMP_ACCESS, RAW_STACK_OBJ, RAW_REGISTER]);
     assert!(is_purity_rule(DIRECT_TEMP_ACCESS) && is_purity_rule(RAW_STACK_OBJ));
     assert!(!is_purity_rule(PREFER_STD_SIM));
     for rule in [DIRECT_TEMP_ACCESS, RAW_STACK_OBJ, PREFER_STD_REL] {

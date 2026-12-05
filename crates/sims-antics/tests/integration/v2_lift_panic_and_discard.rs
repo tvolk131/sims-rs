@@ -68,10 +68,9 @@ fn the_error_exit_is_panic() {
     }
 }"#;
     for lifted in lift_both(source) {
-        has(
-            &lifted,
-            &["if temp[0] == 1 {\n            panic!();\n        }"],
-        );
+        // Indentation aside: a behavioral lift keeps the temps in `unsafe { }`.
+        let flat: String = lifted.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+        has(&flat, &["if temp[0] == 1 {\npanic!();\n}"]);
         lacks(&lifted, &["return error"]);
         same_bytes_as_older_spelling(&lifted);
     }

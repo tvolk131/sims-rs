@@ -72,6 +72,13 @@ pub(super) fn lower_tree(
     }
 
     let min_locals_needed = next_local;
+    // `packed: true` packs only the slots numbered just above, after `floor`.
+    let packable: Vec<usize> = named_locals.values().map(|&s| usize::from(s)).collect();
+    let floor = usage
+        .explicit_locals
+        .last()
+        .map_or(0, |m| m + 1)
+        .max(min_locals);
     let idle_scratch_local = if usage.uses_idle && usage.uses_param0 {
         let scratch = min_locals_needed;
         if scratch >= max_allowed_locals {
@@ -241,7 +248,7 @@ pub(super) fn lower_tree(
         }
     };
 
-    Ok(BhavChunk {
+    let mut chunk = BhavChunk {
         id: tree.id,
         label: tree.label.clone(),
         format: tree.header.format,
@@ -251,5 +258,43 @@ pub(super) fn lower_tree(
         revision: tree.header.revision,
         instructions,
         trailing: tree.header.trailing.clone(),
-    })
+    };
+    if tree.header.packed {
+        pack_tree_locals(tree, &mut chunk, &packable, floor, checks_calls)?;
+    }
+    Ok(chunk)
+}
+
+/// `packed: true`: the tree's named locals packed by live range ([`crate::verify::pack_locals`]).
+/// A declared `locals: N` stays (it must still hold the packed frame); otherwise the frame
+/// shrinks to what the packed slots need.
+fn pack_tree_locals(
+    tree: &TreeDecl,
+    chunk: &mut BhavChunk,
+    packable: &[usize],
+    floor: usize,
+    rewrites: bool,
+) -> Result<()> {
+    if rewrites {
+        return Err(Error::at(
+            tree.span,
+            format!(
+                "tree '{}' has 'packed' with 'share_tails', 'node_order', 'dead_nodes',                  'dead_false' or 'no_trailing_return': pack its locals or keep its nodes, not both",
+                tree.label
+            ),
+        ));
+    }
+    let packed = crate::verify::pack_locals(chunk, packable, floor).map_err(|why| {
+        Error::at(
+            tree.span,
+            format!("tree '{}' has 'packed', but its locals cannot be packed: {why}", tree.label),
+        )
+    })?;
+    if let Some(packed) = packed {
+        chunk.instructions = packed.instructions;
+        if tree.header.locals.is_none() {
+            chunk.locals = packed.locals;
+        }
+    }
+    Ok(())
 }

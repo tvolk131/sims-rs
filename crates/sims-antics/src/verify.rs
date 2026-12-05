@@ -25,6 +25,7 @@ pub(crate) use iff::{
 };
 mod live;
 mod rename;
+pub(crate) use rename::pack_locals;
 mod replay;
 mod text;
 pub use domains::{

@@ -77,14 +77,10 @@ fn an_else_holding_only_an_if_is_else_if() {
     }
 }"#;
     for lifted in lift_both(source) {
-        has(
-            &lifted,
-            &[
-                "} else if temp[2] > 3 {",
-                "} else {\n            if temp[2] < 6 {",
-            ],
-        );
-        lacks(&lifted, &["} else {\n            if temp[2] > 3 {"]);
+        // Indentation aside: a behavioral lift keeps the temps in `unsafe { }`.
+        let flat: String = lifted.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+        has(&flat, &["} else if temp[2] > 3 {", "} else {\nif temp[2] < 6 {"]);
+        lacks(&flat, &["} else {\nif temp[2] > 3 {"]);
     }
 }
 

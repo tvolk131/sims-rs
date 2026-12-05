@@ -64,8 +64,9 @@ pub(crate) fn assign_frame_slots(
     body: &str,
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
+    packed: bool,
 ) -> String {
-    let Some((_, slots)) = plan_frame_slots(body, pinned, raw_declared) else {
+    let Some((_, slots)) = plan_frame_slots(body, pinned, raw_declared, packed) else {
         return body.to_owned();
     };
     place_locals(body, &slots).unwrap_or_else(|| body.to_owned())
@@ -83,10 +84,13 @@ fn body_local_usage(body: &str) -> Option<crate::lower::AirLocalUsage> {
 }
 
 /// The words [`assign_frame_slots`] gives the locals it places, with the body's local usage.
+/// A `packed` tree places only its `#[slot(N)]` locals: the rest stay named `let`s, which the
+/// `.air` live-range allocator packs around the pinned words.
 fn plan_frame_slots(
     body: &str,
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
+    packed: bool,
 ) -> Option<(crate::lower::AirLocalUsage, BTreeMap<String, usize>)> {
     let usage = body_local_usage(body)?;
     let mut used = usage.explicit.clone();
@@ -100,7 +104,7 @@ fn plan_frame_slots(
             slots.insert(name.clone(), n);
         }
     }
-    if !usage.has_raw_ops {
+    if !usage.has_raw_ops && !packed {
         for name in &usage.lets {
             if name.starts_with("__") && !slots.contains_key(name) && !raw_declared.contains(name) {
                 let k = (0..).find(|k| !used.contains(k)).expect("a free slot");
@@ -126,10 +130,11 @@ pub(crate) fn frame_occupancy(
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
     has_slots: bool,
+    packed: bool,
     min_locals: usize,
 ) -> Option<BTreeMap<usize, String>> {
     let (usage, slots) = if has_slots {
-        let (_, slots) = plan_frame_slots(body, pinned, raw_declared)?;
+        let (_, slots) = plan_frame_slots(body, pinned, raw_declared, packed)?;
         (body_local_usage(&place_locals(body, &slots)?)?, slots)
     } else {
         (body_local_usage(body)?, BTreeMap::new())

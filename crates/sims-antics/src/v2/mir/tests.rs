@@ -123,6 +123,7 @@ fn pipeline_applies_frame_facts() {
         raw_consts: &consts,
         raw_declared: &declared,
         has_slots: false,
+        packed: false,
         pinned_locals: &no_slots,
         local_origins: &no_origins,
         min_locals: 0,

@@ -188,7 +188,7 @@ pub fn lint_v2_explicit_contexts(source: &str, filename: &str) -> Result<Vec<Lin
 
 /// `quarantine_raw_registers`'s byte-checked proposals of one file (see
 /// [`LintMode::Quarantine`]).
-pub(crate) fn lint_v2_quarantine(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+pub fn lint_v2_quarantine(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_v2_sources_inner(
         &[LintInput {
             name: filename.to_owned(),

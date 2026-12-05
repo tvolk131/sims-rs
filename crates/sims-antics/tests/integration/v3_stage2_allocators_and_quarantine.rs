@@ -1,0 +1,243 @@
+//! Integration tests for `.antics` v3.0 Stage 2: the `packed` live-range local allocator,
+//! verifier-checked `#[slot(N)]` pin drops in behavioral lifts, and `unsafe { }` quarantine
+//! blocks with the `raw_register` / `unused_unsafe` / `quarantine_raw_registers` lints.
+//!
+//! Every object, identifier and GUID (`0x7E38_xxxx`) here is synthetic.
+
+use crate::v2_helpers::{air, compile_bytes, compile_err, compile_iff, compile_object, lift_source, of};
+use sims_antics::v2::fmt::is_v2_formatted;
+use sims_antics::v2::lint::{
+    DIRECT_TEMP_ACCESS, QUARANTINE_RAW_REGISTERS, RAW_REGISTER, UNUSED_UNSAFE, apply_fix_plan,
+    lint_v2_quarantine,
+};
+use crate::equiv_helpers::behavioral;
+use sims_antics::verify::{EquivResult, LiveContext, check_bhav_live_equivalent};
+use sims_formats::iff::Iff;
+
+/// An object holding `items`.
+fn object(items: &str) -> String {
+    format!(
+        "object \"Synth Kettle\" {{\n    guid: 0x7E38_0001;\n    price: 10;\n    state heat: i16 = 0;\n\n{items}}}\n"
+    )
+}
+
+/// `act` (tree 4300, `-> bool`) with the `#[bhav]` fields `fields`, holding `body`.
+fn act_with(fields: &str, body: &str) -> String {
+    object(&format!(
+        "    #[bhav(id = 4300{fields})]\n    fn act(&mut self) -> bool {{\n{body}    }}\n"
+    ))
+}
+
+/// `act` holding `body`.
+fn act(body: &str) -> String {
+    act_with("", body)
+}
+
+/// Three locals live one after another, then a fourth across them all.
+const SEQUENTIAL: &str = "        let a: i16 = self.heat + 1;\n        self.heat = a * 2;\n        let b: i16 = self.heat + 3;\n        self.heat = b;\n        let c: i16 = self.heat - 4;\n        self.heat = c;\n        true\n";
+
+/// Tree 4300 of `src`.
+fn tree(src: &str) -> sims_antics::ir::BhavChunk {
+    compile_object(src).behaviors[&4300].clone()
+}
+
+#[track_caller]
+fn assert_behaviorally_equivalent(a: &sims_antics::ir::BhavChunk, b: &sims_antics::ir::BhavChunk) {
+    let ctx = LiveContext::default();
+    for (x, y) in [(a, b), (b, a)] {
+        let r = check_bhav_live_equivalent(x, &ctx, y, &ctx, &behavioral());
+        assert!(matches!(r, EquivResult::Equivalent { .. }), "{r:?}");
+    }
+}
+
+// --- `packed`: live-range local allocation -------------------------------------------------------
+
+#[test]
+fn packed_shares_one_word_between_locals_that_never_meet() {
+    let plain = tree(&act(SEQUENTIAL));
+    let packed = tree(&act_with(", packed", SEQUENTIAL));
+    assert_eq!(plain.locals, 3);
+    assert_eq!(packed.locals, 1);
+    assert_eq!(plain.instructions.len(), packed.instructions.len());
+    assert_behaviorally_equivalent(&plain, &packed);
+    // The `.air` header carries it.
+    assert!(air(&act_with(", packed", SEQUENTIAL)).contains("(packed: true)"));
+}
+
+#[test]
+fn packed_keeps_apart_locals_live_at_once() {
+    let body = "        let a: i16 = self.heat + 1;\n        let b: i16 = self.heat + 2;\n        self.heat = a + b;\n        let c: i16 = self.heat - 4;\n        self.heat = c * a;\n        true\n";
+    let plain = tree(&act(body));
+    let packed = tree(&act_with(", packed", body));
+    assert_eq!(plain.locals, 3);
+    // `b` dies before `c` is written; `a` lives across both.
+    assert_eq!(packed.locals, 2);
+    assert_behaviorally_equivalent(&plain, &packed);
+}
+
+#[test]
+fn packed_keeps_pinned_and_dirty_slots() {
+    // `#[slot(N)]` words and a local read before it is written keep their numbers.
+    let body = "        #[slot(0)] let mut p: i16 = 1;\n        self.heat = p;\n        let a: i16 = self.heat + 1;\n        self.heat = a;\n        let b: i16 = self.heat + 2;\n        self.heat = b;\n        p += 1;\n        self.heat = p;\n        true\n";
+    let plain = tree(&act(body));
+    let packed = tree(&act_with(", packed", body));
+    assert_eq!(plain.locals, 3);
+    assert_eq!(packed.locals, 2);
+    assert_behaviorally_equivalent(&plain, &packed);
+}
+
+#[test]
+fn packed_fills_the_words_below_a_pin() {
+    // A pin at word 2 leaves words 0 and 1 free; the locals that never meet share word 0.
+    let body = "        #[slot(2)] let mut p: i16 = 1;\n        self.heat = p;\n        let a: i16 = self.heat + 1;\n        self.heat = a;\n        let b: i16 = self.heat + 2;\n        self.heat = b;\n        p += 1;\n        self.heat = p;\n        true\n";
+    let plain = tree(&act(body));
+    let packed = tree(&act_with(", packed", body));
+    assert_eq!(packed.locals, 3);
+    let words = |t: &sims_antics::ir::BhavChunk| {
+        t.instructions
+            .iter()
+            .flat_map(|i| [(i.operands[6], i.operands[0]), (i.operands[7], i.operands[2])])
+            .filter(|&(scope, _)| scope == 25)
+            .map(|(_, word)| word)
+            .collect::<std::collections::BTreeSet<u8>>()
+    };
+    assert_eq!(words(&packed), [0, 2].into());
+    assert_behaviorally_equivalent(&plain, &packed);
+}
+
+#[test]
+fn unpacked_source_builds_the_bytes_it_did() {
+    // `packed` is opt-in: without it the allocator numbers each `let` in turn, as before.
+    let src = act(SEQUENTIAL);
+    assert_eq!(tree(&src).locals, 3);
+}
+
+#[test]
+fn packed_refuses_node_rewrites() {
+    let err = compile_err(&act_with(", packed, share_tails", SEQUENTIAL));
+    assert!(err.contains("pack its locals or keep its nodes"), "{err}");
+}
+
+#[test]
+fn packed_is_a_flag() {
+    let err = compile_err(&act_with(", packed = 1", SEQUENTIAL));
+    assert!(err.contains("'packed' takes no value"), "{err}");
+}
+
+// --- behavioral lifts: verifier-checked pin drops ------------------------------------------------
+
+/// Locals in words 0 and 2 of a three-word frame: a strict lift keeps the gap with a pinned
+/// bare declaration of word 1.
+const GAPPED: &str = "        #[slot(0)] let a: i16 = self.heat + 1;\n        self.heat = a;\n        #[slot(2)] let b: i16 = self.heat + 2;\n        self.heat = b;\n        true\n";
+
+#[test]
+fn behavioral_lifts_drop_layout_only_declarations_and_keep_identical_bytes() {
+    let iff = compile_iff(&act_with(", locals = 3", GAPPED));
+    let strict = lift_source_from(&iff, false);
+    let behavioral = lift_source_from(&iff, true);
+    assert!(strict.contains("#[slot(1)] let slot_1: i16;"), "{strict}");
+    // The bare word-1 declaration goes (the bytes stay the same). The word-2 pin stays: moving
+    // that local would shrink the frame, and a tree proven `Identical` stays `Identical`.
+    assert!(!behavioral.contains("slot_1"), "{behavioral}");
+    assert!(behavioral.contains("#[slot(2)] let mut slot_2: i16;"), "{behavioral}");
+    assert!(is_v2_formatted(&behavioral).expect("fmt"), "{behavioral}");
+    assert_eq!(compile_bytes(&behavioral), compile_bytes(&strict));
+}
+
+fn lift_source_from(iff: &Iff, behavioral: bool) -> String {
+    crate::v2_helpers::lift_report(iff, behavioral).source
+}
+
+// --- `unsafe { }` quarantine ---------------------------------------------------------------------
+
+#[test]
+fn unsafe_blocks_build_what_their_statements_build() {
+    let bare = act("        temp[0] = 3;\n        self.heat = temp[0];\n        true\n");
+    let quarantined =
+        act("        unsafe {\n            temp[0] = 3;\n            self.heat = temp[0];\n        }\n        true\n");
+    assert_eq!(compile_bytes(&bare), compile_bytes(&quarantined));
+    assert!(is_v2_formatted(&quarantined).expect("fmt"));
+}
+
+#[test]
+fn break_and_continue_pass_through_unsafe_blocks() {
+    let src = act(
+        "        loop {\n            unsafe {\n                temp[0] += 1;\n                if temp[0] > 3 {\n                    break;\n                }\n            }\n        }\n        true\n",
+    );
+    compile_bytes(&src);
+}
+
+#[test]
+fn raw_registers_outside_unsafe_are_reported_inside_are_not() {
+    let outside = act("        local[0] = 1;\n        self.heat = local[0];\n        true\n");
+    assert!(!of(&outside, RAW_REGISTER).is_empty());
+    let inside = act(
+        "        unsafe {\n            local[0] = 1;\n            self.heat = local[0];\n        }\n        true\n",
+    );
+    assert!(of(&inside, RAW_REGISTER).is_empty());
+    assert!(of(&inside, DIRECT_TEMP_ACCESS).is_empty());
+    assert!(of(&inside, UNUSED_UNSAFE).is_empty());
+}
+
+#[test]
+fn an_unsafe_block_naming_no_register_is_unused_and_unwraps() {
+    let src = act("        unsafe {\n            self.heat = 1;\n        }\n        true\n");
+    let found = of(&src, UNUSED_UNSAFE);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert_eq!(out, act("        self.heat = 1;\n        true\n"));
+    assert_eq!(compile_bytes(&out), compile_bytes(&src));
+}
+
+#[test]
+fn a_nested_unsafe_block_is_unused() {
+    let src = act(
+        "        unsafe {\n            temp[0] = 1;\n            unsafe {\n                self.heat = temp[0];\n            }\n        }\n        true\n",
+    );
+    assert_eq!(of(&src, UNUSED_UNSAFE).len(), 1);
+}
+
+#[test]
+fn quarantine_wraps_runs_of_raw_register_statements() {
+    let src = act(
+        "        temp[0] = 3;\n        self.heat = temp[0];\n        self.heat += 1;\n        local[1] = 2;\n        true\n",
+    );
+    let found: Vec<_> = lint_v2_quarantine(&src, "synth.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == QUARANTINE_RAW_REGISTERS)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert_eq!(
+        out,
+        act(
+            "        unsafe {\n            temp[0] = 3;\n            self.heat = temp[0];\n        }\n        self.heat += 1;\n        unsafe {\n            local[1] = 2;\n        }\n        true\n"
+        )
+    );
+    assert_eq!(compile_bytes(&out), compile_bytes(&src));
+    assert!(of(&out, RAW_REGISTER).is_empty() && of(&out, DIRECT_TEMP_ACCESS).is_empty());
+}
+
+#[test]
+fn lifted_behavioral_sources_quarantine_their_registers() {
+    let src = act(
+        "        temp[0] = 3;\n        if temp[0] > self.heat {\n            self.heat = 1;\n        }\n        true\n",
+    );
+    let lifted = lift_source(&src, true);
+    assert!(lifted.contains("unsafe {"), "{lifted}");
+    assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
+    assert!(of(&lifted, RAW_REGISTER).is_empty(), "{lifted}");
+    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+}
+
+#[test]
+fn a_let_reading_a_register_stays_outside_unsafe() {
+    // An `unsafe { }` block would end the `let`'s scope, so the lift leaves the binding out.
+    let src = act("        temp[0] = 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
+    let lifted = lift_source(&src, true);
+    assert!(lifted.contains("unsafe {\n            temp[0] = 3;\n        }"), "{lifted}");
+    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+}

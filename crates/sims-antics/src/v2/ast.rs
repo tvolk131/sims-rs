@@ -406,6 +406,10 @@ pub struct TreeFrame {
     /// No `#[frame]`/`#[bhav]` attribute was written: the frame exists only to carry the
     /// `dead_nodes` footer.
     pub footer_only: bool,
+    /// `#[bhav(packed)]` / `#[frame(packed)]`: the tree's `let` locals share frame words
+    /// where their live ranges never meet (`.air` `packed: true`). `#[slot(N)]` lets keep
+    /// their words.
+    pub packed: bool,
 }
 
 /// Zero-cost integer enum declaration (`[pub] enum Name { VariantA, VariantB = 2 }`).

@@ -689,3 +689,123 @@ pub(super) fn candidates(
     }
     out
 }
+
+/// Live-range packing of the slots the compiler numbered (`.air` header `packed: true`,
+/// `#[bhav(packed)]`): `bhav` with each slot of `packable` moved to the lowest word that no
+/// fixed slot names and no slot it interferes with holds, its `locals` the frame those slots
+/// and `floor` (the slots before the compiler's) need. `Ok(None)` when nothing moves.
+///
+/// Two slots interfere when a node names one (read or write: every slot a node names
+/// counts as written there, which only adds interference) on a branch after which the
+/// other is live. Liveness runs backward from the returns; only an `Expression` `:=`
+/// (op 5 or 20), Random Number's destination and Animate's event store end a live range,
+/// exactly the writes [`local_use`] counts. A slot [`local_use`] keeps fixed (read before
+/// it is written on some path, or named where renaming cannot follow) keeps its number,
+/// as does every slot outside `packable`. The result is [`renamed`] (every frame use
+/// rechecked), so the packed tree reads, at each read, the value the unpacked one wrote
+/// for it: no other slot sharing its number is written while it is live.
+pub(crate) fn pack_locals(
+    bhav: &BhavChunk,
+    packable: &[usize],
+    floor: usize,
+) -> Result<Option<BhavChunk>, &'static str> {
+    let ctx = LiveContext::default();
+    let usage = local_use(bhav, &ctx)?;
+    let locals = usage.locals;
+    let len = bhav.instructions.len();
+    let uses: Vec<NodeUse> = bhav
+        .instructions
+        .iter()
+        .map(|ins| node_use(ins, bhav.id, locals, &ctx))
+        .collect::<Result<_, _>>()?;
+    let edges = |node: usize| -> Vec<(Option<usize>, &Vec<usize>)> {
+        let ins = &bhav.instructions[node];
+        let mut out = vec![(successor(ins.on_true, len), &uses[node].writes_true)];
+        if has_false_branch(ins) {
+            out.push((successor(ins.on_false, len), &uses[node].writes_false));
+        }
+        out
+    };
+    // Backward liveness to a fixed point.
+    let mut live_in = vec![Slots::NONE; len];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for node in (0..len).rev() {
+            let mut live = uses[node].reads.iter().fold(Slots::NONE, |s, &r| s.with(r));
+            for (next, kills) in edges(node) {
+                let Some(next) = next else { continue };
+                for s in 0..locals {
+                    if live_in[next].has(s) && !kills.contains(&s) {
+                        live = live.with(s);
+                    }
+                }
+            }
+            if live != live_in[node] {
+                live_in[node] = live;
+                changed = true;
+            }
+        }
+    }
+    let mut interferes = vec![vec![false; locals]; locals];
+    for node in 0..len {
+        let named: Vec<usize> = uses[node]
+            .touches
+            .iter()
+            .chain(&uses[node].writes_true)
+            .chain(&uses[node].writes_false)
+            .copied()
+            .collect();
+        for (next, _) in edges(node) {
+            let Some(next) = next else { continue };
+            for &d in &named {
+                for v in (0..locals).filter(|&v| v != d && live_in[next].has(v)) {
+                    interferes[d][v] = true;
+                    interferes[v][d] = true;
+                }
+            }
+        }
+    }
+    let movable: Vec<usize> = packable
+        .iter()
+        .copied()
+        .filter(|&s| s < locals && !usage.fixed[s])
+        .collect();
+    // A movable slot may take any word no other slot names: its own, another movable one's,
+    // or a gap below the fixed words (no node reads or writes it, so the tree sees none of it).
+    let mut occupied = vec![false; locals];
+    for u in &uses {
+        for &s in u.touches.iter().chain(&u.reads) {
+            occupied[s] |= !movable.contains(&s);
+        }
+    }
+    let candidates: Vec<usize> = (0..locals).filter(|&c| !occupied[c]).collect();
+    let mut map: Vec<usize> = (0..locals).collect();
+    let mut placed: Vec<usize> = Vec::new();
+    for &s in usage.order.iter().filter(|s| movable.contains(s)) {
+        let to = candidates
+            .iter()
+            .copied()
+            .find(|&c| {
+                placed
+                    .iter()
+                    .all(|&o| map[o] != c || !interferes[s][o])
+            })
+            .unwrap_or(s);
+        map[s] = to;
+        placed.push(s);
+    }
+    if map.iter().enumerate().all(|(i, &m)| i == m) {
+        return Ok(None);
+    }
+    let mut out = renamed(bhav, &map).ok_or("a primitive names a local the packing cannot follow")?;
+    let needed = uses
+        .iter()
+        .flat_map(|u| u.touches.iter().chain(&u.reads))
+        .map(|&s| map[s] + 1)
+        .max()
+        .unwrap_or(0)
+        .max(floor);
+    out.locals = u16::try_from(needed).map_err(|_| "too many locals")?;
+    Ok(Some(out))
+}

@@ -14,10 +14,36 @@ use super::*;
 use crate::v2::lint::{LintFix, TextEdit};
 
 /// A `#[slot(N)]` attribute right before a `let`: the edit dropping it (and the blank after
-/// it), and the 1-based line it is on.
+/// it), the 1-based line it is on, and, when the line is nothing but a bare declaration
+/// (`#[slot(N)] let name: T;`, a word the strict lift keeps only to hold the frame's
+/// layout), the edit dropping the whole line.
 struct Pin {
     edit: TextEdit,
     line: usize,
+    whole: Option<TextEdit>,
+}
+
+/// The edit dropping the line holding `at` when that line is only `#[slot(N)] let name;` or
+/// `#[slot(N)] let name: T;` (no initializer, no comment).
+fn bare_declaration_line(text: &str, at: usize) -> Option<TextEdit> {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+    let line = text[start..end].trim();
+    let rest = line.strip_prefix("#[slot(")?;
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(")]")?;
+    let rest = rest.trim_start().strip_prefix("let ")?.trim_start();
+    let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
+    let decl = rest.strip_suffix(';')?;
+    let (name, ty) = decl.split_once(':').unwrap_or((decl, "i16"));
+    let word = |w: &str| {
+        let w = w.trim();
+        !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    (word(name) && word(ty)).then_some(TextEdit {
+        start,
+        end,
+        replacement: String::new(),
+    })
 }
 
 /// Each `#[slot(N)]` attribute standing right before `let` in `text`.
@@ -55,6 +81,7 @@ fn let_pins(text: &str) -> Vec<Pin> {
                 replacement: String::new(),
             },
             line: tokens[k].span.line,
+            whole: bare_declaration_line(text, start),
         });
     }
     out
@@ -125,20 +152,21 @@ impl Model {
         // Pins left out: a local only its pin used, and every pin of a tree with another new
         // finding. One finding can hide the next, so the lint runs until it reports no more.
         let mut keep: BTreeSet<usize> = BTreeSet::new();
+        // Bare declarations only their pin used: the whole line goes instead.
+        let mut whole: BTreeSet<usize> = BTreeSet::new();
         let mut keep_trees: BTreeSet<u16> = BTreeSet::new();
         for _ in 0..LINT_ROUNDS {
-            let dropped: Vec<&Pin> = pins
+            let dropped: Vec<(usize, &Pin)> = pins
                 .iter()
                 .enumerate()
                 .filter(|(i, p)| {
                     !keep.contains(i) && tree_of(p.edit.start).is_none_or(|t| !keep_trees.contains(&t))
                 })
-                .map(|(_, p)| p)
                 .collect();
             if dropped.is_empty() {
                 break;
             }
-            let fixes: Vec<LintFix> = dropped.iter().map(|p| pin_fix(p)).collect();
+            let fixes: Vec<LintFix> = dropped.iter().map(|&(i, p)| pin_fix(p, whole.contains(&i))).collect();
             let refs: Vec<&LintFix> = fixes.iter().collect();
             let Ok(plan) = crate::v2::lint::apply_fix_plan_raw(&text, &refs) else {
                 return (text, recompiled, checks);
@@ -147,11 +175,24 @@ impl Model {
                 return (text, recompiled, checks);
             };
             let mut moved = false;
-            // Dropping a pin removes no line, so a finding's line is the pinned `let`'s.
+            // Dropping a pin removes no line, so a finding's line is the pinned `let`'s, less
+            // the whole lines dropped above it (a dropped line draws no finding of its own).
+            let gone: Vec<usize> = dropped
+                .iter()
+                .filter(|(j, _)| whole.contains(j))
+                .map(|(_, q)| q.line)
+                .collect();
+            let shifted = |line: usize| line - gone.iter().filter(|&&g| g < line).count();
             for (i, p) in pins.iter().enumerate() {
-                if unused_lines.contains(&p.line) && keep.insert(i) {
-                    moved = true;
+                if !unused_lines.contains(&shifted(p.line)) || whole.contains(&i) || keep.contains(&i) {
+                    continue;
                 }
+                if p.whole.is_some() {
+                    whole.insert(i);
+                } else {
+                    keep.insert(i);
+                }
+                moved = true;
             }
             if !moved {
                 for (tree, &n) in &by_tree {
@@ -173,15 +214,19 @@ impl Model {
             .filter(|(i, p)| {
                 !keep.contains(i) && tree_of(p.edit.start).is_none_or(|t| !keep_trees.contains(&t))
             })
-            .map(|(_, p)| pin_fix(p))
+            .map(|(i, p)| pin_fix(p, whole.contains(&i)))
             .collect();
         self.behavioral_fixes_in(text, (recompiled, checks), cache, fixes, true, true)
     }
 }
 
-fn pin_fix(p: &Pin) -> LintFix {
+fn pin_fix(p: &Pin, whole: bool) -> LintFix {
+    let edit = match (&p.whole, whole) {
+        (Some(line), true) => line.clone(),
+        _ => p.edit.clone(),
+    };
     LintFix {
-        edits: vec![p.edit.clone()],
+        edits: vec![edit],
         imports: Vec::new(),
         applicability: crate::v2::lint::Applicability::MachineApplicable,
     }

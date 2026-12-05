@@ -74,6 +74,7 @@ impl<'a> TreeLowerer<'a> {
             dup_decl: None,
             keep_layout: false,
             pinned_layout: false,
+            packed: false,
             narrow_callees: BTreeSet::new(),
             option_aliases: BTreeSet::new(),
             fit_aliases: BTreeSet::new(),
@@ -188,6 +189,7 @@ impl<'a> TreeLowerer<'a> {
             raw_consts: &self.raw_consts,
             raw_declared: &self.raw_declared,
             has_slots: self.slot_span.is_some(),
+            packed: self.packed,
             pinned_locals: &self.pinned_locals,
             local_origins: &self.local_origins,
             min_locals: self.frame_floor().unwrap_or(0),
@@ -328,6 +330,7 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn set_lifecycle_frame(&mut self, frame: &TreeFrame) {
         self.frame_locals = frame.locals;
         self.pinned_layout = frame.keep_layout;
+        self.packed = frame.packed;
         self.frame_format = frame.format;
         self.frame_args = frame.args.map_or(0, usize::from);
         self.fixed_entry = frame.kind.is_some();

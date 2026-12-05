@@ -115,12 +115,12 @@ use engine::{data_flags, std_glob_fns};
 pub(crate) use entry::{
     lint_v2_anim_loops, lint_v2_ast_only, lint_v2_common_tails, lint_v2_engine_fields,
     lint_v2_iter_anys, lint_v2_late_gated, lint_v2_match_chains, lint_v2_never_loops,
-    lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_quarantine, lint_v2_random_values,
+    lint_v2_no_byte_trials, lint_v2_positional_params, lint_v2_random_values,
     lint_v2_range_loops, lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
 };
 pub use entry::{
-    lint_v2_behavioral_idioms, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_sources,
-    pack_dir_of,
+    lint_v2_behavioral_idioms, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
+    lint_v2_sources, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,

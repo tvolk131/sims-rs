@@ -192,6 +192,19 @@ impl Parser {
                         }
                         header.trailing = bytes;
                     }
+                    "packed" => {
+                        header.packed = match &self.peek().kind {
+                            TokenKind::Ident(v) if v == "true" => true,
+                            TokenKind::Ident(v) if v == "false" => false,
+                            _ => {
+                                return Err(Error::at(
+                                    self.peek().span,
+                                    "expected 'true' or 'false' after 'packed:'",
+                                ));
+                            }
+                        };
+                        self.bump();
+                    }
                     "share_tails" => {
                         header.share_tails = match &self.peek().kind {
                             TokenKind::Ident(v) if v == "true" => true,
