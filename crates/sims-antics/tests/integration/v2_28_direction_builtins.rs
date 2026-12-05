@@ -26,41 +26,62 @@ fn air(src: &str) -> String {
 
 /// An object whose tree 4300 runs `body`.
 fn object(body: &str) -> String {
+    object_with("", body)
+}
+
+/// An object whose tree 4300 runs `body`, with `params` after `&mut self`. A `global[N]`
+/// cell is the world's: the tree declares it (`&mut` around a raw block, which the context
+/// check takes as writing it).
+fn object_with(params: &str, body: &str) -> String {
+    let world = if !body.contains("global[") {
+        ""
+    } else if body.contains("raw {") {
+        ", world: &mut World"
+    } else {
+        ", world: &World"
+    };
     format!(
-        "struct SynthCompass {{\n    heading: i16,\n    lit: bool,\n}}\n\nimpl Default for SynthCompass {{\n    fn default() -> Self {{\n        Self {{\n            heading: 0,\n            lit: false,\n        }}\n    }}\n}}\n\nimpl Object for SynthCompass {{\n    const NAME: &str = \"Synth Compass\";\n    const GUID: u32 = 0x7E28_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthCompass {{\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self) {{\n{body}\n    }}\n}}\n"
+        "struct SynthCompass {{\n    heading: i16,\n    lit: bool,\n}}\n\nimpl Default for SynthCompass {{\n    fn default() -> Self {{\n        Self {{\n            heading: 0,\n            lit: false,\n        }}\n    }}\n}}\n\nimpl Object for SynthCompass {{\n    const NAME: &str = \"Synth Compass\";\n    const GUID: u32 = 0x7E28_0001;\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthCompass {{\n    #[bhav(id = 4300, args = 4, locals = 2)]\n    fn work(&mut self{world}{params}) {{\n{body}\n    }}\n}}\n"
     )
 }
 
 /// Each `(statement, .air)` pair: the statement's whole lowering is the one node.
 #[test]
 fn a_direction_into_a_word_is_the_one_node() {
-    for (stmt, node) in [
+    for (params, stmt, node) in [
         (
+            "",
             "temp[0] = direction_to(stack_obj);",
             "get_direction_to(temp[0]);",
         ),
         (
+            "",
             "temp[1] = direction_from(self, stack_obj);",
             "get_direction_to(temp[1], from: my.id);",
         ),
         (
+            "",
             "local[1] = direction_from(local[0], stack_obj);",
             "get_direction_to(local[1], from: local[0]);",
         ),
         (
+            "",
             "self.heading = direction_to(stack_obj);",
             "get_direction_to(my.attr[0]);",
         ),
         (
+            "",
             "direction_to(&mut temp[4], stack_obj);",
             "get_direction_to(temp[4]);",
         ),
+        // Argument word 2, named as the tree's third positional parameter.
         (
-            "#[param(2)] let mut param_2: i16;\n        direction_from(&mut param_2, temp[6], stack_obj);",
+            ", _: i16, _: i16, mut param_2: i16",
+            "direction_from(&mut param_2, temp[6], stack_obj);",
             "get_direction_to(param[2], from: temp[6]);",
         ),
     ] {
-        let air = air(&object(&format!("        {stmt}")));
+        let air = air(&object_with(params, &format!("        {stmt}")));
         let body: Vec<&str> = air
             .lines()
             .map(str::trim)

@@ -10,9 +10,15 @@ use sims_antics::v2::{format_v2_source, is_v2_formatted};
 use sims_formats::execution::global_link;
 use sims_formats::iff::Iff;
 
-/// A synthetic object: `head` (meta fields), `items` as members, then a Sim tree `t` (id 4200)
-/// with `attrs` added to its `#[bhav(..)]` and `body`.
+/// A synthetic object: `head` (`impl Object` consts), `items` as members, then a Sim tree `t`
+/// (id 4200) with `attrs` added to its `#[bhav(..)]` and `body`; `t` declares the lot when
+/// `body` reads its objects.
 fn obj(head: &str, items: &str, attrs: &str, body: &str) -> String {
+    let lot = if body.contains("lot.") {
+        ", lot: &Lot"
+    } else {
+        ""
+    };
     let is_bool = body.contains("return ");
     let ret = if is_bool { " -> bool" } else { "" };
     let tail = if is_bool
@@ -24,12 +30,20 @@ fn obj(head: &str, items: &str, attrs: &str, body: &str) -> String {
         ""
     };
     format!(
-        r#"object "V2.4 Probe" {{
-    guid: 0x7F40_02E0;
+        r#"#[derive(Default)]
+struct V24Probe {{
+    n: i16,
+}}
+
+impl Object for V24Probe {{
+    const NAME: &str = "V2.4 Probe";
+    const GUID: u32 = 0x7F40_02E0;
     {head}
-    state n: i16;
+}}
+
+impl V24Probe {{
     {items}
-    #[bhav(id = 4200{attrs})] fn t(&mut self, sim: Sim){ret} {{ {body}{tail} }}
+    #[bhav(id = 4200{attrs})] fn t(&mut self, sim: &mut Sim{lot}){ret} {{ {body}{tail} }}
 }}
 "#
     )
@@ -94,21 +108,42 @@ mod self_binding {
         // A tuning parameter, which a const binding may yield.
         expect_err(&obj("", "const self: i16 = 3;", "", ""), NEEDLE);
         // Parameters: a Sim parameter, a helper's, a tree's.
-        let src = r#"object "V2.4 Probe" {
-    guid: 0x7F40_02E0;
-    #[bhav] fn t(&mut self, self: Sim) { }
+        let src = r#"#[derive(Default)]
+struct V24Probe {}
+
+impl Object for V24Probe {
+    const NAME: &str = "V2.4 Probe";
+    const GUID: u32 = 0x7F40_02E0;
+}
+
+impl V24Probe {
+    #[bhav] fn t(&mut self, self: &mut Sim) { }
 }
 "#;
         expect_err(src, NEEDLE);
         let src = r#"fn helper(self: i16) -> i16 { self }
-object "V2.4 Probe" {
-    guid: 0x7F40_02E0;
+#[derive(Default)]
+struct V24Probe {}
+
+impl Object for V24Probe {
+    const NAME: &str = "V2.4 Probe";
+    const GUID: u32 = 0x7F40_02E0;
+}
+
+impl V24Probe {
     #[bhav] fn t(&mut self) { temp[0] = helper(1); }
 }
 "#;
         expect_err(src, NEEDLE);
-        let src = r#"object "V2.4 Probe" {
-    guid: 0x7F40_02E0;
+        let src = r#"#[derive(Default)]
+struct V24Probe {}
+
+impl Object for V24Probe {
+    const NAME: &str = "V2.4 Probe";
+    const GUID: u32 = 0x7F40_02E0;
+}
+
+impl V24Probe {
     #[bhav] fn t(&mut self, self: i16) { }
 }
 "#;
@@ -269,8 +304,13 @@ mod option_alias_observability {
     }
 
     fn object(members: &str) -> String {
+        object_with("", members)
+    }
+
+    /// [`object`] with the lifecycle hooks `hooks` in its `impl Object for` block.
+    fn object_with(hooks: &str, members: &str) -> String {
         format!(
-            "{GLOBALS}\nobject \"V2.4 Probe\" {{\n    guid: 0x7F40_02E0;\n    state n: i16;\n    state m: i16;\n{members}\n}}\n"
+            "{GLOBALS}\n#[derive(Default)]\nstruct V24Probe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Object for V24Probe {{\n    const NAME: &str = \"V2.4 Probe\";\n    const GUID: u32 = 0x7F40_02E0;\n{hooks}\n}}\n\nimpl V24Probe {{\n{members}\n}}\n"
         )
     }
 
@@ -286,9 +326,10 @@ mod option_alias_observability {
     #[test]
     fn a_bottom_frame_keeps_its_only_word() {
         // Create Object writes word 0 of a new object's bottom frame.
-        let c = compile_object(&object(&format!(
-            "    impl Object {{ fn run(&mut self) -> bool {{ {BODY} return true; }} }}"
-        )));
+        let c = compile_object(&object_with(
+            &format!("    fn run(&mut self) -> bool {{ {BODY} return true; }}"),
+            "",
+        ));
         let main = c
             .behaviors
             .values()
@@ -302,11 +343,12 @@ mod option_alias_observability {
         // `observe` reads the frame word `seed` left, which `produce`'s copy overwrites.
         let members = |produce: &str| {
             format!(
-                "    impl Object {{ fn run(&mut self) {{ self.seed(7); self.produce(1); self.observe(1); }} }}\n    #[bhav(id = 4200)] fn produce(&mut self, x: i16) -> bool {{ {produce} return true; }}\n    #[bhav(id = 4201, locals = 1)] fn observe(&mut self, x: i16) {{ temp[7] = local[0]; }}\n    #[bhav(id = 4202, locals = 1)] fn seed(&mut self, x: i16) {{ raw {{ local[0] := param[0]; }} }}"
+                "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) -> bool {{ {produce} return true; }}\n    #[bhav(id = 4201, locals = 1)] fn observe(&mut self, x: i16) {{ temp[7] = local[0]; }}\n    #[bhav(id = 4202, locals = 1)] fn seed(&mut self, x: i16) {{ raw {{ local[0] := param[0]; }} }}"
             )
         };
-        let a = compile_object(&object(&members(BODY)));
-        let b = compile_object(&object(&members(MANUAL)));
+        let run = "    fn run(&mut self) { self.seed(7); self.produce(1); self.observe(1); }";
+        let a = compile_object(&object_with(run, &members(BODY)));
+        let b = compile_object(&object_with(run, &members(MANUAL)));
         assert_eq!(nodes(&a, 4200), nodes(&b, 4200));
         assert_eq!(nodes(&a, 4200).1, 1);
     }
@@ -332,13 +374,21 @@ mod option_alias_observability {
         let src = |body: &str| {
             format!(
                 r#"extern "ProbeGlobals" mod probe {{ #[id(8201)] #[ret(temp = 0)] fn pick(a: i16) -> Option<i16>; }}
-object "V2.4 Probe" {{
-    guid: 0x7F40_02E0;
-    semi_global: "ProbeGlobals";
-    state n: i16;
-    state m: i16;
+#[derive(Default)]
+struct V24Probe {{
+    n: i16,
+    m: i16,
+}}
+
+impl Object for V24Probe {{
+    const NAME: &str = "V2.4 Probe";
+    const GUID: u32 = 0x7F40_02E0;
+    const SEMI_GLOBAL: &str = "ProbeGlobals";
+}}
+
+impl V24Probe {{
     extern mod loose {{ #[id(8201)] fn w(a: i16, b: i16, c: i16, d: i16, e: i16, f: i16, g: i16) -> Result; }}
-    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) -> bool {{ {body} return true; }}
+    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) -> bool {{ {body} return true; }}
 }}
 "#
             )
@@ -367,7 +417,7 @@ mod semi_global {
 
     #[test]
     fn the_link_is_a_glob_chunk() {
-        let src = obj("semi_global: \"Probe Globals_2\";", "", "", "");
+        let src = obj("const SEMI_GLOBAL: &str = \"Probe Globals_2\";", "", "", "");
         let (id, flags, data) = glob(&compile_object(&src)).expect("GLOB chunk");
         assert_eq!((id, flags), (128, IFF_CONVERTED_FLAG));
         assert_eq!(data, b"Probe Globals_2\0");
@@ -380,7 +430,7 @@ mod semi_global {
         // length prefix.
         let long = "A".repeat(47);
         let (_, _, data) = glob(&compile_object(&obj(
-            &format!("semi_global: \"{long}\";"),
+            &format!("const SEMI_GLOBAL: &str = \"{long}\";"),
             "",
             "",
             "",
@@ -395,7 +445,7 @@ mod semi_global {
             format!("{long}A"),
         ] {
             expect_err(
-                &obj(&format!("semi_global: \"{bad}\";"), "", "", ""),
+                &obj(&format!("const SEMI_GLOBAL: &str = \"{bad}\";"), "", "", ""),
                 "semi-global library name",
             );
         }
@@ -411,7 +461,7 @@ mod semi_global {
             "{once}"
         );
         assert!(
-            once.contains("    semi_global: \"ProbeGlobals\";"),
+            once.contains("    const SEMI_GLOBAL: &str = \"ProbeGlobals\";"),
             "{once}"
         );
     }
@@ -437,19 +487,23 @@ mod semi_global {
 
     #[test]
     fn a_library_declaration_proves_its_tree_narrow_for_linked_objects() {
-        let linked = shared("semi_global: \"ProbeGlobals\";", "", "probe::narrow(1)?;");
+        let linked = shared(
+            "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
+            "",
+            "probe::narrow(1)?;",
+        );
         let header = tree_lines(&air(&linked), "t").remove(0);
         assert!(header.contains("narrow_callees: [8201]"), "{header}");
         compile_object(&linked);
         // The engine matches the link ignoring case.
         compile_object(&shared(
-            "semi_global: \"PROBEGLOBALS\";",
+            "const SEMI_GLOBAL: &str = \"PROBEGLOBALS\";",
             "",
             "probe::narrow(1)?;",
         ));
         // A raw inline call too.
         compile_object(&shared(
-            "semi_global: \"ProbeGlobals\";",
+            "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
             "",
             "raw { call 8201(1, 0, 0, 0); }",
         ));
@@ -457,7 +511,7 @@ mod semi_global {
         // or with no library) stays refused.
         expect_err(
             &shared(
-                "semi_global: \"ProbeGlobals\";",
+                "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
                 "extern \"ProbeGlobals\" mod again { #[id(8201)] fn w(a: i16, b: i16, c: i16, d: i16, e: i16) -> Result; }",
                 "probe::narrow(1)?;",
             ),
@@ -465,7 +519,7 @@ mod semi_global {
         );
         expect_err(
             &shared(
-                "semi_global: \"ProbeGlobals\";",
+                "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
                 "extern mod loose { #[id(8201)] fn w(a: i16, b: i16, c: i16, d: i16, e: i16) -> Result; }",
                 "probe::narrow(1)?;",
             ),
@@ -478,7 +532,7 @@ extern mod loose { #[id(8203)] fn n(a: i16) -> Result; }"#;
         let src = format!(
             "{other}\n{}",
             obj(
-                "semi_global: \"ProbeGlobals\";",
+                "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
                 "",
                 ", share_tails",
                 "loose::n(1)?; if self.n > 0 { self.n = 1; return true; } self.n = 1; return true;",
@@ -489,7 +543,7 @@ extern mod loose { #[id(8203)] fn n(a: i16) -> Result; }"#;
         let src = format!(
             "{other}\n{PROBE_LIB}\n{}",
             obj(
-                "semi_global: \"ProbeGlobals\";",
+                "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
                 "",
                 ", share_tails",
                 "probe::narrow(1)?; if self.n > 0 { self.n = 1; return true; } self.n = 1; return true;",
@@ -506,7 +560,11 @@ extern mod loose { #[id(8203)] fn n(a: i16) -> Result; }"#;
             "extern mod 'probe' declares trees of semi-global library \"ProbeGlobals\", but this object links no library",
         );
         expect_err(
-            &shared("semi_global: \"OtherGlobals\";", "", "probe::narrow(1)?;"),
+            &shared(
+                "const SEMI_GLOBAL: &str = \"OtherGlobals\";",
+                "",
+                "probe::narrow(1)?;",
+            ),
             "but this object links \"OtherGlobals\"",
         );
         // Global IDs are the same for every object, so a library block declares none.
@@ -527,14 +585,14 @@ extern mod loose { #[id(8203)] fn n(a: i16) -> Result; }"#;
         // An object's block merges with the file's only when both name the same library.
         expect_err(
             &shared(
-                "semi_global: \"ProbeGlobals\";",
+                "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
                 "extern mod probe { #[id(8201)] fn narrow(a: i16) -> Result; }",
                 "probe::narrow(1)?;",
             ),
             "is declared for",
         );
         compile_object(&shared(
-            "semi_global: \"ProbeGlobals\";",
+            "const SEMI_GLOBAL: &str = \"ProbeGlobals\";",
             "extern \"probeglobals\" mod probe { #[id(8201)] fn narrow(a: i16) -> Result; }",
             "probe::narrow(1)?;",
         ));

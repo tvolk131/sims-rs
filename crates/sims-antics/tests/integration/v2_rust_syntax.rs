@@ -46,6 +46,30 @@ fn expect_err(src: &str, needle: &str) {
     );
 }
 
+/// [`obj`] with the lifecycle hooks `hooks` in its `impl Object for` block.
+fn obj_hooks(hooks: &str, members: &str) -> String {
+    obj(members).replacen(
+        "    const GUID: u32 = 0x7F50_0001;\n}",
+        &format!("    const GUID: u32 = 0x7F50_0001;\n\n{hooks}\n}}"),
+        1,
+    )
+}
+
+/// [`obj`] with one more field `name: ty`, `init` by default.
+fn obj_with_field(name: &str, ty: &str, init: &str, members: &str) -> String {
+    obj(members)
+        .replacen(
+            "    m: i16,\n}",
+            &format!("    m: i16,\n    {name}: {ty},\n}}"),
+            1,
+        )
+        .replacen(
+            "            m: 0,\n",
+            &format!("            m: 0,\n            {name}: {init},\n"),
+            1,
+        )
+}
+
 /// A synthetic object with states `n`, `m` around `members`.
 fn obj(members: &str) -> String {
     format!(
@@ -88,11 +112,13 @@ fn diverging_let_arms_match_the_statement_form() {
     );
     assert_same(
         "let match in a loop",
-        &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            loop {\n                let step = match self.n { 0 => break, 1 => continue, _ => self.n };\n                self.m += step;\n                sleep(1);\n            }\n        }\n    }",
+        &obj_hooks(
+            "    fn run(&mut self) {\n            loop {\n                let step = match self.n { 0 => break, 1 => continue, _ => self.n };\n                self.m += step;\n                sleep(1);\n            }\n        }",
+            "",
         ),
-        &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            loop {\n                let step: i16;\n                match self.n {\n                    0 => { break; }\n                    1 => { continue; }\n                    _ => { step = self.n; }\n                }\n                self.m += step;\n                sleep(1);\n            }\n        }\n    }",
+        &obj_hooks(
+            "    fn run(&mut self) {\n            loop {\n                let step: i16;\n                match self.n {\n                    0 => { break; }\n                    1 => { continue; }\n                    _ => { step = self.n; }\n                }\n                self.m += step;\n                sleep(1);\n            }\n        }",
+            "",
         ),
     );
 }
@@ -103,11 +129,13 @@ fn diverging_branches_in_nested_chains() {
     // short-circuit `||` lowering adds.
     assert_same(
         "break in a nested chain",
-        &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            loop {\n                let x = if self.n == 0 || self.n == 1 { 10 } else if self.n == 2 { break; } else { 20 };\n                self.n = x;\n            }\n            loop { sleep(1); }\n        }\n    }",
+        &obj_hooks(
+            "    fn run(&mut self) {\n            loop {\n                let x = if self.n == 0 || self.n == 1 { 10 } else if self.n == 2 { break; } else { 20 };\n                self.n = x;\n            }\n            loop { sleep(1); }\n        }",
+            "",
         ),
-        &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            loop {\n                let x: i16;\n                if self.n == 0 || self.n == 1 { x = 10; } else if self.n == 2 { break; } else { x = 20; }\n                self.n = x;\n            }\n            loop { sleep(1); }\n        }\n    }",
+        &obj_hooks(
+            "    fn run(&mut self) {\n            loop {\n                let x: i16;\n                if self.n == 0 || self.n == 1 { x = 10; } else if self.n == 2 { break; } else { x = 20; }\n                self.n = x;\n            }\n            loop { sleep(1); }\n        }",
+            "",
         ),
     );
     // A nested chain whose every branch leaves is fine: the outer chain has the value.
@@ -127,19 +155,24 @@ fn diverging_branches_in_nested_chains() {
         "random(temp[0], 2) -> true: @after, false: @after;",
     ] {
         expect_err(
-            &obj(&format!(
-                "    impl Object {{\n        fn run(&mut self) {{\n            let x = if self.n == 0 {{ loop {{ raw {{ {raw} }} }} }} else {{ 20 }};\n            raw {{ @after: }}\n            self.n = x;\n            loop {{ sleep(1); }}\n        }}\n    }}"
-            )),
+            &obj_hooks(
+                &format!(
+                    "    fn run(&mut self) {{\n            let x = if self.n == 0 {{ loop {{ raw {{ {raw} }} }} }} else {{ 20 }};\n            raw {{ @after: }}\n            self.n = x;\n            loop {{ sleep(1); }}\n        }}"
+                ),
+                "",
+            ),
             "may jump out of it",
         );
     }
-    build(&obj(
-        "    impl Object {\n        fn run(&mut self) {\n            let x = if self.n == 0 { loop { raw { continue; } } } else { 20 };\n            self.n = x;\n            loop { sleep(1); }\n        }\n    }",
+    build(&obj_hooks(
+        "    fn run(&mut self) {\n            let x = if self.n == 0 { loop { raw { continue; } } } else { 20 };\n            self.n = x;\n            loop { sleep(1); }\n        }",
+        "",
     ));
     // `const` bindings cannot take `world` either.
     expect_err(
-        &obj(
-            "    impl Object {\n        fn run(&mut self) {\n            const world = 1;\n            self.n = world;\n            loop { sleep(1); }\n        }\n    }",
+        &obj_hooks(
+            "    fn run(&mut self) {\n            const world = 1;\n            self.n = world;\n            loop { sleep(1); }\n        }",
+            "",
         ),
         "cannot be used as a const binding",
     );
@@ -147,12 +180,18 @@ fn diverging_branches_in_nested_chains() {
     for name in ["animate", "loop"] {
         assert_same(
             "keyword-named value",
-            &obj(&format!(
-                "    impl Object {{\n        fn run(&mut self) {{\n            let {name} = self.n;\n            let x = if self.n == 0 {{ {name} }} else {{ 1 }};\n            self.m = x;\n            loop {{ sleep(1); }}\n        }}\n    }}"
-            )),
-            &obj(&format!(
-                "    impl Object {{\n        fn run(&mut self) {{\n            let {name} = self.n;\n            let x: i16;\n            if self.n == 0 {{ x = {name}; }} else {{ x = 1; }}\n            self.m = x;\n            loop {{ sleep(1); }}\n        }}\n    }}"
-            )),
+            &obj_hooks(
+                &format!(
+                    "    fn run(&mut self) {{\n            let {name} = self.n;\n            let x = if self.n == 0 {{ {name} }} else {{ 1 }};\n            self.m = x;\n            loop {{ sleep(1); }}\n        }}"
+                ),
+                "",
+            ),
+            &obj_hooks(
+                &format!(
+                    "    fn run(&mut self) {{\n            let {name} = self.n;\n            let x: i16;\n            if self.n == 0 {{ x = {name}; }} else {{ x = 1; }}\n            self.m = x;\n            loop {{ sleep(1); }}\n        }}"
+                ),
+                "",
+            ),
         );
     }
 }
@@ -169,9 +208,10 @@ fn tail_expressions_are_returns() {
         ),
     );
     let pick = |body: &str| {
-        obj(&format!(
-            "    fn pick(&self, a: i16) -> i16 {{\n        {body}\n    }}\n    impl Object {{\n        fn run(&mut self) {{\n            self.n = self.pick(self.m);\n            loop {{ sleep(1); }}\n        }}\n    }}"
-        ))
+        obj_hooks(
+            "    fn run(&mut self) {\n            self.n = self.pick(self.m);\n            loop { sleep(1); }\n        }",
+            &format!("    fn pick(&self, a: i16) -> i16 {{\n        {body}\n    }}"),
+        )
     };
     assert_same(
         "match tail",
@@ -182,10 +222,10 @@ fn tail_expressions_are_returns() {
     assert_same(
         "statement arm",
         &obj(
-            "    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        return true;\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        match self.n {\n            0 => {\n                return false;\n            }\n            _ => sleep(1);\n        }\n        return true;\n    }",
+            "    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        return true;\n    }\n\n    fn can_interaction_use(&self, sim: &mut Sim) -> bool {\n        match self.n {\n            0 => {\n                return false;\n            }\n            _ => sleep(1);\n        }\n        return true;\n    }",
         ),
         &obj(
-            "    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        return true;\n    }\n\n    fn can_interaction_use(&self, sim: &Sim) -> bool {\n        match self.n {\n            0 => {\n                return false;\n            }\n            _ => {\n                sleep(1);\n            }\n        }\n        return true;\n    }",
+            "    #[interaction(\"Use\", guard = Self::can_interaction_use)]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        return true;\n    }\n\n    fn can_interaction_use(&self, sim: &mut Sim) -> bool {\n        match self.n {\n            0 => {\n                return false;\n            }\n            _ => {\n                sleep(1);\n            }\n        }\n        return true;\n    }",
         ),
     );
     // A tail after a `let x = if ..` binding is the value too.
@@ -195,7 +235,10 @@ fn tail_expressions_are_returns() {
         &pick("let k = if self.n > 0 { 10 } else { 20 };\n        return k + a;"),
     );
     expect_err(
-        &obj("    impl Object { fn run(&mut self) { self.n = 1; self.m loop { sleep(1); } } }"),
+        &obj_hooks(
+            "    fn run(&mut self) { self.n = 1; self.m loop { sleep(1); } }",
+            "",
+        ),
         "expected ';'",
     );
 }
@@ -205,10 +248,10 @@ fn typed_engine_fields_read_the_raw_cells() {
     assert_same(
         "world/object/person fields",
         &obj(
-            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.n = world.hour + world.minute;\n        if self.broken == 0 {\n            self.m = sim.job_level;\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, world: &World) {\n        self.n = world.hour + world.minute;\n        if self.broken == 0 {\n            self.m = sim.job_level;\n        }\n    }",
         ),
         &obj(
-            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        self.n = global[0] + global[5];\n        if self.data[15] == 0 {\n            self.m = sim.person[57];\n        }\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, world: &World) {\n        self.n = global[0] + global[5];\n        if self.data[15] == 0 {\n            self.m = sim.person[57];\n        }\n    }",
         ),
     );
 }
@@ -266,9 +309,12 @@ fn guid_consts_resolve_like_literals() {
 #[test]
 fn bcon_paths_read_like_fields() {
     let src = |sep: &str| {
-        obj(&format!(
-            "    #[bcon(id = 4097, label = \"Prices\")]\n    mod Prices {{\n        const snack: i16 = 10;\n        const meal: i16 = 25;\n    }}\n    impl Object {{\n        fn run(&mut self) {{\n            self.n = Prices{sep}snack + Prices{sep}meal;\n            if self.n > Prices{sep}meal {{\n                self.m += prices{sep}snack;\n            }}\n            sleep(Prices{sep}snack);\n            loop {{ sleep(1); }}\n        }}\n    }}"
-        ))
+        obj_hooks(
+            &format!(
+                "    fn run(&mut self) {{\n            self.n = Prices{sep}snack + Prices{sep}meal;\n            if self.n > Prices{sep}meal {{\n                self.m += prices{sep}snack;\n            }}\n            sleep(Prices{sep}snack);\n            loop {{ sleep(1); }}\n        }}"
+            ),
+            "    #[bcon(id = 4097, label = \"Prices\")]\n    mod Prices {\n        const snack: i16 = 10;\n        const meal: i16 = 25;\n    }",
+        )
     };
     assert_same("Prices::snack", &src("::"), &src("."));
 }
@@ -277,7 +323,7 @@ fn bcon_paths_read_like_fields() {
 fn fwav_sounds_match_preset_ids() {
     let src = |a: &str, b: &str| {
         obj(&format!(
-            "    const ping: Sound = {a};\n    const pong: Sound = {b};\n    interaction \"Use\" {{\n        run(&mut self, sim) {{\n            play_sound(ping);\n            play_sound(pong);\n        }}\n    }}"
+            "    const ping: Sound = {a};\n    const pong: Sound = {b};\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {{\n        play_sound(ping);\n        play_sound(pong);\n    }}"
         ))
     };
     assert_same(
@@ -293,9 +339,14 @@ fn fwav_sounds_match_preset_ids() {
 #[test]
 fn const_params_specialize_and_require_constants() {
     let src = |param: &str, calls: &str| {
-        obj(&format!(
-            "    fn pick(&mut self, {param}: i16) {{\n        self.n = if k == 1 {{ 10 }} else {{ 20 }};\n    }}\n    impl Object {{\n        fn run(&mut self) {{\n            {calls}\n            loop {{ sleep(1); }}\n        }}\n    }}"
-        ))
+        obj_hooks(
+            &format!(
+                "    fn run(&mut self) {{\n            {calls}\n            loop {{ sleep(1); }}\n        }}"
+            ),
+            &format!(
+                "    fn pick(&mut self, {param}: i16) {{\n        self.n = if k == 1 {{ 10 }} else {{ 20 }};\n    }}"
+            ),
+        )
     };
     assert_same(
         "const param",
@@ -307,15 +358,17 @@ fn const_params_specialize_and_require_constants() {
         "needs a compile-time constant argument",
     );
     expect_err(
-        &obj(
-            "    fn bad(const k: i16) { k = 2; }\n    impl Object { fn run(&mut self) { bad(1); loop { sleep(1); } } }",
+        &obj_hooks(
+            "    fn run(&mut self) { bad(1); loop { sleep(1); } }",
+            "    fn bad(const k: i16) { k = 2; }",
         ),
         "cannot be assigned or borrowed",
     );
     // A tunable `param` is a run-time BCON read, not a constant.
     expect_err(
-        &obj(
-            "    const k_tuning: i16 = 1;\n    fn pick(&mut self, const k: i16) {\n        self.n = if k == 1 { 10 } else { 20 };\n    }\n    impl Object { fn run(&mut self) { self.pick(k_tuning); loop { sleep(1); } } }",
+        &obj_hooks(
+            "    fn run(&mut self) { self.pick(k_tuning); loop { sleep(1); } }",
+            "    const k_tuning: i16 = 1;\n    fn pick(&mut self, const k: i16) {\n        self.n = if k == 1 { 10 } else { 20 };\n    }",
         ),
         "needs a compile-time constant argument",
     );
@@ -323,11 +376,13 @@ fn const_params_specialize_and_require_constants() {
 
 #[test]
 fn temp_range_loops_count_in_the_temp() {
-    let (air, _, _) = build(&obj(
-        "    impl Object {\n        fn run(&mut self) {\n            #[temp(0)]\n            for i in 0..18 {\n                self.n += i;\n            }\n            #[temp(1)]\n            for j in (0..self.n).rev() {\n                if j == 3 {\n                    continue;\n                }\n                self.m -= j;\n            }\n            loop { sleep(1); }\n        }\n    }",
+    let (air, _, _) = build(&obj_hooks(
+        "    fn run(&mut self) {\n            #[temp(0)]\n            for i in 0..18 {\n                self.n += i;\n            }\n            #[temp(1)]\n            for j in (0..self.n).rev() {\n                if j == 3 {\n                    continue;\n                }\n                self.m -= j;\n            }\n            loop { sleep(1); }\n        }",
+        "",
     ));
-    let (plain, _, _) = build(&obj(
-        "    impl Object {\n        fn run(&mut self) {\n            for i in 0..18 {\n                self.n += i;\n            }\n            for j in (0..self.n).rev() {\n                if j == 3 {\n                    continue;\n                }\n                self.m -= j;\n            }\n            loop { sleep(1); }\n        }\n    }",
+    let (plain, _, _) = build(&obj_hooks(
+        "    fn run(&mut self) {\n            for i in 0..18 {\n                self.n += i;\n            }\n            for j in (0..self.n).rev() {\n                if j == 3 {\n                    continue;\n                }\n                self.m -= j;\n            }\n            loop { sleep(1); }\n        }",
+        "",
     ));
     // The same nodes, with the counters in temps instead of frame locals (a step is spelled
     // `scope(8, N)`, the same operand as `temp[N]`); the literal range counts bottom-tested.
@@ -341,20 +396,23 @@ fn temp_range_loops_count_in_the_temp() {
         .replace("if !temp[0] inc_lt", "if !scope(8, 0) inc_lt");
     assert_eq!(air, renamed);
     expect_err(
-        &obj(
-            "    impl Object { fn run(&mut self) { #[temp(0)] for i in 0..3 { temp[0] = 4; } loop { sleep(1); } } }",
+        &obj_hooks(
+            "    fn run(&mut self) { #[temp(0)] for i in 0..3 { temp[0] = 4; } loop { sleep(1); } }",
+            "",
         ),
         "writes its counter 'temp[0]'",
     );
     expect_err(
-        &obj(
-            "    impl Object { fn run(&mut self) { #[temp(0)] for i in 0..3 { #[temp(0)] for k in 0..2 { self.n += k; } } loop { sleep(1); } } }",
+        &obj_hooks(
+            "    fn run(&mut self) { #[temp(0)] for i in 0..3 { #[temp(0)] for k in 0..2 { self.n += k; } } loop { sleep(1); } }",
+            "",
         ),
         "writes its counter 'temp[0]'",
     );
     expect_err(
-        &obj(
-            "    impl Object { fn run(&mut self) { #[temp(0)] for o in lot.sims() { } loop { sleep(1); } } }",
+        &obj_hooks(
+            "    fn run(&mut self) { #[temp(0)] for o in lot.sims() { } loop { sleep(1); } }",
+            "",
         ),
         "applies to range loops",
     );
@@ -368,9 +426,12 @@ fn temp_range_loops_count_in_the_temp() {
         "raw { scope(8, 0) := 0; }",
         "if false { continue; } if i == 32767 { break; } temp[0] += 1;",
     ] {
-        let src = obj(&format!(
-            "    impl Object {{ fn run(&mut self) {{ #[temp(0)] for i in 0..=32767 {{ {body} }} loop {{ sleep(1); }} }} }}"
-        ));
+        let src = obj_hooks(
+            &format!(
+                "    fn run(&mut self) {{ #[temp(0)] for i in 0..=32767 {{ {body} }} loop {{ sleep(1); }} }}"
+            ),
+            "",
+        );
         let cfg = PackResolverConfig::default();
         let err = v2::expand_v2_source_to_objects("case.antics", &src, &cfg)
             .err()
@@ -451,9 +512,12 @@ fn functional_kind_names_follow_the_engine_table() {
         ("pick_up", "eating_surface"),
     ] {
         expect_err(
-            &obj(&format!(
-                "    impl Object {{ fn run(&mut self) {{ let Some(_o) = find_best_object({old}) else {{ return; }}; loop {{ sleep(1); }} }} }}"
-            )),
+            &obj_hooks(
+                &format!(
+                    "    fn run(&mut self, lot: &Lot) {{ let Some(_o) = find_best_object({old}) else {{ return; }}; loop {{ sleep(1); }} }}"
+                ),
+                "",
+            ),
             &format!(
                 "unknown functional kind '{old}': the function this name used to give is '{new}'"
             ),
@@ -461,8 +525,9 @@ fn functional_kind_names_follow_the_engine_table() {
     }
     // v2 refuses a search the engine never answers.
     expect_err(
-        &obj(
-            "    impl Object { fn run(&mut self) { let Some(_o) = find_best_object(stand) else { return; }; loop { sleep(1); } } }",
+        &obj_hooks(
+            "    fn run(&mut self, lot: &Lot) { let Some(_o) = find_best_object(stand) else { return; }; loop { sleep(1); } }",
+            "",
         ),
         "find_best_object(stand) always fails",
     );
@@ -493,8 +558,9 @@ impl GardenBed {
         air.contains("my.data[64] := 7;"),
         "score word 64 missing:\n{air}"
     );
-    let finder = obj(
-        "    impl Object { fn run(&mut self) { let Some(_o) = find_best_object(gardening) else { return; }; loop { sleep(1); } } }",
+    let finder = obj_hooks(
+        "    fn run(&mut self, lot: &Lot) { let Some(_o) = find_best_object(gardening) else { return; }; loop { sleep(1); } }",
+        "",
     );
     let (air, _, _) = build(&finder);
     assert!(air.contains("find_best_object(gardening"), "{air}");
@@ -611,7 +677,7 @@ fn me_reads_like_the_sim_handle_in_inherit_trees() {
         me.motive.mood = me.priority;
         temp[0] = me.id;
         temp[1] = me.personality.nice;
-        me.play_sound(ding);
+        me.play_sound(DING);
         me.refresh(2);"));
     for want in [
         "if my.person[57] == 0 {",
@@ -673,9 +739,12 @@ fn budget_methods_are_bool_expressions() {
 #[test]
 fn bare_exit_match_arms_are_statements() {
     let looped = |arms: &str| {
-        obj(&format!(
-            "    impl Object {{\n        fn run(&mut self) {{\n            loop {{\n                match self.n {{\n    {arms}\n                }}\n                sleep(1);\n            }}\n            loop {{ sleep(1); }}\n        }}\n    }}"
-        ))
+        obj_hooks(
+            &format!(
+                "    fn run(&mut self) {{\n            loop {{\n                match self.n {{\n    {arms}\n                }}\n                sleep(1);\n            }}\n            loop {{ sleep(1); }}\n        }}"
+            ),
+            "",
+        )
     };
     assert_same(
         "break / continue arms",
@@ -688,7 +757,7 @@ fn bare_exit_match_arms_are_statements() {
     );
     let returns = |arms: &str| {
         obj(&format!(
-            "    interaction \"Use\" {{\n        run(&mut self, sim) {{\n            match self.n {{\n{arms}\n            }}\n            self.m = 1;\n        }}\n    }}"
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {{\n        match self.n {{\n{arms}\n        }}\n        self.m = 1;\n    }}"
         ))
     };
     assert_same(
@@ -742,7 +811,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
         |air: &str| air.contains("let __self_obj = stack_obj;") || air.contains("] := stack_obj;");
     // `n` is pinned below the save, so dropping the save moves no named local.
     let pinned = r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         #[slot(0)] let n: i16;
         random(&mut n, 4)?;
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
@@ -768,7 +837,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     }
     // `n` declared after the save would move down a word.
     let moving = r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
@@ -782,8 +851,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     // `.air` keeps `param[0]` around an `idle` in the word after the named locals, which
     // dropping the save would move.
     let scratch = r#"    #[bhav(args = 1)]
-    fn a(&mut self, sim: &mut Sim) -> bool {
-        #[param(0)] let word: i16;
+    fn a(&mut self, sim: &mut Sim, lot: &Lot, word: i16) -> bool {
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
@@ -923,7 +991,7 @@ impl LoopProbe {{
     assert!(air.contains("+= 1"), "{air}");
     // The untyped search takes `category4` (function 15), as raw `.air` does.
     let air = build(&obj(
-        "    #[bhav]\n    fn a(&mut self, sim: &mut Sim) {\n        let Some(_o) = find_best_object(category4) else {\n            return;\n        };\n    }",
+        "    #[bhav]\n    fn a(&mut self, sim: &mut Sim, lot: &Lot) {\n        let Some(_o) = find_best_object(category4) else {\n            return;\n        };\n    }",
     ))
     .0;
     assert!(air.contains("find_best_object(category4)"), "{air}");
@@ -996,7 +1064,7 @@ fn review_round_2_regressions() {
         rest[..rest.find("\n}\n").expect("tree end")].to_owned()
     };
     let air = build(&obj(r#"    #[bhav]
-    fn a(&mut self, sim: &mut Sim) -> bool {
+    fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         raw { if !find_best_object(15) { return false; } }
         if !stack_obj.run_functional(4, 7) {
             return false;
@@ -1006,7 +1074,7 @@ fn review_round_2_regressions() {
     }
 
     #[bhav]
-    fn b(&mut self, sim: &mut Sim, other: ObjectId) -> bool {
+    fn b(&mut self, sim: &mut Sim, lot: &Lot, other: ObjectId) -> bool {
         raw { if !find_best_object(15) { return false; } }
         if !stack_obj.run_functional(4, other.data[3]) {
             return false;
@@ -1016,7 +1084,7 @@ fn review_round_2_regressions() {
     }
 
     #[bhav]
-    fn c(&mut self, sim: &mut Sim) -> bool {
+    fn c(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         raw { if !find_best_object(15) { return false; } }
         if !stack_obj.run_functional(4, SetToNext::guid(0x7F40_0A53).step(&mut stack_obj)) {
             return false;
@@ -1147,13 +1215,13 @@ fn remove_object_names_me_or_the_stack_object() {
     assert_same(
         "call and method forms",
         &obj(
-            "    #[bhav]\n    fn a(&mut self) -> bool {\n        remove_object(stack_obj, 1);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, 6)\n    }",
+            "    #[bhav]\n    fn a(&mut self, lot: &mut Lot) -> bool {\n        remove_object(stack_obj, 1);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, 6)\n    }",
         ),
         &obj(
-            "    #[bhav]\n    fn a(&mut self) -> bool {\n        stack_obj.remove(1);\n        if !me.remove() {\n            return false;\n        }\n        stack_obj.remove(6)\n    }",
+            "    #[bhav]\n    fn a(&mut self, lot: &mut Lot) -> bool {\n        stack_obj.remove(1);\n        if !me.remove() {\n            return false;\n        }\n        stack_obj.remove(6)\n    }",
         ),
     );
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        remove_object(stack_obj, 1);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, 6)\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self, lot: &mut Lot) -> bool {\n        remove_object(stack_obj, 1);\n        if !remove_object(me) {\n            return false;\n        }\n        remove_object(stack_obj, 6)\n    }"))
     .0;
     let body = tree_body(&air, "a");
     assert!(
@@ -1170,45 +1238,45 @@ fn remove_object_names_me_or_the_stack_object() {
     assert_same(
         "self.remove() is destroy_self()",
         &obj(
-            "    #[bhav]\n    fn a(&mut self) {\n        self.remove(1);\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        remove_object(self);\n    }",
+            "    #[bhav]\n    fn a(&mut self, lot: &mut Lot) {\n        self.remove(1);\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        remove_object(self);\n    }",
         ),
         &obj(
-            "    #[bhav]\n    fn a(&mut self) {\n        destroy_self(1);\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        destroy_self();\n    }",
+            "    #[bhav]\n    fn a(&mut self, lot: &mut Lot) {\n        destroy_self(1);\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        destroy_self();\n    }",
         ),
     );
     // A loop's stack-object binding is the stack object.
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) {\n        while SetToNext::person().step() {\n            remove_object(stack_obj);\n        }\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self, lot: &mut Lot) {\n        while SetToNext::person().step() {\n            remove_object(stack_obj);\n        }\n    }"))
     .0;
     assert!(air.contains("remove_object(stack_obj);"), "{air}");
 
     expect_err(
-        &obj("    #[bhav] fn a(&mut self, o: ObjectId) { remove_object(o); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &mut Lot, o: ObjectId) { remove_object(o); }"),
         "select another object first ('stack_obj = x;') and remove 'stack_obj'",
     );
     expect_err(
-        &obj("    #[bhav()] fn a(me: &mut Actor) { self.remove(); }"),
+        &obj("    #[bhav()] fn a(me: &mut Actor, lot: &mut Lot) { self.remove(); }"),
         "'context = inherit' tree runs on whichever object calls it",
     );
     expect_err(
         &obj(
-            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        SetToNext::all().step();\n        remove_object(self);\n    }",
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        SetToNext::all().step();\n        remove_object(self);\n    }",
         ),
         "this Sim tree moves 'stack_obj', so 'self' is no longer the stack object",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { remove_object(flags: 1); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &mut Lot) { remove_object(flags: 1); }"),
         "named call argument 'flags: ...' is not supported",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { remove_object(stack_obj, 1, 2); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &mut Lot) { remove_object(stack_obj, 1, 2); }"),
         "remove_object() takes at most 1 flags argument",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { stack_obj.remove(256); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &mut Lot) { stack_obj.remove(256); }"),
         "remove flags 256 out of range 0..=255",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { remove_object(stack_obj, now: true); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &mut Lot) { remove_object(stack_obj, now: true); }"),
         "named call argument 'now: ...' is not supported",
     );
 }
@@ -1218,7 +1286,7 @@ fn remove_object_names_me_or_the_stack_object() {
 /// its cursor through later builtins, as for `set_to_next`.
 #[test]
 fn find_best_object_is_a_condition() {
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        if find_best_object(cook) {\n            stack_obj.attr[0] = 1;\n            return true;\n        }\n        if !find_best_object(cook, 4) {\n            return false;\n        }\n        stack_obj.attr[1] = 2;\n        true\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self, lot: &Lot) -> bool {\n        if find_best_object(cook) {\n            stack_obj.attr[0] = 1;\n            return true;\n        }\n        if !find_best_object(cook, 4) {\n            return false;\n        }\n        stack_obj.attr[1] = 2;\n        true\n    }"))
     .0;
     let body = tree_body(&air, "a");
     assert!(
@@ -1231,7 +1299,7 @@ fn find_best_object_is_a_condition() {
     );
     assert!(!body.contains("let "), "no local:\n{body}");
     // In a Sim tree `self` stays the object the tree started on after the search.
-    let air = build(&obj("    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        if find_best_object(cook) {\n            stack_obj.attr[0] = 1;\n            self.n = 2;\n        }\n    }"))
+    let air = build(&obj("    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &Lot) {\n        if find_best_object(cook) {\n            stack_obj.attr[0] = 1;\n            self.n = 2;\n        }\n    }"))
     .0;
     let body = tree_body(&air, "Use");
     assert!(body.contains("let __self_obj = stack_obj;"), "{body}");
@@ -1241,12 +1309,12 @@ fn find_best_object_is_a_condition() {
     );
     // `let Some(x) = find_best_object(..)` still puts the cursor back itself, so it does not
     // make `stack_obj` the tree's own cursor: no `__pre_stack_obj` save around a later move.
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self, o: ObjectId) -> bool {\n        let Some(x) = find_best_object(cook) else { return false; };\n        self.n = o.attr[0];\n        true\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self, lot: &Lot, o: ObjectId) -> bool {\n        let Some(x) = find_best_object(cook) else { return false; };\n        self.n = o.attr[0];\n        true\n    }"))
     .0;
     assert!(!air.contains("__pre_stack_obj"), "{air}");
     expect_err(
         &obj(
-            "    #[bhav] fn a(&mut self) -> bool { if find_best_object::<Self>(cook) { return true; } false }",
+            "    #[bhav] fn a(&mut self, lot: &Lot) -> bool { if find_best_object::<Self>(cook) { return true; } false }",
         ),
         "find_best_object::<T>() binds the object it checks against T",
     );
@@ -1257,7 +1325,7 @@ fn find_best_object_is_a_condition() {
 /// keeps no entry save for it.
 #[test]
 fn set_to_next_steps_a_named_cell() {
-    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self) -> bool {\n        #[param(1)] let part: ObjectId;\n        let anchor = stack_obj;\n        let c: ObjectId = 0;\n        if !SetToNext::beside(anchor).step(&mut c) {\n            return false;\n        }\n        if SetToNext::part().step(&mut part) {\n            temp[0] = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n        if SetToNext::person().guid(0x1234).step() {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
+    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self, lot: &Lot, _: ObjectId, mut part: ObjectId) -> bool {\n        let anchor = stack_obj;\n        let c: ObjectId = 0;\n        if !SetToNext::beside(anchor).step(&mut c) {\n            return false;\n        }\n        if SetToNext::part().step(&mut part) {\n            temp[0] = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n        if SetToNext::person().guid(0x1234).step() {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
     .0;
     let body = tree_body(&air, "a");
     for want in [
@@ -1272,7 +1340,7 @@ fn set_to_next_steps_a_named_cell() {
     // A Sim tree stepping a local keeps no `__self_obj`; stepping `stack_obj` does.
     let sim = |dest: &str| {
         build(&obj(&format!(
-            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {{\n        let c: ObjectId = 0;\n        while SetToNext::person().step(&mut {dest}) {{\n            self.n += 1;\n        }}\n    }}"
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &Lot) {{\n        let c: ObjectId = 0;\n        while SetToNext::person().step(&mut {dest}) {{\n            self.n += 1;\n        }}\n    }}"
         )))
         .0
     };
@@ -1285,21 +1353,25 @@ fn set_to_next_steps_a_named_cell() {
     assert!(sim("stack_obj").contains("let __self_obj = stack_obj;"));
 
     expect_err(
-        &obj("    #[bhav] fn a(&mut self, x: i16) { SetToNext::person().step(&mut x); }"),
+        &obj(
+            "    #[bhav] fn a(&mut self, lot: &Lot, x: i16) { SetToNext::person().step(&mut x); }",
+        ),
         "parameter 'x' is immutable; declare it 'mut x' to step its word",
     );
     expect_err(
         &obj(
-            "    #[bhav] fn a(&mut self) -> bool { let Some(o) = CreateObject::typed::<Self>().spawn() else { return false; }; SetToNext::person().step(&mut o) }",
+            "    #[bhav] fn a(&mut self, lot: &mut Lot) -> bool { let Some(o) = CreateObject::typed::<Self>().spawn() else { return false; }; SetToNext::person().step(&mut o) }",
         ),
         "is a typed object handle",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { let b = true; SetToNext::person().step(&mut b); }"),
+        &obj(
+            "    #[bhav] fn a(&mut self, lot: &Lot) { let b = true; SetToNext::person().step(&mut b); }",
+        ),
         "needs an i16 or ObjectId local",
     );
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { SetToNext::person().step(&mut self.n); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &Lot) { SetToNext::person().step(&mut self.n); }"),
         "SetToNext::step(&mut ...) steps 'stack_obj', a local, 'param[N]', or 'temp[N]'",
     );
 }
@@ -1309,7 +1381,7 @@ fn set_to_next_steps_a_named_cell() {
 /// (`job_field(F)`) read the engine cells in place: on the stack object, with no local.
 #[test]
 fn definition_fields_and_job_fields_read_in_place() {
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) -> bool {\n        if stack_obj.object_type == 2 {\n            return true;\n        }\n        while stack_obj.sub_index != 257 {\n            SetToNext::part().step();\n        }\n        temp[0] = 3;\n        temp[1] = 2;\n        if job_field(3) < me.person[10] {\n            return false;\n        }\n        self.n = job_field(1);\n        stack_obj.has_function[26]\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self, lot: &Lot) -> bool {\n        if stack_obj.object_type == 2 {\n            return true;\n        }\n        while stack_obj.sub_index != 257 {\n            SetToNext::part().step();\n        }\n        temp[0] = 3;\n        temp[1] = 2;\n        if job_field(3) < me.person[10] {\n            return false;\n        }\n        self.n = job_field(1);\n        stack_obj.has_function[26]\n    }"))
     .0;
     let body = tree_body(&air, "a");
     for want in [
@@ -1334,8 +1406,11 @@ fn definition_fields_and_job_fields_read_in_place() {
         "{air}"
     );
     // A state of the same name wins.
-    let air = build(&obj(
-        "    state sub_index: i16;\n    #[bhav] fn a(&mut self) { self.n = self.sub_index; }",
+    let air = build(&obj_with_field(
+        "sub_index",
+        "i16",
+        "0",
+        "    #[bhav] fn a(&mut self) { self.n = self.sub_index; }",
     ))
     .0;
     assert!(!tree_body(&air, "a").contains("scope(21"), "{air}");
@@ -1402,19 +1477,31 @@ fn a_constant_global_index_other_than_34_reads_no_global_34() {
     let src = |slot: i16| {
         format!(
             r#"const SLOT = {slot};
-object "Global Probe" {{
-    guid: 0x7F50_0003;
-    state n: i16;
+
+#[derive(Default)]
+struct GlobalProbe {{
+    n: i16,
+}}
+
+impl Object for GlobalProbe {{
+    const NAME: &str = "Global Probe";
+    const GUID: u32 = 0x7F50_0003;
+}}
+
+impl GlobalProbe {{
     #[bhav]
-    fn a(&mut self, sim: Sim) {{
+    fn a(&mut self, sim: &mut Sim, lot: &Lot, world: &mut World) {{
         let n: i16;
         raw {{ temp[2] := global[SLOT]; }}
         SetToNext::all().step(&mut stack_obj);
         random(&mut n, Limits.draw)?;
         temp[3] = n;
     }}
+
     #[bcon(id = 4097, label = "Limits")]
-    mod Limits {{ const draw: i16 = 6; }}
+    mod Limits {{
+        const draw: i16 = 6;
+    }}
 }}
 "#
         )
@@ -1426,12 +1513,12 @@ object "Global Probe" {{
 #[test]
 fn pr_i3_review_round_1_regressions() {
     // A helper named `find_best_object` is called, not the search.
-    let air = build(&obj("    fn find_best_object(x: i16) -> bool {\n        x > 5\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim) {\n        let cook = 0;\n        if find_best_object(cook) {\n            self.remove(1);\n        }\n    }"))
+    let air = build(&obj("    fn find_best_object(x: i16) -> bool {\n        x > 5\n    }\n\n    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &mut Lot) {\n        let cook = 0;\n        if find_best_object(cook) {\n            self.remove(1);\n        }\n    }"))
     .0;
     assert!(!air.contains("find_best_object("), "{air}");
     // `set_to_next(dest: c)` writes a helper's by-value parameter, so the call copies it.
     let air = build(&obj(
-        "    fn advance(c: i16) { SetToNext::person().step(&mut c); }\n    #[bhav]\n    fn a(&mut self) {\n        let c: i16 = 0;\n        advance(c);\n        self.n = c;\n    }",
+        "    fn advance(c: i16) { SetToNext::person().step(&mut c); }\n    #[bhav]\n    fn a(&mut self, lot: &Lot) {\n        let c: i16 = 0;\n        advance(c);\n        self.n = c;\n    }",
     ))
     .0;
     let body = tree_body(&air, "a");
@@ -1440,7 +1527,7 @@ fn pr_i3_review_round_1_regressions() {
         "{body}"
     );
     // A definition cell is read before the store selects another object.
-    let air = build(&obj("    state f: bool;\n    #[bhav]\n    fn a(&mut self, o: Self) {\n        o.n = stack_obj.object_type;\n        o.f = stack_obj.has_function[1];\n    }"))
+    let air = build(&obj_with_field("f", "bool", "false", "    #[bhav]\n    fn a(&mut self, o: Self) {\n        o.n = stack_obj.object_type;\n        o.f = stack_obj.has_function[1];\n    }"))
     .0;
     let body = tree_body(&air, "a");
     for want in [
@@ -1450,7 +1537,7 @@ fn pr_i3_review_round_1_regressions() {
         assert!(body.contains(want), "{want}:\n{body}");
     }
     // A search in a functional's arguments leaves its find selected after the call.
-    let air = build(&obj("    #[bhav]\n    fn a(&mut self) {\n        stack_obj.run_functional(4, find_best_object(cook));\n        self.n = stack_obj.attr[0];\n    }"))
+    let air = build(&obj("    #[bhav]\n    fn a(&mut self, lot: &Lot) {\n        stack_obj.run_functional(4, find_best_object(cook));\n        self.n = stack_obj.attr[0];\n    }"))
     .0;
     let body = tree_body(&air, "a");
     assert!(
@@ -1459,7 +1546,7 @@ fn pr_i3_review_round_1_regressions() {
     );
     // A Sim has 8 temps.
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { SetToNext::all().step(&mut temp[8]); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &Lot) { SetToNext::all().step(&mut temp[8]); }"),
         "there are 8 temps",
     );
 }
@@ -1484,7 +1571,7 @@ fn pr_i3_review_round_2_regressions() {
     );
     // The found cursor a functional's argument left is restored even at the exit.
     let b = body(
-        "    #[bhav] fn a(&mut self) { stack_obj.run_functional(4, find_best_object(cook)); }",
+        "    #[bhav] fn a(&mut self, lot: &Lot) { stack_obj.run_functional(4, find_best_object(cook)); }",
     );
     has(
         &b,
@@ -1492,7 +1579,7 @@ fn pr_i3_review_round_2_regressions() {
     );
     // A helper argument that assigns `stack_obj` moves the cursor too.
     let b = body(
-        "    fn select(o: ObjectId) -> i16 { stack_obj = o; 0 }\n    #[bhav] fn a(&mut self, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(o));\n        self.n = stack_obj.attr[0];\n    }",
+        "    fn select(o: ObjectId) -> i16 { stack_obj = o; 0 }\n    #[bhav] fn a(&mut self, lot: &Lot, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(o));\n        self.n = stack_obj.attr[0];\n    }",
     );
     has(
         &b,
@@ -1500,7 +1587,7 @@ fn pr_i3_review_round_2_regressions() {
     );
     // Helpers named like the builtins are called as helpers.
     let b = body(
-        "    fn find_best_object(x: i16) -> i16 { x + 1 }\n    #[bhav] fn a(&mut self, x: i16) { self.n = find_best_object(x); }",
+        "    fn find_best_object(x: i16) -> i16 { x + 1 }\n    #[bhav] fn a(&mut self, lot: &Lot, x: i16) { self.n = find_best_object(x); }",
     );
     has(&b, "__ret_find_best_object_0 += 1;");
     let b = body(
@@ -1509,7 +1596,7 @@ fn pr_i3_review_round_2_regressions() {
     has(&b, "my.attr[0] := 4;");
     // A cursor loop's binding removes itself through `stack_obj`.
     let b = body(
-        "    #[bhav] fn a(&mut self) {\n        for o in lot.objects() {\n            if !o.remove() { return; }\n            o.remove(1);\n        }\n    }",
+        "    #[bhav] fn a(&mut self, lot: &mut Lot) {\n        for o in lot.objects() {\n            if !o.remove() { return; }\n            o.remove(1);\n        }\n    }",
     );
     has(
         &b,
@@ -1518,7 +1605,7 @@ fn pr_i3_review_round_2_regressions() {
     has(&b, "remove_object(stack_obj, flags: 1);");
     // A definition read on `self` keeps the loop off the cursor.
     let b = body(
-        "    #[bhav] fn a(&mut self) {\n        for o in lot.objects() {\n            if self.object_type == 3 { temp[0] = o.object_type; }\n        }\n    }",
+        "    #[bhav] fn a(&mut self, lot: &Lot) {\n        for o in lot.objects() {\n            if self.object_type == 3 { temp[0] = o.object_type; }\n        }\n    }",
     );
     has(
         &b,
@@ -1533,7 +1620,7 @@ fn pr_i3_review_round_2_regressions() {
     let b = body("    #[bhav] fn a(&mut self) { self.n = me.object_type; }");
     has(&b, "stack_obj := my.id;\n    my.attr[0] := scope(21, 9);");
     expect_err(
-        &obj("    #[bhav] fn a(&mut self) { SetToNext::person().step(&mut temp[-1]); }"),
+        &obj("    #[bhav] fn a(&mut self, lot: &Lot) { SetToNext::person().step(&mut temp[-1]); }"),
         "there are 8 temps",
     );
 }
@@ -1555,14 +1642,14 @@ fn pr_i3_review_round_3_regressions() {
         ),
         // `&mut stack_obj` handed to a helper moves the cursor.
         (
-            "struct Probe {\n    n: i16,\n}\n\nimpl Default for Probe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn select(dest: &mut ObjectId, o: ObjectId) -> i16 {\n        *dest = o;\n        0\n    }\n\n    #[bhav] fn a(&mut self, o: ObjectId, lot: &Lot) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(&mut stack_obj, o));\n        self.n = stack_obj.attr[0];\n    }\n}\n",
+            "struct Probe {\n    n: i16,\n}\n\nimpl Default for Probe {\n    fn default() -> Self {\n        Self {\n            n: 0,\n        }\n    }\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn select(dest: &mut ObjectId, o: ObjectId) -> i16 {\n        *dest = o;\n        0\n    }\n\n    #[bhav] fn a(&mut self, lot: &Lot, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, select(&mut stack_obj, o));\n        self.n = stack_obj.attr[0];\n    }\n}\n",
             &[
                 "run_functional_tree(4);\n    stack_obj := __pre_stack_obj_4;\n    my.attr[0] := stack.attr[0];",
             ],
         ),
         // An assignment a literal `if false` discards moves nothing.
         (
-            "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn arg(o: ObjectId) -> i16 {\n        if false {\n            stack_obj = o;\n        }\n        0\n    }\n\n    #[frame(locals = 2)]\n    #[bhav] fn a(&mut self, o: ObjectId, lot: &Lot) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, arg(o));\n    }\n}\n",
+            "#[derive(Default)]\nstruct Probe {}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7F500001;\n}\n\nimpl Probe {\n    fn arg(o: ObjectId) -> i16 {\n        if false {\n            stack_obj = o;\n        }\n        0\n    }\n\n    #[frame(locals = 2)]\n    #[bhav] fn a(&mut self, lot: &Lot, o: ObjectId) {\n        SetToNext::person().step();\n        stack_obj.run_functional(4, arg(o));\n    }\n}\n",
             &[
                 "(args: 1, locals: 2)",
                 "run_functional_tree(4);\n    return true;",

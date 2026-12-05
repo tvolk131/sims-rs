@@ -4,7 +4,7 @@
 use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
-/// A synthetic object with one routing slot (`front`, routing ordinal 0) around `members`.
+/// A synthetic object with one routing slot (`FRONT`, routing ordinal 0) around `members`.
 fn obj(members: &str) -> String {
     format!(
         r#"struct PrH {{
@@ -37,6 +37,15 @@ impl PrH {{
 {members}
 }}
 "#
+    )
+}
+
+/// [`obj`] with `hooks` (lifecycle hooks) in its `impl Object for PrH` block.
+fn obj_with_hooks(hooks: &str) -> String {
+    obj("").replacen(
+        "    const GUID: u32 = 0x7F40_0250;\n}",
+        &format!("    const GUID: u32 = 0x7F40_0250;\n\n{hooks}}}"),
+        1,
     )
 }
 
@@ -73,7 +82,7 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
         while !Anim::new(1).step(&mut ev) {
             sim.attr[1] = ev;
         }
-        route_to(front);
+        route_to(FRONT);
         raw { if random(temp[0], 3) { temp[1] := 2; } }
     }
 
@@ -87,14 +96,13 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
 
     #[bhav]
     fn v(&mut self, sim: &mut Sim) {
-        let ev: i16;
         stack_obj = sim.container;
-        Anim::new(1).events(1).play_events(&mut ev, |e| {
-            if e == 3 {
+        for ev in Anim::new(1).events(1) {
+            if ev == 3 {
                 break;
             }
-        });
-        route_to(front);
+        }
+        route_to(FRONT);
     }"#),
     );
     for name in ["t", "u", "v"] {
@@ -490,7 +498,7 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
     }
 "#;
     let named = obj(&format!(
-        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim) {{
+        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {{
         raw {{
             my.attr[SLOT] := SLOT;
             expr(my.attr[0] == SLOT) -> true: @done, false: exit;
@@ -508,7 +516,7 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
 "#
     ));
     let literal = obj(&format!(
-        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim) {{
+        r#"{consts}    #[bhav(id = 4300)] fn t(&mut self, sim: &mut Sim, lot: &Lot) {{
         raw {{
             my.attr[3] := 3;
             expr(my.attr[0] == 3) -> true: @done, false: exit;
@@ -753,29 +761,29 @@ fn slot_lets_reuse_across_scopes_and_survive_fmt() {
 
 /// `init`, `main` and the OBJf hooks take `#[frame(...)]` like a standalone tree, so an object
 /// whose main declares four arguments is written as `main { }` (no extra stub tree), and
-/// an argument word below the declared count can be named (`#[param(N)]`).
+/// an argument word below the declared count can be read (`unsafe { param[N] }`: a hook
+/// takes no positional parameters).
 #[test]
 fn lifecycle_blocks_take_frames() {
-    let src = obj(r#"    impl Object {
-        #[id(4100)]
-        #[frame(args = 4, locals = 2)]
-        fn run(&mut self) {
-            #[param(3)] let p3: i16;
-            loop {
-                sleep(10);
-                self.n += p3;
-            }
+    let src = obj_with_hooks(
+        r#"    #[id(4100)]
+    #[frame(args = 4, locals = 2)]
+    fn run(&mut self) {
+        loop {
+            sleep(10);
+            self.n += unsafe { param[3] };
         }
-
-        #[frame(locals = 1, revision = 3)]
-        fn init(&mut self) {
-            self.n = 5;
-        }
-
-        #[frame(locals = 0)]
-        fn load(&mut self) { self.n = 0; }
     }
-"#);
+
+    #[frame(locals = 1, revision = 3)]
+    fn init(&mut self) {
+        self.n = 5;
+    }
+
+    #[frame(locals = 0)]
+    fn load(&mut self) { self.n = 0; }
+"#,
+    );
     let air = expand("lifeframe.antics", &src);
     let headers: Vec<&str> = air.lines().filter(|l| l.starts_with("tree ")).collect();
     assert_eq!(
@@ -797,12 +805,12 @@ fn lifecycle_blocks_take_frames() {
 fn lifecycle_frames_are_checked() {
     expect_err_named(
         "lifeempty.antics",
-        &obj("    impl Object { #[frame(empty)] fn run(&mut self) { } }\n"),
+        &obj_with_hooks("    #[frame(empty)] fn run(&mut self) { }\n"),
         "'empty' is only allowed on a standalone '#[bhav] fn'",
     );
     expect_err_named(
         "lifeparam.antics",
-        &obj("    impl Object { fn run(&mut self) { self.n = param[0]; } }\n"),
+        &obj_with_hooks("    fn run(&mut self) { self.n = param[0]; }\n"),
         "param",
     );
     expect_err_named(

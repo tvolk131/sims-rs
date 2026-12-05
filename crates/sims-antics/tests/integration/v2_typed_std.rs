@@ -16,8 +16,16 @@ fn expect_lines(name: &str, air: &str, lines: &[&str]) {
     }
 }
 
-/// A synthetic object with `uses` before it and one Sim tree `t` running `body`.
+/// A synthetic object with `uses` before it and one Sim tree `t` running `body`. `t` declares
+/// the world when `body` names it: to change, where it names a `global[N]` cell.
 fn sim_tree(uses: &str, body: &str) -> String {
+    let world = if body.contains("global[") {
+        ", world: &mut World"
+    } else if body.contains("world.") {
+        ", world: &World"
+    } else {
+        ""
+    };
     let is_bool = body.contains("return ");
     let ret = if is_bool { " -> bool" } else { "" };
     let tail = if is_bool
@@ -30,10 +38,18 @@ fn sim_tree(uses: &str, body: &str) -> String {
     };
     format!(
         r#"{uses}
-object "Typed Std" {{
-    guid: 0x7F40_0250;
-    state n: i16;
-    #[bhav] fn t(&mut self, sim: &mut Sim){ret} {{ {body}{tail} }}
+#[derive(Default)]
+struct TypedStd {{
+    n: i16,
+}}
+
+impl Object for TypedStd {{
+    const NAME: &str = "Typed Std";
+    const GUID: u32 = 0x7F40_0250;
+}}
+
+impl TypedStd {{
+    #[bhav] fn t(&mut self, sim: &mut Sim{world}){ret} {{ {body}{tail} }}
 }}
 "#
     )
@@ -120,7 +136,7 @@ fn height_and_placement_stay_prelude_types() {
     assert_eq!(bare, globbed);
     expect_err_named(
         "redeclare.antics",
-        "bitflags Height { A = 1 }\nobject \"P\" { guid: 0x7F40_0250; }\n",
+        "#[bitflags]\nenum Height {\n    A = 1\n}\n\n#[derive(Default)]\nstruct P {}\n\nimpl Object for P {\n    const NAME: &str = \"P\";\n    const GUID: u32 = 0x7F40_0250;\n}\n",
         "Height",
     );
 }
@@ -338,12 +354,25 @@ fn an_i16_word_takes_a_typed_single_flag() {
     // A user bitflags type stays strict: no raw bit numbers.
     expect_err_named(
         "user_strict.antics",
-        r#"bitflags Mine { A = 1, B = 2 }
-object "P" {
-    guid: 0x7F40_0250;
-    state n: i16;
-    state m: Mine;
-    #[bhav] fn t(&mut self, sim: Sim) { self.m.set_bit(2); }
+        r#"#[bitflags]
+enum Mine {
+    A = 1,
+    B = 2
+}
+
+#[derive(Default)]
+struct P {
+    n: i16,
+    m: Mine,
+}
+
+impl Object for P {
+    const NAME: &str = "P";
+    const GUID: u32 = 0x7F40_0250;
+}
+
+impl P {
+    #[bhav] fn t(&mut self, sim: &mut Sim) { self.m.set_bit(2); }
 }
 "#,
         "requires a single flag constant",
@@ -400,9 +429,17 @@ fn named_words_build_the_same_nodes_as_their_numbers() {
     assert_eq!(named, numbered);
     let lifecycle = |body: &str| {
         format!(
-            r#"object "P" {{
-    guid: 0x7F40_0250;
-    state n: i16;
+            r#"#[derive(Default)]
+struct P {{
+    n: i16,
+}}
+
+impl Object for P {{
+    const NAME: &str = "P";
+    const GUID: u32 = 0x7F40_0250;
+}}
+
+impl P {{
     #[bhav] fn t(&mut self) {{ {body} }}
 }}
 "#

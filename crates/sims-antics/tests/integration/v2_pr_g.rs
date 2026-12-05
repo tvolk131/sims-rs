@@ -4,7 +4,7 @@
 use crate::v2_helpers::{expand, expect_err_named};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
-/// A synthetic object with one routing slot (`front`, routing ordinal 0) around `members`.
+/// A synthetic object with one routing slot (`FRONT`, routing ordinal 0) around `members`.
 fn obj(members: &str) -> String {
     format!(
         r#"struct PrG {{
@@ -40,9 +40,25 @@ impl PrG {{
     )
 }
 
+/// The contexts a tree running `body` declares after its `sim`: the lot for its objects and
+/// sims (`&mut` to create one), the world for a `global[N]` cell.
+fn contexts(body: &str) -> String {
+    let mut out = String::new();
+    if body.contains("CreateObject") {
+        out.push_str(", lot: &mut Lot");
+    } else if body.contains("lot.") || body.contains("find_best_object(") {
+        out.push_str(", lot: &Lot");
+    }
+    if body.contains("global[") {
+        out.push_str(", world: &World");
+    }
+    out
+}
+
 fn sim_tree(body: &str) -> String {
+    let contexts = contexts(body);
     obj(&format!(
-        "    #[bhav] fn t(&mut self, sim: &mut Sim) {{ {body} }}"
+        "    #[bhav] fn t(&mut self, sim: &mut Sim{contexts}) {{ {body} }}"
     ))
 }
 
@@ -52,9 +68,9 @@ fn v1_slot_primitives_bind_every_operand_by_name() {
         "v1.antics",
         &sim_tree(
             "Route::to_param(0).run(); \
-             Route::to_global(front).flags(2).run(); \
-             Route::to(front).flags(4).run(); \
-             route_to(front); \
+             Route::to_global(FRONT).flags(2).run(); \
+             Route::to(FRONT).flags(4).run(); \
+             route_to(FRONT); \
              Snap::in_front(2).run(); \
              Snap::to(1).flags(1).run();",
         ),
@@ -77,22 +93,22 @@ fn v1_builtin_arguments_are_strict() {
     for (name, body, needle) in [
         (
             "route_unknown.antics",
-            "Route::to(front).bogus(1).run();",
+            "Route::to(FRONT).bogus(1).run();",
             "unknown Route modifier",
         ),
         (
             "route_dup.antics",
-            "Route::to(front).flags(2).flags(4).run();",
+            "Route::to(FRONT).flags(2).flags(4).run();",
             "duplicate 'Route::flags()'",
         ),
         (
             "route_too_many.antics",
-            "route_to(front, 2, 1);",
+            "route_to(FRONT, 2, 1);",
             "expects at most 1 argument(s)",
         ),
         (
             "route_named.antics",
-            "route_to(slot: front);",
+            "route_to(slot: FRONT);",
             "named call argument 'slot: ...' is not supported",
         ),
         (
@@ -138,8 +154,9 @@ fn v1_builtin_arguments_are_strict() {
 #[test]
 fn n2_entry_save_only_when_the_entry_stack_object_is_read_after_a_move() {
     let tree = |body: &str| {
+        let contexts = contexts(body);
         obj(&format!(
-            "    extern mod g {{\n        #[id(300)] fn probe() -> bool;\n    }}\n\n    #[bhav] fn t(&mut self, sim: &mut Sim) -> bool {{\n{body}\n    }}"
+            "    extern mod g {{\n        #[id(300)] fn probe() -> bool;\n    }}\n\n    #[bhav] fn t(&mut self, sim: &mut Sim{contexts}) -> bool {{\n{body}\n    }}"
         ))
     };
     // A call comes first and the loop moves `stack_obj`, but nothing reads the entry stack
@@ -347,8 +364,9 @@ fn tier2_primitives_lower_to_their_opcodes() {
 fn tier2_sim_and_handle_fields() {
     let air = expand(
         "fields.antics",
-        &obj(
-            "    bitflags Marks { High = 3 }\n    #[bhav] fn t(&mut self, sim: Sim) { \
+        &format!(
+            "#[bitflags]\nenum Marks {{\n    High = 3\n}}\n\n{}",
+            obj("    #[bhav] fn t(&mut self, sim: &mut Sim) { \
              sim.attr[1] = 4; \
              sim.data[3] = sim.attr[1]; \
              sim.priority = 50; \
@@ -356,7 +374,7 @@ fn tier2_sim_and_handle_fields() {
              let c = sim.container; \
              if c == stack_obj { sim.data[4] = 1; } \
              if stack_obj.flags.contains(Marks::High) { self.n = 2; } \
-             stack_obj.flags.set(Marks::High); }",
+             stack_obj.flags.set(Marks::High); }",),
         ),
     );
     for needle in [

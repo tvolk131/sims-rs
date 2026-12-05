@@ -37,6 +37,26 @@ fn sim_tree(body: &str) -> String {
     )
 }
 
+/// [`sim_tree`] declaring the advert (`advert: &mut Advert`) before `a`.
+fn advert_sim_tree(body: &str) -> String {
+    obj(
+        "",
+        &format!(
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim, advert: &mut Advert, a: i16) {{\n{body}\n    }}"
+        ),
+    )
+}
+
+/// [`tree`] declaring the advert (`advert: &mut Advert`) before `a`.
+fn advert_tree(body: &str) -> String {
+    obj(
+        "",
+        &format!(
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, advert: &mut Advert, a: i16) {{\n{body}\n    }}"
+        ),
+    )
+}
+
 const RAW_RULE: &str = "manual_raw_has_builtin";
 
 /// `raw { <raw> }` in a tree built by `wrap` gets one `manual_raw_has_builtin` hint whose help
@@ -300,8 +320,15 @@ fn scope_cells_have_a_builtin() {
             "temp[2] = stack_obj.neighbor.person[81];",
         ),
     ] {
-        same_as_raw(sim_tree, raw, help, v2);
-        same_as_raw(tree, raw, help, v2);
+        // A scope 12 cell is the advert's: its trees declare the advert they read or change.
+        let (sim_wrap, obj_wrap): (fn(&str) -> String, fn(&str) -> String) =
+            if raw.contains("scope(12,") {
+                (advert_sim_tree, advert_tree)
+            } else {
+                (sim_tree, tree)
+            };
+        same_as_raw(sim_wrap, raw, help, v2);
+        same_as_raw(obj_wrap, raw, help, v2);
     }
 }
 

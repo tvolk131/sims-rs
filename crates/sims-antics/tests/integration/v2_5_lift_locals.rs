@@ -80,7 +80,7 @@ fn short_trees_source(guid: u32, head: &str) -> String {
         ));
     }
     format!(
-        "use std::globals::*;\nobject \"V2.5 Lift Locals If Let {guid:x}\" {{\n    guid: 0x{guid:x};\n{head}{trees}    #[bhav(id = 4250)] fn free(&mut self, sim: Sim) {{\n        if globals::find_companion() {{\n            stack_obj = temp[0];\n        }}\n    }}\n}}\n"
+        "use std::globals::*;\n#[derive(Default)]\nstruct V25LiftLocalsIfLet{guid:x} {{}}\n\nimpl Object for V25LiftLocalsIfLet{guid:x} {{\n    const NAME: &str = \"V2.5 Lift Locals If Let {guid:x}\";\n    const GUID: u32 = 0x{guid:x};\n}}\n\nimpl V25LiftLocalsIfLet{guid:x} {{\n{head}{trees}    #[bhav(id = 4250)] fn free(&mut self, sim: &mut Sim) {{\n        if globals::find_companion() {{\n            stack_obj = temp[0];\n        }}\n    }}\n}}\n"
     )
 }
 

@@ -19,18 +19,44 @@ fn obj(members: &str) -> String {
     )
 }
 
+/// [`obj`] with the lifecycle hooks `hooks` in its `impl Object for` block.
+fn obj_hooks(hooks: &str) -> String {
+    obj("").replacen(
+        "    const PRICE: u16 = 1;\n}",
+        &format!("    const PRICE: u16 = 1;\n\n{hooks}\n}}"),
+        1,
+    )
+}
+
+/// The contexts a tree running `body` declares: the lot it changes when it removes an
+/// object, or reads when it steps over the lot's objects or Sims.
+fn contexts(body: &str) -> &'static str {
+    if body.contains("remove_object(") {
+        ", lot: &mut Lot"
+    } else if body.contains("set_to_next(") || body.contains("SetToNext::") {
+        ", lot: &Lot"
+    } else {
+        ""
+    }
+}
+
+/// A lifecycle header `head` (its attributes and `fn <name>(&mut self)`) declaring the lot,
+/// which a hook that removes an object changes.
+fn with_lot(head: &str) -> String {
+    head.replacen("(&mut self)", "(&mut self, lot: &mut Lot)", 1)
+}
+
 /// Tree `probe` under `attr` running `body`.
 fn tree(attr: &str, body: &str) -> String {
+    let contexts = contexts(body);
     obj(&format!(
-        "    {attr} fn probe(&mut self) {{\n{body}\n    }}"
+        "    {attr} fn probe(&mut self{contexts}) {{\n{body}\n    }}"
     ))
 }
 
-/// Lifecycle tree `head` (its attributes and `fn <name>(&mut self)`) running `body`.
+/// Lifecycle tree `head` (its attributes and `fn <name>(&mut self..)`) running `body`.
 fn lifecycle(head: &str, body: &str) -> String {
-    obj(&format!(
-        "    impl Object {{\n        {head} {{\n{body}\n        }}\n    }}"
-    ))
+    obj_hooks(&format!("    {head} {{\n{body}\n    }}"))
 }
 
 fn try_iff(source: &str) -> Option<Vec<u8>> {
@@ -69,7 +95,7 @@ const LOCAL: &str = "raw { local[0] := 5; }";
 
 fn two_trees() -> String {
     obj(&format!(
-        "    {PROBE} fn probe(&mut self) {{\n{BODY}\n        {ANCHOR}\n    }}\n    #[bhav] fn other(&mut self) {{\n        {LOCAL}\n    }}"
+        "    {PROBE} fn probe(&mut self, lot: &mut Lot) {{\n{BODY}\n        {ANCHOR}\n    }}\n    #[bhav] fn other(&mut self) {{\n        {LOCAL}\n    }}"
     ))
 }
 
@@ -328,9 +354,7 @@ fn a_dead_nodes_footer_lints_clean() {
         ("fn run(&mut self)", BODY, true),
     ] {
         let source = if in_impl {
-            obj(&format!(
-                "    impl Object {{\n        {head} {{\n{body}\n{DEAD}\n        }}\n    }}"
-            ))
+            obj_hooks(&format!("    {head} {{\n{body}\n{DEAD}\n    }}"))
         } else {
             obj(&format!("    {head} {{\n{body}\n{DEAD}\n    }}"))
         };
@@ -347,6 +371,7 @@ fn a_dead_nodes_footer_lints_clean() {
 fn lifecycle_needs_pin(head: &str, pinned_head: &str, advice: &str) {
     let raw = "raw { remove_object(0, flags: 3); }";
     let native = "remove_object(me, 3);";
+    let (head, pinned_head) = (&with_lot(head), &with_lot(pinned_head));
     let source = lifecycle(head, &format!("{BODY}\n        {raw}"));
     let d = one(&source, RULE);
     assert_eq!((d.line, d.column), position(&source, raw), "{d:#?}");
@@ -437,7 +462,7 @@ fn the_pin_goes_in_the_header_of_the_blocks_composed_tree() {
         ),
     ] {
         let source = format!(
-            "template Base {{\n    state n: i16;\n    state m: i16;\n    impl Object {{\n        {first} {{\n{BODY}\n        }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0760;\n    price: 1;\n    impl Object {{\n        fn init(&mut self) {{\n{BODY}\n            {raw}\n        }}\n    }}\n}}\n"
+            "trait Base: Object {{\n    {first} {{\n{BODY}\n    }}\n}}\n\n#[derive(Default)]\nstruct SynthProbe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0760;\n    const PRICE: u16 = 1;\n\n    fn init(&mut self, lot: &mut Lot) {{\n{BODY}\n        {raw}\n    }}\n}}\n\nimpl Base for SynthProbe {{}}\n"
         );
         let d = one(&source, RULE);
         let help = d.help.as_deref().unwrap_or_default();
@@ -463,9 +488,9 @@ fn a_dead_nodes_footer_is_no_header_for_the_pin() {
     // The template `init` ends in a footer; the header is the object `init` hook's.
     let raw = "raw { remove_object(0, flags: 3); }";
     let dead = "dead_nodes { 1: op 2(0, 0, 0, 0, 0, 0, 0, 0) -> true: true, false: true; }";
-    let head = "#[frame(locals = 4)] fn init(&mut self)";
+    let head = "#[frame(locals = 4)] fn init(&mut self, lot: &mut Lot)";
     let source = format!(
-        "template Base {{\n    state n: i16;\n    state m: i16;\n    impl Object {{\n        fn init(&mut self) {{\n{BODY}\n            {dead}\n        }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0760;\n    price: 1;\n    impl Object {{\n        {head} {{\n{BODY}\n            {raw}\n        }}\n    }}\n}}\n"
+        "trait Base: Object {{\n    fn init(&mut self) {{\n{BODY}\n        {dead}\n    }}\n}}\n\n#[derive(Default)]\nstruct SynthProbe {{\n    n: i16,\n    m: i16,\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0760;\n    const PRICE: u16 = 1;\n\n    {head} {{\n{BODY}\n        {raw}\n    }}\n}}\n\nimpl Base for SynthProbe {{}}\n"
     );
     let original = compile_bytes(&source);
     let help = one(&source, RULE).help.unwrap_or_default();
@@ -479,7 +504,7 @@ fn a_dead_nodes_footer_is_no_header_for_the_pin() {
         raw,
         "remove_object(me, 3);",
         head,
-        "#[frame(locals = 4, keep_layout)] fn init(&mut self)",
+        "#[frame(locals = 4, keep_layout)] fn init(&mut self, lot: &mut Lot)",
     );
     assert_eq!(compile_bytes(&pinned), original, "{pinned}");
 }
@@ -499,7 +524,7 @@ fn a_pinned_lifecycle_tree_gets_no_advice() {
         "#[frame(keep_layout)] fn run(&mut self)",
         "#[bhav(locals = 2, keep_layout)] fn init(&mut self)",
     ] {
-        let source = lifecycle(head, &format!("{BODY}\n        {raw}"));
+        let source = lifecycle(&with_lot(head), &format!("{BODY}\n        {raw}"));
         compile_bytes(&source);
         let d = one(&source, RULE);
         let help = d.help.as_deref().unwrap_or_default();

@@ -120,9 +120,10 @@ mod mac_strings {
             ),
             "#[mac_resource]",
         );
+        // A field of the object's state (v3.0: a field of its `struct`).
         expect_err(
-            &object("    #[mac_resource]\n    state k: i16;"),
-            "'#[mac_resource]' is not allowed on a 'state' field",
+            "#[derive(Default)]\nstruct V29Tables {\n    #[mac_resource]\n    k: i16,\n}\n\nimpl Object for V29Tables {\n    const NAME: &str = \"V2.9 Tables\";\n    const GUID: u32 = 0x7F40_0931;\n}\n",
+            "'#[mac_resource]' is not allowed on a struct field",
         );
         // The loader reads the count signed: 32768 strings would read as none.
         let many: String = (0..32768).map(|_| "    \"x\",\n").collect();
@@ -208,8 +209,14 @@ mod expr_pad {
         } else {
             ""
         };
+        // A tree that creates an object changes the lot, and declares it.
+        let lot = if body.contains("CreateObject") {
+            "lot: &mut Lot, "
+        } else {
+            ""
+        };
         object(&format!(
-            "    #[bhav(id = 4320)] fn t(&mut self, k: i16){ret} {{\n{body}\n    }}"
+            "    #[bhav(id = 4320)] fn t(&mut self, {lot}k: i16){ret} {{\n{body}\n    }}"
         ))
     }
 

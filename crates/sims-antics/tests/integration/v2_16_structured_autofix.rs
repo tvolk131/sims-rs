@@ -15,15 +15,26 @@ use sims_antics::v2::{PackResolverConfig, compile_v2_source};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The context `body` reads: a `global[N]` cell is the world's (`world: &World`).
+fn contexts(body: &str) -> &'static str {
+    if body.contains("global[") {
+        ", world: &World"
+    } else {
+        ""
+    }
+}
+
 fn wrap_obj(uses: &str, body: &str) -> String {
+    let world = contexts(body);
     format!(
-        "{uses}#[derive(Default)]\nstruct FableFixProbe {{}}\n\nimpl Object for FableFixProbe {{\n    const NAME: &str = \"Fable Fix Probe\";\n    const GUID: u32 = 0x7E00_0201;\n}}\n\nimpl FableFixProbe {{\n    #[bhav(id = 4300)]\n    fn probe(&mut self) {{\n{body}\n    }}\n}}\n"
+        "{uses}#[derive(Default)]\nstruct FableFixProbe {{}}\n\nimpl Object for FableFixProbe {{\n    const NAME: &str = \"Fable Fix Probe\";\n    const GUID: u32 = 0x7E00_0201;\n}}\n\nimpl FableFixProbe {{\n    #[bhav(id = 4300)]\n    fn probe(&mut self{world}) {{\n{body}\n    }}\n}}\n"
     )
 }
 
 fn wrap_bool_obj(uses: &str, body: &str) -> String {
+    let world = contexts(body);
     format!(
-        "{uses}#[derive(Default)]\nstruct FableFixProbe {{}}\n\nimpl Object for FableFixProbe {{\n    const NAME: &str = \"Fable Fix Probe\";\n    const GUID: u32 = 0x7E00_0201;\n}}\n\nimpl FableFixProbe {{\n    #[bhav(id = 4300)]\n    fn probe(&mut self) -> bool {{\n{body}\n    }}\n}}\n"
+        "{uses}#[derive(Default)]\nstruct FableFixProbe {{}}\n\nimpl Object for FableFixProbe {{\n    const NAME: &str = \"Fable Fix Probe\";\n    const GUID: u32 = 0x7E00_0201;\n}}\n\nimpl FableFixProbe {{\n    #[bhav(id = 4300)]\n    fn probe(&mut self{world}) -> bool {{\n{body}\n    }}\n}}\n"
     )
 }
 
@@ -812,7 +823,7 @@ fn fix_v2_inputs_rejects_duplicate_names_and_cli_deduplicates_duplicate_paths() 
     assert!(fix_v2_inputs(&dup).is_err());
 
     // CRLF blank lines after file header comments preserve the header and insert cleanly.
-    let crlf = "// Header comment\n\n#[derive(Default)]\nstruct Fable {}\n\nimpl Object for Fable {\n    const NAME: &str = \"Fable\";\n    const GUID: u32 = 0x7E00_0209;\n}\n";
+    let crlf = "// Header comment\r\n\r\n#[derive(Default)]\r\nstruct Fable {}\r\n\r\nimpl Object for Fable {\r\n    const NAME: &str = \"Fable\";\r\n    const GUID: u32 = 0x7E00_0209;\r\n}\r\n";
     let imp = LintFix {
         edits: Vec::new(),
         imports: vec!["use std::flags::ObjectFlags;".to_owned()],
@@ -821,9 +832,9 @@ fn fix_v2_inputs_rejects_duplicate_names_and_cli_deduplicates_duplicate_paths() 
     let applied = apply_fix_plan_raw(crlf, &[&imp]).unwrap();
     assert_eq!(applied.imports_added, 1);
     assert!(
-        applied
-            .source
-            .starts_with("// Header comment\r\n\nuse std::flags::ObjectFlags;\n\nobject"),
+        applied.source.starts_with(
+            "// Header comment\r\n\nuse std::flags::ObjectFlags;\n\n#[derive(Default)]"
+        ),
         "{:?}",
         applied.source
     );

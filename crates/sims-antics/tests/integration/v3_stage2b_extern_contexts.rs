@@ -20,8 +20,15 @@ extern mod external {{
     fn probe({extern_params}) -> bool;
 }}
 
-object "Synthetic Probe" {{
-    guid: 0x7E39_0001;
+#[derive(Default)]
+struct SyntheticProbe {{}}
+
+impl Object for SyntheticProbe {{
+    const NAME: &str = "Synthetic Probe";
+    const GUID: u32 = 0x7E39_0001;
+}}
+
+impl SyntheticProbe {{
     #[bhav(id = 4300)]
     fn run_probe({caller_params}) -> bool {{
         {body}

@@ -161,8 +161,7 @@ impl Object for FableAbacus {
 
 impl FableAbacus {
     #[bhav(id = 4300, args = 4, locals = 1)]
-    fn count(&mut self) {
-        #[param(1)] let mut p1: i16;
+    fn count(&mut self, lot: &Lot, _: i16, mut p1: i16) {
         while SetToNext::person().step(&mut temp[2]) {
             temp[3] += 1;
         }

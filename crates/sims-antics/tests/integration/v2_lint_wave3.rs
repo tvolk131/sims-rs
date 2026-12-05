@@ -21,20 +21,45 @@ fn obj(uses: &str, members: &str) -> String {
     )
 }
 
+/// [`obj`] whose `struct` has the fields `fields` (each `name: type`).
+fn obj_with_fields(fields: &[&str], members: &str) -> String {
+    let fields: String = fields.iter().map(|f| format!("\n    {f},")).collect();
+    obj("", members).replacen(
+        "struct SynthProbe {}",
+        &format!("struct SynthProbe {{{fields}\n}}"),
+        1,
+    )
+}
+
+/// The contexts a tree running `body` declares: the world for its `global[N]` cells and
+/// `world.` words, the lot (to change) for an object it removes.
+fn contexts(body: &str) -> String {
+    let mut out = String::new();
+    if body.contains("remove_object(") {
+        out.push_str(", lot: &mut Lot");
+    }
+    if body.contains("global[") || body.contains("world.") {
+        out.push_str(", world: &World");
+    }
+    out
+}
+
 /// An object-context tree running `body`.
 fn tree(uses: &str, body: &str) -> String {
+    let contexts = contexts(body);
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self{contexts}) {{\n{body}\n    }}"),
     )
 }
 
 /// A Sim-context tree running `body`.
 fn sim_tree(uses: &str, body: &str) -> String {
+    let contexts = contexts(body);
     obj(
         uses,
         &format!(
-            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim{contexts}) {{\n{body}\n    }}"
         ),
     )
 }
@@ -245,10 +270,10 @@ fn a_sim_names_the_new_person_and_object_words() {
 
 #[test]
 fn a_state_of_the_same_name_keeps_the_cell() {
-    // `self.value` names the state, another cell.
-    let source = obj(
-        "",
-        "    state value: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.value = 1;\n        temp[0] = self.data[41];\n    }",
+    // `self.value` names the state (a field of the object's `struct`), another cell.
+    let source = obj_with_fields(
+        &["value: i16"],
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.value = 1;\n        temp[0] = self.data[41];\n    }",
     );
     none(&source, "untyped_engine_field");
 }
@@ -288,7 +313,7 @@ fn every_std_global_declared_locally_is_a_duplicate() {
         .collect();
     assert_eq!(decls.len(), 64);
     let source = format!(
-        "extern mod mine {{\n{}\n}}\nobject \"Synth Probe\" {{\n    guid: 0x7E00_0301;\n    price: 1;\n}}\n",
+        "extern mod mine {{\n{}\n}}\n\n#[derive(Default)]\nstruct SynthProbe {{}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0301;\n    const PRICE: u16 = 1;\n}}\n",
         decls.join("\n")
     );
     let found = of(&source, "duplicate_std_global");
@@ -728,9 +753,9 @@ fn an_allow_the_budget_did_not_reach_is_not_stale() {
 
 #[test]
 fn a_typed_handles_state_is_no_engine_flag_word() {
-    let source = obj(
-        "",
-        "    state flags2: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, h: Self) {\n        h.flags2.set_bit(6);\n        stack_obj.flags2.set_bit(6);\n    }",
+    let source = obj_with_fields(
+        &["flags2: i16"],
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, h: Self) {\n        h.flags2.set_bit(6);\n        stack_obj.flags2.set_bit(6);\n    }",
     );
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(d.line, line_of(&source, "stack_obj.flags2"), "{d:#?}");

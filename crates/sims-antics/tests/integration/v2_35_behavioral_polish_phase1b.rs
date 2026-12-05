@@ -295,12 +295,23 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     assert_eq!((missing(flag_write), needless(flag_write)), (0, 0));
     assert_eq!(missing(&flag_write.replace("let mut f", "let f")), 1);
     // A raw block writes frame words in spellings other than `local[N]`, and a `play_events`
-    // handler's event goes to an argument word.
-    for body in [
-        "        #[slot(0)] let mut x: i16 = 7;\n        raw {\n            scope(25, 0) := 8;\n        }\n        self.glow = x;\n",
-        "        let mut x: i16 = 7;\n        raw {\n            param[0] := 8;\n        }\n        self.glow = x;\n",
-        "        let mut x: i16 = 7;\n        for event in Anim::new(4).event_param() {\n            self.mood = event;\n        }\n        self.glow = x;\n",
+    // handler's event goes to an argument word. (`.play_events(|event| { .. })` is a retired
+    // form the lift still writes and lints in its legacy scope, where this case is held.)
+    for (body, legacy) in [
+        (
+            "        #[slot(0)] let mut x: i16 = 7;\n        raw {\n            scope(25, 0) := 8;\n        }\n        self.glow = x;\n",
+            false,
+        ),
+        (
+            "        let mut x: i16 = 7;\n        raw {\n            param[0] := 8;\n        }\n        self.glow = x;\n",
+            false,
+        ),
+        (
+            "        let mut x: i16 = 7;\n        Anim::new(4).play_events(|event| {\n            self.mood = event;\n        });\n        self.glow = x;\n",
+            true,
+        ),
     ] {
+        let _legacy = legacy.then(sims_antics::v2::legacy_syntax_scope);
         compile_bytes(&tree(body));
         assert_eq!((missing(body), needless(body)), (0, 0), "{body}");
     }
