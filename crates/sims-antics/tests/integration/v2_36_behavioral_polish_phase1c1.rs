@@ -393,3 +393,111 @@ fn a_definition_word_is_read_only() {
     ));
     assert!(err.contains("read-only"), "{err}");
 }
+
+// --- review follow-ups ----------------------------------------------------------------------
+
+#[test]
+fn a_negation_under_a_pending_defer_is_not_quiet() {
+    // The `break` leaves through the `defer`, which runs before the code after the loop.
+    let plain = act(
+        "        loop {\n            if !(temp[0] > 0) {\n                break;\n            }\n            temp[0] = 0;\n        }\n        temp[1] = 1;\n",
+    );
+    assert_eq!(findings(&plain, NEGATED_COMPARISON).len(), 1);
+    let deferred = act(
+        "        loop {\n            defer {\n                sleep(1);\n            }\n            if !(temp[0] > 0) {\n                break;\n            }\n            temp[0] = 0;\n        }\n        temp[1] = 1;\n",
+    );
+    assert!(findings(&deferred, NEGATED_COMPARISON).is_empty());
+}
+
+#[test]
+fn an_extern_bcon_read_may_fault() {
+    let quiet = act(
+        "        if !(temp[0] > 0) {\n            temp[1] = 1;\n        }\n        if temp[2] == Steps::e1 {\n            sleep(1);\n        }\n",
+    );
+    assert_eq!(findings(&quiet, NEGATED_COMPARISON).len(), 1);
+    let src = format!(
+        "#[bcon]\nextern mod Ext {{\n    #[addr(16896)] const word: i16;\n}}\n\n{}",
+        act(
+            "        if !(temp[0] > 0) {\n            temp[1] = 1;\n        }\n        if temp[2] == Ext::word {\n            sleep(1);\n        }\n",
+        )
+    );
+    assert!(findings(&src, NEGATED_COMPARISON).is_empty());
+}
+
+#[test]
+fn a_shared_helper_is_quiet_only_where_every_object_lowers_it_quiet() {
+    let tree = |guid: u32, arg: &str| {
+        format!(
+            "object \"Synth Relay {guid:x}\" {{\n    guid: {guid:#x};\n    price: 10;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        shared({arg});\n    }}\n}}\n"
+        )
+    };
+    let helper = "fn shared(x: i16) {\n    temp[2] = 0;\n    if !(temp[0] > 0) {\n        temp[1] = 1;\n    }\n    if x > 0 {\n        sleep(1);\n    }\n}\n\n";
+    let one = format!("{helper}{}", tree(0x7E36_0011, "temp[2]"));
+    assert_eq!(findings(&one, NEGATED_COMPARISON).len(), 1);
+    let both = format!(
+        "{helper}{}\n{}",
+        tree(0x7E36_0011, "temp[2]"),
+        tree(0x7E36_0012, "1")
+    );
+    assert!(findings(&both, NEGATED_COMPARISON).is_empty());
+}
+
+#[test]
+fn a_bcon_pattern_resolves_as_its_comparison_does() {
+    // An enum of the table's name wins the path, in a pattern as in `==`.
+    let shadowed = |body: &str| format!("enum Steps {{ e0, e1, e2 }}\n{}", act(body));
+    compile_err(&shadowed(
+        "        if temp[0] == Steps::e0 {\n            sleep(1);\n        }\n",
+    ));
+    compile_err(&shadowed(
+        "        match temp[0] {\n            Steps::e0 => {\n                sleep(1);\n            }\n            _ => {}\n        }\n",
+    ));
+    // A constant scrutinee keeps the test of the entry's word, which is read at run time.
+    assert_eq!(
+        compile(&act(
+            "        match 0 {\n            Steps::e0 => {\n                sleep(1);\n            }\n            _ => {}\n        }\n",
+        )),
+        compile(&act(
+            "        if 0 == Steps::e0 {\n            sleep(1);\n        }\n"
+        )),
+    );
+}
+
+#[test]
+fn a_block_const_is_typed_and_scoped() {
+    let err = compile_err(&act(
+        "        const X: i16 = 7;\n        const B: bool = X;\n        temp[0] = B;\n",
+    ));
+    assert!(err.contains("declared as bool"), "{err}");
+    // Another tree's variable of the name is not this one's.
+    let src = object(concat!(
+        "    const STEP: i16 = 3;\n\n",
+        "    #[bhav(id = 4301)]\n",
+        "    fn first(&mut self) {\n",
+        "        let STEP: i16 = 4;\n",
+        "        self.mood = STEP;\n",
+        "    }\n\n",
+        "    #[bhav(id = 4300)]\n",
+        "    fn act(&mut self) {\n",
+        "        const NEXT: i16 = STEP;\n",
+        "        self.mood = NEXT;\n",
+        "    }\n",
+    ));
+    compile(&src);
+}
+
+#[test]
+fn positional_parameters_rewrite_only_their_objects_calls() {
+    let relay = |guid: u32| {
+        format!(
+            "object \"Synth Relay {guid:x}\" {{\n    guid: {guid:#x};\n    price: 10;\n    state mood: i16 = 0;\n\n    #[bhav(id = 4301, args = 1)]\n    fn score(&mut self) {{\n        #[param(0)] let points: i16;\n        self.mood = points;\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        self.score();\n    }}\n}}\n"
+        )
+    };
+    let src = format!("{}\n{}", relay(0x7E36_0021), relay(0x7E36_0022));
+    let found = findings(&src, PREFER_POSITIONAL_PARAM);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let fix = found[0].fix.as_ref().expect("fix");
+    let out = apply_fix_plan(&src, &[fix]).expect("apply").source;
+    assert_eq!(out.matches("self.score(temps);").count(), 1, "{out}");
+    assert_eq!(out.matches("self.score();").count(), 1, "{out}");
+}

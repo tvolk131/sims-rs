@@ -375,7 +375,9 @@ pub(super) fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -
 /// Whether a statement is a store that lowers to one expression node which cannot
 /// fault and calls nothing: a store to `temp[0]` to `temp[7]` (or to a `state` of
 /// `self` outside a Sim's body, where `self` is the object running the tree and cannot
-/// be missing) of literals, `const` names, enum paths and such places, with no division and no
+/// be missing) of literals, `const` names, enum variants (`is_enum` names the enum; another
+/// path may be an extern BCON entry, whose read faults when it is missing) and such places,
+/// with no division and no
 /// flag operation (a bit out of range faults). The result of the node before it is
 /// then overwritten without being observed: the tree does not end, call, or fault in
 /// between. Conservative: a store to a `let` may be folded or dropped, and a test may
@@ -387,6 +389,7 @@ pub(super) fn runs_a_quiet_node(
     sim: bool,
     is_state: &dyn Fn(&str) -> bool,
     is_const: &dyn Fn(&str) -> bool,
+    is_enum: &dyn Fn(&str) -> bool,
 ) -> bool {
     let int = |e: &V2Expr| match e {
         V2Expr::Int(_, v) => i32::try_from(*v).ok(),
@@ -453,7 +456,7 @@ pub(super) fn runs_a_quiet_node(
                 | V2AssignOp::BitOr
                 | V2AssignOp::BitXor
         )
-        && quiet_value(v, sim, is_state, is_const)
+        && quiet_value(v, sim, is_state, is_const, is_enum)
         && print_expr(target).is_none_or(|t| print_expr(v).is_none_or(|v| t != v))
 }
 
@@ -474,23 +477,25 @@ fn quiet_place(e: &V2Expr, sim: bool, is_state: &dyn Fn(&str) -> bool) -> bool {
 }
 
 /// An operand [`runs_a_quiet_node`] evaluates without a fault: literals, `const` names, enum
-/// paths and [`quiet_place`]s, under negation and `+ - * & | ^` (no division, no flag
+/// variants and [`quiet_place`]s, under negation and `+ - * & | ^` (no division, no flag
 /// operation).
 fn quiet_value(
     e: &V2Expr,
     sim: bool,
     is_state: &dyn Fn(&str) -> bool,
     is_const: &dyn Fn(&str) -> bool,
+    is_enum: &dyn Fn(&str) -> bool,
 ) -> bool {
     match e {
-        V2Expr::Int(..) | V2Expr::Path(..) => true,
+        V2Expr::Int(..) => true,
+        V2Expr::Path(_, segs) => segs.len() == 2 && is_enum(&segs[0]),
         V2Expr::Ident(_, n) => is_const(n),
         V2Expr::Index { .. } | V2Expr::Field { .. } => quiet_place(e, sim, is_state),
         V2Expr::Unary {
             op: V2UnaryOp::Neg,
             inner,
             ..
-        } => quiet_value(inner, sim, is_state, is_const),
+        } => quiet_value(inner, sim, is_state, is_const, is_enum),
         V2Expr::Binary { lhs, op, rhs, .. } => {
             matches!(
                 op,
@@ -500,8 +505,8 @@ fn quiet_value(
                     | V2BinOp::BitAnd
                     | V2BinOp::BitOr
                     | V2BinOp::BitXor
-            ) && quiet_value(lhs, sim, is_state, is_const)
-                && quiet_value(rhs, sim, is_state, is_const)
+            ) && quiet_value(lhs, sim, is_state, is_const, is_enum)
+                && quiet_value(rhs, sim, is_state, is_const, is_enum)
         }
         _ => false,
     }

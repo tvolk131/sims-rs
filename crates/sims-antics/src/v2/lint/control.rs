@@ -426,10 +426,16 @@ impl FileLinter<'_> {
             return;
         };
         let sim = self.sim_body;
-        let (states, consts) = (&self.states, &self.consts);
+        let (states, consts, enums) = (&self.states, &self.consts, &self.enums);
         let quiet = |s: Option<&V2Stmt>| {
             s.is_some_and(|s| {
-                runs_a_quiet_node(s, sim, &|f| states.contains_key(f), &|n| consts.contains(n))
+                runs_a_quiet_node(
+                    s,
+                    sim,
+                    &|f| states.contains_key(f),
+                    &|n| consts.contains(n),
+                    &|e| enums.contains_key(e),
+                )
             })
         };
         let lowered = || {

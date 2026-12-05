@@ -106,6 +106,10 @@ pub struct ExpandedV2Object {
     /// the '!', the comparison printed)`. Diagnostic-only metadata for `lint`'s
     /// `negated_comparison`; never read by lowering or compilation.
     pub(crate) quiet_negations: BTreeSet<(usize, usize, String)>,
+    /// The other whole-condition `!(a op b)` tests lowered: another object of the file may
+    /// lower the same source test (a shared helper) where it is not quiet, which `lint`
+    /// subtracts. Diagnostic-only, like [`Self::quiet_negations`].
+    pub(crate) loud_negations: BTreeSet<(usize, usize, String)>,
 }
 
 /// One extra catalog variant of an object: the primary OBJD with these words replaced.
@@ -530,6 +534,10 @@ struct ObjectEnv<'a> {
     /// Each whole-condition `!(a op b)` test lowered, and whether it was quiet in every copy
     /// so far (see [`ExpandedV2Object::quiet_negations`]).
     negations: RefCell<BTreeMap<(usize, usize, String), bool>>,
+    /// A last-result proof counted an extern BCON entry's read as one that cannot fault
+    /// (lowering's own choices keep that), so none of this object's negations is reported
+    /// quiet: the read faults when the table or entry is missing.
+    judged_extern_read: Cell<bool>,
     local_fns: BTreeMap<String, (String, FnDecl)>,
     /// Object/template-local enums by short name -> canonical key.
     local_enums: BTreeMap<String, String>,

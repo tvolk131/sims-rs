@@ -10,6 +10,7 @@ impl Parser {
         is_pub: bool,
         allow_receiver: bool,
     ) -> Result<FnDecl> {
+        self.bound_vars.clear();
         let (name, _) = self.expect_ident("function name")?;
         let (receiver, params) = self.parse_fn_params(true, allow_receiver)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
@@ -480,6 +481,7 @@ impl Parser {
         span: Span,
         attrs: &ItemAttrs,
     ) -> Result<TreeMemberDecl> {
+        self.bound_vars.clear();
         let (ident, _) = self.expect_ident("BHAV function name")?;
         let label = attrs
             .label

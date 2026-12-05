@@ -1087,6 +1087,7 @@ pub(super) fn lower_object_with(
         saw_keep_layout: Cell::new(false),
         self_attr_indices: RefCell::new(BTreeSet::new()),
         negations: RefCell::new(BTreeMap::new()),
+        judged_extern_read: Cell::new(false),
         local_fns,
         local_enums,
         local_bitflags,
@@ -2321,6 +2322,8 @@ pub(super) fn lower_object_with(
         None
     };
 
+    let judged_extern_read = env.judged_extern_read.get();
+    let negations = env.negations.into_inner();
     Ok((
         ExpandedV2Object {
             name: env.name,
@@ -2331,11 +2334,15 @@ pub(super) fn lower_object_with(
             variants,
             shared_sound_names,
             self_attr_indices: env.self_attr_indices.into_inner(),
-            quiet_negations: env
-                .negations
-                .into_inner()
+            quiet_negations: negations
+                .iter()
+                .filter(|&(_, &quiet)| quiet && !judged_extern_read)
+                .map(|(k, _)| k.clone())
+                .collect(),
+            loud_negations: negations
                 .into_iter()
-                .filter_map(|(k, quiet)| quiet.then_some(k))
+                .filter(|&(_, quiet)| !quiet || judged_extern_read)
+                .map(|(k, _)| k)
                 .collect(),
         },
         captured,

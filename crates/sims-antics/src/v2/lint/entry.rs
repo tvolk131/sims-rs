@@ -358,10 +358,18 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                             .collect()
                     })
                     .unwrap_or_default();
+                // Quiet only where no object lowers the test loud (a shared helper's copies).
+                let loud: BTreeSet<&(usize, usize, String)> = expanded
+                    .iter()
+                    .flatten()
+                    .flat_map(|e| &e.loud_negations)
+                    .collect();
                 let quiet_negations: BTreeSet<(usize, usize, String)> = expanded
                     .iter()
                     .flatten()
-                    .flat_map(|e| e.quiet_negations.iter().cloned())
+                    .flat_map(|e| &e.quiet_negations)
+                    .filter(|k| !loud.contains(k))
+                    .cloned()
                     .collect();
                 let compiled: Option<Vec<crate::compile::CompiledObject>> =
                     expanded.and_then(|objects| {

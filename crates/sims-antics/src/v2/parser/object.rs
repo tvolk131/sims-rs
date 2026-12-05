@@ -365,6 +365,7 @@ impl Parser {
                 false
             };
             let pinned_id = attrs.id.map(|(_, id)| id);
+            self.bound_vars.clear();
             let (body, frame) =
                 self.parse_tree_body(attrs.frame.clone(), |p| p.parse_fn_body(returns_bool))?;
             hooks.push(LifecycleBlock {

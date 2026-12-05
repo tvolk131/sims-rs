@@ -390,8 +390,10 @@ impl<'a> TreeLowerer<'a> {
             }
         }
 
-        // A constant scrutinee selects one arm; the others are only checked.
-        if let Some((v, _)) = folded {
+        // A constant scrutinee selects one arm; the others are only checked. A BCON entry's
+        // pattern reads its word at run time, as `0 == Table::entry` does, so its tests stay.
+        let reads_bcon = cases.iter().any(|c| c.operands.iter().any(Option::is_some));
+        if let Some((v, _)) = folded.filter(|_| !reads_bcon) {
             let selected = cases.iter().position(|c| c.contains(v));
             for (idx, case) in cases.iter().enumerate() {
                 if Some(idx) == selected {
@@ -461,23 +463,13 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<((i16, i16), Option<String>)> {
         // A private BCON table's entry (`Table::entry`) on an `i16` scrutinee, a `const` of
         // the file as Rust's const patterns are: its test reads the entry's word, as
-        // `x == Table::entry` does, and its value (the table's) is what the checks see.
+        // `x == Table::entry` does (resolved as that operand is: an enum or bitflags type of
+        // the same name wins), and its value (the table's) is what the checks see.
         if let MatchPattern::Path(pspan, segs) = pattern
             && *val_ty == ValueType::I16
             && let [table, entry] = segs.as_slice()
-            && self
-                .env
-                .is_bcon_table_name(&self.owner_module, table, self.in_object_scope)
+            && let Some(found) = self.bcon_field_ref(&V2Expr::Path(*pspan, segs.clone()))
         {
-            let Some(found) = self.env.lookup_bcon_entry(
-                &self.owner_module,
-                table,
-                entry,
-                self.in_object_scope,
-                *pspan,
-            ) else {
-                unreachable!("a BCON table name resolves its entries");
-            };
             let (air, value) = found?;
             let Some(v) = value else {
                 return Err(Error::at(

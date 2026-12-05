@@ -138,7 +138,9 @@ impl<'a> TreeLowerer<'a> {
     /// successor overwrites the last result before anything reads it
     /// ([`Self::stmts_ignore_last_result`]), so the flipped compare `a op' b`, whose result is
     /// the opposite, builds a tree that behaves the same. A test lowered more than once (an
-    /// inlined helper's copies) is quiet only if each copy is.
+    /// inlined helper's copies) is quiet only if each copy is. One lowered under a pending
+    /// cleanup (a `defer`, a lock's release) is not: a jump out of its scope, or falling off
+    /// its end, runs the cleanup first, which may read the result or yield.
     pub(in crate::v2::lower) fn note_negation(&self, cond: &V2Expr, on_true: bool, on_false: bool) {
         let V2Expr::Unary {
             span,
@@ -157,12 +159,13 @@ impl<'a> TreeLowerer<'a> {
         let Some(text) = crate::v2::lint::print_lint_expr(inner) else {
             return;
         };
+        let cleanup_pending = self.cleanup_scopes.iter().any(|f| !f.cleanups.is_empty());
         *self
             .env
             .negations
             .borrow_mut()
             .entry((span.line, span.column, text))
-            .or_insert(true) &= on_true && on_false;
+            .or_insert(true) &= on_true && on_false && !cleanup_pending;
     }
 
     /// Whether `expr` begins with a non-constant, non-faulting condition node that overwrites
@@ -256,7 +259,15 @@ impl<'a> TreeLowerer<'a> {
                 matches!(base.as_ref(), V2Expr::Ident(_, owner) if matches!(owner.as_str(), "self" | "me" | "my"))
                     && field == "id"
             }
-            V2Expr::Path(_, segs) => segs.len() >= 2,
+            // An enum, bitflags or `const` path, or a BCON entry. An extern BCON entry's word
+            // faults when its table or entry is missing: lowering keeps its choices, but no
+            // negation of the object is reported quiet ([`ObjectEnv::judged_extern_read`]).
+            V2Expr::Path(_, segs) => {
+                if segs.len() >= 2 && matches!(self.bcon_field_ref(expr), Some(Ok((_, None)))) {
+                    self.env.judged_extern_read.set(true);
+                }
+                segs.len() >= 2
+            }
             _ => false,
         }
     }

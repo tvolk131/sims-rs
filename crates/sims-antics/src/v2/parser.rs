@@ -110,6 +110,7 @@ pub(crate) fn parse_v2_object_members_at(
             pos: 0,
             depth: 0,
             bound_vars: std::collections::BTreeSet::new(),
+            block_consts: Vec::new(),
             tails: Vec::new(),
             arm_tails: Vec::new(),
             std_module: false,
@@ -149,6 +150,7 @@ fn parse_v2_source_on_stack(source: &str, std_module: bool) -> Result<V2File> {
         pos: 0,
         depth: 0,
         bound_vars: std::collections::BTreeSet::new(),
+        block_consts: Vec::new(),
         tails: Vec::new(),
         arm_tails: Vec::new(),
         std_module,
@@ -162,10 +164,14 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
-    /// Every variable name bound so far in the file (parameters, `let`s, loop and event
-    /// bindings). A const binding may not yield one of these: a variable can change, or be
-    /// written through a frame-word alias, between the test and a use in the region.
+    /// Every variable name bound so far in the function being parsed (parameters, `let`s,
+    /// loop and event bindings; cleared where a function or tree starts). A block `const`
+    /// may not read one of these: its value is substituted where it is used, by which time
+    /// the variable may have changed.
     bound_vars: std::collections::BTreeSet<String>,
+    /// The block `const`s in scope, innermost last, with their type where it is known
+    /// (declared, or that of a literal or another block `const`).
+    block_consts: Vec<(String, Option<&'static str>)>,
     /// Expression statements written without `;` before a `}`: only a value-returning
     /// function body's last one is allowed (a tail expression, `return` of it).
     tails: Vec<Span>,

@@ -8,6 +8,7 @@ impl Parser {
         self.enter_nesting(span)?;
         let mut items = Vec::new();
         let mut binds = false;
+        let consts_in_scope = self.block_consts.len();
         let res = loop {
             if self.eat(&TokenKind::RBrace) {
                 break Ok(());
@@ -51,6 +52,7 @@ impl Parser {
             }
         };
         self.leave_nesting();
+        self.block_consts.truncate(consts_in_scope);
         res?;
         if !binds {
             return Ok(items
@@ -87,15 +89,18 @@ impl Parser {
         }
         let (n, s) = self.expect_ident("constant name")?;
         reject_world_binding(&n, s)?;
-        let ty = if self.eat(&TokenKind::Colon) {
+        let ty: Option<&'static str> = if self.eat(&TokenKind::Colon) {
             let (ty, ty_span) = self.expect_ident("constant type ('i16' or 'bool')")?;
-            if !matches!(ty.as_str(), "i16" | "bool") {
-                return Err(Error::at(
-                    ty_span,
-                    format!("a 'const' inside a block is an 'i16' or a 'bool', not '{ty}'"),
-                ));
+            match ty.as_str() {
+                "i16" => Some("i16"),
+                "bool" => Some("bool"),
+                _ => {
+                    return Err(Error::at(
+                        ty_span,
+                        format!("a 'const' inside a block is an 'i16' or a 'bool', not '{ty}'"),
+                    ));
+                }
             }
-            Some(ty)
         } else {
             None
         };
@@ -112,14 +117,26 @@ impl Parser {
         }
         let value = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "';'")?;
-        match (ty.as_deref(), &value) {
-            (Some("i16"), V2Expr::Bool(..)) => {
+        // The value's type, where it is known here: a literal's, or another block `const`'s.
+        let value_ty = match &value {
+            V2Expr::Bool(..) => Some("bool"),
+            V2Expr::Int(..) | V2Expr::Unary { .. } => Some("i16"),
+            V2Expr::Ident(_, m) => self
+                .block_consts
+                .iter()
+                .rev()
+                .find(|(k, _)| k == m)
+                .and_then(|&(_, t)| t),
+            _ => None,
+        };
+        match (ty, value_ty) {
+            (Some("i16"), Some("bool")) => {
                 return Err(Error::at(
                     value.span(),
                     format!("const '{n}' declared as i16 cannot have a bool value"),
                 ));
             }
-            (Some("bool"), V2Expr::Int(..) | V2Expr::Unary { .. }) => {
+            (Some("bool"), Some("i16")) => {
                 return Err(Error::at(
                     value.span(),
                     format!("const '{n}' declared as bool cannot have an integer value"),
@@ -127,6 +144,7 @@ impl Parser {
             }
             _ => {}
         }
+        self.block_consts.push((n.clone(), ty.or(value_ty)));
         let binding = ConstBinding {
             span,
             name: (s, n),

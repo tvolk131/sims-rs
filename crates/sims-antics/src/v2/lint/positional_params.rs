@@ -137,13 +137,23 @@ impl FileLinter<'_> {
                 replacement: String::new(),
             });
         }
-        // The file's calls with no arguments (a Sim tree's: none after its Sim) pass the
-        // caller's temps.
+        // The object's calls with no arguments (a Sim tree's: none after its Sim) pass the
+        // caller's temps: `self.f()` or a bare `f()` inside the braces around the tree (another
+        // object's tree of that name is another tree).
         let sim = t.sim_binding.is_some();
-        for k in 0..self.tokens.len().saturating_sub(2) {
+        let Some((first, last)) = self.enclosing_braces(from) else {
+            return;
+        };
+        for k in first + 1..last.saturating_sub(2) {
             if !matches!(&self.tokens[k].kind, K::Ident(w) if *w == t.ident)
                 || self.tokens[k + 1].kind != K::LParen
-                || (k > 0 && matches!(&self.tokens[k - 1].kind, K::Ident(w) if w == "fn"))
+                || matches!(&self.tokens[k - 1].kind, K::Ident(w) if w == "fn")
+            {
+                continue;
+            }
+            // A method call names `self` as its receiver.
+            if self.tokens[k - 1].kind == K::Dot
+                && !matches!(&self.tokens[k - 2].kind, K::Ident(w) if w == "self")
             {
                 continue;
             }
@@ -186,5 +196,24 @@ impl FileLinter<'_> {
             None,
         );
         self.stmt = saved;
+    }
+
+    /// The token indices of the `{` and `}` around token `at` (an object's or template's
+    /// body, for a member).
+    fn enclosing_braces(&self, at: usize) -> Option<(usize, usize)> {
+        let mut depth = 0usize;
+        let open = (0..at).rev().find(|&k| match self.tokens[k].kind {
+            K::RBrace => {
+                depth += 1;
+                false
+            }
+            K::LBrace if depth == 0 => true,
+            K::LBrace => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })?;
+        Some((open, self.closing_brace(open)?))
     }
 }
