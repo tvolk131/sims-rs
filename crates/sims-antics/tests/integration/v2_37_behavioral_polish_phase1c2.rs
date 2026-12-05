@@ -489,6 +489,9 @@ fn a_local_a_search_reads_is_read() {
         let src = act(body);
         assert!(findings(&src, "unused_decl").is_empty(), "{src}");
     }
+    // A search's test is its closure's value, no dropped result.
+    let src = act("        lot.objects().any(|o| o.is_type(0x7E37_0002))\n");
+    assert!(findings(&src, "dropped_bool_call").is_empty(), "{src}");
 }
 
 #[test]
