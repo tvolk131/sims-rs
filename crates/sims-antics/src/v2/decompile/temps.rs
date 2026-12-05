@@ -365,10 +365,6 @@ impl Model {
         }
         self.refresh_incremental_base(&text, &recompiled.iff_bytes);
         let mut eligible: BTreeSet<u16> = BTreeSet::new();
-        // Trees the checker leaves `Inconclusive` against the original (most often only for a
-        // callee not proven): their edits are proven against this build instead
-        // (`rebuild_equivalent`), so their verdict cannot get worse.
-        let mut relative: BTreeSet<u16> = BTreeSet::new();
         for t in &self.trees {
             if t.omitted.is_some() || !checks.contains_key(&t.id) {
                 continue;
@@ -378,9 +374,6 @@ impl Model {
                 TreeCheck::Equivalent | TreeCheck::Identical
             ) {
                 eligible.insert(t.id);
-            } else if matches!(checks.get(&t.id), Some(TreeCheck::Inconclusive(_))) {
-                eligible.insert(t.id);
-                relative.insert(t.id);
             }
         }
         if eligible.is_empty() {
@@ -526,14 +519,10 @@ impl Model {
                 let Some(t) = self.tree(id) else {
                     continue;
                 };
-                let ok = if relative.contains(&id) {
-                    self.rebuild_equivalent(t, &recompiled, &rebuilt)
-                } else {
-                    matches!(
-                        self.check_tree(t, &rebuilt, cache),
-                        TreeCheck::Equivalent | TreeCheck::Identical
-                    )
-                };
+                let ok = matches!(
+                    self.check_tree(t, &rebuilt, cache),
+                    TreeCheck::Equivalent | TreeCheck::Identical
+                );
                 if ok {
                     kept.entry(id).or_default().extend(chunk);
                 } else if chunk.len() > 1 {
@@ -579,23 +568,10 @@ impl Model {
                     {
                         true
                     }
-                    // A relative proof keeps the tree's code; the checker may report another
-                    // reason, or a proof.
-                    (
-                        TreeCheck::Inconclusive(_),
-                        Some(
-                            TreeCheck::Inconclusive(_)
-                            | TreeCheck::Equivalent
-                            | TreeCheck::Identical,
-                        ),
-                    ) => true,
                     _ => false,
                 });
         let codes_proven = kept.keys().all(|&id| {
             self.tree(id).is_some_and(|t| {
-                if relative.contains(&id) {
-                    return self.rebuild_equivalent(t, &recompiled, &rebuilt);
-                }
                 matches!(
                     self.check_tree(t, &rebuilt, cache),
                     TreeCheck::Equivalent | TreeCheck::Identical
