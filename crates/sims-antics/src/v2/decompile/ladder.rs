@@ -754,6 +754,15 @@ pub(super) fn run_ladder(
                             || plan.number_raw_bcons(id, &generated);
                     }
                 }
+                // Strict mode: a proven tree that `dead_false = error` alone makes the
+                // original's bytes takes it (`Equivalent` to `Identical`).
+                if !changed && !model.behavioral {
+                    for (&id, check) in &checks {
+                        if matches!(check, TreeCheck::Equivalent) {
+                            changed |= plan.pin_dead_false(model, id, &generated, &recompiled);
+                        }
+                    }
+                }
                 if changed || plan.share_large(model, &generated, &recompiled) {
                     continue;
                 }

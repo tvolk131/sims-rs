@@ -400,6 +400,27 @@ impl Translator<'_> {
                 self.if_rest(id, start, then_body, else_body, out);
                 self.merge_arms(id, start, out);
             }
+            // `while random(..) { B }`: Random Number never branches false, so the loop is
+            // `loop { random(..); B }` (and `while !random(..)` never runs its body).
+            Stmt::While {
+                cond, body, label, ..
+            } if let Some((negated, call)) = self.random_head(cond) => {
+                if negated {
+                    self.flush_raw(out);
+                    let start = out.lines.len();
+                    out.line(format!("{call};"));
+                    self.record(id, start, out);
+                    skip_children(self);
+                    return;
+                }
+                let head = format!("{call};");
+                match label {
+                    Some(l) => self.labelled(id, s, l, out, |me, out| {
+                        me.write_loop(id, body, Some(l), Some(&head), out);
+                    }),
+                    None => self.write_loop(id, body, None, Some(&head), out),
+                }
+            }
             Stmt::While {
                 cond, body, label, ..
             } => match label {
@@ -410,9 +431,9 @@ impl Translator<'_> {
             },
             Stmt::Loop { body, label, .. } => match label {
                 Some(l) => self.labelled(id, s, l, out, |me, out| {
-                    me.write_loop(id, body, Some(l), out);
+                    me.write_loop(id, body, Some(l), None, out);
                 }),
-                None => self.write_loop(id, body, None, out),
+                None => self.write_loop(id, body, None, None, out),
             },
             Stmt::Block { body, label, .. } => self.labelled(id, s, label, out, |me, out| {
                 let start = out.lines.len();
@@ -451,18 +472,7 @@ impl Translator<'_> {
         else_body: &[Stmt],
         out: &mut Out,
     ) -> bool {
-        let (negated, prim) = match cond {
-            Condition::Primitive { prim, .. } => (false, prim),
-            Condition::Not(inner) => match inner.as_ref() {
-                Condition::Primitive { prim, .. } => (true, prim),
-                _ => return false,
-            },
-            _ => return false,
-        };
-        if !matches!(unpadded(prim), PrimitiveCall::Random { .. }) {
-            return false;
-        }
-        let Some(call) = self.builtin(prim) else {
+        let Some((negated, call)) = self.random_head(cond) else {
             return false;
         };
         self.flush_raw(out);
@@ -479,6 +489,22 @@ impl Translator<'_> {
         }
         self.next_id = end;
         true
+    }
+
+    /// `cond` as a draw `random(&mut place, n)` (`Random Number`), and whether it is negated.
+    fn random_head(&self, cond: &Condition) -> Option<(bool, String)> {
+        let (negated, prim) = match cond {
+            Condition::Primitive { prim, .. } => (false, prim),
+            Condition::Not(inner) => match inner.as_ref() {
+                Condition::Primitive { prim, .. } => (true, prim),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !matches!(unpadded(prim), PrimitiveCall::Random { .. }) {
+            return None;
+        }
+        Some((negated, self.builtin(prim)?))
     }
 
     /// `while` statement `id` (or an animation's handler loop), `'label:` when it has one.
@@ -553,7 +579,16 @@ impl Translator<'_> {
     }
 
     /// `loop` statement `id`, `'label:` when it has one.
-    fn write_loop(&mut self, id: usize, body: &[Stmt], label: Option<&str>, out: &mut Out) {
+    /// `loop` statement `id`, `'label:` when it has one; `head` is a first statement of its
+    /// own the body runs after (a `while random(..)` loop's draw).
+    fn write_loop(
+        &mut self,
+        id: usize,
+        body: &[Stmt],
+        label: Option<&str>,
+        head: Option<&str>,
+        out: &mut Out,
+    ) {
         self.flush_raw(out);
         // A primitive whose true branch is itself: the original's own loop (a
         // breakpoint trap, for one), which runs until the VM errors the object out.
@@ -565,6 +600,7 @@ impl Translator<'_> {
             _ => false,
         };
         let allow = match body {
+            _ if head.is_some() => None,
             [
                 Stmt::Primitive {
                     prim,
@@ -600,6 +636,9 @@ impl Translator<'_> {
             None => "loop {".to_owned(),
         });
         out.indent += 1;
+        if let Some(head) = head {
+            out.line(head);
+        }
         self.loop_depth += 1;
         self.block(body, out);
         self.loop_depth -= 1;
