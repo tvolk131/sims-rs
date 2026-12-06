@@ -9,7 +9,9 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-sims-antics = { path = "../sims-antics" }
+# Only the compiler and encoders, for `open-pack/`: no install catalog or
+# VM replay.
+sims-antics = { path = "../sims-antics", default-features = false }
 sims-audio = { path = "../sims-audio" }
 sims-content.workspace = true
 sims-core.workspace = true
