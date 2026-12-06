@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn vm_migrated_starter_objects_run_via_pie_menu_and_sim_queue() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 500);
     let sounds = RefCell::new(Vec::new());
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
@@ -100,7 +100,7 @@ fn vm_migrated_starter_objects_run_via_pie_menu_and_sim_queue() {
 
 #[test]
 fn vm_pattern_a_multi_tile_double_bed_pie_menu_occupancy_and_native_vm_cancel() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 500);
     let sounds = RefCell::new(Vec::new());
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
@@ -227,7 +227,7 @@ fn vm_pattern_a_multi_tile_double_bed_pie_menu_occupancy_and_native_vm_cancel() 
 
 #[test]
 fn vm_pattern_b_multi_object_cooking_chain_on_lot_and_skill_scaling() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 100);
     let sounds = RefCell::new(Vec::new());
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
@@ -434,7 +434,7 @@ fn vm_pattern_b_multi_object_cooking_chain_on_lot_and_skill_scaling() {
 
 #[test]
 fn vm_pattern_c_wall_phone_dialog_branching_and_fwav_events() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 200);
     let sounds = RefCell::new(Vec::new());
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
@@ -563,7 +563,7 @@ fn vm_pattern_c_wall_phone_dialog_branching_and_fwav_events() {
 
 #[test]
 fn vm_pattern_d_repairable_privacy_shower_guards_wear_repair_and_native_cancel() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 500);
     let sounds = RefCell::new(Vec::new());
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);

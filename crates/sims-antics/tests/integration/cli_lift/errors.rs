@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn lift_error_cases_return_nonzero_without_panicking() {
-    let compiled = compile_pack_dir(&open_pack_dir()).expect("compile open-pack");
+    let compiled = compiled_open_pack();
     let tmp = CleanupDir::new("errors");
     let far_path = tmp.path().join("open-pack.far");
     std::fs::write(&far_path, &compiled.far_bytes).expect("write far");

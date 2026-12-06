@@ -25,7 +25,7 @@ fn add_second_sim(world: &mut World) -> u16 {
 
 #[test]
 fn room_impact_changes_reach_the_room_score() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
@@ -88,7 +88,7 @@ fn room_impact_changes_reach_the_room_score() {
 
 #[test]
 fn a_lit_floor_lamp_lights_its_room() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
@@ -157,7 +157,7 @@ fn a_lit_floor_lamp_lights_its_room() {
 
 #[test]
 fn a_plate_feeds_one_sim_at_a_time_and_a_cancelled_meal_can_be_finished() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
@@ -220,7 +220,7 @@ fn a_plate_feeds_one_sim_at_a_time_and_a_cancelled_meal_can_be_finished() {
 
 #[test]
 fn a_stove_cooks_for_one_sim_at_a_time() {
-    let pack = compile_pack_dir(&open_pack_dir()).unwrap();
+    let pack = compiled_open_pack();
     let mut fx = PackVmFixture::from_pack(&pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;

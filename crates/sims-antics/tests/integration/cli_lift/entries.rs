@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn lift_far_list_filter_entry_structured_verify_and_raw() {
-    let compiled = compile_pack_dir(&open_pack_dir()).expect("compile open-pack");
+    let compiled = compiled_open_pack();
     let tmp = CleanupDir::new("open-pack");
     let far_path = tmp.path().join("open-pack.far");
     std::fs::write(&far_path, &compiled.far_bytes).expect("write open-pack.far");
