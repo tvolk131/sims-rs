@@ -75,6 +75,7 @@ mod polish;
 mod resources;
 mod restore;
 mod rewrites;
+mod sounds;
 mod spelling;
 mod strings;
 mod table;

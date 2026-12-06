@@ -20,15 +20,20 @@ pub(super) fn decompile_iff_to_v2_report_inner(
         return Ok(report);
     }
     match lift(iff, options, &retry) {
-        Ok((cand, _)) if fewer_raw_statements(&cand, &report) => Ok(cand),
+        Ok((cand, _)) if fewer_raw_statements(&cand, &report, options.behavioral) => Ok(cand),
         _ => Ok(report),
     }
 }
 
 /// Whether `cand` writes fewer raw statements than `best`, in no more `raw { }` blocks, and
-/// is no worse for any tree: no tree loses its omission or verdict standing, none that
-/// `best` omitted comes out `Different`, and none that `best` wrote idiomatic is written raw.
-fn fewer_raw_statements(cand: &DecompileV2Report, best: &DecompileV2Report) -> bool {
+/// is no worse for any tree: no tree loses its omission or verdict standing (in behavioral
+/// mode `Identical` and `Equivalent` are one), none that `best` omitted comes out
+/// `Different`, and none that `best` wrote idiomatic is written raw.
+fn fewer_raw_statements(
+    cand: &DecompileV2Report,
+    best: &DecompileV2Report,
+    behavioral: bool,
+) -> bool {
     let blocks = |r: &DecompileV2Report| raw_blocks(&r.source);
     let (cand, best, more_blocks) = (&cand.trees, &best.trees, blocks(cand) > blocks(best));
     !more_blocks
@@ -39,7 +44,7 @@ fn fewer_raw_statements(cand: &DecompileV2Report, best: &DecompileV2Report) -> b
                 && (!matches!(c.check, TreeCheck::Different(_))
                     || matches!(b.check, TreeCheck::Different(_)))
         })
-        && inherit::preserves_report_standing(cand, best)
+        && inherit::preserves_report_standing(cand, best, behavioral)
         && report_cost(cand).4 < report_cost(best).4
 }
 
@@ -502,6 +507,8 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // The sounds no code names, in the object's `SOUNDS` list (the same bytes).
+    let text = sounds::list_unnamed_sounds(text);
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.

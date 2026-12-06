@@ -1532,6 +1532,7 @@ pub(crate) const OBJECT_CONSTS: &[(&str, &str, &str)] = &[
     ("TILES", "&[Tile]", "tiles"),
     ("SEMI_GLOBAL", "&str", "semi_global"),
     ("VARIANTS", "&[Variant]", ""),
+    ("SOUNDS", "&[Sound]", ""),
 ];
 
 /// The catalog categories by `Category::` variant.

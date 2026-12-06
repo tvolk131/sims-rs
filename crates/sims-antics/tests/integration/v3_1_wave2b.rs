@@ -209,3 +209,134 @@ fn the_behavioral_lift_drops_a_dead_try_and_writes_the_void_fn() {
     let strict = lift(false);
     assert!(strict.source.contains(")?;"), "{}", strict.source);
 }
+
+/// A probe object with `members` in `impl Object for Probe` (after `GUID`) and `body` in
+/// `impl Probe`.
+fn sounding(object: &str, body: &str) -> String {
+    format!(
+        "#[derive(Default)]\nstruct Probe {{}}\n\nimpl Object for Probe {{\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E36_00B3;\n{object}}}\n\nimpl Probe {{\n{body}\n    #[bhav(id = 4300)]\n    fn work(&mut self) {{\n        self.play_sound(TICK);\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn sounds_no_code_names_move_to_the_object_sound_list_with_the_same_bytes() {
+    let consts = sounding(
+        "",
+        "    const TICK: Sound = Sound::fwav(1, \"probe_tick\");\n    const TOCK: Sound = Sound::fwav(2, \"probe_tock\");\n    const HUM: Sound = Sound::fwav(3, \"probe_hum\");\n",
+    );
+    let listed = sounding(
+        "    const SOUNDS: &[Sound] = &[Sound::fwav(3, \"probe_hum\"), Sound::fwav(2, \"probe_tock\")];\n",
+        "    const TICK: Sound = Sound::fwav(1, \"probe_tick\");\n",
+    );
+    // A lift writes sounds in id order; with a list, the FWAVs are written in id order.
+    assert_eq!(compile_bytes(&consts), compile_bytes(&listed));
+    let empty = sounding(
+        "    const SOUNDS: &[Sound] = &[];\n",
+        "    const TICK: Sound = Sound::fwav(1, \"probe_tick\");\n",
+    );
+    compile_bytes(&empty);
+}
+
+#[test]
+fn the_lift_lists_the_sounds_no_code_names_and_keeps_the_bytes() {
+    let src = sounding(
+        "",
+        "    const TICK: Sound = Sound::fwav(1, \"probe_tick\");\n    const TOCK: Sound = Sound::fwav(2, \"probe_tock\");\n    const HUM: Sound = Sound::fwav(3, \"probe_hum\");\n",
+    );
+    let bytes = compile_bytes(&src);
+    let iff = Iff::parse(bytes.clone()).expect("parse IFF");
+    for behavioral in [false, true] {
+        let report = decompile_iff_to_v2_report(
+            &iff,
+            &DecompileV2Options {
+                behavioral,
+                ..DecompileV2Options::default()
+            },
+        )
+        .expect("lift");
+        let lifted = &report.source;
+        assert!(
+            lifted.contains(
+                "    const SOUNDS: &[Sound] = &[\n        Sound::fwav(2, \"probe_tock\"),\n        Sound::fwav(3, \"probe_hum\"),\n    ];\n"
+            ),
+            "{lifted}"
+        );
+        // The played sound keeps its name; the listed ones have none.
+        assert!(
+            lifted.contains("Sound = Sound::fwav(1, \"probe_tick\");"),
+            "{lifted}"
+        );
+        assert!(!lifted.contains("Sound = Sound::fwav(2,"), "{lifted}");
+        assert!(
+            report.resources_not_reproduced.is_empty(),
+            "{:?}",
+            report.resources_not_reproduced
+        );
+        assert_eq!(compile_bytes(lifted), bytes);
+        let relifted = Iff::parse(compile_bytes(lifted)).expect("parse relift");
+        let fwavs = |f: &Iff| -> Vec<u16> {
+            f.chunks
+                .iter()
+                .filter(|c| &c.tag == b"FWAV")
+                .map(|c| c.id as u16)
+                .collect()
+        };
+        assert_eq!(fwavs(&relifted), fwavs(&iff));
+    }
+}
+
+#[test]
+fn a_sound_list_entry_names_its_wav() {
+    let src = sounding(
+        "    const SOUNDS: &[Sound] = &[Sound::preset(\"ui_click\")];\n",
+        "    const TICK: Sound = Sound::fwav(1, \"probe_tick\");\n",
+    );
+    let err = sims_antics::v2::compile_v2_source(
+        "wave2b.antics",
+        &src,
+        &sims_antics::v2::PackResolverConfig::default(),
+    )
+    .expect_err("a preset entry");
+    assert!(err.message.contains("names its WAV"), "{err}");
+}
+
+fn fixed(src: &str) -> String {
+    sims_antics::v2::lint::fix_v2_input(&sims_antics::v2::lint::LintInput {
+        name: "wave2b.antics".to_owned(),
+        source: src.to_owned(),
+        path: None,
+        pack_dir: None,
+    })
+    .expect("fix")
+    .fixed_source
+}
+
+#[test]
+fn unused_plain_constants_are_removed_with_the_same_bytes() {
+    let src = "const SPARE = 3;\n\nconst KEPT = 2;\n\n#[derive(Default)]\nstruct Probe {\n    n: i16,\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E36_00B4;\n}\n\nimpl Probe {\n    const ONE = 1;\n    const TWO = 2;\n\n    const LAST = 9;\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.n = TWO + KEPT;\n    }\n}\n";
+    let out = fixed(src);
+    assert_eq!(
+        out,
+        "const KEPT = 2;\n\n#[derive(Default)]\nstruct Probe {\n    n: i16,\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E36_00B4;\n}\n\nimpl Probe {\n    const TWO = 2;\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.n = TWO + KEPT;\n    }\n}\n"
+    );
+    assert_eq!(compile_bytes(&out), compile_bytes(src));
+    assert!(
+        sims_antics::v2::is_v2_formatted(&out).expect("fmt"),
+        "{out}"
+    );
+}
+
+#[test]
+fn constants_under_an_attribute_or_comment_or_bcon_entries_are_not_removed() {
+    let src = "#[derive(Default)]\nstruct Probe {\n    n: i16,\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E36_00B5;\n}\n\nimpl Probe {\n    // why it stays\n    const NOTED = 1;\n\n    #[bcon(id = 4096, label = \"Table\")]\n    mod Table {\n        const E0: i16 = 1;\n        const E1: i16 = 2;\n        const E2: i16 = 3;\n    }\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.n = Table::E2;\n    }\n}\n";
+    let diags = of(src, sims_antics::v2::lint::UNUSED_DECL);
+    let noted: Vec<_> = diags
+        .iter()
+        .filter(|d| d.message.contains("NOTED"))
+        .collect();
+    assert_eq!(noted.len(), 1, "{diags:#?}");
+    // Positional BCON entries keep their slots: no fix ever removes one.
+    assert!(diags.iter().any(|d| d.message.contains("E0")), "{diags:#?}");
+    assert!(diags.iter().all(|d| d.fix.is_none()), "{diags:#?}");
+    assert_eq!(fixed(src), src);
+}

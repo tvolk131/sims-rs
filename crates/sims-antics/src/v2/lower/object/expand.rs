@@ -981,6 +981,11 @@ pub(super) fn lower_object_with(
             preset: s.preset,
         });
     }
+    // An object that lists sounds no code names (`SOUNDS`) writes its FWAVs in id order, the
+    // order a lift writes them in; otherwise in declaration order.
+    if sound_order.iter().any(|n| n.starts_with("SOUNDS[")) {
+        sound_specs.sort_by_key(|s| s.id);
+    }
     for (_, placeholder, _) in &shared_sound_names {
         if sound_names.contains_key(placeholder) {
             return Err(Error::new(format!(

@@ -539,6 +539,30 @@ impl Parser {
                     }
                 }
             }
+            "SOUNDS" => {
+                // The FWAV chunks the object carries that no code names (an animation's
+                // events play them by name): each a `Sound` with its WAV name, and no
+                // constant of its own.
+                self.expect(&TokenKind::Amp, "'&'")?;
+                self.expect(&TokenKind::LBracket, "'['")?;
+                let mut index = 0usize;
+                while !self.eat(&TokenKind::RBracket) {
+                    let sspan = self.span();
+                    let decl = self.parse_sound_rhs(sspan, format!("SOUNDS[{index}]"))?;
+                    if decl.wav_name.is_none() {
+                        return Err(Error::at(
+                            sspan,
+                            "a 'SOUNDS' entry names its WAV ('Sound::fwav(N, \"name\")')",
+                        ));
+                    }
+                    index += 1;
+                    members.push(Pending::Member(Box::new(ObjectMember::Sound(decl))));
+                    if !self.eat(&TokenKind::Comma) {
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        break;
+                    }
+                }
+            }
             "CATEGORY" if self.is_ident("Category") => {
                 self.bump();
                 self.expect(&TokenKind::ColonColon, "'::'")?;

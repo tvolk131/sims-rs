@@ -181,8 +181,12 @@ impl V28Step1LatePads {
 "#,
     );
     let report = lift_report(&iff, true);
+    // Behavioral mode holds Identical and Equivalent as one proven standing.
     assert!(
-        matches!(check(&report, 4300), TreeCheck::Identical),
+        matches!(
+            check(&report, 4300),
+            TreeCheck::Identical | TreeCheck::Equivalent
+        ),
         "{}",
         report.source
     );

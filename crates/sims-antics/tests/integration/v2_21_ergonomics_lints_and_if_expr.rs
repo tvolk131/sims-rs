@@ -541,12 +541,17 @@ fn the_behavioral_lift_makes_a_closed_always_true_tree_void() {
 }
 
 #[test]
-fn a_try_caller_keeps_the_tree_returning_bool() {
-    // Dropping `?` is right (the tree never returns false), but the per-tree check runs a
-    // call as a primitive that may fail, so the caller's proof would not hold: unchanged.
+fn a_try_caller_drops_the_dead_try_only_in_a_behavioral_lift() {
+    // The tree never returns false, and v3.1 Wave 2B's behavioral checker knows it (a call
+    // of a private tree with no edge to `false` has one outcome), so the `?` goes and the
+    // tree is void. A strict lift keeps the caller's bytes: the `?` stays.
     let lifted = lift(&object("", ALWAYS_TRUE), true, true);
-    assert!(tree(&lifted, 4300).contains("-> bool"), "{lifted}");
-    assert!(tree(&lifted, 4301).contains("self.tick()?;"), "{lifted}");
+    assert!(!tree(&lifted, 4300).contains("-> bool"), "{lifted}");
+    assert!(!tree(&lifted, 4301).contains("self.tick()?;"), "{lifted}");
+    assert!(tree(&lifted, 4301).contains("self.tick();"), "{lifted}");
+    let strict = lift(&object("", ALWAYS_TRUE), false, true);
+    assert!(tree(&strict, 4300).contains("-> bool"), "{strict}");
+    assert!(tree(&strict, 4301).contains("self.tick()?;"), "{strict}");
 }
 
 #[test]

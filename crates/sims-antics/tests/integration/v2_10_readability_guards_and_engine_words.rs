@@ -1500,7 +1500,7 @@ impl Object for V210SettledGapFlip {
     }
 
     #[test]
-    fn behavioral_keeps_identical_tree_identical_without_downgrading_via_flip() {
+    fn behavioral_flip_keeps_an_identical_tree_proven() {
         let src = r#"#[derive(Default)]
 struct V210KeepIdentical {}
 
@@ -1527,11 +1527,14 @@ impl V210KeepIdentical {
             .iter()
             .find(|t| t.id == 4300)
             .expect("tree 4300 present");
+        // v3.1 Wave 2B: behavioral mode holds Identical and Equivalent as one proven
+        // standing, so the flip may leave the tree Equivalent, never unproven.
         assert!(
-            matches!(t4300.check, TreeCheck::Identical),
-            "already-Identical tree must not be downgraded to Equivalent by flip_negations: {:?}",
+            matches!(t4300.check, TreeCheck::Identical | TreeCheck::Equivalent),
+            "a proven tree must stay proven through flip_negations: {:?}",
             t4300.check
         );
+        assert!(!beh.source.contains("if !(temp[0] > 3)"), "{}", beh.source);
     }
 }
 
