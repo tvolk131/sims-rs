@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+mod rig;
+
 /// Temporary staging directory holding a compiled standalone `open-pack/`
 /// install tree for the lifetime of a standalone [`crate::Game`], cleaned up
 /// via [`std::fs::remove_dir_all`] on drop.
@@ -153,11 +155,12 @@ pub(crate) fn stage_open_pack(pack_dir: &Path) -> Result<StagedOpenPack, String>
 
 /// The directories, relative to the staging root, that every staged install
 /// tree has, even when nothing is written into them.
-const STAGED_DIRS: [&[&str]; 6] = [
+const STAGED_DIRS: [&[&str]; 7] = [
     &["GameData", "Global"],
     &["GameData", "Objects"],
     &["GameData", "Floors"],
     &["GameData", "Walls"],
+    &["GameData", "Skins"],
     &["UserData", "Houses"],
     &["UserData", "Characters"],
 ];
@@ -245,7 +248,13 @@ fn build_open_pack_image(pack_dir: &Path) -> Result<OpenPackImage, String> {
     let house_path = houses_dir.join(&compiled.house_iff_name);
     files.push((house_path.clone(), compiled.house_iff));
     for (name, bytes) in compiled.characters {
-        files.push((chars_dir.join(name), bytes));
+        files.push((chars_dir.join(name), walking_character_iff(&bytes)?));
+    }
+
+    // Clean-room procedural rig (skeleton, clips, samples) so Sims can walk.
+    let skins_dir = game_data.join("Skins");
+    for (name, bytes) in rig::rig_files() {
+        files.push((skins_dir.join(name), bytes));
     }
 
     Ok(OpenPackImage {
@@ -593,6 +602,75 @@ fn read_listed_file(path: &Path, listed: &std::fs::Metadata) -> Option<Vec<u8>> 
     (bytes.len() as u64 == listed.len()).then_some(bytes)
 }
 
+/// The body-strings table a walking starter Sim's definition names.
+const BODY_STRINGS_TABLE: u16 = 200;
+/// The definition's body-strings word (OBJD word 19), as a byte offset.
+const OBJD_BODY_STRINGS: usize = 19 * 2;
+/// The starter Sim's `Init` tree.
+const SIM_INIT_TREE: u16 = 4096;
+
+/// Rewrites a compiled starter-Sim character file so the VM can route it:
+/// its definition names body strings whose skeleton is the clean-room rig
+/// ([`rig::RIG_SKELETON`]), and its `Init` tree sets the data words a route
+/// and a placement test read (levels: floor; flags: may route; placement:
+/// floor and terrain).
+fn walking_character_iff(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let iff = sims_formats::iff::Iff::parse(bytes.to_vec())
+        .map_err(|e| format!("reading a starter Sim: {e}"))?;
+    let init = sims_antics::compile_antics(
+        r#"
+tree 4096 "Init" {
+    my.data[4] := 1;
+    my.data[8] := 8;
+    my.data[42] := 3;
+    return true;
+}
+"#,
+    )
+    .map_err(|e| format!("compiling the starter Sim's Init: {e}"))?;
+    let init = init
+        .behaviors
+        .get(&SIM_INIT_TREE)
+        .ok_or("the starter Sim's Init did not compile")?;
+    let mut chunks = Vec::new();
+    for chunk in &iff.chunks {
+        if &chunk.tag == b"rsmp" {
+            continue;
+        }
+        let mut data = iff.data(chunk).to_vec();
+        if &chunk.tag == b"OBJD" {
+            data.get_mut(OBJD_BODY_STRINGS..OBJD_BODY_STRINGS + 2)
+                .ok_or("a starter Sim's definition is too short")?
+                .copy_from_slice(&BODY_STRINGS_TABLE.to_le_bytes());
+        }
+        if &chunk.tag == b"BHAV" && chunk.id == SIM_INIT_TREE {
+            data = encode_bhav(init).map_err(|e| e.to_string())?;
+        }
+        chunks.push(ChunkData {
+            tag: chunk.tag,
+            id: chunk.id,
+            flags: chunk.flags,
+            label: chunk.label.clone(),
+            data,
+        });
+    }
+    let body = StringTableChunk::new(
+        *b"STR#",
+        BODY_STRINGS_TABLE,
+        "Open Body Strings",
+        StringFormat::Localized,
+        vec![StringEntry::english(rig::RIG_SKELETON)],
+    );
+    chunks.push(ChunkData {
+        tag: *b"STR#",
+        id: BODY_STRINGS_TABLE,
+        flags: IFF_CONVERTED_FLAG,
+        label: body.label.clone(),
+        data: encode_string_table(&body).map_err(|e| e.to_string())?,
+    });
+    encode_iff_with_rsmp(&chunks).map_err(|e| e.to_string())
+}
+
 /// Builds a minimal clean-room `GameData/Global/Global.iff` containing empty
 /// `FCNS` tuning tables (`1`, `2`, `4`, `5`, `6`) and linear clean-room mood
 /// curves (`STR# 502`, `504`, `505`) so `sims-vm`'s tick loop runs cleanly
@@ -645,6 +723,26 @@ fn build_clean_room_global_iff() -> Result<Vec<u8>, String> {
             data: encode_string_table(&table).map_err(|e| e.to_string())?,
         });
     }
+
+    // Clean-room posture clip names (`STR# 150`), naming the procedural
+    // rig's clips for every posture slot the walk and route code reads.
+    let posture_names = StringTableChunk::new(
+        *b"STR#",
+        150,
+        "Open Posture Clips",
+        StringFormat::Localized,
+        rig::posture_clip_names()
+            .into_iter()
+            .map(StringEntry::english)
+            .collect(),
+    );
+    chunks.push(ChunkData {
+        tag: *b"STR#",
+        id: 150,
+        flags: IFF_CONVERTED_FLAG,
+        label: posture_names.label.clone(),
+        data: encode_string_table(&posture_names).map_err(|e| e.to_string())?,
+    });
 
     // Clean-room House rating curves (`STR# 505`: Size & Furnishings).
     let house_curves = StringTableChunk::new(
