@@ -285,13 +285,13 @@ impl<'a> TreeLowerer<'a> {
             V2BinOp::Lt | V2BinOp::Le | V2BinOp::Gt | V2BinOp::Ge => {
                 // An engine word compares as the `i16` it is.
                 let ordered = |t: &ValueType| {
-                    matches!(t, ValueType::I16 | ValueType::ObjectId) || is_engine_flags(t)
+                    matches!(t, ValueType::I16 | ValueType::ObjectId) || is_engine_word(t)
                 };
                 // Two typed words compare only when they are one type (as `==` requires).
-                let same_kind = !matches!(
-                    (&l_ty, &r_ty),
-                    (ValueType::Bitflags(_), ValueType::Bitflags(_))
-                ) || types_compatible_for_assign(&l_ty, &r_ty)
+                let typed =
+                    |t: &ValueType| matches!(t, ValueType::Bitflags(_) | ValueType::Enum(_));
+                let same_kind = !(typed(&l_ty) && typed(&r_ty))
+                    || types_compatible_for_assign(&l_ty, &r_ty)
                     || types_compatible_for_assign(&r_ty, &l_ty);
                 if !ordered(&l_ty) || !ordered(&r_ty) || !same_kind {
                     return Err(Error::at(
@@ -305,8 +305,7 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
             V2BinOp::FlagTest
-                if !(l_ty == ValueType::I16 || is_engine_flags(&l_ty))
-                    || r_ty != ValueType::I16 =>
+                if !(l_ty == ValueType::I16 || is_engine_word(&l_ty)) || r_ty != ValueType::I16 =>
             {
                 return Err(Error::at(
                     span,

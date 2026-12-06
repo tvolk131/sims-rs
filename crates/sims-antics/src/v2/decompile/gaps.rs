@@ -15,8 +15,10 @@ impl Model {
     ///   object as their owner);
     /// - the rebuilt file drops this file's non-private trees or constant tables, which
     ///   its trees reach when it is another object's global or semi-global file;
-    /// - it reads this file's definitions or callback tables, or creates an object (whose
-    ///   callbacks run), and the rebuilt object differs there.
+    /// - it may read an object definition's words ([`definition_read`]) and the rebuilt
+    ///   object's definitions differ;
+    /// - it may run object callbacks or read a callback table ([`runs_callbacks`],
+    ///   [`reads_callback_table`]) and the rebuilt object's callback tables differ.
     pub(super) fn object_gap(&self, t: &TreeModel, recompiled: &RecompiledFile) -> Option<String> {
         let b = recompiled.trees.get(&t.id)?;
         if b.label != t.original.label {
@@ -55,32 +57,32 @@ impl Model {
             (Some(a), Some(b)) => Some(a.tables == b.tables),
             _ => None,
         };
+        let definitions_differ = self.original_definitions.is_none()
+            || self.original_definitions != recompiled.definitions;
+        let object_type_differs = definition_word_differs(
+            self.original_definitions.as_deref(),
+            recompiled.definitions.as_deref(),
+            OBJECT_TYPE_WORD,
+        );
         for i in &t.original.instructions {
-            if i.opcode == EXPRESSION {
-                let scopes = [i.operands[6], i.operands[7]];
-                if scopes.iter().any(|s| DEFINITION_SCOPES.contains(s))
-                    && (self.original_definitions.is_none()
-                        || self.original_definitions != recompiled.definitions)
-                {
-                    return Some(
-                        "reads an object definition's words, which the rebuilt object's \
-                         definitions give differently"
-                            .to_owned(),
-                    );
-                }
-                if scopes.contains(&CALLBACK_SCOPE) && callbacks() != Some(true) {
-                    return Some(
-                        "reads an object's callback table, which the rebuilt object gives \
-                         differently"
-                            .to_owned(),
-                    );
-                }
-            }
-            if runs_callbacks(i) && callbacks() != Some(true) {
+            let differs = match definition_read(i) {
+                DefinitionRead::None => false,
+                DefinitionRead::ObjectType => object_type_differs,
+                DefinitionRead::Any => definitions_differ,
+            };
+            if differs {
                 return Some(
-                    "may run object callbacks (creating, moving or removing an object, building a \
-                     portrait person or cancelling an action), which the rebuilt object's \
-                     tables give differently"
+                    "may read an object definition's words (through an operand, or its object \
+                     type, as Get Distance To and a person write do), which the rebuilt \
+                     object's definitions give differently"
+                        .to_owned(),
+                );
+            }
+            if (runs_callbacks(i) || reads_callback_table(i)) && callbacks() != Some(true) {
+                return Some(
+                    "may run object callbacks or read a callback table (creating, moving or \
+                     removing an object, building a portrait person, cancelling an action or \
+                     finding the best object), which the rebuilt object's tables give differently"
                         .to_owned(),
                 );
             }
@@ -237,13 +239,16 @@ impl Model {
     /// loads it, tree labels and `GLOB` link, text tables, sounds, definitions and
     /// callback tables. The `GLOB` chunk is compared by the name it links (in
     /// `original_lookup`), as the catalog reads it: its NUL-terminated and length-prefixed
-    /// forms link the same file, and no primitive reads its bytes.
+    /// forms link the same file, and no primitive reads its bytes. `OBJf` tables are
+    /// compared as the VM reads them ([`callback_slots`]: only the callback table of a
+    /// definition reads one, and none reads its trailing empty entries).
     fn same_owner_environment(&self, recompiled: &RecompiledFile) -> bool {
-        let not_glob = |((tag, _), _): &(&([u8; 4], u16), &Vec<Vec<u8>>)| tag != b"GLOB";
+        let read_raw =
+            |((tag, _), _): &(&([u8; 4], u16), &Vec<Vec<u8>>)| tag != b"GLOB" && tag != b"OBJf";
         self.original_resources
             .iter()
-            .filter(not_glob)
-            .eq(recompiled.resources.iter().filter(not_glob))
+            .filter(read_raw)
+            .eq(recompiled.resources.iter().filter(read_raw))
             && self.original_lookup == recompiled.lookup
             && self.original_strings == recompiled.strings
             && self.original_sounds == recompiled.sounds
@@ -475,4 +480,104 @@ impl Model {
             }
         }
     }
+}
+
+/// Which words of an object definition an instruction may read as the VM runs it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DefinitionRead {
+    None,
+    /// Only the object-type word ([`OBJECT_TYPE_WORD`]).
+    ObjectType,
+    /// Any word.
+    Any,
+}
+
+/// Which definition words instruction `i` may read as the VM runs it:
+/// - any, through an operand scope that reads one ([`DEFINITION_SCOPES`]) or one that is
+///   not modeled;
+/// - the object type, as Get Distance To does of the object it measures to (`sims-vm`
+///   `distance.rs`: type 7 is no distance), and as a write of person data (scopes 18, 19,
+///   30 and 31) does of the running object, whose words 68, 74 and 84 check that type
+///   against the portrait table (`memory.rs` `resolve` → `ui_effect.rs`
+///   `in_portrait_table`).
+///
+/// Only the reads a tree's own operands and these primitives make: the VM reads an
+/// object's definition in many more places (its animator's flags, placement and routing,
+/// creation, dialogs, Set To Next, the end of an update), which no tree's check covers.
+pub(super) fn definition_read(i: &sims_formats::behavior::Instruction) -> DefinitionRead {
+    let person = |scope: u8| PERSON_SCOPES.contains(&scope);
+    let mut read = if i.opcode == GET_DISTANCE_TO {
+        DefinitionRead::ObjectType
+    } else {
+        DefinitionRead::None
+    };
+    let mut note = |any: bool, object_type: bool| {
+        if any {
+            read = DefinitionRead::Any;
+        } else if object_type && read == DefinitionRead::None {
+            read = DefinitionRead::ObjectType;
+        }
+    };
+    if i.opcode == EXPRESSION {
+        let (left, right) = (i.operands[6], i.operands[7]);
+        note(
+            DEFINITION_SCOPES.contains(&left) || DEFINITION_SCOPES.contains(&right),
+            person(left),
+        );
+        return read;
+    }
+    for u in primitive_frame_uses(i.opcode, &i.operands) {
+        match u {
+            FrameUse::Read(scope, ..) => note(DEFINITION_SCOPES.contains(&scope), false),
+            FrameUse::Dst(scope, ..) => note(DEFINITION_SCOPES.contains(&scope), person(scope)),
+            FrameUse::AllLocals(_) => {}
+            FrameUse::WholeFrame => note(true, false),
+        }
+    }
+    read
+}
+
+/// Whether word `word` of the two files' object definitions may differ for an object the
+/// rebuilt file defines: unless both parse, and each GUID the rebuilt file defines the
+/// original defines with the same word. The VM finds a definition by GUID, not by chunk
+/// ID, and zero-pads it to its full length. A GUID only the original defines (a variant
+/// the decompiler drops) names no object of the rebuilt file, so no run of it reads
+/// that word there.
+pub(super) fn definition_word_differs(
+    a: Option<&[(u16, u16, Vec<u8>)]>,
+    b: Option<&[(u16, u16, Vec<u8>)]>,
+    word: usize,
+) -> bool {
+    let by_guid = |defs: Option<&[(u16, u16, Vec<u8>)]>| -> Option<Vec<(u32, [u8; 2])>> {
+        defs?
+            .iter()
+            .map(|(_, _, d)| {
+                let guid = ObjectDefinition::parse(d).ok()?.guid;
+                let at = |k: usize| d.get(word * 2 + k).copied().unwrap_or(0);
+                Some((guid, [at(0), at(1)]))
+            })
+            .collect()
+    };
+    match (by_guid(a), by_guid(b)) {
+        (Some(x), Some(y)) => y.iter().any(|(guid, w)| {
+            let mut words = x.iter().filter(|(g, _)| g == guid).map(|(_, v)| v);
+            words.next() != Some(w) || words.any(|v| v != w)
+        }),
+        _ => true,
+    }
+}
+
+/// Whether instruction `i` may read a callback table through an operand: the stack
+/// object's callback scope (35), or a scope that is not modeled.
+pub(super) fn reads_callback_table(i: &sims_formats::behavior::Instruction) -> bool {
+    if i.opcode == EXPRESSION {
+        return i.operands[6] == CALLBACK_SCOPE || i.operands[7] == CALLBACK_SCOPE;
+    }
+    primitive_frame_uses(i.opcode, &i.operands)
+        .into_iter()
+        .any(|u| match u {
+            FrameUse::Read(scope, ..) | FrameUse::Dst(scope, ..) => scope == CALLBACK_SCOPE,
+            FrameUse::AllLocals(_) => false,
+            FrameUse::WholeFrame => true,
+        })
 }

@@ -690,6 +690,7 @@ impl IncrementalV2Base {
             &units.interactions,
             &units.functionals,
             &hooks,
+            &units.hook_labels,
         )
         .map(drop)
     }

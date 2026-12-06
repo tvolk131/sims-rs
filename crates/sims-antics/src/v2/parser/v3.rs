@@ -19,13 +19,22 @@
 //!   is an interaction-table entry whose action is that tree.
 
 use super::*;
-use crate::v2::ast::{CATEGORIES, OBJECT_CONSTS};
+use crate::v2::ast::{CATEGORIES, CallbackEntryDecl, CallbackSlotRef, OBJECT_CONSTS};
 
 /// One `#[interaction(..)]` or `#[functional(..)]` attribute.
 #[derive(Debug, Clone)]
 pub(super) enum MethodAttr {
     Interaction(InteractionAttr),
     Functional(FunctionalAttr),
+    Callback(CallbackAttr),
+}
+
+/// The arguments of `#[callback(N[, guard = ..])]` (on a `#[bhav] fn` only).
+#[derive(Debug, Clone)]
+pub(super) struct CallbackAttr {
+    span: Span,
+    slot: (Span, u16),
+    guard: Option<GuardRef>,
 }
 
 /// The arguments of `#[interaction("Label", key = value, ..)]`.
@@ -62,7 +71,7 @@ pub(super) struct FunctionalAttr {
     kind: String,
     kind_span: Span,
     score: Option<ConstIntExpr>,
-    guard: Option<(Span, String)>,
+    guard: Option<GuardRef>,
     id: Option<(Span, u16)>,
     guard_id: Option<(Span, u16)>,
 }
@@ -168,6 +177,37 @@ impl Parser {
             p.expect(&TokenKind::Assign, "'='")?;
             Ok(Some((key, kspan)))
         };
+        // `guard = Self::name` or `guard = N`.
+        let guard_ref = |p: &mut Self| -> Result<GuardRef> {
+            Ok(if let TokenKind::Int(_) = p.peek().kind {
+                let gspan = p.span();
+                GuardRef::Id(gspan, p.expect_u16("guard tree id")?)
+            } else {
+                let (gspan, m) = p.parse_self_method_ref()?;
+                GuardRef::Method(gspan, m)
+            })
+        };
+        if name == "callback" {
+            let sspan = self.span();
+            let slot = (sspan, self.expect_u16("callback-table entry number")?);
+            let mut attr = CallbackAttr {
+                span,
+                slot,
+                guard: None,
+            };
+            while let Some((key, kspan)) = key_of(self)? {
+                match key.as_str() {
+                    "guard" => attr.guard = Some(guard_ref(self)?),
+                    other => {
+                        return Err(Error::at(
+                            kspan,
+                            format!("unknown '#[callback]' argument '{other}' (expected 'guard')"),
+                        ));
+                    }
+                }
+            }
+            return Ok(MethodAttr::Callback(attr));
+        }
         if name == "functional" {
             let (kind, kind_span) = self.expect_ident("functional kind (e.g. 'prep', 'cook')")?;
             let mut attr = FunctionalAttr {
@@ -182,7 +222,7 @@ impl Parser {
             while let Some((key, kspan)) = key_of(self)? {
                 match key.as_str() {
                     "score" => attr.score = Some(self.parse_const_int_expr()?),
-                    "guard" => attr.guard = Some(self.parse_self_method_ref()?),
+                    "guard" => attr.guard = Some(guard_ref(self)?),
                     "id" => attr.id = Some((kspan, self.expect_u16("BHAV id")?)),
                     "guard_id" => attr.guard_id = Some((kspan, self.expect_u16("guard BHAV id")?)),
                     other => {
@@ -256,15 +296,7 @@ impl Parser {
                     let (field, _) = self.expect_ident("field name")?;
                     attr.lock = Some((lspan, field));
                 }
-                "guard" => {
-                    attr.guard = Some(if let TokenKind::Int(_) = self.peek().kind {
-                        let gspan = self.span();
-                        GuardRef::Id(gspan, self.expect_u16("guard tree id")?)
-                    } else {
-                        let (gspan, m) = self.parse_self_method_ref()?;
-                        GuardRef::Method(gspan, m)
-                    });
-                }
+                "guard" => attr.guard = Some(guard_ref(self)?),
                 "id" => attr.id = Some((kspan, self.expect_u16("BHAV id")?)),
                 "guard_id" => attr.guard_id = Some((kspan, self.expect_u16("guard BHAV id")?)),
                 "index" => attr.index = Some((kspan, self.expect_u16("table index")?)),
@@ -279,19 +311,21 @@ impl Parser {
         Ok(MethodAttr::Interaction(attr))
     }
 
-    /// The `#[interaction(..)]`s read before a `#[bhav] fn` of an `object` or `template`
-    /// body, as its interaction-table entries.
-    pub(super) fn take_table_entries(&mut self) -> Result<Vec<TableEntryDecl>> {
-        std::mem::take(&mut self.method_attrs)
-            .into_iter()
-            .map(|a| match a {
-                MethodAttr::Interaction(i) => table_entry(i),
-                MethodAttr::Functional(f) => Err(Error::at(
-                    f.span,
-                    "'#[functional]' goes on a method of a v3 'impl' block",
-                )),
-            })
-            .collect()
+    /// The `#[interaction(..)]`s, `#[functional(..)]`s and `#[callback(..)]`s read before a
+    /// `#[bhav] fn` of an `object` or `template` body, as its interaction-table and
+    /// callback-table entries.
+    pub(super) fn take_table_entries(
+        &mut self,
+    ) -> Result<(Vec<TableEntryDecl>, Vec<CallbackEntryDecl>)> {
+        let mut entries = Vec::new();
+        let mut callbacks = Vec::new();
+        for a in std::mem::take(&mut self.method_attrs) {
+            match a {
+                MethodAttr::Interaction(i) => entries.push(table_entry(i)?),
+                other => callbacks.push(callback_entry(other)?),
+            }
+        }
+        Ok((entries, callbacks))
     }
 
     /// `Self::name`.
@@ -682,7 +716,8 @@ impl Parser {
                             .interactions
                             .first()
                             .copied()
-                            .or(attrs.functional)
+                            .or(attrs.functional.first().copied())
+                            .or(attrs.callbacks.first().copied())
                             .unwrap_or_else(|| self.span()),
                         "'#[interaction]' and '#[functional]' go on a method",
                     ));
@@ -703,20 +738,21 @@ impl Parser {
                 .iter()
                 .filter_map(|a| match a {
                     MethodAttr::Interaction(i) => Some(i.clone()),
-                    MethodAttr::Functional(_) => None,
+                    _ => None,
                 })
                 .collect();
-            let functional = method_attrs.iter().find_map(|a| match a {
+            // On a `#[bhav] fn`, its callback-table entries; on a plain method, its one
+            // functional.
+            let registrations: Vec<MethodAttr> = method_attrs
+                .iter()
+                .filter(|a| !matches!(a, MethodAttr::Interaction(_)))
+                .cloned()
+                .collect();
+            let functional = registrations.iter().find_map(|a| match a {
                 MethodAttr::Functional(f) => Some(f.clone()),
-                MethodAttr::Interaction(_) => None,
+                _ => None,
             });
-            if functional.is_some() && !interactions.is_empty() {
-                return Err(Error::at(
-                    span,
-                    "a method is an interaction or a functional, not both",
-                ));
-            }
-            if (!interactions.is_empty() || functional.is_some()) && is_pub {
+            if (!interactions.is_empty() || !registrations.is_empty()) && is_pub {
                 return Err(Error::at(
                     span,
                     "an interaction or functional method is not 'pub'",
@@ -726,7 +762,7 @@ impl Parser {
                 && is_hook_name(&name)
                 && !is_pub
                 && interactions.is_empty()
-                && functional.is_none()
+                && registrations.is_empty()
             {
                 // Back to the `fn`: the hook parser reads it.
                 self.pos -= 1;
@@ -735,14 +771,17 @@ impl Parser {
                 continue;
             }
             if attrs.bhav.is_some() {
-                if functional.is_some() {
-                    return Err(Error::at(
-                        span,
-                        "'#[functional]' goes on a plain method, not a '#[bhav] fn'",
-                    ));
-                }
                 attrs.only(
-                    &["bhav", "id", "frame", "context", "ret", "interaction"],
+                    &[
+                        "bhav",
+                        "id",
+                        "frame",
+                        "context",
+                        "ret",
+                        "interaction",
+                        "functional",
+                        "callback",
+                    ],
                     "a '#[bhav] fn'",
                 )?;
                 if is_pub {
@@ -761,8 +800,32 @@ impl Parser {
                 for a in interactions {
                     tree.interactions.push(table_entry(a)?);
                 }
+                for a in registrations {
+                    tree.callbacks.push(callback_entry(a)?);
+                }
                 out.push(Pending::Member(Box::new(ObjectMember::Tree(tree))));
                 continue;
+            }
+            if let Some(MethodAttr::Callback(c)) = registrations
+                .iter()
+                .find(|a| matches!(a, MethodAttr::Callback(_)))
+            {
+                return Err(Error::at(
+                    c.span,
+                    "'#[callback(N)]' registers a '#[bhav] fn' (a functional method is '#[functional(kind)]')",
+                ));
+            }
+            if functional.is_some() && !interactions.is_empty() {
+                return Err(Error::at(
+                    span,
+                    "a method is an interaction or a functional, not both",
+                ));
+            }
+            if registrations.len() > 1 {
+                return Err(Error::at(
+                    span,
+                    "a functional method runs one function (a '#[bhav] fn' may register several)",
+                ));
             }
             if let Some(f) = functional {
                 attrs.only(&["functional"], "a functional method")?;
@@ -961,7 +1024,16 @@ impl Parser {
                 run_ctx,
                 body,
             },
-            f.guard,
+            match f.guard {
+                None => None,
+                Some(GuardRef::Method(s, m)) => Some((s, m)),
+                Some(GuardRef::Id(gspan, _)) => {
+                    return Err(Error::at(
+                        gspan,
+                        "a functional method names its guard method ('guard = Self::name'); a tree by number guards only a '#[bhav] fn''s entry",
+                    ));
+                }
+            },
         ))
     }
 
@@ -1289,6 +1361,53 @@ impl Parser {
 }
 
 /// An `#[interaction(..)]` on a `#[bhav] fn` as the table entry it is.
+/// A `#[functional(kind, ..)]` or `#[callback(N, ..)]` on a `#[bhav] fn`: the callback-table
+/// entry it registers (the tree is the action; a functional method's `score`, `id` and
+/// `guard_id` describe code this one does not write).
+fn callback_entry(a: MethodAttr) -> Result<CallbackEntryDecl> {
+    let (span, slot, guard) = match a {
+        MethodAttr::Interaction(i) => {
+            return Err(Error::at(i.span, "an interaction is not a callback entry"));
+        }
+        MethodAttr::Callback(c) => (c.span, CallbackSlotRef::Index(c.slot.0, c.slot.1), c.guard),
+        MethodAttr::Functional(f) => {
+            for (what, span) in [
+                ("score", f.score.as_ref().map(|_| f.span)),
+                ("id", f.id.map(|i| i.0)),
+                ("guard_id", f.guard_id.map(|i| i.0)),
+            ] {
+                if let Some(span) = span {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "'{what}' is for a functional method; on a '#[bhav] fn' the tree is the function's and its id is the tree's"
+                        ),
+                    ));
+                }
+            }
+            (f.span, CallbackSlotRef::Kind(f.kind_span, f.kind), f.guard)
+        }
+    };
+    if let Some(GuardRef::Id(gspan, id)) = &guard
+        && (4096..8192).contains(id)
+    {
+        return Err(Error::at(
+            *gspan,
+            format!(
+                "'guard = {id}' is in the object's private range: a tree of the object is named by its method ('guard = Self::name')"
+            ),
+        ));
+    }
+    Ok(CallbackEntryDecl {
+        span,
+        slot,
+        guard: guard.map(|g| match g {
+            GuardRef::Method(s, m) => TableGuard::Tree(s, m),
+            GuardRef::Id(s, id) => TableGuard::Id(s, id),
+        }),
+    })
+}
+
 fn table_entry(a: InteractionAttr) -> Result<TableEntryDecl> {
     for (what, span) in [
         ("lock", a.lock.as_ref().map(|l| l.0)),

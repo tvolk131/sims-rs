@@ -575,6 +575,15 @@ impl FileLinter<'_> {
         }
         if let V2Stmt::Assign {
             target,
+            op: V2AssignOp::Set,
+            value,
+            ..
+        } = s
+        {
+            self.engine_enum_constant(target, value);
+        }
+        if let V2Stmt::Assign {
+            target,
             op: op @ (V2AssignOp::FlagSet | V2AssignOp::FlagClear),
             value,
             ..
@@ -703,6 +712,8 @@ impl FileLinter<'_> {
             } => {
                 self.interface_mode_constant(lhs, rhs);
                 self.route_side_constant(lhs, rhs);
+                self.engine_enum_constant(lhs, rhs);
+                self.engine_enum_constant(rhs, lhs);
             }
             V2Expr::Call { .. } | V2Expr::MethodCall { .. } => {
                 self.call_constants(x);

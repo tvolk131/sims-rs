@@ -468,7 +468,7 @@ impl<'a> TreeLowerer<'a> {
                     ValueType::I16
                 } else {
                     let (v_air, v_ty) = self.lower_value_expr(inner)?;
-                    if v_ty != ValueType::I16 && !is_engine_flags(&v_ty) {
+                    if v_ty != ValueType::I16 && !is_engine_word(&v_ty) {
                         return Err(Error::at(
                             *span,
                             format!(
@@ -509,7 +509,7 @@ impl<'a> TreeLowerer<'a> {
         let mut base_ty = base_ty;
         for (op, rhs) in ops {
             let is_bit_op = matches!(op, V2BinOp::BitAnd | V2BinOp::BitOr | V2BinOp::BitXor);
-            if matches!(base_ty, ValueType::Bitflags(_)) && !is_bit_op && !is_engine_flags(&base_ty)
+            if matches!(base_ty, ValueType::Bitflags(_)) && !is_bit_op && !is_engine_word(&base_ty)
             {
                 return Err(Error::at(
                     rhs.span(),
@@ -521,12 +521,12 @@ impl<'a> TreeLowerer<'a> {
             }
             let (r_air, r_ty) = self.lower_value_expr(rhs)?;
             // An engine word in arithmetic, or mixed with a raw word, is a plain `i16`.
-            if (is_engine_flags(&base_ty) && (r_ty == ValueType::I16 || !is_bit_op))
-                || (base_ty == ValueType::I16 && is_engine_flags(&r_ty))
+            if (is_engine_word(&base_ty) && (r_ty == ValueType::I16 || !is_bit_op))
+                || (base_ty == ValueType::I16 && is_engine_word(&r_ty))
             {
                 base_ty = ValueType::I16;
             }
-            let r_ty = if base_ty == ValueType::I16 && is_engine_flags(&r_ty) {
+            let r_ty = if base_ty == ValueType::I16 && is_engine_word(&r_ty) {
                 ValueType::I16
             } else {
                 r_ty

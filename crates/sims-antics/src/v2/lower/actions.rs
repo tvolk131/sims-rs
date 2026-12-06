@@ -810,7 +810,7 @@ impl<'a> TreeLowerer<'a> {
                 Some(Binding::Local { air_name, ty }) => match ty {
                     ValueType::I16 | ValueType::ObjectId => Ok(air_name.clone()),
                     // A local read from a lenient engine word holds a number, as an `i16`.
-                    ty if is_engine_flags(ty) => Ok(air_name.clone()),
+                    ty if is_engine_word(ty) => Ok(air_name.clone()),
                     ValueType::ObjectRef(_) => Err(refuse(format!(
                         "SetToNext::step(&mut {name}): '{name}' is a typed object handle, and the next object need not be of its type; step an untyped 'ObjectId' local"
                     ))),
@@ -827,7 +827,7 @@ impl<'a> TreeLowerer<'a> {
                     // As for a local: the word must be able to hold any object id.
                     match ty {
                         ValueType::I16 | ValueType::ObjectId => {}
-                        ty if is_engine_flags(ty) => {}
+                        ty if is_engine_word(ty) => {}
                         ValueType::ObjectRef(_) => {
                             return Err(refuse(format!(
                                 "SetToNext::step(&mut {name}): '{name}' is a typed object handle, and the next object need not be of its type; step an untyped 'ObjectId' parameter"

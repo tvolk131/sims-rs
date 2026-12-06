@@ -172,13 +172,13 @@ impl FileLinter<'_> {
         known: Option<TypedField>,
     ) {
         let tables: &[&[TypedField]] = match kind {
-            Root::Object => &[OBJECT_WORDS, DEFINITION_WORDS],
-            Root::Sim => &[SIM_WORDS, SIM_GROUP_WORDS, OBJECT_WORDS],
+            Root::Object => &[&OBJECT_WORDS, &DEFINITION_WORDS],
+            Root::Sim => &[&SIM_WORDS, SIM_GROUP_WORDS, &OBJECT_WORDS],
             Root::Handle => &[
-                HANDLE_WORDS,
+                &HANDLE_WORDS,
                 SIM_GROUP_WORDS,
-                OBJECT_WORDS,
-                DEFINITION_WORDS,
+                &OBJECT_WORDS,
+                &DEFINITION_WORDS,
             ],
         };
         // `known`: a static table's field, proposed where its scope is not resolved here.
@@ -199,19 +199,9 @@ impl FileLinter<'_> {
         if kind != Root::Sim && root != "stack_obj" && self.states.contains_key(field.name) {
             return;
         }
-        // An engine enum (`Direction`, `PersonKind`) is no `i16`: it stands in for the cell
-        // only cast back (`self.facing as i16`).
-        if ENUM_WORDS.contains(&field.name)
-            && !matches!(
-                parent,
-                Some(V2Expr::Unary {
-                    op: V2UnaryOp::AsI16,
-                    ..
-                })
-            )
-        {
-            return;
-        }
+        // An engine enum (`Direction`, `PersonKind`) is lenient (v3.1): it takes and gives raw
+        // words as the `i16` cell does, so it stands in for the cell anywhere; the trial build
+        // keeps it only where the bytes are the same.
         if self.written.contains(&addr(x)) && !field.writable {
             return;
         }
@@ -375,6 +365,23 @@ impl FileLinter<'_> {
         } else if is_mode(rhs) {
             self.engine_constant_as(lhs, "engine", "InterfaceMode", " as i16");
         }
+    }
+
+    /// `untyped_engine_constant` on a typed engine enum word compared with (`==`, `!=`) or
+    /// assigned a literal (`self.facing = 4`, `sim.gender_kind == 0`): the literal as the
+    /// enum's variant (`Direction::South`, `PersonKind::Male`), which builds the same nodes.
+    pub(super) fn engine_enum_constant(&mut self, place: &V2Expr, lit: &V2Expr) {
+        let V2Expr::Field { field, .. } = place else {
+            return;
+        };
+        let Some(ty) = ENGINE_ENUM_WORDS
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, ty)| *ty)
+        else {
+            return;
+        };
+        self.engine_constant(lit, "engine", ty);
     }
 
     /// `untyped_engine_constant` on `sim.route_side == N` (or `person[37]`, either side, `!=`

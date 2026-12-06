@@ -365,10 +365,10 @@ fn check_of(report: &sims_antics::v2::DecompileV2Report, id: u16) -> &TreeCheck 
 }
 
 #[test]
-fn a_lifecycle_tree_the_compiler_would_rename_is_not_proven() {
-    // Run Tree By Name finds a tree by its label, and v2 names a block after its kind;
-    // written as a plain tree instead, the object's `main` entry would run a compiler-made
-    // tree. The block keeps the entry and is left unproven.
+fn a_relabelled_lifecycle_tree_keeps_its_label() {
+    // Run Tree By Name finds a tree by its label, and v2 names a block after its kind
+    // unless `#[bhav(label = ...)]` says otherwise: the lift keeps the label on the hook,
+    // so the rebuilt tree has the original's name and both trees are proven.
     let iff = relabel(
         &compile_iff(
             r#"#[derive(Default)]
@@ -395,12 +395,14 @@ impl Object for FableClock {
     );
     let report = report(&iff);
     assert!(
-        report.source.contains("#[id(4200)]\n    fn run(&self) {"),
+        report
+            .source
+            .contains("#[bhav(id = 4200, label = \"Tick\")]\n    fn run(&self) {"),
         "{}",
         report.source
     );
     assert!(
-        matches!(check_of(&report, 4200), TreeCheck::Inconclusive(why) if why.contains("labelled")),
+        matches!(check_of(&report, 4200), TreeCheck::Identical),
         "{:?}",
         report.trees
     );
@@ -553,7 +555,7 @@ impl FableGong {
 "#,
     );
     // The lift names the word `untyped_engine_field` suggests.
-    has(&lifted, &["temp[0] = stack_obj.kind;"]);
+    has(&lifted, &["temp[0] = stack_obj.gender_kind;"]);
     assert!(!lifted.contains("raw {"), "{lifted}");
 }
 
@@ -593,7 +595,7 @@ impl FableHinge {
 #[test]
 fn a_tree_run_by_name_keeps_its_name_table() {
     // Run Tree By Name reads the name from this file's `STR#` 303: the lift writes the
-    // table, and a renamed tree the name finds leaves the caller unproven.
+    // table, and keeps the label of a hook the name finds.
     let source = r#"#[derive(Default)]
 struct FableBellows {}
 
@@ -619,7 +621,7 @@ impl FableBellows {
 "#;
     let (lifted, _) = lift(source);
     has(&lifted, &["#[strings(id = 303", "\"Pump\","]);
-    // `main` labelled `Tick` is rebuilt as `Main`: a name `Tick` no longer finds it.
+    // `main` labelled `Tick` keeps its label: the name `Tick` still finds it.
     let source = r#"#[derive(Default)]
 struct FableBellows {}
 
@@ -645,7 +647,8 @@ impl FableBellows {
 "#;
     let report = report(&relabel(&compile_iff(source), 4200, "Tick"));
     assert!(
-        matches!(check_of(&report, 4301), TreeCheck::Inconclusive(why) if why.contains("by name")),
+        matches!(check_of(&report, 4301), TreeCheck::Identical)
+            && report.source.contains("label = \"Tick\""),
         "{:?}",
         report.trees
     );
@@ -763,7 +766,7 @@ impl FableBellows {
 #[test]
 fn a_lookup_tries_exact_names_before_ignoring_case() {
     // Labelled `mAiN`, the original's `main` is found for `Main` only after every file's
-    // exact pass (a global `Main` would win); rebuilt as `Main` it wins at once.
+    // exact pass (a global `Main` would win); the lift keeps the label `mAiN`.
     let source = r#"#[derive(Default)]
 struct FableBellows {}
 
@@ -789,7 +792,8 @@ impl FableBellows {
 "#;
     let report = report(&relabel(&compile_iff(source), 4200, "mAiN"));
     assert!(
-        matches!(check_of(&report, 4301), TreeCheck::Inconclusive(why) if why.contains("by name")),
+        matches!(check_of(&report, 4301), TreeCheck::Identical)
+            && report.source.contains("label = \"mAiN\""),
         "{:?}",
         report.trees
     );
@@ -958,10 +962,9 @@ impl FableBellows {
 }
 
 #[test]
-fn a_functional_call_is_proven_only_with_the_callback_it_runs() {
+fn a_functional_call_is_proven_with_the_callback_it_runs() {
     // Function 0 runs the stack object's callback 18 (`functional prep`'s action). The
-    // lift writes the callback trees as plain trees, so the rebuilt object registers
-    // none: the action and the call are not proven.
+    // lift registers the action and its guard again, so the call is proven.
     let source = r#"#[derive(Default)]
 struct FableBellows {}
 
@@ -988,7 +991,14 @@ impl FableBellows {
 "#;
     let report = report(&compile_iff(source));
     assert!(
-        matches!(check_of(&report, 4301), TreeCheck::Inconclusive(why) if why.contains("callback")),
+        report
+            .source
+            .contains("#[functional(prep, guard = Self::can_prep)]"),
+        "{}",
+        report.source
+    );
+    assert!(
+        matches!(check_of(&report, 4301), TreeCheck::Identical),
         "{:?}\n{}",
         report.trees,
         report.source
@@ -1222,21 +1232,65 @@ impl FableBellows {
     fn neighbor(&mut self) {
         raw { op 0x0002 (0, 0, 2, 0, 0, 5, 8, 38); }
     }
+
+    #[bhav(id = 4306, label = "Break on slot", locals = 0)]
+    fn break_on_slot(&mut self) {
+        raw { op 0x000f (18, 0, 35, 0, 0, 0, 0, 0); }
+    }
+
+    #[bhav(id = 4307, label = "Break on word", locals = 0)]
+    fn break_on_word(&mut self) {
+        raw { op 0x000f (2, 0, 21, 0, 0, 0, 0, 0); }
+    }
+
+    #[bhav(id = 4308, label = "Measure", locals = 0)]
+    fn measure(&mut self) {
+        raw { op 0x000b (0, 0, 0, 0, 0, 0, 0, 0); }
+    }
+
+    #[bhav(id = 4309, label = "Portrait", locals = 0)]
+    fn portrait(&mut self) {
+        raw { op 0x0002 (68, 0, 1, 0, 0, 5, 18, 7); }
+    }
+
+    #[bhav(id = 4310, label = "Look", locals = 0)]
+    fn look(&mut self) {
+        raw { op 0x0002 (0, 0, 68, 0, 0, 5, 8, 18); }
+    }
 }
 "#;
     let iff = compile_iff(source);
     let (init, main) = init_and_main(&iff);
-    // Callback 18 runs `Pump`, which the lift writes as a plain tree.
+    // Callback 18 runs `Pump`: the lift registers it again, and the tables match.
     let mut entries = vec![(0, 0); 19];
     entries[0] = (0, init);
     entries[1] = (0, main);
     entries[18] = (0, 4300);
     let slots = report(&with_callbacks(&iff, &entries));
     assert!(
-        matches!(check_of(&slots, 4302), TreeCheck::Inconclusive(why) if why.contains("callback table")),
-        "{:?}",
-        slots.trees
+        slots.source.contains("#[functional(prep)]"),
+        "{}",
+        slots.source
     );
+    // Any primitive's operand reads through the scopes, not only Expression's: here
+    // Breakpoint's condition.
+    for id in [4302, 4306] {
+        assert!(
+            matches!(check_of(&slots, id), TreeCheck::Identical),
+            "{id}: {:?}",
+            slots.trees
+        );
+    }
+    // Callback 18 runs a global tree, which the lift does not register.
+    entries[18] = (0, 256);
+    let slots = report(&with_callbacks(&iff, &entries));
+    for id in [4302, 4306] {
+        assert!(
+            matches!(check_of(&slots, id), TreeCheck::Inconclusive(why) if why.contains("callback table")),
+            "{id}: {:?}",
+            slots.trees
+        );
+    }
     // A definition word the lift does not keep (a callback word an OBJf overrides).
     let objd = iff
         .chunks
@@ -1264,11 +1318,47 @@ impl FableBellows {
     );
     // Scope 21 reads the words; 36 and 37 the type-attribute record words 92 and 93
     // may name; 38 a neighbor's linked definition.
-    for id in [4301, 4303, 4304, 4305] {
+    for id in [4301, 4303, 4304, 4305, 4307] {
         assert!(
             matches!(check_of(&report, id), TreeCheck::Inconclusive(why) if why.contains("definition's words")),
             "{id}: {:?}",
             report.trees
+        );
+    }
+    // Get Distance To and a person write read only the object-type word, which this
+    // difference leaves alone.
+    for id in [4300, 4308, 4309, 4310] {
+        assert!(
+            matches!(check_of(&report, id), TreeCheck::Identical),
+            "{id}: {:?}",
+            report.trees
+        );
+    }
+    // The object type (word 9): Get Distance To reads it of the object it measures to (type
+    // 7 is no distance), and a write of person word 68 of the running object (its portrait
+    // table check); a person read does not. The lift keeps a type other than the default,
+    // so each stays proven (`definition_read`'s unit tests cover a type that differs).
+    let original = rebuild(
+        &with_callbacks(&iff, &[(0, init), (0, main)]),
+        |c| {
+            if &c.tag == b"OBJD" && c.id == objd {
+                let other = if c.data[18] == 7 { 8 } else { 7 };
+                c.data[18..20].copy_from_slice(&[other, 0]);
+            }
+        },
+        Vec::new(),
+    );
+    let typed = self::report(&original);
+    assert!(
+        typed.source.contains("const OBJECT_TYPE: u16 = "),
+        "{}",
+        typed.source
+    );
+    for id in [4300, 4308, 4309, 4310] {
+        assert!(
+            matches!(check_of(&typed, id), TreeCheck::Identical),
+            "{id}: {:?}",
+            typed.trees
         );
     }
 }
@@ -1279,8 +1369,10 @@ fn primitives_that_run_callbacks_need_the_same_tables() {
     // creates from a record: it may create this object. Remove Object Instance runs the
     // removed object's Leaving callback, Drop and Grab its container's Placed callback,
     // Push Interaction and Idle For Input a cancelled action's target's Cancelled
-    // callback, and a Dialog with a portrait its temporary person's `init`; any of them
-    // may be this object.
+    // callback, a Dialog with a portrait its temporary person's `init`, and Find Best
+    // Object the check tree of each candidate's function table, and Generic Sims Call 13 the
+    // Cancelled callback of the stack object's queued actions' targets; any of them may be
+    // this object.
     for (n, op) in [
         "0x002a (0x3a, 0x01, 0x00, 0x7e, 0, 0, 0, 0)",
         "0x0012 (0, 0, 0, 0, 0, 0, 0, 0)",
@@ -1289,6 +1381,8 @@ fn primitives_that_run_callbacks_need_the_same_tables() {
         "0x000d (0, 0, 0, 0, 0, 0, 0, 0)",
         "0x0011 (0, 0, 0, 0, 0, 0, 0, 0)",
         "0x0024 (0, 0, 0, 0, 0, 0, 0, 0)",
+        "0x000e (0, 0, 0, 0, 0, 0, 0, 0)",
+        "0x0001 (13, 0, 0, 0, 0, 0, 0, 0)",
     ]
     .iter()
     .enumerate()
@@ -1316,11 +1410,19 @@ impl FableBellows {{
         );
         let iff = compile_iff(&source);
         let (init, main) = init_and_main(&iff);
-        // Callback 18 runs `Pump`, which the lift writes as a plain tree.
+        // Callback 18 runs `Pump`: the lift registers it again, and the tables match.
         let mut entries = vec![(0, 0); 19];
         entries[0] = (0, init);
         entries[1] = (0, main);
         entries[18] = (0, 4300);
+        let same = report(&with_callbacks(&iff, &entries));
+        assert!(
+            matches!(check_of(&same, 4301), TreeCheck::Identical),
+            "{op}: {:?}",
+            same.trees
+        );
+        // Callback 18 runs a global tree, which the lift does not register.
+        entries[18] = (0, 256);
         let report = report(&with_callbacks(&iff, &entries));
         assert!(
             matches!(check_of(&report, 4301), TreeCheck::Inconclusive(why) if why.contains("may run object callbacks")),
@@ -1521,6 +1623,14 @@ impl FableBellows {
     let same = report(&iff);
     assert!(proven(check_of(&same, 4300)), "{:?}", same.trees);
     assert!(proven(check_of(&same, 4301)), "{:?}", same.trees);
+    // A callback table padded with empty entries reads as the rebuilt object's trimmed
+    // one: the global tree sees the same environment.
+    let (init, main) = init_and_main(&iff);
+    let padded = report(&with_callbacks(
+        &iff,
+        &[(0, init), (0, main), (0, 0), (0, 0)],
+    ));
+    assert!(proven(check_of(&padded, 4301)), "{:?}", padded.trees);
     // Pump reads a string table the lift cannot reproduce (its chunk is deleted).
     let gap = report(&rebuild(
         &iff,
@@ -1640,7 +1750,8 @@ fn with_definition_word(source: &str) -> Iff {
 
 fn runs_outside(report: &sims_antics::v2::DecompileV2Report, id: u16) {
     assert!(
-        matches!(check_of(report, id), TreeCheck::Inconclusive(why) if why.contains("outside this file's private trees")),
+        matches!(check_of(report, id), TreeCheck::Inconclusive(why)
+            if why.contains("outside this file's private trees")),
         "{:?}",
         report.trees
     );

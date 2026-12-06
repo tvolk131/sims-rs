@@ -440,7 +440,7 @@ impl<'a> TreeLowerer<'a> {
                         // from a word of its own type (`w += world.expansions`), as `w + ..`
                         // takes arithmetic.
                         ValueType::Bitflags(_)
-                            if is_engine_flags(&target_ty)
+                            if is_engine_word(&target_ty)
                                 && (val_ty == ValueType::I16 || val_ty == target_ty) => {}
                         ValueType::Bitflags(_) => {
                             if !matches!(
@@ -1338,6 +1338,16 @@ impl<'a> TreeLowerer<'a> {
                     None,
                 )? {
                     return Ok(());
+                }
+                // A chain lowered another way: its leaves are not noted quiet.
+                if matches!(
+                    cond,
+                    V2Expr::Binary {
+                        op: V2BinOp::And | V2BinOp::Or,
+                        ..
+                    }
+                ) {
+                    self.note_negations_loud(cond);
                 }
 
                 let cond_text = if let Some(simple) = self.try_lower_simple_air_cond(cond)? {

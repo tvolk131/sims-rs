@@ -502,7 +502,7 @@ impl Parser {
             let span = self.span();
             self.bump();
             let (name, _) = self.expect_ident("attribute name")?;
-            if matches!(name.as_str(), "interaction" | "functional") {
+            if matches!(name.as_str(), "interaction" | "functional" | "callback") {
                 let attr = self.parse_method_attr(span, &name)?;
                 self.method_attrs.push(attr);
                 self.expect(&TokenKind::RBracket, "']' closing the attribute")?;

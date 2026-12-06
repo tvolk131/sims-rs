@@ -107,3 +107,68 @@ fn tree_text(generated: &Generated) -> String {
         .expect("tree 4200");
     generated.text.lines().collect::<Vec<_>>()[first..=last].join("\n")
 }
+
+/// An OBJD's bytes with GUID `guid` and object type `kind` (VM words 14–15 and 9).
+fn objd_bytes(guid: u32, kind: u16) -> Vec<u8> {
+    let mut d = vec![0u8; 216];
+    d[..4].copy_from_slice(&138u32.to_le_bytes());
+    d[18..20].copy_from_slice(&kind.to_le_bytes());
+    d[28..32].copy_from_slice(&guid.to_le_bytes());
+    d
+}
+
+#[test]
+fn the_object_type_is_compared_by_guid_for_the_objects_the_rebuilt_file_defines() {
+    use super::gaps::definition_word_differs;
+    let def = |id: u16, guid: u32, kind: u16| (id, 0, objd_bytes(guid, kind));
+    let original = [def(16807, 0x7E00_0001, 8), def(16808, 0x7E00_0002, 4)];
+    // Another chunk ID, and a variant the decompiler drops: the type still matches.
+    assert!(!definition_word_differs(
+        Some(&original),
+        Some(&[def(128, 0x7E00_0001, 8)]),
+        9
+    ));
+    // The rebuilt primary's type differs, or a GUID the original does not define.
+    assert!(definition_word_differs(
+        Some(&original),
+        Some(&[def(128, 0x7E00_0001, 4)]),
+        9
+    ));
+    assert!(definition_word_differs(
+        Some(&original),
+        Some(&[def(128, 0x7E00_0003, 8)]),
+        9
+    ));
+    // Unparsed definitions may differ anywhere.
+    assert!(definition_word_differs(
+        None,
+        Some(&[def(128, 0x7E00_0001, 8)]),
+        9
+    ));
+}
+
+#[test]
+fn definition_reads_name_the_words_they_may_read() {
+    use super::gaps::{DefinitionRead, definition_read};
+    let op = |opcode: u16, operands: [u8; 8]| Instruction {
+        opcode,
+        on_true: 0xFE,
+        on_false: 0xFF,
+        operands,
+    };
+    // Expression: scope 21 reads any word; a person write the type; a person read none.
+    assert_eq!(
+        definition_read(&op(2, [0, 0, 2, 0, 0, 5, 8, 21])),
+        DefinitionRead::Any
+    );
+    assert_eq!(
+        definition_read(&op(2, [68, 0, 1, 0, 0, 5, 18, 7])),
+        DefinitionRead::ObjectType
+    );
+    assert_eq!(
+        definition_read(&op(2, [0, 0, 68, 0, 0, 5, 8, 18])),
+        DefinitionRead::None
+    );
+    // Get Distance To reads the type of the object it measures to.
+    assert_eq!(definition_read(&op(11, [0; 8])), DefinitionRead::ObjectType);
+}

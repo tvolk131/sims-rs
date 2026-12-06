@@ -161,6 +161,9 @@ impl Model {
         out.indent += 1;
         out.line(format!("guid: {};", hex_u32(self.guid)));
         out.line(format!("price: {};", self.price));
+        if let Some(t) = self.object_type {
+            out.line(format!("object_type: {t};"));
+        }
         if let Some(n) = self.attributes {
             out.line(format!("attributes: {n};"));
         }
@@ -277,7 +280,7 @@ impl Model {
             body_start: usize,
             body_end: usize,
             sig_line: Option<usize>,
-            as_lifecycle: bool,
+            as_lifecycle: Option<Lifecycle>,
             is_empty: bool,
             no_trailing_return: bool,
             raw_count: usize,
@@ -326,7 +329,17 @@ impl Model {
             let mut no_trailing_return = false;
             match as_lifecycle {
                 Some(kind) if !plan.framed.contains(&t.id) => {
-                    out.line(format!("#[id({})]", t.id));
+                    // A hook keeps the original tree's label where it is not the default
+                    // one, which Run Tree By Name may look for.
+                    if t.label == kind.default_label() {
+                        out.line(format!("#[id({})]", t.id));
+                    } else {
+                        out.line(format!(
+                            "#[bhav(id = {}, label = \"{}\")]",
+                            t.id,
+                            v2_string_literal(&t.label)
+                        ));
+                    }
                     write_frame_allow(out, &t.original);
                     fn_sig_line = out.lines.len();
                     sig_line = Some(fn_sig_line);
@@ -335,7 +348,7 @@ impl Model {
                 Some(kind) => {
                     // The hook keeps the tree's own header, as a plain tree does.
                     let b = &t.original;
-                    out.line(lifecycle_header(t, plan));
+                    out.line(lifecycle_header(t, kind, plan));
                     write_frame_allow(out, b);
                     fn_sig_line = out.lines.len();
                     sig_line = Some(fn_sig_line);
@@ -679,7 +692,7 @@ impl Model {
                 body_start,
                 body_end,
                 sig_line,
-                as_lifecycle: as_lifecycle.is_some(),
+                as_lifecycle,
                 is_empty,
                 no_trailing_return,
                 raw_count,
@@ -895,8 +908,10 @@ impl Model {
                 let t = self.tree(rec.id).expect("emitted tree exists");
                 let line = &mut out.lines[header_line];
                 let indent = line.len() - line.trim_start().len();
-                let header = if rec.as_lifecycle && !plan.framed.contains(&rec.id) {
-                    lifecycle_header(t, plan)
+                let header = if let Some(kind) = rec.as_lifecycle
+                    && !plan.framed.contains(&rec.id)
+                {
+                    lifecycle_header(t, kind, plan)
                 } else {
                     line.trim_start().to_owned()
                 };

@@ -670,7 +670,7 @@ impl<'a> TreeLowerer<'a> {
                     self.env
                         .resolve_value_type(inner, fn_mod, is_local_fn, param.span)?;
                 // `&mut i16` takes a lenient engine word's cell, seen as the `i16` it holds.
-                if expected_inner == ValueType::I16 && is_engine_flags(lval.value_type()) {
+                if expected_inner == ValueType::I16 && is_engine_word(lval.value_type()) {
                     lval.set_value_type(ValueType::I16);
                 }
                 if lval.value_type() != &expected_inner {

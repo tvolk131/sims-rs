@@ -235,7 +235,7 @@ impl Translator<'_> {
                 prim:
                     PrimitiveCall::PushInteraction {
                         menu,
-                        object_slot: 0,
+                        object_slot: LocalRef::Index(0),
                         priority,
                         flags,
                         icon_local: LocalRef::Index(0),

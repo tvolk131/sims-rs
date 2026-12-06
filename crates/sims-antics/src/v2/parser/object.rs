@@ -82,7 +82,16 @@ impl Parser {
                 "fn" => {
                     if attrs.bhav.is_some() {
                         attrs.only(
-                            &["bhav", "id", "frame", "context", "ret", "interaction"],
+                            &[
+                                "bhav",
+                                "id",
+                                "frame",
+                                "context",
+                                "ret",
+                                "interaction",
+                                "functional",
+                                "callback",
+                            ],
                             "a '#[bhav] fn'",
                         )?;
                     } else {
@@ -229,7 +238,7 @@ impl Parser {
                 }
                 "fn" if attrs.bhav.is_some() => {
                     // Taken before the body, whose own attributes would replace them.
-                    let entries = self.take_table_entries()?;
+                    let (entries, callbacks) = self.take_table_entries()?;
                     let mut tree = self.parse_bhav_fn(kw_span, attrs)?;
                     if let Some(span) = attrs.inherit {
                         if tree.sim_binding.is_some() {
@@ -241,6 +250,7 @@ impl Parser {
                         tree.inherit_context = true;
                     }
                     tree.interactions = entries;
+                    tree.callbacks = callbacks;
                     members.push(ObjectMember::Tree(tree));
                 }
                 "fn" => {
@@ -383,17 +393,14 @@ impl Parser {
             let what = format!("'fn {name}' in 'impl Object'");
             attrs.only(&["id", "frame", "bhav"], &what)?;
             if let Some(span) = attrs
-                .label
-                .as_ref()
-                .map(|(s, _)| *s)
-                .or(attrs.inherit)
+                .inherit
                 .or(attrs.ret_temp.map(|(s, _)| s))
                 .or(attrs.ret_tuple_temps.as_ref().map(|(s, _)| *s))
             {
                 return Err(Error::at(
                     span,
                     format!(
-                        "{what} takes only the BHAV id and header fields ('#[bhav(id = N, locals = L, ..)]')"
+                        "{what} takes only the BHAV id, label and header fields ('#[bhav(id = N, label = \"..\", locals = L, ..)]')"
                     ),
                 ));
             }
@@ -458,8 +465,18 @@ impl Parser {
             };
             let pinned_id = attrs.id.map(|(_, id)| id);
             self.bound_vars.clear();
-            let (body, frame) =
-                self.parse_tree_body(attrs.frame.clone(), |p| p.parse_fn_body(returns_bool))?;
+            // `#[bhav(label = "..")]` names the hook's tree: it rides in the frame, which one
+            // block of a composed hook may carry.
+            let mut header = attrs.frame.clone();
+            if let Some((span, label)) = &attrs.label {
+                header
+                    .get_or_insert(TreeFrame {
+                        span: *span,
+                        ..TreeFrame::default()
+                    })
+                    .label = Some(label.clone());
+            }
+            let (body, frame) = self.parse_tree_body(header, |p| p.parse_fn_body(returns_bool))?;
             Ok(LifecycleBlock {
                 span: kw_span,
                 kind,

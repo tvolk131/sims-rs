@@ -435,6 +435,162 @@ impl Model {
                 });
         same.then_some((out, built))
     }
+
+    /// The original's callback-table (OBJf) entries past `init` and `run` as
+    /// `#[functional(kind)]` / `#[callback(N)]` attributes on their action trees, kept where
+    /// every tree and every other resource builds as before and the rebuilt tables register
+    /// each of those trees (and its guard) only where the original's do. An entry is written
+    /// only when every definition's table holds it alike (the rebuilt object writes one table
+    /// for all of them); one whose action or guard is a private tree the file does not write
+    /// as a member, or whose action is a tree outside the object, is left out. Returns the
+    /// text and what it builds.
+    pub(super) fn callback_entries(
+        &self,
+        text: String,
+        recompiled: RecompiledFile,
+    ) -> (String, RecompiledFile) {
+        match self.try_callback_entries(&text, &recompiled) {
+            Some((t, r)) => (t, r),
+            None => (text, recompiled),
+        }
+    }
+
+    fn try_callback_entries(
+        &self,
+        text: &str,
+        recompiled: &RecompiledFile,
+    ) -> Option<(String, RecompiledFile)> {
+        let original = self.original_callbacks.as_ref()?;
+        let rebuilt = recompiled.callbacks.as_ref()?;
+        // An entry every definition's table holds alike (the rebuilt object writes one table
+        // for all of them); entries past a table's end are empty.
+        let longest = original.tables.values().map(Vec::len).max()?;
+        let at = |t: &Vec<(u16, u16)>, slot: usize| t.get(slot).copied().unwrap_or((0, 0));
+        let first: Vec<(u16, u16)> = (2..longest)
+            .map(|slot| {
+                let mut entries = original.tables.values().map(|t| at(t, slot));
+                let e = entries.next().unwrap_or((0, 0));
+                if entries.all(|x| x == e) { e } else { (0, 0) }
+            })
+            .collect();
+        let filled = |slot: usize| {
+            rebuilt
+                .tables
+                .values()
+                .any(|t| t.get(slot).is_some_and(|&(c, a)| c != 0 || a != 0))
+        };
+        // (line, slot, attribute, the trees it registers)
+        let mut attrs: Vec<(usize, usize, String, Vec<u16>)> = Vec::new();
+        for (n, &(condition, action)) in first.iter().enumerate() {
+            let slot = n + 2;
+            if action == 0 || filled(slot) {
+                continue;
+            }
+            let Some((line, _)) = member_tree(text, action) else {
+                continue;
+            };
+            let guard = match condition {
+                0 => None,
+                c => match member_tree(text, c) {
+                    Some((_, g)) => Some(format!("guard = Self::{g}")),
+                    None if !(4096..8192).contains(&c) => Some(format!("guard = {c}")),
+                    None => continue,
+                },
+            };
+            let kind = crate::parser::FUNCTION_KINDS
+                .iter()
+                .find(|k| k.callback == slot)
+                .map(|k| k.name);
+            let attr = match (kind, guard) {
+                (Some(k), None) => format!("#[functional({k})]"),
+                (Some(k), Some(g)) => format!("#[functional({k}, {g})]"),
+                (None, None) => format!("#[callback({slot})]"),
+                (None, Some(g)) => format!("#[callback({slot}, {g})]"),
+            };
+            let mut trees = vec![action];
+            if condition != 0 {
+                trees.push(condition);
+            }
+            attrs.push((line, slot, attr, trees));
+        }
+        if attrs.is_empty() {
+            return None;
+        }
+        attrs.sort();
+        // All of them; else each that builds on its own, then those together.
+        if let Some(r) = self.try_callback_set(text, recompiled, &attrs) {
+            return Some(r);
+        }
+        let kept: Vec<_> = attrs
+            .iter()
+            .filter(|a| {
+                self.try_callback_set(text, recompiled, std::slice::from_ref(*a))
+                    .is_some()
+            })
+            .cloned()
+            .collect();
+        if kept.is_empty() || kept.len() == attrs.len() {
+            return None;
+        }
+        self.try_callback_set(text, recompiled, &kept)
+    }
+
+    /// [`Self::try_callback_entries`] writing `attrs` (line, slot, attribute, the trees it
+    /// registers): kept where every tree and every other resource builds as before, each
+    /// registered tree is registered only where the original registers it (in more places
+    /// than before), and every other tree as before.
+    fn try_callback_set(
+        &self,
+        text: &str,
+        recompiled: &RecompiledFile,
+        attrs: &[(usize, usize, String, Vec<u16>)],
+    ) -> Option<(String, RecompiledFile)> {
+        let original = self.original_callbacks.as_ref()?;
+        let rebuilt = recompiled.callbacks.as_ref()?;
+        let registered: BTreeSet<u16> = attrs.iter().flat_map(|a| a.3.iter().copied()).collect();
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        for (line, _, attr, _) in attrs.iter().rev() {
+            lines.insert(*line, format!("    {attr}"));
+        }
+        let mut out = lines.join("\n");
+        out.push('\n');
+        let built = self.compile_full_unchecked(&out).ok()?;
+        let resources_ok = built
+            .resources
+            .keys()
+            .chain(recompiled.resources.keys())
+            .all(|key| {
+                key.0 == *b"OBJf" || built.resources.get(key) == recompiled.resources.get(key)
+            });
+        let built_callbacks = built.callbacks.as_ref()?;
+        let empty = BTreeSet::new();
+        let slots_ok = built_callbacks
+            .by_tree
+            .keys()
+            .chain(rebuilt.by_tree.keys())
+            .chain(registered.iter())
+            .all(|id| {
+                let now = built_callbacks.by_tree.get(id).unwrap_or(&empty);
+                let before = rebuilt.by_tree.get(id).unwrap_or(&empty);
+                if registered.contains(id) {
+                    let want = original.by_tree.get(id).unwrap_or(&empty);
+                    now.len() > before.len() && now.is_superset(before) && now.is_subset(want)
+                } else {
+                    now == before
+                }
+            });
+        if !same_trees(&built.iff_bytes, &recompiled.iff_bytes)
+            || built.sounds != recompiled.sounds
+            || built.definitions != recompiled.definitions
+            || built.attributes != recompiled.attributes
+            || built.strings != recompiled.strings
+            || !resources_ok
+            || !slots_ok
+        {
+            return None;
+        }
+        Some((out, built))
+    }
 }
 
 #[cfg(test)]

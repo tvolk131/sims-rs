@@ -222,15 +222,25 @@ impl<'a> TreeBuilder<'a> {
                 flags,
                 icon_local,
             } => {
-                if flags & 2 != 0 {
-                    self.note_operand(Operand::new(25, i16::from(*object_slot)), span)?;
-                } else {
-                    self.note_operand(Operand::new(9, i16::from(*object_slot)), span)?;
-                }
+                let object_byte = match object_slot {
+                    _ if flags & 2 != 0 => self.resolve_local_ref(object_slot, span, true)?,
+                    LocalRef::Index(i) => {
+                        self.note_operand(Operand::new(9, i16::from(*i)), span)?;
+                        *i
+                    }
+                    LocalRef::Named(name) => {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "push_interaction object '{name}' is a local, which flag 0x02 reads"
+                            ),
+                        ));
+                    }
+                };
                 let icon_byte = self.resolve_local_ref(icon_local, span, flags & 1 != 0)?;
                 Ok((
                     13,
-                    [*menu, *object_slot, *priority, *flags, icon_byte, 0, 0, 0],
+                    [*menu, object_byte, *priority, *flags, icon_byte, 0, 0, 0],
                 ))
             }
             PrimitiveCall::FindBestObject {

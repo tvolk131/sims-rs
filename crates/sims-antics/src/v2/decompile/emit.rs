@@ -107,15 +107,20 @@ impl Out {
     }
 }
 
-pub(super) fn lifecycle_header(t: &TreeModel, plan: &Plan) -> String {
+pub(super) fn lifecycle_header(t: &TreeModel, kind: Lifecycle, plan: &Plan) -> String {
     let b = &t.original;
     let frame_kind = if b.kind == 0 {
         String::new()
     } else {
         format!(", kind = {}", b.kind)
     };
+    let label = if t.label == kind.default_label() {
+        String::new()
+    } else {
+        format!(", label = \"{}\"", v2_string_literal(&t.label))
+    };
     format!(
-        "#[bhav(id = {}, args = {}, locals = {}, format = {:#06x}, revision = {}{frame_kind})]",
+        "#[bhav(id = {}{label}, args = {}, locals = {}, format = {:#06x}, revision = {}{frame_kind})]",
         t.id,
         b.args,
         plan.locals(t),

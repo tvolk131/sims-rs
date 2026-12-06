@@ -19,11 +19,11 @@
 //!   `find_best_object`, and written by `CreateObject`, `remove_object`, `obj.remove()`,
 //!   `destroy_self()` and `make_new_character`.
 //! - the runner (`me`, `my`, a tree's or handler's Sim) is read through its cells and written by
-//!   a store to one, by `&mut` of one, by any primitive, library tree or other object's
+//!   a store to one, by a read that may resolve its data word 25 (`in_use`, which wakes it), by `&mut` of one, by any primitive, library tree or other object's
 //!   method (the engine runs those on the runner, so only pure tests (`has_bit`, `is_type`,
-//!   `random`, ..) keep it read-only), and by letting it escape as a value (`let h = sim;`, a
-//!   store, a return, an argument other than the runner place of a tree call): the copy may be
-//!   written through.
+//!   ..) and the primitives of [`READ_ONLY_PRIMITIVES`] keep it read-only), and by letting it
+//!   escape as a value (`let h = sim;`, a store, a return, an argument other than the runner
+//!   place of a tree call): the copy may be written through.
 //! - a `raw { .. }` block writes the runner, and reads its `.air` tokens (so spacing, comments
 //!   and the base of a number do not matter): `global[N]` and `scope(N, ..)` operands, the
 //!   owner bytes of an `op 2` (Expression) node, every scoped operand of any other raw
@@ -122,6 +122,36 @@ pub(crate) fn primitive_contexts(opcode: u16, ops: &[u8; 8]) -> Option<(CapSet, 
     }
     Some((read.union(write), write))
 }
+
+/// The built-in calls whose primitive leaves the runner as it was: each writes at most a temp
+/// or the destination its arguments name (which the walk counts as a place), and reads the
+/// rest. Checked against `sims-vm`'s primitives (opcode, file):
+///
+/// - `random` (8, `primitives/random.rs`): draws from the lot or global stream into its
+///   destination.
+/// - `distance_to` (11, `primitives/distance.rs`): reads two objects' positions and the stack
+///   object's definition, and stores into one of the runner's temps.
+/// - `direction_to` / `direction_from` (12, `primitives/direction.rs`): reads two objects'
+///   positions into its destination.
+/// - `breakpoint` (15, `primitives/debug.rs`): reads a word; a set one is an error, as any
+///   primitive's error.
+/// - `show_string` (21, `primitives/debug.rs`): its message is presentation, which no state the
+///   simulation keeps sees.
+///
+/// Random Number and Get Direction To also bind the runner's scratch destination pointer
+/// (`World::scratch_ptrs`), the pointer every primitive's operand reader resolves into, as an
+/// Expression (a store to a temp included) does: like a temp, it is not one of the runner's
+/// cells. Every other primitive counts as a write: it moves, animates or queues the runner,
+/// plays or stops its sounds, changes its motives, graphic or thread, or reaches state no
+/// operand names.
+pub(crate) const READ_ONLY_PRIMITIVES: &[(&str, u16)] = &[
+    ("random", 0x0008),
+    ("distance_to", 0x000b),
+    ("direction_to", 0x000c),
+    ("direction_from", 0x000c),
+    ("breakpoint", 0x000f),
+    ("show_string", 0x0015),
+];
 
 fn scope_context(scope: u8) -> Option<Capability> {
     match scope {
@@ -592,9 +622,25 @@ impl<'a> Walker<'a, '_> {
             }
         }
         if let Some((cap, span)) = self.root_cap(e) {
-            self.out.needs.note(cap, write, span);
+            let wakes = cap == Capability::Actor && self.may_wake_runner(e);
+            self.out.needs.note(cap, write || wakes, span);
         } else if !matches!(cur, V2Expr::Ident(..)) {
             self.expr(cur);
+        }
+    }
+
+    /// Whether place `e` may be the runner's data word 25 (`in_use`, or `data[i]` with `i`
+    /// not a literal other than 25): resolving that word, even to read it, wakes the object
+    /// (`sims-vm` `memory.rs` `resolve`, `LOCKOUT`), so it counts as a write.
+    fn may_wake_runner(&self, e: &V2Expr) -> bool {
+        match e {
+            V2Expr::Field { base, field, .. } => field == "in_use" && self.is_runner_value(base),
+            V2Expr::Index { base, index, .. } => {
+                matches!(base.as_ref(), V2Expr::Field { base, field, .. }
+                    if field == "data" && self.is_runner_value(base))
+                    && !matches!(index.as_ref(), V2Expr::Int(_, n) if *n != 25)
+            }
+            _ => false,
         }
     }
 
@@ -704,7 +750,7 @@ impl<'a> Walker<'a, '_> {
         // A built-in's effect. Lowering may pick it over a tree or helper of the same name (or
         // the other way round), so both count.
         let builtin = match ident {
-            Some("random") => true,
+            Some(n) if READ_ONLY_PRIMITIVES.iter().any(|(p, _)| *p == n) => true,
             Some("remove_object" | "make_new_character" | "destroy_self") => {
                 self.out.needs.note(Capability::Lot, true, span);
                 self.runner_write(span);
@@ -1011,6 +1057,7 @@ pub(super) fn check_object(
     interactions: &[OwnedInteraction],
     functionals: &[OwnedFunctional],
     hooks: &[(&'static str, &OwnedStmtBlock)],
+    hook_labels: &BTreeMap<&'static str, String>,
 ) -> Result<Vec<ContextNeed>> {
     let units = units(trees, interactions, functionals, hooks);
     let mut tree_ids: BTreeMap<u16, String> = env
@@ -1023,7 +1070,9 @@ pub(super) fn check_object(
         .filter(|t| env.trees.contains_key(&t.decl.ident))
         .map(|t| (t.decl.label.as_str(), t.decl.ident.clone()))
         .collect();
-    // The lifecycle hooks, by their trees' numbers and engine labels (`Init`, `Main`, ..).
+    // The lifecycle hooks, by their trees' numbers and the labels their trees take: the
+    // engine's (`Init`, `Main`, ..), or a `#[bhav(label = "..")]` one (`hook_labels`, keyed by
+    // the engine label), which then is the only label the `.air` compiler finds them by.
     for kind in [
         LifecycleKind::Init,
         LifecycleKind::Run,
@@ -1039,7 +1088,10 @@ pub(super) fn check_object(
         if let Some(Ok(sig)) = env.lifecycle_trees.get(name) {
             tree_ids.insert(sig.id, callable.clone());
         }
-        tree_labels.insert(kind.bhav_label(), callable);
+        let label = hook_labels
+            .get(kind.bhav_label())
+            .map_or(kind.bhav_label(), String::as_str);
+        tree_labels.insert(label, callable);
     }
     let typed_externs = env.has_typed_externs();
     let direct: Vec<Direct> = units

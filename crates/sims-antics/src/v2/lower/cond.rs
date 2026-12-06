@@ -68,7 +68,8 @@ fn negated_cmp(op: V2BinOp) -> V2BinOp {
 /// Requires empty `setup` (so `opt` copy forwarding / dead-store elimination cannot remove a
 /// setup `let` and expose a faulting or callback-running instruction) and a single comparison
 /// whose operands are infallible (`sims-vm` `memory.rs`: literals, `temp[0..8]`, `stack_obj`,
-/// `my.id`, `my.data[0..72]`, or a frame local).
+/// `my.id`, `my.data[0..72]` but word 25, whose read wakes the object, or a frame local). A
+/// flag test needs a literal flag in `0..=16`: another traps (`expression.rs`, error 0x0d).
 fn air_leaf_ignores_last_result(setup: &str, cond: &str) -> bool {
     if !setup.trim().is_empty() {
         return false;
@@ -85,7 +86,11 @@ fn air_leaf_ignores_last_result(setup: &str, cond: &str) -> bool {
     }
     for op in [" == ", " != ", " <= ", " >= ", " < ", " > ", " flag_test "] {
         if let Some((lhs, rhs)) = bare.split_once(op) {
-            return is_infallible_air_operand(lhs.trim()) && is_infallible_air_operand(rhs.trim());
+            let (lhs, rhs) = (lhs.trim(), rhs.trim());
+            if op == " flag_test " && !rhs.parse::<i64>().is_ok_and(|n| (0..=16).contains(&n)) {
+                return false;
+            }
+            return is_infallible_air_operand(lhs) && is_infallible_air_operand(rhs);
         }
     }
     false
@@ -115,7 +120,8 @@ fn is_infallible_air_operand(op: &str) -> bool {
         .strip_prefix("my.data[")
         .and_then(|s| s.strip_suffix(']'))
     {
-        return idx.parse::<usize>().is_ok_and(|n| n < 72);
+        // Word 25 wakes the object when it resolves (`memory.rs` `LOCKOUT`).
+        return idx.parse::<usize>().is_ok_and(|n| n < 72 && n != 25);
     }
     // Plain frame local identifier (`__v_*`, `slot_*`, etc.) — never `stack.*`, `my.*`,
     // `global[...]`, `param[...]`, or `scope(...)`.
