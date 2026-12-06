@@ -874,3 +874,80 @@ fn incremental_trial_imports_and_drops_a_std_helper_as_the_full_build_does() {
         IncrementalOutcome::Fallback
     ));
 }
+
+/// A trial of `edited` against the base built from `base_src` never claims what the full
+/// build does not give: `SameAsBase` only for the base's bytes, `Recompiled` only with the
+/// full build's bytes, and never a success where the full build refuses the file.
+fn assert_trial_agrees_with_full(case: &str, base_src: &str, edited: &str) {
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    let full = compile_v2_object_source("test.antics", edited, None);
+    for bytes_only in [false, true] {
+        match (base.try_compile(edited, bytes_only), &full) {
+            (IncrementalOutcome::Fallback, _) => {}
+            (IncrementalOutcome::SameAsBase, Ok(full)) => {
+                assert_eq!(base.base_iff_bytes(), full.iff_bytes.as_slice(), "{case}");
+            }
+            (IncrementalOutcome::Recompiled { iff_bytes, .. }, Ok(full)) => {
+                assert_eq!(iff_bytes, full.iff_bytes, "{case}");
+            }
+            (IncrementalOutcome::DifferentBytes, Ok(full)) => {
+                assert_ne!(base.base_iff_bytes(), full.iff_bytes.as_slice(), "{case}");
+            }
+            (IncrementalOutcome::V2Err { .. } | IncrementalOutcome::AirErr { .. }, Err(_)) => {}
+            (IncrementalOutcome::SameAsBase, Err(e)) => {
+                panic!(
+                    "{case}: trial SameAsBase, full build refuses: {}",
+                    e.message
+                )
+            }
+            (IncrementalOutcome::Recompiled { .. }, Err(e)) => {
+                panic!(
+                    "{case}: trial Recompiled, full build refuses: {}",
+                    e.message
+                )
+            }
+            (IncrementalOutcome::DifferentBytes, Err(_)) => {}
+            (IncrementalOutcome::V2Err { message, .. }, Ok(_))
+            | (IncrementalOutcome::AirErr { message, .. }, Ok(_)) => {
+                panic!("{case}: trial refuses ({message}), full build succeeds")
+            }
+        }
+    }
+}
+
+#[test]
+fn incremental_trials_agree_with_the_full_build_on_attributes_imports_cursor_and_tails() {
+    let base_src = cursor_source();
+    // A callback-table registration added to an unchanged tree changes the object's tables.
+    let callback = base_src.replace(
+        "    #[bhav(id = 4098)]\n",
+        "    #[bhav(id = 4098)]\n    #[callback(17)]\n",
+    );
+    assert_ne!(callback, base_src);
+    assert_trial_agrees_with_full("callback", &base_src, &callback);
+    assert_trial_agrees_with_full("callback dropped", &callback, &base_src);
+    // A `std` import whose local name a tree takes collides with it.
+    let collide = format!("use std::rng::one_in as mark;\n\n{base_src}");
+    assert!(compile_v2_object_source("test.antics", &collide, None).is_err());
+    assert_trial_agrees_with_full("import collides", &base_src, &collide);
+    // A leftover tail expression in a void tree.
+    let tail = base_src.replace(
+        "        self.mark();\n        return;\n",
+        "        self.mark()\n",
+    );
+    assert_ne!(tail, base_src);
+    assert!(compile_v2_object_source("test.antics", &tail, None).is_err());
+    assert_trial_agrees_with_full("tail", &base_src, &tail);
+    // A top-level `extern mod` fn that gains a `#[stack_obj]` parameter, spaced.
+    let with_ext = format!(
+        "extern mod globals {{\n    #[id(256)]\n    fn ping();\n}}\n\n{}",
+        base_src.replace(
+            "        self.level = 3;\n",
+            "        globals::ping();\n        self.level = 3;\n"
+        )
+    );
+    let ext_obj = with_ext.replace("fn ping();", "fn ping(#[stack_obj ] obj: Object);");
+    assert_trial_agrees_with_full("extern stack_obj", &with_ext, &ext_obj);
+}

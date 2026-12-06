@@ -134,6 +134,10 @@ pub(crate) fn parse_v2_object_members_at(
                 "unexpected token after object member",
             ));
         }
+        // A leftover tail is refused as the whole-file parser refuses it.
+        if let Some(&span) = parser.tails.first() {
+            return Err(Error::at(span, MISSING_SEMICOLON));
+        }
         Ok(members)
     })
 }
@@ -704,6 +708,8 @@ const REMOVED_STRINGS: &str = "the 'strings' keyword was removed: use '#[strings
 const REMOVED_SOUND: &str = "the 'sound' keyword was removed: use 'const NAME: Sound = Sound::preset(\"...\");' or 'const NAME: Sound = Sound::fwav(N[, wav: \"...\"]);' instead";
 const REMOVED_SLOT: &str = "the 'slot' keyword was removed: use 'const NAME: Slot = Slot::routing([x, y, z], ...);', 'const NAME: Slot = Slot::container([x, y, z], ...);', or 'const NAME: Slot = Slot { ... };' instead";
 const REMOVED_PARAM: &str = "the 'param' keyword was removed: use 'const NAME: i16 [= value];' or 'const NAME: bool [= value];' (and override in inheriting objects with 'const NAME[: Type] = value;') instead";
+/// A statement-position expression with no `;` that is not its function's value.
+pub(super) const MISSING_SEMICOLON: &str = "expected ';' after this expression (one without ';' is a tail expression, allowed only as the last statement of a function that returns a value)";
 const RETIRED_OBJECT: &str = "v3.0 retired 'object \"Name\" [from T] { .. }': declare the object as 'struct Name { fields }' with 'impl Default for Name', 'impl Object for Name { const NAME: &str = ..; const GUID: u32 = ..; .. }' and 'impl Name { methods }' (a template's 'impl T for Name')";
 const RETIRED_TEMPLATE: &str = "v3.0 retired 'template T { .. }': declare 'trait T: Object { consts and methods }' (its states are fields of each object's 'struct')";
 const RETIRED_BITFLAGS: &str =

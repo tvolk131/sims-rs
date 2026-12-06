@@ -218,7 +218,7 @@ impl Parser {
                     return Err(Error::at(
                         nspan,
                         format!(
-                            "unknown lifecycle hook '{other}' in 'impl Object' (expected 'init', 'run', 'load', 'reset', or 'cleanup'; define helper methods directly inside the object or template body)"
+                            "unknown lifecycle hook '{other}' in 'impl Object' (expected 'init', 'run', 'load', 'reset', or 'cleanup'; define helper methods in the object's 'impl Name' or the 'trait')"
                         ),
                     ));
                 }

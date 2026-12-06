@@ -347,6 +347,11 @@ impl IncrementalV2Base {
                 {
                     return None;
                 }
+                // A newly bound name that a tree also takes is a collision the full build
+                // reports (`resolve_tree_sigs`).
+                if new.is_some() && self.trees.iter().any(|t| t.ident == *k) {
+                    return None;
+                }
                 preamble_idents.insert(k.clone());
             }
         }

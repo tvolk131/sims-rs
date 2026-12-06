@@ -707,9 +707,16 @@ impl Model {
         for name in original_sounds.values() {
             *event_counts.entry(name).or_insert(0) += 1;
         }
+        // The `STR_N` consts of the object's string tables share the inherent impl's names.
         let mut sound_idents: BTreeSet<String> = original_sounds
             .keys()
             .map(|id| format!("SOUND_{id}"))
+            .chain(
+                iff.chunks
+                    .iter()
+                    .filter(|c| &c.tag == b"STR#")
+                    .map(|c| format!("STR_{}", c.id)),
+            )
             .collect();
         for (&id, name) in &original_sounds {
             let why = if crate::manifest::validate_relative_filename(name, "sound").is_err() {

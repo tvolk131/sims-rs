@@ -34,12 +34,12 @@ impl Parser {
             } else if self.is_ident("mod") {
                 return Err(Error::at(
                     self.span(),
-                    "'#[bcon(..)] mod' is only allowed inside an 'object' or 'template' (use '#[bcon] extern mod' at top level)",
+                    "'#[bcon(..)] mod' is only allowed inside an object's 'impl Name' or a 'trait' (use '#[bcon] extern mod' at top level)",
                 ));
             } else if attrs.strings.is_some() {
                 return Err(Error::at(
                     attrs.strings.as_ref().unwrap().span,
-                    "'#[strings(..)] const' is only allowed inside an 'object' or 'template'",
+                    "'#[strings(..)] const' is only allowed inside an object's 'impl Name' or a 'trait'",
                 ));
             } else if self.is_ident("struct") {
                 attrs.only(&["derive"], "a 'struct'")?;
@@ -121,10 +121,7 @@ impl Parser {
         // The v3 items' deferred bodies parse in `finish_v3`: check the tails after them.
         self.finish_v3(&mut items)?;
         if let Some(&span) = self.tails.first() {
-            return Err(Error::at(
-                span,
-                "expected ';' after this expression (one without ';' is a tail expression, allowed only as the last statement of a function that returns a value)",
-            ));
+            return Err(Error::at(span, super::MISSING_SEMICOLON));
         }
         Ok(V2File { uses, items })
     }
@@ -596,7 +593,7 @@ impl Parser {
                     return Err(Error::at(
                         rspan,
                         format!(
-                            "'{}' receiver is only allowed on methods inside an 'object' or 'template'",
+                            "'{}' receiver is only allowed on methods inside an object's 'impl Name' or a 'trait'",
                             recv.as_str()
                         ),
                     ));

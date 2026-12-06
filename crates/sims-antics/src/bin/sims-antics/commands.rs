@@ -430,7 +430,6 @@ pub(super) fn cmd_lint(args: &[OsString]) -> Result<(), CliError> {
                 post_diags = lint_v2_sources(&inputs).map_err(|e| e.to_string())?;
             }
         }
-        if wrote_any || (dry_run && files_changed > 0) {}
         if !json {
             let prefix = if dry_run { "would fix" } else { "fixed" };
             let mut total_fixes = 0usize;

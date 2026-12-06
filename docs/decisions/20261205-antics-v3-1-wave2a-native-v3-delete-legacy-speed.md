@@ -12,7 +12,9 @@
     `deep_stack.rs`, the CLI (`bin/sims-antics/{args,commands,dispatch,main}.rs`).
   - **Speed** (§3): `v2/mir/pipeline.rs`, `v2/lower/incremental{,/build,/trial}.rs`,
     `v2/loader.rs`, `v2/cursor.rs`, `v2/lint/entry.rs`, `v2/decompile/cache.rs`.
-  - **Tests:** `v2/lower/incremental/tests.rs` (two new trials),
+  - **Review fixes** (§5): `v2/lower/incremental/{trial,build}.rs`, `v2/parser{,/items,/v3,
+    /object}.rs`, `v2/decompile/model.rs`.
+- **Tests:** `v2/lower/incremental/tests.rs` (three new trials),
     `tests/integration/v3_stage3b_cutover.rs` (the retired forms and the CLI), and the
     integration tests that held the retired forms' scope.
 - **Track:** Track 8 `.antics` language, lints and lifter.
@@ -99,11 +101,12 @@ The AST's `ObjectDecl` stays, since a v3.0 `struct` + `impl Object for` desugars
 
 | | Added | Deleted | Net |
 | --- | ---: | ---: | ---: |
-| `src/` | 1,256 | 4,284 | −3,028 |
-| `tests/` | 209 | 1,486 | −1,277 |
-| **Total** | **1,465** | **5,770** | **−4,305** |
+| `src/` | 1,403 | 4,289 | −2,886 |
+| `tests/` | 210 | 1,487 | −1,277 |
+| **Total** | **1,613** | **5,776** | **−4,163** |
 
-The additions under `src/` are mostly the native generator (§1) and the speed work (§3).
+The additions under `src/` are mostly the native generator (§1), the speed work (§3) and the
+review fixes (§5).
 
 ## 3. A faster lift
 
@@ -163,11 +166,13 @@ times swing. Every A/B below was measured back to back at `--jobs 1` and compare
 | --- | ---: | ---: | ---: |
 | 48-object smoke set, behavioral, `--jobs 1`, user CPU | 467.8 s | 254.6 s | 1.84× |
 | The corpus's slowest object, behavioral, user CPU | 82.6 s | 34.7 s | 2.4× |
-| Full corpus, behavioral, `--jobs 12`, wall (user CPU) | 4:47.7 (3,328 s) | 3:13.9 (1,954 s) | 1.48× wall, 1.70× CPU |
-| Full corpus, strict, `--jobs 12`, wall (user CPU) | 4:25.2 (2,846 s) | 3:47.8 (1,997 s) | 1.16× wall, 1.43× CPU |
+| Full corpus, behavioral, `--jobs 12`, wall (user CPU) | 4:47.7 (3,328 s) | 2:55.7 (1,968 s) | 1.64× wall, 1.69× CPU |
+| Full corpus, strict, `--jobs 12`, wall (user CPU) | 4:25.2 (2,846 s) | 3:18.5 (2,010 s) | 1.34× wall, 1.42× CPU |
 
-The strict run's wall time is the least trustworthy number here: it ran at 888% CPU of the
-12 jobs, under a load average above 100 from other work. User CPU is the fairer measure.
+The corpus rows are the final head's run (`r2`, after the review fixes). The first run (`r1`)
+gave the same text and verdicts with 1,954 s / 1,997 s of user CPU, so the review fixes cost no
+measurable time. Wall times depend on the machine's other load, which ran from 9 to 111 across
+these runs. User CPU is the fairer measure.
 
 The wave asked for 3–5×. It reached 1.4–1.7× on the corpus and 1.8–2.4× on the heaviest
 objects. The rest is in the full builds the incremental engine cannot yet avoid.
@@ -197,8 +202,8 @@ Both are engine changes of their own and are left to a later wave.
 
 ## 4. Verification (v71)
 
-All runs used the release build, against v70's `r5_beh` / `r5_strict`, over the 1,191-object
-corpus.
+All runs used the release build of the final head (`r2`; the pre-review `r1` gave the same text), against v70's
+`r5_beh` / `r5_strict`, over the 1,191-object corpus.
 
 - **Verdicts.**
 
@@ -236,7 +241,37 @@ corpus.
 
 ## 5. Review fixes
 
-V71_REVIEW
+One review round (GPT-6.2 Sol). It found three soundness blockers, all in the incremental
+trials, where a trial could accept what a full build refuses or builds differently. It found no
+issue in the three memo keys or in trial-budget charging. Everything it raised is fixed:
+
+1. **A tree's registrations.** Adding `#[callback(N)]` or `#[functional(..)]` to an unchanged
+   tree changes the object's tables, but the trial checked only `#[interaction]` and returned
+   `SameAsBase`. This predates the wave. Now a tree whose leading attributes differ (whitespace
+   aside, `#[bhav(..)]` excepted, which the trial rebuilds) builds in full (`leading_attrs`).
+2. **An import that takes a tree's name.** `use std::rng::one_in as mark;` next to a tree `mark`
+   passed the new preamble path, while the full build's `resolve_tree_sigs` refuses the
+   collision. Now a newly bound function name that a tree also takes builds in full.
+3. **`#[stack_obj]`, however it is spaced.**
+   - The check matched the string `#[stack_obj]`, so `#[stack_obj ]` slipped past. Now any
+     mention of `stack_obj` in a changed preamble or `extern mod` builds in full.
+   - A changed tree that a preamble helper names (`Self::mark()`) builds in full too, since the
+     full build's cursor desugar visits the helper.
+4. **A leftover tail expression.** The member parser skipped the whole-file parser's check for
+   a tail, so `self.mark()` with no `;` in a void tree passed a trial. This predates the wave.
+   Both parsers now share one check (`MISSING_SEMICOLON`).
+5. **Sound names against `STR_N`.** A sound whose event was named after a string table's
+   const (`str_200.wav` beside `STR#` 200) would generate two inherent consts named `STR_200`.
+   This predates the wave. Sound names now also avoid every `STR_N` of the object.
+6. **Messages naming the retired items.** The errors for a top-level `#[strings]` const, a
+   top-level `#[bcon(..)] mod`, a free `&self` receiver, a bare `impl Object { .. }` and an
+   unknown hook pointed at `object` / `template`. They now name `impl Name` and `trait`.
+
+`incremental_trials_agree_with_the_full_build_on_attributes_imports_cursor_and_tails` holds 1–4.
+Each case fails with its fix reverted.
+
+**Clippy.** The first full gate run on 35f6dd912 also flagged a complex type (the `std` cache,
+now `StdModuleCache`) and an empty `if` left by the `--v3` deletion.
 
 ## 6. Consequences
 

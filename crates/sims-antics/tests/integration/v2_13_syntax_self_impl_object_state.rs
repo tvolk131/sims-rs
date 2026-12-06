@@ -370,7 +370,7 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     expect_err_named(
         "free_fn_recv",
         "fn helper(&self) {}\n\n#[derive(Default)]\nstruct Free {}\n\nimpl Object for Free {\n    const NAME: &str = \"Free\";\n    const GUID: u32 = 0x7F95_0004;\n}\n",
-        "'&self' receiver is only allowed on methods inside an 'object' or 'template'",
+        "'&self' receiver is only allowed on methods inside an object's 'impl Name' or a 'trait'",
     );
     expect_err_named(
         "free_fn_uses_self",

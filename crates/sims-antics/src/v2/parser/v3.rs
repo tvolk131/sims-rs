@@ -434,7 +434,7 @@ impl Parser {
             if first == "Object" {
                 return Err(Error::at(
                     fspan,
-                    "'impl Object { .. }' belongs inside an 'object' or 'template' body; a struct's is 'impl Object for Name { .. }'",
+                    "a bare 'impl Object { .. }' is not an item: an object's lifecycle hooks go in 'impl Object for Name { .. }'",
                 ));
             }
             (ImplKind::Inherent, first, fspan)

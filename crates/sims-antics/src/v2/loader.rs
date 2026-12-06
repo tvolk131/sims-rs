@@ -781,13 +781,14 @@ pub(crate) fn std_module_source(segs: &[String]) -> Option<&'static str> {
 /// A resolved `std` module: the modules it imports (path and place) and what it exports.
 type StdModuleLoaded = (Vec<(Vec<String>, Span)>, LoadedModuleData);
 
+/// The [`StdModuleLoaded`] of each `std` module, keyed by its canonical key and the thread's
+/// modes.
+type StdModuleCache = std::sync::Mutex<BTreeMap<(String, (bool, bool)), StdModuleLoaded>>;
+
 /// Each `std` module as resolved under a thread's modes ([`crate::v2::thread_modes`]),
 /// process-wide: every build imports some, and their text never changes.
-fn std_modules_loaded()
--> &'static std::sync::Mutex<BTreeMap<(String, (bool, bool)), StdModuleLoaded>> {
-    static LOADED: std::sync::OnceLock<
-        std::sync::Mutex<BTreeMap<(String, (bool, bool)), StdModuleLoaded>>,
-    > = std::sync::OnceLock::new();
+fn std_modules_loaded() -> &'static StdModuleCache {
+    static LOADED: std::sync::OnceLock<StdModuleCache> = std::sync::OnceLock::new();
     LOADED.get_or_init(Default::default)
 }
 

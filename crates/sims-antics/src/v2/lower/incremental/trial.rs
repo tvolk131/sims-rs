@@ -17,21 +17,20 @@ impl IncrementalV2Base {
 
         // 1. Check preamble (`use std::...;` and module-level `extern mod` updates are handled
         // incrementally and memoized across trials; anything else falls back to full compile).
-        let cached_preamble: Option<std::rc::Rc<CachedPreamble>> = if split.preamble
-            != self.preamble
-        {
-            // A top-level `extern mod` fn's `#[stack_obj]` parameter changes its callers'
-            // arguments: a preamble that has one builds in full.
-            if split.preamble.contains("#[stack_obj]") || self.preamble.contains("#[stack_obj]") {
-                return IncrementalOutcome::Fallback;
-            }
-            match self.resolve_preamble_cached(split.preamble) {
-                Some(p) => Some(p),
-                None => return IncrementalOutcome::Fallback,
-            }
-        } else {
-            None
-        };
+        let cached_preamble: Option<std::rc::Rc<CachedPreamble>> =
+            if split.preamble != self.preamble {
+                // A top-level `extern mod` fn's `#[stack_obj]` parameter changes its callers'
+                // arguments: a preamble that has one builds in full (however it is spaced).
+                if mentions_stack_obj(split.preamble) || mentions_stack_obj(&self.preamble) {
+                    return IncrementalOutcome::Fallback;
+                }
+                match self.resolve_preamble_cached(split.preamble) {
+                    Some(p) => Some(p),
+                    None => return IncrementalOutcome::Fallback,
+                }
+            } else {
+                None
+            };
         let mut extra_dirty_idents: BTreeSet<String> = BTreeSet::new();
 
         // 2. Diff members against base.
@@ -57,8 +56,14 @@ impl IncrementalV2Base {
                         return IncrementalOutcome::Fallback;
                     };
                     // A tree's `#[interaction]` entries are the object's interaction table,
-                    // which a trial does not rebuild.
-                    if has_interaction_attr(trial_m.slice) || has_interaction_attr(&base_m.slice) {
+                    // and its other attributes (`#[callback(N)]`, `#[functional(..)]`, its
+                    // chunk label) feed tables a trial does not rebuild either: a tree whose
+                    // attributes changed builds in full.
+                    if has_interaction_attr(trial_m.slice)
+                        || has_interaction_attr(&base_m.slice)
+                        || leading_attrs(trial_m.slice)
+                            .is_none_or(|a| Some(a) != leading_attrs(&base_m.slice))
+                    {
                         return IncrementalOutcome::Fallback;
                     }
                     dirty_trees.insert(tree_idx);
@@ -99,9 +104,7 @@ impl IncrementalV2Base {
                     }
                 }
                 (SplitMemberKind::ExternMod, SplitMemberKind::ExternMod) => {
-                    if trial_m.slice.contains("#[stack_obj]")
-                        || base_m.slice.contains("#[stack_obj]")
-                    {
+                    if mentions_stack_obj(trial_m.slice) || mentions_stack_obj(&base_m.slice) {
                         return IncrementalOutcome::Fallback;
                     }
                     let parsed = match parse_v2_object_members_at(
@@ -149,6 +152,14 @@ impl IncrementalV2Base {
             if extra_dirty_idents
                 .iter()
                 .any(|id| slice_mentions_ident(split.object_header, id))
+            {
+                return IncrementalOutcome::Fallback;
+            }
+            // Nor are the preamble's helpers (a top-level `fn` calling `Self::tree()`), which
+            // the full build's cursor desugar visits too.
+            if extra_dirty_idents
+                .iter()
+                .any(|id| slice_mentions_ident(split.preamble, id))
             {
                 return IncrementalOutcome::Fallback;
             }
@@ -728,6 +739,45 @@ impl IncrementalV2Base {
 
 /// Whether `slice` holds an `#[interaction ..]` attribute, however it is spaced (a slice that
 /// does not lex counts as one: the caller then falls back).
+/// Whether `slice` names `stack_obj` at all: a `#[stack_obj]` parameter however it is spaced
+/// (`#[ stack_obj ]`), conservatively including a comment or a string that mentions it.
+fn mentions_stack_obj(slice: &str) -> bool {
+    slice.contains("stack_obj")
+}
+
+/// The tokens of the attributes leading a member (`#[..]` groups up to the first other
+/// token), whitespace-blind, but for its `#[bhav(..)]`, whose words the trial rebuilds from
+/// the member; `None` when the slice does not tokenize.
+fn leading_attrs(slice: &str) -> Option<Vec<crate::v2::lexer::TokenKind>> {
+    use crate::v2::lexer::TokenKind;
+    let toks = crate::v2::lexer::tokenize(slice).ok()?;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while toks
+        .get(i)
+        .is_some_and(|t| t.kind == TokenKind::HashBracket)
+    {
+        let mut group = Vec::new();
+        let mut depth = 0usize;
+        while let Some(t) = toks.get(i) {
+            match t.kind {
+                TokenKind::HashBracket | TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            group.push(t.kind.clone());
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        if !matches!(group.get(1), Some(TokenKind::Ident(n)) if n == "bhav") {
+            out.extend(group);
+        }
+    }
+    Some(out)
+}
+
 fn has_interaction_attr(slice: &str) -> bool {
     use crate::v2::lexer::TokenKind;
     let Ok(toks) = crate::v2::lexer::tokenize(slice) else {
