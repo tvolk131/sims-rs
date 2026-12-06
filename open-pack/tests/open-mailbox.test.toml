@@ -1,6 +1,10 @@
-# Live sims-vm unit tests for the Open Street Mailbox: bills and the household budget. While a
-# bill is unpaid the mailbox's room impact (data word 7) is -4, which the room score adds for the
-# lot it stands on; the runner's objects stand in no room, so the specs check the word.
+# Live sims-vm unit tests for the Open Street Mailbox: the daily post, the bills it brings and
+# the household budget that pays them. While a bill is unpaid the mailbox's room impact (data
+# word 7) is -4, and -2 more for each further bill, which the room score adds for the lot it
+# stands on; the runner's objects stand in no room, so the specs check the word. Both entries
+# walk to the box first; the runner's Sim has no route there, so the walks are tested as clean
+# refusals and the work as the trees that run once the Sim stands at the box. Global 28 is the
+# days played.
 
 [subject]
 antics = "../objects/open-mailbox.antics"
@@ -27,22 +31,123 @@ given = { funds = 75 }
 expect = { result = true }
 
 [[test]]
+name = "there is nothing to pay once the bills are paid"
+guard = "Pay Bills"
+given = { funds = 500, attrs = { unpaid_bills = 0 } }
+expect = { result = false }
+
+[[test]]
 name = "paying the last bill debits the budget and lifts the room impact"
+tree = "pay_bills_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { funds = 500, data = { 7 = -4 }, sim = { priority = 50 } }
+expect = { result = true, funds = 425, attrs = { unpaid_bills = 0, paid_bills = 1 }, data = { 7 = 0 }, sounds = ["open_mailbox_latch", "open_bills_paid"] }
+
+[[test]]
+name = "a stack of bills is paid one at a time"
+tree = "pay_bills_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { funds = 500, attrs = { unpaid_bills = 3 }, data = { 7 = -8 }, sim = { priority = 50 } }
+expect = { result = true, funds = 275, attrs = { unpaid_bills = 0, paid_bills = 3 }, data = { 7 = 0 } }
+
+[[test]]
+name = "paying stops when the money runs short"
+tree = "pay_bills_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { funds = 160, attrs = { unpaid_bills = 3 }, data = { 7 = -8 }, sim = { priority = 50 } }
+expect = { result = true, funds = 10, attrs = { unpaid_bills = 1, paid_bills = 2 }, data = { 7 = -4 } }
+
+[[test]]
+name = "nothing is paid without the money for one bill"
+tree = "pay_bills_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { funds = 50, data = { 7 = -4 }, sim = { priority = 50 } }
+expect = { result = false, funds = 50, attrs = { unpaid_bills = 1, paid_bills = 0 }, data = { 7 = -4 }, sounds = ["open_mailbox_latch"] }
+
+[[test]]
+name = "a cancelled payment pays nothing"
+tree = "pay_bills_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { funds = 500, sim = { priority = 0 } }
+expect = { result = false, funds = 500, attrs = { unpaid_bills = 1, paid_bills = 0 } }
+
+[[test]]
+name = "Pay Bills gives up cleanly when no route reaches the box"
 interaction = "Pay Bills"
 given = { funds = 500, data = { 7 = -4 } }
-expect = { funds = 425, attrs = { unpaid_bills = 0, paid_bills = 1 }, data = { 7 = 0 }, sounds = ["open_mailbox_latch", "open_bills_paid"] }
+expect = { funds = 500, attrs = { unpaid_bills = 1, paid_bills = 0, occupied = 0 }, data = { 7 = -4 }, sounds = [] }
 
 [[test]]
-name = "there is nothing to pay once the bills are paid"
-interaction = "Pay Bills"
-given = { funds = 500, attrs = { unpaid_bills = 0 } }
-expect = { result = "unavailable", funds = 500 }
+name = "there is no mail until the carrier has been"
+guard = "Get Mail"
+expect = { result = false }
 
 [[test]]
-name = "checking the mail brings a new bill"
-interaction = "Check Mail"
-given = { attrs = { unpaid_bills = 0 }, data = { 7 = 0 } }
-expect = { attrs = { unpaid_bills = 1 }, data = { 7 = -4 }, sim = { motives = { fun = 8 } }, sounds = ["open_mailbox_latch"] }
+name = "the next day brings mail"
+guard = "Get Mail"
+given = { globals = { 28 = 1 } }
+expect = { result = true }
+
+[[test]]
+name = "reading the day's post is a little fun"
+tree = "read_mail_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { globals = { 28 = 1 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { unpaid_bills = 1, last_mail_day = 1, days_toward_bill = 1, letters_read = 1 }, data = { 7 = -4 }, sim = { motives = { fun = 8 } }, sounds = ["open_mailbox_latch"] }
+
+[[test]]
+name = "every third day's post brings a bill"
+tree = "read_mail_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { globals = { 28 = 3 }, attrs = { unpaid_bills = 0 }, data = { 7 = 0 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { unpaid_bills = 1, last_mail_day = 3, days_toward_bill = 0 }, data = { 7 = -4 } }
+
+[[test]]
+name = "days toward the next bill carry over between fetches"
+tree = "read_mail_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { globals = { 28 = 9 }, attrs = { last_mail_day = 7, days_toward_bill = 2 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { unpaid_bills = 2, last_mail_day = 9, days_toward_bill = 1 }, data = { 7 = -6 } }
+
+[[test]]
+name = "a week away piles bills up to the box's limit"
+tree = "read_mail_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { globals = { 28 = 30 }, attrs = { unpaid_bills = 4 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { unpaid_bills = 6, last_mail_day = 30 }, data = { 7 = -14 } }
+
+[[test]]
+name = "a reading cut short still takes the post in"
+tree = "read_mail_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { globals = { 28 = 1 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { last_mail_day = 1, letters_read = 1 }, sim = { motives = { fun = 0 } } }
+
+[[test]]
+name = "Get Mail gives up cleanly when no route reaches the box"
+interaction = "Get Mail"
+given = { globals = { 28 = 1 } }
+expect = { attrs = { last_mail_day = 0, letters_read = 0, occupied = 0 }, sim = { motives = { fun = 0 } }, sounds = [] }
 
 [[test]]
 name = "the main loop idles"

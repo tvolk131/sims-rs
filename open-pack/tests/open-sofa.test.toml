@@ -1,6 +1,10 @@
-# Live sims-vm unit tests for the Open Plush Sofa: Relax (Comfort), Take Nap (Energy first,
-# then Comfort, waking at 95 Energy) and Chat on Sofa (Social and Comfort), and the session
-# counter.
+# Live sims-vm unit tests for the Open Plush Sofa: Relax (Comfort, until full), Take Nap
+# (Energy first, then Comfort, waking at 95 Energy) and Chat on Sofa (Social and Comfort), and
+# the session counter.
+#
+# Every entry walks to the sofa first. The runner's Sim has no rig and cannot route, so the
+# entries themselves give up cleanly here; their bodies (`*_here`) run as the Sim's thread with
+# a running action's priority.
 
 [subject]
 antics = "../objects/open-sofa.antics"
@@ -15,6 +19,16 @@ interaction = "Relax"
 expect = { attrs = { sessions = 0, occupied = 0 }, sim = { motives = { comfort = 0 } }, sounds = [] }
 
 [[test]]
+name = "Take Nap gives up cleanly when no route reaches the sofa"
+interaction = "Take Nap"
+expect = { attrs = { sessions = 0, occupied = 0 }, sim = { motives = { energy = 0 } }, sounds = [] }
+
+[[test]]
+name = "Chat on Sofa gives up cleanly when no route reaches the sofa"
+interaction = "Chat on Sofa"
+expect = { attrs = { sessions = 0, occupied = 0 }, sim = { motives = { social = 0 } }, sounds = [] }
+
+[[test]]
 name = "Relax is offered below full Comfort"
 guard = "Relax"
 given = { sim = { motives = { comfort = 99 } } }
@@ -27,15 +41,70 @@ given = { sim = { motives = { comfort = 100 } } }
 expect = { result = false }
 
 [[test]]
+name = "an occupied sofa is not offered"
+interaction = "Relax"
+given = { attrs = { occupied = 1 } }
+expect = { result = "unavailable", attrs = { sessions = 0 } }
+
+[[test]]
+name = "relaxing sinks in until Comfort is full"
+tree = "relax_here"
+me = "sim"
+stack_obj = "object"
+turns = 100
+given = { sim = { priority = 50 } }
+expect = { result = true, attrs = { sessions = 1 }, sim = { motives = { comfort = 100 } }, sounds = ["open_sofa_creak"] }
+
+[[test]]
+name = "relaxing takes time"
+tree = "relax_here"
+me = "sim"
+stack_obj = "object"
+turns = 10
+given = { sim = { priority = 50 } }
+expect = { result = "yield", attrs = { sessions = 0 } }
+
+[[test]]
+name = "a cancelled relax ends at once"
+tree = "relax_here"
+me = "sim"
+stack_obj = "object"
+turns = 10
+given = { sim = { priority = 0 } }
+expect = { result = true, attrs = { sessions = 1 }, sim = { motives = { comfort = 0 } } }
+
+[[test]]
+name = "a nap dozes on in slow cycles"
+tree = "take_nap_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50 } }
+expect = { result = "yield", attrs = { sessions = 0 }, sim = { motives = { energy = 27, comfort = 18 } }, sounds = ["open_sofa_creak"] }
+
+[[test]]
 name = "a nap restores Energy and Comfort"
-interaction = "Take Nap"
-expect = { attrs = { sessions = 1 }, sim = { motives = { energy = 54, comfort = 36 } }, sounds = ["open_sofa_creak"] }
+tree = "take_nap_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = 71 } } }
+expect = { result = true, attrs = { sessions = 1 }, sim = { motives = { energy = 95, comfort = 16 } } }
 
 [[test]]
 name = "a nap ends on the first cycle that reaches 95 Energy"
-interaction = "Take Nap"
-given = { sim = { motives = { energy = 80 } } }
-expect = { sim = { motives = { energy = 98, comfort = 12 } } }
+tree = "take_nap_here"
+me = "sim"
+stack_obj = "object"
+turns = 100
+given = { sim = { priority = 50, motives = { energy = 80 } } }
+expect = { result = true, sim = { motives = { energy = 95, comfort = 10 } } }
+
+[[test]]
+name = "Take Nap is offered below 85 Energy"
+guard = "Take Nap"
+given = { sim = { motives = { energy = 84 } } }
+expect = { result = true }
 
 [[test]]
 name = "Take Nap is not offered at 85 Energy"
@@ -45,26 +114,33 @@ expect = { result = false }
 
 [[test]]
 name = "chatting restores Social and Comfort"
-interaction = "Chat on Sofa"
-expect = { attrs = { sessions = 1 }, sim = { motives = { social = 44, comfort = 28 } }, sounds = ["open_sofa_chime"] }
-
-[[test]]
-name = "sessions accumulate across interactions"
-interaction = "Chat on Sofa"
-given = { attrs = { sessions = 2 } }
-expect = { attrs = { sessions = 3 } }
-
-[[test]]
-name = "an occupied sofa is not offered"
-interaction = "Relax"
-given = { attrs = { occupied = 1 } }
-expect = { result = "unavailable", attrs = { sessions = 0 } }
-
-[[test]]
-name = "relaxing in place restores Comfort"
-tree = "relax_here"
+tree = "chat_on_sofa_here"
 me = "sim"
 stack_obj = "object"
-turns = 20
-given = { sim = { priority = 50 } }
-expect = { result = true, attrs = { sessions = 1 }, sim = { motives = { comfort = 72 } } }
+turns = 60
+given = { sim = { priority = 50, motives = { social = 50 } } }
+expect = { result = true, attrs = { sessions = 1 }, sim = { motives = { social = 100, comfort = 27 } }, sounds = ["open_sofa_chime"] }
+
+[[test]]
+name = "a chat winds down once Social is full"
+tree = "chat_on_sofa_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { social = 80 } } }
+expect = { result = true, sim = { motives = { social = 100, comfort = 12 } } }
+
+[[test]]
+name = "Chat on Sofa is not offered at 90 Social"
+guard = "Chat on Sofa"
+given = { sim = { motives = { social = 90 } } }
+expect = { result = false }
+
+[[test]]
+name = "sessions accumulate across sittings"
+tree = "chat_on_sofa_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { sessions = 2 }, sim = { priority = 50, motives = { social = 80 } } }
+expect = { attrs = { sessions = 3 } }

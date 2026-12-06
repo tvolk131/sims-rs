@@ -1,5 +1,7 @@
-# Live sims-vm unit tests for the Open Porcelain Toilet: Bladder relief with a flush, wear to a
-# clog on the fourth use, and unclogging (three plunges) that clears it and trains Mechanical.
+# Live sims-vm unit tests for the Open Porcelain Toilet: walking up first (a Sim with no route
+# gives up), Bladder relief in 15-point cycles (the flush that ends a visit is the interaction's),
+# a clog on every fifth flush, wear out at twelve flushes, unclogging (four plunges) and
+# Mechanical-scaled repair, with the room impact a clogged or broken toilet carries.
 
 [subject]
 antics = "../objects/open-toilet.antics"
@@ -23,19 +25,64 @@ expect = { result = false }
 [[test]]
 name = "a clogged toilet is not offered"
 guard = "Use Toilet"
+given = { attrs = { clogged = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "a broken toilet is not offered"
+guard = "Use Toilet"
 given = { attrs = { broken = 1 } }
 expect = { result = false }
 
 [[test]]
-name = "a use relieves Bladder, flushes and wears"
+name = "Use Toilet gives up cleanly when no route reaches the toilet"
 interaction = "Use Toilet"
-expect = { attrs = { wear = 1, broken = 0, occupied = 0 }, sim = { motives = { bladder = 100 } }, sounds = ["open_toilet_flush"] }
+expect = { attrs = { wear = 0, occupied = 0 }, sim = { motives = { bladder = 0 } }, sounds = [] }
 
 [[test]]
-name = "the fourth use clogs it"
-interaction = "Use Toilet"
-given = { attrs = { wear = 3 } }
-expect = { attrs = { wear = 4, broken = 1 } }
+name = "a visit relieves Bladder over seven cycles and wears, ready to flush"
+tree = "use_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { sim = { priority = 50 } }
+expect = { result = true, attrs = { wear = 1, clogged = 0, broken = 0 }, sim = { motives = { bladder = 100 } }, sounds = [], turns = 22 }
+
+[[test]]
+name = "a short visit stops once Bladder is full"
+tree = "use_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { sim = { priority = 50, motives = { bladder = 80 } } }
+expect = { attrs = { wear = 1 }, sim = { motives = { bladder = 100 } }, turns = 7 }
+
+[[test]]
+name = "a cancelled visit neither wears nor asks for a flush"
+tree = "use_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { sim = { priority = 0 } }
+expect = { result = false, attrs = { wear = 0 }, sim = { motives = { bladder = 0 } }, sounds = [] }
+
+[[test]]
+name = "the fifth flush clogs it and dirties the room"
+tree = "use_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { wear = 4 }, sim = { priority = 50 } }
+expect = { attrs = { wear = 5, clogged = 1, broken = 0 }, data = { 7 = -12 } }
+
+[[test]]
+name = "the twelfth flush wears it out"
+tree = "use_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { wear = 11 }, sim = { priority = 50 } }
+expect = { attrs = { wear = 12, broken = 1, clogged = 0 }, data = { 7 = -12 } }
 
 [[test]]
 name = "Unclog Toilet is offered only when clogged"
@@ -43,13 +90,70 @@ guard = "Unclog Toilet"
 expect = { result = false }
 
 [[test]]
-name = "unclogging clears the clog and trains Mechanical"
-interaction = "Unclog Toilet"
-given = { attrs = { wear = 4, broken = 1 } }
-expect = { attrs = { wear = 0, broken = 0, occupied = 0 }, sim = { skills = { mechanical = 12 } }, sounds = ["open_toilet_plunge", "open_toilet_flush"] }
+name = "Unclog Toilet is offered for a clog"
+guard = "Unclog Toilet"
+given = { attrs = { clogged = 1 } }
+expect = { result = true }
 
 [[test]]
-name = "unclogging never raises Mechanical past 1000"
+name = "Unclog Toilet gives up cleanly when no route reaches the toilet"
 interaction = "Unclog Toilet"
-given = { attrs = { broken = 1 }, sim = { skills = { mechanical = 995 } } }
+given = { attrs = { clogged = 1 } }
+expect = { attrs = { clogged = 1, occupied = 0 }, sounds = [] }
+
+[[test]]
+name = "plunging clears the clog, flushes and trains Mechanical a little"
+tree = "unclog_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { wear = 5, clogged = 1 }, data = { 7 = -12 }, sim = { priority = 50 } }
+expect = { attrs = { wear = 5, clogged = 0 }, data = { 7 = 0 }, sim = { skills = { mechanical = 4 } }, sounds = ["open_toilet_plunge", "open_toilet_flush"], turns = 13 }
+
+[[test]]
+name = "a cancelled plunging leaves the clog"
+tree = "unclog_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { clogged = 1 }, sim = { priority = 0 } }
+expect = { attrs = { clogged = 1 }, sim = { skills = { mechanical = 0 } }, sounds = ["open_toilet_plunge"] }
+
+[[test]]
+name = "Repair Toilet is offered only when broken"
+guard = "Repair Toilet"
+given = { attrs = { clogged = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Repair Toilet gives up cleanly when no route reaches the toilet"
+interaction = "Repair Toilet"
+given = { attrs = { broken = 1, wear = 12 } }
+expect = { attrs = { broken = 1, wear = 12, occupied = 0 }, sounds = [] }
+
+[[test]]
+name = "an unskilled repair takes five cycles and resets the toilet"
+tree = "repair_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { broken = 1, clogged = 1, wear = 12 }, data = { 7 = -12 }, sim = { priority = 50 } }
+expect = { attrs = { broken = 0, clogged = 0, wear = 0, last_repair_cycles = 5 }, data = { 7 = 0 }, sim = { skills = { mechanical = 12 } }, sounds = ["open_toilet_plunge", "open_toilet_flush"] }
+
+[[test]]
+name = "a skilled mechanic repairs it in two cycles"
+tree = "repair_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { broken = 1, wear = 12 }, sim = { priority = 50, skills = { mechanical = 600 } } }
+expect = { attrs = { broken = 0, last_repair_cycles = 2 }, sim = { skills = { mechanical = 612 } } }
+
+[[test]]
+name = "repair never raises Mechanical past 1000"
+tree = "repair_toilet_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { broken = 1 }, sim = { priority = 50, skills = { mechanical = 995 } } }
 expect = { attrs = { broken = 0 }, sim = { skills = { mechanical = 1000 } } }

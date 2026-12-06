@@ -1,5 +1,7 @@
-# Live sims-vm unit tests for the Open Oak Front Door: the welcome social, and the lock state
-# that blocks it, switched only while nobody is at the door.
+# Live sims-vm unit tests for the Open Oak Front Door: the doorstep greeting, and the lock state
+# that blocks it, switched only while nobody is at the door. Every entry walks to the door
+# first; the runner's Sim has no route there, so the walks are tested as clean refusals and the
+# work as the trees that run once the Sim stands at the door.
 
 [subject]
 antics = "../objects/open-front-door.antics"
@@ -20,15 +22,57 @@ given = { attrs = { locked = 1 } }
 expect = { result = false }
 
 [[test]]
-name = "a welcome raises Social and Fun and counts the guest"
-interaction = "Knock and Welcome"
-expect = { attrs = { welcomed_guests = 1, occupied = 0 }, sim = { motives = { social = 30, fun = 10 } }, sounds = ["open_door_knock", "open_door_bell"] }
+name = "a Sim with plenty of company stays inside"
+guard = "Knock and Welcome"
+given = { sim = { motives = { social = 90 } } }
+expect = { result = false }
+
+[[test]]
+name = "a greeting raises Social and Fun a stretch at a time and counts the guest"
+tree = "greet_passersby"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { sim = { priority = 50 } }
+expect = { result = true, attrs = { welcomed_guests = 1 }, sim = { motives = { social = 30, fun = 10 } }, sounds = ["open_door_knock", "open_door_bell"] }
 
 [[test]]
 name = "Social stops at the motive maximum"
+tree = "greet_passersby"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { welcomed_guests = 2 }, sim = { priority = 50, motives = { social = 85 } } }
+expect = { result = true, attrs = { welcomed_guests = 3 }, sim = { motives = { social = 100, fun = 10 } } }
+
+[[test]]
+name = "the greeting is still going after a few ticks"
+tree = "greet_passersby"
+me = "sim"
+stack_obj = "object"
+turns = 6
+given = { sim = { priority = 50 } }
+expect = { result = "yield", attrs = { welcomed_guests = 1 }, sim = { motives = { social = 6, fun = 2 } }, sounds = ["open_door_knock"] }
+
+[[test]]
+name = "a greeting cut short still counts the guest"
+tree = "greet_passersby"
+me = "sim"
+stack_obj = "object"
+turns = 10
+given = { sim = { priority = 0 } }
+expect = { result = true, attrs = { welcomed_guests = 1 }, sim = { motives = { social = 0 } }, sounds = ["open_door_knock", "open_door_bell"] }
+
+[[test]]
+name = "Knock and Welcome gives up cleanly when no route reaches the door"
 interaction = "Knock and Welcome"
-given = { attrs = { welcomed_guests = 2 }, sim = { motives = { social = 90 } } }
-expect = { attrs = { welcomed_guests = 3 }, sim = { motives = { social = 100, fun = 10 } } }
+expect = { attrs = { welcomed_guests = 0, occupied = 0 }, sim = { motives = { social = 0 } }, sounds = [] }
+
+[[test]]
+name = "a locked door is not offered for a welcome"
+interaction = "Knock and Welcome"
+given = { attrs = { locked = 1 } }
+expect = { result = "unavailable", attrs = { welcomed_guests = 0 }, sim = { motives = { social = 0 } } }
 
 [[test]]
 name = "Lock Door is offered on an unlocked door"
@@ -47,18 +91,23 @@ guard = "Unlock Door"
 expect = { result = false }
 
 [[test]]
-name = "locking the door"
+name = "turning the key locks the door"
+tree = "turn_lock"
+me = "sim"
+stack_obj = "object"
+params = [1]
+expect = { result = true, attrs = { locked = 1 }, sounds = ["open_door_knock"] }
+
+[[test]]
+name = "turning the key back unlocks it"
+tree = "turn_lock"
+me = "sim"
+stack_obj = "object"
+params = [0]
+given = { attrs = { locked = 1 } }
+expect = { result = true, attrs = { locked = 0 }, sounds = ["open_door_knock"] }
+
+[[test]]
+name = "Lock Door gives up cleanly when no route reaches the door"
 interaction = "Lock Door"
-expect = { attrs = { locked = 1 }, sounds = ["open_door_knock"] }
-
-[[test]]
-name = "unlocking the door"
-interaction = "Unlock Door"
-given = { attrs = { locked = 1 } }
-expect = { attrs = { locked = 0 }, sounds = ["open_door_knock"] }
-
-[[test]]
-name = "a locked door is not offered for a welcome"
-interaction = "Knock and Welcome"
-given = { attrs = { locked = 1 } }
-expect = { result = "unavailable", attrs = { welcomed_guests = 0 }, sim = { motives = { social = 0 } } }
+expect = { attrs = { locked = 0 }, sounds = [] }

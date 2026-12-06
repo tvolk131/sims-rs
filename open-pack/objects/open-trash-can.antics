@@ -1,6 +1,8 @@
-// Open Pedal Trash Can (0x7F00_0071) — cleanliness utility with dispose & cancel-safe empty loop;
-// every bag in the can lowers its room's score through its room impact.
+// Open Pedal Trash Can (0x7F00_0071) — the kitchen bin. Scraps and leftovers go in a bag at a
+// time; every bag lowers its room's score through the can's room impact, and a full can starts
+// to smell, which lowers it more. A Sim takes the bags out one by one.
 
+use crate::common::helpers::approach;
 use std::engine::RefreshMode;
 
 struct OpenPedalTrashCan {
@@ -30,40 +32,92 @@ impl Object for OpenPedalTrashCan {
     fn init(&mut self) {
         self.room_impact = self.trash_count * BAG_ROOM_IMPACT;
     }
+
+    /// Bags can arrive from elsewhere (a plate scraped into the can): the can checks its room
+    /// impact against its bags now and then, and has the room recounted when they disagree.
+    fn run(&mut self) {
+        loop {
+            sleep(SETTLE_TICKS);
+            if self.room_impact != self.bags_room_impact() {
+                self.update_room_impact();
+            }
+        }
+    }
 }
 
 impl OpenPedalTrashCan {
     const MAX_TRASH: i16 = 5;
-    const EMPTY_TICKS: i16 = 1;
+    /// From this many bags the can smells.
+    const SMELLY_TRASH: i16 = 4;
+    /// Tying off and lifting one bag out.
+    const EMPTY_TICKS: i16 = 6;
+    /// How often the can checks its room impact against its bags.
+    const SETTLE_TICKS: i16 = 45;
     /// The room impact (object data word 7) each bag in the can adds: the room score counts it.
     const BAG_ROOM_IMPACT: i16 = -1;
+    /// What a smelly can adds on top of its bags.
+    const SMELL_ROOM_IMPACT: i16 = -3;
 
     const LID: Sound = Sound::preset("soft_thud", "open_trash_lid");
 
     const FRONT: Slot = Slot::routing([0.0, -0.60, 0.0]);
 
+    /// The room impact the bags in the can call for, smell included.
+    fn bags_room_impact(&self) -> i16 {
+        if self.trash_count >= SMELLY_TRASH {
+            return self.trash_count * BAG_ROOM_IMPACT + SMELL_ROOM_IMPACT;
+        }
+        self.trash_count * BAG_ROOM_IMPACT
+    }
+
     /// Sets the room impact for the bags in the can and has the room recounted (a room keeps its
     /// score until then).
     fn update_room_impact(&mut self) {
-        self.room_impact = self.trash_count * BAG_ROOM_IMPACT;
+        self.room_impact = self.bags_room_impact();
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Dispose Trash", autonomy = 40, lock = self.occupied, guard = Self::can_dispose_trash)]
+    #[interaction("Dispose Trash", lock = self.occupied, guard = Self::can_dispose_trash)]
     fn dispose_trash(&mut self, sim: &mut Sim) {
-        play_sound(LID);
-        self.trash_count += 1;
-        self.update_room_impact();
+        if !approach() {
+            return false;
+        }
+        self.dispose_here(sim);
     }
 
     fn can_dispose_trash(&self, sim: &Sim) -> bool {
         self.trash_count < MAX_TRASH
     }
 
+    /// Steps on the pedal and drops a bag's worth of scraps in.
+    #[bhav(id = 4200)]
+    fn dispose_here(&mut self, sim: &mut Sim) {
+        play_sound(LID);
+        self.trash_count += 1;
+        self.update_room_impact();
+    }
+
     #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]
     fn empty_trash(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.empty_here(sim);
+    }
+
+    fn can_empty_trash(&self, sim: &Sim) -> bool {
+        self.trash_count > 0
+    }
+
+    /// Takes the bags out one at a time; the room brightens with each. Only a can emptied to the
+    /// bottom counts as a trip.
+    #[bhav(id = 4201)]
+    fn empty_here(&mut self, sim: &mut Sim) {
         play_sound(LID);
-        while self.trash_count > 0 cancel_on_abort {
+        for _ in 0..MAX_TRASH cancel_on_abort {
+            if self.trash_count <= 0 {
+                break;
+            }
             sleep(EMPTY_TICKS);
             self.trash_count -= 1;
             self.update_room_impact();
@@ -72,9 +126,5 @@ impl OpenPedalTrashCan {
             self.times_emptied += 1;
             play_sound(LID);
         }
-    }
-
-    fn can_empty_trash(&self, sim: &Sim) -> bool {
-        self.trash_count > 0
     }
 }

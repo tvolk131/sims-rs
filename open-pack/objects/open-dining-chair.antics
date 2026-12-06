@@ -1,5 +1,6 @@
 // Open Dining Chair (0x7F00_0061) — cancel-safe Comfort seating.
 
+use crate::common::helpers::approach;
 use crate::templates::seat::SeatBase;
 
 struct OpenDiningChair {
@@ -27,8 +28,17 @@ impl SeatBase for OpenDiningChair {
 
     const SEAT_ENTRY: Slot = Slot::routing([0.0, -0.65, 0.0]).sitting();
 
-    #[interaction("Sit", autonomy = 45, advertises = [comfort +45 (min: 0)], lock = self.occupied, guard = Self::can_sit)]
+    #[interaction("Sit", autonomy = 45, advertises = [comfort +30 (min: 0)], lock = self.occupied, guard = Self::can_sit)]
     fn sit(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.sit_here(sim);
+    }
+
+    /// Pulls the chair out and sits until Comfort is full.
+    #[bhav(id = 4200)]
+    fn sit_here(&mut self, sim: &mut Sim) {
         play_sound(CREAK);
         self.sit_comfort_loop(sim);
     }

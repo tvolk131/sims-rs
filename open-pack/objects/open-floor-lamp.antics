@@ -1,7 +1,9 @@
 // Open Floor Lamp (0x7F00_0070) — toggleable warm lighting with off/on graphics. It is a light
 // source: a lit lamp gives its room light, casts floor light pools and lights the Sims near it,
-// and raises the room's score (and so the Room of everyone in it) through its room impact.
+// and raises the room's score (and so the Room of everyone in it) through its room impact. The
+// Sim walks to the switch first and gives up when no route reaches the lamp.
 
+use crate::common::helpers::approach;
 use crate::templates::toggle::ToggleablePower;
 use std::engine::RefreshMode;
 use std::flags::ObjectFlags2;
@@ -73,6 +75,15 @@ impl ToggleablePower for OpenFloorLamp {
 
     #[interaction("Turn On Light", autonomy = 40, advertises = [room +40 (min: 0)], guard = Self::can_turn_on_light)]
     fn turn_on_light(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.turn_on_light_here(sim);
+    }
+
+    /// Clicks the lamp on, once the Sim stands at it.
+    #[bhav(id = 4220)]
+    fn turn_on_light_here(&mut self, sim: &mut Sim) {
         self.apply_power(sim, true);
     }
 
@@ -82,6 +93,15 @@ impl ToggleablePower for OpenFloorLamp {
 
     #[interaction("Turn Off Light", autonomy = 15, guard = Self::can_turn_off_light)]
     fn turn_off_light(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.turn_off_light_here(sim);
+    }
+
+    /// Clicks the lamp off, once the Sim stands at it.
+    #[bhav(id = 4221)]
+    fn turn_off_light_here(&mut self, sim: &mut Sim) {
         self.apply_power(sim, false);
     }
 

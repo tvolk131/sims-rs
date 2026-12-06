@@ -1,49 +1,155 @@
-# Live sims-vm unit tests for the Open Timber Bookshelf: reading for Fun, studying Cooking or
-# Mechanical (capped at the 1000 skill maximum), and the session counter.
+# Live sims-vm unit tests for the Open Timber Bookshelf: reading a novel until Fun is full, and
+# studying Cooking, Mechanical, Logic or Charisma (capped at the 1000 skill maximum, costing
+# Energy and Fun each page, and stopping early for a tired or bored Sim), and the session counter.
+#
+# The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
+# the entries run once the Sim has arrived are tested as trees, as the Sim.
 
 [subject]
 antics = "../objects/open-bookshelf.antics"
 pack = ".."
 
 [sim]
-motives = { fun = 0 }
+motives = { fun = 0, energy = 50 }
 
 [[test]]
-name = "reading a novel restores 60 Fun"
+name = "Read Novel is offered below 85 Fun"
+guard = "Read Novel"
+given = { sim = { motives = { fun = 84 } } }
+expect = { result = true }
+
+[[test]]
+name = "Read Novel is not offered at 85 Fun"
+guard = "Read Novel"
+given = { sim = { motives = { fun = 85 } } }
+expect = { result = false }
+
+[[test]]
+name = "Read Novel gives up cleanly when no route reaches the shelf"
 interaction = "Read Novel"
-expect = { attrs = { sessions = 1, occupied = 0 }, sim = { motives = { fun = 60 } }, sounds = ["open_book_turn"] }
-
-[[test]]
-name = "reading stops once Fun is full"
-interaction = "Read Novel"
-given = { sim = { motives = { fun = 70 } } }
-expect = { attrs = { sessions = 1 }, sim = { motives = { fun = 100 } }, turns = 5 }
-
-[[test]]
-name = "studying Cooking raises the skill and a little Fun"
-interaction = "Study Cooking"
-expect = { attrs = { sessions = 1 }, sim = { skills = { cooking = 75, mechanical = 0 }, motives = { fun = 18 } }, sounds = ["open_book_turn", "open_skill_chime"] }
-
-[[test]]
-name = "studying Mechanical raises only Mechanical"
-interaction = "Study Mechanical"
-given = { sim = { skills = { mechanical = 100 } } }
-expect = { attrs = { sessions = 1 }, sim = { skills = { cooking = 0, mechanical = 175 } } }
-
-[[test]]
-name = "study never raises a skill past 1000"
-interaction = "Study Cooking"
-given = { sim = { skills = { cooking = 990 } } }
-expect = { sim = { skills = { cooking = 1000 }, motives = { fun = 18 } } }
-
-[[test]]
-name = "a maxed skill stays at 1000 and the session still counts"
-interaction = "Study Mechanical"
-given = { sim = { skills = { mechanical = 1000 } } }
-expect = { attrs = { sessions = 1 }, sim = { skills = { mechanical = 1000 }, motives = { fun = 18 } } }
+expect = { attrs = { sessions = 0, pages = 0, occupied = 0 }, sim = { motives = { fun = 0 } }, sounds = [] }
 
 [[test]]
 name = "an occupied bookshelf is not offered"
 interaction = "Read Novel"
 given = { attrs = { occupied = 1 } }
 expect = { result = "unavailable", attrs = { sessions = 0 } }
+
+[[test]]
+name = "a novel is read until Fun is full"
+tree = "read_novel_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { fun = 60 } } }
+expect = { result = true, attrs = { sessions = 1, pages = 10 }, sim = { motives = { fun = 100 } }, sounds = ["open_book_turn"] }
+
+[[test]]
+name = "the last page tops Fun off at 100"
+tree = "read_novel_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { fun = 98 } } }
+expect = { result = true, attrs = { pages = 1 }, sim = { motives = { fun = 100 } } }
+
+[[test]]
+name = "a novel put down at once still counts the session"
+tree = "read_novel_here"
+me = "sim"
+stack_obj = "object"
+given = { sim = { priority = 0 } }
+expect = { result = true, attrs = { sessions = 1, pages = 0 }, sim = { motives = { fun = 0 } } }
+
+[[test]]
+name = "studying is offered to a rested, cheerful Sim"
+guard = "Study Logic"
+expect = { result = true }
+
+[[test]]
+name = "studying is not offered to an exhausted Sim"
+guard = "Study Cooking"
+given = { sim = { motives = { energy = -60 } } }
+expect = { result = false }
+
+[[test]]
+name = "studying is not offered to a bored Sim"
+guard = "Study Charisma"
+given = { sim = { motives = { fun = -60 } } }
+expect = { result = false }
+
+[[test]]
+name = "Study Mechanical gives up cleanly when no route reaches the shelf"
+interaction = "Study Mechanical"
+expect = { attrs = { sessions = 0, pages = 0 }, sim = { skills = { mechanical = 0 } }, sounds = [] }
+
+[[test]]
+name = "a full sitting of Cooking trains it and costs Energy and Fun"
+tree = "study_cooking_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50 } }
+expect = { result = true, attrs = { sessions = 1, pages = 12 }, sim = { skills = { cooking = 120, mechanical = 0 }, motives = { energy = 38, fun = -24 } }, sounds = ["open_book_turn", "open_skill_chime"] }
+
+[[test]]
+name = "studying Mechanical raises only Mechanical"
+tree = "study_mechanical_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, skills = { mechanical = 100 } } }
+expect = { result = true, attrs = { sessions = 1 }, sim = { skills = { cooking = 0, mechanical = 220, logic = 0 } } }
+
+[[test]]
+name = "studying Logic raises Logic"
+tree = "study_logic_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50 } }
+expect = { result = true, sim = { skills = { logic = 120, charisma = 0 } } }
+
+[[test]]
+name = "studying Charisma raises Charisma"
+tree = "study_charisma_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50 } }
+expect = { result = true, sim = { skills = { charisma = 120, logic = 0 } } }
+
+[[test]]
+name = "a bored student closes the book early"
+tree = "study_logic_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { fun = -55 } } }
+expect = { result = true, attrs = { sessions = 1, pages = 3 }, sim = { skills = { logic = 30 }, motives = { fun = -61 } } }
+
+[[test]]
+name = "a tired student closes the book after one page"
+tree = "study_cooking_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = -59 } } }
+expect = { result = true, attrs = { pages = 1 }, sim = { skills = { cooking = 10 }, motives = { energy = -60 } } }
+
+[[test]]
+name = "study never raises a skill past 1000"
+tree = "study_cooking_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, skills = { cooking = 995 } } }
+expect = { result = true, sim = { skills = { cooking = 1000 } } }
+
+[[test]]
+name = "a study called off before the first page neither chimes nor counts"
+tree = "study_charisma_here"
+me = "sim"
+stack_obj = "object"
+given = { sim = { priority = 0 } }
+expect = { result = true, attrs = { sessions = 0, pages = 0 }, sim = { skills = { charisma = 0 } }, sounds = ["open_book_turn"] }

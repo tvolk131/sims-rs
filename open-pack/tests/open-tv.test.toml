@@ -1,4 +1,9 @@
-# Live sims-vm unit tests for the Open Retro Television (`sims-antics test`).
+# Live sims-vm unit tests for the Open Retro Television (`sims-antics test`): the power switch,
+# the three channels (baking 0, comedy 1, nature 2), the watch loop that stops when Fun is full,
+# wear that breaks the set on the sixth sitting, and the Mechanical-scaled repair.
+#
+# The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
+# the entries run once the Sim has arrived are tested as trees, as the Sim.
 
 [subject]
 antics = "../objects/open-tv.antics"
@@ -20,25 +25,161 @@ given = { attrs = { power = 1 } }
 expect = { result = false }
 
 [[test]]
+name = "a broken set does not turn on"
+guard = "Turn On"
+given = { attrs = { power = 0, broken = 1 } }
+expect = { result = false }
+
+[[test]]
 name = "Turn Off is refused while someone watches"
 guard = "Turn Off"
 given = { attrs = { power = 1, occupied = 1 } }
 expect = { result = false }
 
 [[test]]
-name = "Turn On sets the power and clicks"
-action = "Turn On"
+name = "switching on at the set sets the power and clicks"
+tree = "turn_on_here"
+me = "sim"
+stack_obj = "object"
 given = { attrs = { power = 0 } }
 expect = { result = true, attrs = { power = 1 }, sounds = ["open_tv_click"] }
 
 [[test]]
-name = "Watch TV is refused to a Sim with plenty of fun"
+name = "switching off at the set clears the power"
+tree = "turn_off_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { power = 1 } }
+expect = { result = true, attrs = { power = 0 }, sounds = ["open_tv_click"] }
+
+[[test]]
+name = "Watch TV is refused to a Sim with plenty of Fun"
 guard = "Watch TV"
-given = { sim = { motives = { fun = 95 } } }
+given = { sim = { motives = { fun = 90 } } }
 expect = { result = false }
 
 [[test]]
-name = "watching from the pie menu turns the set on and restores fun"
+name = "Watch TV is offered just below the limit"
+guard = "Watch TV"
+given = { sim = { motives = { fun = 89 } } }
+expect = { result = true }
+
+[[test]]
+name = "a broken set is not watched"
+guard = "Watch TV"
+given = { attrs = { broken = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Watch TV gives up cleanly when no route reaches the set"
 interaction = "Watch TV"
-turns = 64
-expect = { attrs = { power = 1, watch_cycles = 4 }, sounds = ["open_tv_click", "open_tv_jingle"], sim = { motives = { fun = 96 } } }
+expect = { attrs = { power = 0, occupied = 0, wear = 0, watch_cycles = 0 }, sim = { motives = { fun = 0 } }, sounds = [] }
+
+[[test]]
+name = "the comedy channel is watched until Fun is full"
+tree = "watch_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { fun = 60 } } }
+expect = { result = true, attrs = { power = 1, watch_cycles = 8, wear = 1, broken = 0 }, sim = { motives = { fun = 100 } }, sounds = ["open_tv_click", "open_tv_jingle"] }
+
+[[test]]
+name = "the baking channel teaches a little Cooking"
+tree = "watch_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { power = 1, channel = 0 }, sim = { priority = 50, motives = { fun = 85 } } }
+expect = { result = true, attrs = { watch_cycles = 5 }, sim = { motives = { fun = 100 }, skills = { cooking = 10 } }, sounds = ["open_tv_jingle"] }
+
+[[test]]
+name = "the nature channel settles Comfort too"
+tree = "watch_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { power = 1, channel = 2 }, sim = { priority = 50, motives = { fun = 91, comfort = 50 } } }
+expect = { result = true, attrs = { watch_cycles = 3 }, sim = { motives = { fun = 100, comfort = 56 } } }
+
+[[test]]
+name = "a cancelled sitting stops at once but still wears the set"
+tree = "watch_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { power = 1 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { watch_cycles = 0, wear = 1 }, sim = { motives = { fun = 0 } } }
+
+[[test]]
+name = "the sixth sitting breaks the set and switches it off"
+tree = "watch_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { power = 1, wear = 5 }, sim = { priority = 50, motives = { fun = 98 } } }
+expect = { result = true, attrs = { power = 0, wear = 6, broken = 1 }, sounds = ["open_tv_jingle", "open_tv_fizzle", "open_tv_click"] }
+
+[[test]]
+name = "Change Channel is offered only on a working set that is on"
+guard = "Change Channel"
+given = { attrs = { power = 0 } }
+expect = { result = false }
+
+[[test]]
+name = "Change Channel is offered on a set that is on"
+guard = "Change Channel"
+given = { attrs = { power = 1 } }
+expect = { result = true }
+
+[[test]]
+name = "changing channel steps to the next one"
+tree = "change_channel_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { power = 1, channel = 1 } }
+expect = { result = true, attrs = { channel = 2 }, sounds = ["open_tv_click"] }
+
+[[test]]
+name = "changing channel wraps from the last to the first"
+tree = "change_channel_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { power = 1, channel = 2 } }
+expect = { result = true, attrs = { channel = 0 } }
+
+[[test]]
+name = "Repair is offered only on a broken set"
+guard = "Repair"
+expect = { result = false }
+
+[[test]]
+name = "Repair is offered on a broken set"
+guard = "Repair"
+given = { attrs = { broken = 1 } }
+expect = { result = true }
+
+[[test]]
+name = "a novice repair takes twelve cycles and trains Mechanical"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { broken = 0, wear = 0, repair_cycles = 12 }, sim = { skills = { mechanical = 20 } }, sounds = ["open_tv_wrench", "open_tv_jingle"] }
+
+[[test]]
+name = "a skilled repair is quicker"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50, skills = { mechanical = 500 } } }
+expect = { result = true, attrs = { broken = 0, repair_cycles = 8 }, sim = { skills = { mechanical = 520 } } }
+
+[[test]]
+name = "a repair called off leaves the set broken"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { broken = 1, wear = 6 }, sim = { skills = { mechanical = 0 } }, sounds = ["open_tv_wrench"] }

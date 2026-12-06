@@ -1105,6 +1105,10 @@ impl Game {
     ) -> (u32, bool) {
         let mut ran = 0;
         let mut capped = false;
+        // A floor marker whose menu closed by a way the press and release
+        // handlers do not see (a dialog, a mode change) is removed before
+        // the lot moves on, as a menu closed with no pick removes it.
+        self.settle_floor_marker();
         while ran < ticks
             && self.stopped.is_none()
             && !self.modal_reader_open()

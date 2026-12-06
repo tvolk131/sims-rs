@@ -140,7 +140,11 @@ fn stepping_clip(name: &'static str, duration_ms: f32, distance: f32) -> ClipSpe
             .map(|frame| {
                 let phase = frame as f32 / (FRAMES - 1) as f32;
                 let lift = 0.05 * (TAU * phase * 2.0).sin().abs();
-                [sign * 0.2, lift, sign * distance * 0.25 * (TAU * phase).cos()]
+                [
+                    sign * 0.2,
+                    lift,
+                    sign * distance * 0.25 * (TAU * phase).cos(),
+                ]
             })
             .collect()
     };

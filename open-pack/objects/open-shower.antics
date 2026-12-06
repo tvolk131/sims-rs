@@ -1,6 +1,8 @@
-// Open Privacy Shower (0x7F00_0040) — privacy guard, wear-to-broken, Mechanic-scaled repair.
+// Open Privacy Shower (0x7F00_0040) — walk in, shower until clean behind a privacy lock; the
+// stall wears with use and, once broken, leaks into the room until a Sim repairs it
+// (faster with Mechanical skill).
 
-use crate::common::helpers::{record_fixture_wear, repair_by_progress, restore_motive_loop};
+use crate::common::helpers::{approach, record_fixture_wear, repair_by_progress, restore_motive_loop};
 use crate::templates::plumbing::PlumbingFixture;
 
 struct OpenPrivacyShower {
@@ -27,21 +29,40 @@ impl Object for OpenPrivacyShower {
     const NAME: &str = "Open Privacy Shower";
     const GUID: u32 = 0x7F00_0040;
     const PRICE: u16 = 520;
-    const DESCRIPTION: &str = "A clean-room tiled shower stall with privacy occupancy guards, wear-to-broken state transitions, and Mechanic-scaled repair.";
+    const DESCRIPTION: &str = "A clean-room tiled shower stall: a long rinse behind a privacy lock, wear that ends in a leak, and Mechanic-scaled repair.";
     const SPRITE: Sprite = Sprite::procedural("shower", #DEE8EE, #A4CEE0, #84909A);
 }
 
 impl PlumbingFixture for OpenPrivacyShower {
+    /// Showers until the stall breaks and leaks.
+    const BREAK_THRESHOLD: i16 = 6;
+    const USE_TICKS: i16 = 3;
+    const MAX_USE_CYCLES: i16 = 10;
+    const MOTIVE_STEP: i16 = 12;
+    const REPAIR_TICKS: i16 = 3;
+
     const REPAIR_GOAL: i16 = 100;
     const BASE_REPAIR_STEP: i16 = 20;
-    const mechanic_divisor: i16 = 20;
+    const MECHANIC_DIVISOR: i16 = 20;
+    /// The room impact (object data word 7) of a broken, leaking stall.
+    const LEAK_ROOM_IMPACT: i16 = -10;
 
     const SPRAY: Sound = Sound::preset("shower_spray", "open_shower_spray");
     const WRENCH: Sound = Sound::preset("wrench_clank", "open_shower_wrench");
     const FIXED: Sound = Sound::preset("chime", "open_shower_fixed");
 
-    #[interaction("Take Shower", autonomy = 55, advertises = [hygiene +95 (min: 0)], lock = self.occupied, guard = Self::can_take_shower)]
+    #[interaction("Take Shower", autonomy = 55, advertises = [hygiene +85 (min: 0)], lock = self.occupied, guard = Self::can_take_shower)]
     fn take_shower(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.take_shower_here(sim);
+    }
+
+    /// Rinses until Hygiene is full (12 points every three ticks, at most ten cycles); a shower
+    /// that ran at all wears the stall, and the use that reaches the threshold breaks it.
+    #[bhav(id = 4200)]
+    fn take_shower_here(&mut self, sim: &mut Sim) {
         play_sound(SPRAY);
         let cycles = restore_motive_loop(
             sim,
@@ -52,6 +73,8 @@ impl PlumbingFixture for OpenPrivacyShower {
         );
         if cycles > 0 && record_fixture_wear(&mut self.wear, &mut self.broken, BREAK_THRESHOLD) {
             play_sound(WRENCH);
+            self.room_impact = LEAK_ROOM_IMPACT;
+            self.refresh(RefreshMode::RecountRoom);
         }
     }
 
@@ -59,18 +82,30 @@ impl PlumbingFixture for OpenPrivacyShower {
         !self.broken && sim.motive.hygiene < MAX_ENTRY_MOTIVE
     }
 
-    #[interaction("Repair Shower", autonomy = 90, lock = self.occupied, guard = Self::can_repair_shower)]
+    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
     fn repair_shower(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.repair_shower_here(sim);
+    }
+
+    /// Works on the broken stall, faster with Mechanical skill; a finished repair stops the leak,
+    /// resets the wear and trains Mechanical.
+    #[bhav(id = 4201)]
+    fn repair_shower_here(&mut self, sim: &mut Sim) {
         play_sound(WRENCH);
         if repair_by_progress(
             sim,
             REPAIR_GOAL,
             BASE_REPAIR_STEP,
-            mechanic_divisor,
+            MECHANIC_DIVISOR,
             &mut self.last_repair_cycles,
             REPAIR_TICKS,
         ) {
             self.complete_fixture_repair(sim, FIXED);
+            self.room_impact = 0;
+            self.refresh(RefreshMode::RecountRoom);
         }
     }
 

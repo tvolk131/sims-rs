@@ -1,5 +1,7 @@
 # Live sims-vm unit tests for the Open Double Bed: per-side occupancy flags (`BedSide`), the
-# Energy guard, and the sleep loop's cleanup that clears the side and plays the wake sound.
+# Energy guard, the sleep loop (4 Energy and 2 Comfort a cycle until 98 Energy) whose cleanup
+# clears the side, rumples the covers (room impact -3, data word 7) and plays the wake sound,
+# and Make Bed, which tidies them.
 
 [subject]
 antics = "../objects/open-double-bed.antics"
@@ -55,26 +57,93 @@ given = { sim = { motives = { energy = 85 } } }
 expect = { result = false }
 
 [[test]]
+name = "Sleep gives up cleanly when no route reaches the bed"
+interaction = "Sleep (Left Side)"
+expect = { attrs = { occupancy = 0, completed_cycles = 0, unmade = 0 }, sim = { motives = { energy = 0, comfort = 0 } }, sounds = [] }
+
+[[test]]
 name = "a Sim asleep on the right marks the right side too"
-interaction = "Sleep (Right Side)"
+tree = "sleep_right_here"
+me = "sim"
+stack_obj = "object"
 turns = 1
-given = { attrs = { occupancy = 1 } }
+given = { attrs = { occupancy = 1 }, sim = { priority = 50 } }
 expect = { result = "yield", attrs = { occupancy = 3 }, sounds = ["open_double_bed_settle"] }
 
-# Four cycles of 24 Energy reach the 95 wake level (96), so the fifth never runs.
+# Nine cycles of 4 Energy take 64 to 100, past the 98 wake level, so the tenth never runs.
 [[test]]
-name = "sleeping on the left wakes at the Energy goal and frees the side"
-interaction = "Sleep (Left Side)"
-expect = { attrs = { occupancy = 0, completed_cycles = 4 }, sim = { motives = { energy = 96, comfort = 40 } }, sounds = ["open_double_bed_settle", "open_double_bed_wake"] }
+name = "sleeping on the left wakes rested, frees the side and leaves the covers rumpled"
+tree = "sleep_left_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = 64 } } }
+expect = { result = true, attrs = { occupancy = 0, completed_cycles = 9, unmade = 1 }, data = { 7 = -3 }, sim = { motives = { energy = 100, comfort = 18 } }, sounds = ["open_double_bed_settle", "open_double_bed_wake"] }
 
 [[test]]
 name = "sleeping on the right keeps the left side's flag"
-interaction = "Sleep (Right Side)"
-given = { attrs = { occupancy = 1 } }
-expect = { attrs = { occupancy = 1, completed_cycles = 4 }, sounds = ["open_double_bed_settle", "open_double_bed_wake"] }
+tree = "sleep_right_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { occupancy = 1 }, sim = { priority = 50, motives = { energy = 64 } } }
+expect = { result = true, attrs = { occupancy = 1, completed_cycles = 9, unmade = 1 }, sounds = ["open_double_bed_settle", "open_double_bed_wake"] }
 
 [[test]]
-name = "a tired Sim sleeps all five cycles"
-interaction = "Sleep (Left Side)"
-given = { sim = { motives = { energy = -100 } } }
-expect = { attrs = { occupancy = 0, completed_cycles = 5 }, sim = { motives = { energy = 20, comfort = 50 } } }
+name = "an exhausted Sim is still asleep after nine cycles"
+tree = "sleep_left_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = -100 } } }
+expect = { result = "yield", attrs = { occupancy = 1, unmade = 0 }, sim = { motives = { energy = -64, comfort = 18 } } }
+
+[[test]]
+name = "a sleeper woken at once still frees the side and rumples the covers"
+tree = "sleep_left_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 0 } }
+expect = { attrs = { occupancy = 0, completed_cycles = 0, unmade = 1 }, data = { 7 = -3 }, sim = { motives = { energy = 0 } }, sounds = ["open_double_bed_settle", "open_double_bed_wake"] }
+
+[[test]]
+name = "Make Bed is offered for rumpled covers"
+guard = "Make Bed"
+given = { attrs = { unmade = 1 } }
+expect = { result = true }
+
+[[test]]
+name = "Make Bed is not offered for a made bed"
+guard = "Make Bed"
+expect = { result = false }
+
+[[test]]
+name = "Make Bed is not offered while someone sleeps"
+guard = "Make Bed"
+given = { attrs = { unmade = 1, occupancy = 2 } }
+expect = { result = false }
+
+[[test]]
+name = "Make Bed gives up cleanly when no route reaches the bed"
+interaction = "Make Bed"
+given = { attrs = { unmade = 1 }, data = { 7 = -3 } }
+expect = { attrs = { unmade = 1 }, data = { 7 = -3 }, sounds = [] }
+
+[[test]]
+name = "making the bed tidies the covers"
+tree = "make_bed_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { unmade = 1 }, data = { 7 = -3 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { unmade = 0 }, data = { 7 = 0 }, sounds = ["open_double_bed_tidy"] }
+
+[[test]]
+name = "a Sim called away from making the bed leaves it rumpled"
+tree = "make_bed_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { unmade = 1 }, data = { 7 = -3 }, sim = { priority = 0 } }
+expect = { attrs = { unmade = 1 }, data = { 7 = -3 } }

@@ -381,6 +381,7 @@ impl Game {
             }
             None => Outcome::redraw(),
         };
+        self.settle_floor_marker();
         if let Some(failed) = failed {
             self.note = Some(match self.note.take() {
                 Some(note) => format!("{failed} {note}"),
@@ -491,6 +492,7 @@ impl Game {
             },
             menu::Release::Closed => {
                 let _ = self.note.take();
+                self.settle_floor_marker();
                 Outcome::redraw()
             }
             menu::Release::Chose(_) | menu::Release::Stays => unreachable!(),

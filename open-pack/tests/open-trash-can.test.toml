@@ -1,6 +1,9 @@
-# Live sims-vm unit tests for the Open Pedal Trash Can: dispose up to a full can, the emptying
-# loop down to zero, and the room impact (data word 7) of -1 a bag, which the room score adds for
-# the room the can stands in. The runner's objects stand in no room, so the specs check the word.
+# Live sims-vm unit tests for the Open Pedal Trash Can: dispose up to a full can, taking the bags
+# out one at a time, and the room impact (data word 7) of -1 a bag, -3 more once the can smells
+# (four bags or more), which the room score adds for the room the can stands in. The runner's
+# objects stand in no room, so the specs check the word. Both entries walk to the can first; the
+# runner's Sim has no route there, so the walks are tested as clean refusals and the work as the
+# trees that run once the Sim stands at the can.
 
 [subject]
 antics = "../objects/open-trash-can.antics"
@@ -27,9 +30,25 @@ expect = { result = false }
 
 [[test]]
 name = "disposing adds a bag"
+tree = "dispose_here"
+me = "sim"
+stack_obj = "object"
+given = { data = { 7 = -1 } }
+expect = { result = true, attrs = { trash_count = 2 }, data = { 7 = -2 }, sounds = ["open_trash_lid"] }
+
+[[test]]
+name = "the fourth bag makes the can smell"
+tree = "dispose_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { trash_count = 3 }, data = { 7 = -3 } }
+expect = { result = true, attrs = { trash_count = 4 }, data = { 7 = -7 } }
+
+[[test]]
+name = "Dispose Trash gives up cleanly when no route reaches the can"
 interaction = "Dispose Trash"
 given = { data = { 7 = -1 } }
-expect = { attrs = { trash_count = 2, occupied = 0 }, data = { 7 = -2 }, sounds = ["open_trash_lid"] }
+expect = { attrs = { trash_count = 1, occupied = 0 }, data = { 7 = -1 }, sounds = [] }
 
 [[test]]
 name = "Empty Trash is not offered on an empty can"
@@ -39,24 +58,48 @@ expect = { result = false }
 
 [[test]]
 name = "emptying takes every bag out and counts the trip"
-interaction = "Empty Trash"
-given = { attrs = { trash_count = 4 }, data = { 7 = -4 } }
-expect = { attrs = { trash_count = 0, times_emptied = 1, occupied = 0 }, data = { 7 = 0 }, sounds = ["open_trash_lid", "open_trash_lid"] }
-
-# Emptying runs as the Sim's thread with a running action's priority: its loop stops at once
-# when the action's priority drops to 0 (cancelled), as it is for a Sim with no action.
-[[test]]
-name = "each bag taken out lifts the room impact"
-action = "Empty Trash"
+tree = "empty_here"
 me = "sim"
-turns = 2
-given = { attrs = { trash_count = 3 }, data = { 7 = -3 }, sim = { priority = 50 } }
-expect = { result = "yield", attrs = { trash_count = 2, times_emptied = 0 }, data = { 7 = -2 } }
+stack_obj = "object"
+turns = 40
+given = { attrs = { trash_count = 4 }, data = { 7 = -7 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { trash_count = 0, times_emptied = 1 }, data = { 7 = 0 }, sounds = ["open_trash_lid", "open_trash_lid"] }
+
+[[test]]
+name = "each bag taken out lifts the room impact, and the smell goes with the fourth"
+tree = "empty_here"
+me = "sim"
+stack_obj = "object"
+turns = 8
+given = { attrs = { trash_count = 4 }, data = { 7 = -7 }, sim = { priority = 50 } }
+expect = { result = "yield", attrs = { trash_count = 3, times_emptied = 0 }, data = { 7 = -3 } }
 
 [[test]]
 name = "a cancelled empty stops before the first bag"
-action = "Empty Trash"
+tree = "empty_here"
 me = "sim"
+stack_obj = "object"
 turns = 8
 given = { attrs = { trash_count = 3 }, data = { 7 = -3 }, sim = { priority = 0 } }
 expect = { result = true, attrs = { trash_count = 3, times_emptied = 0 }, data = { 7 = -3 }, sounds = ["open_trash_lid"] }
+
+[[test]]
+name = "Empty Trash gives up cleanly when no route reaches the can"
+interaction = "Empty Trash"
+given = { attrs = { trash_count = 3 }, data = { 7 = -3 } }
+expect = { attrs = { trash_count = 3, times_emptied = 0, occupied = 0 }, data = { 7 = -3 }, sounds = [] }
+
+# Bags put in from outside the can (another object's script raising the count) are settled by
+# the can's own loop.
+[[test]]
+name = "the main loop settles the room impact for bags put in from outside"
+tree = "Main"
+turns = 50
+given = { attrs = { trash_count = 4 }, data = { 7 = -1 } }
+expect = { result = "yield", data = { 7 = -7 } }
+
+[[test]]
+name = "the main loop leaves a settled can alone"
+tree = "Main"
+turns = 4
+expect = { result = "yield" }

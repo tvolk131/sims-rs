@@ -1,5 +1,7 @@
-// Open Pine Bench (0x7F00_0001) — clean-room comfort bench.
+// Open Pine Bench (0x7F00_0001) — clean-room comfort bench for a rest or an idle daydream.
 
+use crate::common::helpers::approach;
+use crate::common::helpers::restore_two_motives_loop;
 use crate::templates::seat::SeatBase;
 
 struct OpenPineBench {
@@ -19,23 +21,66 @@ impl Object for OpenPineBench {
     const GUID: u32 = 0x7F00_0001;
     const PRICE: u16 = 120;
     const ATTRIBUTES: u16 = 1;
-    const DESCRIPTION: &str = "A clean-room pine wood bench that restores Comfort.";
+    const DESCRIPTION: &str = "A clean-room pine wood bench for a short rest or a quiet daydream.";
     const SPRITE: Sprite = Sprite::procedural("bench", #9C6A3E, #CEA26E, #4C3420);
 }
 
 impl SeatBase for OpenPineBench {
-    const SIT_CYCLES: i16 = 4;
-    const COMFORT_STEP: i16 = 10;
+    /// Bare pine settles a Sim slowly.
+    const COMFORT_STEP: i16 = 4;
+
+    /// A daydream drifts along in unhurried cycles until Fun is nearly full.
+    const DREAM_TICKS: i16 = 5;
+    const DREAM_CYCLES: i16 = 20;
+    const DREAM_FUN_STEP: i16 = 3;
+    const DREAM_COMFORT_STEP: i16 = 2;
+    const MAX_DREAM_FUN: i16 = 80;
 
     const CREAK: Sound = Sound::preset("wood_creak", "open_bench_creak");
 
-    #[interaction("Sit and Rest", autonomy = 55, advertises = [comfort +45 (min: 0)], lock = self.occupied, guard = Self::can_sit_and_rest)]
+    #[interaction("Sit and Rest", autonomy = 55, advertises = [comfort +35 (min: 0)], lock = self.occupied, guard = Self::can_sit_and_rest)]
     fn sit_and_rest(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.sit_and_rest_here(sim);
+    }
+
+    /// Rests on the bench until Comfort is full.
+    #[bhav(id = 4200)]
+    fn sit_and_rest_here(&mut self, sim: &mut Sim) {
         play_sound(CREAK);
         self.sit_comfort_loop(sim);
     }
 
     fn can_sit_and_rest(&self, sim: &Sim) -> bool {
         sim.motive.comfort < MAX_ENTRY_COMFORT
+    }
+
+    #[interaction("Daydream", autonomy = 40, advertises = [fun +20 (min: 0), comfort +10 (min: 0)], lock = self.occupied, guard = Self::can_daydream)]
+    fn daydream(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.daydream_here(sim);
+    }
+
+    /// Sits and lets the mind wander, a little Fun and Comfort each cycle.
+    #[bhav(id = 4201)]
+    fn daydream_here(&mut self, sim: &mut Sim) {
+        play_sound(CREAK);
+        restore_two_motives_loop(
+            sim,
+            Motive::Fun,
+            DREAM_FUN_STEP,
+            Motive::Comfort,
+            DREAM_COMFORT_STEP,
+            DREAM_CYCLES,
+            DREAM_TICKS,
+        );
+    }
+
+    fn can_daydream(&self, sim: &Sim) -> bool {
+        sim.motive.fun < MAX_DREAM_FUN
     }
 }
