@@ -28,6 +28,7 @@ use sims_sim::World;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Temporary staging directory holding a compiled standalone `open-pack/`
 /// install tree for the lifetime of a standalone [`crate::Game`], cleaned up
@@ -134,98 +135,294 @@ pub fn discover_open_pack_dir() -> Option<PathBuf> {
 }
 
 /// Compiles `pack_dir` via `sims_antics::compile_standalone_pack_dir` and
-/// stages a self-contained clean-room directory tree with zero commercial files.
+/// stages a self-contained clean-room directory tree with zero commercial
+/// files into a fresh [`OpenPackStagingDir`] of its own.
+///
+/// The compiled tree is kept in memory, keyed by a digest of everything the
+/// compiler can read under `pack_dir` ([`open_pack_fingerprint`]), so opening
+/// an unchanged pack again in the same process (every test that boots the
+/// open pack, or a reload) writes the earlier result instead of compiling
+/// again. Each call still gets its own staging directory.
 pub(crate) fn stage_open_pack(pack_dir: &Path) -> Result<StagedOpenPack, String> {
+    static CACHE: OpenPackImageCache = OpenPackImageCache::new(OPEN_PACK_IMAGE_CACHE_CAPACITY);
+    let image = CACHE.get_or_build(pack_dir, build_open_pack_image)?;
+    stage_open_pack_image(pack_dir, &image)
+}
+
+/// The directories, relative to the staging root, that every staged install
+/// tree has, even when nothing is written into them.
+const STAGED_DIRS: [&[&str]; 6] = [
+    &["GameData", "Global"],
+    &["GameData", "Objects"],
+    &["GameData", "Floors"],
+    &["GameData", "Walls"],
+    &["UserData", "Houses"],
+    &["UserData", "Characters"],
+];
+
+/// A compiled standalone pack as [`stage_open_pack`] writes it: every file of
+/// the install tree, with paths relative to the staging root and in write
+/// order, and the in-memory parts a [`StagedOpenPack`] carries.
+struct OpenPackImage {
+    files: Vec<(PathBuf, Vec<u8>)>,
+    /// The starter house, relative to the staging root.
+    house_path: PathBuf,
+    pack_name: String,
+    lot_number: i32,
+    sounds_wav: BTreeMap<String, Vec<u8>>,
+    starter_sims: Vec<StarterSimSpec>,
+}
+
+/// Compiles `pack_dir` and builds the clean-room files around it.
+fn build_open_pack_image(pack_dir: &Path) -> Result<OpenPackImage, String> {
     let compiled = compile_standalone_pack_dir(pack_dir)
         .map_err(|e| format!("compiling open-pack at {}: {e}", pack_dir.display()))?;
 
-    let staging_dir = OpenPackStagingDir::create()?;
-    let root = staging_dir.path();
-
-    let game_data = root.join("GameData");
+    let game_data = Path::new("GameData");
     let global_dir = game_data.join("Global");
     let objects_dir = game_data.join("Objects");
     let floors_dir = game_data.join("Floors");
     let walls_dir = game_data.join("Walls");
-    let user_data = root.join("UserData");
+    let user_data = Path::new("UserData");
     let houses_dir = user_data.join("Houses");
     let chars_dir = user_data.join("Characters");
 
-    for dir in [
-        &global_dir,
-        &objects_dir,
-        &floors_dir,
-        &walls_dir,
-        &houses_dir,
-        &chars_dir,
-    ] {
-        std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    }
-
-    let write_bytes = |path: PathBuf, bytes: &[u8]| -> Result<(), String> {
-        std::fs::write(&path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
-    };
+    let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
 
     // Minimal clean-room Behavior.iff, Global.iff, and UIText.iff (satisfy
     // Install::detect, Catalog, VM motive tuning/mood curves, and default
     // dialog button labels with zero commercial tables).
     let minimal_iff = encode_iff_with_rsmp(&[]).map_err(|e| format!("empty IFF: {e}"))?;
-    write_bytes(game_data.join("Behavior.iff"), &minimal_iff)?;
-    let global_iff = build_clean_room_global_iff()?;
-    write_bytes(global_dir.join("Global.iff"), &global_iff)?;
-    let uitext_iff = build_clean_room_uitext_iff()?;
-    write_bytes(game_data.join("UIText.iff"), &uitext_iff)?;
+    files.push((game_data.join("Behavior.iff"), minimal_iff));
+    files.push((
+        global_dir.join("Global.iff"),
+        build_clean_room_global_iff()?,
+    ));
+    files.push((game_data.join("UIText.iff"), build_clean_room_uitext_iff()?));
 
     // Clean-room objects FAR (fixed `.far` name distinct from `open_indicators.iff`
     // so arbitrary manifest `archive_name` values always mount cleanly) + hidden
     // lot indicator & Buy/Build cursor definitions.
-    write_bytes(
+    files.push((
         objects_dir.join("open_pack_objects.far"),
-        &compiled.pack.far_bytes,
-    )?;
-    let indicators_iff = build_clean_room_indicators_iff()?;
-    write_bytes(objects_dir.join("open_indicators.iff"), &indicators_iff)?;
+        compiled.pack.far_bytes,
+    ));
+    files.push((
+        objects_dir.join("open_indicators.iff"),
+        build_clean_room_indicators_iff()?,
+    ));
 
     // Compiled clean-room `.flr` floors & `.wll` walls.
-    for (name, bytes) in &compiled.floors {
-        write_bytes(floors_dir.join(name), bytes)?;
+    for (name, bytes) in compiled.floors {
+        files.push((floors_dir.join(name), bytes));
     }
-    for (name, bytes) in &compiled.walls {
-        write_bytes(walls_dir.join(name), bytes)?;
+    for (name, bytes) in compiled.walls {
+        files.push((walls_dir.join(name), bytes));
     }
 
     // Procedural base `floors.iff` and `walls.iff` (wall shape masks + fallback patterns).
-    let base_floors_iff = build_clean_room_base_floors_iff()?;
-    write_bytes(game_data.join("floors.iff"), &base_floors_iff)?;
-    let base_walls_iff = build_clean_room_base_walls_iff()?;
-    write_bytes(game_data.join("walls.iff"), &base_walls_iff)?;
+    files.push((
+        game_data.join("floors.iff"),
+        build_clean_room_base_floors_iff()?,
+    ));
+    files.push((
+        game_data.join("walls.iff"),
+        build_clean_room_base_walls_iff()?,
+    ));
 
     // Compiled clean-room Neighborhood, LotZoning, starter House, and starter Sim characters.
-    write_bytes(
+    let lot_number = compiled.house_manifest.lot_number;
+    files.push((
         user_data.join("Neighborhood.iff"),
-        &compiled.neighborhood_iff,
-    )?;
-    let zoning_iff = build_clean_room_lot_zoning_iff(compiled.house_manifest.lot_number)?;
-    write_bytes(user_data.join("LotZoning.iff"), &zoning_iff)?;
+        compiled.neighborhood_iff,
+    ));
+    files.push((
+        user_data.join("LotZoning.iff"),
+        build_clean_room_lot_zoning_iff(lot_number)?,
+    ));
     let house_path = houses_dir.join(&compiled.house_iff_name);
-    write_bytes(house_path.clone(), &compiled.house_iff)?;
-    for (name, bytes) in &compiled.characters {
-        write_bytes(chars_dir.join(name), bytes)?;
+    files.push((house_path.clone(), compiled.house_iff));
+    for (name, bytes) in compiled.characters {
+        files.push((chars_dir.join(name), bytes));
     }
 
-    let save_slot = open_pack_save_slot(
-        pack_dir,
-        &compiled.pack.name,
-        compiled.house_manifest.lot_number,
-    );
-
-    Ok(StagedOpenPack {
-        staging_dir,
+    Ok(OpenPackImage {
+        files,
         house_path,
-        save_slot,
+        pack_name: compiled.pack.name,
+        lot_number,
         sounds_wav: compiled.pack.sounds_wav,
         starter_sims: compiled.starter_sims,
     })
+}
+
+/// Writes `image` into a fresh staging directory. The save slot comes from
+/// `pack_dir` itself, never from the staging directory.
+fn stage_open_pack_image(pack_dir: &Path, image: &OpenPackImage) -> Result<StagedOpenPack, String> {
+    let staging_dir = OpenPackStagingDir::create()?;
+    let root = staging_dir.path();
+    for parts in STAGED_DIRS {
+        let dir: PathBuf = parts
+            .iter()
+            .fold(root.to_path_buf(), |dir, part| dir.join(part));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+    }
+    for (rel, bytes) in &image.files {
+        let path = root.join(rel);
+        std::fs::write(&path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    }
+    let save_slot = open_pack_save_slot(pack_dir, &image.pack_name, image.lot_number);
+    Ok(StagedOpenPack {
+        house_path: root.join(&image.house_path),
+        staging_dir,
+        save_slot,
+        sounds_wav: image.sounds_wav.clone(),
+        starter_sims: image.starter_sims.clone(),
+    })
+}
+
+/// How many compiled packs [`stage_open_pack`] keeps. The default pack is
+/// the one opened again and again; a few more covers the test suite's
+/// edited copies without holding every one of them.
+const OPEN_PACK_IMAGE_CACHE_CAPACITY: usize = 4;
+
+/// The most entries, and the most file bytes, [`open_pack_fingerprint`]
+/// reads before it gives up and leaves the pack uncached. The shipped pack
+/// is about 50 files and 200 KB.
+const FINGERPRINT_MAX_ENTRIES: usize = 4096;
+const FINGERPRINT_MAX_BYTES: usize = 64 << 20;
+
+/// One cached compile. Its lock is held while the pack compiles, so threads
+/// that open the same unchanged pack at once compile it once.
+type OpenPackImageSlot = Arc<Mutex<Option<Arc<OpenPackImage>>>>;
+
+/// Compiled packs by [`open_pack_fingerprint`], at most `capacity` of them,
+/// least recently used first.
+struct OpenPackImageCache {
+    capacity: usize,
+    slots: Mutex<Vec<([u8; 32], OpenPackImageSlot)>>,
+}
+
+impl OpenPackImageCache {
+    const fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            slots: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The image `build` makes from `pack_dir`, reused from an earlier call
+    /// when the pack's fingerprint matches. A pack with no fingerprint is
+    /// built every time; a failed build is never kept; and a build is kept
+    /// only when the fingerprint taken after it equals the one taken before,
+    /// so a pack edited mid-compile is not cached under the old contents.
+    fn get_or_build(
+        &self,
+        pack_dir: &Path,
+        build: impl FnOnce(&Path) -> Result<OpenPackImage, String>,
+    ) -> Result<Arc<OpenPackImage>, String> {
+        let Some(key) = open_pack_fingerprint(pack_dir) else {
+            return build(pack_dir).map(Arc::new);
+        };
+        let slot = self.slot(key);
+        // A build that panicked leaves the slot empty; build again.
+        let mut cached = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(image) = cached.as_ref() {
+            return Ok(Arc::clone(image));
+        }
+        let image = Arc::new(build(pack_dir)?);
+        if open_pack_fingerprint(pack_dir) == Some(key) {
+            *cached = Some(Arc::clone(&image));
+        }
+        Ok(image)
+    }
+
+    /// The slot for `key`, made most recently used (created if missing, and
+    /// evicting the least recently used slot past `capacity`).
+    fn slot(&self, key: [u8; 32]) -> OpenPackImageSlot {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = match slots.iter().position(|(k, _)| *k == key) {
+            Some(i) => slots.remove(i).1,
+            None => OpenPackImageSlot::default(),
+        };
+        slots.push((key, Arc::clone(&slot)));
+        if slots.len() > self.capacity {
+            slots.remove(0);
+        }
+        slot
+    }
+}
+
+/// A SHA-256 digest of everything `compile_standalone_pack_dir` can observe
+/// about `pack_dir`: its absolute and canonical paths and, for every entry
+/// below it in sorted order, its relative path, whether it is a directory or
+/// a file, and each file's full contents. Equal digests mean the compiler
+/// sees the same input (it reads nothing outside the pack root; its standard
+/// library is built in), so they key [`OpenPackImageCache`]. Contents are
+/// hashed rather than trusting sizes and modification times, which can miss
+/// a same-length edit made within the file system's timestamp granularity.
+///
+/// `None` (do not cache) when `pack_dir` is not a real directory, when the
+/// tree holds a symlink or anything but plain files and directories, when it
+/// is larger than [`FINGERPRINT_MAX_ENTRIES`] or [`FINGERPRINT_MAX_BYTES`],
+/// or when any part of it cannot be read.
+fn open_pack_fingerprint(pack_dir: &Path) -> Option<[u8; 32]> {
+    if !std::fs::symlink_metadata(pack_dir)
+        .ok()?
+        .file_type()
+        .is_dir()
+    {
+        return None;
+    }
+    let absolute = std::path::absolute(pack_dir).ok()?;
+    let canonical = std::fs::canonicalize(pack_dir).ok()?;
+
+    // Relative path bytes -> `None` for a directory, `Some(contents)` for a file.
+    let mut entries: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    let mut total_bytes = 0usize;
+    let mut pending = vec![PathBuf::new()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(pack_dir.join(&dir)).ok()? {
+            let entry = entry.ok()?;
+            let rel = dir.join(entry.file_name());
+            // `DirEntry::file_type` does not follow symlinks.
+            let kind = entry.file_type().ok()?;
+            let contents = if kind.is_dir() {
+                pending.push(rel.clone());
+                None
+            } else if kind.is_file() {
+                let bytes = std::fs::read(pack_dir.join(&rel)).ok()?;
+                total_bytes = total_bytes.checked_add(bytes.len())?;
+                Some(bytes)
+            } else {
+                return None;
+            };
+            entries.insert(rel.into_os_string().into_encoded_bytes(), contents);
+            if entries.len() > FINGERPRINT_MAX_ENTRIES || total_bytes > FINGERPRINT_MAX_BYTES {
+                return None;
+            }
+        }
+    }
+
+    fn push_bytes(payload: &mut Vec<u8>, bytes: &[u8]) {
+        payload.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        payload.extend_from_slice(bytes);
+    }
+    let mut payload = Vec::with_capacity(total_bytes + 64 * entries.len() + 256);
+    payload.extend_from_slice(b"sims-rs:open-pack-image:v1\0");
+    push_bytes(&mut payload, absolute.as_os_str().as_encoded_bytes());
+    push_bytes(&mut payload, canonical.as_os_str().as_encoded_bytes());
+    for (rel, contents) in &entries {
+        push_bytes(&mut payload, rel);
+        match contents {
+            None => payload.push(0),
+            Some(bytes) => {
+                payload.push(1);
+                push_bytes(&mut payload, bytes);
+            }
+        }
+    }
+    Some(sha256_bytes(&payload))
 }
 
 /// Builds a minimal clean-room `GameData/Global/Global.iff` containing empty
@@ -1155,5 +1352,410 @@ fn draw_clean_room_plumb_bob(
             *max_x = (*max_x).max(x + 1);
             *max_y = (*max_y).max(y + 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod image_cache_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn shipped_pack() -> PathBuf {
+        discover_open_pack_dir().expect("the repository's open-pack/ is found")
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                std::fs::create_dir(&target).unwrap();
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+
+    /// A self-cleaning copy of the shipped pack.
+    fn copy_of_shipped_pack() -> OpenPackStagingDir {
+        let dir = OpenPackStagingDir::create().unwrap();
+        copy_tree(&shipped_pack(), dir.path());
+        dir
+    }
+
+    /// A self-cleaning directory holding one small file (enough for a
+    /// fingerprint; not a pack that compiles).
+    fn tiny_tree(contents: &[u8]) -> OpenPackStagingDir {
+        let dir = OpenPackStagingDir::create().unwrap();
+        std::fs::write(dir.path().join("pack.toml"), contents).unwrap();
+        dir
+    }
+
+    /// Every file under `root`, by relative path.
+    fn tree_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                    out.insert(rel, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    /// Every directory under `root`, by relative path.
+    fn tree_dirs(root: &Path) -> Vec<PathBuf> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    out.push(path.strip_prefix(root).unwrap().to_path_buf());
+                    walk(root, &path, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        out.sort();
+        out
+    }
+
+    fn fake_image(lot_number: i32) -> OpenPackImage {
+        OpenPackImage {
+            files: Vec::new(),
+            house_path: PathBuf::from("House01.iff"),
+            pack_name: "fake".into(),
+            lot_number,
+            sounds_wav: BTreeMap::new(),
+            starter_sims: Vec::new(),
+        }
+    }
+
+    fn counted<'a>(
+        count: &'a AtomicUsize,
+        build: impl FnOnce(&Path) -> Result<OpenPackImage, String> + 'a,
+    ) -> impl FnOnce(&Path) -> Result<OpenPackImage, String> + 'a {
+        move |dir| {
+            count.fetch_add(1, Ordering::SeqCst);
+            build(dir)
+        }
+    }
+
+    fn set_mtime(path: &Path, mtime: std::time::SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    #[test]
+    fn the_fingerprint_follows_contents_not_sizes_or_timestamps() {
+        let pack = copy_of_shipped_pack();
+        let root = pack.path();
+        let original = open_pack_fingerprint(root).expect("the shipped pack is fingerprinted");
+        assert_eq!(open_pack_fingerprint(root), Some(original), "stable");
+
+        // A same-length edit with the modification time put back.
+        let file = root.join("starter-house.toml");
+        let bytes = std::fs::read(&file).unwrap();
+        let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let mut edited = bytes.clone();
+        let last = edited.len() - 1;
+        edited[last] ^= 0x01;
+        std::fs::write(&file, &edited).unwrap();
+        set_mtime(&file, mtime);
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), bytes.len() as u64);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime);
+        assert_ne!(open_pack_fingerprint(root), Some(original));
+
+        // Put back, the tree fingerprints as before.
+        std::fs::write(&file, &bytes).unwrap();
+        assert_eq!(open_pack_fingerprint(root), Some(original));
+
+        // A new file, a new empty directory, a rename and a nested edit each change it.
+        let extra = root.join("objects").join("extra.antics");
+        std::fs::write(&extra, b"").unwrap();
+        assert_ne!(open_pack_fingerprint(root), Some(original));
+        std::fs::remove_file(&extra).unwrap();
+        assert_eq!(open_pack_fingerprint(root), Some(original));
+
+        let empty = root.join("objects").join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert_ne!(open_pack_fingerprint(root), Some(original));
+        std::fs::remove_dir(&empty).unwrap();
+        assert_eq!(open_pack_fingerprint(root), Some(original));
+
+        let helpers = root.join("common").join("helpers.antics");
+        let moved = root.join("common").join("helpers2.antics");
+        std::fs::rename(&helpers, &moved).unwrap();
+        assert_ne!(open_pack_fingerprint(root), Some(original));
+        std::fs::rename(&moved, &helpers).unwrap();
+        assert_eq!(open_pack_fingerprint(root), Some(original));
+
+        let nested = root.join("objects").join("open-tv.antics");
+        let nested_bytes = std::fs::read(&nested).unwrap();
+        let mut nested_edit = nested_bytes.clone();
+        nested_edit.push(b'\n');
+        std::fs::write(&nested, &nested_edit).unwrap();
+        assert_ne!(open_pack_fingerprint(root), Some(original));
+        std::fs::write(&nested, &nested_bytes).unwrap();
+        assert_eq!(open_pack_fingerprint(root), Some(original));
+    }
+
+    #[test]
+    fn identical_trees_in_different_places_fingerprint_apart() {
+        let a = tiny_tree(b"same");
+        let b = tiny_tree(b"same");
+        let fa = open_pack_fingerprint(a.path()).unwrap();
+        let fb = open_pack_fingerprint(b.path()).unwrap();
+        assert_ne!(fa, fb, "the pack's path is part of the key");
+    }
+
+    #[test]
+    fn a_missing_or_non_directory_pack_has_no_fingerprint() {
+        let dir = tiny_tree(b"x");
+        assert_eq!(open_pack_fingerprint(&dir.path().join("missing")), None);
+        assert_eq!(open_pack_fingerprint(&dir.path().join("pack.toml")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_with_a_symlink_has_no_fingerprint() {
+        let dir = tiny_tree(b"x");
+        assert!(open_pack_fingerprint(dir.path()).is_some());
+
+        // A symlinked file inside the tree.
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(dir.path().join("pack.toml"), &link).unwrap();
+        assert_eq!(open_pack_fingerprint(dir.path()), None);
+        std::fs::remove_file(&link).unwrap();
+
+        // A symlinked directory inside the tree, even one pointing back inside it.
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        let dir_link = dir.path().join("objects");
+        std::os::unix::fs::symlink(dir.path().join("real"), &dir_link).unwrap();
+        assert_eq!(open_pack_fingerprint(dir.path()), None);
+        std::fs::remove_file(&dir_link).unwrap();
+        assert!(open_pack_fingerprint(dir.path()).is_some());
+
+        // The pack directory itself reached through a symlink.
+        let outer = OpenPackStagingDir::create().unwrap();
+        let pack_link = outer.path().join("pack");
+        std::os::unix::fs::symlink(dir.path(), &pack_link).unwrap();
+        assert_eq!(open_pack_fingerprint(&pack_link), None);
+    }
+
+    #[test]
+    fn an_unchanged_pack_compiles_once_and_stages_identical_independent_trees() {
+        let pack = copy_of_shipped_pack();
+        let cache = OpenPackImageCache::new(2);
+        let builds = AtomicUsize::new(0);
+        let first = cache
+            .get_or_build(pack.path(), counted(&builds, build_open_pack_image))
+            .unwrap();
+        let second = cache
+            .get_or_build(pack.path(), counted(&builds, build_open_pack_image))
+            .unwrap();
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "the second open hits");
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let a = stage_open_pack_image(pack.path(), &first).unwrap();
+        let b = stage_open_pack_image(pack.path(), &second).unwrap();
+        assert_ne!(a.staging_dir.path(), b.staging_dir.path());
+
+        // Byte-identical to a fresh, uncached compile and stage.
+        let fresh_image = build_open_pack_image(pack.path()).unwrap();
+        let fresh = stage_open_pack_image(pack.path(), &fresh_image).unwrap();
+        let fresh_files = tree_files(fresh.staging_dir.path());
+        assert!(fresh_files.len() > 10, "{fresh_files:?}");
+        for staged in [&a, &b] {
+            assert_eq!(tree_files(staged.staging_dir.path()), fresh_files);
+            assert_eq!(
+                tree_dirs(staged.staging_dir.path()),
+                tree_dirs(fresh.staging_dir.path())
+            );
+            assert_eq!(
+                staged.house_path.strip_prefix(staged.staging_dir.path()),
+                fresh.house_path.strip_prefix(fresh.staging_dir.path())
+            );
+            assert!(staged.house_path.is_file());
+            assert_eq!(staged.save_slot, fresh.save_slot);
+            assert_eq!(staged.sounds_wav, fresh.sounds_wav);
+            assert_eq!(staged.starter_sims, fresh.starter_sims);
+        }
+
+        // Each staging directory is its own: dropping one leaves the other whole.
+        let b_root = b.staging_dir.path().to_path_buf();
+        let a_root = a.staging_dir.path().to_path_buf();
+        drop(a);
+        assert!(!a_root.exists());
+        assert_eq!(tree_files(&b_root), fresh_files);
+    }
+
+    #[test]
+    fn an_edited_pack_compiles_fresh_and_its_old_contents_still_hit() {
+        let pack = copy_of_shipped_pack();
+        let cache = OpenPackImageCache::new(2);
+        let builds = AtomicUsize::new(0);
+        let house = pack.path().join("starter-house.toml");
+        let original = std::fs::read_to_string(&house).unwrap();
+        assert!(original.contains("lot_number = 1"));
+
+        let before = cache
+            .get_or_build(pack.path(), counted(&builds, build_open_pack_image))
+            .unwrap();
+        assert_eq!(before.lot_number, 1);
+
+        std::fs::write(&house, original.replace("lot_number = 1", "lot_number = 2")).unwrap();
+        let after = cache
+            .get_or_build(pack.path(), counted(&builds, build_open_pack_image))
+            .unwrap();
+        assert_eq!(builds.load(Ordering::SeqCst), 2, "the edit misses");
+        assert_eq!(after.lot_number, 2);
+        let staged = stage_open_pack_image(pack.path(), &after).unwrap();
+        assert!(staged.house_path.ends_with("House02.iff"));
+
+        std::fs::write(&house, &original).unwrap();
+        let reverted = cache
+            .get_or_build(pack.path(), counted(&builds, build_open_pack_image))
+            .unwrap();
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            2,
+            "the original contents hit"
+        );
+        assert!(Arc::ptr_eq(&before, &reverted));
+    }
+
+    #[test]
+    fn concurrent_opens_of_one_pack_build_it_once() {
+        let dir = tiny_tree(b"x");
+        let cache = OpenPackImageCache::new(2);
+        let builds = AtomicUsize::new(0);
+        let images: Vec<Arc<OpenPackImage>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        cache
+                            .get_or_build(
+                                dir.path(),
+                                counted(&builds, |_| {
+                                    std::thread::sleep(std::time::Duration::from_millis(50));
+                                    Ok(fake_image(1))
+                                }),
+                            )
+                            .unwrap()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+        assert!(images.iter().all(|i| Arc::ptr_eq(i, &images[0])));
+    }
+
+    #[test]
+    fn failed_and_panicked_builds_are_not_kept() {
+        let dir = tiny_tree(b"x");
+        let cache = OpenPackImageCache::new(2);
+        let builds = AtomicUsize::new(0);
+        let err = cache
+            .get_or_build(dir.path(), counted(&builds, |_| Err("boom".into())))
+            .err();
+        assert_eq!(err.as_deref(), Some("boom"));
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache.get_or_build(dir.path(), counted(&builds, |_| panic!("build panicked")));
+        }));
+        assert!(panicked.is_err());
+
+        let ok = cache
+            .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(7))))
+            .unwrap();
+        assert_eq!(ok.lot_number, 7);
+        let again = cache
+            .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(8))))
+            .unwrap();
+        assert_eq!(again.lot_number, 7, "the first successful build is kept");
+        assert_eq!(builds.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_pack_edited_during_its_build_is_not_kept() {
+        let dir = tiny_tree(b"before");
+        let cache = OpenPackImageCache::new(2);
+        let builds = AtomicUsize::new(0);
+        let file = dir.path().join("pack.toml");
+        let first = cache
+            .get_or_build(
+                dir.path(),
+                counted(&builds, |_| {
+                    std::fs::write(&file, b"during").unwrap();
+                    Ok(fake_image(1))
+                }),
+            )
+            .unwrap();
+        assert_eq!(first.lot_number, 1, "the build's result is still returned");
+
+        // Neither the old contents nor the new ones reuse it.
+        std::fs::write(&file, b"before").unwrap();
+        let old = cache
+            .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(2))))
+            .unwrap();
+        assert_eq!(old.lot_number, 2);
+        std::fs::write(&file, b"during").unwrap();
+        let new = cache
+            .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(3))))
+            .unwrap();
+        assert_eq!(new.lot_number, 3);
+        assert_eq!(builds.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn the_cache_evicts_the_least_recently_used_pack() {
+        let a = tiny_tree(b"a");
+        let b = tiny_tree(b"b");
+        let c = tiny_tree(b"c");
+        let cache = OpenPackImageCache::new(2);
+        let builds = AtomicUsize::new(0);
+        let open = |dir: &OpenPackStagingDir| {
+            cache
+                .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(0))))
+                .unwrap();
+        };
+        open(&a);
+        open(&b);
+        open(&a); // hit; `b` is now least recently used
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+        open(&c); // evicts `b`
+        assert_eq!(builds.load(Ordering::SeqCst), 3);
+        open(&a); // still cached
+        assert_eq!(builds.load(Ordering::SeqCst), 3);
+        open(&b); // rebuilt
+        assert_eq!(builds.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn an_unfingerprintable_pack_is_built_every_time() {
+        let dir = tiny_tree(b"x");
+        let missing = dir.path().join("missing");
+        let cache = OpenPackImageCache::new(2);
+        let builds = AtomicUsize::new(0);
+        for _ in 0..2 {
+            cache
+                .get_or_build(&missing, counted(&builds, |_| Ok(fake_image(0))))
+                .unwrap();
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+        assert!(cache.slots.lock().unwrap().is_empty());
     }
 }
