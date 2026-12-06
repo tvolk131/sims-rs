@@ -523,18 +523,6 @@ fn pr_f_negative_diagnostics() {
         ),
         "not both",
     );
-    {
-        // The subject is the retired `.play_events()` closure's own diagnostic (its v3 loop
-        // over `.event_param()` reports the clash differently).
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
-        expect_err(
-            "event_local_body.antics",
-            &obj(
-                "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        Anim::new(3).event_local(4).play_events(|ev| { });\n    }",
-            ),
-            "cannot be used with '.play_events()'",
-        );
-    }
     expect_err(
         "frame_kind.antics",
         &obj("    #[frame(kind = 256)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) { }"),

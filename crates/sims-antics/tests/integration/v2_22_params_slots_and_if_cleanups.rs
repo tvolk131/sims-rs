@@ -102,7 +102,7 @@ fn a_mut_parameter_builds_as_its_param_binding_and_an_immutable_one_refuses_writ
     );
     // The binding is the retired spelling the parameter replaces: its bytes are the oracle.
     let binding_bytes = {
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        let _legacy = sims_antics::v2::lift_syntax_scope();
         compile_bytes(&by_binding)
     };
     assert_eq!(compile_bytes(&by_signature), binding_bytes);
@@ -146,7 +146,7 @@ fn a_param_binding_names_one_argument_word_once() {
     assert!(e.contains("outside this tree's 0 argument(s)"), "{e}");
     // Naming a word twice is an error of the retired binding alone (an `unsafe` read of
     // the word by number names nothing).
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let twice = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, a: i16) {\n        #[param(0)] let w: i16;\n        self.n = w;\n    }",
     );
@@ -446,7 +446,7 @@ fn an_empty_if_reading_the_lockout_word_is_not_needless() {
 fn a_positional_word_stays_named_when_its_name_is_shadowed() {
     // Naming a word twice is an error of the retired binding alone (an `unsafe` write of
     // the word by number names nothing).
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let shadowed = object(
         "    #[bhav(id = 4300)]\n    fn work(&mut self, a: i16, ready: bool) {\n        if ready {\n            let a = 0;\n            #[param(0)] let alias: i16;\n            alias = 3;\n            self.m = a;\n        }\n        self.n = a;\n    }",
     );
@@ -458,7 +458,7 @@ fn a_positional_word_stays_named_when_its_name_is_shadowed() {
 fn an_inline_helper_may_not_bind_its_caller_s_immutable_word() {
     // Binding the caller's word is the retired spelling's alone (an `unsafe` write of the
     // word by number makes no such promise).
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let caller = |a: &str| {
         object(&format!(
             "    fn reset(&mut self) {{\n        #[param(0)] let mut word: i16;\n        word = 3;\n    }}\n\n    #[bhav(id = 4300)]\n    fn work(&mut self, {a}: i16) {{\n        self.reset();\n        self.n = a;\n    }}"

@@ -37,11 +37,11 @@ impl<'a> TreeLowerer<'a> {
     }
 
     // -------------------------------------------------------------------------
-    // Statement-only builders: Anim::play / play_events, Distance::into
+    // Statement-only builders: Anim::play, Distance::into
     // -------------------------------------------------------------------------
 
     /// Lowers a builder expression in statement position if it is a statement-only builder
-    /// (`Anim::...play()`, `Anim::...play_events(...)`, `Distance::...into(&mut out)`), or
+    /// (`Anim::...play()`, `Distance::...into(&mut out)`), or
     /// any primitive action builder (`Route`, `Snap`, `GoToRelative`, `Rel`, `Dialog`, etc.).
     pub(in crate::v2::lower) fn try_lower_builder_stmt(&mut self, expr: &V2Expr) -> Result<bool> {
         let Some(chain) = self.extract_unshadowed_builder(expr) else {
@@ -67,35 +67,10 @@ impl<'a> TreeLowerer<'a> {
                 self.lower_anim_play_loop(&chain, out_arg, None, &[])?;
                 Ok(true)
             }
-            ("Anim", "play_events") if !crate::v2::legacy_syntax_allowed() => Err(Error::at(
+            ("Anim", "play_events") => Err(Error::at(
                 chain.terminal_span,
-                "v3.0 retired 'Anim::...play_events(|event| { .. })': loop over the animation's events with 'for event in Anim::...event_param() { .. }' ('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)",
+                "v3.0 retired 'Anim::...play_events(|event| { .. })': loop over the animation's events with 'for event in Anim::...event_param() { .. }'",
             )),
-            ("Anim", "play_events") => {
-                reject_type_args(
-                    chain.terminal_type_args,
-                    chain.terminal_span,
-                    "Anim::play_events()",
-                )?;
-                let (out_arg, closure_arg) = match chain.terminal_args {
-                    [c] => (None, c),
-                    [out, c] => (Some(out), c),
-                    _ => {
-                        return Err(Error::at(
-                            chain.terminal_span,
-                            "Anim::play_events() expects (|event| { ... }) or (&mut var, |event| { ... })",
-                        ));
-                    }
-                };
-                let V2Expr::Closure { param, body, .. } = &closure_arg.value else {
-                    return Err(Error::at(
-                        closure_arg.span,
-                        "Anim::play_events() expects an event closure '|event| { ... }'",
-                    ));
-                };
-                self.lower_anim_play_loop(&chain, out_arg, Some(param.as_str()), body)?;
-                Ok(true)
-            }
             ("Distance", "into") => {
                 reject_type_args(
                     chain.terminal_type_args,
@@ -189,7 +164,7 @@ impl<'a> TreeLowerer<'a> {
                     };
                     Ok(Some(self.format_anim_builder(chain, out_arg)?.0))
                 }
-                "play" | "play_events" => Err(Error::at(
+                "play" => Err(Error::at(
                     chain.terminal_span,
                     format!(
                         "Anim::{}() is a statement (runs to completion) and does not return a bool; use '.step()' for a single VM step",
@@ -198,9 +173,7 @@ impl<'a> TreeLowerer<'a> {
                 )),
                 other => Err(Error::at(
                     chain.terminal_span,
-                    format!(
-                        "unknown Anim method '.{other}()' (expected '.play()', '.play_events(...)', or '.step()')"
-                    ),
+                    format!("unknown Anim method '.{other}()' (expected '.play()' or '.step()')"),
                 )),
             },
             "Route" => Ok(Some(self.format_route_builder(chain)?)),

@@ -7,7 +7,7 @@
 
 use crate::v2_helpers::{air, compile_bytes, compile_err, of};
 use sims_antics::v2::fmt::is_v2_formatted;
-use sims_antics::v2::legacy_syntax_scope;
+use sims_antics::v2::lift_syntax_scope;
 use sims_antics::v2::lint::{
     COLLAPSIBLE_IF_CHAIN, EXPLICIT_CONTEXTS, HOIST_COMMON_TAIL, LintDiagnostic, apply_fix_plan,
     lint_v2_explicit_contexts,
@@ -20,12 +20,10 @@ fn object(items: &str) -> String {
     )
 }
 
-/// The retired v2 spelling of [`object`]: the oracle the v3 forms are compared against,
-/// built only in [`legacy_syntax_scope`].
+/// [`object`] holding the lift's internal forms (`context = inherit`, a by-value `sim: Sim`),
+/// built only in [`lift_syntax_scope`].
 fn legacy_object(items: &str) -> String {
-    format!(
-        "object \"Synth Kettle\" {{\n    guid: 0x7E38_0001;\n    price: 10;\n    state heat: i16 = 0;\n\n{items}}}\n"
-    )
+    object(items)
 }
 
 /// `act` (tree 4300, `-> bool`) holding `body`.
@@ -268,7 +266,7 @@ fn context_parameters_take_no_frame_word() {
         "(me: &Actor, world: &World) -> bool {\n        temp[0] = world.hour;\n        true\n",
     );
     let (v2_bytes, v2_air) = {
-        let _legacy = legacy_syntax_scope();
+        let _legacy = lift_syntax_scope();
         (compile_bytes(&v2), air(&v2))
     };
     assert_eq!(compile_bytes(&v3), v2_bytes);
@@ -294,7 +292,7 @@ fn a_mut_me_runs_as_its_callers_runner_like_context_inherit() {
         &format!("() -> bool {{\n{g_body}"),
     );
     let v2_bytes = {
-        let _legacy = legacy_syntax_scope();
+        let _legacy = lift_syntax_scope();
         compile_bytes(&v2)
     };
     assert_eq!(compile_bytes(&v3), v2_bytes);
@@ -391,7 +389,7 @@ fn sim_references_are_the_sim_parameter() {
     let store = "        sim.motive.energy = 10;\n";
     // The retired by-value `sim: Sim` is the oracle.
     let by_value = |store: &str| {
-        let _legacy = legacy_syntax_scope();
+        let _legacy = lift_syntax_scope();
         compile_bytes(&tree("Sim", store))
     };
     assert_eq!(compile_bytes(&tree("&mut Sim", store)), by_value(store));
@@ -402,14 +400,6 @@ fn sim_references_are_the_sim_parameter() {
 
 #[test]
 fn guards_run_handlers_and_hooks_take_contexts() {
-    // The retired ambient `interaction` block and nested `impl Object` hook: the oracle.
-    let v2 = legacy_object(
-        "    impl Object {\n        fn run(&mut self) {\n            temp[0] = world.hour;\n        }\n    }\n\n    interaction \"Poke\" {\n        autonomy: 30,\n        guard(&self, sim) => sim.motive.energy < 50,\n        run(&mut self, sim) {\n            temp[0] = world.hour;\n        }\n    }\n",
-    );
-    let v2_bytes = {
-        let _legacy = legacy_syntax_scope();
-        compile_bytes(&v2)
-    };
     // The `run` hook, the interaction's handler `poke` and its guard `can_poke`.
     let with = |guard: &str, run: &str, hook: &str| {
         object(&format!(
@@ -422,6 +412,11 @@ fn guards_run_handlers_and_hooks_take_contexts() {
             ),
             1,
         )
+    };
+    // The lift's internal spelling, with the world ambient: the oracle.
+    let v2_bytes = {
+        let _legacy = lift_syntax_scope();
+        compile_bytes(&with(", sim: &Sim", ", sim: &mut Sim", ""))
     };
     let v3 = with(
         ", sim: &Sim",
@@ -466,22 +461,17 @@ fn context_parameter_spellings_are_checked() {
     let both = legacy_object(
         "    #[bhav(id = 4300, context = inherit)]\n    fn t(me: &Actor) -> bool {\n        true\n    }\n",
     );
-    let _legacy = legacy_syntax_scope();
+    let _legacy = lift_syntax_scope();
     assert!(compile_err(&both).contains("drop 'context = inherit'"));
 }
 
 // --- the lift's `explicit_contexts` rewrite ------------------------------------------------------
 
-/// A v2 object: an inherit tree reaching the world and changing the lot, an object tree and a
-/// Sim tree calling it, and a `run` hook reading the world. It is the lift's legacy text, which
-/// only [`legacy_syntax_scope`] builds.
+/// An object in the lift's internal spelling: an inherit tree reaching the world and changing
+/// the lot, an object tree and a Sim tree calling it, and a `run` hook (in `impl Object for`)
+/// reading the world. Only [`lift_syntax_scope`] builds it.
 fn ambient_object() -> String {
     legacy_object(concat!(
-        "    impl Object {\n",
-        "        fn run(&mut self) {\n",
-        "            temp[0] = world.hour;\n",
-        "        }\n",
-        "    }\n\n",
         "    #[bhav(id = 4300, context = inherit)]\n",
         "    fn g(x: i16) -> bool {\n",
         "        temp[0] = world.hour + x;\n",
@@ -503,11 +493,16 @@ fn ambient_object() -> String {
         "        sim.motive.energy < 50\n",
         "    }\n",
     ))
+    .replacen(
+        "    const PRICE: u16 = 10;\n}",
+        "    const PRICE: u16 = 10;\n\n    fn run(&mut self) {\n        temp[0] = world.hour;\n    }\n}",
+        1,
+    )
 }
 
 #[test]
 fn the_lift_declares_each_units_contexts_and_passes_them_at_its_calls() {
-    let _legacy = legacy_syntax_scope();
+    let _legacy = lift_syntax_scope();
     let src = ambient_object();
     let found: Vec<LintDiagnostic> = lint_v2_explicit_contexts(&src, "synth.antics")
         .expect("lint")
@@ -539,7 +534,7 @@ fn the_lift_declares_each_units_contexts_and_passes_them_at_its_calls() {
 
 #[test]
 fn lint_never_reports_the_lifts_explicit_contexts() {
-    let _legacy = legacy_syntax_scope();
+    let _legacy = lift_syntax_scope();
     assert!(of(&ambient_object(), EXPLICIT_CONTEXTS).is_empty());
 }
 
@@ -577,7 +572,7 @@ fn v2_range_patterns_keep_their_tests() {
 #[test]
 fn a_user_type_named_like_a_context_keeps_its_mut_references() {
     let src = object(
-        "    bitflags Lot {\n        First = 1,\n    }\n\n    fn change(x: &mut Lot) {\n        x.set(Lot::First);\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        true\n    }\n",
+        "    #[bitflags]\n    enum Lot {\n        First = 1,\n    }\n\n    fn change(x: &mut Lot) {\n        x.set(Lot::First);\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        true\n    }\n",
     );
     compile_bytes(&src);
 }

@@ -2,8 +2,8 @@
 //! explicit capability contexts (`me: &mut Actor`, `sim: &Sim`, `lot: &Lot`, `world: &World`,
 //! `neighborhood: &Neighborhood`, `advert: &mut Advert`), with each call of a rewritten tree
 //! passing the caller's contexts. Contexts take no frame word, so the object builds the same
-//! bytes; the rule is proposed only in the lift's own mode (`lint` never reports it while the
-//! v2 forms stand, until Stage 3's cutover).
+//! bytes; the rule is proposed only in the lift's own mode (the forms it rewrites build only
+//! under [`crate::v2::LiftSyntaxGuard`], so `lint` never sees them).
 
 use super::*;
 use crate::v2::ast::{CapSet, Capability, LifecycleBlock, TreeMemberDecl};
@@ -119,11 +119,15 @@ impl FileLinter<'_> {
         if edits.is_empty() {
             return;
         }
-        // The calls, inside the braces around the object's members.
-        let Some((open, close)) = self.member_braces(first) else {
+        // The calls, inside the braces around the object's members: its `impl Object for`
+        // (the hooks) and its inherent `impl` (the trees).
+        let Some(blocks) = bodies
+            .first()
+            .and_then(|&(fn_at, ..)| self.object_blocks(fn_at))
+        else {
             return;
         };
-        for k in open + 1..close {
+        for k in blocks.iter().flat_map(|&(open, close)| open + 1..close) {
             let K::Ident(name) = &self.tokens[k].kind else {
                 continue;
             };
@@ -435,24 +439,6 @@ impl FileLinter<'_> {
             }
         }
         None
-    }
-
-    /// The token indices of the `{` and `}` around token `at`.
-    fn member_braces(&self, at: usize) -> Option<(usize, usize)> {
-        let mut depth = 0usize;
-        let open = (0..at).rev().find(|&k| match self.tokens[k].kind {
-            K::RBrace => {
-                depth += 1;
-                false
-            }
-            K::LBrace if depth == 0 => true,
-            K::LBrace => {
-                depth -= 1;
-                false
-            }
-            _ => false,
-        })?;
-        Some((open, self.closing_brace(open)?))
     }
 }
 

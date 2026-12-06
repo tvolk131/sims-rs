@@ -58,8 +58,103 @@ pub(crate) struct FrameFacts<'a> {
     pub(crate) aliased: &'a std::cell::Cell<bool>,
 }
 
-/// Runs the backend passes over one lowered tree body.
+/// Everything [`finish_body`] reads: the body and every fact but the [`FrameFacts::aliased`]
+/// report.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct FinishKey {
+    out: String,
+    flags: [bool; 8],
+    text_reads: Option<BTreeSet<i16>>,
+    text_reads_besides_me: Option<BTreeSet<i16>>,
+    raw_consts: BTreeMap<String, String>,
+    raw_declared: BTreeSet<String>,
+    pinned_locals: BTreeMap<String, usize>,
+    local_origins: BTreeMap<String, String>,
+    min_locals: usize,
+    option_aliases: BTreeSet<String>,
+}
+
+impl FinishKey {
+    fn of(out: &str, facts: &FrameFacts<'_>) -> Self {
+        let known = |t: &TableLocals| match t {
+            TableLocals::Known(words) => Some(words.clone()),
+            TableLocals::Unknown => None,
+        };
+        Self {
+            out: out.to_owned(),
+            flags: [
+                facts.main_rules,
+                facts.fixed_frame,
+                facts.keeps_exit_stack_obj,
+                facts.keep_layout,
+                facts.has_self_obj_local,
+                facts.pinned,
+                facts.has_slots,
+                facts.packed,
+            ],
+            text_reads: known(&facts.text_reads),
+            text_reads_besides_me: known(&facts.text_reads_besides_me),
+            raw_consts: facts.raw_consts.clone(),
+            raw_declared: facts.raw_declared.clone(),
+            pinned_locals: facts.pinned_locals.clone(),
+            local_origins: facts.local_origins.clone(),
+            min_locals: facts.min_locals,
+            option_aliases: facts.option_aliases.clone(),
+        }
+    }
+
+    /// The bytes the entry holds, roughly, for the memo's bound.
+    fn weight(&self, body: &str) -> usize {
+        let map = |m: &BTreeMap<String, String>| -> usize {
+            m.iter().map(|(k, v)| k.len() + v.len()).sum()
+        };
+        self.out.len() + body.len() + map(&self.raw_consts) + map(&self.local_origins) + 256
+    }
+}
+
+/// The finished bodies of the trees built so far, process-wide (a build lowers on a thread of
+/// its own, `deep_stack`): a lift builds its object hundreds of times, and most trees come out
+/// of the lowering the same each time. [`finish_body`] reads only its arguments, so an entry is
+/// its result for good; the memo is emptied when it outgrows [`FINISH_MEMO_BYTES`].
+type FinishMemo = (BTreeMap<FinishKey, (String, bool)>, usize);
+
+static FINISH_MEMO: std::sync::Mutex<FinishMemo> = std::sync::Mutex::new((BTreeMap::new(), 0));
+
+/// The bound of [`FINISH_MEMO`]: what it may hold before it starts over.
+const FINISH_MEMO_BYTES: usize = 128 << 20;
+
+/// Runs the backend passes over one lowered tree body ([`finish_body_uncached`]), or gives
+/// back what they gave for the same body and facts before.
 pub(crate) fn finish_body(out: String, facts: &FrameFacts<'_>) -> String {
+    let key = FinishKey::of(&out, facts);
+    let lock = || {
+        FINISH_MEMO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some((body, aliased)) = lock().0.get(&key) {
+        if *aliased {
+            facts.aliased.set(true);
+        }
+        return body.clone();
+    }
+    let was = facts.aliased.replace(false);
+    let body = finish_body_uncached(out, facts);
+    let aliased = facts.aliased.get();
+    facts.aliased.set(was || aliased);
+    let weight = key.weight(&body);
+    let mut memo = lock();
+    if memo.1 + weight > FINISH_MEMO_BYTES {
+        memo.0.clear();
+        memo.1 = 0;
+    }
+    memo.1 += weight;
+    memo.0.insert(key, (body.clone(), aliased));
+    body
+}
+
+/// Runs the backend passes over one lowered tree body.
+fn finish_body_uncached(out: String, facts: &FrameFacts<'_>) -> String {
     let body = finish_frame(out, facts);
     // The raw blocks' constants, which no pass before this one reads.
     let mut consts = String::new();

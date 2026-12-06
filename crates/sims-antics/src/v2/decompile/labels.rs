@@ -160,6 +160,42 @@ fn metadata_ident(label: &str) -> Option<String> {
     Some(ident)
 }
 
+/// [`metadata_ident`] as a const's SCREAMING_SNAKE name.
+fn metadata_const(label: &str) -> Option<String> {
+    metadata_ident(label).map(|i| screaming(&i))
+}
+
+/// The SCREAMING_SNAKE spelling of a snake_case or camelCase name (a const's name).
+pub(super) fn screaming(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && prev_lower {
+            out.push('_');
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(c.to_ascii_uppercase());
+    }
+    out
+}
+
+/// A unique SCREAMING_SNAKE const name for metadata `label` (a sound's event name): the
+/// name, or the name and `id` when another const has it.
+pub(super) fn unique_metadata_const(
+    label: &str,
+    id: u16,
+    used: &mut BTreeSet<String>,
+) -> Option<String> {
+    let mut ident = metadata_const(label)?;
+    if !used.insert(ident.clone()) {
+        ident.push_str(&format!("_{id}"));
+        while !used.insert(ident.clone()) {
+            ident.push('_');
+        }
+    }
+    Some(ident)
+}
+
 pub(super) fn unique_metadata_ident(
     label: &str,
     id: u16,
@@ -183,16 +219,16 @@ pub(super) fn bcon_entries(iff: &Iff, id: u16, values: Vec<i16>) -> Vec<(String,
         .get(b"TRCN", id)
         .and_then(|c| trcn_labels(iff.data(c), values.len()))
         .unwrap_or_default();
-    let mut used: BTreeSet<String> = (0..values.len()).map(|i| format!("e{i}")).collect();
+    let mut used: BTreeSet<String> = (0..values.len()).map(|i| format!("E{i}")).collect();
     values
         .into_iter()
         .enumerate()
         .map(|(i, value)| {
-            let trcn = trcn_labels.get(i).and_then(|s| metadata_ident(s));
+            let trcn = trcn_labels.get(i).and_then(|s| metadata_const(s));
             let name = trcn
-                .or_else(|| metadata_ident(str_labels.as_ref()?.get(i, 1)?))
+                .or_else(|| metadata_const(str_labels.as_ref()?.get(i, 1)?))
                 .filter(|ident| used.insert(ident.clone()))
-                .unwrap_or_else(|| format!("e{i}"));
+                .unwrap_or_else(|| format!("E{i}"));
             (name, value)
         })
         .collect()
@@ -281,8 +317,8 @@ pub(super) fn library_bcon_name(addr: u16) -> Option<String> {
     let (table, entry) = (addr >> 7, addr & 0x7F);
     match table {
         0..=63 => None,
-        64..=127 => Some(format!("s{}_{entry}", 8192 + (table - 64))),
-        128..=191 => Some(format!("g{}_{entry}", 256 + (table - 128))),
+        64..=127 => Some(format!("S{}_{entry}", 8192 + (table - 64))),
+        128..=191 => Some(format!("G{}_{entry}", 256 + (table - 128))),
         // No table: the VM reads nothing there (`Program::constant`).
         _ => None,
     }

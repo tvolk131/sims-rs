@@ -90,12 +90,6 @@ fn an_anim_for_loop_builds_the_step_loop() {
         "        for event in Anim::new(9).events(1) {\n            match event {\n                0 => temp[1] = 1,\n                1 => continue,\n                _ => {}\n            }\n        }\n        true\n",
     );
     assert_eq!(compile_bytes(&for_loop), compile_bytes(&step));
-    // `.play_events` still takes its closure. The subject is the retired spelling, which builds
-    // in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    compile_bytes(&act(
-        "        Anim::new(3).play_events(|e| {\n            temp[0] = e;\n        });\n        true\n",
-    ));
 }
 
 #[test]

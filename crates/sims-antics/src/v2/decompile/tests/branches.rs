@@ -124,12 +124,9 @@ fn a_match_on_a_literal_goes_raw_with_the_other_literal_comparisons() {
 
 #[test]
 fn inline_selector_spellings_moves_a_chain_into_an_assignment_operand() {
-    // A lift pass, run on the lift's own text in its legacy spelling: the object header
-    // writes no `const`, so the pass is seen to add none.
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
-    let src = r#"object "Fable Unit" {
-    guid: 0x7E36_0001;
-
+    // A lift pass: the object's members hold no `const`, so the pass is seen to add none.
+    let src = r#"#[derive(Default)] struct SynthUnit {} impl Object for SynthUnit { const NAME: &str = "Synth Unit"; const GUID: u32 = 0x7E36_0001; }
+impl SynthUnit {
     #[bhav(id = 4300, locals = 0)]
     fn f(&mut self) -> bool {
         if temp[0] == 1 {
@@ -156,7 +153,8 @@ fn inline_selector_spellings_moves_a_chain_into_an_assignment_operand() {
         ),
         "{out}"
     );
-    assert!(!out.contains("const "), "{out}");
+    let body = out.split_once("impl SynthUnit {").expect("the impl").1;
+    assert!(!body.contains("const "), "{out}");
 }
 
 #[test]
@@ -694,8 +692,8 @@ impl FinalCheckObj {
     let compiled = compile_source(src);
     let iff = Iff::parse(compiled.bytes).expect("iff");
     // The model compiles the generator's own text, in the lift's legacy spelling, as the
-    // lift does under its `LegacySyntaxGuard`.
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+    // lift does under its `LiftSyntaxGuard`.
+    let _legacy = crate::v2::LiftSyntaxGuard::set(true);
     let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
     let plan = Plan::initial(&model);
     let generated = model.generate(&plan);
@@ -741,7 +739,7 @@ fn a_tree_without_its_extras_spells_the_padded_idle_notice() {
     assert!(!text.contains("pad 0xff"), "{text}");
     // The generator's own text is in the lift's legacy spelling.
     let rebuilt = {
-        let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+        let _legacy = crate::v2::LiftSyntaxGuard::set(true);
         compile_source(&generated.text)
     };
     let bytes = |iff: &Iff| {

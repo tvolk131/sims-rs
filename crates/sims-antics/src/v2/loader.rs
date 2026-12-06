@@ -26,8 +26,6 @@ pub struct ResolvedModule {
     pub enums: BTreeMap<String, (String, EnumDecl)>,
     /// Bitflags visible by local name in this module (local + imported), paired with their owning module id.
     pub bitflags: BTreeMap<String, (String, BitflagsDecl)>,
-    /// Object declarations visible by type name in this module (local + imported), paired with their owning module id.
-    pub imported_objects: BTreeMap<String, (String, ObjectDecl)>,
     /// Concrete object declarations defined in this module.
     pub objects: Vec<ObjectDecl>,
     /// Every transitively loaded module's local scope (keyed by module id) so
@@ -498,6 +496,7 @@ fn verify_no_symlink_components(base: &Path, rel: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct LoadedModuleData {
     /// Only items declared `pub` in this module (plus object declarations exported by type name).
     pub_functions: BTreeMap<String, FnDecl>,
@@ -779,6 +778,20 @@ pub(crate) fn std_module_source(segs: &[String]) -> Option<&'static str> {
     }
 }
 
+/// A resolved `std` module: the modules it imports (path and place) and what it exports.
+type StdModuleLoaded = (Vec<(Vec<String>, Span)>, LoadedModuleData);
+
+/// The [`StdModuleLoaded`] of each `std` module, keyed by its canonical key and the thread's
+/// modes.
+type StdModuleCache = std::sync::Mutex<BTreeMap<(String, (bool, bool)), StdModuleLoaded>>;
+
+/// Each `std` module as resolved under a thread's modes ([`crate::v2::thread_modes`]),
+/// process-wide: every build imports some, and their text never changes.
+fn std_modules_loaded() -> &'static StdModuleCache {
+    static LOADED: std::sync::OnceLock<StdModuleCache> = std::sync::OnceLock::new();
+    LOADED.get_or_init(Default::default)
+}
+
 struct ModuleLoader<'a> {
     config: &'a PackResolverConfig,
     loaded: BTreeMap<String, LoadedModuleData>,
@@ -950,7 +963,10 @@ impl<'a> ModuleLoader<'a> {
                             ),
                         ));
                     }
-                    pub_objects.insert(type_name.clone(), obj.clone());
+                    // Only a module another one imports exports its objects.
+                    if !is_root {
+                        pub_objects.insert(type_name.clone(), obj.clone());
+                    }
                     imported_objects.insert(type_name, (module_id.clone(), obj.clone()));
                     objects.push(obj.clone());
                 }
@@ -1195,7 +1211,7 @@ impl<'a> ModuleLoader<'a> {
             templates: templates.clone(),
             enums: enums.clone(),
             bitflags: bitflags.clone(),
-            objects: imported_objects.clone(),
+            objects: imported_objects,
             extern_mods,
             extern_bcons,
             consts,
@@ -1255,7 +1271,6 @@ impl<'a> ModuleLoader<'a> {
             templates,
             enums,
             bitflags,
-            imported_objects,
             objects,
             module_scopes,
             imported_moving_fns,
@@ -1312,9 +1327,44 @@ impl<'a> ModuleLoader<'a> {
                     ),
                 ));
             };
+            // A `std` module reads only `std` and this thread's modes, so its resolution is
+            // kept (`STD_MODULES_LOADED`), unless a virtual module could stand for one it
+            // imports.
+            let keep = self.config.virtual_modules.is_empty();
+            let key = (canonical_key.clone(), crate::v2::thread_modes());
+            let kept = keep
+                .then(|| {
+                    std_modules_loaded()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(&key)
+                        .cloned()
+                })
+                .flatten();
+            if let Some((uses, data)) = kept {
+                // Its imports load as `resolve_module` loads them, under it on the stack.
+                self.loading_stack.push(canonical_key.clone());
+                for (path, span) in &uses {
+                    self.load_module_path(path, *span)?;
+                }
+                self.loading_stack.pop();
+                self.loaded.insert(canonical_key.clone(), data);
+                return Ok(canonical_key);
+            }
             let parsed =
                 parse_v2_for_loading(src, true).map_err(|e| e.with_context(&canonical_key))?;
+            let uses: Vec<(Vec<String>, Span)> = parsed
+                .uses
+                .iter()
+                .map(|u| (u.module_path.clone(), u.span))
+                .collect();
             self.resolve_module(canonical_key.clone(), parsed, false)?;
+            if keep && let Some(data) = self.loaded.get(&canonical_key) {
+                std_modules_loaded()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(key, (uses, data.clone()));
+            }
             return Ok(canonical_key);
         }
 
@@ -1482,61 +1532,6 @@ fn try_contained_regular_file(
     Ok(Some(canon))
 }
 
-/// Texts that stand in for files on disk while a build reads them, and the files it read:
-/// `sims-antics migrate` builds a pack's rewrite from memory before it writes a file
-/// ([`SourceOverlayGuard`]).
-#[derive(Debug, Default)]
-pub(crate) struct SourceOverlay {
-    /// Canonical path -> the text read in its place.
-    pub(crate) texts: BTreeMap<PathBuf, String>,
-    /// The canonical path of every file read (in its place or not) while the overlay is set.
-    pub(crate) read: BTreeSet<PathBuf>,
-}
-
-/// A [`SourceOverlay`] shared with the threads a build runs on ([`crate::deep_stack::run`]).
-pub(crate) type SharedSourceOverlay = std::sync::Arc<std::sync::Mutex<SourceOverlay>>;
-
-thread_local! {
-    static SOURCE_OVERLAY: std::cell::RefCell<Option<SharedSourceOverlay>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// RAII scope in which [`read_regular_file_checked`] reads each file the overlay holds from
-/// it, after the same checks of the file on disk, and records every file read.
-pub(crate) struct SourceOverlayGuard {
-    previous: Option<SharedSourceOverlay>,
-}
-
-impl SourceOverlayGuard {
-    pub(crate) fn set(overlay: Option<SharedSourceOverlay>) -> Self {
-        Self {
-            previous: SOURCE_OVERLAY.with(|o| o.replace(overlay)),
-        }
-    }
-}
-
-impl Drop for SourceOverlayGuard {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        SOURCE_OVERLAY.with(|o| *o.borrow_mut() = previous);
-    }
-}
-
-/// This thread's [`SourceOverlay`], which [`crate::deep_stack::run`] carries to its thread.
-pub(crate) fn current_source_overlay() -> Option<SharedSourceOverlay> {
-    SOURCE_OVERLAY.with(|o| o.borrow().clone())
-}
-
-/// The overlay's text for `canon` (recording the read), or `None` to read the disk.
-fn overlay_text(canon: &Path) -> Option<String> {
-    let overlay = current_source_overlay()?;
-    let mut overlay = overlay
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    overlay.read.insert(canon.to_path_buf());
-    overlay.texts.get(canon).cloned()
-}
-
 pub(crate) fn read_regular_file_checked(path: &Path, root_canon: &Path) -> Result<String> {
     use std::io::Read;
 
@@ -1556,9 +1551,6 @@ pub(crate) fn read_regular_file_checked(path: &Path, root_canon: &Path) -> Resul
             canon.display(),
             root_canon.display()
         )));
-    }
-    if let Some(text) = overlay_text(&canon) {
-        return Ok(text);
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);

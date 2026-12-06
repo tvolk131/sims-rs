@@ -20,12 +20,10 @@ fn object(items: &str) -> String {
     )
 }
 
-/// [`object`] in the spelling v3.0 retired, for `prefer_positional_param`, whose input is the
-/// retired `#[param(N)]` binding: build it in `sims_antics::v2::legacy_syntax_scope()`.
+/// [`object`], for `prefer_positional_param`, whose input is the lift's internal
+/// `#[param(N)]` binding: build it in `sims_antics::v2::lift_syntax_scope()`.
 fn legacy_object(items: &str) -> String {
-    format!(
-        "enum Mode {{ Off, Low, High }}\nobject \"Synth Relay\" {{\n    guid: 0x7E36_0001;\n    price: 10;\n    state mood: i16 = 0;\n    state mode: Mode;\n\n    #[bcon(id = 4097, label = \"Steps\")]\n    mod Steps {{\n        const e0: i16 = 0;\n        const e1: i16 = 2;\n        const e2: i16 = 4;\n    }}\n\n{items}}}\n"
-    )
+    object(items)
 }
 
 /// `act` (tree 4300) holding `body`.
@@ -221,9 +219,9 @@ fn a_loop_its_match_arms_leave_never_loops() {
 
 #[test]
 fn param_bindings_become_positional_parameters() {
-    // The subject is `prefer_positional_param`, whose input is the retired `#[param(N)]`
-    // binding: it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    // The subject is `prefer_positional_param`, whose input is the lift's internal
+    // `#[param(N)]` binding: it runs in the lift's scope.
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let src = legacy_object(concat!(
         "    #[bhav(id = 4301, args = 3)]\n",
         "    fn tally(&mut self) {\n",
@@ -263,9 +261,9 @@ fn param_bindings_become_positional_parameters() {
 
 #[test]
 fn a_nested_binding_or_a_short_pin_stays() {
-    // The subject is `prefer_positional_param`, whose input is the retired `#[param(N)]`
-    // binding: it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    // The subject is `prefer_positional_param`, whose input is the lift's internal
+    // `#[param(N)]` binding: it runs in the lift's scope.
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let nested = legacy_object(concat!(
         "    #[bhav(id = 4301)]\n",
         "    fn tally(&mut self) {\n",
@@ -300,7 +298,7 @@ fn several_unused_parameters_may_be_underscores() {
         "    }\n",
     ));
     let bound = {
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        let _legacy = sims_antics::v2::lift_syntax_scope();
         compile_bytes(&bound)
     };
     assert_eq!(compile_bytes(&src), bound);
@@ -476,12 +474,12 @@ fn a_block_const_is_typed_and_scoped() {
 
 #[test]
 fn positional_parameters_rewrite_only_their_objects_calls() {
-    // The subject is `prefer_positional_param`, whose input is the retired `#[param(N)]`
-    // binding: it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    // The subject is `prefer_positional_param`, whose input is the lift's internal
+    // `#[param(N)]` binding: it runs in the lift's scope.
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let relay = |guid: u32| {
         format!(
-            "object \"Synth Relay {guid:x}\" {{\n    guid: {guid:#x};\n    price: 10;\n    state mood: i16 = 0;\n\n    #[bhav(id = 4301, args = 1)]\n    fn score(&mut self) {{\n        #[param(0)] let points: i16;\n        self.mood = points;\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        self.score();\n    }}\n}}\n"
+            "#[derive(Default)]\nstruct SynthRelay{guid:x} {{\n    mood: i16,\n}}\n\nimpl Object for SynthRelay{guid:x} {{\n    const NAME: &str = \"Synth Relay {guid:x}\";\n    const GUID: u32 = {guid:#x};\n    const PRICE: u16 = 10;\n}}\n\nimpl SynthRelay{guid:x} {{\n    #[bhav(id = 4301, args = 1)]\n    fn score(&mut self) {{\n        #[param(0)] let points: i16;\n        self.mood = points;\n    }}\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) {{\n        self.score();\n    }}\n}}\n"
         )
     };
     let src = format!("{}\n{}", relay(0x7E36_0021), relay(0x7E36_0022));

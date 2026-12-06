@@ -6,8 +6,9 @@
 //!   `my.attr[...]`, `stack.attr[...]`, `op 0xNNNN`) handled by `lexer`/`parser`/`ast`/`lower`/
 //!   `lift`/`structure_lift`/`verify`.
 //! - **`.antics` v2 (this module):** High-level Rust-flavored object authoring language with
-//!   `use` imports, `pub fn` helpers, `pub template`, `object "Name" [from Template]`, flat
-//!   `const`/`state` declarations (`Sound`, `Slot`, overridable `i16`/`bool`), `impl Object`
+//!   `use` imports, `pub fn` helpers, `pub trait T: Object`, objects as `struct Name { fields }`
+//!   with `impl Object for Name { consts, hooks }` and `impl Name { members }`, `const`
+//!   declarations (`Sound`, `Slot`, overridable `i16`/`bool`), `impl Object`
 //!   lifecycle hooks (`init`/`run`/`load`/`reset`/`cleanup`), explicit `&self`/`&mut self`
 //!   receivers, `self`/`sim` context safety, `with lock(...)`, `defer { ... }`,
 //!   `for _ in 0..N cancel_on_abort { ... }`, and short-circuit boolean expressions, lowering
@@ -29,14 +30,12 @@
 pub mod ast;
 mod attrs;
 mod cursor;
-pub mod cutover;
 pub mod decompile;
 pub mod fmt;
 pub mod lexer;
 pub mod lint;
 pub mod loader;
 pub mod lower;
-pub(crate) mod migrate;
 mod mir;
 mod opt;
 pub mod parser;
@@ -58,7 +57,6 @@ pub use lint::{
 };
 pub use loader::{PackResolverConfig, ResolvedModule, resolve_v2_file, resolve_v2_source};
 pub use lower::{ExpandedV2Object, VariantSpec, lower_resolved_module};
-pub use migrate::migrate_v3_pack;
 pub use parser::parse_v2_file;
 
 use crate::compile::{
@@ -282,57 +280,55 @@ pub(crate) fn ambient_params_allowed() -> bool {
 }
 
 thread_local! {
-    static LEGACY_SYNTAX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LIFT_SYNTAX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// RAII scope in which the v2 parser accepts the item and signature forms .antics v3.0
-/// retired (`object "Name"`, `template`, `state`, `from`, the `bitflags` keyword,
-/// `interaction` / `functional` blocks, `context = inherit`, a by-value `sim: Sim`,
-/// `.play_events(..)` and `#[param(N)]`) on this thread. Only the lifter, whose generator and
-/// passes write that spelling until its last passes rewrite it, and `sims-antics migrate`,
-/// which reads it, open one; the lift's final build and every user build run without one.
-pub(crate) struct LegacySyntaxGuard {
+/// RAII scope in which this thread accepts the tree signature forms the lifter writes until
+/// its last passes declare each tree's contexts: `context = inherit`, a tree's by-value `sim:
+/// Sim`, `#[param(N)] let` and the unchecked ambient access of a signature that declares no
+/// context (`explicit_contexts`). v3.0 refuses every one of them in a user's file; only the
+/// lifter opens the scope, and its final build runs without it.
+pub(crate) struct LiftSyntaxGuard {
     previous: bool,
 }
 
-impl LegacySyntaxGuard {
+impl LiftSyntaxGuard {
     pub(crate) fn set(allowed: bool) -> Self {
         Self {
-            previous: LEGACY_SYNTAX.with(|a| a.replace(allowed)),
+            previous: LIFT_SYNTAX.with(|a| a.replace(allowed)),
         }
     }
 }
 
-impl Drop for LegacySyntaxGuard {
+impl Drop for LiftSyntaxGuard {
     fn drop(&mut self) {
-        LEGACY_SYNTAX.with(|a| a.set(self.previous));
+        LIFT_SYNTAX.with(|a| a.set(self.previous));
     }
 }
 
-/// A scope in which this thread parses the forms .antics v3.0 retired, as the lifter's passes
-/// do ([`LegacySyntaxGuard`]): for the tests of those passes, of the lints they run, and of
-/// `sims-antics migrate`, whose inputs are written in the retired spelling, and of a v3.0
-/// form's bytes against the retired form it replaces. Never for a user build.
+/// A scope in which this thread accepts the lifter's intermediate tree signature forms
+/// ([`LiftSyntaxGuard`]): for the tests of the lift's passes and of the lints they run.
+/// Never for a user build.
 #[doc(hidden)]
-#[must_use = "the retired forms parse only while the scope is held"]
-pub fn legacy_syntax_scope() -> impl Drop {
-    LegacySyntaxGuard::set(true)
+#[must_use = "the lift's forms parse only while the scope is held"]
+pub fn lift_syntax_scope() -> impl Drop {
+    LiftSyntaxGuard::set(true)
 }
 
-/// Whether the retired v2 forms parse on this thread ([`LegacySyntaxGuard`]).
-pub(crate) fn legacy_syntax_allowed() -> bool {
-    LEGACY_SYNTAX.with(std::cell::Cell::get)
+/// Whether the lifter's intermediate forms parse on this thread ([`LiftSyntaxGuard`]).
+pub(crate) fn lift_syntax_allowed() -> bool {
+    LIFT_SYNTAX.with(std::cell::Cell::get)
 }
 
 /// The parse and lowering modes of this thread, which [`crate::deep_stack::run`] carries to the
-/// thread it runs on: `(legacy syntax, ambient params)`.
+/// thread it runs on: `(lift syntax, ambient params)`.
 pub(crate) fn thread_modes() -> (bool, bool) {
-    (legacy_syntax_allowed(), ambient_params_allowed())
+    (lift_syntax_allowed(), ambient_params_allowed())
 }
 
 /// Sets this thread's parse and lowering modes ([`thread_modes`]).
-pub(crate) fn set_thread_modes((legacy, ambient): (bool, bool)) {
-    LEGACY_SYNTAX.with(|a| a.set(legacy));
+pub(crate) fn set_thread_modes((lift, ambient): (bool, bool)) {
+    LIFT_SYNTAX.with(|a| a.set(lift));
     AMBIENT_PARAMS.with(|a| a.set(ambient));
 }
 

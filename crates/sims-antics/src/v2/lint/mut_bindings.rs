@@ -370,8 +370,7 @@ fn binds_again(list: &[V2Stmt], name: &str) -> bool {
 
 /// Whether `list` writes a frame word by number (`local[N] = ..`, `&mut param[N]`, in a
 /// branch or a closure too): one of `bases` that may hold the binding. A raw block counts
-/// by its parsed `.air` writes (`crate::v2::lower::raw_air_frame_writes`), and `play_events`
-/// by the argument word its handler's event goes to.
+/// by its parsed `.air` writes (`crate::v2::lower::raw_air_frame_writes`).
 fn writes_frame_word(list: &[V2Stmt], bases: &[&str]) -> bool {
     let frame = |e: &V2Expr| {
         matches!(e, V2Expr::Index { base, .. }
@@ -391,10 +390,10 @@ fn writes_frame_word(list: &[V2Stmt], bases: &[&str]) -> bool {
             _ => {}
         }
         for e in stmt_exprs(s) {
-            walk_expr(e, &mut |x| match x {
-                V2Expr::MutRef { inner, .. } => hit |= frame(inner),
-                V2Expr::MethodCall { method, .. } => hit |= method == "play_events",
-                _ => {}
+            walk_expr(e, &mut |x| {
+                if let V2Expr::MutRef { inner, .. } = x {
+                    hit |= frame(inner);
+                }
             });
         }
     });

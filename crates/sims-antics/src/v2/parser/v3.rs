@@ -311,23 +311,6 @@ impl Parser {
         Ok(MethodAttr::Interaction(attr))
     }
 
-    /// The `#[interaction(..)]`s, `#[functional(..)]`s and `#[callback(..)]`s read before a
-    /// `#[bhav] fn` of an `object` or `template` body, as its interaction-table and
-    /// callback-table entries.
-    pub(super) fn take_table_entries(
-        &mut self,
-    ) -> Result<(Vec<TableEntryDecl>, Vec<CallbackEntryDecl>)> {
-        let mut entries = Vec::new();
-        let mut callbacks = Vec::new();
-        for a in std::mem::take(&mut self.method_attrs) {
-            match a {
-                MethodAttr::Interaction(i) => entries.push(table_entry(i)?),
-                other => callbacks.push(callback_entry(other)?),
-            }
-        }
-        Ok((entries, callbacks))
-    }
-
     /// `Self::name`.
     fn parse_self_method_ref(&mut self) -> Result<(Span, String)> {
         let span = self.span();
@@ -451,7 +434,7 @@ impl Parser {
             if first == "Object" {
                 return Err(Error::at(
                     fspan,
-                    "'impl Object { .. }' belongs inside an 'object' or 'template' body; a struct's is 'impl Object for Name { .. }'",
+                    "a bare 'impl Object { .. }' is not an item: an object's lifecycle hooks go in 'impl Object for Name { .. }'",
                 ));
             }
             (ImplKind::Inherent, first, fspan)
@@ -677,13 +660,21 @@ impl Parser {
         })
     }
 
+    /// The members of an inherent `impl` block after its `{` (an incremental trial's slice
+    /// of one): the trees, inline helpers and other members, in source order.
+    pub(super) fn parse_impl_members(&mut self) -> Result<Vec<ObjectMember>> {
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let pending = self.parse_v3_members(BlockKind::Impl)?;
+        self.resolve_pending(vec![pending], "Self")
+    }
+
     /// The members of an `impl` or `trait` block up to its `}`.
     fn parse_v3_members(&mut self, block: BlockKind) -> Result<Vec<Pending>> {
         let mut out = Vec::new();
         let mut hooks: Vec<LifecycleBlock> = Vec::new();
         let mut hooks_at: Option<(usize, Span)> = None;
         let mut seen_kinds = BTreeSet::new();
-        let mut seen_impl_object = false;
+
         let mut seen_meta = BTreeSet::new();
         while !self.eat(&TokenKind::RBrace) {
             let attrs = self.parse_item_attrs()?;
@@ -723,7 +714,7 @@ impl Parser {
                     ));
                 }
                 let mut members = Vec::new();
-                self.parse_object_member(&attrs, &mut members, &mut seen_impl_object, true)?;
+                self.parse_object_member(&attrs, &mut members)?;
                 out.extend(members.into_iter().map(|m| Pending::Member(Box::new(m))));
                 continue;
             }

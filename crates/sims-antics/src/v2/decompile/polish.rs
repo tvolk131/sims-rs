@@ -264,27 +264,6 @@ impl Model {
         )
     }
 
-    /// The file's v2 items in their v3.0 form (`v3_items`: the `object` as `struct` +
-    /// `impl Default` + `impl Object for`, `bitflags` as `#[bitflags] enum`, consts in
-    /// SCREAMING_SNAKE), kept where the object builds `recompiled`'s bytes. Both modes; it
-    /// runs last, after every pass that reads the v2 spelling.
-    pub(super) fn v3_items(&self, text: String, recompiled: &RecompiledFile) -> String {
-        use crate::v2::lint::V3_ITEMS;
-        self.apply_verified_lint_fixes(
-            text,
-            recompiled,
-            |t| {
-                crate::v2::lint::lint_v2_v3_items(t, "decompiled.antics")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|d| d.rule == V3_ITEMS)
-                    .collect()
-            },
-            1,
-            2,
-        )
-    }
-
     /// Wraps raw register accesses in `unsafe { }` blocks or expressions where the object
     /// still builds `recompiled`'s bytes (both modes). Earlier passes see the unwrapped source.
     pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
@@ -577,13 +556,13 @@ impl Model {
                             .next()?
                             .parse()
                             .ok()?;
-                        // Only a name the lift gave: entry `i` of the table named `e{i}` (a
-                        // label that reads `e7` sits at another index, or is refused).
-                        let index: usize = name.strip_prefix('e')?.parse().ok()?;
+                        // Only a name the lift gave: entry `i` of the table named `E{i}` (a
+                        // label that reads `E7` sits at another index, or is refused).
+                        let index: usize = name.strip_prefix('E')?.parse().ok()?;
                         let fallback = self.bcons.iter().any(|b| {
                             b.id == table && b.entries.get(index).is_some_and(|(n, _)| *n == name)
                         });
-                        if !fallback || name != format!("e{index}") {
+                        if !fallback || name != format!("E{index}") {
                             return None;
                         }
                         let at = starts.get(d.line.checked_sub(1)?)? + d.column.checked_sub(1)?;

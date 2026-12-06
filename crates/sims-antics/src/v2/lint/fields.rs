@@ -240,9 +240,7 @@ pub(super) fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -
         // (`SetToNext::step(&mut x)` reads `x` first, so it falls through!)
         if matches!(
             (chain.noun, chain.terminal),
-            ("Anim", "play" | "step" | "play_events")
-                | ("Rel", "get" | "try_get")
-                | ("Distance", "into")
+            ("Anim", "play" | "step") | ("Rel", "get" | "try_get") | ("Distance", "into")
         ) {
             let ctor_reads = chain
                 .ctor_args

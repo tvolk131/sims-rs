@@ -5,7 +5,7 @@ use crate::v2_helpers::{compile_iff, lift_report};
 use sims_antics::compile_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
-    decompile_iff_to_v2_report, legacy_syntax_scope,
+    decompile_iff_to_v2_report, lift_syntax_scope,
 };
 
 fn check(report: &DecompileV2Report, id: u16) -> &TreeCheck {
@@ -402,7 +402,7 @@ impl V28FinaleIsType {
         assert!(!probe.contains(".is_type("), "{probe}");
         assert!(probe.contains("stack_obj.type_attr[1] = 2;"), "{probe}");
         // The unchecked lift writes its object in the retired `object` spelling.
-        let _legacy = legacy_syntax_scope();
+        let _legacy = lift_syntax_scope();
         compile_v2_source(
             "unchecked.antics",
             &report.source,

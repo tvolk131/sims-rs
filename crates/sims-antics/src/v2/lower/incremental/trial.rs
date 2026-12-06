@@ -8,13 +8,6 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
-        // A `#[stack_obj]` parameter changes its callers' arguments: a trial that adds or drops
-        // one (or changes a signature or extern block holding one, below) is built in full.
-        if trial_text.matches("#[stack_obj]").count()
-            != self.base_text.matches("#[stack_obj]").count()
-        {
-            return IncrementalOutcome::Fallback;
-        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };
@@ -26,6 +19,11 @@ impl IncrementalV2Base {
         // incrementally and memoized across trials; anything else falls back to full compile).
         let cached_preamble: Option<std::rc::Rc<CachedPreamble>> =
             if split.preamble != self.preamble {
+                // A top-level `extern mod` fn's `#[stack_obj]` parameter changes its callers'
+                // arguments: a preamble that has one builds in full (however it is spaced).
+                if mentions_stack_obj(split.preamble) || mentions_stack_obj(&self.preamble) {
+                    return IncrementalOutcome::Fallback;
+                }
                 match self.resolve_preamble_cached(split.preamble) {
                     Some(p) => Some(p),
                     None => return IncrementalOutcome::Fallback,
@@ -58,17 +56,21 @@ impl IncrementalV2Base {
                         return IncrementalOutcome::Fallback;
                     };
                     // A tree's `#[interaction]` entries are the object's interaction table,
-                    // which a trial does not rebuild.
-                    if has_interaction_attr(trial_m.slice) || has_interaction_attr(&base_m.slice) {
+                    // and its other attributes (`#[callback(N)]`, `#[functional(..)]`, its
+                    // chunk label) feed tables a trial does not rebuild either: a tree whose
+                    // attributes changed builds in full.
+                    if has_interaction_attr(trial_m.slice)
+                        || has_interaction_attr(&base_m.slice)
+                        || leading_attrs(trial_m.slice)
+                            .is_none_or(|a| Some(a) != leading_attrs(&base_m.slice))
+                    {
                         return IncrementalOutcome::Fallback;
                     }
                     dirty_trees.insert(tree_idx);
+                    // A changed signature dirties the tree's callers (below), which a
+                    // `#[stack_obj]` parameter added, moved or dropped gives other arguments:
+                    // they are desugared against the trial's cursor parameters.
                     if &trial_m.slice[..sig_end] != self.trees[tree_idx].sig_slice.as_str() {
-                        if trial_m.slice[..sig_end].contains("#[stack_obj]")
-                            || self.trees[tree_idx].sig_slice.contains("#[stack_obj]")
-                        {
-                            return IncrementalOutcome::Fallback;
-                        }
                         let parsed = match parse_v2_object_members_at(
                             trial_m.slice,
                             trial_m.start_line,
@@ -102,9 +104,7 @@ impl IncrementalV2Base {
                     }
                 }
                 (SplitMemberKind::ExternMod, SplitMemberKind::ExternMod) => {
-                    if trial_m.slice.contains("#[stack_obj]")
-                        || base_m.slice.contains("#[stack_obj]")
-                    {
+                    if mentions_stack_obj(trial_m.slice) || mentions_stack_obj(&base_m.slice) {
                         return IncrementalOutcome::Fallback;
                     }
                     let parsed = match parse_v2_object_members_at(
@@ -147,6 +147,22 @@ impl IncrementalV2Base {
 
         // Propagate caller/mentioning trees for any changed signatures, extern fns, or imports.
         if !extra_dirty_idents.is_empty() {
+            // The header's lifecycle hooks are not rebuilt by a trial: one that mentions a
+            // changed tree or extern fn builds in full.
+            if extra_dirty_idents
+                .iter()
+                .any(|id| slice_mentions_ident(split.object_header, id))
+            {
+                return IncrementalOutcome::Fallback;
+            }
+            // Nor are the preamble's helpers (a top-level `fn` calling `Self::tree()`), which
+            // the full build's cursor desugar visits too.
+            if extra_dirty_idents
+                .iter()
+                .any(|id| slice_mentions_ident(split.preamble, id))
+            {
+                return IncrementalOutcome::Fallback;
+            }
             // If any non-standalone member (init/main/interaction/functional) mentions a changed
             // tree or extern fn, fall back to full compile.
             for (member_idx, trial_m) in split.members.iter().enumerate() {
@@ -272,13 +288,38 @@ impl IncrementalV2Base {
             lifecycle_trees: self.captured.lifecycle_trees.clone(),
         };
 
-        // Update `env.trees` signatures for any signature-changed standalone trees.
+        // The cursor parameters the trial's trees are desugared against: the base's, with each
+        // changed signature's `#[stack_obj]` slot and Sim entry as the full build notes them.
+        let cursor_params: std::borrow::Cow<'_, crate::v2::cursor::CursorParams> =
+            if sig_changed_trees.is_empty() {
+                std::borrow::Cow::Borrowed(&self.cursor_params)
+            } else {
+                let mut params = self.cursor_params.clone();
+                for (_, decl) in &sig_changed_trees {
+                    params.note_tree(decl);
+                }
+                std::borrow::Cow::Owned(params)
+            };
+
+        // Update `env.trees` signatures for any signature-changed standalone trees, as the
+        // full build resolves them: after the cursor desugar (a `#[stack_obj]` parameter is
+        // then the tree's cursor).
         let mut parsed_decls: BTreeMap<usize, TreeMemberDecl> = BTreeMap::new();
         for (tree_idx, decl) in sig_changed_trees {
             let base_t = &self.trees[tree_idx];
+            let mut one = [ObjectMember::Tree(decl.clone())];
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &cursor_params) {
+                return IncrementalOutcome::V2Err {
+                    line: e.span.map(|s| s.line),
+                    message: e.message,
+                };
+            }
+            let [ObjectMember::Tree(desugared)] = one else {
+                unreachable!("one tree member");
+            };
             let owned = OwnedTree {
                 owner_module: base_t.owner_module.clone(),
-                decl: decl.clone(),
+                decl: desugared,
             };
             let mut resolved_sig =
                 match resolve_tree_sigs(&env, &[owned], &self.captured.member_modules) {
@@ -337,7 +378,7 @@ impl IncrementalV2Base {
             }
             // Cursor handles read as the cursor (`crate::v2::cursor`), as in the full build.
             let mut one = [ObjectMember::Tree(decl)];
-            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &self.cursor_params) {
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &cursor_params) {
                 return IncrementalOutcome::V2Err {
                     line: e.span.map(|s| s.line),
                     message: e.message,
@@ -698,6 +739,45 @@ impl IncrementalV2Base {
 
 /// Whether `slice` holds an `#[interaction ..]` attribute, however it is spaced (a slice that
 /// does not lex counts as one: the caller then falls back).
+/// Whether `slice` names `stack_obj` at all: a `#[stack_obj]` parameter however it is spaced
+/// (`#[ stack_obj ]`), conservatively including a comment or a string that mentions it.
+fn mentions_stack_obj(slice: &str) -> bool {
+    slice.contains("stack_obj")
+}
+
+/// The tokens of the attributes leading a member (`#[..]` groups up to the first other
+/// token), whitespace-blind, but for its `#[bhav(..)]`, whose words the trial rebuilds from
+/// the member; `None` when the slice does not tokenize.
+fn leading_attrs(slice: &str) -> Option<Vec<crate::v2::lexer::TokenKind>> {
+    use crate::v2::lexer::TokenKind;
+    let toks = crate::v2::lexer::tokenize(slice).ok()?;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while toks
+        .get(i)
+        .is_some_and(|t| t.kind == TokenKind::HashBracket)
+    {
+        let mut group = Vec::new();
+        let mut depth = 0usize;
+        while let Some(t) = toks.get(i) {
+            match t.kind {
+                TokenKind::HashBracket | TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            group.push(t.kind.clone());
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        if !matches!(group.get(1), Some(TokenKind::Ident(n)) if n == "bhav") {
+            out.extend(group);
+        }
+    }
+    Some(out)
+}
+
 fn has_interaction_attr(slice: &str) -> bool {
     use crate::v2::lexer::TokenKind;
     let Ok(toks) = crate::v2::lexer::tokenize(slice) else {

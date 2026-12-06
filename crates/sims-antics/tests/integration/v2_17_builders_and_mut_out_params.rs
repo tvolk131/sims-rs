@@ -1405,7 +1405,7 @@ impl AnimContinueCursor {
             "",
             "        let x: i16;\n        let ok = Rel::from_me().try_get(&mut x);\n        for _ev in Anim::new(1).events(2).event_param() {\n            if ok {\n                sim.person[1] = x;\n            }\n            ok = true;\n        }\n        false"
         ),
-        "mutating ok inside play_events closure must invalidate ok across iterations"
+        "mutating ok inside an event loop must invalidate ok across iterations"
     );
 
     // R3-P2-2a: `try_get(&mut x) || get(&mut x)` writes `x` on both boolean exits.
@@ -1426,7 +1426,7 @@ impl AnimContinueCursor {
         "if-expr joining try_get with false guarantees x when ok is true"
     );
 
-    // R3-P2-3: Positive `.events(1)` on `Anim::play(&mut x)` / `.play_events(&mut x, ..)` does
+    // R3-P2-3: Positive `.events(1)` on `Anim::play(&mut x)` does
     // not guarantee a write after resuming an already-playing clip.
     assert!(
         lint_has_uninit(
@@ -1435,17 +1435,6 @@ impl AnimContinueCursor {
         ),
         "reading x after Anim::play(&mut x) must warn"
     );
-    // The two-argument handler has no v3.0 spelling; the lift's lints read it in the legacy
-    // scope.
-    let legacy = sims_antics::v2::legacy_syntax_scope();
-    assert!(
-        lint_has_uninit(
-            "",
-            "        let x: i16;\n        Anim::new(1).events(1).play_events(&mut x, |_ev| {});\n        x > 0"
-        ),
-        "reading x after Anim::play_events(&mut x, ..) must warn"
-    );
-    drop(legacy);
 }
 
 #[test]

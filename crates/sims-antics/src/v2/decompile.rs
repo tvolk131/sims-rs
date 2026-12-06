@@ -114,7 +114,7 @@ use inline_selector::{InlineSelectorCandidate, inline_selector_spellings};
 use labels::{
     Failure, air_tree_at_line, bcon_entries, clean_label, library_bcon_name, live_context,
     prefers_sim_context, same_but_unreachable_tail, self_save_local, tree_body, tree_label,
-    unique_ident, unique_metadata_ident,
+    unique_ident, unique_metadata_const, unique_metadata_ident,
 };
 use ladder::{
     FinalizedCore, decompile_iff_to_v2_report_inner, finalize_core, finish_finalize_lift,

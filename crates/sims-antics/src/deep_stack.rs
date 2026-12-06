@@ -21,7 +21,6 @@ pub(crate) fn run<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     }
     let mut f = Some(f);
     let modes = crate::v2::thread_modes();
-    let overlay = crate::v2::loader::current_source_overlay();
     let out = std::thread::scope(|scope| {
         let thread = std::thread::Builder::new()
             .name("sims-antics-deep".to_owned())
@@ -29,7 +28,6 @@ pub(crate) fn run<T: Send>(f: impl FnOnce() -> T + Send) -> T {
             .spawn_scoped(scope, || {
                 ON_DEEP_STACK.with(|d| d.set(true));
                 crate::v2::set_thread_modes(modes);
-                let _overlay = crate::v2::loader::SourceOverlayGuard::set(overlay);
                 (f.take().expect("taken once"))()
             });
         thread.ok().map(|t| match t.join() {

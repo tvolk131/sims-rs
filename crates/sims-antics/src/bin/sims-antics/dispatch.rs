@@ -310,7 +310,6 @@ pub(super) fn run() -> Result<(), CliError> {
         }
         "lift" => cmd_lift(&args),
         "fmt" => cmd_fmt(&args),
-        "migrate" => cmd_migrate(&args),
         "lint" => cmd_lint(&args),
         "test" => cmd_test(&args),
         "verify-equiv" => match cmd_verify_equiv(&args) {

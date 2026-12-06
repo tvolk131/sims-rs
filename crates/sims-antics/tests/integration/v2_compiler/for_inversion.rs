@@ -274,25 +274,16 @@ fn a_numbered_raw_branch_keeps_the_head_tested_form() {
     let air = &expanded[0].air_source;
     assert!(air.contains("inc_lt 2 {"), "{air}");
     assert!(!air.contains("if !__v_i_0 inc_lt 2"), "{air}");
-    // The same branch inside an event loop pins it too, and inside the retired event closure
-    // in a statement or a `let _ =` (an expression only the closure form has).
-    for wrap in ["for", "", "let _ = "] {
-        let events = if wrap == "for" {
-            "for ev in Anim::new(1).event_param() {\n                raw {\n                    expr(my.attr[0] += 1) -> true: 1, false: error;\n                }\n            }".to_owned()
-        } else {
-            format!(
-                "{wrap}Anim::new(1).play_events(|ev| {{\n                raw {{\n                    expr(my.attr[0] += 1) -> true: 1, false: error;\n                }}\n            }});"
-            )
-        };
+    // The same branch inside an event loop pins it too.
+    {
+        let events = "for ev in Anim::new(1).event_param() {\n                raw {\n                    expr(my.attr[0] += 1) -> true: 1, false: error;\n                }\n            }";
         let src = format!(
             "#[derive(Default)]\nstruct NumberedBranch {{}}\n\nimpl Object for NumberedBranch {{\n    const NAME: &str = \"Numbered Branch\";\n    const GUID: u32 = 0x7F40_0254;\n}}\n\nimpl NumberedBranch {{\n    #[bhav(id = 4300)]\n    fn work(&mut self) {{\n        for i in 0..3 {{\n            {events}\n        }}\n    }}\n}}\n"
         );
-        // The closure forms' subject is the retired `.play_events()` lowering.
-        let _legacy = (wrap != "for").then(sims_antics::v2::legacy_syntax_scope);
         let expanded = sims_antics::v2::expand_v2_source_to_objects("numbered.antics", &src, &cfg)
             .unwrap_or_else(|e| panic!("{e}"));
         let air = &expanded[0].air_source;
-        assert!(air.contains("inc_lt 3 {"), "{wrap:?}: {air}");
-        assert!(!air.contains("if !__v_i_0 inc_lt 3"), "{wrap:?}: {air}");
+        assert!(air.contains("inc_lt 3 {"), "{air}");
+        assert!(!air.contains("if !__v_i_0 inc_lt 3"), "{air}");
     }
 }

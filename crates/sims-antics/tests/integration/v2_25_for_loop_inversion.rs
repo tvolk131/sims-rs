@@ -485,30 +485,17 @@ fn the_lint_leaves_a_temp_counter_a_defer_jump_or_closure_sees() {
         )
     };
     let plain = counted("            self.n += temp[2];\n");
-    // The event closure (`.play_events(|i| { .. })`) is a retired form: v3.0 writes the
-    // loop `for i in Anim::..event_param() { .. }`, which holds no closure. The lift runs
-    // this lint on its own text in that legacy spelling, so the case is held in its scope.
     let cases = [
         (
             format!("        defer {{\n            self.n = temp[2];\n        }}\n{plain}"),
             plain.clone(),
-            false,
         ),
         (
             counted("            defer {\n                self.n += temp[2];\n            }\n"),
             plain.clone(),
-            false,
-        ),
-        (
-            counted(
-                "            Anim::new(1).events(2).play_events(|i| {\n                self.n += temp[2];\n            });\n",
-            ),
-            plain.clone(),
-            true,
         ),
     ];
-    for (live, dead, legacy) in &cases {
-        let _legacy = legacy.then(sims_antics::v2::legacy_syntax_scope);
+    for (live, dead) in &cases {
         let (live, dead) = (sim_tree(live), sim_tree(dead));
         compile_bytes(&live);
         assert_eq!(rule_hits(&live, "manual_range_loop"), 0, "{live}");

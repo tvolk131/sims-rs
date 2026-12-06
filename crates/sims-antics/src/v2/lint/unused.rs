@@ -308,26 +308,6 @@ impl FileLinter<'_> {
                 {
                     continue;
                 }
-                // `Anim::...play_events(&mut x, |ev| { ... })` only writes `x`, unless its
-                // closure reads `ev`, which shares the same frame word.
-                if let Some(chain) = crate::v2::lower::extract_builder_chain(e)
-                    && chain.noun == "Anim"
-                    && chain.terminal == "play_events"
-                    && let [out_arg, closure_arg] = chain.terminal_args
-                    && let V2Expr::MutRef { inner, .. } = &out_arg.value
-                    && is_ident(inner, name)
-                    && let V2Expr::Closure { param, body, .. } = &closure_arg.value
-                {
-                    walk_stmts(body, &mut |t| {
-                        if let V2Stmt::RawAir { code, .. } = t {
-                            read |= raw_names(code, param);
-                        }
-                        for e in stmt_exprs(t) {
-                            read |= reads_ident(e, param, &|f| self.local_user_fn(f));
-                        }
-                    });
-                    continue;
-                }
                 // `SetToNext::...step(&mut x)` reads `x`; `random(&mut x, ..)` only writes it.
                 read |= reads_ident(e, name, &|f| self.local_user_fn(f));
             }

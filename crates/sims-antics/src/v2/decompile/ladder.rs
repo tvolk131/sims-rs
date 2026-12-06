@@ -9,9 +9,9 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     // The generated text names argument words `param[N]` until its last pass names them
     // (`name_param_words`): every build before then accepts them.
     let _ambient = crate::v2::AmbientParamsGuard::set(true);
-    // The generator and the passes write the retired v2 item and signature forms until the
-    // last passes (`v3_items` and the rewrites before it) give the v3.0 spelling.
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+    // The passes write lift-internal signature forms (`context = inherit`, a by-value
+    // `sim: Sim`, ambient context access) until `explicit_contexts` gives the v3.0 spelling.
+    let _lift_syntax = crate::v2::LiftSyntaxGuard::set(true);
     let (report, retry) = lift(iff, options, &BTreeSet::new())?;
     // An inherit tree's calls into a tree of a fixed context build only raw. When such a
     // tree wrote a raw statement, lift the file again with it (and the inherit trees
@@ -493,11 +493,6 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    // Last: the file's v2 items in their v3.0 form (`struct` + `impl Object for`, ..).
-    let text = model.v3_items(text, &recompiled);
-    if crate::v2::trial_exhausted() {
-        return Err(Error::new("trial build budget exhausted"));
-    }
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.
@@ -506,7 +501,7 @@ pub(super) fn finish_finalize_lift(
     // Built as the user's file is: an ambient `param[N]` left outside `raw { }` fails it, and
     // so does a form v3.0 retired.
     let strict_params = crate::v2::AmbientParamsGuard::set(false);
-    let strict_syntax = crate::v2::LegacySyntaxGuard::set(false);
+    let strict_syntax = crate::v2::LiftSyntaxGuard::set(false);
     let recompiled = model.compile_full_unchecked(&text);
     drop(strict_syntax);
     drop(strict_params);

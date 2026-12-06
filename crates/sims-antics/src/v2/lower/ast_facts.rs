@@ -581,7 +581,7 @@ pub(super) fn stmts_raw_pin_loop_layout(stmts: &[V2Stmt], in_nested: bool) -> bo
             let facts = super::raw_facts::raw_facts(code, None);
             facts.positional_target || (!in_nested && facts.continues_enclosing_loop)
         }
-        // `let _ = Anim::...play_events(|ev| { .. });` holds a closure body too.
+        // A `let` initializer's closure (an iterator combinator's test) holds a body too.
         V2Stmt::Let { init, .. } => {
             init_blocks(init).into_iter().any(pins)
                 || super::specialize::closure_bodies(init)

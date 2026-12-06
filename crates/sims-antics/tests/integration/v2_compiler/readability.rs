@@ -587,16 +587,6 @@ fn readability_negative_diagnostics() {
         &obj("    #[frame(format = 0x8009)]\n    #[bhav] fn t(&mut self) { }"),
         "not a supported BHAV format",
     );
-    {
-        // The hint is the retired `object` block's own: v3.0's `impl` parser reports a
-        // `#[frame]` on an inline fn without it.
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
-        expect_err(
-            "frame_on_fn.antics",
-            "object \"Neg\" {\n    guid: 0x7F40_0020;\n    state n: i16;\n    #[frame(args = 1)]\n    fn f() { }\n}\n",
-            "mark the fn '#[bhav]'",
-        );
-    }
 
     // Builtins.
     expect_err(

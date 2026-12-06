@@ -157,96 +157,52 @@ impl Model {
         }
 
         let name = primary_object_name(&self.name);
-        out.line(format!("object \"{name}\" {{"));
+        let ty = crate::v2::ast::struct_name(&name);
+        // The struct goes here once the trees are written: its fields are the states they use.
+        let struct_at = out.lines.len();
+        out.line(format!("impl Object for {ty} {{"));
         out.indent += 1;
-        out.line(format!("guid: {};", hex_u32(self.guid)));
-        out.line(format!("price: {};", self.price));
+        out.line(format!("const NAME: &str = \"{name}\";"));
+        out.line(format!("const GUID: u32 = {};", hex_u32(self.guid)));
+        out.line(format!("const PRICE: u16 = {};", self.price));
         if let Some(t) = self.object_type {
-            out.line(format!("object_type: {t};"));
+            out.line(format!("const OBJECT_TYPE: u16 = {t};"));
         }
         if let Some(n) = self.attributes {
-            out.line(format!("attributes: {n};"));
+            out.line(format!("const ATTRIBUTES: u16 = {n};"));
         }
         if let Some(lib) = link {
-            out.line(format!("semi_global: \"{lib}\";"));
+            out.line(format!("const SEMI_GLOBAL: &str = \"{lib}\";"));
         }
-        out.line("");
-        if !self.interactions.is_empty() {
-            out.line("// Interactions (TTAB), kept by ID:");
-            for i in &self.interactions {
-                out.line(format!("// - {i}"));
+        // The catalog variants the object's other OBJDs are; one that cannot be written is
+        // noted at the end of the object's `impl`.
+        let variant_start = out.lines.len();
+        let mut variants_skipped = Vec::new();
+        let mut variant_lines_written = Vec::new();
+        for v in &self.variants {
+            match self.variant_fields(v, plan) {
+                Ok(fields) => variant_lines_written.push(format!(
+                    "Variant {{ name: \"{}\", {} }},",
+                    v.name,
+                    fields.join(", ")
+                )),
+                Err(why) => variants_skipped.push(format!(
+                    "// variant \"{}\" ({}) is not written: {why}.",
+                    v.name,
+                    hex_u32(v.guid)
+                )),
             }
-            out.line("");
         }
-        for (g, name) in &self.guid_consts {
-            out.line(format!("const {name} = {};", hex_u32(*g)));
-        }
-        if !self.guid_consts.is_empty() {
-            out.line("");
-        }
-        for b in &self.bcons {
-            out.line(format!(
-                "#[bcon(id = {}, label = \"{}\")]",
-                b.id,
-                v2_string_literal(&b.label)
-            ));
-            out.line(format!("mod {} {{", b.label));
+        if !variant_lines_written.is_empty() {
+            out.line("const VARIANTS: &[Variant] = &[");
             out.indent += 1;
-            for (name, value) in &b.entries {
-                out.line(format!("const {name}: i16 = {value};"));
+            for l in variant_lines_written {
+                out.line(l);
             }
             out.indent -= 1;
-            out.line("}");
-            out.line("");
+            out.line("];");
         }
-        let strings_start = out.lines.len();
-        if let Some(why) = &plan.strings_off {
-            if !self.strings.is_empty() {
-                out.line(format!("// strings are not written: {why}."));
-                out.line("");
-            }
-        } else {
-            for (id, why) in &self.strings_skipped {
-                out.line(format!("// strings {id} is not written: {why}."));
-            }
-            if !self.strings_skipped.is_empty() {
-                out.line("");
-            }
-            for st in &self.strings {
-                if st.mac_resource {
-                    out.line("#[mac_resource]");
-                }
-                out.line(format!(
-                    "#[strings(id = {}, label = \"{}\")]",
-                    st.id,
-                    v2_string_literal(&st.label)
-                ));
-                if st.entries.is_empty() {
-                    out.line(format!("const STR_{}: &[&str] = &[];", st.id));
-                } else {
-                    out.line(format!("const STR_{}: &[&str] = &[", st.id));
-                    out.indent += 1;
-                    for (_, text) in &st.entries {
-                        out.line(format!("\"{}\",", v2_string_literal(text)));
-                    }
-                    out.indent -= 1;
-                    out.line("];");
-                }
-                out.line("");
-            }
-        }
-        let strings_lines = strings_start..out.lines.len();
-        let states_insert_at = out.lines.len();
-        for (id, sound) in &self.sounds {
-            out.line(format!(
-                "const {}: Sound = Sound::fwav({id}, \"{}\");",
-                sound.ident, sound.wav
-            ));
-        }
-        if !self.sounds.is_empty() {
-            out.line("");
-        }
-
+        let mut variant_lines = variant_start..out.lines.len();
         // Map `self.<name>(...)` callees (non-inherit private trees and `impl Object` hooks)
         // and `context = inherit` private trees to their tree IDs for fixed-point `&self` vs
         // `&mut self` propagation (including across `context = inherit` edges).
@@ -699,20 +655,92 @@ impl Model {
             });
         };
 
-        if !lifecycle_indices.is_empty() {
-            out.line("impl Object {");
+        // The lifecycle hooks, in `impl Object for`.
+        for &idx in &lifecycle_indices {
+            out.line("");
+            let t = &self.trees[idx];
+            emit_one(t, &mut out, t.lifecycle);
+        }
+        out.indent -= 1;
+        out.line("}");
+        out.line("");
+        // The object's other members, in its inherent `impl`.
+        out.line(format!("impl {ty} {{"));
+        out.indent += 1;
+        if !self.interactions.is_empty() {
+            out.line("// Interactions (TTAB), kept by ID:");
+            for i in &self.interactions {
+                out.line(format!("// - {i}"));
+            }
+        }
+        for (g, name) in &self.guid_consts {
+            out.line(format!("const {name} = {};", hex_u32(*g)));
+        }
+        if !self.guid_consts.is_empty() {
+            out.line("");
+        }
+        for b in &self.bcons {
+            out.line(format!(
+                "#[bcon(id = {}, label = \"{}\")]",
+                b.id,
+                v2_string_literal(&b.label)
+            ));
+            out.line(format!("mod {} {{", b.label));
             out.indent += 1;
-            for (pos, &idx) in lifecycle_indices.iter().enumerate() {
-                if pos > 0 {
-                    out.line("");
-                }
-                let t = &self.trees[idx];
-                emit_one(t, &mut out, t.lifecycle);
+            for (name, value) in &b.entries {
+                out.line(format!("const {name}: i16 = {value};"));
             }
             out.indent -= 1;
             out.line("}");
             out.line("");
         }
+        let strings_start = out.lines.len();
+        if let Some(why) = &plan.strings_off {
+            if !self.strings.is_empty() {
+                out.line(format!("// strings are not written: {why}."));
+                out.line("");
+            }
+        } else {
+            for (id, why) in &self.strings_skipped {
+                out.line(format!("// strings {id} is not written: {why}."));
+            }
+            if !self.strings_skipped.is_empty() {
+                out.line("");
+            }
+            for st in &self.strings {
+                if st.mac_resource {
+                    out.line("#[mac_resource]");
+                }
+                out.line(format!(
+                    "#[strings(id = {}, label = \"{}\")]",
+                    st.id,
+                    v2_string_literal(&st.label)
+                ));
+                if st.entries.is_empty() {
+                    out.line(format!("const STR_{}: &[&str] = &[];", st.id));
+                } else {
+                    out.line(format!("const STR_{}: &[&str] = &[", st.id));
+                    out.indent += 1;
+                    for (_, text) in &st.entries {
+                        out.line(format!("\"{}\",", v2_string_literal(text)));
+                    }
+                    out.indent -= 1;
+                    out.line("];");
+                }
+                out.line("");
+            }
+        }
+        let strings_lines = strings_start..out.lines.len();
+        for (id, sound) in &self.sounds {
+            out.line(format!(
+                "const {}: Sound = Sound::fwav({id}, \"{}\");",
+                sound.ident, sound.wav
+            ));
+        }
+        if !self.sounds.is_empty() {
+            out.line("");
+        }
+
         for idx in other_indices {
             let t = &self.trees[idx];
             if let Some(why) = &t.omitted {
@@ -969,55 +997,59 @@ impl Model {
                 r.end += shift;
             }
         }
-        let variant_start = out.lines.len();
-        for v in &self.variants {
-            match self.variant_fields(v, plan) {
-                Ok(fields) => {
-                    out.line(format!("variant \"{}\" {{", v.name));
-                    out.indent += 1;
-                    for f in fields {
-                        out.line(format!("{f},"));
-                    }
-                    out.indent -= 1;
-                    out.line("}");
-                }
-                Err(why) => out.line(format!(
-                    "// variant \"{}\" ({}) is not written: {why}.",
-                    v.name,
-                    hex_u32(v.guid)
-                )),
-            }
-            out.line("");
+        for l in variants_skipped {
+            out.line(l);
         }
-        let mut variant_lines = variant_start..out.lines.len();
         while out.lines.last().is_some_and(String::is_empty) {
             out.lines.pop();
         }
         out.indent = 0;
-        out.line("}");
-        // Splice only the `#[slot(N)] state attr_N: i16;` declarations actually referenced on
-        // `self` as `self.attr_N`. Keeping `#[slot(N)]` preserves exact slot indices AND
-        // `skip_zero_init` so lifted `init` hooks are never altered by implicit zero-init stores.
-        if !used_states.is_empty() {
-            let mut state_lines = Vec::with_capacity(used_states.len() + 1);
-            for &s in &used_states {
-                state_lines.push(format!("    #[slot({s})] state attr_{s}: i16;"));
+        if out
+            .lines
+            .last()
+            .is_some_and(|l| *l == format!("impl {ty} {{"))
+        {
+            // An inherent impl with no member is left out.
+            out.lines.pop();
+            while out.lines.last().is_some_and(String::is_empty) {
+                out.lines.pop();
             }
-            state_lines.push(String::new());
-            let delta = state_lines.len();
-            out.lines
-                .splice(states_insert_at..states_insert_at, state_lines);
-            for r in &mut stmt_ranges {
-                r.start += delta;
-                r.end += delta;
-            }
-            for r in &mut tree_ranges {
-                r.1 += delta;
-                r.2 += delta;
-            }
-            variant_lines.start += delta;
-            variant_lines.end += delta;
+        } else {
+            out.line("}");
         }
+        // The struct, spliced in above `impl Object for`: a field for each state the trees
+        // name as `self.attr_N`, at its slot (the slots between are padding), so the object
+        // keeps the slots of the original's attributes. `#[derive(Default)]` stores no initial
+        // value, so a lifted `init` hook is never changed by zero-init stores.
+        let mut struct_lines = vec!["#[derive(Default)]".to_owned(), format!("struct {ty} {{")];
+        let mut at = 0i16;
+        for &s in &used_states {
+            match s - at {
+                0 => {}
+                1 => struct_lines.push(format!("    _pad_{at}: i16,")),
+                gap => struct_lines.push(format!("    _pad_{at}: [i16; {gap}],")),
+            }
+            struct_lines.push(format!("    attr_{s}: i16,"));
+            at = s + 1;
+        }
+        struct_lines.push("}".to_owned());
+        struct_lines.push(String::new());
+        let delta = struct_lines.len();
+        out.lines.splice(struct_at..struct_at, struct_lines);
+        for r in &mut stmt_ranges {
+            r.start += delta;
+            r.end += delta;
+        }
+        for r in &mut tree_ranges {
+            r.1 += delta;
+            r.2 += delta;
+        }
+        variant_lines.start += delta;
+        variant_lines.end += delta;
+        // (Empty when the inherent impl, which would hold them, was left out.)
+        let end = out.lines.len();
+        let strings_lines =
+            (strings_lines.start + delta).min(end)..(strings_lines.end + delta).min(end);
         // A GUID constant only `raw` text needed (its trees went `raw`) is left out; the
         // blank line keeps the line numbers the statement ranges use. One that a raw line
         // `polish` may spell natively would name ([`raw_local_line`]) stays until then.

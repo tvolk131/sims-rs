@@ -26,7 +26,7 @@ pub(super) fn variant_words(primary: &[u8], other: &[u8]) -> Option<[u16; 6]> {
     same_rest.then(|| VARIANT_WORDS.map(|w| b[w]))
 }
 
-/// The `object "..."` name written for an OBJD label.
+/// The object name (its `const NAME`) written for an OBJD label.
 pub(super) fn primary_object_name(label: &str) -> String {
     let name = clean_label(label);
     if name.is_empty() {

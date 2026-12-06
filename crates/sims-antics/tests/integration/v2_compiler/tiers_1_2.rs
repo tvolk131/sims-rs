@@ -904,16 +904,6 @@ impl Object for MutRefDefault {
             "cannot have a default value",
         ),
         (
-            "functional_default",
-            r#"
-object "Func Default" {
-    guid: 0x7F41_000B;
-    functional prep(a: i16 = 1) { run(&mut self, sim) {} }
-}
-"#,
-            "functional parameter 'a' cannot have a default value",
-        ),
-        (
             "i16_fn_returns_bool",
             r#"fn bad() -> i16 {
     return true;
@@ -1048,9 +1038,6 @@ impl BadSlotCtor {
     ];
 
     for &(name, src, expected_substr) in cases {
-        // A functional's own parameter list with a default (`functional prep(a: i16 = 1)`) is a
-        // retired v2 form: v3.0 functional methods have no default syntax to reject.
-        let _legacy = (name == "functional_default").then(sims_antics::v2::legacy_syntax_scope);
         let err = compile_v2_source(name, src, &cfg)
             .expect_err(&format!("case '{name}' must fail to compile"));
         assert!(

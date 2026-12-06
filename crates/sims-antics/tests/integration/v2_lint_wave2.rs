@@ -856,17 +856,6 @@ fn a_user_tree_named_animate_reads_its_arguments() {
     one(&source, "uninitialized_local_read");
 }
 
-#[test]
-fn an_animation_event_read_reads_its_local() {
-    // `e` is the frame word `&mut x` names: a binding only the retired
-    // `play_events(&mut x, |e| ..)` spelling has.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let source = sim_tree(
-        "        let x = 0;\n        Anim::new(1).events(2).play_events(&mut x, |e| {\n            self.level = e;\n        });",
-    );
-    none(&source, "unused_decl");
-}
-
 // --- review round 3 ------------------------------------------------------------------------
 
 #[test]
