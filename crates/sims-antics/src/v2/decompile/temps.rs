@@ -1,6 +1,7 @@
 //! The zero-`temp` polish passes, strict and behavioral.
 
 use super::*;
+use super::idioms::same_standing;
 
 impl Model {
     /// Runs the Phase 1 byte-identical zero-`temp` polish passes (active in both strict and
@@ -570,7 +571,7 @@ impl Model {
             && checks
                 .iter()
                 .all(|(id, old)| match (old, new_checks.get(id)) {
-                    (a, Some(b)) if a == b => true,
+                    (a, Some(b)) if same_standing(a, b, self.behavioral) => true,
                     (TreeCheck::Identical, Some(TreeCheck::Equivalent))
                         if kept.contains_key(id) =>
                     {

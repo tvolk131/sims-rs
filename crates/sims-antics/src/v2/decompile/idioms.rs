@@ -8,10 +8,9 @@ impl Model {
     /// plain local only the next `if` reads is written `if one_in(n)` / `coin_flip()` /
     /// `chance_percent(p)`. The helper draws into a local of its own, so the bytes differ (and
     /// the tree's `locals = N` pin goes, so it can take the slot): a rewrite is kept only as
-    /// [`Self::flip_negations`] keeps a flip (never in a tree reported `Identical`, only in a
-    /// tree whose BHAV code proves `Equivalent` or `Identical` before and after, per-tree
-    /// bisection, every tree's reported verdict unchanged), and only if no lint rule reports
-    /// more.
+    /// [`Self::flip_negations`] keeps a flip (only in a tree whose BHAV code proves
+    /// `Equivalent` or `Identical` before and after, per-tree bisection, every tree's reported
+    /// verdict standing as it did, [`same_standing`]), and only if no lint rule reports more.
     pub(super) fn std_rng_idioms(
         &self,
         text: String,
@@ -33,8 +32,8 @@ impl Model {
     /// In behavioral mode, the final `text` with `if_same_then_else`'s collapses
     /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): `if c { A }
     /// else { A }` with a pure `c` is `A`. The test node goes, so the bytes differ: each is
-    /// kept as [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof, `Identical` trees
-    /// untouched, every reported verdict unchanged, no lint rule reporting more).
+    /// kept as [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof, every reported verdict
+    /// standing as it did, no lint rule reporting more).
     pub(super) fn if_same_collapses(
         &self,
         text: String,
@@ -58,8 +57,7 @@ impl Model {
     /// argument word's slot-parameter uses that only `param[i] = K;` reaches are `to(K)`, and
     /// its writes go when nothing else reads it. The operand mode changes, so the bytes
     /// differ: each word's fold is kept as [`Self::std_rng_idioms`] keeps a rewrite (per-tree
-    /// proof, `Identical` trees untouched, every reported verdict unchanged, no lint rule
-    /// reporting more).
+    /// proof, every reported verdict standing as it did, no lint rule reporting more).
     pub(super) fn const_slot_params(
         &self,
         text: String,
@@ -83,8 +81,7 @@ impl Model {
     /// only counts hand-written bottom-tested loops counts range loops instead. The `for`
     /// counter is declared where its loop is, so its frame word may land elsewhere and the
     /// bytes differ: each is kept as [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof,
-    /// `Identical` trees untouched, every reported verdict unchanged, no lint rule reporting
-    /// more). Those that build the same bytes are also written by [`Self::range_loops`].
+    /// every reported verdict standing as it did, no lint rule reporting more). Those that build the same bytes are also written by [`Self::range_loops`].
     pub(super) fn range_loops_behavioral(
         &self,
         text: String,
@@ -106,8 +103,8 @@ impl Model {
     /// In behavioral mode, the final `text` with `needless_if`'s deletions
     /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): `if c {}` with
     /// a pure `c` and no `else` goes. The test node goes, so the bytes differ: each is kept as
-    /// [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof, `Identical` trees untouched,
-    /// every reported verdict unchanged, no lint rule reporting more).
+    /// [`Self::std_rng_idioms`] keeps a rewrite (per-tree proof, every reported verdict
+    /// standing as it did, no lint rule reporting more).
     pub(super) fn needless_ifs(
         &self,
         text: String,
@@ -209,11 +206,12 @@ impl Model {
         let mut todo: BTreeMap<u16, Vec<Vec<LintFix>>> = BTreeMap::new();
         // Trees proven against the build before the rewrites, not against the original.
         let mut relative_ids: BTreeSet<u16> = BTreeSet::new();
-        // A tree reported `Identical` takes a rewrite only where it stays `Identical` (the
-        // helper's frame word lands where the draw's was).
+        // In strict mode a tree reported `Identical` takes a rewrite only where it stays
+        // `Identical`; behavioral mode compares no bytes, so a proof is a proof
+        // ([`same_standing`]).
         let identical: BTreeSet<u16> = checks
             .iter()
-            .filter(|(_, c)| matches!(c, TreeCheck::Identical))
+            .filter(|(_, c)| !self.behavioral && matches!(c, TreeCheck::Identical))
             .map(|(&id, _)| id)
             .collect();
         for (id, fixes) in by_tree {
@@ -358,9 +356,9 @@ impl Model {
             })
         });
         let verdicts_kept = if relative {
-            no_verdict_regressed(&checks, &new_checks)
+            no_verdict_regressed(&checks, &new_checks, self.behavioral)
         } else {
-            new_checks == checks
+            same_verdicts(&checks, &new_checks, self.behavioral)
         };
         if verdicts_kept && codes_proven {
             (edited, rebuilt, new_checks)
@@ -374,14 +372,15 @@ impl Model {
     /// branches swapped back, so it changes the node's own result: it is taken only where
     /// `verify/live.rs` (with `observe_last_result: true` unchanged) formally proves the tree's
     /// BHAV code equivalent:
-    /// - never in a tree reported `Identical` (which would regress to `Equivalent`), and never
+    /// - (in strict mode) never in a tree reported `Identical`, which would regress to
+    ///   `Equivalent` (behavioral mode compares no bytes: [`same_standing`]), and never
     ///   in a tree whose direct BHAV proof (`check_tree`) is not `Equivalent` or `Identical`
     ///   (trees whose BHAV code IS proven `Equivalent` and only masked by a settled resource /
     ///   object / sound gap remain eligible so long as their post-flip BHAV code still proves
     ///   `Equivalent` and their reported verdict does not change);
     /// - per-tree bisection keeps all provably equivalent flips in a tree even when another
     ///   flip in the same tree is observable;
-    /// - no flip is kept unless every tree's reported verdict is unchanged too.
+    /// - no flip is kept unless every tree's reported verdict stands as it did too.
     ///
     /// In a tree reported `Inconclusive` (since v2.36) a flip is also taken on `lint`'s proof:
     /// `negated_comparison` reports it when lowering finds both successors overwrite the last
@@ -436,11 +435,12 @@ impl Model {
         for f in all_flips {
             by_tree.entry(f.tree).or_default().push(f);
         }
-        // Only trees whose reported verdict is not `Identical` (no `Identical -> Equivalent`
-        // regression) AND whose direct BHAV code proof is already `Equivalent` or `Identical`.
+        // Only trees whose direct BHAV code proof is already `Equivalent` or `Identical`; in
+        // strict mode none reported `Identical` (no `Identical -> Equivalent` regression).
         let mut todo: BTreeMap<u16, Vec<Vec<Flip>>> = BTreeMap::new();
         for (id, flips) in by_tree {
-            if matches!(checks.get(&id), Some(TreeCheck::Identical) | None) {
+            let frozen = !self.behavioral && matches!(checks.get(&id), Some(TreeCheck::Identical));
+            if frozen || !checks.contains_key(&id) {
                 continue;
             }
             let Some(t) = self.tree(id).filter(|t| t.omitted.is_none()) else {
@@ -547,7 +547,8 @@ impl Model {
                         (Some(TreeCheck::Inconclusive(_)), TreeCheck::Inconclusive(_)) => {
                             lint && lint_trees.contains(id) || checks.get(id) == Some(new)
                         }
-                        (old, new) => old == Some(new),
+                        (Some(old), new) => same_standing(old, new, self.behavioral),
+                        (None, _) => false,
                     });
             let codes_proven = kept.keys().all(|&id| {
                 self.tree(id).is_some_and(|t| {
@@ -641,15 +642,39 @@ impl Model {
     }
 }
 
+/// Whether verdict `new` stands as `old` does: the same verdict, or (in behavioral mode, which
+/// compares no bytes) `Identical` and `Equivalent` either way, both a proof that the tree
+/// behaves as the original does.
+pub(super) fn same_standing(old: &TreeCheck, new: &TreeCheck, behavioral: bool) -> bool {
+    old == new
+        || (behavioral
+            && matches!(old, TreeCheck::Identical | TreeCheck::Equivalent)
+            && matches!(new, TreeCheck::Identical | TreeCheck::Equivalent))
+}
+
+/// Whether `after` reports every tree `before` does, each as it stood ([`same_standing`]).
+pub(super) fn same_verdicts(
+    before: &BTreeMap<u16, TreeCheck>,
+    after: &BTreeMap<u16, TreeCheck>,
+    behavioral: bool,
+) -> bool {
+    before.len() == after.len()
+        && before
+            .iter()
+            .all(|(id, b)| after.get(id).is_some_and(|a| same_standing(b, a, behavioral)))
+}
+
 /// Whether `after` reports every tree `before` does, none worse: `Identical` stays
-/// `Identical`, `Equivalent` stays proven, and an `Inconclusive` tree may report another
-/// reason or a proof.
+/// `Identical` (in behavioral mode, proven: [`same_standing`]), `Equivalent` stays proven,
+/// and an `Inconclusive` tree may report another reason or a proof.
 pub(super) fn no_verdict_regressed(
     before: &BTreeMap<u16, TreeCheck>,
     after: &BTreeMap<u16, TreeCheck>,
+    behavioral: bool,
 ) -> bool {
     let rank = |c: &TreeCheck| match c {
-        TreeCheck::Identical => 3,
+        TreeCheck::Identical if !behavioral => 3,
+        TreeCheck::Identical => 2,
         TreeCheck::Equivalent => 2,
         TreeCheck::Inconclusive(_) => 1,
         _ => 0,
