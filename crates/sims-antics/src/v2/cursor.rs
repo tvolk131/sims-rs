@@ -122,6 +122,18 @@ impl CursorParams {
         }
     }
 
+    /// Notes tree `t` again as [`CursorParams::note_members`] notes it, over what the file
+    /// declared before: an incremental build's tree whose signature changed.
+    pub(crate) fn note_tree(&mut self, t: &crate::v2::ast::TreeMemberDecl) {
+        let slot = stack_obj_param(&t.params).map(|i| (i, t.params.len()));
+        self.trees.insert(t.ident.clone(), slot);
+        if t.sim_binding.is_some() {
+            self.sim_trees.insert(t.ident.clone());
+        } else {
+            self.sim_trees.remove(&t.ident);
+        }
+    }
+
     fn note_extern(&mut self, e: &crate::v2::ast::ExternModDecl) {
         for f in &e.fns {
             let slot = stack_obj_param(&f.params).map(|i| (i, f.params.len()));

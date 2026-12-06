@@ -893,21 +893,6 @@ impl D2 {
             "non-exhaustive 'match dialog'",
         ),
         (
-            "functional_guard_rejects_is_autonomous",
-            // The retired `functional { guard(..) }` spelling, compiled in a
-            // `legacy_syntax_scope` below: a v3.0 guard method does not report this.
-            r#"
-object "G1" {
-    guid: 0x7F51_0008;
-    functional prep {
-        guard(&self, sim, is_auto) => !is_auto,
-        run(&mut self, sim) {}
-    }
-}
-"#,
-            "functional guards do not support",
-        ),
-        (
             "typed_functional_missing_return",
             r#"#[derive(Default)]
 struct F1 {}
@@ -929,11 +914,8 @@ impl F1 {
     ];
 
     for (name, src, expected_substr) in cases {
-        let legacy = (*name == "functional_guard_rejects_is_autonomous")
-            .then(sims_antics::v2::legacy_syntax_scope);
         let err = compile_v2_source(&format!("{name}.antics"), src, &cfg)
             .expect_err(&format!("expected compile error for {name}"));
-        drop(legacy);
         assert!(
             err.message.contains(expected_substr),
             "case '{name}': expected error containing {expected_substr:?}, got: {}",

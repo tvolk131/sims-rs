@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Fast byte-level scanner splitting a single template-free `object "..." { ... }` v2 file into
-/// `(preamble, object_header, members)` without lexing or parsing unchanged tree bodies.
+/// Fast byte-level scanner splitting a single-object file into `(preamble, object_header,
+/// members)` without lexing or parsing unchanged tree bodies.
 struct Scanner<'a> {
     src: &'a str,
     bytes: &'a [u8],
@@ -215,81 +215,119 @@ impl<'a> Scanner<'a> {
     }
 }
 
+/// Skips one top-level item at its keyword: up to its terminating `;` or `{ ... }` at depth 0.
+/// `use std::engine::{A, B};` has a braced group followed by `;`, so `use` and `const` items
+/// always end at `;`.
+fn skip_item(sc: &mut Scanner<'_>, kw: &str) -> Option<()> {
+    let ends_at_semi_only = kw == "use" || kw == "const";
+    loop {
+        if !sc.skip_ws_and_comments() {
+            return None;
+        }
+        match sc.peek()? {
+            b';' => {
+                sc.bump();
+                return Some(());
+            }
+            b'{' => {
+                if !sc.skip_balanced(b'{', b'}') {
+                    return None;
+                }
+                if !ends_at_semi_only {
+                    return Some(());
+                }
+            }
+            b'(' => {
+                if !sc.skip_balanced(b'(', b')') {
+                    return None;
+                }
+            }
+            b'[' => {
+                if !sc.skip_balanced(b'[', b']') {
+                    return None;
+                }
+            }
+            b'"' => {
+                if !sc.skip_string() {
+                    return None;
+                }
+            }
+            _ => {
+                sc.bump();
+            }
+        }
+    }
+}
+
+/// Skips the attributes leading a top-level item; `Some(true)` when there were any.
+fn skip_item_attrs(sc: &mut Scanner<'_>) -> Option<bool> {
+    let mut has_attrs = false;
+    while sc.bytes[sc.pos..].starts_with(b"#[") {
+        has_attrs = true;
+        sc.bump();
+        if !sc.skip_balanced(b'[', b']') || !sc.skip_ws_and_comments() {
+            return None;
+        }
+    }
+    Some(has_attrs)
+}
+
+/// Splits a single-object file: `struct Name { .. }`, its `impl Object for Name { .. }` (and
+/// any other trait impl) and, last, its inherent `impl Name { .. }`. The preamble is the text
+/// before the struct; the header runs from the struct to the inherent impl's `{` (so a trial
+/// that edits a field, a catalog const or a lifecycle hook builds in full), and the members are
+/// the inherent impl's.
 pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
     let mut sc = Scanner::new(source);
-    // Walk top-level items until we find `object`.
-    let obj_start = loop {
+    // Walk top-level items until the `struct`.
+    let (obj_start, ty) = loop {
         if !sc.skip_ws_and_comments() {
             return None;
         }
         sc.peek()?;
         let item_start = sc.pos;
-        // Skip leading attributes on top-level items.
-        let mut has_attrs = false;
-        while sc.bytes[sc.pos..].starts_with(b"#[") {
-            has_attrs = true;
-            sc.bump();
-            if !sc.skip_balanced(b'[', b']') {
-                return None;
-            }
-            if !sc.skip_ws_and_comments() {
-                return None;
-            }
-        }
+        skip_item_attrs(&mut sc)?;
         let kw = sc.read_ident()?;
-        if kw == "object" && !has_attrs {
-            break item_start;
-        }
-        // Skip this top-level item up to its terminating `;` or `{ ... }` at depth 0.
-        // Note: `use std::engine::{A, B};` has a braced group followed by `;`, so `use` items
-        // always terminate at `;`, never at `}`.
-        let ends_at_semi_only = kw == "use" || kw == "const";
-        loop {
+        if kw == "struct" {
             if !sc.skip_ws_and_comments() {
                 return None;
             }
-            let b = sc.peek()?;
-            match b {
-                b';' => {
-                    sc.bump();
-                    break;
-                }
-                b'{' => {
-                    if !sc.skip_balanced(b'{', b'}') {
-                        return None;
-                    }
-                    if !ends_at_semi_only {
-                        break;
-                    }
-                }
-                b'(' => {
-                    if !sc.skip_balanced(b'(', b')') {
-                        return None;
-                    }
-                }
-                b'[' => {
-                    if !sc.skip_balanced(b'[', b']') {
-                        return None;
-                    }
-                }
-                b'"' => {
-                    if !sc.skip_string() {
-                        return None;
-                    }
-                }
-                _ => {
-                    sc.bump();
-                }
-            }
+            let ty = sc.read_ident()?;
+            skip_item(&mut sc, kw)?;
+            break (item_start, ty);
         }
+        if kw == "impl" || kw == "trait" {
+            return None;
+        }
+        skip_item(&mut sc, kw)?;
     };
-
-    // Parse object header: `"Name" {` (bail if `from Template` is present).
-    if !sc.skip_ws_and_comments() || sc.peek() != Some(b'"') || !sc.skip_string() {
-        return None;
-    }
-    if !sc.skip_ws_and_comments() || sc.peek() != Some(b'{') {
-        return None;
+    // The trait impls, up to the inherent `impl Name {`.
+    loop {
+        if !sc.skip_ws_and_comments() {
+            return None;
+        }
+        if skip_item_attrs(&mut sc)? {
+            return None;
+        }
+        if sc.read_ident()? != "impl" || !sc.skip_ws_and_comments() {
+            return None;
+        }
+        let first = sc.read_ident()?;
+        if !sc.skip_ws_and_comments() {
+            return None;
+        }
+        if first == ty && sc.peek() == Some(b'{') {
+            break;
+        }
+        if sc.read_ident() != Some("for")
+            || !sc.skip_ws_and_comments()
+            || sc.read_ident() != Some(ty)
+            || !sc.skip_ws_and_comments()
+            || sc.peek() != Some(b'{')
+            || !sc.skip_balanced(b'{', b'}')
+        {
+            return None;
+        }
     }
     let body_open = sc.pos;
     sc.bump(); // consume `{`
@@ -442,7 +480,7 @@ pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
         });
     }
 
-    // Must have no trailing items after the single `object { ... }`.
+    // Must have no trailing items after the inherent impl.
     if !sc.skip_ws_and_comments() || sc.peek().is_some() {
         return None;
     }

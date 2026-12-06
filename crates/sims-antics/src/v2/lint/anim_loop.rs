@@ -28,7 +28,7 @@ fn anim_step_test<'e>(
     if chain
         .modifiers
         .iter()
-        .any(|(m, ..)| matches!(*m, "step" | "play" | "play_events"))
+        .any(|(m, ..)| matches!(*m, "step" | "play"))
     {
         return None;
     }

@@ -1103,7 +1103,7 @@ fn validation_off_still_writes_formatted_source() {
     );
     // Without validation the lift's own v3.0 pass never runs, so its output keeps the
     // lifter's retired spelling.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     assert!(is_v2_formatted(&report.source).expect("parses"));
 }
 

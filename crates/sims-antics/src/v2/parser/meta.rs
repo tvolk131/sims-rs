@@ -61,18 +61,6 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_meta_field(&mut self, key: &str, span: Span) -> Result<MetaField> {
-        if !self.eat(&TokenKind::Colon) && !self.eat(&TokenKind::Assign) {
-            return Err(Error::at(
-                self.span(),
-                format!("expected ':' or '=' after '{key}'"),
-            ));
-        }
-        let kind = self.parse_meta_value(key)?;
-        self.eat_member_terminator();
-        Ok(MetaField { span, kind })
-    }
-
     /// A meta field's value, after its `:` / `=`.
     pub(super) fn parse_meta_value(&mut self, key: &str) -> Result<MetaFieldKind> {
         Ok(match key {
@@ -115,52 +103,6 @@ impl Parser {
             }
             _ => unreachable!("guarded by is_meta_field_name"),
         })
-    }
-
-    pub(super) fn parse_multi_tile_block(
-        &mut self,
-        span: Span,
-        members: &mut Vec<ObjectMember>,
-    ) -> Result<()> {
-        self.expect(&TokenKind::LBrace, "'{'")?;
-        while !self.eat(&TokenKind::RBrace) {
-            let (key, kspan) = self.expect_ident("multi_tile field ('master_id' or 'tiles')")?;
-            if !self.eat(&TokenKind::Colon) && !self.eat(&TokenKind::Assign) {
-                return Err(Error::at(
-                    self.span(),
-                    format!("expected ':' or '=' after '{key}'"),
-                ));
-            }
-            match key.as_str() {
-                "master_id" => {
-                    let id = self.expect_u16("master_id")?;
-                    members.push(ObjectMember::Meta(MetaField {
-                        span: kspan,
-                        kind: MetaFieldKind::MasterId(id),
-                    }));
-                }
-                "tiles" => {
-                    let tiles = self.parse_tiles_array()?;
-                    members.push(ObjectMember::Meta(MetaField {
-                        span: kspan,
-                        kind: MetaFieldKind::Tiles(tiles),
-                    }));
-                }
-                other => {
-                    return Err(Error::at(
-                        kspan,
-                        format!("unknown multi_tile field '{other}'"),
-                    ));
-                }
-            }
-            if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semicolon) {
-                self.expect(&TokenKind::RBrace, "'}'")?;
-                break;
-            }
-        }
-        let _ = span;
-        self.eat(&TokenKind::Semicolon);
-        Ok(())
     }
 
     fn parse_tiles_array(&mut self) -> Result<Vec<TileDecl>> {

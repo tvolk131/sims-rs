@@ -84,10 +84,7 @@ impl Parser {
                 "param" => return Err(Error::at(kw_span, REMOVED_PARAM)),
                 "const" => items.push(V2Item::Const(self.parse_const(kw_span, is_pub)?)),
                 "fn" => items.push(V2Item::Fn(self.parse_fn(kw_span, is_pub, false)?)),
-                "template" if !crate::v2::legacy_syntax_allowed() => {
-                    return Err(Error::at(kw_span, RETIRED_TEMPLATE));
-                }
-                "template" => items.push(V2Item::Template(self.parse_template(kw_span, is_pub)?)),
+                "template" => return Err(Error::at(kw_span, RETIRED_TEMPLATE)),
                 "enum" if attrs.bitflags.is_some() => {
                     items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?));
                 }
@@ -102,22 +99,8 @@ impl Parser {
                     self.parse_struct(kw_span, &attrs, items.len())?;
                 }
                 "trait" => items.push(V2Item::Template(self.parse_trait(kw_span, is_pub)?)),
-                "bitflags" if !crate::v2::legacy_syntax_allowed() => {
-                    return Err(Error::at(kw_span, RETIRED_BITFLAGS));
-                }
-                "bitflags" => items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?)),
-                "object" if !crate::v2::legacy_syntax_allowed() => {
-                    return Err(Error::at(kw_span, RETIRED_OBJECT));
-                }
-                "object" => {
-                    if is_pub {
-                        return Err(Error::at(
-                            span,
-                            "'object' declarations cannot be marked 'pub' (objects are automatically importable by type name)",
-                        ));
-                    }
-                    items.push(V2Item::Object(self.parse_object(kw_span)?));
-                }
+                "bitflags" => return Err(Error::at(kw_span, RETIRED_BITFLAGS)),
+                "object" => return Err(Error::at(kw_span, RETIRED_OBJECT)),
                 "impl" => {
                     if is_pub {
                         return Err(Error::at(span, "an 'impl' block is not 'pub'"));
@@ -129,7 +112,7 @@ impl Parser {
                         kw_span,
                         format!(
                             "unexpected top-level keyword '{other}' in .antics v2 file \
-                             (expected 'use', 'pub', 'const', 'fn', 'struct', 'impl', 'trait', 'enum', 'extern', 'template', 'bitflags', or 'object')"
+                             (expected 'use', 'pub', 'const', 'fn', 'struct', 'impl', 'trait', 'enum' or 'extern')"
                         ),
                     ));
                 }
@@ -671,7 +654,7 @@ impl Parser {
                 V2Type::Sim
             } else {
                 let ty = self.parse_type()?;
-                if ty == V2Type::Sim && !crate::v2::legacy_syntax_allowed() {
+                if ty == V2Type::Sim {
                     return Err(Error::at(ty_span, retired_sim_value(&name)));
                 }
                 ty

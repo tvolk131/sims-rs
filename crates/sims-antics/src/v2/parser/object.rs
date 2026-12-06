@@ -3,339 +3,178 @@
 use super::*;
 
 impl Parser {
-    pub(super) fn parse_object_members(&mut self) -> Result<Vec<ObjectMember>> {
-        self.expect(&TokenKind::LBrace, "'{'")?;
-        let mut members = Vec::new();
-        let mut seen_impl_object = false;
-        while !self.eat(&TokenKind::RBrace) {
-            let attrs = self.parse_item_attrs()?;
-            self.parse_object_member(&attrs, &mut members, &mut seen_impl_object, false)?;
-        }
-        Ok(members)
-    }
-
-    /// One member of an `object` or `template` body (or, with `v3`, of a v3.0 `impl` or
-    /// `trait` block, which takes no `state`, meta field, `impl Object`, `interaction`,
-    /// `functional`, `multi_tile` or `variant` member: those are struct fields, associated
-    /// consts of `impl Object for`, and attributes on methods), after its attributes.
+    /// One member of a v3.0 `impl` or `trait` block other than a method, after its
+    /// attributes: a const, a `#[strings]` const, an enum, a local BCON `mod` or an `extern
+    /// mod`. (A `state` is a field of the object's `struct`; a meta field, `multi_tile` or
+    /// `variant` an associated const of `impl Object for`; an `interaction` or `functional`
+    /// an attribute on a method.)
     pub(super) fn parse_object_member(
         &mut self,
         attrs: &ItemAttrs,
         members: &mut Vec<ObjectMember>,
-        seen_impl_object: &mut bool,
-        v3: bool,
     ) -> Result<()> {
-        {
-            let span = self.span();
-            let pub_span = self.span();
-            let is_pub = self.eat_ident("pub");
-            let (kw, kw_span) = self.expect_ident("object or template member")?;
-            let pinned_id = attrs.id.map(|(_, id)| id);
-            let pinned_guard_id = attrs.guard_id.map(|(_, id)| id);
-            if v3 {
-                let moved = match kw.as_str() {
-                    "state" => Some("a field of the object's 'struct'"),
-                    "impl" => Some("a top-level 'impl Object for Name { .. }' block"),
-                    "interaction" => {
-                        Some("an '#[interaction(\"Label\", ..)]' attribute on a method")
+        let span = self.span();
+        let pub_span = self.span();
+        let is_pub = self.eat_ident("pub");
+        let (kw, kw_span) = self.expect_ident("an 'impl' or 'trait' member")?;
+        let moved = match kw.as_str() {
+            "state" => Some("a field of the object's 'struct'"),
+            "impl" => Some("a top-level 'impl Object for Name { .. }' block"),
+            "interaction" => Some("an '#[interaction(\"Label\", ..)]' attribute on a method"),
+            "functional" => Some("a '#[functional(kind, ..)]' attribute on a method"),
+            "multi_tile" | "variant" => Some(
+                "an associated const of 'impl Object for Name' ('MASTER_ID', 'TILES', 'VARIANTS')",
+            ),
+            meta if is_meta_field_name(meta) => {
+                Some("an associated const of 'impl Object for Name' ('const GUID: u32 = ..;')")
+            }
+            _ => None,
+        };
+        if let Some(instead) = moved {
+            return Err(Error::at(
+                kw_span,
+                format!("'{kw}' is not a member of a v3 'impl' or 'trait' block: write {instead}"),
+            ));
+        }
+        match kw.as_str() {
+            "enum" => attrs.only(&["bitflags"], "an 'enum'")?,
+            "init" | "main" | "load" | "reset" | "cleanup" => {
+                let target_fn = if kw == "main" { "run" } else { kw.as_str() };
+                return Err(Error::at(
+                    kw_span,
+                    format!(
+                        "a lifecycle hook is a method of 'impl Object for Name': 'fn {target_fn}(&mut self) {{ .. }}'"
+                    ),
+                ));
+            }
+            "const" => {
+                if attrs.strings.is_some() {
+                    attrs.only(&["strings", "mac_resource"], "a '#[strings]' const")?;
+                } else if let Some(mspan) = attrs.mac_resource {
+                    return Err(Error::at(
+                        mspan,
+                        "'#[mac_resource]' is only allowed on a '#[strings(..)] const' declaration",
+                    ));
+                } else {
+                    attrs.only(&[], "'const'")?;
+                }
+            }
+            "mod" => {
+                attrs.only(&["bcon"], "a local BCON 'mod'")?;
+                if attrs.bcon_table.is_none() {
+                    return Err(Error::at(
+                        attrs
+                            .bcon_bare
+                            .or(attrs.address.map(|(s, _)| s))
+                            .unwrap_or(kw_span),
+                        "a local BCON 'mod' requires '#[bcon(id = N[, label = \"...\"])]'",
+                    ));
+                }
+            }
+            "extern" => {
+                attrs.only(&["bcon"], "an 'extern mod'")?;
+                if let Some(bt) = &attrs.bcon_table {
+                    return Err(Error::at(
+                        bt.span,
+                        "use bare '#[bcon]' (without arguments) on 'extern mod'",
+                    ));
+                }
+                if let Some((aspan, _)) = attrs.address {
+                    return Err(Error::at(
+                        aspan,
+                        "use bare '#[bcon]' (without arguments) on 'extern mod'",
+                    ));
+                }
+            }
+            "bitflags" => return Err(Error::at(kw_span, RETIRED_BITFLAGS)),
+            "bcon" => return Err(Error::at(kw_span, REMOVED_BCON)),
+            "strings" => return Err(Error::at(kw_span, REMOVED_STRINGS)),
+            "sound" => return Err(Error::at(kw_span, REMOVED_SOUND)),
+            "slot" => return Err(Error::at(kw_span, REMOVED_SLOT)),
+            "param" => return Err(Error::at(kw_span, REMOVED_PARAM)),
+            "tree" => {
+                return Err(Error::at(
+                    kw_span,
+                    "the 'tree' keyword was removed: a standalone BHAV is '#[bhav] fn name(..) { .. }' \
+                     (label, id and header go in the attribute: '#[bhav(id = N, label = \"Name\")]')",
+                ));
+            }
+            _ => attrs.only(&[], &format!("'{kw}'"))?,
+        }
+
+        if is_pub {
+            let allowed_pub = (kw == "mod" && attrs.bcon_table.is_some())
+                || (kw == "extern" && attrs.bcon_bare.is_some())
+                || (kw == "const" && attrs.strings.is_some());
+            if !allowed_pub {
+                return Err(Error::at(
+                    pub_span,
+                    "only 'fn', '#[bcon(..)] mod', '#[bcon] extern mod', or '#[strings(..)] const' inside an 'impl' or 'trait' block can follow 'pub'",
+                ));
+            }
+        }
+
+        match kw.as_str() {
+            "const" if let Some(sattr) = &attrs.strings => {
+                members.push(ObjectMember::Strings(self.parse_strings_decl(
+                    kw_span,
+                    sattr,
+                    attrs.mac_resource,
+                )?));
+            }
+            "const" => {
+                members.push(self.parse_object_const_member(kw_span)?);
+            }
+            "enum" if attrs.bitflags.is_some() => {
+                members.push(ObjectMember::Bitflags(self.parse_bitflags(kw_span, false)?));
+            }
+            "enum" => {
+                members.push(ObjectMember::Enum(self.parse_enum(kw_span, false)?));
+            }
+            "mod" => {
+                let battr = attrs.bcon_table.as_ref().expect("checked above");
+                members.push(ObjectMember::Bcon(self.parse_bcon_table(kw_span, battr)?));
+            }
+            "extern" => {
+                let library = self.parse_extern_library()?;
+                let (what, wspan) = self.expect_ident("'mod' after 'extern'")?;
+                match what.as_str() {
+                    "mod" if attrs.bcon_bare.is_some() => {
+                        if library.is_some() {
+                            return Err(Error::at(wspan, EXTERN_LIBRARY_ON_BCON));
+                        }
+                        members.push(ObjectMember::ExternBcon(
+                            self.parse_extern_bcon(kw_span, is_pub)?,
+                        ));
                     }
-                    "functional" => Some("a '#[functional(kind, ..)]' attribute on a method"),
-                    "multi_tile" | "variant" => Some(
-                        "an associated const of 'impl Object for Name' ('MASTER_ID', 'TILES', 'VARIANTS')",
-                    ),
-                    meta if is_meta_field_name(meta) => Some(
-                        "an associated const of 'impl Object for Name' ('const GUID: u32 = ..;')",
-                    ),
-                    _ => None,
-                };
-                if let Some(instead) = moved {
+                    "mod" => members.push(ObjectMember::ExternMod(
+                        self.parse_extern_mod(kw_span, false, library)?,
+                    )),
+                    "bcon" => return Err(Error::at(wspan, REMOVED_EXTERN_BCON)),
+                    other => {
+                        return Err(Error::at(
+                            wspan,
+                            format!("expected 'mod' after 'extern', found '{other}'"),
+                        ));
+                    }
+                }
+            }
+            other => {
+                if matches!(self.peek().kind, TokenKind::Colon | TokenKind::Assign) {
                     return Err(Error::at(
                         kw_span,
                         format!(
-                            "'{kw}' is not a member of a v3 'impl' or 'trait' block: write {instead}"
+                            "bare template parameter binding '{other}: ...' was removed: override template constants with 'const {other} = ...;' (or 'const {other}: i16 = ...;' / 'const {other}: bool = ...;')"
                         ),
                     ));
                 }
-            }
-            match kw.as_str() {
-                "enum" => attrs.only(&["bitflags"], "an 'enum'")?,
-                "init" | "main" | "load" | "reset" | "cleanup" => {
-                    let target_fn = if kw == "main" { "run" } else { kw.as_str() };
-                    return Err(Error::at(
-                        kw_span,
-                        format!(
-                            "standalone '{kw} {{ ... }}' was removed: move it into 'impl Object {{ fn {target_fn}(&mut self) {{ ... }} }}'"
-                        ),
-                    ));
-                }
-                "impl" => {
-                    if let Some((_, aspan)) = attrs.present.first() {
-                        return Err(Error::at(
-                            *aspan,
-                            "attributes go on each 'fn' inside 'impl Object { ... }', not on 'impl Object' itself",
-                        ));
-                    }
-                }
-                "functional" | "interaction" => {
-                    attrs.only(&["id", "guard_id"], &format!("'{kw}'"))?;
-                }
-                "fn" => {
-                    if attrs.bhav.is_some() {
-                        attrs.only(
-                            &[
-                                "bhav",
-                                "id",
-                                "frame",
-                                "context",
-                                "ret",
-                                "interaction",
-                                "functional",
-                                "callback",
-                            ],
-                            "a '#[bhav] fn'",
-                        )?;
-                    } else {
-                        if let Some((name, aspan)) = attrs
-                            .present
-                            .iter()
-                            .find(|(n, _)| matches!(n.as_str(), "id" | "frame" | "context" | "ret"))
-                        {
-                            return Err(Error::at(
-                                *aspan,
-                                format!(
-                                    "'#[{name}]' describes a BHAV chunk: mark the fn '#[bhav]' (a plain 'fn' is an inline helper)"
-                                ),
-                            ));
-                        }
-                        attrs.only(&["inline"], "an inline 'fn'")?;
-                    }
-                }
-                "state" => attrs.only(&["slot"], "a 'state' field")?,
-                "const" => {
-                    if attrs.strings.is_some() {
-                        attrs.only(&["strings", "mac_resource"], "a '#[strings]' const")?;
-                    } else if let Some(mspan) = attrs.mac_resource {
-                        return Err(Error::at(
-                            mspan,
-                            "'#[mac_resource]' is only allowed on a '#[strings(..)] const' declaration",
-                        ));
-                    } else {
-                        attrs.only(&[], "'const'")?;
-                    }
-                }
-                "mod" => {
-                    attrs.only(&["bcon"], "a local BCON 'mod'")?;
-                    if attrs.bcon_table.is_none() {
-                        return Err(Error::at(
-                            attrs
-                                .bcon_bare
-                                .or(attrs.address.map(|(s, _)| s))
-                                .unwrap_or(kw_span),
-                            "a local BCON 'mod' requires '#[bcon(id = N[, label = \"...\"])]'",
-                        ));
-                    }
-                }
-                "extern" => {
-                    attrs.only(&["bcon"], "an 'extern mod'")?;
-                    if let Some(bt) = &attrs.bcon_table {
-                        return Err(Error::at(
-                            bt.span,
-                            "use bare '#[bcon]' (without arguments) on 'extern mod'",
-                        ));
-                    }
-                    if let Some((aspan, _)) = attrs.address {
-                        return Err(Error::at(
-                            aspan,
-                            "use bare '#[bcon]' (without arguments) on 'extern mod'",
-                        ));
-                    }
-                }
-                "bcon" => return Err(Error::at(kw_span, REMOVED_BCON)),
-                "strings" => return Err(Error::at(kw_span, REMOVED_STRINGS)),
-                "sound" => return Err(Error::at(kw_span, REMOVED_SOUND)),
-                "slot" => return Err(Error::at(kw_span, REMOVED_SLOT)),
-                "param" => return Err(Error::at(kw_span, REMOVED_PARAM)),
-                "tree" => {
-                    return Err(Error::at(
-                        kw_span,
-                        "the 'tree' keyword was removed: a standalone BHAV is '#[bhav] fn name(..) { .. }' \
-                         (label, id and header go in the attribute: '#[bhav(id = N, label = \"Name\")]')",
-                    ));
-                }
-                _ => attrs.only(&[], &format!("'{kw}'"))?,
-            }
-
-            if is_pub {
-                let allowed_pub = matches!(kw.as_str(), "fn" if attrs.bhav.is_none())
-                    || (kw == "mod" && attrs.bcon_table.is_some())
-                    || (kw == "extern" && attrs.bcon_bare.is_some())
-                    || (kw == "const" && attrs.strings.is_some());
-                if !allowed_pub {
-                    return Err(Error::at(
-                        pub_span,
-                        "only 'fn', '#[bcon(..)] mod', '#[bcon] extern mod', or '#[strings(..)] const' inside objects/templates can follow 'pub'",
-                    ));
-                }
-            }
-
-            match kw.as_str() {
-                "const" if let Some(sattr) = &attrs.strings => {
-                    members.push(ObjectMember::Strings(self.parse_strings_decl(
-                        kw_span,
-                        sattr,
-                        attrs.mac_resource,
-                    )?));
-                }
-                "const" => {
-                    members.push(self.parse_object_const_member(kw_span)?);
-                }
-                "state" => {
-                    if self.peek().kind == TokenKind::LBrace {
-                        return Err(Error::at(
-                            kw_span,
-                            "nested 'state { ... }' blocks are not allowed in .antics v2; \
-                             declare flat top-level 'state name: bool = false;' items instead",
-                        ));
-                    }
-                    members.push(ObjectMember::State(
-                        self.parse_state_decl(kw_span, attrs.slot)?,
-                    ));
-                }
-                "enum" if attrs.bitflags.is_some() => {
-                    members.push(ObjectMember::Bitflags(self.parse_bitflags(kw_span, false)?));
-                }
-                "enum" => {
-                    members.push(ObjectMember::Enum(self.parse_enum(kw_span, false)?));
-                }
-                "bitflags" => {
-                    members.push(ObjectMember::Bitflags(self.parse_bitflags(kw_span, false)?));
-                }
-                "impl" => {
-                    if *seen_impl_object {
-                        return Err(Error::at(
-                            kw_span,
-                            "duplicate 'impl Object' block: place all lifecycle hooks ('init', 'run', 'load', 'reset', 'cleanup') inside a single 'impl Object { ... }' block",
-                        ));
-                    }
-                    *seen_impl_object = true;
-                    members.push(ObjectMember::ImplObject(
-                        self.parse_impl_object_block(kw_span)?,
-                    ));
-                }
-                "functional" => {
-                    members.push(ObjectMember::Functional(self.parse_functional_decl(
-                        kw_span,
-                        pinned_id,
-                        pinned_guard_id,
-                    )?));
-                }
-                "interaction" => {
-                    members.push(ObjectMember::Interaction(self.parse_interaction_decl(
-                        kw_span,
-                        pinned_id,
-                        pinned_guard_id,
-                    )?));
-                }
-                "fn" if attrs.bhav.is_some() => {
-                    // Taken before the body, whose own attributes would replace them.
-                    let (entries, callbacks) = self.take_table_entries()?;
-                    let mut tree = self.parse_bhav_fn(kw_span, attrs)?;
-                    if let Some(span) = attrs.inherit {
-                        if tree.sim_binding.is_some() {
-                            return Err(Error::at(
-                                span,
-                                "'context = inherit' cannot declare a Sim parameter",
-                            ));
-                        }
-                        tree.inherit_context = true;
-                    }
-                    tree.interactions = entries;
-                    tree.callbacks = callbacks;
-                    members.push(ObjectMember::Tree(tree));
-                }
-                "fn" => {
-                    members.push(ObjectMember::Fn(self.parse_fn(kw_span, is_pub, true)?));
-                }
-                "mod" => {
-                    let battr = attrs.bcon_table.as_ref().expect("checked above");
-                    members.push(ObjectMember::Bcon(self.parse_bcon_table(kw_span, battr)?));
-                }
-                "extern" => {
-                    let library = self.parse_extern_library()?;
-                    let (what, wspan) = self.expect_ident("'mod' after 'extern'")?;
-                    match what.as_str() {
-                        "mod" if attrs.bcon_bare.is_some() => {
-                            if library.is_some() {
-                                return Err(Error::at(wspan, EXTERN_LIBRARY_ON_BCON));
-                            }
-                            members.push(ObjectMember::ExternBcon(
-                                self.parse_extern_bcon(kw_span, is_pub)?,
-                            ));
-                        }
-                        "mod" => members.push(ObjectMember::ExternMod(
-                            self.parse_extern_mod(kw_span, false, library)?,
-                        )),
-                        "bcon" => return Err(Error::at(wspan, REMOVED_EXTERN_BCON)),
-                        other => {
-                            return Err(Error::at(
-                                wspan,
-                                format!("expected 'mod' after 'extern', found '{other}'"),
-                            ));
-                        }
-                    }
-                }
-                "multi_tile" => {
-                    self.parse_multi_tile_block(kw_span, members)?;
-                }
-                "variant" if matches!(self.peek().kind, TokenKind::Str(_)) => {
-                    members.push(ObjectMember::Variant(self.parse_variant_decl(kw_span)?));
-                }
-                meta_key if is_meta_field_name(meta_key) => {
-                    members.push(ObjectMember::Meta(
-                        self.parse_meta_field(meta_key, kw_span)?,
-                    ));
-                }
-                other => {
-                    if matches!(self.peek().kind, TokenKind::Colon | TokenKind::Assign) {
-                        return Err(Error::at(
-                            kw_span,
-                            format!(
-                                "bare template parameter binding '{other}: ...' was removed: override template constants with 'const {other} = ...;' (or 'const {other}: i16 = ...;' / 'const {other}: bool = ...;')"
-                            ),
-                        ));
-                    }
-                    return Err(Error::at(
-                        span,
-                        format!("unexpected member '{other}' in object or template body"),
-                    ));
-                }
+                return Err(Error::at(
+                    span,
+                    format!("unexpected member '{other}' in an 'impl' or 'trait' block"),
+                ));
             }
         }
         Ok(())
-    }
-
-    /// Parses the built-in `impl Object { fn init(&mut self) { ... } fn run(&mut self) { ... } ... }` block.
-    fn parse_impl_object_block(&mut self, impl_span: Span) -> Result<ImplObjectDecl> {
-        let (target, tspan) = self.expect_ident("'Object' after 'impl'")?;
-        if target != "Object" {
-            return Err(Error::at(
-                tspan,
-                format!(
-                    "only the built-in 'impl Object {{ ... }}' lifecycle block is supported in .antics v2, found 'impl {target}'"
-                ),
-            ));
-        }
-        self.expect(&TokenKind::LBrace, "'{' after 'impl Object'")?;
-        let mut hooks = Vec::new();
-        let mut seen_kinds = BTreeSet::new();
-        while !self.eat(&TokenKind::RBrace) {
-            let attrs = self.parse_item_attrs()?;
-            hooks.push(self.parse_lifecycle_hook(&attrs, &mut seen_kinds)?);
-        }
-        Ok(ImplObjectDecl {
-            span: impl_span,
-            hooks,
-        })
     }
 
     /// One lifecycle hook `fn init|run|load|reset|cleanup(&mut self[, contexts]) [-> bool] {..}`
@@ -490,24 +329,6 @@ impl Parser {
         }
     }
 
-    /// `variant "Name" { guid: ..., price: ..., init: name, main: name, description: "..." }`
-    fn parse_variant_decl(&mut self, span: Span) -> Result<VariantDecl> {
-        let (name, _) = self.expect_string("variant catalog name")?;
-        self.expect(&TokenKind::LBrace, "'{'")?;
-        let mut decl = VariantDecl {
-            span,
-            name,
-            guid: None,
-            price: None,
-            description: None,
-            init: None,
-            main: None,
-        };
-        self.parse_variant_fields(&mut decl, false)?;
-        self.eat_member_terminator();
-        Ok(decl)
-    }
-
     /// A variant's fields up to its closing `}`; with `named`, the first is `name: ".."`
     /// (`Variant { name: "..", guid: .., .. }` in `VARIANTS`).
     pub(super) fn parse_variant_fields(
@@ -573,10 +394,6 @@ impl Parser {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn eat_member_terminator(&mut self) {
-        let _ = self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma);
     }
 
     /// Parses an object/template `const` member (excluding `#[strings(...)] const`, which is

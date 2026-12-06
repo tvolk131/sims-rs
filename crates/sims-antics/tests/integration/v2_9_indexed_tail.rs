@@ -183,14 +183,6 @@ mod refusals {
                 "only an indexed tree ('kind = 4') takes it",
             );
         }
-        // An inline helper has no header to take it. v3.0's parser refuses the attribute on an
-        // inline method with its generic "takes only '#[inline]'" message; this hint is the
-        // retired object form's, so it is checked in that form, in the legacy scope.
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
-        expect_err(
-            "object \"V2.9 Indexed\" {\n    guid: 0x7F40_0912;\n    state n: i16;\n    state m: i16;\n    #[frame(kind = 4, no_trailing_return)] fn f(&mut self) { self.n = 1; }\n    #[bhav(id = 4201)] fn g(&mut self) { self.f(); }\n}\n",
-            "'#[frame]' describes a BHAV chunk",
-        );
     }
 
     #[test]

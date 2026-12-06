@@ -46,9 +46,6 @@ enum LintMode {
     /// cursor reads written with a handle, before [`Self::Quarantine`]. The only mode that
     /// proposes the rule.
     CursorHandles,
-    /// Only `v3_items`: each file's v2 items written in their v3.0 form, one whole-file fix
-    /// (`lint --fix --v3`, the lift's last pass). The only mode that proposes the rule.
-    V3Items,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -179,8 +176,7 @@ pub(crate) fn lint_v2_positional_params(
 
 /// `explicit_contexts`' byte-checked proposals for one file: the lift's last rewrite, which
 /// declares each tree's and hook's capability contexts (v3 Stage 1) and passes them at its
-/// calls. No other entry point proposes the rule, so `lint` does not report it before the v3
-/// cutover.
+/// calls. No other entry point proposes the rule: the forms it rewrites are lift-internal.
 pub fn lint_v2_explicit_contexts(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
     lint_v2_sources_inner(
         &[LintInput {
@@ -219,82 +215,6 @@ pub fn lint_v2_cursor_handles(source: &str, filename: &str) -> Result<Vec<LintDi
         }],
         LintMode::CursorHandles,
     )
-}
-
-/// `v3_items`' proposal for one file: its v2 items in their v3.0 form, as one whole-file fix
-/// (byte-checked where it is applied).
-pub fn lint_v2_v3_items(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::V3Items,
-    )
-}
-
-/// [`lint_v2_v3_items`] for several files (`lint --fix --v3`).
-pub(crate) fn lint_v2_v3_item_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(inputs, LintMode::V3Items)
-}
-
-/// The `v3_items` finding of each file with v2 items its v3.0 form can replace.
-fn v3_item_diagnostics(inputs: &[LintInput]) -> Vec<LintDiagnostic> {
-    let mut out = Vec::new();
-    for input in inputs {
-        let migrated = match crate::v2::migrate::migrate_v3_file(&input.source) {
-            Ok(Some(migrated)) => migrated,
-            Ok(None) => continue,
-            Err(why) => {
-                // A v2 item the migration cannot write: say why, with no fix.
-                if let Some((line, column)) = crate::v2::migrate::first_v2_item(&input.source) {
-                    out.push(LintDiagnostic {
-                        rule: V3_ITEMS,
-                        severity: Severity::Warning,
-                        file: input.name.clone(),
-                        line,
-                        column,
-                        message: format!(
-                            "v2 items: the file is not written in its v3.0 form: {}",
-                            why.message
-                        ),
-                        help: None,
-                        suggestion: None,
-                        note: None,
-                        fix: None,
-                    });
-                }
-                continue;
-            }
-        };
-        let (line, column) = crate::v2::migrate::first_v2_item(&input.source).unwrap_or((1, 1));
-        out.push(LintDiagnostic {
-            rule: V3_ITEMS,
-            severity: Severity::Warning,
-            file: input.name.clone(),
-            line,
-            column,
-            message: "v2 items: the file can be written in its v3.0 form".to_owned(),
-            help: Some(
-                "objects as `struct` + `impl Object for`, templates as `trait`, `#[bitflags] enum`, `#[interaction]` / `#[functional]` methods and SCREAMING_SNAKE consts (`lint --fix --v3`)"
-                    .to_owned(),
-            ),
-            suggestion: None,
-            note: None,
-            fix: Some(LintFix {
-                edits: vec![TextEdit {
-                    start: 0,
-                    end: input.source.len(),
-                    replacement: migrated,
-                }],
-                imports: Vec::new(),
-                applicability: Applicability::MachineApplicable,
-            }),
-        });
-    }
-    out
 }
 
 /// [`lint_v2_cursor_handles`] for files that may share a pack (`lint --fix --cursor-handles`).
@@ -487,9 +407,6 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
 }
 
 fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<LintDiagnostic>> {
-    if mode == LintMode::V3Items {
-        return Ok(v3_item_diagnostics(inputs));
-    }
     let mut parsed = Vec::with_capacity(inputs.len());
     for input in inputs {
         let (ast, expr_syntax) = crate::v2::parser::parse_v2_with_expr_syntax(&input.source)
@@ -517,7 +434,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             return Ok(Vec::new());
         }
         let directives = Directives::scan(&input.source, tokens);
-        let mut inc_base: Option<crate::v2::lower::IncrementalV2Base> = None;
+        let mut inc_base: Option<std::rc::Rc<crate::v2::lower::IncrementalV2Base>> = None;
         let fast_single = input.pack_dir.is_none()
             && !matches!(
                 mode,
@@ -788,13 +705,14 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         }
         if let Some(original) = compiled.as_deref() {
             match mode {
-                LintMode::AstOnly | LintMode::BehavioralIdioms | LintMode::V3Items => {}
+                LintMode::AstOnly | LintMode::BehavioralIdioms => {}
                 LintMode::EngineFieldsOnly => {
                     let pending: Vec<Pending> = pending
                         .into_iter()
                         .filter(|p| p.diag.rule == UNTYPED_ENGINE_FIELD)
                         .collect();
-                    let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
+                    let (stand, _) =
+                        verified(input, original, pending, &diags, inc_base.as_deref());
                     if crate::v2::trial_exhausted() {
                         return Ok(Vec::new());
                     }
@@ -840,7 +758,8 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         .into_iter()
                         .filter(|p| only.contains(&p.diag.rule))
                         .collect();
-                    let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
+                    let (stand, _) =
+                        verified(input, original, pending, &diags, inc_base.as_deref());
                     if crate::v2::trial_exhausted() {
                         return Ok(Vec::new());
                     }
@@ -853,7 +772,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         .collect();
                     // Only the findings a build proved: the others are not reported.
                     diags.clear();
-                    layout_pins(input, original, &trials, &mut diags, inc_base.as_ref());
+                    layout_pins(input, original, &trials, &mut diags, inc_base.as_deref());
                     if crate::v2::trial_exhausted() {
                         return Ok(Vec::new());
                     }
@@ -871,7 +790,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         .into_iter()
                         .filter(|t| !directives.allows(UNUSED_LABEL, t.at.line))
                         .collect();
-                    unwrap_proofs(input, original, &shown, &mut diags, inc_base.as_ref());
+                    unwrap_proofs(input, original, &shown, &mut diags, inc_base.as_deref());
                     if crate::v2::trial_exhausted() {
                         return Ok(Vec::new());
                     }
@@ -880,13 +799,13 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         original,
                         &layout_trials,
                         &mut diags,
-                        inc_base.as_ref(),
+                        inc_base.as_deref(),
                     );
                     if crate::v2::trial_exhausted() {
                         return Ok(Vec::new());
                     }
                     let (stand, later) =
-                        verified(input, original, pending, &diags, inc_base.as_ref());
+                        verified(input, original, pending, &diags, inc_base.as_deref());
                     if crate::v2::trial_exhausted() {
                         return Ok(Vec::new());
                     }

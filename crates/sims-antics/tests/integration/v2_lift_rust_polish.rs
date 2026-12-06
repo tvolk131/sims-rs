@@ -156,9 +156,10 @@ impl FablePolishNames {
                 "fn open_4302(&self) {",
                 "fn open_4303(&self) {",
                 "        self.open_4302();",
-                // A builtin's name, and a name the file already uses (the sound), keep theirs.
+                // A builtin's name keeps its ID; the sound's const is SCREAMING_CASE, so the
+                // tree takes the plain name.
                 "fn sleep_4304(&self) {",
-                "fn fable_chime_4305(&self) {",
+                "fn fable_chime(&self) {",
                 "stack_obj.play_sound(FABLE_CHIME);",
             ],
         );

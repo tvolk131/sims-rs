@@ -394,7 +394,7 @@ fn untyped_receivers_and_other_operands_have_no_flag_method() {
     let source = obj_with(
         "",
         "    mine: Mine,\n",
-        "    bitflags Mine {\n        A = 1,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mine.set_bit(Mine::A);\n    }",
+        "    #[bitflags]\n    enum Mine {\n        A = 1,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mine.set_bit(Mine::A);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // An operand of another type than the word's.
@@ -456,7 +456,7 @@ fn an_object_type_that_shadows_the_imported_one_has_no_flag_method() {
     // The object's own `ObjectFlags` hides the imported `std` type inside it.
     let source = obj(
         OBJECT_FLAGS,
-        "    bitflags ObjectFlags {\n        Custom = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.flags.set_bit(ObjectFlags::Custom);\n    }",
+        "    #[bitflags]\n    enum ObjectFlags {\n        Custom = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.flags.set_bit(ObjectFlags::Custom);\n    }",
     );
     none(&source, "prefer_method_syntax");
 }

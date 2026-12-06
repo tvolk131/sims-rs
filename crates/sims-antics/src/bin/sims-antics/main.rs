@@ -24,7 +24,6 @@
 //! - `sims-antics build <pack_dir> --out <dir>`
 //! - `sims-antics fmt [--check] [--stdout] <path...>` (canonical `.antics` v2 layout)
 //! - `sims-antics lint [--deny-warnings] [--allow-raw-registers] [--json] <path...>` (`.antics` lints; raw registers outside `unsafe { }` are errors)
-//! - `sims-antics migrate [--dry-run] <pack-dir|file.antics...>` (rewrites the forms `.antics` v3.0 retired, kept only where the build is byte-identical)
 //! - `sims-antics lift --v2 <file.iff|archive.far> [--entry <name.iff>] [--install <dir>] [--behavioral]` (decompile to `.antics` v2;
 //!   `--behavioral` checks trees without node numbers and frame storage, like `verify-equiv --behavioral`)
 //! - `sims-antics lift --v2 --batch <manifest.tsv|-> [--out-dir <dir>] [--jobs <N>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]`
@@ -93,7 +92,7 @@ use batch::{
     override_spec_path, parse_batch_manifest, record_protected_input, resolve_batch_output_target,
 };
 use batch_command::cmd_lift_v2_batch;
-use commands::{cmd_expand, cmd_fmt, cmd_lint, cmd_migrate, cmd_test};
+use commands::{cmd_expand, cmd_fmt, cmd_lint, cmd_test};
 use dispatch::run;
 use files::{
     duplicates_note, ensure_real_dir, parse_path_and_optional_pack, read_regular_text_file,

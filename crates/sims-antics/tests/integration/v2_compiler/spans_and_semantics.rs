@@ -28,26 +28,6 @@ impl Object for BadColor {
     assert!(err.span.is_some(), "expected span on error: {err}");
     assert!(err.message.contains("invalid hex color"), "{err}");
 
-    // 1b. Nested `state { ... }` block rejected explicitly (a member of the retired `object`
-    // spelling, built in a `legacy_syntax_scope`).
-    let legacy = sims_antics::v2::legacy_syntax_scope();
-    let err = compile_v2_source(
-        "nested_state.antics",
-        r#"
-object "Nested State" {
-    guid: 0x7F10_0002;
-    state {
-        occupied: bool = false;
-    }
-}
-"#,
-        &empty_cfg,
-    )
-    .expect_err("state { ... } wrapper must be rejected");
-    assert!(err.span.is_some(), "{err}");
-    assert!(err.message.contains("flat top-level"), "{err}");
-    drop(legacy);
-
     // 1c. Missing required template parameter
     let err = compile_v2_source(
         "missing_param.antics",
@@ -104,25 +84,6 @@ impl BedBase for BadParamCot {
             .contains("unknown template constant 'BOGUS_PARAM'"),
         "{err}"
     );
-
-    // 1e. Duplicate state declaration (the retired `state` member names this diagnostic; a
-    // v3.0 struct reports "duplicate field").
-    let legacy = sims_antics::v2::legacy_syntax_scope();
-    let err = compile_v2_source(
-        "dup_state.antics",
-        r#"
-object "Dup State" {
-    guid: 0x7F10_0005;
-    state occupied: bool = false;
-    state occupied: bool = false;
-}
-"#,
-        &empty_cfg,
-    )
-    .expect_err("duplicate state must fail");
-    assert!(err.span.is_some(), "{err}");
-    assert!(err.message.contains("duplicate state"), "{err}");
-    drop(legacy);
 
     // 1f. Context safety: `sim` referenced in `init`
     let err = compile_v2_source(

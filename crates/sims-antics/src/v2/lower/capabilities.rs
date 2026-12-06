@@ -233,7 +233,7 @@ fn callee_needs(sig: &CallableSig, computed: Option<&Needs>) -> Needs {
                 // `sim: Sim` and `context = inherit` are unchecked: what the body needs.
                 (None, SimAccess::Value, _) => None,
             }
-        } else if sig.ctx.explicit_ambient() || !crate::v2::legacy_syntax_allowed() {
+        } else if sig.ctx.explicit_ambient() || !crate::v2::lift_syntax_allowed() {
             // v3.0 checks every signature's contexts: one that declares none reaches none.
             Some(sig.ctx.get(cap).map(|c| c.mutable))
         } else {
@@ -1219,7 +1219,7 @@ fn verify(u: &Unit<'_>, n: &Needs) -> Result<()> {
     }
     // v3.0 checks every unit's contexts; only the lift's own passes (the v2 forms they write)
     // keep the unchecked ambient access of a signature that declares none.
-    if !u.ctx.explicit_ambient() && crate::v2::legacy_syntax_allowed() {
+    if !u.ctx.explicit_ambient() && crate::v2::lift_syntax_allowed() {
         return Ok(());
     }
     for cap in [

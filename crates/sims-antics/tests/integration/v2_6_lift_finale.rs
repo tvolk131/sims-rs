@@ -295,7 +295,7 @@ fn an_unchecked_lift_keeps_no_guid_constant_for_a_raw_step() {
     assert!(!report.source.contains("const GUID_"), "{}", report.source);
     // Without validation the lift's own v3.0 pass never runs, so its output keeps the
     // lifter's retired spelling.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
     assert!(
         lints.iter().all(|d| d.rule != "unused_decl"),

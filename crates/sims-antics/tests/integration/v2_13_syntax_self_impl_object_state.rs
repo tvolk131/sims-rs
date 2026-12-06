@@ -9,7 +9,7 @@
 
 use crate::v2_helpers::compile_named;
 use crate::v2_helpers::expect_err_named;
-use sims_antics::v2::legacy_syntax_scope;
+use sims_antics::v2::lift_syntax_scope;
 use sims_antics::v2::lint::lint_v2_source;
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
@@ -219,35 +219,28 @@ fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
             "struct RemovedLifecycle {{\n    n: i16,\n}}\n\nimpl Default for RemovedLifecycle {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n        }}\n    }}\n}}\n\nimpl Object for RemovedLifecycle {{\n    const NAME: &str = \"Removed Lifecycle\";\n    const GUID: u32 = 0x7F95_0002;\n{hooks}\n}}\n\nimpl RemovedLifecycle {{\n{members}\n}}\n"
         )
     };
-    // The retired `object` spelling, whose nested `impl Object { .. }` member the v2-only
-    // diagnostics below name (built in a `legacy_syntax_scope`).
-    let legacy = |members: &str| {
-        format!(
-            "object \"Removed Lifecycle\" {{\n    guid: 0x7F95_0002;\n    state n: i16 = 0;\n{members}\n}}\n"
-        )
-    };
 
     // Standalone lifecycle blocks are removed.
     for (kw, want) in [
         (
             "init",
-            "standalone 'init { ... }' was removed: move it into 'impl Object { fn init(&mut self) { ... } }'",
+            "a lifecycle hook is a method of 'impl Object for Name': 'fn init(&mut self) { .. }'",
         ),
         (
             "main",
-            "standalone 'main { ... }' was removed: move it into 'impl Object { fn run(&mut self) { ... } }'",
+            "a lifecycle hook is a method of 'impl Object for Name': 'fn run(&mut self) { .. }'",
         ),
         (
             "load",
-            "standalone 'load { ... }' was removed: move it into 'impl Object { fn load(&mut self) { ... } }'",
+            "a lifecycle hook is a method of 'impl Object for Name': 'fn load(&mut self) { .. }'",
         ),
         (
             "reset",
-            "standalone 'reset { ... }' was removed: move it into 'impl Object { fn reset(&mut self) { ... } }'",
+            "a lifecycle hook is a method of 'impl Object for Name': 'fn reset(&mut self) { .. }'",
         ),
         (
             "cleanup",
-            "standalone 'cleanup { ... }' was removed: move it into 'impl Object { fn cleanup(&mut self) { ... } }'",
+            "a lifecycle hook is a method of 'impl Object for Name': 'fn cleanup(&mut self) { .. }'",
         ),
     ] {
         expect_err_named(kw, &wrap(&format!("    {kw} {{ self.n = 1; }}")), want);
@@ -260,17 +253,7 @@ fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
         "'fn main' inside 'impl Object' was renamed to 'fn run'",
     );
 
-    // Duplicate `impl Object`, duplicate hook, unknown hook, wrong trait name, attrs on `impl Object`.
-    {
-        let _legacy = legacy_syntax_scope();
-        expect_err_named(
-            "dup_impl_object",
-            &legacy(
-                "    impl Object { fn init(&mut self) {} }\n    impl Object { fn run(&mut self) {} }",
-            ),
-            "duplicate 'impl Object'",
-        );
-    }
+    // Duplicate hook, unknown hook.
     expect_err_named(
         "dup_hook",
         &hooked("    fn init(&mut self) {} fn init(&mut self) {}", ""),
@@ -281,19 +264,6 @@ fn removed_lifecycle_syntax_produces_crisp_diagnostics() {
         &hooked("    fn tick(&mut self) {}", ""),
         "unknown lifecycle hook 'tick'",
     );
-    {
-        let _legacy = legacy_syntax_scope();
-        expect_err_named(
-            "wrong_impl_target",
-            &legacy("    impl Widget { fn init(&mut self) {} }"),
-            "only the built-in 'impl Object { ... }' lifecycle block is supported",
-        );
-        expect_err_named(
-            "attr_on_impl",
-            &legacy("    #[id(4096)] impl Object { fn init(&mut self) {} }"),
-            "attributes go on each 'fn' inside 'impl Object { ... }', not on 'impl Object' itself",
-        );
-    }
 
     // Missing receiver or by-value `self` inside `impl Object`.
     expect_err_named(
@@ -375,15 +345,6 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
         &wrap("    #[interaction(\"Use\")]\n    fn use_it() { self.n = 1; }"),
         "'run' requires an explicit receiver",
     );
-    {
-        // The retired `functional kind(..) { .. }` shorthand member names this diagnostic.
-        let _legacy = legacy_syntax_scope();
-        expect_err_named(
-            "functional_shorthand_no_recv",
-            "object \"Receiver Probe\" {\n    guid: 0x7F95_0003;\n    state n: i16 = 0;\n    functional prep() { self.n = 1; }\n}\n",
-            "functional 'prep' requires an explicit '&self' / '&mut self' receiver",
-        );
-    }
     compile_named(
         "functional_shorthand_empty_ok",
         &wrap("    #[functional(prep)]\n    fn prep(&mut self) {}"),
@@ -397,7 +358,7 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     );
     {
         // The retired `context = inherit` attribute names this diagnostic.
-        let _legacy = legacy_syntax_scope();
+        let _legacy = lift_syntax_scope();
         expect_err_named(
             "inherit_with_recv",
             &wrap("    #[bhav(context = inherit)] fn shared(&self) { temp[0] = 1; }"),

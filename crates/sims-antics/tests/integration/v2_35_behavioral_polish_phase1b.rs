@@ -198,7 +198,7 @@ fn ignore_events_drops_the_event_local() {
         "    #[bhav(id = 4300)]\n    fn act(&mut self) {\n        raw {\n            temp[0] := __anim_events;\n        }\n        Anim::new(6).ignore_events().step();\n    }\n",
     ));
     assert!(shadowed.contains("rename the constant"), "{shadowed}");
-    // A discarded `play_events` handler names no argument word: the header keeps none.
+    // A discarded event handler names no argument word: the header keeps none.
     let functional = |body: &str| {
         object_with(
             "",
@@ -294,24 +294,11 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     compile_bytes(&tree(flag_write));
     assert_eq!((missing(flag_write), needless(flag_write)), (0, 0));
     assert_eq!(missing(&flag_write.replace("let mut f", "let f")), 1);
-    // A raw block writes frame words in spellings other than `local[N]`, and a `play_events`
-    // handler's event goes to an argument word. (`.play_events(|event| { .. })` is a retired
-    // form the lift still writes and lints in its legacy scope, where this case is held.)
-    for (body, legacy) in [
-        (
-            "        #[slot(0)] let mut x: i16 = 7;\n        raw {\n            scope(25, 0) := 8;\n        }\n        self.glow = x;\n",
-            false,
-        ),
-        (
-            "        let mut x: i16 = 7;\n        raw {\n            param[0] := 8;\n        }\n        self.glow = x;\n",
-            false,
-        ),
-        (
-            "        let mut x: i16 = 7;\n        Anim::new(4).play_events(|event| {\n            self.mood = event;\n        });\n        self.glow = x;\n",
-            true,
-        ),
+    // A raw block writes frame words in spellings other than `local[N]`.
+    for body in [
+        "        #[slot(0)] let mut x: i16 = 7;\n        raw {\n            scope(25, 0) := 8;\n        }\n        self.glow = x;\n",
+        "        let mut x: i16 = 7;\n        raw {\n            param[0] := 8;\n        }\n        self.glow = x;\n",
     ] {
-        let _legacy = legacy.then(sims_antics::v2::legacy_syntax_scope);
         compile_bytes(&tree(body));
         assert_eq!((missing(body), needless(body)), (0, 0), "{body}");
     }

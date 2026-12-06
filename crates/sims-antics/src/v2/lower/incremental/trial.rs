@@ -8,13 +8,6 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
-        // A `#[stack_obj]` parameter changes its callers' arguments: a trial that adds or drops
-        // one (or changes a signature or extern block holding one, below) is built in full.
-        if trial_text.matches("#[stack_obj]").count()
-            != self.base_text.matches("#[stack_obj]").count()
-        {
-            return IncrementalOutcome::Fallback;
-        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };
@@ -24,15 +17,21 @@ impl IncrementalV2Base {
 
         // 1. Check preamble (`use std::...;` and module-level `extern mod` updates are handled
         // incrementally and memoized across trials; anything else falls back to full compile).
-        let cached_preamble: Option<std::rc::Rc<CachedPreamble>> =
-            if split.preamble != self.preamble {
-                match self.resolve_preamble_cached(split.preamble) {
-                    Some(p) => Some(p),
-                    None => return IncrementalOutcome::Fallback,
-                }
-            } else {
-                None
-            };
+        let cached_preamble: Option<std::rc::Rc<CachedPreamble>> = if split.preamble
+            != self.preamble
+        {
+            // A top-level `extern mod` fn's `#[stack_obj]` parameter changes its callers'
+            // arguments: a preamble that has one builds in full.
+            if split.preamble.contains("#[stack_obj]") || self.preamble.contains("#[stack_obj]") {
+                return IncrementalOutcome::Fallback;
+            }
+            match self.resolve_preamble_cached(split.preamble) {
+                Some(p) => Some(p),
+                None => return IncrementalOutcome::Fallback,
+            }
+        } else {
+            None
+        };
         let mut extra_dirty_idents: BTreeSet<String> = BTreeSet::new();
 
         // 2. Diff members against base.
@@ -63,12 +62,10 @@ impl IncrementalV2Base {
                         return IncrementalOutcome::Fallback;
                     }
                     dirty_trees.insert(tree_idx);
+                    // A changed signature dirties the tree's callers (below), which a
+                    // `#[stack_obj]` parameter added, moved or dropped gives other arguments:
+                    // they are desugared against the trial's cursor parameters.
                     if &trial_m.slice[..sig_end] != self.trees[tree_idx].sig_slice.as_str() {
-                        if trial_m.slice[..sig_end].contains("#[stack_obj]")
-                            || self.trees[tree_idx].sig_slice.contains("#[stack_obj]")
-                        {
-                            return IncrementalOutcome::Fallback;
-                        }
                         let parsed = match parse_v2_object_members_at(
                             trial_m.slice,
                             trial_m.start_line,
@@ -147,6 +144,14 @@ impl IncrementalV2Base {
 
         // Propagate caller/mentioning trees for any changed signatures, extern fns, or imports.
         if !extra_dirty_idents.is_empty() {
+            // The header's lifecycle hooks are not rebuilt by a trial: one that mentions a
+            // changed tree or extern fn builds in full.
+            if extra_dirty_idents
+                .iter()
+                .any(|id| slice_mentions_ident(split.object_header, id))
+            {
+                return IncrementalOutcome::Fallback;
+            }
             // If any non-standalone member (init/main/interaction/functional) mentions a changed
             // tree or extern fn, fall back to full compile.
             for (member_idx, trial_m) in split.members.iter().enumerate() {
@@ -272,13 +277,38 @@ impl IncrementalV2Base {
             lifecycle_trees: self.captured.lifecycle_trees.clone(),
         };
 
-        // Update `env.trees` signatures for any signature-changed standalone trees.
+        // The cursor parameters the trial's trees are desugared against: the base's, with each
+        // changed signature's `#[stack_obj]` slot and Sim entry as the full build notes them.
+        let cursor_params: std::borrow::Cow<'_, crate::v2::cursor::CursorParams> =
+            if sig_changed_trees.is_empty() {
+                std::borrow::Cow::Borrowed(&self.cursor_params)
+            } else {
+                let mut params = self.cursor_params.clone();
+                for (_, decl) in &sig_changed_trees {
+                    params.note_tree(decl);
+                }
+                std::borrow::Cow::Owned(params)
+            };
+
+        // Update `env.trees` signatures for any signature-changed standalone trees, as the
+        // full build resolves them: after the cursor desugar (a `#[stack_obj]` parameter is
+        // then the tree's cursor).
         let mut parsed_decls: BTreeMap<usize, TreeMemberDecl> = BTreeMap::new();
         for (tree_idx, decl) in sig_changed_trees {
             let base_t = &self.trees[tree_idx];
+            let mut one = [ObjectMember::Tree(decl.clone())];
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &cursor_params) {
+                return IncrementalOutcome::V2Err {
+                    line: e.span.map(|s| s.line),
+                    message: e.message,
+                };
+            }
+            let [ObjectMember::Tree(desugared)] = one else {
+                unreachable!("one tree member");
+            };
             let owned = OwnedTree {
                 owner_module: base_t.owner_module.clone(),
-                decl: decl.clone(),
+                decl: desugared,
             };
             let mut resolved_sig =
                 match resolve_tree_sigs(&env, &[owned], &self.captured.member_modules) {
@@ -337,7 +367,7 @@ impl IncrementalV2Base {
             }
             // Cursor handles read as the cursor (`crate::v2::cursor`), as in the full build.
             let mut one = [ObjectMember::Tree(decl)];
-            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &self.cursor_params) {
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &cursor_params) {
                 return IncrementalOutcome::V2Err {
                     line: e.span.map(|s| s.line),
                     message: e.message,

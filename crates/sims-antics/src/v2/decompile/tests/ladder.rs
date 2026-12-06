@@ -280,8 +280,8 @@ fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
         "use std::flags::ObjectFlags;\n#[derive(Default)]\nstruct V210CalleeWaitVerify {}\n\nimpl Object for V210CalleeWaitVerify {\n    const NAME: &str = \"V2.10 Callee Wait Verify\";\n    const GUID: u32 = 0x7E00_0295;\n}\n\nimpl V210CalleeWaitVerify {\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: &mut Sim) -> bool {\n        #[pad4(0x77)] temp[0] = 1;\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            @n0:\n            expr(temp[0] := 1) -> true: true, false: false;\n        }\n    }\n}\n",
     );
     // `run_ladder`'s rounds compile the generator's own text, in the lift's legacy spelling
-    // (`context = inherit`), as the lift does under its `LegacySyntaxGuard`.
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
+    // (`context = inherit`), as the lift does under its `LiftSyntaxGuard`.
+    let _legacy = crate::v2::LiftSyntaxGuard::set(true);
     let mut model = Model::build(&iff_ver, &DecompileV2Options::default()).expect("model");
     let mut plan = Plan::initial(&model);
     assert!(

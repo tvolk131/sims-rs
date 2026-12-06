@@ -116,7 +116,7 @@ impl<'a> TreeLowerer<'a> {
             || parts
                 .modifiers
                 .iter()
-                .any(|(m, ..)| *m == "step" || *m == "play" || *m == "play_events")
+                .any(|(m, ..)| *m == "step" || *m == "play")
         {
             return Err(Error::at(
                 chain.span(),
@@ -406,7 +406,7 @@ impl<'a> TreeLowerer<'a> {
         {
             return Err(Error::at(
                 span,
-                "Anim::event_local() leaves events unbound: it cannot be used with '.play_events()'",
+                "Anim::event_local() leaves events unbound: it cannot be used with an event loop",
             ));
         }
         if let Some(&(_, _, _, span)) = chain
@@ -417,7 +417,7 @@ impl<'a> TreeLowerer<'a> {
         {
             return Err(Error::at(
                 span,
-                "Anim::ignore_events() drops the events: it cannot be used with '.play_events()'",
+                "Anim::ignore_events() drops the events: it cannot be used with an event loop",
             ));
         }
         let (prim, local) = self.format_anim_builder(chain, out_arg)?;

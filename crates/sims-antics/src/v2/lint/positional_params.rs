@@ -204,14 +204,17 @@ impl FileLinter<'_> {
         // caller's temps: `self.f()` or a bare `f()` inside the braces around the tree (another
         // object's tree of that name is another tree).
         let sim = t.sim_binding.is_some();
-        let Some((first, last)) = self.enclosing_braces(from) else {
+        let Some(blocks) = self.object_blocks(from) else {
             return;
         };
         // A tree that took staged parameters is called with them still.
-        let calls = if staged > 0 {
-            0..0
+        let calls: Vec<usize> = if staged > 0 {
+            Vec::new()
         } else {
-            first + 1..last.saturating_sub(2)
+            blocks
+                .iter()
+                .flat_map(|&(first, last)| first + 1..last.saturating_sub(2))
+                .collect()
         };
         for k in calls {
             if !matches!(&self.tokens[k].kind, K::Ident(w) if *w == t.ident)
@@ -265,6 +268,49 @@ impl FileLinter<'_> {
             None,
         );
         self.stmt = saved;
+    }
+
+    /// The token indices of the `{` and `}` of each block of the object or trait whose member
+    /// token `at` is in: the block around it and, in an `impl` of a type, every other
+    /// top-level `impl` of that type (`impl Object for X` holds the hooks, `impl X` the trees).
+    pub(super) fn object_blocks(&self, at: usize) -> Option<Vec<(usize, usize)>> {
+        let around = self.enclosing_braces(at)?;
+        let mut out = vec![around];
+        let Some(K::Ident(ty)) = around.0.checked_sub(1).map(|k| &self.tokens[k].kind) else {
+            return Some(out);
+        };
+        let mut depth = 0usize;
+        let mut impl_at: Option<usize> = None;
+        for (k, t) in self.tokens.iter().enumerate() {
+            match &t.kind {
+                K::Ident(w) if depth == 0 && w == "impl" => impl_at = Some(k),
+                K::LBrace => {
+                    if depth == 0
+                        && impl_at.take().is_some()
+                        && k != around.0
+                        && matches!(&self.tokens[k - 1].kind, K::Ident(n) if n == ty)
+                    {
+                        out.push((k, self.closing_brace(k)?));
+                    }
+                    depth += 1;
+                }
+                K::RBrace => depth = depth.saturating_sub(1),
+                K::Semicolon if depth == 0 => impl_at = None,
+                _ => {}
+            }
+        }
+        if out.len() > 1 && !self.is_impl_block(around.0) {
+            out.truncate(1);
+        }
+        Some(out)
+    }
+
+    /// Whether the top-level `{` at `open` opens an `impl` block.
+    fn is_impl_block(&self, open: usize) -> bool {
+        (0..open)
+            .rev()
+            .take_while(|&k| !matches!(self.tokens[k].kind, K::RBrace | K::Semicolon))
+            .any(|k| matches!(&self.tokens[k].kind, K::Ident(w) if w == "impl"))
     }
 
     /// The token indices of the `{` and `}` around token `at` (an object's or template's

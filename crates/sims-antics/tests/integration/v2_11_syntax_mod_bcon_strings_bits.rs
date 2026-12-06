@@ -676,19 +676,7 @@ impl BadStringsElem {
 }"#,
         "string literal",
     );
-    {
-        // The retired `state` member keeps its own refusal (only the legacy scope parses it).
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
-        expect_err(
-            r#"object "Bad Strings Target" {
-    guid: 0x7E00_0B4B;
-    #[strings(id = 300)]
-    state x: i16;
-}"#,
-            "'#[strings]' is not allowed on a 'state' field",
-        );
-    }
-    // Its v3.0 spelling, a field of the object's struct, is refused too.
+    // A field of the object's struct takes no '#[strings]'.
     expect_err(
         r#"#[derive(Default)]
 struct BadStringsTarget {

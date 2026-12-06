@@ -173,30 +173,6 @@ struct Scanned {
     trailing: Vec<Comment>,
 }
 
-/// A token of a source with its byte range; a `raw { .. }` block is one token.
-#[derive(Debug, Clone)]
-pub(crate) struct RangeTok {
-    pub start: usize,
-    pub end: usize,
-    /// The token's text (for a `raw` block, all of it).
-    pub text: String,
-    pub ident: bool,
-}
-
-/// The tokens of `source` with their byte ranges, comments skipped.
-pub(crate) fn scan_ranges(source: &str) -> Result<Vec<RangeTok>> {
-    Ok(scan(source)?
-        .tokens
-        .into_iter()
-        .map(|t| RangeTok {
-            start: t.start,
-            end: t.end,
-            text: source[t.start..t.end].to_owned(),
-            ident: t.class == Class::Ident,
-        })
-        .collect())
-}
-
 fn scan(source: &str) -> Result<Scanned> {
     let bytes = source.as_bytes();
     let mut pos = 0usize;
@@ -598,18 +574,10 @@ fn member_keyword(s: &str) -> Option<&'static str> {
         "use" => "use",
         "const" => "const",
         "fn" => "fn",
-        "template" => "template",
-        "object" => "object",
         "enum" => "enum",
-        "bitflags" => "bitflags",
         "extern" => "extern",
         "mod" => "mod",
-        "state" => "state",
         "impl" => "impl",
-        "functional" => "functional",
-        "interaction" => "interaction",
-        "multi_tile" => "multi_tile",
-        "variant" => "variant",
         _ => return None,
     })
 }
@@ -709,8 +677,8 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
                         .all(|k| toks[k].newlines_before == 0 && toks[k].leading.is_empty())
             })
         {
-            // Trailing closure call like `.play_events(|event| { ... })` or
-            // `.play_events(&mut slot, |event| { ... })` keeps `(` inline with the closure header.
+            // A trailing closure call like `.any(|p| { ... })` keeps `(` inline with the closure
+            // header.
             Frame::Group
         } else {
             let mut broken = false;
@@ -842,9 +810,8 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
         }
     }
 
-    // `|event|` animation handler closures inside `.play_events(|event| { ... })` or
-    // `.play_events(&mut slot, |event| { ... })`, and an iterator combinator's test
-    // `.any(|p| p.attr[3] == 1)` (after `(` or `,`, a `|` starts no binary operand).
+    // An iterator combinator's test `.any(|p| p.attr[3] == 1)` (after `(` or `,`, a `|`
+    // starts no binary operand).
     let mut closure_open = vec![false; n];
     let mut closure_close = vec![false; n];
     for i in 1..n.saturating_sub(3) {
@@ -971,10 +938,7 @@ fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &m
                 let non_empty_block = (a.frame[j] == Some(Frame::Block)
                     || (kind == "strings" && a.frame[j] == Some(Frame::BrokenGroup)))
                     && (c > j + 1 || !toks[c].leading.is_empty());
-                if a.frame[j] == Some(Frame::Block)
-                    && matches!(kind, "object" | "template" | "impl")
-                    && !seen_container_body
-                {
+                if a.frame[j] == Some(Frame::Block) && kind == "impl" && !seen_container_body {
                     seen_container_body = true;
                     scan_members(toks, a, j + 1, c, forced);
                 }
@@ -1007,7 +971,7 @@ fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &m
             j += 1;
         };
         if let Some((pkind, pblock)) = prev {
-            // Plain fields (`guid: ...;`, template bindings) group however the author chose.
+            // Plain fields group however the author chose.
             let kind_change = pkind != kind && pkind != "field" && kind != "field";
             forced[member_start] = pblock || ends_block || kind_change;
         }
@@ -1537,13 +1501,10 @@ mod tests {
     }
 
     #[test]
-    fn reflows_object_members_and_statements() {
-        // The layout of the retired object members (`guid:`, `state`, `interaction "..")`,
-        // which `sims-antics migrate` and the lift still format in the legacy scope.
-        let _legacy = crate::v2::LegacySyntaxGuard::set(true);
-        let src = "object \"Synth\"{guid:0x7E00_0001;price:10;\nconst a:i16=-5;state b:bool=false;\ninteraction \"Go\"{autonomy:5,advertises:[fun +5],guard(&self,sim)=>!self.b,run(&mut self,sim){if self.b{return false;}else{self.b=true;}}}}";
+    fn reflows_impl_members_and_statements() {
+        let src = "#[derive(Default)]\nstruct Synth{b:bool,}\nimpl Object for Synth{const NAME:&str=\"Synth\";const GUID:u32=0x7E00_0001;const PRICE:u16=10;}\nimpl Synth{const A:i16=-5;\n#[bhav(id=4096)]\nfn go(&mut self){if self.b{return;}else{self.b=true;}}}";
         let out = fmt(src);
-        let expected = "object \"Synth\" {\n    guid: 0x7E00_0001;\n    price: 10;\n    const a: i16 = -5;\n\n    state b: bool = false;\n\n    interaction \"Go\" {\n        autonomy: 5,\n        advertises: [fun +5],\n        guard(&self, sim) => !self.b,\n        run(&mut self, sim) {\n            if self.b {\n                return false;\n            } else {\n                self.b = true;\n            }\n        }\n    }\n}\n";
+        let expected = "#[derive(Default)]\nstruct Synth {\n    b: bool,\n}\n\nimpl Object for Synth {\n    const NAME: &str = \"Synth\";\n    const GUID: u32 = 0x7E00_0001;\n    const PRICE: u16 = 10;\n}\n\nimpl Synth {\n    const A: i16 = -5;\n\n    #[bhav(id = 4096)]\n    fn go(&mut self) {\n        if self.b {\n            return;\n        } else {\n            self.b = true;\n        }\n    }\n}\n";
         assert_eq!(out, expected);
     }
 

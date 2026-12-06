@@ -6,7 +6,7 @@
 
 use crate::v2_helpers::{compile_bytes, has, lacks};
 use sims_antics::v2::{
-    DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, legacy_syntax_scope, lint_v2_source,
+    DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, lift_syntax_scope, lint_v2_source,
 };
 use sims_formats::iff::Iff;
 
@@ -229,7 +229,7 @@ impl FablePolishArgs {
     // v2.34: the header leaves out the argument count its signature gives, so the
     // `#[param]` spelling names it.
     // The older spelling is the retired `#[param(N)] let`.
-    let _legacy = legacy_syntax_scope();
+    let _legacy = lift_syntax_scope();
     same_bytes_as(
         &behavioral,
         &[(

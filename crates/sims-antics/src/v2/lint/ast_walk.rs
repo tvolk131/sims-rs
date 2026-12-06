@@ -59,7 +59,7 @@ pub(crate) fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         }
         V2Stmt::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
         // The diverging `{ ..; return ..; }` branches of `let x = if .. / match ..`, plus any
-        // closure bodies in `let _ = Anim::...play_events(|ev| { ... });`.
+        // closure bodies in a `let` initializer.
         V2Stmt::Let { init, .. } => {
             let mut out = crate::v2::specialize::init_blocks(init);
             out.extend(crate::v2::specialize::closure_bodies(init));

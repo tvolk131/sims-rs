@@ -636,10 +636,10 @@ pub(crate) fn first_unassigned_read(
                 return (CondWrite::Written, CondWrite::Unknown);
             }
             // `Anim::...step(&mut x)` writes `x` only on the event (`false`) edge;
-            // `Anim::...play(&mut x)` / `.play_events(&mut x, ..)` can complete without writing
-            // `x` (e.g., clip 0, `events(0)`, or resuming an already-playing clip).
+            // `Anim::...play(&mut x)` can complete without writing `x` (e.g., clip 0,
+            // `events(0)`, or resuming an already-playing clip).
             if chain.noun == "Anim"
-                && matches!(chain.terminal, "step" | "play" | "play_events")
+                && matches!(chain.terminal, "step" | "play")
                 && builder_has_mut_out(&chain, name)
             {
                 scan_builder_non_out_args(&chain, cx, flags, out, breaks);
@@ -752,12 +752,6 @@ pub(crate) fn first_unassigned_read(
         breaks: &mut UnwrittenBreaks,
     ) {
         let name = cx.name;
-        // If this expression is `Anim::...play_events(&mut name, |ev| { body })`, an event just
-        // fired before `body` runs, so `name` is already initialized inside `body`.
-        let anim_writes_name_on_entry =
-            crate::v2::lower::extract_builder_chain(expr).is_some_and(|c| {
-                c.noun == "Anim" && c.terminal == "play_events" && builder_has_mut_out(&c, name)
-            });
         let mut closures = Vec::new();
         walk_expr(expr, &mut |x| {
             if let V2Expr::Closure { param, body, .. } = x {
@@ -765,35 +759,34 @@ pub(crate) fn first_unassigned_read(
             }
         });
         for (param, body) in closures {
-            if !anim_writes_name_on_entry {
-                // An animation handler may run zero or multiple times: invalidate flags mutated
-                // anywhere in the handler before scanning, and forward only an unassigned read
-                // (never a guaranteed post-call write). If `param == name`, shadow `name` inside
-                // `body` while still tracking outer `defer_read`, breaks, and raw jumps.
-                let mut body_ev = Vec::new();
-                let mut sub_flags = flags.clone();
-                for bs in body {
-                    invalidate_mutated_flags(bs, &mut sub_flags);
-                }
-                let mut body_breaks = UnwrittenBreaks::new();
-                let body_cx = if param == name {
-                    Cx { name: "", ..*cx }
-                } else {
-                    *cx
-                };
-                stmt_events(
-                    body,
-                    true,
-                    &body_cx,
-                    &mut sub_flags,
-                    &mut body_ev,
-                    &mut body_breaks,
-                );
-                body_breaks.remove(&None);
-                breaks.extend(body_breaks);
-                if let Some(Event::Read(at)) = body_ev.first() {
-                    out.push(Event::Read(*at));
-                }
+            // A closure (an iterator combinator's test) may run zero or multiple times:
+            // invalidate flags mutated anywhere in it before scanning, and forward only an
+            // unassigned read (never a guaranteed post-call write). If `param == name`, shadow
+            // `name` inside `body` while still tracking outer `defer_read`, breaks, and raw
+            // jumps.
+            let mut body_ev = Vec::new();
+            let mut sub_flags = flags.clone();
+            for bs in body {
+                invalidate_mutated_flags(bs, &mut sub_flags);
+            }
+            let mut body_breaks = UnwrittenBreaks::new();
+            let body_cx = if param == name {
+                Cx { name: "", ..*cx }
+            } else {
+                *cx
+            };
+            stmt_events(
+                body,
+                true,
+                &body_cx,
+                &mut sub_flags,
+                &mut body_ev,
+                &mut body_breaks,
+            );
+            body_breaks.remove(&None);
+            breaks.extend(body_breaks);
+            if let Some(Event::Read(at)) = body_ev.first() {
+                out.push(Event::Read(*at));
             }
         }
     }

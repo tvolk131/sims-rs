@@ -220,16 +220,17 @@ pub(crate) struct IncrementalV2Base {
 }
 
 /// Full compilation output paired with an optional [`IncrementalV2Base`] for subsequent trials.
+#[derive(Clone)]
 pub(crate) struct IncrementalBuilt {
     pub(crate) compiled: CompiledObject,
     pub(crate) air_source: String,
     pub(crate) self_attr_indices: BTreeSet<i64>,
     pub(crate) quiet_negations: BTreeSet<(usize, usize, String)>,
     pub(crate) context_needs: Vec<super::capabilities::ContextNeed>,
-    pub(crate) base: Option<IncrementalV2Base>,
+    pub(crate) base: Option<std::rc::Rc<IncrementalV2Base>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum IncrementalBuildErr {
     V2 {
         line: Option<usize>,

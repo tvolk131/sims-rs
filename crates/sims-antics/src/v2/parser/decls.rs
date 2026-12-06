@@ -166,7 +166,7 @@ impl Parser {
                         ),
                     ));
                 }
-                if sim_ref.is_none() && !crate::v2::legacy_syntax_allowed() {
+                if sim_ref.is_none() && !crate::v2::lift_syntax_allowed() {
                     return Err(Error::at(span, retired_sim_value(&name)));
                 }
                 ctx.sim_access = sim_ref.unwrap_or_default();
@@ -670,35 +670,6 @@ impl Parser {
             is_pub,
             name,
             value,
-        })
-    }
-
-    pub(super) fn parse_template(&mut self, span: Span, is_pub: bool) -> Result<TemplateDecl> {
-        let (name, _) = self.expect_ident("template name")?;
-        let members = self.parse_object_members()?;
-        Ok(TemplateDecl {
-            span,
-            is_pub,
-            name,
-            members,
-        })
-    }
-
-    pub(super) fn parse_object(&mut self, span: Span) -> Result<ObjectDecl> {
-        let (name, _) = self.expect_string("object display name")?;
-        let from_template = if self.eat_ident("from") {
-            let (tpl, tspan) = self.expect_ident("template name")?;
-            Some((tpl, tspan))
-        } else {
-            None
-        };
-        let members = self.parse_object_members()?;
-        Ok(ObjectDecl {
-            span,
-            name,
-            from_template,
-            members,
-            type_name: None,
         })
     }
 }

@@ -339,8 +339,10 @@ impl Model {
             lines.drain(at..end);
         }
         if id != 128 {
-            let at = lines.iter().position(|l| l.starts_with("    guid: "))?;
-            lines.insert(at + 1, format!("    ttab_id: {id};"));
+            let at = lines
+                .iter()
+                .position(|l| l.starts_with("    const GUID: u32 = "))?;
+            lines.insert(at + 1, format!("    const TTAB_ID: u16 = {id};"));
         }
         // The attributes carry each label's US English text; the file says what they leave
         // out (the TTAB comment it replaces built no table at all).

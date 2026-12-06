@@ -2,11 +2,62 @@
 
 use super::*;
 
+/// How many builds [`BUILD_MEMO`] keeps.
+const BUILD_MEMO_LEN: usize = 4;
+
+/// One kept build: the file name, its text, the thread's modes it was built under
+/// ([`crate::v2::thread_modes`]) and the result.
+type MemoBuild = (
+    String,
+    String,
+    (bool, bool),
+    std::result::Result<IncrementalBuilt, IncrementalBuildErr>,
+);
+
+thread_local! {
+    /// This thread's last [`BUILD_MEMO_LEN`] builds, oldest first. A build reads only its
+    /// file name, text and the thread's modes, so a kept one is that text's build for good.
+    static BUILD_MEMO: RefCell<std::collections::VecDeque<MemoBuild>> =
+        const { RefCell::new(std::collections::VecDeque::new()) };
+}
+
 impl IncrementalV2Base {
     /// Builds an incremental base alongside the full compiled object from `base_text`.
     /// `base` is `Some` when `base_text` is a single template-free object suitable for
     /// incremental trials.
+    ///
+    /// The last few builds of this thread are kept ([`BUILD_MEMO`]): the lifter and its
+    /// linter often build a text just built (a lint run starts with a build of the text the
+    /// pass before it built).
     pub(crate) fn build_with_compile(
+        source_name: &str,
+        base_text: &str,
+    ) -> std::result::Result<IncrementalBuilt, IncrementalBuildErr> {
+        let modes = crate::v2::thread_modes();
+        let hit = BUILD_MEMO.with_borrow(|memo| {
+            memo.iter()
+                .find(|(name, text, m, _)| name == source_name && text == base_text && *m == modes)
+                .map(|(.., built)| built.clone())
+        });
+        if let Some(built) = hit {
+            return built;
+        }
+        let built = Self::build_with_compile_uncached(source_name, base_text);
+        BUILD_MEMO.with_borrow_mut(|memo| {
+            if memo.len() == BUILD_MEMO_LEN {
+                memo.pop_front();
+            }
+            memo.push_back((
+                source_name.to_owned(),
+                base_text.to_owned(),
+                modes,
+                built.clone(),
+            ));
+        });
+        built
+    }
+
+    fn build_with_compile_uncached(
         source_name: &str,
         base_text: &str,
     ) -> std::result::Result<IncrementalBuilt, IncrementalBuildErr> {
@@ -85,7 +136,7 @@ impl IncrementalV2Base {
             self_attr_indices,
             quiet_negations,
             context_needs,
-            base,
+            base: base.map(std::rc::Rc::new),
         })
     }
 
@@ -276,8 +327,31 @@ impl IncrementalV2Base {
                         ka == kb && oa == ob && name(da) == name(db)
                     })
         }
-        if !same_scope_owners(&old_scope.functions, &new_scope.functions, |d| &d.name)
-            || !same_scope_owners(&old_scope.templates, &new_scope.templates, |d| &d.name)
+        // A `std` helper imported or dropped (`use std::rng::one_in;`) changes only the trees
+        // that name it, which the trial rebuilds (no `std` helper moves the cursor, so the
+        // cursor parameters stay the base's).
+        let mut preamble_idents: BTreeSet<String> = BTreeSet::new();
+        let binding = |scope: &crate::v2::loader::ModuleScope, k: &String| {
+            scope
+                .functions
+                .get(k)
+                .map(|(owner, d)| (owner.clone(), d.name.clone()))
+        };
+        for k in old_scope.functions.keys().chain(new_scope.functions.keys()) {
+            let (old, new) = (binding(old_scope, k), binding(new_scope, k));
+            if old != new {
+                if [&old, &new]
+                    .into_iter()
+                    .flatten()
+                    .any(|(owner, _)| !owner.starts_with("std::"))
+                {
+                    return None;
+                }
+                preamble_idents.insert(k.clone());
+            }
+        }
+        let functions_changed = !preamble_idents.is_empty();
+        if !same_scope_owners(&old_scope.templates, &new_scope.templates, |d| &d.name)
             || !new_scope.objects.is_empty()
             || !same_scope_owners(&old_scope.consts, &new_scope.consts, |d| &d.name)
             || old_scope.extern_bcons.len() != new_scope.extern_bcons.len()
@@ -290,7 +364,6 @@ impl IncrementalV2Base {
         {
             return None;
         }
-        let mut preamble_idents: BTreeSet<String> = BTreeSet::new();
         for (mod_name, (new_owner, new_ext)) in &new_scope.extern_mods {
             if self.captured.local_extern_mods.contains_key(mod_name) {
                 let unchanged =
@@ -369,6 +442,13 @@ impl IncrementalV2Base {
         );
         let mut preamble_dirty_trees = Vec::new();
         if !preamble_idents.is_empty() {
+            // The header's lifecycle hooks and catalog consts are not rebuilt by a trial.
+            if preamble_idents
+                .iter()
+                .any(|id| slice_mentions_ident(&self.object_header, id))
+            {
+                return None;
+            }
             for (member_idx, base_m) in self.members.iter().enumerate() {
                 if preamble_idents
                     .iter()
@@ -383,6 +463,9 @@ impl IncrementalV2Base {
             }
         }
         let mut merged = self.resolved.clone();
+        if functions_changed {
+            merged.functions = new_pre_mod.functions;
+        }
         merged.enums = new_pre_mod.enums;
         merged.bitflags = new_pre_mod.bitflags;
         for (k, mut v) in new_pre_mod.module_scopes {

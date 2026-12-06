@@ -632,8 +632,7 @@ impl<'a> TreeLowerer<'a> {
         let (event_local, sleep_span) = (self.event_local, self.sleep_span);
         // A discarded `.ignore_events()` must not keep its scratch word in the frame.
         let event_scratch = self.event_scratch;
-        // Nor may it widen a functional's argument header (a dead `play_events` handler reads
-        // `param[0]`).
+        // Nor may it widen a functional's argument header (a dead event loop reads `param[0]`).
         let param_words = self.param_words_used.get();
         let expansions = self.inline_expansions;
         let next_id = self.next_id;

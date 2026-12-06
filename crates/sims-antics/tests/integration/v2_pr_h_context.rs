@@ -65,7 +65,7 @@ fn me_cells_lower_to_my_cells_in_both_contexts() {
 fn me_preserves_existing_handle_bindings() {
     // `actor_probe` binds `me` to a by-value `Sim`, a retired spelling (v3.0 keeps the name
     // `me` for the Actor context).
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
+    let _legacy = sims_antics::v2::lift_syntax_scope();
     let air = expand(
         "bound_me.antics",
         &obj(r#"
@@ -202,7 +202,7 @@ fn rejects_unproven_frame_assumptions() {
     );
     {
         // The retired `context = inherit` / `#[context(inherit)]` forms name these diagnostics.
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
+        let _legacy = sims_antics::v2::lift_syntax_scope();
         expect_err(
             "#[bhav(context = inherit)] fn a(actor: Sim) {}",
             "'context = inherit' cannot declare a Sim parameter",

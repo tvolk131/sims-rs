@@ -709,7 +709,7 @@ impl Model {
         }
         let mut sound_idents: BTreeSet<String> = original_sounds
             .keys()
-            .map(|id| format!("sound_{id}"))
+            .map(|id| format!("SOUND_{id}"))
             .collect();
         for (&id, name) in &original_sounds {
             let why = if crate::manifest::validate_relative_filename(name, "sound").is_err() {
@@ -723,13 +723,13 @@ impl Model {
             {
                 "another FWAV names the same event with other letter case, which v2 does not allow"
             } else {
-                let fallback = format!("sound_{id}");
+                let fallback = format!("SOUND_{id}");
                 let label = name
                     .rsplit_once('.')
                     .filter(|(_, ext)| ext.eq_ignore_ascii_case("wav"))
                     .map_or(name.as_str(), |(stem, _)| stem);
                 let ident = if event_counts[name] == 1 {
-                    unique_metadata_ident(label, id, &mut sound_idents).unwrap_or(fallback)
+                    unique_metadata_const(label, id, &mut sound_idents).unwrap_or(fallback)
                 } else {
                     // An event shared by multiple chunks has no single source identifier.
                     fallback

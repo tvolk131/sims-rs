@@ -1,8 +1,7 @@
 //! Incremental compiles checked against full compiles.
 //!
-//! The incremental base splits a source on its `object "Name" { .. }` item
-//! (`split_single_object`), the spelling the lifter's passes compile under
-//! [`crate::v2::LegacySyntaxGuard`]; so these tests hold that scope and keep the retired spelling.
+//! The incremental base splits a source on its `struct Name`, trait impls and inherent
+//! `impl Name { .. }` (`split_single_object`).
 
 use super::*;
 use crate::v2::{compile_expanded_v2_object, expand_v2_source_to_objects};
@@ -29,10 +28,17 @@ extern mod lib_consts {
     const BASE_VAL: i16;
 }
 
-object "TestLamp" {
-    guid: 0x0010_0001;
-    #[slot(0)] state level: i16;
+#[derive(Default)]
+struct TestLamp {
+    level: i16,
+}
 
+impl Object for TestLamp {
+    const NAME: &str = "TestLamp";
+    const GUID: u32 = 0x0010_0001;
+}
+
+impl TestLamp {
     #[bcon(id = 4096, label = "Tuning")]
     mod Tuning {
         const step: i16 = 5;
@@ -67,7 +73,6 @@ object "TestLamp" {
 
 #[test]
 fn incremental_body_edit_matches_full_compile_and_only_dirties_changed_tree() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -123,7 +128,6 @@ fn incremental_body_edit_matches_full_compile_and_only_dirties_changed_tree() {
 
 #[test]
 fn incremental_preamble_use_addition_caches_and_matches_full_compile() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -162,7 +166,6 @@ fn incremental_preamble_use_addition_caches_and_matches_full_compile() {
 
 #[test]
 fn incremental_signature_change_dirties_callee_and_caller_and_matches_full() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Without a `raw` keep-layout tree, `copy_staging` stays false when `caller` stages
     // `self.helper(k)` in place; changing `#[temp(0)]` -> `#[temp(1)]` dirties both `helper`
     // and `caller` and takes the incremental fast path.
@@ -217,15 +220,21 @@ fn incremental_signature_change_dirties_callee_and_caller_and_matches_full() {
 
 #[test]
 fn incremental_copy_staging_witness_handles_untouched_and_dirty_witnesses() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // `witness` stages `self.sink(7)` in place alongside a `raw` keep-layout block,
     // triggering `copy_staging = true` on pass 1. Editing an unrelated tree (`other`) keeps
     // `witness` untouched and stays on the incremental fast path; editing `witness` itself
     // dirties the sole witness and must fall back conservatively.
-    let src = r#"object "CopyStageObj" {
-    guid: 0x0011_2244;
-    #[slot(0)] state level: i16;
+    let src = r#"#[derive(Default)]
+struct CopyStageObj {
+    level: i16,
+}
 
+impl Object for CopyStageObj {
+    const NAME: &str = "CopyStageObj";
+    const GUID: u32 = 0x0011_2244;
+}
+
+impl CopyStageObj {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn sink(&mut self, #[temp(0)] v: i16) {
         self.level = v;
@@ -279,7 +288,6 @@ fn incremental_copy_staging_witness_handles_untouched_and_dirty_witnesses() {
 
 #[test]
 fn incremental_reports_exact_v2_error_line_and_falls_back_on_object_flag_flip() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -306,13 +314,19 @@ fn incremental_reports_exact_v2_error_line_and_falls_back_on_object_flag_flip() 
 
 #[test]
 fn incremental_dialog_intern_order_falls_back_when_early_tree_interns_later_string() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Early tree uses slot 2 by index; later tree interns "alpha" (1) then "beta" (2).
     // Editing the early tree to intern "beta" must fall back instead of falsely hitting
     // slot 2 from the final dialog table.
-    let src = r#"object "DialogOrderObj" {
-    guid: 0x0011_2255;
+    let src = r#"#[derive(Default)]
+struct DialogOrderObj {
+}
 
+impl Object for DialogOrderObj {
+    const NAME: &str = "DialogOrderObj";
+    const GUID: u32 = 0x0011_2255;
+}
+
+impl DialogOrderObj {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn early(&mut self) {
         Dialog::new().message(2).show();
@@ -348,11 +362,18 @@ fn incremental_dialog_intern_order_falls_back_when_early_tree_interns_later_stri
 
 #[test]
 fn incremental_extern_mod_rename_and_object_name_collision_fall_back() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // 1. Renaming the second empty object-scoped extern mod to the first's name must fall back
     //    so full compilation catches the duplicate binding.
-    let src = r#"object "ExtCollisionObj" {
-    guid: 0x0011_2266;
+    let src = r#"#[derive(Default)]
+struct ExtCollisionObj {
+}
+
+impl Object for ExtCollisionObj {
+    const NAME: &str = "ExtCollisionObj";
+    const GUID: u32 = 0x0011_2266;
+}
+
+impl ExtCollisionObj {
     extern mod first_ext {}
     extern mod second_ext {}
 
@@ -384,14 +405,20 @@ fn incremental_extern_mod_rename_and_object_name_collision_fall_back() {
 
 #[test]
 fn incremental_sibling_frame_check_drops_calls_from_dirty_caller() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Start with a `share_tails` caller passing 4 inline args to a 4-arg callee.
     // In one trial, widen the callee to 5 args and switch the caller to pass temps.
     // Both versions compile cleanly; incremental must not reject using the stale cached call.
-    let src = r#"object "SiblingFrameObj" {
-    guid: 0x0011_2277;
-    #[slot(0)] state level: i16;
+    let src = r#"#[derive(Default)]
+struct SiblingFrameObj {
+    level: i16,
+}
 
+impl Object for SiblingFrameObj {
+    const NAME: &str = "SiblingFrameObj";
+    const GUID: u32 = 0x0011_2277;
+}
+
+impl SiblingFrameObj {
     #[bhav(id = 4096, args = 4, locals = 0, format = 0x8002, revision = 0)]
     fn callee(&mut self, a: i16, b: i16, c: i16, d: i16) {
         self.level = a;
@@ -437,7 +464,6 @@ fn incremental_sibling_frame_check_drops_calls_from_dirty_caller() {
 
 #[test]
 fn incremental_rejects_form_feed_trailing_whitespace() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = base_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -477,13 +503,19 @@ fn assert_preamble_rebind_matches_full(base_src: &str, edited: &str) {
 
 #[test]
 fn incremental_preamble_alias_of_a_prelude_type_is_not_the_base() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // `BudgetCategory` is a prelude type in `std::engine`; the alias binds another type
     // from the same module, so the owner alone does not tell them apart.
-    let src = r#"object "PreludeAliasObj" {
-    guid: 0x7E35_0101;
-    #[slot(0)] state level: i16;
+    let src = r#"#[derive(Default)]
+struct PreludeAliasObj {
+    level: i16,
+}
 
+impl Object for PreludeAliasObj {
+    const NAME: &str = "PreludeAliasObj";
+    const GUID: u32 = 0x7E35_0101;
+}
+
+impl PreludeAliasObj {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn mode(&mut self) {
         self.level = BudgetCategory::Buy as i16;
@@ -497,12 +529,18 @@ fn incremental_preamble_alias_of_a_prelude_type_is_not_the_base() {
 
 #[test]
 fn incremental_preamble_import_over_a_bcon_table_is_not_the_base() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // A BCON table shadows a prelude type of its name, but not an explicit import.
-    let src = r#"object "PreludeBconObj" {
-    guid: 0x7E35_0102;
-    #[slot(0)] state level: i16;
+    let src = r#"#[derive(Default)]
+struct PreludeBconObj {
+    level: i16,
+}
 
+impl Object for PreludeBconObj {
+    const NAME: &str = "PreludeBconObj";
+    const GUID: u32 = 0x7E35_0102;
+}
+
+impl PreludeBconObj {
     #[bcon(id = 4096, label = "Tuning")]
     mod BudgetCategory {
         const Buy: i16 = 9;
@@ -521,12 +559,18 @@ fn incremental_preamble_import_over_a_bcon_table_is_not_the_base() {
 
 #[test]
 fn incremental_preamble_alias_to_another_const_of_the_module_is_not_the_base() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Both aliases come from `std::time`: only the declared name tells them apart.
-    let src = r#"object "PreludeConstAliasObj" {
-    guid: 0x7E35_0103;
-    #[slot(0)] state level: i16;
+    let src = r#"#[derive(Default)]
+struct PreludeConstAliasObj {
+    level: i16,
+}
 
+impl Object for PreludeConstAliasObj {
+    const NAME: &str = "PreludeConstAliasObj";
+    const GUID: u32 = 0x7E35_0103;
+}
+
+impl PreludeConstAliasObj {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn mode(&mut self) {
         self.level = Span;
@@ -541,10 +585,17 @@ fn incremental_preamble_alias_to_another_const_of_the_module_is_not_the_base() {
 
 /// An object whose trees declare their contexts (v3 Stage 1).
 fn contexts_source() -> String {
-    r#"object "TestDial" {
-    guid: 0x0010_0002;
-    #[slot(0)] state level: i16;
+    r#"#[derive(Default)]
+struct TestDial {
+    level: i16,
+}
 
+impl Object for TestDial {
+    const NAME: &str = "TestDial";
+    const GUID: u32 = 0x0010_0002;
+}
+
+impl TestDial {
     #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
     fn reader(&mut self, world: &World) {
         self.level = world.hour;
@@ -569,7 +620,6 @@ fn contexts_source() -> String {
 
 #[test]
 fn incremental_trials_of_a_file_with_contexts_run_the_capability_check() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     let base_src = contexts_source();
     let built =
         IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
@@ -615,7 +665,6 @@ fn incremental_trials_of_a_file_with_contexts_run_the_capability_check() {
 
 #[test]
 fn incremental_trials_fall_back_when_a_tree_is_renamed() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // Renamed to a built-in `self.f()` method, the tree collides with it: the full build
     // refuses that, so the trial must not accept it.
     let src = base_source();
@@ -639,15 +688,22 @@ fn incremental_trials_fall_back_when_a_tree_is_renamed() {
 
 #[test]
 fn incremental_trials_fall_back_when_a_table_entry_changes() {
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
     // A tree's `#[interaction]` entry builds the table, not the tree: a trial that sees only
     // the tree must not call the edit the base.
     let original = r#"
-object "Synth Probe" {
-    guid: 0x7E38_0320;
+#[derive(Default)]
+struct SynthProbe {
+}
+
+impl Object for SynthProbe {
+    const NAME: &str = "Synth Probe";
+    const GUID: u32 = 0x7E38_0320;
+}
+
+impl SynthProbe {
     #[bhav(id = 4500)]
     #[interaction("First")]
-    fn act(&mut self, sim: Sim) -> bool { true }
+    fn act(&mut self, sim: &mut Sim) -> bool { true }
 }
 "#;
     // Spaced inside its brackets, the attribute is the same token.
@@ -666,4 +722,155 @@ object "Synth Probe" {
             IncrementalOutcome::Fallback
         ));
     }
+}
+
+/// A trial's build of `edited` against the base built from `base_src`: the same bytes and
+/// trees as the full build, with `dirty` the trees it rebuilt.
+fn assert_trial_matches_full(base_src: &str, edited: &str, dirty: &[u16]) {
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    let full = compile_v2_object_source("test.antics", edited, None).expect("full compiles");
+    match base.try_compile(edited, false) {
+        IncrementalOutcome::Recompiled {
+            iff_bytes,
+            behaviors,
+            mut dirty_ids,
+        } => {
+            dirty_ids.sort_unstable();
+            assert_eq!(dirty_ids, dirty);
+            assert_eq!(iff_bytes, full.iff_bytes);
+            for (id, bhav) in &behaviors {
+                assert_eq!(
+                    encode_bhav(bhav).expect("encode inc"),
+                    encode_bhav(&full.behaviors[id]).expect("encode full")
+                );
+            }
+        }
+        IncrementalOutcome::SameAsBase => panic!("got SameAsBase"),
+        IncrementalOutcome::DifferentBytes => panic!("got DifferentBytes"),
+        IncrementalOutcome::V2Err { line, message } => {
+            panic!("got V2Err({line:?}, {message})")
+        }
+        IncrementalOutcome::AirErr { tree, message } => {
+            panic!("got AirErr({tree:?}, {message})")
+        }
+        IncrementalOutcome::Fallback => panic!("got Fallback"),
+    }
+    // The bytes-only trial agrees.
+    assert!(matches!(
+        base.try_compile(edited, true),
+        IncrementalOutcome::DifferentBytes | IncrementalOutcome::SameAsBase
+    ));
+}
+
+fn cursor_source() -> String {
+    r#"#[derive(Default)]
+struct SynthCursor {
+    level: i16,
+}
+
+impl Object for SynthCursor {
+    const NAME: &str = "Synth Cursor";
+    const GUID: u32 = 0x7E38_0330;
+}
+
+impl SynthCursor {
+    #[bhav(id = 4096)]
+    fn mark(&mut self) {
+        stack_obj.attr[1] = 2;
+        return;
+    }
+
+    #[bhav(id = 4097)]
+    fn caller(&mut self) {
+        stack_obj = self.id;
+        self.mark();
+        return;
+    }
+
+    #[bhav(id = 4098)]
+    fn unrelated(&mut self) {
+        self.level = 3;
+        return;
+    }
+}
+"#
+    .to_owned()
+}
+
+#[test]
+fn incremental_trial_adds_and_drops_a_stack_obj_parameter_as_the_full_build_does() {
+    // The lift's cursor handles: a tree gains a `#[stack_obj]` parameter and its caller passes
+    // the cursor; the caller is rebuilt with the new arguments, the unrelated tree is not.
+    let base_src = cursor_source();
+    let edited = base_src
+        .replace(
+            "fn mark(&mut self) {\n        stack_obj.attr[1] = 2;",
+            "fn mark(&mut self, #[stack_obj] obj: Object) {\n        obj.attr[1] = 5;",
+        )
+        .replace("self.mark();", "self.mark(stack_obj);");
+    assert_ne!(edited, base_src);
+    assert_trial_matches_full(&base_src, &edited, &[4096, 4097]);
+    // And back: the parameter goes.
+    assert_trial_matches_full(&edited, &base_src, &[4096, 4097]);
+    // Only the signature changes: the caller is rebuilt against it (and fails as the full
+    // build does when it no longer passes the cursor).
+    let sig_only = base_src.replace(
+        "fn mark(&mut self) {\n        stack_obj.attr[1] = 2;",
+        "fn mark(&mut self, #[stack_obj] obj: Object) {\n        stack_obj.attr[1] = 2;",
+    );
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    let full = compile_v2_object_source("test.antics", &sig_only, None);
+    match (base.try_compile(&sig_only, false), full) {
+        (IncrementalOutcome::Recompiled { iff_bytes, .. }, Ok(full)) => {
+            assert_eq!(iff_bytes, full.iff_bytes);
+        }
+        (IncrementalOutcome::V2Err { .. } | IncrementalOutcome::AirErr { .. }, Err(_)) => {}
+        (IncrementalOutcome::Fallback, _) => {}
+        (other, full) => panic!(
+            "trial and full build disagree: {} vs {:?}",
+            match other {
+                IncrementalOutcome::SameAsBase => "SameAsBase".to_owned(),
+                IncrementalOutcome::DifferentBytes => "DifferentBytes".to_owned(),
+                IncrementalOutcome::Recompiled { .. } => "Recompiled".to_owned(),
+                IncrementalOutcome::V2Err { message, .. }
+                | IncrementalOutcome::AirErr { message, .. } => message,
+                IncrementalOutcome::Fallback => "Fallback".to_owned(),
+            },
+            full.map(|_| ()).map_err(|e| e.message)
+        ),
+    }
+}
+
+#[test]
+fn incremental_trial_imports_and_drops_a_std_helper_as_the_full_build_does() {
+    // The lift's idioms import a `std` helper where a tree starts calling it (and drop the
+    // import with the last call): the trees that name it are rebuilt, the others are not.
+    let base_src = cursor_source();
+    let edited = format!("use std::rng::one_in;\n\n{base_src}").replace(
+        "        self.level = 3;\n",
+        "        if one_in(4) {\n            self.level = 3;\n        }\n",
+    );
+    assert_trial_matches_full(&base_src, &edited, &[4098]);
+    assert_trial_matches_full(&edited, &base_src, &[4098]);
+    // An import alone changes no tree.
+    let built =
+        IncrementalV2Base::build_with_compile("test.antics", &base_src).expect("base compiles");
+    let base = built.base.expect("incremental base built");
+    assert!(matches!(
+        base.try_compile(&format!("use std::rng::one_in;\n\n{base_src}"), false),
+        IncrementalOutcome::SameAsBase
+    ));
+    // A helper of the file itself (not `std`) still builds in full.
+    let own = base_src.replace(
+        "#[derive(Default)]",
+        "fn one_in(n: i16) -> bool {\n    n > 2\n}\n\n#[derive(Default)]",
+    );
+    assert!(matches!(
+        base.try_compile(&own, false),
+        IncrementalOutcome::Fallback
+    ));
 }

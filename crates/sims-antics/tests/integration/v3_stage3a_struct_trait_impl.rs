@@ -1,23 +1,29 @@
 //! v3.0 Stage 3A: objects as `struct` + `impl Object for`, traits for templates,
 //! `#[interaction]` / `#[functional]` methods, `#[bitflags] enum`.
 //!
-//! Each v3 form must compile to the bytes of the v2 form it means.
+//! Each v3 form builds, and lifts back to the bytes it built in both modes; two spellings of
+//! one object build the same bytes.
 
 use crate::v2_helpers::{compile_bytes, compile_each, expect_err, lift_source};
 use sims_antics::v2::format_v2_source;
 use sims_formats::behavior::InteractionTable;
 use sims_formats::iff::Iff;
 
-/// Asserts `v3` compiles to the `.air` and bytes of `v2`.
+/// Asserts `a` compiles to the `.air` and bytes of `b`.
 #[track_caller]
-fn same(v3: &str, v2: &str) {
-    // `v2` is the retired spelling `v3` replaces: the oracle builds in the legacy scope.
-    let (air, bytes) = {
-        let _legacy = sims_antics::v2::legacy_syntax_scope();
-        (crate::v2_helpers::air(v2), compile_bytes(v2))
-    };
-    assert_eq!(crate::v2_helpers::air(v3), air);
-    assert!(compile_bytes(v3) == bytes, "bytes differ");
+fn same(a: &str, b: &str) {
+    assert_eq!(crate::v2_helpers::air(a), crate::v2_helpers::air(b));
+    assert!(compile_bytes(a) == compile_bytes(b), "bytes differ");
+}
+
+/// Asserts `src` builds and lifts back, in both modes, to a text whose every tree is proven
+/// the same and which builds and lints clean ([`lift_source`]).
+#[track_caller]
+fn lifts_back(src: &str) {
+    compile_bytes(src);
+    for behavioral in [false, true] {
+        lift_source(src, behavioral);
+    }
 }
 
 /// The interaction table `src` compiles to.
@@ -27,34 +33,6 @@ fn ttab(src: &str) -> InteractionTable {
     let chunk = iff.get(b"TTAB", 128).expect("TTAB 128");
     InteractionTable::parse(iff.data(chunk)).expect("parse TTAB")
 }
-
-const V2_TEMPLATE: &str = r#"
-pub template Toggle {
-    const initial_power: bool = false;
-    state occupied: bool = false;
-    state power: bool = initial_power;
-
-    fn apply(&mut self, sim: Sim, on: bool) {
-        self.power = on;
-    }
-
-    interaction "Turn On" {
-        autonomy: 30,
-        guard(&self, sim) => !self.power,
-        run(&mut self, sim) {
-            self.apply(sim, true);
-        }
-    }
-
-    interaction "Turn Off" {
-        autonomy: 20,
-        guard(&self, sim) => self.power && !self.occupied,
-        run(&mut self, sim) {
-            self.apply(sim, false);
-        }
-    }
-}
-"#;
 
 const V3_TRAIT: &str = r#"
 pub trait Toggle: Object {
@@ -83,38 +61,6 @@ pub trait Toggle: Object {
     }
 }
 "#;
-
-fn v2_lamp() -> String {
-    format!(
-        r#"{}
-object "Probe Lamp" from Toggle {{
-    guid: 0x7E38_0301;
-    price: 110;
-    category: lighting;
-    description: "A probe lamp.";
-
-    const initial_power: bool = true;
-    state level: i16;
-
-    impl Object {{
-        fn init(&mut self) {{
-            self.level = 3;
-        }}
-    }}
-
-    interaction "Dim" {{
-        advertises: [room +40],
-        guard(&self, sim) => self.power,
-        run(&mut self, sim) {{
-            self.level = 1;
-        }}
-    }}
-}}
-"#,
-        V2_TEMPLATE
-    )
-    .replace("initial_power", "INITIAL_POWER")
-}
 
 fn v3_lamp() -> String {
     format!(
@@ -161,7 +107,7 @@ impl Toggle for ProbeLamp {{
 
 #[test]
 fn struct_and_trait_compile_to_the_template_object_bytes() {
-    same(&v3_lamp(), &v2_lamp());
+    lifts_back(&v3_lamp());
 }
 
 #[test]
@@ -180,24 +126,6 @@ fn v3_items_format_idempotently_and_keep_bytes() {
         "{formatted}"
     );
 }
-
-const PLAIN_V2: &str = r#"
-object "Probe Crate" {
-    guid: 0x7E38_0302;
-    price: 40;
-    #[slot(0)] state a: i16;
-    #[slot(2)] state b: bool;
-    fn bump(&mut self) {
-        self.a += 1;
-    }
-    #[bhav(id = 4400)]
-    fn tick(&mut self) -> bool {
-        self.bump();
-        self.b = true;
-        return true;
-    }
-}
-"#;
 
 const PLAIN_V3: &str = r#"
 #[derive(Default)]
@@ -229,10 +157,10 @@ impl ProbeCrate {
 
 #[test]
 fn derive_default_and_padding_are_explicit_slots_without_init() {
-    same(PLAIN_V3, PLAIN_V2);
+    lifts_back(PLAIN_V3);
     same(
         &PLAIN_V3.replace("_pad_1: i16,", "_pad_1: [i16; 1],"),
-        PLAIN_V2,
+        PLAIN_V3,
     );
 }
 
@@ -308,10 +236,6 @@ impl ProbeDesk {
 
 #[test]
 fn bitflags_enum_is_the_bitflags_item() {
-    let v2 = r#"
-bitflags Mode { Lit = 1, Warm = 2 }
-object "Probe Flags" { guid: 0x7E38_0305; state mode: Mode = Mode::Lit | Mode::Warm; }
-"#;
     let v3 = r#"
 #[bitflags]
 enum Mode { Lit = 1, Warm = 2 }
@@ -324,24 +248,11 @@ impl Object for ProbeFlags {
     const GUID: u32 = 0x7E38_0305;
 }
 "#;
-    same(v3, &v2.replace("state mode", "#[slot(0)] state mode"));
+    lifts_back(v3);
 }
 
 #[test]
 fn functional_methods_are_functionals() {
-    let v2 = r#"
-object "Probe Oven" {
-    guid: 0x7E38_0306;
-    state heat: i16;
-    functional cook {
-        score: 5,
-        guard(&self, sim) => self.heat > 0,
-        run(&mut self, sim) {
-            self.heat -= 1;
-        }
-    }
-}
-"#;
     let v3 = r#"
 struct ProbeOven { heat: i16 }
 impl Default for ProbeOven { fn default() -> Self { Self { heat: 0 } } }
@@ -359,10 +270,7 @@ impl ProbeOven {
     }
 }
 "#;
-    same(
-        v3,
-        &v2.replace("state heat: i16;", "#[slot(0)] state heat: i16 = 0;"),
-    );
+    lifts_back(v3);
 }
 
 #[test]
@@ -464,66 +372,31 @@ fn legacy_items(src: &str) -> Vec<String> {
         .collect()
 }
 
-/// The open pack is written in v3.0 (Stage 3B migrated it, its 65 objects SHA-identical to the
-/// v2 build): every file keeps no v2 item, is formatted, and migrates to itself; the copy the
-/// migration writes builds the same bytes.
+/// The open pack is written in v3.0 (Stage 3B rewrote it, its 65 objects SHA-identical to the
+/// v2 build): every file keeps no v2 item, is formatted, and the pack builds.
 #[test]
-fn open_pack_migrates_to_the_same_bytes() {
+fn open_pack_is_written_in_v3() {
     let pack = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../open-pack");
-    let files = tree(&pack);
-    let antics: Vec<(std::path::PathBuf, String)> = files
-        .iter()
-        .filter(|(p, _)| p.extension().is_some_and(|e| e == "antics"))
-        .map(|(p, b)| (p.clone(), String::from_utf8(b.clone()).expect("utf-8")))
-        .collect();
-    let sources: Vec<&str> = antics.iter().map(|(_, s)| s.as_str()).collect();
-    let migrated = sims_antics::v2::migrate_v3_pack(&sources).expect("open pack migrates");
-    assert_eq!(migrated.len(), sources.len());
-
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("v3-open-pack-{}", std::process::id()));
-    for (rel, bytes) in &files {
-        let out = dir.join(rel);
-        std::fs::create_dir_all(out.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&out, bytes).expect("copy");
-    }
-    let mut changed = 0;
-    for ((rel, before), after) in antics.iter().zip(&migrated) {
+    for (rel, bytes) in tree(&pack) {
+        if !rel.extension().is_some_and(|e| e == "antics") {
+            continue;
+        }
+        let src = String::from_utf8(bytes).expect("utf-8");
         assert_eq!(
-            legacy_items(after),
+            legacy_items(&src),
             Vec::<String>::new(),
             "{} keeps v2 items",
             rel.display()
         );
         assert_eq!(
-            &format_v2_source(after).expect("fmt"),
-            after,
+            format_v2_source(&src).expect("fmt"),
+            src,
             "{} fmt",
             rel.display()
         );
-        changed += usize::from(before != after);
-        std::fs::write(dir.join(rel), after).expect("write migrated");
     }
-    assert_eq!(changed, 0, "the open pack is written in v3.0");
-    // A second migration leaves every file as it is.
-    let again: Vec<&str> = migrated.iter().map(String::as_str).collect();
-    assert_eq!(
-        sims_antics::v2::migrate_v3_pack(&again).expect("re-migrate"),
-        migrated
-    );
-
-    let old = sims_antics::v2::compile_v2_pack_dir(&pack).expect("open pack builds");
-    let new = sims_antics::v2::compile_v2_pack_dir(&dir).expect("migrated pack builds");
-    assert_eq!(old.objects.len(), new.objects.len());
-    for (a, b) in old.objects.iter().zip(&new.objects) {
-        assert!(
-            a.object.iff_bytes == b.object.iff_bytes,
-            "{} bytes differ",
-            a.slug
-        );
-    }
-    assert!(old.far_bytes == new.far_bytes, "FAR differs");
-    assert!(old.sounds_wav == new.sounds_wav, "sound bank differs");
+    let built = sims_antics::v2::compile_v2_pack_dir(&pack).expect("open pack builds");
+    assert!(!built.objects.is_empty());
 }
 
 /// An `#[interaction]` above a `#[bhav] fn` whose body opens with an attributed statement
@@ -645,130 +518,6 @@ fn no_std_helper_moves_the_cursor() {
     );
 }
 
-/// `lint --fix --v3` rewrites a v2 file as its v3.0 spelling in one byte-checked fix, and
-/// names what keeps a file it cannot rewrite.
-#[test]
-fn the_v3_items_lint_rewrites_a_file_and_keeps_its_bytes() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    use sims_antics::v2::lint::{LintInput, V3_ITEMS, fix_v2_v3_items, lint_v2_v3_items};
-    let v2 = "object \"Synth Lamp\" {\n    guid: 0x7E38_0309;\n    price: 10;\n    state glow: i16 = 1; // lit\n    state level: i16;\n\n    bitflags Mode {\n        Dim = 1,\n        Warm = 2,\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.level = 2;\n        true\n    }\n}\n";
-    let diags = lint_v2_v3_items(v2, "lamp.antics").expect("lints");
-    assert!(
-        diags.iter().any(|d| d.rule == V3_ITEMS && d.fix.is_some()),
-        "{diags:?}"
-    );
-    let input = LintInput {
-        name: "lamp.antics".to_owned(),
-        source: v2.to_owned(),
-        path: None,
-        pack_dir: None,
-    };
-    let (outcomes, _) = fix_v2_v3_items(std::slice::from_ref(&input)).expect("fixes");
-    let fixed = &outcomes[0].fixed_source;
-    assert!(outcomes[0].changed, "{fixed}");
-    assert!(legacy_items(fixed).is_empty(), "{fixed}");
-    for want in [
-        "struct ",
-        "impl Object for ",
-        "#[bitflags]\n",
-        "glow: i16, // lit\n",
-    ] {
-        assert!(fixed.contains(want), "{want:?}\n{fixed}");
-    }
-    assert_eq!(compile_bytes(fixed), compile_bytes(v2));
-    assert_eq!(&format_v2_source(fixed).expect("formats"), fixed);
-    // A fixed file has nothing left to fix.
-    assert!(
-        lint_v2_v3_items(fixed, "lamp.antics")
-            .expect("lints")
-            .iter()
-            .all(|d| d.rule != V3_ITEMS),
-    );
-    // A `pub template` other files may use is left for the whole pack's migration.
-    let template = "pub template Glow {\n    state glow: i16 = 0;\n}\n";
-    let diags = lint_v2_v3_items(template, "glow.antics").expect("lints");
-    let d = diags
-        .iter()
-        .find(|d| d.rule == V3_ITEMS)
-        .expect("a v3_items diagnostic");
-    assert!(d.fix.is_none(), "{d:?}");
-    assert!(
-        d.message.contains("not written in its v3.0 form"),
-        "{}",
-        d.message
-    );
-}
-
-/// A constant renamed to SCREAMING_SNAKE is renamed inside `raw {}` blocks too (a BCON
-/// table's `Table.name`), and nowhere it names something else (`x.name`, a call).
-#[test]
-fn constants_are_renamed_inside_raw_blocks() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let v2 = "object \"Synth Raw\" {\n    guid: 0x7E38_030A;\n    price: 10;\n    state level: i16;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod Tuning {\n        const e1: i16 = 3;\n    }\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        raw {\n            temp[0] := Tuning.e1;\n        }\n        self.level = Tuning::e1;\n        true\n    }\n}\n";
-    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
-    let m = &migrated[0];
-    for want in ["const E1: i16 = 3;", "temp[0] := Tuning.E1;", "Tuning::E1;"] {
-        assert!(m.contains(want), "{want:?}\n{m}");
-    }
-    assert_eq!(compile_bytes(m), compile_bytes(v2));
-}
-
-/// Catalog variants and a `multi_tile` block become `impl Object for` consts (`VARIANTS`,
-/// `MASTER_ID`, `TILES`) and build the same bytes.
-#[test]
-fn variants_and_tiles_migrate_to_object_consts() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let v2 = "object \"Synth Bench\" {\n    guid: 0x7E38_0310;\n    price: 40;\n    multi_tile {\n        master_id: 1,\n        tiles: [\n            tile {\n                name: \"Synth Bench (Left)\",\n                guid: 0x7E38_0311,\n                objd_id: 129,\n                offset: [0, 0],\n                lead: true,\n                interaction_group: -1,\n                dgrp_id: 0,\n            },\n            tile {\n                name: \"Synth Bench (Right)\",\n                guid: 0x7E38_0312,\n                objd_id: 130,\n                offset: [1, 0],\n                lead: false,\n                interaction_group: 1,\n                dgrp_id: 0,\n            },\n        ],\n    }\n    state seat: i16 = 0;\n}\n";
-    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
-    let m = &migrated[0];
-    for want in ["const MASTER_ID: u16 = 1;", "const TILES: &[Tile] = &["] {
-        assert!(m.contains(want), "{want:?}\n{m}");
-    }
-    assert!(legacy_items(m).is_empty(), "{m}");
-    assert!(!m.contains("multi_tile"), "{m}");
-    assert_eq!(compile_each(m), compile_each(v2));
-
-    let v2 = "object \"Synth Lamp\" {\n    guid: 0x7E38_0313;\n    price: 10;\n    state glow: i16 = 0;\n\n    variant \"Synth Lamp Red\" {\n        guid: 0x7E38_0314,\n        price: 12,\n    }\n\n    variant \"Synth Lamp Blue\" {\n        guid: 0x7E38_0315;\n        price: 14;\n        description: \"Blue.\";\n    }\n}\n";
-    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
-    let m = &migrated[0];
-    for want in [
-        "const VARIANTS: &[Variant] = &[",
-        "name: \"Synth Lamp Red\"",
-        "description: \"Blue.\"",
-    ] {
-        assert!(m.contains(want), "{want:?}\n{m}");
-    }
-    assert!(!m.contains("variant \""), "{m}");
-    assert_eq!(compile_each(m), compile_each(v2));
-    assert_eq!(&format_v2_source(m).expect("formats"), m);
-}
-
-/// Every comment survives the migration: one after an object's last member stays at the end
-/// of its body, and a file whose comment the rewrite would drop is not rewritten.
-#[test]
-fn migration_keeps_every_comment_or_refuses() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0316;\n    price: 10;\n    state glow: i16 = 0;\n\n    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.glow = 1;\n        true\n    }\n\n    // tree 4400 \"Long\" is not written: too long.\n}\n";
-    let migrated = sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates");
-    assert!(
-        migrated[0].contains("    // tree 4400 \"Long\" is not written: too long.\n}\n"),
-        "{}",
-        migrated[0]
-    );
-    // A comment inside an interaction block has no place in its attribute.
-    let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0317;\n    price: 10;\n    state glow: i16 = 0;\n\n    interaction \"Glow\" {\n        // the only way to light it\n        autonomy: 30,\n        run(&mut self, sim) {\n            self.glow = 1;\n        }\n    }\n}\n";
-    let err = sims_antics::v2::migrate_v3_pack(&[v2]).expect_err("refuses");
-    assert!(err.to_string().contains("a comment would be lost"), "{err}");
-}
-
 /// The lift writes an interaction table whose actions are the object's trees as
 /// `#[interaction(..)]` attributes on them (a guard of its own by method, any other by ID,
 /// `index` where the file order is not the table's), in both modes, building the same table.
@@ -814,54 +563,6 @@ impl ProbeDesk {
         let (a, b) = (ttab(&lifted), ttab(src));
         for (x, y) in a.interactions.iter().zip(&b.interactions) {
             assert_eq!((x.action, x.test, x.flags), (y.action, y.test, y.flags));
-        }
-    }
-}
-
-/// `lint --fix --v3` writes a file it can migrate and, where another fix rewrote a file it
-/// cannot, still says why that file keeps its v2 items.
-#[test]
-fn lint_fix_v3_migrates_or_says_why_not() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("v3_stage3a_lint_cli");
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    let body = "    #[bhav(id = 4300)]\n    fn act(&mut self) -> bool {\n        self.level = 2;\n        true\n    }\n}\n";
-    let good = dir.join("good.antics");
-    let kept = dir.join("kept.antics");
-    std::fs::write(
-        &good,
-        format!(
-            "object \"Synth Good\" {{\n    guid: 0x7E38_0310;\n    state level: i16;\n\n{body}"
-        ),
-    )
-    .expect("write");
-    std::fs::write(
-        &kept,
-        format!(
-            "bitflags Mode {{\n    Dim = 1,\n}}\n\nobject \"Synth Kept\" {{\n    guid: 0x7E38_0311;\n    state level: i16;\n    state mode: Mode;\n\n    #[bhav(id = 4301)]\n    fn run(&mut self) {{\n        self.act();\n    }}\n\n{body}"
-        ),
-    )
-    .expect("write");
-    for path in [&good, &kept] {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sims-antics"))
-            .args(["lint", "--fix", "--v3"])
-            .arg(path)
-            .output()
-            .expect("run lint");
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let text = std::fs::read_to_string(path).expect("read");
-        if path == &good {
-            assert!(legacy_items(&text).is_empty(), "{text}");
-            assert!(text.contains("impl Object for SynthGood {"), "{text}");
-        } else {
-            // The always-true tree became void, but the items stay v2: and the lint says why.
-            assert!(!text.contains("-> bool"), "{text}");
-            assert!(text.contains("object \"Synth Kept\""), "{text}");
-            assert!(
-                format!("{stdout}{stderr}")
-                    .contains("state 'mode' of type 'Mode' has no initial value"),
-                "{stdout}{stderr}"
-            );
         }
     }
 }
@@ -920,55 +621,6 @@ fn trailing_padding_is_refused() {
     );
 }
 
-/// What a struct or trait cannot spell, the migration refuses and says why (the v2 builds).
-#[test]
-fn migration_refuses_what_v3_cannot_spell() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    for (v2, why) in [
-        (
-            "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n    state _hidden: i16;\n}\n",
-            "leading '_'",
-        ),
-        (
-            "template SynthTrait {\n    fn load(&self) -> bool {\n        true\n    }\n}\n\nobject \"Synth Probe\" from SynthTrait {\n    guid: 0x7E38_0321;\n}\n",
-            "lifecycle hook",
-        ),
-    ] {
-        compile_bytes(v2);
-        let err = sims_antics::v2::migrate_v3_pack(&[v2]).expect_err("refuses");
-        assert!(err.to_string().contains(why), "{err}");
-    }
-    // A template's state typed and initialized from its own file's enum: the importer's
-    // struct would name its own.
-    let module = "enum Mode {\n    Idle = 1,\n}\n\npub template Base {\n    state mode: Mode = Mode::Idle;\n}\n";
-    let root = "use crate::owner::Base;\n\nenum Mode {\n    Idle = 2,\n}\n\nobject \"Synth Probe\" from Base {\n    guid: 0x7E38_0321;\n}\n";
-    let err = sims_antics::v2::migrate_v3_pack(&[root, module]).expect_err("refuses");
-    assert!(err.to_string().contains("another file"), "{err}");
-}
-
-/// Two consts whose SCREAMING_SNAKE names coincide keep theirs, and a raw block's comment is
-/// not renamed; both files build their bytes.
-#[test]
-fn const_renames_keep_distinct_names_and_raw_comments() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let collide = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    const fooBar: i16 = 1;\n    const foo_bar: i16 = 2;\n    state value: i16 = foo_bar;\n}\n";
-    let m = &sims_antics::v2::migrate_v3_pack(&[collide]).expect("migrates")[0];
-    assert!(
-        m.contains("fooBar") && m.contains("foo_bar") && !m.contains("FOO_BAR"),
-        "{m}"
-    );
-    assert_eq!(compile_bytes(collide), compile_bytes(m));
-    let comment = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod Tuning {\n        const value: i16 = 3;\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            // value is written here\n            temp[0] := Tuning.value;\n        }\n        true\n    }\n}\n";
-    let m = &sims_antics::v2::migrate_v3_pack(&[comment]).expect("migrates")[0];
-    assert!(m.contains("// value is written here"), "{m}");
-    assert!(m.contains("Tuning.VALUE"), "{m}");
-    assert_eq!(compile_bytes(comment), compile_bytes(m));
-}
-
 /// A glob's helper is shadowed by a name another `use` binds explicitly: the calm helper of
 /// that import does not save a handle around its call.
 #[test]
@@ -997,30 +649,6 @@ fn an_explicit_import_shadows_a_moving_glob_helper() {
         build("use crate::calm::hop;\nuse crate::hops::*;\n"),
         build("use crate::calm::hop;\n")
     );
-}
-
-/// `lint --fix --v3 --json` offers no fix for a file whose v3.0 form it refused.
-#[test]
-fn lint_fix_v3_json_offers_no_refused_fix() {
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("v3_stage3a_lint_cli_json");
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    let file = dir.join("refused.antics");
-    let src = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n    state _hidden: i16;\n}\n";
-    std::fs::write(&file, src).expect("write");
-    for dry in [true, false] {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_sims-antics"));
-        cmd.args(["lint", "--fix", "--v3", "--json"]);
-        if dry {
-            cmd.arg("--dry-run");
-        }
-        let out = cmd.arg(&file).output().expect("runs");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("\"rule\":\"v3_items\""), "{stdout}");
-        assert!(stdout.contains("leading '_'"), "{stdout}");
-        assert!(!stdout.contains("\"fix\":{"), "{stdout}");
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), src);
-    }
 }
 
 /// An entry's string index is also its menu ID (a `joining_index` names it): the table pass
@@ -1108,74 +736,6 @@ fn menu_ids_place_labels_and_are_all_or_none() {
     assert!(!compile_bytes(&src(", menu_id = 65534", ", menu_id = 1")).is_empty());
 }
 
-/// A raw block's names are the raw block's: a const of the file is not renamed onto a name a
-/// raw block declares or reads as a table field, and the file builds its bytes.
-#[test]
-fn raw_names_keep_their_consts() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    for v2 in [
-        "const tune = 2;\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            const TUNE = 5;\n            my.attr[0] := tune;\n        }\n        true\n    }\n}\n",
-        "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    #[bcon(id = 4096, label = \"Tuning\")]\n    mod values {\n        const limit: i16 = 3;\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        raw {\n            my.attr[0] := values.limit;\n        }\n        true\n    }\n}\n",
-    ] {
-        let m = &sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates")[0];
-        assert_eq!(compile_bytes(v2), compile_bytes(m), "{m}");
-    }
-}
-
-/// One file's `lint --fix --v3` keeps the names of its exported consts: another file names
-/// them.
-#[test]
-fn single_file_migration_keeps_exported_const_names() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let src = "#[bcon]\npub extern mod Numbers {\n    #[addr(16514)] const limit: i16;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n}\n";
-    let input = sims_antics::v2::lint::LintInput {
-        name: "numbers.antics".to_owned(),
-        source: src.to_owned(),
-        path: None,
-        pack_dir: None,
-    };
-    let (outcomes, _) = sims_antics::v2::lint::fix_v2_v3_items(&[input]).expect("fixes");
-    let fixed = &outcomes[0].fixed_source;
-    assert!(fixed.contains("impl Object for SynthProbe"), "{fixed}");
-    assert!(fixed.contains("const limit: i16;"), "{fixed}");
-}
-
-/// A template's states live only in the objects derived from it: one no object derives from
-/// keeps its v2 form.
-#[test]
-fn an_underived_templates_states_are_not_dropped() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let v2 = "template Unused {\n    state first: i16 = 9;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n}\n";
-    compile_bytes(v2);
-    let err = sims_antics::v2::migrate_v3_pack(&[v2]).expect_err("refuses");
-    assert!(
-        err.to_string().contains("no object derives from it"),
-        "{err}"
-    );
-}
-
-/// A comment trailing an interaction stays with its method.
-#[test]
-fn a_trailing_interaction_comment_stays_with_its_method() {
-    // The subject is the `v3_items` migration, which reads the retired spelling (and writes
-    // the Stage 3A one): it runs in the legacy scope.
-    let _legacy = sims_antics::v2::legacy_syntax_scope();
-    let v2 = "object \"Synth Probe\" {\n    guid: 0x7E38_0321;\n\n    interaction \"Press\" {\n        run(&mut self, sim) {}\n    } // Performs the press\n\n    interaction \"Pull\" {\n        run(&mut self, sim) {}\n    }\n}\n";
-    let m = &sims_antics::v2::migrate_v3_pack(&[v2]).expect("migrates")[0];
-    let line = m
-        .lines()
-        .find(|l| l.contains("// Performs the press"))
-        .expect("comment kept");
-    assert!(line.trim_start().starts_with("fn press("), "{m}");
-    assert_eq!(compile_bytes(v2), compile_bytes(m));
-}
-
 fn build_with_modules(modules: &[(&str, &str)], src: &str) -> Vec<u8> {
     let mut cfg = sims_antics::v2::PackResolverConfig::default();
     for (path, text) in modules {
@@ -1260,38 +820,4 @@ fn functional_names_are_unique_and_helper_tails_are_checked() {
         "#[derive(Default)]\nstruct SynthProbe {\n    busy: bool,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    fn bump(&mut self) {\n        self.busy = true;\n    }\n\n    fn helper(&mut self) {\n        self.bump()\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        self.helper();\n        true\n    }\n}\n",
         "expected ';'",
     );
-}
-
-/// `lint --fix --v3 --dry-run` points a refusal at the file on disk, and says why a file with
-/// no object keeps its v2 items.
-#[test]
-fn lint_fix_v3_refusals_point_at_the_file_on_disk() {
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("v3_stage3a_lint_cli_refusals");
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    let stale = dir.join("stale.antics");
-    let library = dir.join("library.antics");
-    std::fs::write(
-        &stale,
-        "fn auxiliary(value: i16) -> i16 {\n    return value;\n}\n\nobject \"Synth Probe\" {\n    guid: 0x7E38_0321;\n    state _hidden: i16;\n\n    #[bhav(id = 4501)]\n    fn run(&mut self) {\n        self.act();\n    }\n\n    #[bhav(id = 4500)]\n    fn act(&mut self) -> bool {\n        self._hidden = auxiliary(2);\n        true\n    }\n}\n",
-    )
-    .expect("write");
-    std::fs::write(&library, "pub bitflags Mode {\n    Active = 1,\n}\n").expect("write");
-    let run = |path: &std::path::Path| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sims-antics"))
-            .args(["lint", "--fix", "--dry-run", "--v3"])
-            .arg(path)
-            .output()
-            .expect("runs");
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-    };
-    let out = run(&stale);
-    assert!(out.contains("leading '_'"), "{out}");
-    assert!(out.contains("stale.antics:5:1"), "{out}");
-    let out = run(&library);
-    assert!(out.contains("holds no object"), "{out}");
 }

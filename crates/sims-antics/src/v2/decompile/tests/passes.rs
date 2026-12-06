@@ -132,8 +132,8 @@ fn raw_neighbor_reads_and_padded_sounds_are_spelled_as_builtins() {
 
 #[test]
 fn library_constant_names() {
-    assert_eq!(library_bcon_name((129 << 7) | 3).as_deref(), Some("g257_3"));
-    assert_eq!(library_bcon_name((64 << 7) | 1).as_deref(), Some("s8192_1"));
+    assert_eq!(library_bcon_name((129 << 7) | 3).as_deref(), Some("G257_3"));
+    assert_eq!(library_bcon_name((64 << 7) | 1).as_deref(), Some("S8192_1"));
     assert_eq!(library_bcon_name(5), None);
     assert_eq!(library_bcon_name(192 << 7), None);
 }
@@ -286,10 +286,10 @@ fn cells_and_typed_flags_are_written_by_name() {
 
 #[test]
 fn frame_groups_skip_raw_frame_reads_written_arguments_and_called_trees() {
-    // Both passes run on the lift's own text, in its legacy spelling (a by-value
+    // Both passes run on the lift's own text, in its internal spelling (a by-value
     // `sim: Sim` before the positional parameters), which `unpinned_locals` parses.
-    let _legacy = crate::v2::LegacySyntaxGuard::set(true);
-    let text = "object \"O\" {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(&mut self, sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    slot_0 = param[1];\n    temp[0] = slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c(&mut self) {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d(&mut self) {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e(&mut self) {\n    self.d();\n    temp[0] = param[0];\n}\n#[bhav(id = 4305, args = 1, locals = 1)]\nfn f(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = slot_0;\n}\n}\n";
+    let _legacy = crate::v2::LiftSyntaxGuard::set(true);
+    let text = "#[derive(Default)] struct O {} impl Object for O { const NAME: &str = \"O\"; const GUID: u32 = 1; } impl O {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(&mut self, sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    slot_0 = param[1];\n    temp[0] = slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c(&mut self) {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d(&mut self) {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e(&mut self) {\n    self.d();\n    temp[0] = param[0];\n}\n#[bhav(id = 4305, args = 1, locals = 1)]\nfn f(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = slot_0;\n}\n}\n";
     let show = |groups: Vec<FrameGroup>| -> Vec<String> {
         groups
             .into_iter()

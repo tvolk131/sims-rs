@@ -559,16 +559,16 @@ pub struct TemplateDecl {
     pub members: Vec<ObjectMember>,
 }
 
-/// Concrete object declaration (`object "Display Name" [from Template] { ... }`).
+/// Concrete object declaration: what `struct Name { .. }` with `impl Object for Name { .. }`,
+/// its trait impls (`from_template`) and `impl Name { .. }` desugar to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectDecl {
     pub span: Span,
     pub name: String,
     pub from_template: Option<(String, Span)>,
     pub members: Vec<ObjectMember>,
-    /// The type name of an object written as a struct (`struct Name { .. }` with
-    /// `impl Object for Name { const NAME: &str = ".."; }`, v3.0 Stage 3A); `None` for an
-    /// `object ".."` block, whose type name comes from its display name.
+    /// The object's struct name (`struct Name { .. }`); `None` only for a declaration built
+    /// without one, whose type name comes from its display name.
     pub type_name: Option<String>,
 }
 
@@ -1419,7 +1419,7 @@ pub enum V2Expr {
         span: Span,
         body: Vec<V2Stmt>,
     },
-    /// Event callback closure `|event| { ... }` passed to `Anim::...play_events(...)`.
+    /// A closure `|param| { ... }`: an iterator combinator's test.
     Closure {
         span: Span,
         param: String,
@@ -1473,6 +1473,17 @@ impl V2Expr {
 /// Converts a display name (e.g. `"Open Frost Fridge"`) into its PascalCase type identifier
 /// (`"OpenFrostFridge"`).
 #[must_use]
+/// The v3.0 struct name of an object named `name` (its [`object_type_ident`], or `Object..`
+/// where that starts with a digit or is a reserved type name).
+pub(crate) fn struct_name(name: &str) -> String {
+    let ident = object_type_ident(name);
+    if ident.starts_with(|c: char| c.is_ascii_digit()) || is_reserved_type_name(&ident) {
+        format!("Object{ident}")
+    } else {
+        ident
+    }
+}
+
 pub(crate) fn object_type_ident(name: &str) -> String {
     let mut out = String::new();
     let mut cap = true;

@@ -10,7 +10,7 @@ pub(super) struct RecompiledBehMeta {
 }
 
 pub(super) struct CachedCompileState {
-    pub(super) base: crate::v2::lower::IncrementalV2Base,
+    pub(super) base: std::rc::Rc<crate::v2::lower::IncrementalV2Base>,
     pub(super) base_ctx: LiveContext,
     pub(super) sounds: BTreeMap<u16, String>,
     pub(super) resources: BTreeMap<([u8; 4], u16), Vec<Vec<u8>>>,

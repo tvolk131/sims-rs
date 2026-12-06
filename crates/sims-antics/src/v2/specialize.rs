@@ -238,7 +238,7 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
     }
 }
 
-/// The bodies of any `|param| { ... }` closures nested in `expr` (e.g. `Anim::...play_events`).
+/// The bodies of any `|param| { ... }` closures nested in `expr` (an iterator combinator's test).
 pub(super) fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
     fn walk<'e>(e: &'e V2Expr, out: &mut Vec<&'e [V2Stmt]>) {
         match e {

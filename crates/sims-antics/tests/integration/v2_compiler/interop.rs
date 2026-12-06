@@ -646,15 +646,6 @@ fn maxis_interop_negative_diagnostics() {
         &obj("    extern mod m { #[id(256)] fn f(#[temp(8)] a: i16); }"),
         "temp slot 8 is out of range",
     );
-    // Explicit `#[slot(N)]` states are the retired `object` spelling (a v3.0 struct places its
-    // fields in order), so the overlap diagnostic is checked on that spelling.
-    let legacy = sims_antics::v2::legacy_syntax_scope();
-    expect_err(
-        "slot_collide.antics",
-        "object \"Neg\" {\n    guid: 0x7F30_0020;\n    #[slot(3)] state a: i16;\n    #[slot(3)] state b: i16;\n}\n",
-        "overlaps state 'a'",
-    );
-    drop(legacy);
     expect_err(
         "bcon_id.antics",
         &obj("    #[bcon(id = 300, label = \"Bad\")] mod Bad { const a: i16 = 1; }"),

@@ -176,7 +176,7 @@ impl ItemAttrs {
                             set_once(&mut self.label, arg.span, (arg.span, label), "BHAV label")?;
                         }
                         Some("context") => {
-                            if !crate::v2::legacy_syntax_allowed() {
+                            if !crate::v2::lift_syntax_allowed() {
                                 return Err(Error::at(arg.span, RETIRED_INHERIT));
                             }
                             expect_ident_value(&arg, "inherit", "context = inherit")?;
@@ -257,7 +257,7 @@ impl ItemAttrs {
                 }
             }
             "context" => {
-                if !crate::v2::legacy_syntax_allowed() {
+                if !crate::v2::lift_syntax_allowed() {
                     return Err(Error::at(span, RETIRED_INHERIT));
                 }
                 let arg = single_positional(span, &name, needs_args(args)?)?;
@@ -708,4 +708,4 @@ fn expect_ident_value(arg: &AttrArg, want: &str, spelling: &str) -> Result<()> {
 }
 
 /// The message of a `context = inherit` (or `#[context(inherit)]`) tree, a form v3.0 retired.
-const RETIRED_INHERIT: &str = "v3.0 retired 'context = inherit': a tree that runs as whoever runs its caller takes 'me: &mut Actor' (or 'me: &Actor' when it never changes its runner) as its first parameter, with no receiver, and its callers pass their runner ('f(me, ..)', a Sim tree's 'f(sim, ..)') ('sims-antics migrate <pack-dir|file>' rewrites a file in its v3.0 form)";
+const RETIRED_INHERIT: &str = "v3.0 retired 'context = inherit': a tree that runs as whoever runs its caller takes 'me: &mut Actor' (or 'me: &Actor' when it never changes its runner) as its first parameter, with no receiver, and its callers pass their runner ('f(me, ..)', a Sim tree's 'f(sim, ..)')";
