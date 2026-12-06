@@ -291,9 +291,13 @@ impl<'a> Explorer<'a> {
         ));
         state.cond.push((Atom::Outcome(faults), false));
 
-        // Random never takes its false branch: it succeeds or faults (`random.rs`).
+        // Random never takes its false branch: it succeeds or faults (`random.rs`). Nor, in
+        // behavioral mode, does a call to a private tree that never returns `false`
+        // (`LiveContext::never_false_callees`).
+        let never_false_call =
+            self.opts.behavioral && self.ctx.never_false_call(self.bhav.id, ins.opcode);
         let outcomes: Vec<(Option<bool>, u8)> =
-            if is_always_true_instruction(ins) || ins.opcode == 8 {
+            if is_always_true_instruction(ins) || ins.opcode == 8 || never_false_call {
                 vec![(None, ins.on_true)]
             } else {
                 vec![(Some(true), ins.on_true), (Some(false), ins.on_false)]

@@ -49,6 +49,10 @@ pub struct LiveContext {
     /// Used in behavioral mode so direct calls to private helpers only observe and havoc
     /// temp registers that the callee (or `[0xFF; 8]` temp-argument passing) may touch.
     pub callee_temp_effects: Option<BTreeMap<u16, (u8, u8)>>,
+    /// Private trees (`4096..=8191`) of the tree's own file that are not indexed (kind 4)
+    /// and never return `false` ([`crate::verify::never_false_trees`]): a call to one from a
+    /// private tree succeeds or faults, as Random does. Used in behavioral mode.
+    pub never_false_callees: Option<BTreeSet<u16>>,
 }
 
 impl LiveContext {
@@ -113,6 +117,17 @@ impl LiveContext {
                 .as_ref()
                 .and_then(|arities| arities.get(&id))
                 == Some(&0)
+    }
+
+    /// Whether a call from tree `tree` to `callee` never takes its false branch: both are
+    /// private and `callee` is one of [`LiveContext::never_false_callees`].
+    pub(crate) fn never_false_call(&self, tree: u16, callee: u16) -> bool {
+        (4096..=8191).contains(&tree)
+            && (4096..=8191).contains(&callee)
+            && self
+                .never_false_callees
+                .as_ref()
+                .is_some_and(|set| set.contains(&callee))
     }
 
     /// `(may_read_temps, may_write_temps)` for a direct call from private tree `tree`
@@ -186,6 +201,7 @@ impl Default for LiveContext {
             text_locals: None,
             last_result_overwriters: None,
             callee_temp_effects: None,
+            never_false_callees: None,
         }
     }
 }

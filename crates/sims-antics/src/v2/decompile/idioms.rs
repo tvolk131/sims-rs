@@ -394,6 +394,103 @@ impl Model {
         }
     }
 
+    /// Behavioral: each private always-`true` tree `prefer_void_fn` leaves `-> bool` written
+    /// as the void `fn` it is ([`crate::v2::lint::void_helper_candidates`]'s rewrite):
+    /// - one some call of which is `f(..)?;`: the `?` goes. Its false exit is dead, since the
+    ///   callee never returns `false` ([`crate::verify::never_false_trees`]: the behavioral
+    ///   checker knows so of each build's private trees), but the caller's node is not the
+    ///   same bytes;
+    /// - one nothing in the file calls, when it is a TTAB action nothing else runs
+    ///   ([`Model::void_actions`]: never a guard, callback, name-table entry, library callee
+    ///   or lifecycle tree, whose result something reads). Its bytes do not change.
+    ///
+    /// All trees at once, or else one at a time: kept where every tree of the rebuild is
+    /// proven to behave as in the build before it ([`Self::rebuild_equivalent`]), no verdict gets worse and no lint
+    /// rule reports more.
+    pub(super) fn behavioral_void_fns(
+        &self,
+        mut text: String,
+        (mut recompiled, mut checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        use crate::v2::lint::{Applicability, LintFix, apply_fix_plan_raw, void_helper_candidates};
+        if !self.behavioral || !text.contains("-> bool") {
+            return (text, recompiled, checks);
+        }
+        // A template another file declares may call the tree (the lift writes none).
+        let Ok(ast) = crate::v2::parser::parse_v2_file(&text) else {
+            return (text, recompiled, checks);
+        };
+        if ast
+            .items
+            .iter()
+            .any(|i| matches!(i, crate::v2::ast::V2Item::Object(o) if o.from_template.is_some()))
+        {
+            return (text, recompiled, checks);
+        }
+        let wanted = |c: &crate::v2::lint::VoidHelperCandidate| {
+            PRIVATE_TREES.contains(&c.id)
+                && (c.tries != 0 || (c.calls == 0 && self.void_actions.contains(&c.id)))
+        };
+        let ids: Vec<u16> = void_helper_candidates(&text)
+            .iter()
+            .filter(|c| wanted(c))
+            .map(|c| c.id)
+            .collect();
+        // All at once (each candidate is found again in `text`, whose offsets move with each
+        // rewrite kept), then, when that is refused, one at a time.
+        let mut batches: Vec<Vec<u16>> = vec![ids.clone()];
+        if ids.len() > 1 {
+            batches.extend(ids.iter().map(|&id| vec![id]));
+        }
+        for batch in batches {
+            if crate::v2::trial_exhausted() {
+                break;
+            }
+            let fixes: Vec<LintFix> = void_helper_candidates(&text)
+                .into_iter()
+                .filter(|c| batch.contains(&c.id) && wanted(c))
+                .map(|c| LintFix {
+                    edits: c.edits,
+                    imports: Vec::new(),
+                    applicability: Applicability::MaybeIncorrect,
+                })
+                .collect();
+            if fixes.is_empty() {
+                continue;
+            }
+            let all: Vec<&LintFix> = fixes.iter().collect();
+            let Ok(edited) = apply_fix_plan_raw(&text, &all).map(|p| p.source) else {
+                continue;
+            };
+            if !lint_counts_kept(&text, &edited) {
+                continue;
+            }
+            self.refresh_incremental_base(&text, &recompiled.iff_bytes);
+            let Ok(rebuilt) = self.compile(&edited) else {
+                continue;
+            };
+            let proven = self.trees.iter().filter(|t| t.omitted.is_none()).all(|t| {
+                match (recompiled.trees.get(&t.id), rebuilt.trees.get(&t.id)) {
+                    (None, None) => true,
+                    (Some(_), Some(_)) => self.rebuild_equivalent(t, &recompiled, &rebuilt),
+                    _ => false,
+                }
+            });
+            if !proven {
+                continue;
+            }
+            let (new_checks, _) = self.check_all(&rebuilt, cache);
+            if no_verdict_regressed(&checks, &new_checks, true) {
+                (text, recompiled, checks) = (edited, rebuilt, new_checks);
+                if batch.len() > 1 {
+                    break;
+                }
+            }
+        }
+        (text, recompiled, checks)
+    }
+
     /// In behavioral mode, the final `text` with `!(a op b)` tests written as the flipped
     /// comparison (`a <= b` for `!(a > b)`). The flip is the opposite compare node with its
     /// branches swapped back, so it changes the node's own result: it is taken only where
@@ -666,6 +763,27 @@ impl Model {
                 .then(|| (t.ident.clone(), base))
             })
             .collect()
+    }
+}
+
+/// Whether no rule that gates the lift's rewrites
+/// ([`crate::v2::lint::gates_lift_rewrites`]) reports more in `after` than in `before`.
+fn lint_counts_kept(before: &str, after: &str) -> bool {
+    let counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
+        let diags = crate::v2::lint::lint_v2_source(t, "decompiled.antics").ok()?;
+        let mut m = BTreeMap::new();
+        for d in diags {
+            if crate::v2::lint::gates_lift_rewrites(d.rule) {
+                *m.entry(d.rule).or_insert(0) += 1;
+            }
+        }
+        Some(m)
+    };
+    match (counts(before), counts(after)) {
+        (Some(b), Some(a)) => a
+            .iter()
+            .all(|(rule, &n)| n <= b.get(rule).copied().unwrap_or(0)),
+        _ => false,
     }
 }
 

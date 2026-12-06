@@ -434,6 +434,11 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: one a caller tries (`f(..)?;`), or a TTAB action nothing calls.
+    let (text, recompiled, checks) = model.behavioral_void_fns(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // A dropped `let` (the step loop's, a search's) may leave a declaration right above its
     // first store, which the gated fixes fold.
     let text = if text == before_loops {

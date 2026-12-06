@@ -21,7 +21,7 @@ mod domains;
 mod iff;
 pub(crate) use iff::{
     common_callee_temp_effects, compute_callee_temp_effects, compute_live_out_temps,
-    main_callback_trees,
+    main_callback_trees, never_false_trees,
 };
 mod live;
 mod rename;

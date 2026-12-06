@@ -7,6 +7,8 @@ pub(super) struct RecompiledBehMeta {
     pub(super) live_out_temps: BTreeMap<u16, u8>,
     pub(super) merged_callee_temp_effects: BTreeMap<u16, (u8, u8)>,
     pub(super) main_trees: Option<BTreeSet<u16>>,
+    /// The build's private trees that never return `false` ([`never_false_trees`]).
+    pub(super) never_false: BTreeSet<u16>,
 }
 
 pub(super) struct CachedCompileState {
@@ -103,6 +105,7 @@ struct CalleeCtxKey {
     is_overwriter: bool,
     dead_args: Option<Vec<usize>>,
     temp_effect: Option<(u8, u8)>,
+    never_false: bool,
 }
 
 /// Exact cache key for [`Model::check_tree`], projected onto only the callee opcodes that appear
@@ -159,6 +162,7 @@ impl TreeCheckCache {
         candidate: &BhavChunk,
         ctx: &LiveContext,
         merged_temp_effects: Option<&BTreeMap<u16, (u8, u8)>>,
+        never_false: Option<&BTreeSet<u16>>,
         live_out_temps: u8,
         allow_locals_from_zero: bool,
     ) -> TreeCheckKey {
@@ -194,6 +198,7 @@ impl TreeCheckCache {
                     .and_then(|m| m.get(&opcode))
                     .map(|s| s.iter().copied().collect()),
                 temp_effect: merged_temp_effects.and_then(|m| m.get(&opcode).copied()),
+                never_false: never_false.is_some_and(|s| s.contains(&opcode)),
             })
             .collect();
         TreeCheckKey {

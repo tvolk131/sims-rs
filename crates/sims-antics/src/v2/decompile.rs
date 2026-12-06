@@ -34,7 +34,8 @@ use crate::v2::{
 use crate::verify::{
     EquivOptions, EquivResult, LibraryPrivateCallers, LiveContext, LiveOptions, apply_operand_pad,
     canonicalize_primitive_operands, check_bhav_equivalent_combined, common_callee_temp_effects,
-    compute_callee_temp_effects, compute_live_out_temps, main_callback_trees, same_tree_bytes,
+    compute_callee_temp_effects, compute_live_out_temps, main_callback_trees, never_false_trees,
+    same_tree_bytes,
 };
 use crate::verify::{FrameUse, primitive_frame_uses};
 use sims_formats::behavior::{Instruction, InteractionTable, ObjectDefinition};
