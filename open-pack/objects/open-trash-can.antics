@@ -81,7 +81,7 @@ impl OpenPedalTrashCan {
 
     #[interaction("Dispose Trash", autonomy = 0, lock = self.occupied, guard = Self::can_dispose_trash)]
     fn dispose_trash(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.dispose_here(sim);
@@ -108,7 +108,7 @@ impl OpenPedalTrashCan {
 
     #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]
     fn empty_trash(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.empty_here(sim);

@@ -53,7 +53,7 @@ impl PlumbingFixture for OpenPrivacyShower {
 
     #[interaction("Take Shower", autonomy = 55, advertises = [hygiene +85 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_take_shower)]
     fn take_shower(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.take_shower_here(sim);
@@ -84,7 +84,7 @@ impl PlumbingFixture for OpenPrivacyShower {
 
     #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
     fn repair_shower(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.repair_shower_here(sim);

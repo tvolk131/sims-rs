@@ -138,14 +138,45 @@ pub fn run_timed_cycles(target_cycles: i16, ticks: i16 = 2) -> bool {
 }
 
 /// Walks the Sim to the tile in front of the object it is using and turns it to face the
-/// object. Returns `false` when no route reaches it, so an interaction can give up cleanly
-/// instead of running from across the lot.
-pub fn approach() -> bool {
-    GoToRelative::in_front().facing(RelFacing::FaceTarget).run()
+/// object. Returns `false` when no route reaches it or the player cancelled the interaction on
+/// the way, so an interaction gives up cleanly instead of running from across the lot (or
+/// after the player called it off).
+pub fn approach(sim: &mut Sim) -> bool {
+    let in_need = hold_need_for_walk(sim);
+    let walked = GoToRelative::in_front().facing(RelFacing::FaceTarget).run();
+    arrived(sim, in_need, walked)
 }
 
 /// Walks the Sim to any free tile next to the object it is using, facing it. Returns `false`
-/// when no route reaches it.
-pub fn approach_near() -> bool {
-    GoToRelative::anywhere_near().facing(RelFacing::FaceTarget).run()
+/// when no route reaches it or the player cancelled the interaction on the way.
+pub fn approach_near(sim: &mut Sim) -> bool {
+    let in_need = hold_need_for_walk(sim);
+    let walked = GoToRelative::anywhere_near().facing(RelFacing::FaceTarget).run();
+    arrived(sim, in_need, walked)
+}
+
+/// At or below this, a need is critical: the engine cuts a household Sim's walks short once one
+/// drops below -99 (a fraction below reads as -99 here, so -99 itself counts).
+const CRITICAL_NEED = -99;
+
+/// A Sim in critical Hunger, Bladder or Energy has every walk cut short by its own need, so it
+/// could never reach the fridge, toilet or bed that would help. For such a Sim this holds off
+/// the need's interrupt (`no_idle_interrupt`) for the walk; the player's cancel is still honoured
+/// on arrival ([`arrived`]). Returns whether it was held off.
+fn hold_need_for_walk(sim: &mut Sim) -> bool {
+    let in_need = sim.motive.hunger <= CRITICAL_NEED || sim.motive.bladder <= CRITICAL_NEED || sim.motive.energy <= CRITICAL_NEED;
+    if in_need {
+        sim.no_idle_interrupt = 1;
+    }
+    in_need
+}
+
+/// Ends a walk: lets a held-off need interrupt again, and says whether the interaction goes
+/// on: the Sim got there, and the player did not cancel it on the way (a cancel drops the
+/// action's priority to 0, as `cancel_on_abort` loops test).
+fn arrived(sim: &mut Sim, in_need: bool, walked: bool) -> bool {
+    if in_need {
+        sim.no_idle_interrupt = 0;
+    }
+    walked && sim.priority != 0
 }

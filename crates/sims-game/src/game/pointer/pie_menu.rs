@@ -332,10 +332,10 @@ impl Game {
             .and_then(|a| u16::try_from(a.caller).ok())
             .unwrap_or(person);
         // A pick from a floor marker's menu leaves the marker on the lot
-        // for the picked entry (`0x48ddcb`).
-        if self.floor_marker == Some(object) {
-            self.floor_marker = None;
-        }
+        // for the picked entry (`0x48ddcb`), once the pick is taken: a pick
+        // refused (a full queue) leaves no action to own the marker, so it is
+        // removed as a menu closed with no pick removes it.
+        let from_marker = self.floor_marker == Some(object);
         if self.coop.is_active() {
             let cmd = match &entry.action {
                 Some(action) => NetCommand::SimActionPick {
@@ -353,7 +353,9 @@ impl Game {
                     args: [0; 4],
                 },
             };
-            self.note = Some(match self.coop.submit_command(cmd) {
+            let sent = self.coop.submit_command(cmd);
+            self.hand_off_floor_marker(from_marker, sent.is_ok());
+            self.note = Some(match sent {
                 Ok(()) => format!("Sent \"{label}\" for person {on}."),
                 Err(e) => format!("\"{label}\" was not sent: {e}"),
             });
@@ -371,6 +373,7 @@ impl Game {
         } else {
             self.play_pick_error();
         }
+        self.hand_off_floor_marker(from_marker, matches!(queued, Ok(Some(_))));
         self.flush_hud_sounds();
         self.note = Some(match queued {
             Ok(Some(_)) => {
@@ -382,6 +385,22 @@ impl Game {
             Ok(None) => format!("\"{label}\" was not queued for person {on}."),
             Err(e) => format!("\"{label}\" was not queued: {e}"),
         });
+    }
+
+    /// After a pick from the floor marker's menu (`from_marker`): a pick
+    /// `taken` hands the marker to its entry (the action removes it), and
+    /// one refused leaves nothing to own it, so it goes as a menu closed
+    /// with no pick takes it ([`Game::settle_floor_marker`], which waits
+    /// for a menu still open on it to close).
+    fn hand_off_floor_marker(&mut self, from_marker: bool, taken: bool) {
+        if !from_marker {
+            return;
+        }
+        if taken {
+            self.floor_marker = None;
+        } else {
+            self.settle_floor_marker();
+        }
     }
 
     /// Plays `UI_error` for a refused pie pick through the Live tool's

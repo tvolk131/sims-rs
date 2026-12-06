@@ -87,8 +87,13 @@ impl BedBase for OpenDoubleBed {
     }
 
     /// Sleeps on `side` until rested or woken. Waking, by either path, frees the side and leaves
-    /// the covers rumpled.
+    /// the covers rumpled. The side is checked and claimed together once the Sim is there: one
+    /// who finds it taken (another Sim lay down while this one walked over) gives up, and only
+    /// the Sim that claimed a side frees it.
     fn sleep_side(&mut self, sim: &mut Sim, side: BedSide) {
+        if self.occupancy.contains(side) {
+            return;
+        }
         self.occupancy.set(side);
         self.sync_parts();
         defer {
@@ -103,7 +108,7 @@ impl BedBase for OpenDoubleBed {
 
     #[interaction("Sleep (Left Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +80 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], guard = Self::can_sleep_left_side)]
     fn sleep_left_side(&mut self, sim: &mut Sim) {
-        if !approach_near() {
+        if !approach_near(sim) {
             return false;
         }
         self.sleep_left_here(sim);
@@ -120,7 +125,7 @@ impl BedBase for OpenDoubleBed {
 
     #[interaction("Sleep (Right Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +80 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], guard = Self::can_sleep_right_side)]
     fn sleep_right_side(&mut self, sim: &mut Sim) {
-        if !approach_near() {
+        if !approach_near(sim) {
             return false;
         }
         self.sleep_right_here(sim);
@@ -137,7 +142,7 @@ impl BedBase for OpenDoubleBed {
 
     #[interaction("Make Bed", autonomy = 40, attenuation = 0.02, advertises = [room +45 (min: 0), fun +0 (min: 0)], guard = Self::can_make_bed)]
     fn make_bed(&mut self, sim: &mut Sim) {
-        if !approach_near() {
+        if !approach_near(sim) {
             return false;
         }
         self.make_bed_here(sim);

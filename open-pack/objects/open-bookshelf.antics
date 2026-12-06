@@ -53,7 +53,7 @@ impl OpenTimberBookshelf {
 
     #[interaction("Read Novel", autonomy = 50, advertises = [fun +55 (min: 0)], lock = self.occupied, guard = Self::can_read_novel)]
     fn read_novel(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.read_novel_here(sim);
@@ -114,7 +114,7 @@ impl OpenTimberBookshelf {
 
     #[interaction("Study Cooking", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_cooking(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.study_cooking_here(sim);
@@ -128,7 +128,7 @@ impl OpenTimberBookshelf {
 
     #[interaction("Study Mechanical", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_mechanical(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.study_mechanical_here(sim);
@@ -142,7 +142,7 @@ impl OpenTimberBookshelf {
 
     #[interaction("Study Logic", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_logic(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.study_logic_here(sim);
@@ -156,7 +156,7 @@ impl OpenTimberBookshelf {
 
     #[interaction("Study Charisma", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_charisma(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.study_charisma_here(sim);

@@ -40,7 +40,7 @@ impl SeatBase for OpenPineBench {
 
     #[interaction("Sit and Rest", autonomy = 55, advertises = [comfort +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_sit_and_rest)]
     fn sit_and_rest(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.sit_and_rest_here(sim);
@@ -59,7 +59,7 @@ impl SeatBase for OpenPineBench {
 
     #[interaction("Daydream", autonomy = 40, advertises = [fun +20 (min: 0), comfort +10 (min: 0)], lock = self.occupied, guard = Self::can_daydream)]
     fn daydream(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.daydream_here(sim);

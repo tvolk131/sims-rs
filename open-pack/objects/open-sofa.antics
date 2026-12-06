@@ -51,7 +51,7 @@ impl SeatBase for OpenPlushSofa {
 
     #[interaction("Relax", autonomy = 55, advertises = [comfort +55 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_relax)]
     fn relax(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.relax_here(sim);
@@ -71,7 +71,7 @@ impl SeatBase for OpenPlushSofa {
 
     #[interaction("Take Nap", autonomy = 50, advertises = [energy +40 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_take_nap)]
     fn take_nap(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.take_nap_here(sim);
@@ -100,7 +100,7 @@ impl SeatBase for OpenPlushSofa {
 
     #[interaction("Chat on Sofa", autonomy = 45, advertises = [social +40 (min: 0), comfort +20 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_chat_on_sofa)]
     fn chat_on_sofa(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.chat_on_sofa_here(sim);

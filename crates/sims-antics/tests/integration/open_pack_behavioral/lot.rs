@@ -289,4 +289,33 @@ fn a_stove_cooks_for_one_sim_at_a_time() {
     assert_eq!(&fx.world.objects[&fridge].attributes[..2], &[4, 1]);
     let plate = fx.world.objects[&fridge].attributes[2] as u16;
     assert_eq!(fx.world.objects[&plate].guid, PLATE_GUID);
+
+    // The stove was free when the next cook's chain chose it, but someone takes it (to scrub it)
+    // while that cook is still chopping: the cook finds it taken at the stove, gives up and is
+    // refunded, and leaves the other Sim's hold on the stove alone. (The plate is eaten first,
+    // as nobody cooks while a meal waits.)
+    fx.world.objects.get_mut(&plate).unwrap().attributes[1] = 0;
+    pick_first(&mut vm, &mut fx.world, sim, fridge);
+    for _ in 0..4 {
+        assert!(step(&mut vm, &mut fx.world, sim));
+    }
+    assert_eq!(fx.world.budget.funds, 470, "the meal is paid for");
+    assert_eq!(fx.world.objects[&stove].attributes[1], 0, "still chopping");
+    fx.world.objects.get_mut(&stove).unwrap().attributes[1] = 1;
+    let mut turns = 0;
+    while step(&mut vm, &mut fx.world, sim) {
+        turns += 1;
+        assert!(turns < 64, "the cook gives up");
+    }
+    finish(&mut fx.world, sim);
+    assert_eq!(fx.world.budget.funds, 485, "the meal is refunded");
+    assert_eq!(
+        &fx.world.objects[&fridge].attributes[..3],
+        &[4, 1, plate as i16]
+    );
+    assert_eq!(
+        fx.world.objects[&stove].attributes[..2],
+        [1, 1],
+        "nothing cooked, and the stove is still held by the other Sim"
+    );
 }

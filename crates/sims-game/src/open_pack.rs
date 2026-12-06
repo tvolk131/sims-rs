@@ -84,22 +84,26 @@ pub(crate) struct StagedOpenPack {
 /// path bytes losslessly), pack name, and lot number (never from the temporary
 /// staging directory) so multiple standalone packs sharing one `--saves` file
 /// can never collide or overwrite one another.
+///
+/// The key's version is v3 since the pack's Sims walk to what they use: a lot
+/// saved from an earlier pack has other trees and frames, so it is not carried
+/// over (it keeps its own slot, which the upgraded pack never reads).
 pub fn open_pack_save_slot(pack_dir: &Path, pack_name: &str, lot_number: i32) -> String {
     let canonical = std::fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
     let path_bytes = canonical.as_os_str().as_encoded_bytes();
     let name_bytes = pack_name.trim().as_bytes();
     let mut payload = Vec::with_capacity(
-        b"sims-rs:open-pack-slot:v2\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
+        b"sims-rs:open-pack-slot:v3\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
     );
-    payload.extend_from_slice(b"sims-rs:open-pack-slot:v2\0");
+    payload.extend_from_slice(b"sims-rs:open-pack-slot:v3\0");
     payload.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(path_bytes);
     payload.extend_from_slice(&(name_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(&lot_number.to_le_bytes());
     let digest = sha256_bytes(&payload);
-    let mut hex = String::with_capacity("open-pack:v2:".len() + 64);
-    hex.push_str("open-pack:v2:");
+    let mut hex = String::with_capacity("open-pack:v3:".len() + 64);
+    hex.push_str("open-pack:v3:");
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{byte:02x}");

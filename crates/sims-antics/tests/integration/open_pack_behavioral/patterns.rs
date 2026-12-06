@@ -601,10 +601,14 @@ fn vm_pattern_b_multi_object_cooking_chain_on_lot_and_skill_scaling() {
     assert_eq!(cooking(w), skill, "a cancelled cook teaches nothing");
     clear_action(w, sim);
 
-    // With the counter top taken (the scorched plate, now dirty) and the tile ahead of the counter taken
-    // too (a bench), the meal has nowhere to go: the money and the portion come back.
-    let blocker = vm.create(w, BENCH_GUID).unwrap();
-    PackVmFixture::place_on_tile(w, blocker, 5, 5, 0);
+    // With the counter top taken (the scorched plate, now dirty), the meal goes down on a free
+    // floor tile beside the cook (who stands on tile (2, 2) facing North here, the walks being
+    // skipped): with those taken too (benches to the right, behind and to the left), it has
+    // nowhere to go, and the money and the portion come back.
+    for (tx, ty) in [(3, 2), (2, 3), (1, 2)] {
+        let blocker = vm.create(w, BENCH_GUID).unwrap();
+        PackVmFixture::place_on_tile(w, blocker, tx, ty, 0);
+    }
     let funds = w.budget.funds;
     let stock = w.objects[&fridge].attributes[0];
     run_entry(&mut vm, w, sim, fridge, 0);

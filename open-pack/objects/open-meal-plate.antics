@@ -58,7 +58,7 @@ impl OpenMealPlate {
 
     #[interaction("Eat Meal", autonomy = 60, advertises = [hunger +80 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_eat_meal)]
     fn eat_meal(&mut self, sim: &mut Sim) {
-        if !approach_near() || !self.eat_here(sim) {
+        if !approach_near(sim) || !self.eat_here(sim) {
             return false;
         }
     }
@@ -97,7 +97,7 @@ impl OpenMealPlate {
 
     #[interaction("Clean Up", autonomy = 70, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_clean_up)]
     fn clean_up(&mut self, sim: &mut Sim, lot: &mut Lot) {
-        if !approach_near() {
+        if !approach_near(sim) {
             return false;
         }
         self.clean_up_here(sim, lot);

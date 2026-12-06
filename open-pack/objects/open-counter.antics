@@ -45,6 +45,11 @@ impl OpenOakCounter {
     /// Plating: one stretch of three ticks.
     const PLATE_CYCLES: i16 = 1;
     const PLATE_TICKS: i16 = 3;
+    /// The floor tiles beside the cook a meal can go down on, as turns from the way the cook
+    /// faces (eighths of a circle): right, behind, left.
+    const BESIDE_RIGHT: i16 = 2;
+    const QUARTER_TURN: i16 = 2;
+    const BESIDE_LEFT: i16 = 6;
 
     /// From this many crumbs the counter looks messy and offers a wipe.
     const MESSY_CRUMBS: i16 = 4;
@@ -66,7 +71,7 @@ impl OpenOakCounter {
     /// nutrition. A cook who cannot reach the counter, or is cancelled mid-chop, preps nothing.
     #[functional(prep, score = PREP_SCORE, guard = Self::can_prep)]
     fn prep(&mut self, sim: &mut Sim) -> i16 {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         play_sound(CHOP);
@@ -84,20 +89,28 @@ impl OpenOakCounter {
     }
 
     /// The cook comes back with the pan and plates the meal on the counter top (or, with the
-    /// top taken, on the floor in front of the counter). Returns the plate.
+    /// top taken, on a free floor tile beside the cook). Returns the plate.
     #[functional(serving_surface, score = SERVE_SCORE, guard = Self::can_serve)]
     fn serving_surface(&mut self, sim: &mut Sim, lot: &mut Lot, nutrition: i16) -> ObjectId {
-        if !approach() || !run_timed_cycles(PLATE_CYCLES, PLATE_TICKS) {
+        if !approach(sim) || !run_timed_cycles(PLATE_CYCLES, PLATE_TICKS) {
             return false;
         }
         let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_slot).spawn() else {
-            let Some(floor_plate) = CreateObject::typed::<OpenMealPlate>().at(stack_ahead).flags(CreateFlags::IgnoreRoomAndWall).spawn() else {
-                return false;
-            };
-            floor_plate.nutrition = nutrition;
-            play_sound(SET_DOWN);
-            self.meals_served += 1;
-            return floor_plate;
+            // The top is taken (a plate nobody has cleared yet), and the cook stands on the tile
+            // in front: the meal goes down on the first free floor tile beside the cook (to the
+            // right, behind, then to the left). With none free, nothing is served.
+            let mut turn: i16 = BESIDE_RIGHT;
+            while turn <= BESIDE_LEFT {
+                let Some(floor_plate) = CreateObject::typed::<OpenMealPlate>().at(turned).local(turn).flags(CreateFlags::OnFreeTile).spawn() else {
+                    turn += QUARTER_TURN;
+                    continue;
+                };
+                floor_plate.nutrition = nutrition;
+                play_sound(SET_DOWN);
+                self.meals_served += 1;
+                return floor_plate;
+            }
+            return false;
         };
         plate.nutrition = nutrition;
         play_sound(SET_DOWN);
@@ -121,7 +134,7 @@ impl OpenOakCounter {
 
     #[interaction("Wipe Counter", autonomy = 35, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_wipe_counter)]
     fn wipe_counter(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.wipe_here(sim);

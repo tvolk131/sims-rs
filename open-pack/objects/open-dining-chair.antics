@@ -30,7 +30,7 @@ impl SeatBase for OpenDiningChair {
 
     #[interaction("Sit", autonomy = 45, advertises = [comfort +30 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_sit)]
     fn sit(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.sit_here(sim);

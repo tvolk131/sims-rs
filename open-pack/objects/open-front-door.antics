@@ -48,7 +48,7 @@ impl OpenOakFrontDoor {
 
     #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40 (min: 0), fun +15 (min: 0)], lock = self.occupied, guard = Self::can_knock_and_welcome)]
     fn knock_and_welcome(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.greet_passersby(sim);
@@ -74,7 +74,7 @@ impl OpenOakFrontDoor {
 
     #[interaction("Lock Door", autonomy = 0, guard = Self::can_lock_door)]
     fn lock_door(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.turn_lock(sim, true);
@@ -86,7 +86,7 @@ impl OpenOakFrontDoor {
 
     #[interaction("Unlock Door", autonomy = 0, guard = Self::can_unlock_door)]
     fn unlock_door(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.turn_lock(sim, false);

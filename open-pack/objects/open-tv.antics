@@ -75,7 +75,7 @@ impl ToggleableDevice for OpenRetroTelevision {
 
     #[interaction("Watch TV", autonomy = 60, advertises = [fun +70 (min: 0)], lock = self.occupied, guard = Self::can_watch_tv)]
     fn watch_tv(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.watch_here(sim);
@@ -121,7 +121,7 @@ impl ToggleableDevice for OpenRetroTelevision {
 
     #[interaction("Change Channel", autonomy = 0, guard = Self::can_change_channel)]
     fn change_channel(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.change_channel_here(sim);
@@ -140,7 +140,7 @@ impl ToggleableDevice for OpenRetroTelevision {
 
     #[interaction("Repair", autonomy = 0, lock = self.occupied, guard = Self::can_repair)]
     fn repair(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.repair_here(sim);

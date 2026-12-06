@@ -49,7 +49,7 @@ impl OpenCeramicBasin {
 
     #[interaction("Wash Hands", autonomy = 45, attenuation = 0.025, advertises = [hygiene +30 (min: 0), fun +0 (min: 0)], guard = Self::can_wash_hands)]
     fn wash_hands(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.wash_hands_here(sim);
@@ -76,7 +76,7 @@ impl OpenCeramicBasin {
 
     #[interaction("Wash Dishes", autonomy = 30, attenuation = 0.025, advertises = [room +25 (min: 0), fun +0 (min: 0)], guard = Self::can_wash_dishes)]
     fn wash_dishes(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.wash_dishes_here(sim);

@@ -77,7 +77,7 @@ fn looping_bed(dir: &Path) -> (PathBuf, PathBuf) {
     let bed = pack.join("objects/open-double-bed.antics");
     // The runner's lot has no routes, so the bed's entries would give up on their walk over:
     // the copy's entries start where the Sim stands, so the cases test the tiles, not routing.
-    let walk = "        if !approach_near() {\n            return false;\n        }\n";
+    let walk = "        if !approach_near(sim) {\n            return false;\n        }\n";
     let src = std::fs::read_to_string(&bed)
         .unwrap()
         .replace(walk, "")

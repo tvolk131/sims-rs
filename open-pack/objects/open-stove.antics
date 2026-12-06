@@ -72,9 +72,12 @@ impl OpenHearthStove {
     /// cook walks up and simmers the meal, holding the stove so a second cook finds it taken, and
     /// the stove returns the meal's nutrition. A cook who cannot reach the stove, or whose action
     /// is cancelled while the pan is on, serves nothing (the fridge gives back the ingredients).
+    /// The stove was free when the chain chose it, but someone may have taken it (to scrub it,
+    /// or to cook) while this cook was at the counter: it is checked again, with no wait
+    /// between, before the cook takes it.
     #[functional(cook, score = COOK_SCORE, guard = Self::can_cook)]
     fn cook(&mut self, sim: &mut Sim, cooking_skill: i16, prep_bonus: i16) -> i16 {
-        if !approach() {
+        if !approach(sim) || self.occupied {
             return false;
         }
         with lock(self.occupied) {
@@ -121,7 +124,7 @@ impl OpenHearthStove {
 
     #[interaction("Scrub Stove", autonomy = 40, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_scrub_stove)]
     fn scrub_stove(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.scrub_here(sim);

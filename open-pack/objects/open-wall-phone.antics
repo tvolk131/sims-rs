@@ -89,7 +89,7 @@ impl OpenWallPhone {
 
     #[interaction("Use Phone", autonomy = 0, lock = self.occupied)]
     fn use_phone(&mut self, sim: &mut Sim, lot: &Lot) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         return self.service_menu(sim, lot);
@@ -134,7 +134,7 @@ impl OpenWallPhone {
 
     #[interaction("Order Groceries", autonomy = 0, lock = self.occupied)]
     fn order_groceries(&mut self, sim: &mut Sim, lot: &Lot) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         return self.place_grocery_order(sim, lot);
@@ -162,7 +162,7 @@ impl OpenWallPhone {
 
     #[interaction("Call a Friend", autonomy = 45, advertises = [social +70 (min: 0), fun +20 (min: 0)], lock = self.occupied, guard = Self::can_call_a_friend)]
     fn call_a_friend(&mut self, sim: &mut Sim) {
-        if !approach() {
+        if !approach(sim) {
             return false;
         }
         self.talk_with_friend(sim);

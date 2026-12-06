@@ -89,6 +89,17 @@ turns = 60
 given = { attrs = { occupancy = 1 }, sim = { priority = 50, motives = { energy = 64 } } }
 expect = { result = true, attrs = { occupancy = 1, completed_cycles = 9, unmade = 1 }, sounds = ["open_double_bed_settle", "open_double_bed_wake"] }
 
+# Two Sims sent to the same side: the second to arrive finds it taken, gives up, and leaves the
+# first's flag (and the covers) alone.
+[[test]]
+name = "a side taken while the Sim walked over is left to its sleeper"
+tree = "sleep_left_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { occupancy = 1 }, sim = { priority = 50, motives = { energy = 0 } } }
+expect = { result = true, attrs = { occupancy = 1, completed_cycles = 0, unmade = 0 }, sim = { motives = { energy = 0 } }, sounds = [] }
+
 [[test]]
 name = "an exhausted Sim is still asleep after nine cycles"
 tree = "sleep_left_here"
