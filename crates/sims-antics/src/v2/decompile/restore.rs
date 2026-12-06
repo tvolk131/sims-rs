@@ -353,6 +353,92 @@ pub(super) fn pads_for_identity(
     }
 }
 
+/// Strict mode, once the idioms are given back: each `Equivalent` tree whose only byte
+/// difference [`Plan::pin_dead_false`] finds to be the error branch of nodes that never
+/// branch false (a Random Number draw, which takes no `?`) takes `dead_false = error`, when
+/// that makes it `Identical`. Run here rather than in the ladder: a tree pinned while a step
+/// has it lowered would keep the lowered text, since giving its idioms back would cost the
+/// pin's identity.
+///
+/// One build pins every such tree. A tree that comes out identical keeps its pin. When only
+/// some do (or another tree is worse than at `base`), one more build checks those alone. If
+/// any tree is worse than at `base` in that build, `base` stands.
+pub(super) fn dead_false_for_identity(
+    model: &Model,
+    plan: &mut Plan,
+    cache: &mut TreeCheckCache,
+    base: Checked,
+) -> Checked {
+    if model.behavioral {
+        return base;
+    }
+    let base_pins = plan.pins.clone();
+    let tried: BTreeSet<u16> = base
+        .checks
+        .iter()
+        .filter(|(_, c)| matches!(c, TreeCheck::Equivalent))
+        .map(|(&id, _)| id)
+        .filter(|&id| plan.pin_dead_false(model, id, &base.generated, &base.recompiled))
+        .collect();
+    if tried.is_empty() {
+        return base;
+    }
+    let build = |plan: &Plan, cache: &mut TreeCheckCache| {
+        let generated = model.generate(plan);
+        let recompiled = model.compile(&generated.text).ok()?;
+        let (checks, unproven) = model.check_all(&recompiled, cache);
+        Some(Checked {
+            generated,
+            recompiled,
+            checks,
+            unproven,
+        })
+    };
+    let holds = |round: &Checked| {
+        model
+            .trees
+            .iter()
+            .filter(|t| t.omitted.is_none())
+            .all(|t| no_worse(round.standing(t.id, false), base.standing(t.id, false)))
+    };
+    let Some(round) = build(plan, cache) else {
+        plan.pins = base_pins;
+        return base;
+    };
+    let kept: BTreeSet<u16> = tried
+        .iter()
+        .copied()
+        .filter(|&id| round.standing(id, false).0 == 2)
+        .collect();
+    if kept == tried && holds(&round) {
+        return round;
+    }
+    // A pin that did not make its tree identical goes back to what `base` had, and the
+    // rest are built again.
+    for id in tried.difference(&kept) {
+        match base_pins.get(id) {
+            Some(v) => {
+                plan.pins.insert(*id, v.clone());
+            }
+            None => {
+                plan.pins.remove(id);
+            }
+        }
+    }
+    if kept.is_empty() {
+        return base;
+    }
+    match build(plan, cache)
+        .filter(|r| holds(r) && kept.iter().all(|&id| r.standing(id, false).0 == 2))
+    {
+        Some(round) => round,
+        None => {
+            plan.pins = base_pins;
+            base
+        }
+    }
+}
+
 /// Behavioral mode, once the lift converges: from now on a statement leaves its `padN:`
 /// bytes out only if it did in `round` ([`Plan::settled_pads`]). The text stays the same.
 /// A statement spelled later ([`restore_idioms`], or [`read_locals_in_place`] naming the

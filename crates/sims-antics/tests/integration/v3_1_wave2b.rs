@@ -278,7 +278,7 @@ fn the_lift_lists_the_sounds_no_code_names_and_keeps_the_bytes() {
             f.chunks
                 .iter()
                 .filter(|c| &c.tag == b"FWAV")
-                .map(|c| c.id as u16)
+                .map(|c| c.id)
                 .collect()
         };
         assert_eq!(fwavs(&relifted), fwavs(&iff));

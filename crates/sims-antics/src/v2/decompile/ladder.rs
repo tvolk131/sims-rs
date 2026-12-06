@@ -172,7 +172,8 @@ fn inherit_raw_callers(model: &Model, plan: &Plan, trees: &[DecompiledTree]) -> 
 }
 
 /// State produced by the cost- and verdict-determining stages of finalization
-/// (`pads_for_identity`, `read_locals_in_place`, and `type_engine_fields`).
+/// (`pads_for_identity`, `dead_false_for_identity`, `read_locals_in_place`, and
+/// `type_engine_fields`).
 ///
 /// Everything that runs after this point in strict mode (`lint_spellings`, `polish` other than
 /// `raw_builtin_spellings`, `flag_methods`, `loop_allows`, `allow_kept_negations`, and
@@ -185,8 +186,9 @@ pub(super) struct FinalizedCore {
     pub(super) checks: BTreeMap<u16, TreeCheck>,
 }
 
-/// Runs `pads_for_identity`, `read_locals_in_place`, and `type_engine_fields` without mutating
-/// `plan`. Stops early and returns an error if the active trial build budget runs out.
+/// Runs `pads_for_identity`, `dead_false_for_identity`, `read_locals_in_place`, and
+/// `type_engine_fields` without mutating `plan`. Stops early and returns an error if the
+/// active trial build budget runs out.
 pub(super) fn finalize_core(
     model: &Model,
     plan: &Plan,
@@ -194,12 +196,16 @@ pub(super) fn finalize_core(
     restored: Checked,
 ) -> Result<FinalizedCore> {
     let mut final_plan = plan.clone();
+    let padded = pads_for_identity(model, &mut final_plan, cache, restored);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let Checked {
         generated,
         recompiled,
         checks,
         unproven,
-    } = pads_for_identity(model, &mut final_plan, cache, restored);
+    } = dead_false_for_identity(model, &mut final_plan, cache, padded);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -562,7 +568,8 @@ pub(super) fn finish_finalize_lift(
     })
 }
 
-/// Runs the post-convergence finalization stages (`pads_for_identity`, `read_locals_in_place`,
+/// Runs the post-convergence finalization stages (`pads_for_identity`,
+/// `dead_false_for_identity`, `read_locals_in_place`,
 /// `type_engine_fields`, `lint_spellings`, `polish`, `flag_methods`, `loop_allows`,
 /// `flip_negations`, `allow_kept_negations`, formatting, and callee-check propagation) without
 /// mutating `plan`.
@@ -768,15 +775,6 @@ pub(super) fn run_ladder(
                             || plan.copy_tails(model, id)
                             || plan.lower_tree(model, id)
                             || plan.number_raw_bcons(id, &generated);
-                    }
-                }
-                // Strict mode: a proven tree that `dead_false = error` alone makes the
-                // original's bytes takes it (`Equivalent` to `Identical`).
-                if !changed && !model.behavioral {
-                    for (&id, check) in &checks {
-                        if matches!(check, TreeCheck::Equivalent) {
-                            changed |= plan.pin_dead_false(model, id, &generated, &recompiled);
-                        }
                     }
                 }
                 if changed || plan.share_large(model, &generated, &recompiled) {

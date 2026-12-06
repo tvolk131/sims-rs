@@ -50,7 +50,7 @@ pub struct LiveContext {
     /// temp registers that the callee (or `[0xFF; 8]` temp-argument passing) may touch.
     pub callee_temp_effects: Option<BTreeMap<u16, (u8, u8)>>,
     /// Private trees (`4096..=8191`) of the tree's own file that are not indexed (kind 4)
-    /// and never return `false` ([`crate::verify::never_false_trees`]): a call to one from a
+    /// and never return `false` (`crate::verify::never_false_trees`): a call to one from a
     /// private tree succeeds or faults, as Random does. Used in behavioral mode.
     pub never_false_callees: Option<BTreeSet<u16>>,
 }

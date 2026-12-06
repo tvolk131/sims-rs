@@ -26,14 +26,14 @@ fn add_second_sim(world: &mut World) -> u16 {
 #[test]
 fn room_impact_changes_reach_the_room_score() {
     let pack = compiled_open_pack();
-    let mut fx = PackVmFixture::from_pack(&pack, 500);
+    let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
     let table = vm
-        .create(&mut fx.world, pack_guid(&pack, "open-dining-table"))
+        .create(&mut fx.world, pack_guid(pack, "open-dining-table"))
         .unwrap();
     let trash_can = vm
-        .create(&mut fx.world, pack_guid(&pack, "open-trash-can"))
+        .create(&mut fx.world, pack_guid(pack, "open-trash-can"))
         .unwrap();
     PackVmFixture::place_on_tile(&mut fx.world, table, 6, 6, 0);
     PackVmFixture::place_on_tile(&mut fx.world, trash_can, 7, 6, 0);
@@ -89,11 +89,11 @@ fn room_impact_changes_reach_the_room_score() {
 #[test]
 fn a_lit_floor_lamp_lights_its_room() {
     let pack = compiled_open_pack();
-    let mut fx = PackVmFixture::from_pack(&pack, 500);
+    let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
     let lamp = vm
-        .create(&mut fx.world, pack_guid(&pack, "open-floor-lamp"))
+        .create(&mut fx.world, pack_guid(pack, "open-floor-lamp"))
         .unwrap();
     PackVmFixture::place_on_tile(&mut fx.world, lamp, 6, 6, 0);
     let room = fx.world.rooms.rooms.get_mut(&1).unwrap();
@@ -158,7 +158,7 @@ fn a_lit_floor_lamp_lights_its_room() {
 #[test]
 fn a_plate_feeds_one_sim_at_a_time_and_a_cancelled_meal_can_be_finished() {
     let pack = compiled_open_pack();
-    let mut fx = PackVmFixture::from_pack(&pack, 500);
+    let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
     let sim2 = add_second_sim(&mut fx.world);
@@ -221,7 +221,7 @@ fn a_plate_feeds_one_sim_at_a_time_and_a_cancelled_meal_can_be_finished() {
 #[test]
 fn a_stove_cooks_for_one_sim_at_a_time() {
     let pack = compiled_open_pack();
-    let mut fx = PackVmFixture::from_pack(&pack, 500);
+    let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
     let sim2 = add_second_sim(&mut fx.world);

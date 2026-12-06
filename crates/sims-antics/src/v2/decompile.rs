@@ -135,9 +135,9 @@ use resources::{
     primary_object_name, resource_chunks, runs_callbacks, variant_words,
 };
 use restore::{
-    Checked, allow_engine_fields, apply_lint_fixes, keep_fixes, keep_joint, keep_joint_onto,
-    keep_joint_tracked, pads_for_identity, read_locals_in_place, restore_idioms,
-    restore_idioms_for, settle_pads,
+    Checked, allow_engine_fields, apply_lint_fixes, dead_false_for_identity, keep_fixes,
+    keep_joint, keep_joint_onto, keep_joint_tracked, pads_for_identity, read_locals_in_place,
+    restore_idioms, restore_idioms_for, settle_pads,
 };
 use rewrites::{
     Rewrite, SKILL_WORDS, apply_groups, apply_rewrites, clear_unused_guid_consts, empty_if_calls,
