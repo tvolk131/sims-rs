@@ -73,7 +73,7 @@ impl ToggleablePower for OpenFloorLamp {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Turn On Light", autonomy = 40, advertises = [room +40 (min: 0)], guard = Self::can_turn_on_light)]
+    #[interaction("Turn On Light", autonomy = 40, advertises = [room +40 (min: 0), fun +0 (min: 0)], guard = Self::can_turn_on_light)]
     fn turn_on_light(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -91,7 +91,7 @@ impl ToggleablePower for OpenFloorLamp {
         !self.power
     }
 
-    #[interaction("Turn Off Light", autonomy = 15, guard = Self::can_turn_off_light)]
+    #[interaction("Turn Off Light", autonomy = 0, guard = Self::can_turn_off_light)]
     fn turn_off_light(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

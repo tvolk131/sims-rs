@@ -42,7 +42,7 @@ impl BedBase for OpenCampCot {
 
     const SIDE_ENTRY: Slot = Slot::routing([0.75, 0.0, 0.0]).facing(east);
 
-    #[interaction("Take a Nap", autonomy = 65, attenuation = 0.015, advertises = [energy +55 (min: 0), comfort +15 (min: 0)], lock = self.occupied, guard = Self::can_take_a_nap)]
+    #[interaction("Take a Nap", autonomy = 65, attenuation = 0.015, advertises = [energy +55 (min: 0), comfort +15 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_take_a_nap)]
     fn take_a_nap(&mut self, sim: &mut Sim) {
         if !approach_near() {
             return false;
@@ -69,7 +69,7 @@ impl BedBase for OpenCampCot {
         sim.motive.energy < MAX_ENTRY_ENERGY
     }
 
-    #[interaction("Fold Blanket", autonomy = 35, attenuation = 0.02, advertises = [room +35 (min: 0)], lock = self.occupied, guard = Self::can_fold_blanket)]
+    #[interaction("Fold Blanket", autonomy = 35, attenuation = 0.02, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_fold_blanket)]
     fn fold_blanket(&mut self, sim: &mut Sim) {
         if !approach_near() {
             return false;

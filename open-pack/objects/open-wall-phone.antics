@@ -87,7 +87,7 @@ impl OpenWallPhone {
         return false;
     }
 
-    #[interaction("Use Phone", lock = self.occupied)]
+    #[interaction("Use Phone", autonomy = 0, lock = self.occupied)]
     fn use_phone(&mut self, sim: &mut Sim, lot: &Lot) {
         if !approach() {
             return false;
@@ -132,7 +132,7 @@ impl OpenWallPhone {
         true
     }
 
-    #[interaction("Order Groceries", lock = self.occupied)]
+    #[interaction("Order Groceries", autonomy = 0, lock = self.occupied)]
     fn order_groceries(&mut self, sim: &mut Sim, lot: &Lot) {
         if !approach() {
             return false;

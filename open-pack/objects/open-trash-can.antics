@@ -77,7 +77,7 @@ impl OpenPedalTrashCan {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Dispose Trash", lock = self.occupied, guard = Self::can_dispose_trash)]
+    #[interaction("Dispose Trash", autonomy = 0, lock = self.occupied, guard = Self::can_dispose_trash)]
     fn dispose_trash(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -97,7 +97,7 @@ impl OpenPedalTrashCan {
         self.update_room_impact();
     }
 
-    #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]
+    #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]
     fn empty_trash(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

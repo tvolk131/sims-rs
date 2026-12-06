@@ -31,7 +31,7 @@ pub trait ToggleableDevice: Object {
         self.on_power_changed(sim, on);
     }
 
-    #[interaction("Turn On", autonomy = 30, guard = Self::can_turn_on)]
+    #[interaction("Turn On", autonomy = 0, guard = Self::can_turn_on)]
     fn turn_on(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -49,7 +49,7 @@ pub trait ToggleableDevice: Object {
         !self.power && !self.broken
     }
 
-    #[interaction("Turn Off", autonomy = 20, guard = Self::can_turn_off)]
+    #[interaction("Turn Off", autonomy = 0, guard = Self::can_turn_off)]
     fn turn_off(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

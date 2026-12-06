@@ -64,15 +64,16 @@ impl OpenTimberBookshelf {
     #[bhav(id = 4230)]
     fn read_novel_here(&mut self, sim: &mut Sim) {
         play_sound(PAGE_TURN);
-        self.pages = 0;
+        let mut pages: i16 = 0;
         for _ in 0..MAX_NOVEL_PAGES cancel_on_abort {
             if sim.motive.fun >= 100 {
                 break;
             }
             sleep(PAGE_TICKS);
             sim.motive.fun = min(sim.motive.fun + NOVEL_FUN_STEP, 100);
-            self.pages += 1;
+            pages += 1;
         }
+        self.pages = pages;
         self.sessions += 1;
     }
 
@@ -85,7 +86,7 @@ impl OpenTimberBookshelf {
     /// sitting's last page. A sitting with at least one page read chimes and counts.
     fn study_skill(&mut self, sim: &mut Sim, skill: Skill) {
         play_sound(PAGE_TURN);
-        self.pages = 0;
+        let mut pages: i16 = 0;
         for _ in 0..MAX_STUDY_PAGES cancel_on_abort {
             if sim.motive.energy <= MIN_STUDY_ENERGY || sim.motive.fun <= MIN_STUDY_FUN {
                 break;
@@ -94,9 +95,10 @@ impl OpenTimberBookshelf {
             gain_skill(sim, skill, STUDY_SKILL_STEP, MAX_SKILL);
             sim.motive.energy = max(sim.motive.energy - STUDY_ENERGY_COST, -100);
             sim.motive.fun = max(sim.motive.fun - STUDY_FUN_COST, -100);
-            self.pages += 1;
+            pages += 1;
         }
-        if self.pages > 0 {
+        self.pages = pages;
+        if pages > 0 {
             play_sound(SKILL_CHIME);
             self.sessions += 1;
         }
@@ -106,7 +108,7 @@ impl OpenTimberBookshelf {
         sim.motive.energy > MIN_STUDY_ENERGY && sim.motive.fun > MIN_STUDY_FUN
     }
 
-    #[interaction("Study Cooking", lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Cooking", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_cooking(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -120,7 +122,7 @@ impl OpenTimberBookshelf {
         self.study_skill(sim, Skill::Cooking);
     }
 
-    #[interaction("Study Mechanical", lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Mechanical", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_mechanical(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -134,7 +136,7 @@ impl OpenTimberBookshelf {
         self.study_skill(sim, Skill::Mechanical);
     }
 
-    #[interaction("Study Logic", lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Logic", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_logic(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -148,7 +150,7 @@ impl OpenTimberBookshelf {
         self.study_skill(sim, Skill::Logic);
     }
 
-    #[interaction("Study Charisma", lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Charisma", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
     fn study_charisma(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

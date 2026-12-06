@@ -51,7 +51,7 @@ impl PlumbingFixture for OpenPrivacyShower {
     const WRENCH: Sound = Sound::preset("wrench_clank", "open_shower_wrench");
     const FIXED: Sound = Sound::preset("chime", "open_shower_fixed");
 
-    #[interaction("Take Shower", autonomy = 55, advertises = [hygiene +85 (min: 0)], lock = self.occupied, guard = Self::can_take_shower)]
+    #[interaction("Take Shower", autonomy = 55, advertises = [hygiene +85 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_take_shower)]
     fn take_shower(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -82,7 +82,7 @@ impl PlumbingFixture for OpenPrivacyShower {
         !self.broken && sim.motive.hygiene < MAX_ENTRY_MOTIVE
     }
 
-    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
+    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
     fn repair_shower(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

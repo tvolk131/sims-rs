@@ -62,7 +62,7 @@ impl OpenDiningTable {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Set Table", autonomy = 30, advertises = [room +30 (min: 0)], lock = self.occupied, guard = Self::can_set_table)]
+    #[interaction("Set Table", autonomy = 30, advertises = [room +30 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_set_table)]
     fn set_table(&mut self, sim: &mut Sim) {
         if !approach_near() {
             return false;
@@ -80,7 +80,7 @@ impl OpenDiningTable {
         !self.is_set
     }
 
-    #[interaction("Tidy Table", autonomy = 40, lock = self.occupied, guard = Self::can_tidy_table)]
+    #[interaction("Tidy Table", autonomy = 40, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_tidy_table)]
     fn tidy_table(&mut self, sim: &mut Sim) {
         if !approach_near() {
             return false;

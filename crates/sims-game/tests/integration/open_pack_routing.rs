@@ -195,3 +195,40 @@ fn pressing_the_sofa_walks_the_sim_over_to_relax() {
         "the Sim crossed tiles to reach the sofa"
     );
 }
+
+#[test]
+#[ignore]
+fn experiment_autonomy() {
+    let mut game = open_pack_game();
+    let sims: Vec<u16> = game
+        .lot()
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.person.is_some())
+        .map(|(&id, _)| id)
+        .collect();
+    let steps: u32 = std::env::var("STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+    for step in 0..steps {
+        let ran = game.run(250);
+        if let Some(a) = game.asking() {
+            eprintln!("ASK by {} at {}", a.shown.object, a.shown.tick);
+            let p = game.lot().world().objects[&a.shown.object].person.as_ref().unwrap();
+            eprintln!("  active {:?}\n  last {:?}\n  queue {:?}", p.active, p.last, p.queue);
+        }
+        let w = game.lot().world();
+        for &id in &sims {
+            let o = &w.objects[&id];
+            let p = o.person.as_ref().unwrap();
+            let target = u16::try_from(p.active.target).ok();
+            let guid = target.and_then(|t| w.objects.get(&t)).map(|t| t.guid).unwrap_or(0);
+            eprintln!(
+                "s{step} ran {ran} sim {id} pos {:?} act {} on {:#x} motives E{} C{} H{} Hy{} B{} S{} F{} errs {}",
+                [o.position[0] / 16, o.position[1] / 16], p.active.action, guid,
+                p.motives[5] as i32, p.motives[6] as i32, p.motives[7] as i32, p.motives[8] as i32,
+                p.motives[9] as i32, p.motives[14] as i32, p.motives[15] as i32, game.errors().len()
+            );
+        }
+        if ran == 0 { break; }
+    }
+}

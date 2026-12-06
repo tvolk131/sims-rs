@@ -47,7 +47,7 @@ impl OpenCeramicBasin {
 
     const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
-    #[interaction("Wash Hands", autonomy = 45, attenuation = 0.025, advertises = [hygiene +30 (min: 0)], guard = Self::can_wash_hands)]
+    #[interaction("Wash Hands", autonomy = 45, attenuation = 0.025, advertises = [hygiene +30 (min: 0), fun +0 (min: 0)], guard = Self::can_wash_hands)]
     fn wash_hands(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -74,7 +74,7 @@ impl OpenCeramicBasin {
         sim.motive.hygiene < MAX_ENTRY_HYGIENE
     }
 
-    #[interaction("Wash Dishes", autonomy = 30, attenuation = 0.025, advertises = [room +25 (min: 0)], guard = Self::can_wash_dishes)]
+    #[interaction("Wash Dishes", autonomy = 30, attenuation = 0.025, advertises = [room +25 (min: 0), fun +0 (min: 0)], guard = Self::can_wash_dishes)]
     fn wash_dishes(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

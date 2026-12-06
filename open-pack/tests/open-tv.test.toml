@@ -111,13 +111,13 @@ given = { attrs = { power = 1 }, sim = { priority = 0 } }
 expect = { result = true, attrs = { watch_cycles = 0, wear = 1 }, sim = { motives = { fun = 0 } } }
 
 [[test]]
-name = "the sixth sitting breaks the set and switches it off"
+name = "the sixth sitting breaks the set, which fizzles to static"
 tree = "watch_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
 given = { attrs = { power = 1, wear = 5 }, sim = { priority = 50, motives = { fun = 98 } } }
-expect = { result = true, attrs = { power = 0, wear = 6, broken = 1 }, sounds = ["open_tv_jingle", "open_tv_fizzle", "open_tv_click"] }
+expect = { result = true, attrs = { power = 1, wear = 6, broken = 1 }, sounds = ["open_tv_jingle", "open_tv_fizzle"] }
 
 [[test]]
 name = "Change Channel is offered only on a working set that is on"

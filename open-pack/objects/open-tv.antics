@@ -88,13 +88,13 @@ impl ToggleableDevice for OpenRetroTelevision {
             set_toggle_state(&mut self.power, true, SWITCH_CLICK);
         }
         play_sound(JINGLE);
-        self.watch_cycles = 0;
+        let mut cycles: i16 = 0;
         for _ in 0..MAX_WATCH_CYCLES cancel_on_abort {
             if sim.motive.fun >= 100 {
                 break;
             }
             sleep(WATCH_TICKS);
-            self.watch_cycles += 1;
+            cycles += 1;
             if self.channel == 0 {
                 sim.motive.fun = min(sim.motive.fun + BAKING_FUN, 100);
                 gain_skill(sim, Skill::Cooking, BAKING_COOKING);
@@ -105,9 +105,10 @@ impl ToggleableDevice for OpenRetroTelevision {
                 sim.motive.comfort = min(sim.motive.comfort + NATURE_COMFORT, 100);
             }
         }
+        self.watch_cycles = cycles;
+        // A set that breaks fizzles to static; it stays switched on until someone turns it off.
         if record_fixture_wear(&mut self.wear, &mut self.broken, WEAR_LIMIT) {
             play_sound(FIZZLE);
-            set_toggle_state(&mut self.power, false, SWITCH_CLICK);
         }
     }
 
@@ -115,7 +116,7 @@ impl ToggleableDevice for OpenRetroTelevision {
         !self.broken && sim.motive.fun < MAX_ENTRY_FUN
     }
 
-    #[interaction("Change Channel", guard = Self::can_change_channel)]
+    #[interaction("Change Channel", autonomy = 0, guard = Self::can_change_channel)]
     fn change_channel(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -127,17 +128,14 @@ impl ToggleableDevice for OpenRetroTelevision {
     #[bhav(id = 4211)]
     fn change_channel_here(&mut self, sim: &mut Sim) {
         play_sound(SWITCH_CLICK);
-        self.channel += 1;
-        if self.channel >= CHANNELS {
-            self.channel = 0;
-        }
+        self.channel = (self.channel + 1) % CHANNELS;
     }
 
     fn can_change_channel(&self, sim: &Sim) -> bool {
         self.power && !self.broken
     }
 
-    #[interaction("Repair", lock = self.occupied, guard = Self::can_repair)]
+    #[interaction("Repair", autonomy = 0, lock = self.occupied, guard = Self::can_repair)]
     fn repair(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

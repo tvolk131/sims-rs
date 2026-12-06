@@ -38,7 +38,7 @@ impl SeatBase for OpenPineBench {
 
     const CREAK: Sound = Sound::preset("wood_creak", "open_bench_creak");
 
-    #[interaction("Sit and Rest", autonomy = 55, advertises = [comfort +35 (min: 0)], lock = self.occupied, guard = Self::can_sit_and_rest)]
+    #[interaction("Sit and Rest", autonomy = 55, advertises = [comfort +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_sit_and_rest)]
     fn sit_and_rest(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;

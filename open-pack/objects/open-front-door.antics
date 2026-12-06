@@ -72,7 +72,7 @@ impl OpenOakFrontDoor {
         play_sound(BELL);
     }
 
-    #[interaction("Lock Door", guard = Self::can_lock_door)]
+    #[interaction("Lock Door", autonomy = 0, guard = Self::can_lock_door)]
     fn lock_door(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
@@ -84,7 +84,7 @@ impl OpenOakFrontDoor {
         !self.occupied && !self.locked
     }
 
-    #[interaction("Unlock Door", guard = Self::can_unlock_door)]
+    #[interaction("Unlock Door", autonomy = 0, guard = Self::can_unlock_door)]
     fn unlock_door(&mut self, sim: &mut Sim) {
         if !approach() {
             return false;
