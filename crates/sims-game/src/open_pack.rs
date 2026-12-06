@@ -138,13 +138,15 @@ pub fn discover_open_pack_dir() -> Option<PathBuf> {
 /// stages a self-contained clean-room directory tree with zero commercial
 /// files into a fresh [`OpenPackStagingDir`] of its own.
 ///
-/// The compiled tree is kept in memory, keyed by a digest of everything the
-/// compiler can read under `pack_dir` ([`open_pack_fingerprint`]), so opening
+/// The compiled tree is kept in memory ([`OpenPackImageCache`]), keyed by a
+/// digest of everything the compiler can read under `pack_dir`
+/// ([`open_pack_snapshot`]), so opening
 /// an unchanged pack again in the same process (every test that boots the
 /// open pack, or a reload) writes the earlier result instead of compiling
 /// again. Each call still gets its own staging directory.
 pub(crate) fn stage_open_pack(pack_dir: &Path) -> Result<StagedOpenPack, String> {
-    static CACHE: OpenPackImageCache = OpenPackImageCache::new(OPEN_PACK_IMAGE_CACHE_CAPACITY);
+    static CACHE: OpenPackImageCache =
+        OpenPackImageCache::new(OPEN_PACK_IMAGE_CACHE_CAPACITY, OPEN_PACK_IMAGE_CACHE_BYTES);
     let image = CACHE.get_or_build(pack_dir, build_open_pack_image)?;
     stage_open_pack_image(pack_dir, &image)
 }
@@ -281,64 +283,114 @@ fn stage_open_pack_image(pack_dir: &Path, image: &OpenPackImage) -> Result<Stage
     })
 }
 
-/// How many compiled packs [`stage_open_pack`] keeps. The default pack is
-/// the one opened again and again; a few more covers the test suite's
-/// edited copies without holding every one of them.
+/// How many compiled packs [`stage_open_pack`] keeps, and how many bytes
+/// of them. The default pack is the one opened again and again; a few more
+/// covers the test suite's edited copies without holding every one of them.
+/// An image larger than the byte budget is never kept. The shipped pack's
+/// image is about 3 MB, which the app keeps beside its running game.
 const OPEN_PACK_IMAGE_CACHE_CAPACITY: usize = 4;
+const OPEN_PACK_IMAGE_CACHE_BYTES: usize = 32 << 20;
 
-/// The most entries, and the most file bytes, [`open_pack_fingerprint`]
-/// reads before it gives up and leaves the pack uncached. The shipped pack
-/// is about 50 files and 200 KB.
+/// The most entries, and the most file bytes, [`open_pack_snapshot`] reads
+/// before it gives up and leaves the pack uncached. The shipped pack is
+/// about 50 files and 200 KB.
 const FINGERPRINT_MAX_ENTRIES: usize = 4096;
-const FINGERPRINT_MAX_BYTES: usize = 64 << 20;
+const FINGERPRINT_MAX_BYTES: u64 = 64 << 20;
 
-/// One cached compile. Its lock is held while the pack compiles, so threads
-/// that open the same unchanged pack at once compile it once.
+impl OpenPackImage {
+    /// The bytes the image holds, for [`OPEN_PACK_IMAGE_CACHE_BYTES`].
+    fn byte_len(&self) -> usize {
+        let files: usize = self
+            .files
+            .iter()
+            .map(|(path, bytes)| path.as_os_str().len() + bytes.len())
+            .sum();
+        let sounds: usize = self
+            .sounds_wav
+            .iter()
+            .map(|(name, bytes)| name.len() + bytes.len())
+            .sum();
+        files + sounds
+    }
+}
+
+/// One cached compile: empty until its build succeeds. Its lock is held
+/// while the pack compiles, so threads that open the same unchanged pack at
+/// once compile it once.
 type OpenPackImageSlot = Arc<Mutex<Option<Arc<OpenPackImage>>>>;
 
-/// Compiled packs by [`open_pack_fingerprint`], at most `capacity` of them,
-/// least recently used first.
+/// Compiled packs by fingerprint, least recently used first, within
+/// `capacity` entries and `max_bytes` bytes of images.
 struct OpenPackImageCache {
     capacity: usize,
+    max_bytes: usize,
     slots: Mutex<Vec<([u8; 32], OpenPackImageSlot)>>,
 }
 
 impl OpenPackImageCache {
-    const fn new(capacity: usize) -> Self {
+    const fn new(capacity: usize, max_bytes: usize) -> Self {
         Self {
             capacity,
+            max_bytes,
             slots: Mutex::new(Vec::new()),
         }
     }
 
     /// The image `build` makes from `pack_dir`, reused from an earlier call
-    /// when the pack's fingerprint matches. A pack with no fingerprint is
-    /// built every time; a failed build is never kept; and a build is kept
-    /// only when the fingerprint taken after it equals the one taken before,
-    /// so a pack edited mid-compile is not cached under the old contents.
+    /// when the pack's contents and location match.
+    ///
+    /// On a miss, `build` compiles a private snapshot written from exactly
+    /// the bytes the fingerprint hashed, never `pack_dir` itself, so an edit
+    /// to the pack during the compile (even one reverted before it ends)
+    /// cannot put another tree's output under this key. When the snapshot
+    /// fails to build, `build` runs on `pack_dir` instead, so errors name the
+    /// real pack, and nothing is kept. A pack with no snapshot (see
+    /// [`open_pack_snapshot`]) is built from `pack_dir` every time.
     fn get_or_build(
         &self,
         pack_dir: &Path,
-        build: impl FnOnce(&Path) -> Result<OpenPackImage, String>,
+        build: impl Fn(&Path) -> Result<OpenPackImage, String>,
     ) -> Result<Arc<OpenPackImage>, String> {
-        let Some(key) = open_pack_fingerprint(pack_dir) else {
+        let Some(snapshot) = open_pack_snapshot(pack_dir) else {
             return build(pack_dir).map(Arc::new);
         };
-        let slot = self.slot(key);
+        let slot = self.slot(snapshot.key);
+        let result = Self::fill(&slot, pack_dir, &snapshot, &build);
+        // Let go of the slot first, so this open's own entry can be counted
+        // and evicted.
+        drop(slot);
+        self.trim();
+        result
+    }
+
+    /// The image in `slot`, built from `snapshot` (and kept in the slot)
+    /// when the slot is empty.
+    fn fill(
+        slot: &OpenPackImageSlot,
+        pack_dir: &Path,
+        snapshot: &OpenPackSnapshot,
+        build: &impl Fn(&Path) -> Result<OpenPackImage, String>,
+    ) -> Result<Arc<OpenPackImage>, String> {
         // A build that panicked leaves the slot empty; build again.
         let mut cached = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(image) = cached.as_ref() {
             return Ok(Arc::clone(image));
         }
-        let image = Arc::new(build(pack_dir)?);
-        if open_pack_fingerprint(pack_dir) == Some(key) {
-            *cached = Some(Arc::clone(&image));
-        }
+        let built = snapshot
+            .write()
+            .ok()
+            .and_then(|(_copy, root)| build(&root).ok());
+        let Some(image) = built else {
+            drop(cached);
+            return build(pack_dir).map(Arc::new);
+        };
+        let image = Arc::new(image);
+        cached.replace(Arc::clone(&image));
         Ok(image)
     }
 
-    /// The slot for `key`, made most recently used (created if missing, and
-    /// evicting the least recently used slot past `capacity`).
+    /// The slot for `key`, made most recently used (created if missing).
+    /// The caller's clone marks it in use until dropped (see [`Self::trim`]).
     fn slot(&self, key: [u8; 32]) -> OpenPackImageSlot {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = match slots.iter().position(|(k, _)| *k == key) {
@@ -346,27 +398,105 @@ impl OpenPackImageCache {
             None => OpenPackImageSlot::default(),
         };
         slots.push((key, Arc::clone(&slot)));
-        if slots.len() > self.capacity {
-            slots.remove(0);
-        }
         slot
+    }
+
+    /// Evicts least recently used slots until the cache is within its
+    /// capacity and byte budget, and drops any image larger than the whole
+    /// budget. A slot in use (some open holds a clone of it: its pack is
+    /// compiling, or a hit is being read) is never evicted or counted, so a
+    /// second open of a compiling pack waits for that compile instead of
+    /// starting its own. Slots are only handed out under the list lock held
+    /// here, so a slot not in use stays so until this returns, and its own
+    /// lock is free.
+    fn trim(&self) {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let in_use = |slot: &OpenPackImageSlot| Arc::strong_count(slot) > 1;
+        slots.retain(|(_, slot)| {
+            in_use(slot) || {
+                let cached = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                cached
+                    .as_ref()
+                    .is_some_and(|image| image.byte_len() <= self.max_bytes)
+            }
+        });
+        // `None` for a slot in use, else the bytes it holds.
+        let sizes: Vec<Option<usize>> = slots
+            .iter()
+            .map(|(_, slot)| {
+                (!in_use(slot)).then(|| {
+                    let cached = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                    cached.as_ref().map_or(0, |image| image.byte_len())
+                })
+            })
+            .collect();
+        let mut keep = vec![true; slots.len()];
+        let mut count = slots.len();
+        let mut bytes: usize = sizes.iter().flatten().sum();
+        for (i, size) in sizes.iter().enumerate() {
+            if count <= self.capacity && bytes <= self.max_bytes {
+                break;
+            }
+            if let Some(size) = size {
+                keep[i] = false;
+                count -= 1;
+                bytes -= size;
+            }
+        }
+        let mut keep = keep.into_iter();
+        slots.retain(|_| keep.next().unwrap_or(true));
     }
 }
 
-/// A SHA-256 digest of everything `compile_standalone_pack_dir` can observe
-/// about `pack_dir`: its absolute and canonical paths and, for every entry
-/// below it in sorted order, its relative path, whether it is a directory or
-/// a file, and each file's full contents. Equal digests mean the compiler
-/// sees the same input (it reads nothing outside the pack root; its standard
-/// library is built in), so they key [`OpenPackImageCache`]. Contents are
-/// hashed rather than trusting sizes and modification times, which can miss
-/// a same-length edit made within the file system's timestamp granularity.
+/// The bytes of a pack as [`open_pack_snapshot`] read them, and their key.
+struct OpenPackSnapshot {
+    key: [u8; 32],
+    /// The pack directory's own name, which the compiler reads: it is an
+    /// import alias for the pack (see `PackResolverConfig::from_pack_dir`).
+    name: std::ffi::OsString,
+    /// Relative path -> `None` for a directory, `Some(contents)` for a file.
+    entries: BTreeMap<PathBuf, Option<Vec<u8>>>,
+}
+
+impl OpenPackSnapshot {
+    /// Writes the snapshot into a directory with the pack's own name inside
+    /// a fresh self-cleaning directory, and returns both.
+    fn write(&self) -> Result<(OpenPackStagingDir, PathBuf), String> {
+        let dir = OpenPackStagingDir::create()?;
+        let root = dir.path().join(&self.name);
+        std::fs::create_dir(&root).map_err(|e| format!("creating {}: {e}", root.display()))?;
+        // Sorted, so every directory comes before what it holds.
+        for (rel, contents) in &self.entries {
+            let path = root.join(rel);
+            match contents {
+                None => std::fs::create_dir(&path),
+                Some(bytes) => std::fs::write(&path, bytes),
+            }
+            .map_err(|e| format!("writing {}: {e}", path.display()))?;
+        }
+        Ok((dir, root))
+    }
+}
+
+/// Reads everything `compile_standalone_pack_dir` can observe about
+/// `pack_dir` and keys it by a SHA-256 digest of: its absolute and
+/// canonical paths, its own name, and, for every entry below it in sorted order, its
+/// relative path, whether it is a directory or a file, and each file's full
+/// contents. Contents are hashed rather than trusting sizes and
+/// modification times, which can miss a same-length edit made within the
+/// file system's timestamp granularity. The compiler reads nothing else:
+/// its standard library is built in, it refuses symlinks, and it keeps
+/// every read inside the pack root unless `pack.toml` declares
+/// `[dependencies]`, which are other directories this does not read.
 ///
-/// `None` (do not cache) when `pack_dir` is not a real directory, when the
-/// tree holds a symlink or anything but plain files and directories, when it
-/// is larger than [`FINGERPRINT_MAX_ENTRIES`] or [`FINGERPRINT_MAX_BYTES`],
-/// or when any part of it cannot be read.
-fn open_pack_fingerprint(pack_dir: &Path) -> Option<[u8; 32]> {
+/// `None` (do not cache) when `pack_dir` is not a real directory or has no
+/// name of its own (such as `..`), when its
+/// `pack.toml` declares dependencies or cannot be read for them, when the
+/// tree holds a symlink or anything but plain files and directories, when
+/// it is larger than [`FINGERPRINT_MAX_ENTRIES`] or
+/// [`FINGERPRINT_MAX_BYTES`] (checked before each file is read), or when any
+/// part of it cannot be read or changes while it is read.
+fn open_pack_snapshot(pack_dir: &Path) -> Option<OpenPackSnapshot> {
     if !std::fs::symlink_metadata(pack_dir)
         .ok()?
         .file_type()
@@ -374,31 +504,37 @@ fn open_pack_fingerprint(pack_dir: &Path) -> Option<[u8; 32]> {
     {
         return None;
     }
+    let resolver = sims_antics::v2::PackResolverConfig::from_pack_dir(pack_dir).ok()?;
+    if !resolver.dependencies.is_empty() {
+        return None;
+    }
+    let name = pack_dir.file_name()?.to_owned();
     let absolute = std::path::absolute(pack_dir).ok()?;
     let canonical = std::fs::canonicalize(pack_dir).ok()?;
 
-    // Relative path bytes -> `None` for a directory, `Some(contents)` for a file.
-    let mut entries: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
-    let mut total_bytes = 0usize;
+    let mut entries: BTreeMap<PathBuf, Option<Vec<u8>>> = BTreeMap::new();
+    let mut total_bytes = 0u64;
     let mut pending = vec![PathBuf::new()];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(pack_dir.join(&dir)).ok()? {
             let entry = entry.ok()?;
             let rel = dir.join(entry.file_name());
-            // `DirEntry::file_type` does not follow symlinks.
-            let kind = entry.file_type().ok()?;
-            let contents = if kind.is_dir() {
+            // `DirEntry::metadata` does not follow symlinks.
+            let meta = entry.metadata().ok()?;
+            let contents = if meta.is_dir() {
                 pending.push(rel.clone());
                 None
-            } else if kind.is_file() {
-                let bytes = std::fs::read(pack_dir.join(&rel)).ok()?;
-                total_bytes = total_bytes.checked_add(bytes.len())?;
-                Some(bytes)
+            } else if meta.is_file() {
+                total_bytes = total_bytes.checked_add(meta.len())?;
+                if total_bytes > FINGERPRINT_MAX_BYTES {
+                    return None;
+                }
+                Some(read_listed_file(&pack_dir.join(&rel), &meta)?)
             } else {
                 return None;
             };
-            entries.insert(rel.into_os_string().into_encoded_bytes(), contents);
-            if entries.len() > FINGERPRINT_MAX_ENTRIES || total_bytes > FINGERPRINT_MAX_BYTES {
+            entries.insert(rel, contents);
+            if entries.len() > FINGERPRINT_MAX_ENTRIES {
                 return None;
             }
         }
@@ -408,12 +544,16 @@ fn open_pack_fingerprint(pack_dir: &Path) -> Option<[u8; 32]> {
         payload.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         payload.extend_from_slice(bytes);
     }
-    let mut payload = Vec::with_capacity(total_bytes + 64 * entries.len() + 256);
+    let capacity = usize::try_from(total_bytes).ok()? + 64 * entries.len() + 256;
+    let mut payload = Vec::with_capacity(capacity);
     payload.extend_from_slice(b"sims-rs:open-pack-image:v1\0");
     push_bytes(&mut payload, absolute.as_os_str().as_encoded_bytes());
     push_bytes(&mut payload, canonical.as_os_str().as_encoded_bytes());
+    push_bytes(&mut payload, name.as_encoded_bytes());
+    // `BTreeMap<PathBuf, _>` iterates in path-component order, which is the
+    // same on every run for the same tree.
     for (rel, contents) in &entries {
-        push_bytes(&mut payload, rel);
+        push_bytes(&mut payload, rel.as_os_str().as_encoded_bytes());
         match contents {
             None => payload.push(0),
             Some(bytes) => {
@@ -422,7 +562,35 @@ fn open_pack_fingerprint(pack_dir: &Path) -> Option<[u8; 32]> {
             }
         }
     }
-    Some(sha256_bytes(&payload))
+    Some(OpenPackSnapshot {
+        key: sha256_bytes(&payload),
+        name,
+        entries,
+    })
+}
+
+/// Reads the regular file at `path` that a directory listing reported as
+/// `listed`, or `None` when what opens is not that file (on Unix, a
+/// different device and inode) or its length is not the listed one. The
+/// read stops one byte past the listed length, so a file that grows after
+/// the size check cannot make it read more.
+fn read_listed_file(path: &Path, listed: &std::fs::Metadata) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || opened.len() != listed.len() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != listed.dev() || opened.ino() != listed.ino() {
+            return None;
+        }
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(listed.len()).ok()?);
+    file.take(listed.len() + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 == listed.len()).then_some(bytes)
 }
 
 /// Builds a minimal clean-room `GameData/Global/Global.iff` containing empty
@@ -1360,6 +1528,12 @@ mod image_cache_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    const UNBOUNDED: usize = usize::MAX;
+
+    fn open_pack_fingerprint(dir: &Path) -> Option<[u8; 32]> {
+        open_pack_snapshot(dir).map(|snapshot| snapshot.key)
+    }
+
     fn shipped_pack() -> PathBuf {
         discover_open_pack_dir().expect("the repository's open-pack/ is found")
     }
@@ -1388,7 +1562,7 @@ mod image_cache_tests {
     /// fingerprint; not a pack that compiles).
     fn tiny_tree(contents: &[u8]) -> OpenPackStagingDir {
         let dir = OpenPackStagingDir::create().unwrap();
-        std::fs::write(dir.path().join("pack.toml"), contents).unwrap();
+        std::fs::write(dir.path().join("data.txt"), contents).unwrap();
         dir
     }
 
@@ -1440,8 +1614,8 @@ mod image_cache_tests {
 
     fn counted<'a>(
         count: &'a AtomicUsize,
-        build: impl FnOnce(&Path) -> Result<OpenPackImage, String> + 'a,
-    ) -> impl FnOnce(&Path) -> Result<OpenPackImage, String> + 'a {
+        build: impl Fn(&Path) -> Result<OpenPackImage, String> + 'a,
+    ) -> impl Fn(&Path) -> Result<OpenPackImage, String> + 'a {
         move |dir| {
             count.fetch_add(1, Ordering::SeqCst);
             build(dir)
@@ -1524,7 +1698,8 @@ mod image_cache_tests {
     fn a_missing_or_non_directory_pack_has_no_fingerprint() {
         let dir = tiny_tree(b"x");
         assert_eq!(open_pack_fingerprint(&dir.path().join("missing")), None);
-        assert_eq!(open_pack_fingerprint(&dir.path().join("pack.toml")), None);
+        assert_eq!(open_pack_fingerprint(&dir.path().join("data.txt")), None);
+        assert_eq!(open_pack_fingerprint(Path::new("/")), None, "no name");
     }
 
     #[cfg(unix)]
@@ -1534,8 +1709,8 @@ mod image_cache_tests {
         assert!(open_pack_fingerprint(dir.path()).is_some());
 
         // A symlinked file inside the tree.
-        let link = dir.path().join("link.toml");
-        std::os::unix::fs::symlink(dir.path().join("pack.toml"), &link).unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(dir.path().join("data.txt"), &link).unwrap();
         assert_eq!(open_pack_fingerprint(dir.path()), None);
         std::fs::remove_file(&link).unwrap();
 
@@ -1557,7 +1732,7 @@ mod image_cache_tests {
     #[test]
     fn an_unchanged_pack_compiles_once_and_stages_identical_independent_trees() {
         let pack = copy_of_shipped_pack();
-        let cache = OpenPackImageCache::new(2);
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
         let builds = AtomicUsize::new(0);
         let first = cache
             .get_or_build(pack.path(), counted(&builds, build_open_pack_image))
@@ -1604,7 +1779,7 @@ mod image_cache_tests {
     #[test]
     fn an_edited_pack_compiles_fresh_and_its_old_contents_still_hit() {
         let pack = copy_of_shipped_pack();
-        let cache = OpenPackImageCache::new(2);
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
         let builds = AtomicUsize::new(0);
         let house = pack.path().join("starter-house.toml");
         let original = std::fs::read_to_string(&house).unwrap();
@@ -1639,7 +1814,7 @@ mod image_cache_tests {
     #[test]
     fn concurrent_opens_of_one_pack_build_it_once() {
         let dir = tiny_tree(b"x");
-        let cache = OpenPackImageCache::new(2);
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
         let builds = AtomicUsize::new(0);
         let images: Vec<Arc<OpenPackImage>> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
@@ -1666,7 +1841,7 @@ mod image_cache_tests {
     #[test]
     fn failed_and_panicked_builds_are_not_kept() {
         let dir = tiny_tree(b"x");
-        let cache = OpenPackImageCache::new(2);
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
         let builds = AtomicUsize::new(0);
         let err = cache
             .get_or_build(dir.path(), counted(&builds, |_| Err("boom".into())))
@@ -1686,38 +1861,187 @@ mod image_cache_tests {
             .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(8))))
             .unwrap();
         assert_eq!(again.lot_number, 7, "the first successful build is kept");
-        assert_eq!(builds.load(Ordering::SeqCst), 3);
+        // The failed open built twice: its snapshot, then the pack itself
+        // for an error that names it.
+        assert_eq!(builds.load(Ordering::SeqCst), 4);
     }
 
     #[test]
-    fn a_pack_edited_during_its_build_is_not_kept() {
-        let dir = tiny_tree(b"before");
-        let cache = OpenPackImageCache::new(2);
+    fn a_build_compiles_the_fingerprinted_bytes_even_if_the_pack_changes_meanwhile() {
+        let dir = tiny_tree(b"1");
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
         let builds = AtomicUsize::new(0);
-        let file = dir.path().join("pack.toml");
+        let file = dir.path().join("data.txt");
+        // The build sees a private copy under the pack's own name, holding
+        // the bytes that were fingerprinted, while the pack is edited and
+        // reverted under it (the edit-and-revert a before/after check misses).
+        let lot_of = |root: &Path| -> i32 {
+            std::str::from_utf8(&std::fs::read(root.join("data.txt")).unwrap())
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
         let first = cache
             .get_or_build(
                 dir.path(),
-                counted(&builds, |_| {
-                    std::fs::write(&file, b"during").unwrap();
-                    Ok(fake_image(1))
+                counted(&builds, |root| {
+                    assert_ne!(root, dir.path());
+                    assert_eq!(root.file_name(), dir.path().file_name());
+                    std::fs::write(&file, b"2").unwrap();
+                    let lot = lot_of(root);
+                    std::fs::write(&file, b"1").unwrap();
+                    Ok(fake_image(lot))
                 }),
             )
             .unwrap();
-        assert_eq!(first.lot_number, 1, "the build's result is still returned");
+        assert_eq!(first.lot_number, 1, "built from the fingerprinted bytes");
 
-        // Neither the old contents nor the new ones reuse it.
-        std::fs::write(&file, b"before").unwrap();
-        let old = cache
-            .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(2))))
+        let hit = cache
+            .get_or_build(
+                dir.path(),
+                counted(&builds, |root| Ok(fake_image(lot_of(root)))),
+            )
             .unwrap();
-        assert_eq!(old.lot_number, 2);
-        std::fs::write(&file, b"during").unwrap();
-        let new = cache
-            .get_or_build(dir.path(), counted(&builds, |_| Ok(fake_image(3))))
+        assert!(Arc::ptr_eq(&first, &hit));
+        std::fs::write(&file, b"2").unwrap();
+        let edited = cache
+            .get_or_build(
+                dir.path(),
+                counted(&builds, |root| Ok(fake_image(lot_of(root)))),
+            )
             .unwrap();
-        assert_eq!(new.lot_number, 3);
-        assert_eq!(builds.load(Ordering::SeqCst), 3);
+        assert_eq!(edited.lot_number, 2);
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_pack_with_dependencies_is_never_cached() {
+        let outer = OpenPackStagingDir::create().unwrap();
+        let pack = outer.path().join("pack");
+        let shared = outer.path().join("shared");
+        std::fs::create_dir(&pack).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(
+            pack.join("pack.toml"),
+            "[pack]\nname = \"pack\"\n\n[dependencies]\nshared = \"../shared\"\n",
+        )
+        .unwrap();
+        assert_eq!(open_pack_fingerprint(&pack), None);
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
+        let builds = AtomicUsize::new(0);
+        for _ in 0..2 {
+            cache
+                .get_or_build(
+                    &pack,
+                    counted(&builds, |root| {
+                        assert_eq!(root, pack.as_path(), "built in place");
+                        Ok(fake_image(0))
+                    }),
+                )
+                .unwrap();
+        }
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+
+        // A dependency that cannot be resolved also leaves it uncached.
+        std::fs::write(
+            pack.join("pack.toml"),
+            "[pack]\nname = \"pack\"\n\n[dependencies]\nshared = \"../missing\"\n",
+        )
+        .unwrap();
+        assert_eq!(open_pack_fingerprint(&pack), None);
+
+        // Without dependencies the same tree is cached.
+        std::fs::write(pack.join("pack.toml"), "[pack]\nname = \"pack\"\n").unwrap();
+        assert!(open_pack_fingerprint(&pack).is_some());
+    }
+
+    #[test]
+    fn an_oversized_tree_has_no_fingerprint() {
+        let dir = tiny_tree(b"x");
+        let big = std::fs::File::create(dir.path().join("big.bin")).unwrap();
+        // Sparse on the file systems CI uses; never read, since the size is
+        // checked from the listing first.
+        big.set_len(FINGERPRINT_MAX_BYTES + 1).unwrap();
+        drop(big);
+        assert_eq!(open_pack_fingerprint(dir.path()), None);
+        std::fs::remove_file(dir.path().join("big.bin")).unwrap();
+        assert!(open_pack_fingerprint(dir.path()).is_some());
+    }
+
+    #[test]
+    fn the_byte_budget_bounds_what_is_kept() {
+        let image_of = |bytes: usize| OpenPackImage {
+            files: vec![(PathBuf::new(), vec![0; bytes])],
+            ..fake_image(0)
+        };
+        let a = tiny_tree(b"a");
+        let b = tiny_tree(b"b");
+        let c = tiny_tree(b"c");
+        let cache = OpenPackImageCache::new(8, 100);
+        let builds = AtomicUsize::new(0);
+        let open = |dir: &OpenPackStagingDir, bytes: usize| {
+            cache
+                .get_or_build(dir.path(), counted(&builds, |_| Ok(image_of(bytes))))
+                .unwrap();
+        };
+        // Larger than the whole budget: returned, never kept.
+        open(&a, 101);
+        open(&a, 101);
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+        // 60 + 60 is over the budget, so the older image goes.
+        open(&b, 60);
+        open(&c, 60);
+        assert_eq!(builds.load(Ordering::SeqCst), 4);
+        open(&c, 60);
+        assert_eq!(builds.load(Ordering::SeqCst), 4, "the newer one is kept");
+        open(&b, 60);
+        assert_eq!(
+            builds.load(Ordering::SeqCst),
+            5,
+            "the older one was evicted"
+        );
+    }
+
+    #[test]
+    fn a_compiling_pack_is_never_evicted() {
+        let a = tiny_tree(b"a");
+        let others: Vec<OpenPackStagingDir> = (0..4).map(|i| tiny_tree(&[i])).collect();
+        let cache = OpenPackImageCache::new(1, UNBOUNDED);
+        let builds_a = AtomicUsize::new(0);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                cache
+                    .get_or_build(
+                        a.path(),
+                        counted(&builds_a, |_| {
+                            started_tx.send(()).unwrap();
+                            release_rx.lock().unwrap().recv().unwrap();
+                            Ok(fake_image(1))
+                        }),
+                    )
+                    .unwrap()
+            });
+            started_rx.recv().unwrap();
+            // Four other packs pass through a one-slot cache while `a` compiles.
+            for other in &others {
+                cache
+                    .get_or_build(other.path(), |_| Ok(fake_image(0)))
+                    .unwrap();
+            }
+            let second = scope.spawn(|| {
+                cache
+                    .get_or_build(a.path(), counted(&builds_a, |_| Ok(fake_image(2))))
+                    .unwrap()
+            });
+            release_tx.send(()).unwrap();
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            assert!(Arc::ptr_eq(&first, &second), "the second open waited");
+        });
+        assert_eq!(builds_a.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1725,7 +2049,7 @@ mod image_cache_tests {
         let a = tiny_tree(b"a");
         let b = tiny_tree(b"b");
         let c = tiny_tree(b"c");
-        let cache = OpenPackImageCache::new(2);
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
         let builds = AtomicUsize::new(0);
         let open = |dir: &OpenPackStagingDir| {
             cache
@@ -1748,7 +2072,7 @@ mod image_cache_tests {
     fn an_unfingerprintable_pack_is_built_every_time() {
         let dir = tiny_tree(b"x");
         let missing = dir.path().join("missing");
-        let cache = OpenPackImageCache::new(2);
+        let cache = OpenPackImageCache::new(2, UNBOUNDED);
         let builds = AtomicUsize::new(0);
         for _ in 0..2 {
             cache
