@@ -57,6 +57,8 @@ impl OpenPedalTrashCan {
     const BAG_ROOM_IMPACT: i16 = -1;
     /// What a smelly can adds on top of its bags.
     const SMELL_ROOM_IMPACT: i16 = -3;
+    /// How keen the kitchen is to scrape a plate into this can.
+    const SCRAPS_SCORE: i16 = 50;
 
     const LID: Sound = Sound::preset("soft_thud", "open_trash_lid");
 
@@ -95,6 +97,13 @@ impl OpenPedalTrashCan {
         play_sound(LID);
         self.trash_count += 1;
         self.update_room_impact();
+    }
+
+    /// Takes a cleared plate's scraps from the Sim at hand, a bag's worth (a full can is not
+    /// chosen). The can's own check settles its room impact.
+    #[functional(dispose, score = SCRAPS_SCORE, guard = Self::can_dispose_trash)]
+    fn dispose(&mut self, sim: &mut Sim) {
+        self.trash_count += 1;
     }
 
     #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]

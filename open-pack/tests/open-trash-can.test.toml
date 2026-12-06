@@ -103,3 +103,28 @@ name = "the main loop leaves a settled can alone"
 tree = "Main"
 turns = 4
 expect = { result = "yield" }
+
+# The kitchen's dispose function: a cleared plate scrapes its leftovers in, a bag at a time.
+[[test]]
+name = "a plate's scraps go in as a bag"
+tree = "Functional_Dispose"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { trash_count = 2 } }
+expect = { result = true, attrs = { trash_count = 3 } }
+
+[[test]]
+name = "a can with room is offered the scraps"
+tree = "Can_Dispose"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { trash_count = 4 } }
+expect = { result = true }
+
+[[test]]
+name = "a full can is not offered the scraps"
+tree = "Can_Dispose"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { trash_count = 5 } }
+expect = { result = false }

@@ -5,14 +5,14 @@
 use crate::common::helpers::{approach_near, run_timed_cycles};
 use crate::objects::open_trash_can::OpenPedalTrashCan;
 use std::engine::RefreshMode;
-use std::math::min;
 
+// The first three attributes keep the layout saved lots were written with; the rest follow.
 struct OpenMealPlate {
     nutrition: i16,
-    /// Bites taken off this plate so far (a cancelled meal keeps its count).
-    bites_taken: i16,
     is_full: bool,
     occupied: bool,
+    /// Bites taken off this plate so far (a cancelled meal keeps its count).
+    bites_taken: i16,
 }
 
 impl Default for OpenMealPlate {
@@ -50,8 +50,6 @@ impl OpenMealPlate {
     /// Scraping and stacking the plate: two stretches of four ticks.
     const CLEAR_CYCLES: i16 = 2;
     const CLEAR_TICKS: i16 = 4;
-    /// The bags a kitchen bin holds: scraps past this go nowhere.
-    const BIN_CAPACITY: i16 = 5;
 
     const EAT_SFX: Sound = Sound::preset("chime", "open_plate_eat");
     const DISPOSE_SFX: Sound = Sound::preset("ui_click", "open_plate_dispose");
@@ -109,18 +107,23 @@ impl OpenMealPlate {
         !self.is_full
     }
 
-    /// Scrapes the leftovers into the kitchen bin (into a full bin they go nowhere, and a plate
-    /// on a lot with no bin is simply put away) and takes the plate off the lot. A cancelled clear-up
+    /// Scrapes the leftovers into the kitchen bin that takes them best, if there is one.
+    fn scrape_leftovers(&mut self) {
+        let Some(bin) = find_best_object::<OpenPedalTrashCan>(dispose) else {
+            return;
+        };
+        bin.run_functional(dispose);
+    }
+
+    /// Scrapes the leftovers into the kitchen bin (a full bin takes nothing, and a plate on a
+    /// lot with no bin is simply put away) and takes the plate off the lot. A cancelled clear-up
     /// leaves the plate where it is.
     #[bhav(id = 4201)]
     fn clean_up_here(&mut self, sim: &mut Sim, lot: &mut Lot) {
         if !run_timed_cycles(CLEAR_CYCLES, CLEAR_TICKS) {
             return;
         }
-        for bin in objects_of::<OpenPedalTrashCan>() {
-            bin.trash_count = min(bin.trash_count + 1, BIN_CAPACITY);
-            break;
-        }
+        self.scrape_leftovers();
         play_sound(DISPOSE_SFX);
         self.room_impact = 0;
         self.refresh(RefreshMode::RecountRoom);

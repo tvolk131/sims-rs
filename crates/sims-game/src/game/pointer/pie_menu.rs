@@ -148,8 +148,7 @@ impl Game {
     }
 
     /// Closes the pie menu; false if none was open. A floor marker whose
-    /// menu it was is removed, as a menu closed with no pick does
-    /// ([`Game::settle_floor_marker`]).
+    /// menu it was is removed, as a menu closed with no pick does.
     pub fn close_menu(&mut self) -> bool {
         let closed = self.hud.menu.take().is_some();
         if closed {

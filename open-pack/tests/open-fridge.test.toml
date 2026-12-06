@@ -42,6 +42,12 @@ given = { funds = 500, attrs = { stock = 0 } }
 expect = { result = false }
 
 [[test]]
+name = "Cook Meal is not offered while a served meal waits to be eaten"
+guard = "Cook Meal"
+given = { funds = 500, create = ["open-meal-plate"] }
+expect = { result = false }
+
+[[test]]
 name = "Cook Meal is not offered to a Sim at 90 Hunger"
 guard = "Cook Meal"
 given = { funds = 500, sim = { motives = { hunger = 90 } } }

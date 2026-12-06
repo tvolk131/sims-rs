@@ -24,6 +24,7 @@ impl Object for OpenCampCot {
     const NAME: &str = "Open Camp Cot";
     const GUID: u32 = 0x7F00_0002;
     const PRICE: u16 = 210;
+    const ATTRIBUTES: u16 = 1;
     const DESCRIPTION: &str = "A clean-room folding camp cot for a quick nap; fold the blanket afterwards to keep the room neat.";
     const SPRITE: Sprite = Sprite::procedural("cot", #587C60, #E4E0D2, #404844);
 }
@@ -51,7 +52,7 @@ impl BedBase for OpenCampCot {
     }
 
     /// Naps until Energy reaches the wake level or the Sim is woken; either way the blanket is
-    /// left in a heap.
+    /// left in a heap. A nap counts once at least one stretch of it was slept.
     #[bhav(id = 4200)]
     fn nap_here(&mut self, sim: &mut Sim) {
         let mut cycles: i16 = 0;
@@ -62,7 +63,9 @@ impl BedBase for OpenCampCot {
         }
         play_sound(SETTLE);
         self.run_sleep_loop_tracked(sim, &mut cycles);
-        self.naps += 1;
+        if cycles > 0 {
+            self.naps += 1;
+        }
     }
 
     fn can_take_a_nap(&self, sim: &Sim) -> bool {

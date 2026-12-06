@@ -6,6 +6,7 @@
 
 use crate::common::helpers::{approach, gain_skill};
 use crate::objects::open_counter::OpenOakCounter;
+use crate::objects::open_meal_plate::OpenMealPlate;
 use crate::objects::open_stove::OpenHearthStove;
 use std::math::min;
 
@@ -62,8 +63,19 @@ impl OpenFrostFridge {
         }
     }
 
-    fn can_cook_meal(&self, sim: &mut Sim) -> bool {
-        self.stock > 0 && sim.motive.hunger < MAX_ENTRY_HUNGER && can_afford(MEAL_COST)
+    fn can_cook_meal(&self, sim: &mut Sim, lot: &Lot) -> bool {
+        self.stock > 0 && sim.motive.hunger < MAX_ENTRY_HUNGER && can_afford(MEAL_COST) && !self.meal_waiting()
+    }
+
+    /// Whether a served meal still sits uneaten somewhere on the lot: nobody cooks another
+    /// while one is waiting to be eaten, so plates do not pile up.
+    fn meal_waiting(&self) -> bool {
+        for plate in objects_of::<OpenMealPlate>() {
+            if plate.is_full {
+                return true;
+            }
+        }
+        false
     }
 
     /// Takes a portion out and pays for the meal, then runs the chain: chop at the counter,

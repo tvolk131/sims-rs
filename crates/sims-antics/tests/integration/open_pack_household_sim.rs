@@ -10,6 +10,11 @@
 //!    (Hunger, Comfort, Hygiene, Bladder, Energy, Fun, Social, Room), Cooking &
 //!    Mechanical skill study, `alter_budget` bill payment, and mid-loop native
 //!    `vm.cancel` cleanup with **0 VM traps**!
+//!
+//! Every open-pack entry walks its Sim to the object before it does anything. These worlds
+//! have no routes, so an entry picked as it stands gives up cleanly (checked once); the rest
+//! pick the entry from the real pie menu and run the body it calls on arrival, as though the
+//! Sim already stood at the object.
 
 use crate::open_pack_helpers::{load_iff_into_vm, make_lot_array, open_pack_dir};
 use sims_antics::{compile_standalone_pack_dir, verify_pack_safety};
@@ -167,6 +172,29 @@ fn place_on_tile(world: &mut World, obj_id: u16, tx: i32, ty: i32) {
     grid[idx..idx + 2].copy_from_slice(&(obj_id as i16).to_le_bytes());
 }
 
+/// The private trees an open-pack entry runs once its Sim has walked up to the object: each
+/// routed entry walks over first, then calls one of these.
+const ARRIVED_BODIES: std::ops::RangeInclusive<u16> = 4200..=4299;
+
+/// Turns an arrived body may take: a full nap or night's sleep runs hundreds.
+const ARRIVED_TURNS: usize = 2_000;
+
+/// The tree the entry tree `entry` of the object `guid` calls once its walk has arrived: the
+/// first call it makes into [`ARRIVED_BODIES`].
+fn arrived_body(vm: &Interpreter<'_>, guid: u32, entry: u16) -> u16 {
+    let def = vm.catalog.object(guid).expect("a loaded object");
+    let tree = &vm.program.libraries[&def.resource].behaviors[&entry];
+    tree.instructions
+        .iter()
+        .map(|i| i.opcode)
+        .find(|op| ARRIVED_BODIES.contains(op))
+        .unwrap_or_else(|| panic!("entry tree {entry} of {guid:#x} calls no arrived body"))
+}
+
+/// Picks `label` on `target` through the real pie menu and runs it as `sim_id`'s action until
+/// it finishes. The fixture's lot has no routes, so no walk can arrive: the Sim is taken to
+/// stand at the object already, and the action runs the body the entry calls on arrival
+/// (with the entry's priority, queue and cancel). Returns the yields while it ran.
 fn run_pie_interaction_by_name(
     vm: &mut Interpreter<'_>,
     world: &mut World,
@@ -174,8 +202,43 @@ fn run_pie_interaction_by_name(
     sim_id: u16,
     target: u16,
     label: &str,
-    max_turns: usize,
 ) -> usize {
+    run_picked(
+        vm,
+        world,
+        ttas_by_guid,
+        sim_id,
+        target,
+        label,
+        ARRIVED_TURNS,
+        true,
+    )
+}
+
+/// Picks `label` on `target` and runs the entry itself, walk and all: with no route on the
+/// fixture's lot, the walk fails and the entry gives up.
+fn run_pie_interaction_unreachable(
+    vm: &mut Interpreter<'_>,
+    world: &mut World,
+    ttas_by_guid: &BTreeMap<u32, Vec<String>>,
+    sim_id: u16,
+    target: u16,
+    label: &str,
+) -> usize {
+    run_picked(vm, world, ttas_by_guid, sim_id, target, label, 20, false)
+}
+
+/// Picks `label` on `target` from `sim_id`'s pie menu and queues it, as the entry itself or,
+/// with `arrived`, as the body the entry runs once its walk arrives. Returns the action's uid.
+fn pick_entry(
+    vm: &mut Interpreter<'_>,
+    world: &mut World,
+    ttas_by_guid: &BTreeMap<u32, Vec<String>>,
+    sim_id: u16,
+    target: u16,
+    label: &str,
+    arrived: bool,
+) -> i32 {
     let entries = vm.pie_menu(world, sim_id, target).expect("pie_menu failed");
     let target_guid = world.objects[&target].guid;
     let names = &ttas_by_guid[&target_guid];
@@ -189,11 +252,31 @@ fn run_pie_interaction_by_name(
         .unwrap_or_else(|| {
             panic!("pie_menu on object {target} missing '{label}'");
         });
+    let mut action = chosen.action;
+    if arrived {
+        let guid = world.objects[&(action.target as u16)].guid;
+        action.action = arrived_body(vm, guid, action.action);
+    }
     let uid = vm
-        .pick(world, sim_id, chosen.action)
+        .pick(world, sim_id, action)
         .expect("pick failed")
         .expect("action queue rejected picked interaction");
     assert!(uid > 0);
+    uid
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_picked(
+    vm: &mut Interpreter<'_>,
+    world: &mut World,
+    ttas_by_guid: &BTreeMap<u32, Vec<String>>,
+    sim_id: u16,
+    target: u16,
+    label: &str,
+    max_turns: usize,
+    arrived: bool,
+) -> usize {
+    let uid = pick_entry(vm, world, ttas_by_guid, sim_id, target, label, arrived);
 
     let mut active_yields = 0usize;
     let mut saw_started = false;
@@ -651,7 +734,8 @@ fn standalone_open_pack_builds_verifies_safety_and_validates_all_formats() {
         assert!(matches!(status, Status::Yielded));
     }
 
-    // Run a pie-menu interaction from a booted saved Sim onto the saved Open Bookshelf in House01.iff!
+    // A booted saved Sim reads at the saved Open Bookshelf in House01.iff, picked from the pie
+    // menu (the body the entry runs once the Sim has arrived).
     let saved_sim_id = booted_world.people[0];
     let saved_bookshelf_id = booted_world
         .objects
@@ -671,7 +755,6 @@ fn standalone_open_pack_builds_verifies_safety_and_validates_all_formats() {
         saved_sim_id,
         saved_bookshelf_id,
         "Read Novel",
-        80,
     );
     assert!(
         booted_world.objects[&saved_sim_id]
@@ -818,6 +901,25 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
     let _counter = spawn(&mut vm, &mut world, COUNTER_GUID, 3, 6);
     let _stove = spawn(&mut vm, &mut world, STOVE_GUID, 4, 6);
 
+    // 0. No route reaches anything on this lot: an entry picked as it stands walks first, finds
+    // no way, and gives up cleanly, with the Sim and the toilet as they were.
+    let sim_before = world.objects[&sim_id].person.as_ref().unwrap().motives;
+    let toilet_before = world.objects[&toilet].attributes.clone();
+    run_pie_interaction_unreachable(
+        &mut vm,
+        &mut world,
+        &ttas_by_guid,
+        sim_id,
+        toilet,
+        "Use Toilet",
+    );
+    assert_eq!(world.objects[&sim_id].stack.len(), 1, "back in its Main");
+    assert_eq!(
+        world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_BLADDER],
+        sim_before[MOTIVE_BLADDER]
+    );
+    assert_eq!(world.objects[&toilet].attributes, toilet_before);
+
     // 1. Bladder -> Open Toilet
     let before_bladder = world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_BLADDER];
     run_pie_interaction_by_name(
@@ -827,7 +929,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         toilet,
         "Use Toilet",
-        60,
     );
     assert!(
         world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_BLADDER]
@@ -844,7 +945,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         shower,
         "Take Shower",
-        80,
     );
     assert!(
         world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_HYGIENE]
@@ -861,24 +961,17 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         cot,
         "Take a Nap",
-        80,
     );
     assert!(
         world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_ENERGY]
             > before_energy + 40.0
     );
 
-    // 4. Comfort -> Open Sofa & Dining Chair
-    let before_comfort = world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_COMFORT];
-    run_pie_interaction_by_name(
-        &mut vm,
-        &mut world,
-        &ttas_by_guid,
-        sim_id,
-        sofa,
-        "Relax",
-        80,
-    );
+    // 4. Comfort -> Open Dining Chair and Sofa. Neither seat is offered to a Sim already
+    // comfortable, so the Sim is left stiff again before the sofa.
+    let comfort =
+        |world: &World| world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_COMFORT];
+    let before_comfort = comfort(&world);
     run_pie_interaction_by_name(
         &mut vm,
         &mut world,
@@ -886,49 +979,37 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         dining_chair,
         "Sit",
-        80,
     );
     assert!(
-        world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_COMFORT]
-            > before_comfort + 40.0
+        comfort(&world) > before_comfort + 20.0,
+        "the chair rests the Sim"
+    );
+    world
+        .objects
+        .get_mut(&sim_id)
+        .unwrap()
+        .person
+        .as_mut()
+        .unwrap()
+        .motives[MOTIVE_COMFORT] = -35.0;
+    run_pie_interaction_by_name(&mut vm, &mut world, &ttas_by_guid, sim_id, sofa, "Relax");
+    assert!(
+        comfort(&world) > -35.0 + 40.0,
+        "the sofa rests the Sim more"
     );
     assert_eq!(world.objects[&sofa].attributes[0], 0);
     assert_eq!(world.objects[&dining_chair].attributes[0], 0);
 
     // 5. Fun + Power Toggle -> Open TV
-    run_pie_interaction_by_name(
-        &mut vm,
-        &mut world,
-        &ttas_by_guid,
-        sim_id,
-        tv,
-        "Turn On",
-        20,
-    );
+    run_pie_interaction_by_name(&mut vm, &mut world, &ttas_by_guid, sim_id, tv, "Turn On");
     assert_eq!(world.objects[&tv].attributes[1], 1);
     let before_fun = world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_FUN];
-    run_pie_interaction_by_name(
-        &mut vm,
-        &mut world,
-        &ttas_by_guid,
-        sim_id,
-        tv,
-        "Watch TV",
-        80,
-    );
+    run_pie_interaction_by_name(&mut vm, &mut world, &ttas_by_guid, sim_id, tv, "Watch TV");
     assert!(
         world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_FUN] > before_fun + 40.0
     );
     assert_eq!(world.objects[&tv].attributes[0], 0);
-    run_pie_interaction_by_name(
-        &mut vm,
-        &mut world,
-        &ttas_by_guid,
-        sim_id,
-        tv,
-        "Turn Off",
-        20,
-    );
+    run_pie_interaction_by_name(&mut vm, &mut world, &ttas_by_guid, sim_id, tv, "Turn Off");
     assert_eq!(world.objects[&tv].attributes[1], 0);
 
     // 6. Skill Study (Cooking + Mechanical) -> Open Bookshelf
@@ -941,7 +1022,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         bookshelf,
         "Study Cooking",
-        80,
     );
     run_pie_interaction_by_name(
         &mut vm,
@@ -950,7 +1030,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         bookshelf,
         "Study Mechanical",
-        80,
     );
     assert!(world.objects[&sim_id].person.as_ref().unwrap().data[SKILL_COOKING] > before_cook);
     assert!(world.objects[&sim_id].person.as_ref().unwrap().data[SKILL_MECHANICAL] > before_mech);
@@ -965,7 +1044,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         front_door,
         "Knock and Welcome",
-        40,
     );
     run_pie_interaction_by_name(
         &mut vm,
@@ -974,7 +1052,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         sofa,
         "Chat on Sofa",
-        60,
     );
     assert!(
         world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_SOCIAL]
@@ -997,7 +1074,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         floor_lamp,
         "Turn Off Light",
-        40,
     );
     assert_eq!(world.objects[&floor_lamp].data[ROOM_IMPACT], 0);
     run_pie_interaction_by_name(
@@ -1007,7 +1083,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         floor_lamp,
         "Turn On Light",
-        40,
     );
     assert_eq!(world.objects[&floor_lamp].data[ROOM_IMPACT], 5);
     run_pie_interaction_by_name(
@@ -1017,7 +1092,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         dining_table,
         "Set Table",
-        40,
     );
     assert_eq!(world.objects[&dining_table].data[ROOM_IMPACT], 3);
     assert!(
@@ -1031,7 +1105,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         trash_can,
         "Empty Trash",
-        40,
     );
     assert_eq!(world.objects[&trash_can].attributes[1], 0);
     assert_eq!(world.objects[&trash_can].data[ROOM_IMPACT], 0);
@@ -1045,14 +1118,22 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         mailbox,
         "Pay Bills",
-        40,
     );
     assert_eq!(world.budget.funds, before_funds - 75);
     assert_eq!(world.objects[&mailbox].attributes[1], 0);
     assert_eq!(world.objects[&mailbox].attributes[2], 1);
 
-    // 10. Hunger -> Cooking chain (Fridge -> Counter -> Stove -> Meal Plate)
-    let before_hunger = world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_HUNGER];
+    // 10. Hunger -> Open Fridge and Meal Plate. Cooking walks the Sim on to the counter and the
+    // stove; with no route to either on this lot the chain gives up, handing back the portion
+    // and the money, and serves nothing.
+    const FRIDGE_STOCK: usize = 0;
+    const FRIDGE_MEALS_COOKED: usize = 1;
+    const FRIDGE_LAST_PLATE: usize = 2;
+    let hunger =
+        |world: &World| world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_HUNGER];
+    let before_hunger = hunger(&world);
+    let stock = world.objects[&fridge].attributes[FRIDGE_STOCK];
+    let funds = world.budget.funds;
     run_pie_interaction_by_name(
         &mut vm,
         &mut world,
@@ -1060,57 +1141,107 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim_id,
         fridge,
         "Cook Meal",
-        100,
     );
-    let plate_id = world.objects[&fridge].attributes[2] as u16;
-    assert_eq!(world.objects[&plate_id].guid, PLATE_GUID);
+    assert_eq!(
+        world.objects[&fridge].attributes[FRIDGE_STOCK], stock,
+        "the portion goes back"
+    );
+    assert_eq!(world.budget.funds, funds, "the money goes back");
+    assert_eq!(world.objects[&fridge].attributes[FRIDGE_MEALS_COOKED], 0);
+    assert_eq!(world.objects[&fridge].attributes[FRIDGE_LAST_PLATE], 0);
+    assert!(
+        !world.objects.values().any(|o| o.guid == PLATE_GUID),
+        "nothing is served"
+    );
+    assert_eq!(hunger(&world), before_hunger);
+
+    // A snack from the pantry shelf takes the edge off.
     run_pie_interaction_by_name(
         &mut vm,
         &mut world,
         &ttas_by_guid,
         sim_id,
-        plate_id,
+        fridge,
+        "Have Snack",
+    );
+    let after_snack = hunger(&world);
+    assert!(after_snack > before_hunger + 20.0, "a snack feeds a little");
+    // A meal set down on the floor nearby is eaten bite by bite.
+    let plate = spawn(&mut vm, &mut world, PLATE_GUID, 3, 7);
+    run_pie_interaction_by_name(
+        &mut vm,
+        &mut world,
+        &ttas_by_guid,
+        sim_id,
+        plate,
         "Eat Meal",
-        80,
     );
-    assert!(
-        world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_HUNGER]
-            > before_hunger + 25.0
-    );
+    assert!(hunger(&world) > after_snack + 30.0, "a meal feeds more");
 
-    // 11. Mid-loop native `vm.cancel` cleanup check on Open Bookshelf
-    let entries = vm.pie_menu(&mut world, sim_id, bookshelf).unwrap();
-    let book_names = &ttas_by_guid[&BOOKSHELF_GUID];
-    let read_entry = entries
-        .into_iter()
-        .find(|e| {
-            book_names
-                .get(e.action.table_index as usize)
-                .is_some_and(|s| s == "Read Novel")
-        })
-        .unwrap();
-    let uid = vm
-        .pick(&mut world, sim_id, read_entry.action)
+    // 11. A `vm.cancel` part way through a novel: the Sim closes the book at the next page and
+    // goes back to its Main, the sitting counts with the pages read so far, and the shelf is
+    // left free.
+    const SHELF_OCCUPIED: usize = 0;
+    const SHELF_SESSIONS: usize = 1;
+    const SHELF_PAGES: usize = 2;
+    world
+        .objects
+        .get_mut(&sim_id)
         .unwrap()
-        .unwrap();
-    world.objects.get_mut(&sim_id).unwrap().data[25] = 1;
-    vm.turn(&mut world, sim_id, 4_000).unwrap();
-    assert_eq!(
-        world.objects[&bookshelf].attributes[0], 1,
-        "lock held mid-loop"
+        .person
+        .as_mut()
+        .unwrap()
+        .motives[MOTIVE_FUN] = -40.0;
+    let sessions = world.objects[&bookshelf].attributes[SHELF_SESSIONS];
+    let uid = pick_entry(
+        &mut vm,
+        &mut world,
+        &ttas_by_guid,
+        sim_id,
+        bookshelf,
+        "Read Novel",
+        true,
     );
+    for _ in 0..200 {
+        world.objects.get_mut(&sim_id).unwrap().data[25] = 1;
+        vm.turn(&mut world, sim_id, 4_000).unwrap();
+        if world.objects[&bookshelf].attributes[SHELF_PAGES] >= 2 {
+            break;
+        }
+    }
+    let pages = world.objects[&bookshelf].attributes[SHELF_PAGES];
+    assert!(pages >= 2, "reading under way");
     assert!(vm.cancel(&mut world, sim_id, uid).unwrap());
-    for _ in 0..20 {
+    for _ in 0..40 {
         world.objects.get_mut(&sim_id).unwrap().data[25] = 1;
         vm.turn(&mut world, sim_id, 4_000).unwrap();
         if world.objects[&sim_id].stack.len() == 1 {
             break;
         }
     }
-    assert_eq!(
-        world.objects[&bookshelf].attributes[0], 0,
-        "mid-loop vm.cancel must cleanly release bookshelf occupancy lock"
+    assert_eq!(world.objects[&sim_id].stack.len(), 1, "back in its Main");
+    assert!(
+        world.objects[&bookshelf].attributes[SHELF_PAGES] <= pages + 1,
+        "the book closes at the next page"
     );
+    assert!(
+        world.objects[&sim_id].person.as_ref().unwrap().motives[MOTIVE_FUN] < 100.0,
+        "a cut-short read leaves Fun to gain"
+    );
+    assert_eq!(
+        world.objects[&bookshelf].attributes[SHELF_SESSIONS],
+        sessions + 1
+    );
+    assert_eq!(
+        world.objects[&bookshelf].attributes[SHELF_OCCUPIED], 0,
+        "the shelf is left free"
+    );
+    if let Some(person) = world.objects.get_mut(&sim_id).unwrap().person.as_mut() {
+        person.active.uid = 0;
+        person.active.flags = 0;
+        person.data[33] = 0;
+        person.object_uses.clear();
+    }
 
     // Exercise second starter Sim (Sam Sunvale, 0x7F00_0102) on sofa & bookshelf too!
     let sim2_before_fun = world.objects[&sim2_id].person.as_ref().unwrap().motives[MOTIVE_FUN];
@@ -1121,7 +1252,6 @@ fn household_sim_exercises_all_eight_motives_skills_bills_and_cancel_zero_traps(
         sim2_id,
         bookshelf,
         "Read Novel",
-        60,
     );
     assert!(world.objects[&sim2_id].person.as_ref().unwrap().motives[MOTIVE_FUN] > sim2_before_fun);
 

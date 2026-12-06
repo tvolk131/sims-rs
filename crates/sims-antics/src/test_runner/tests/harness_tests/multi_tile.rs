@@ -50,8 +50,9 @@ expect = { result = "yield" }
 
 /// A copy of `open-pack`'s sources in `dir` (the compiler wants the subject inside its
 /// pack), its double bed given a Main that does not return if the pack's has none (an
-/// object without one gets `return true;`, which the lot update faults on). Returns the
-/// pack and the bed.
+/// object without one gets `return true;`, which the lot update faults on) and its
+/// entries' walks over taken out (the runner's lot has no routes). Returns the pack and
+/// the bed.
 fn looping_bed(dir: &Path) -> (PathBuf, PathBuf) {
     let pack = dir.join("pack");
     for sub in ["", "objects", "templates", "common"] {
@@ -74,17 +75,26 @@ fn looping_bed(dir: &Path) -> (PathBuf, PathBuf) {
         }
     }
     let bed = pack.join("objects/open-double-bed.antics");
-    let src = std::fs::read_to_string(&bed).unwrap();
+    // The runner's lot has no routes, so the bed's entries would give up on their walk over:
+    // the copy's entries start where the Sim stands, so the cases test the tiles, not routing.
+    let walk = "        if !approach_near() {\n            return false;\n        }\n";
+    let src = std::fs::read_to_string(&bed)
+        .unwrap()
+        .replace(walk, "")
+        .replace("use crate::common::helpers::approach_near;\n", "");
+    assert!(!src.contains("approach_near"), "every walk is taken out");
     let at = src.find("\nimpl Object for ").expect("the bed's object");
     let close = at + src[at..].find("\n}\n").unwrap() + 1;
-    if !src[at..close].contains("fn run(") {
-        let text = format!(
+    let text = if src[at..close].contains("fn run(") {
+        src
+    } else {
+        format!(
             "{}\n    fn run(&mut self) {{\n        loop {{\n            sleep(1);\n        }}\n    }}\n{}",
             &src[..close],
             &src[close..]
-        );
-        std::fs::write(&bed, text).unwrap();
-    }
+        )
+    };
+    std::fs::write(&bed, text).unwrap();
     (pack, bed)
 }
 

@@ -10,13 +10,14 @@ use crate::common::helpers::{approach, gain_skill, record_fixture_wear, repair_b
 use crate::templates::toggle::ToggleableDevice;
 use std::math::min;
 
+// The first three attributes keep the layout saved lots were written with; the rest follow.
 struct OpenRetroTelevision {
     occupied: bool,
     power: bool,
+    watch_cycles: i16,
     broken: bool,
     channel: i16,
     wear: i16,
-    watch_cycles: i16,
     repair_cycles: i16,
 }
 
@@ -88,13 +89,16 @@ impl ToggleableDevice for OpenRetroTelevision {
             set_toggle_state(&mut self.power, true, SWITCH_CLICK);
         }
         play_sound(JINGLE);
+        // The sitting's count, shown on the set as each cycle ends.
         let mut cycles: i16 = 0;
+        self.watch_cycles = cycles;
         for _ in 0..MAX_WATCH_CYCLES cancel_on_abort {
             if sim.motive.fun >= 100 {
                 break;
             }
             sleep(WATCH_TICKS);
             cycles += 1;
+            self.watch_cycles = cycles;
             if self.channel == 0 {
                 sim.motive.fun = min(sim.motive.fun + BAKING_FUN, 100);
                 gain_skill(sim, Skill::Cooking, BAKING_COOKING);
@@ -105,7 +109,6 @@ impl ToggleableDevice for OpenRetroTelevision {
                 sim.motive.comfort = min(sim.motive.comfort + NATURE_COMFORT, 100);
             }
         }
-        self.watch_cycles = cycles;
         // A set that breaks fizzles to static; it stays switched on until someone turns it off.
         if record_fixture_wear(&mut self.wear, &mut self.broken, WEAR_LIMIT) {
             play_sound(FIZZLE);

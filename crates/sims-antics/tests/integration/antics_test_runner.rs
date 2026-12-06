@@ -156,7 +156,9 @@ expect = {{ result = true }}
 
 [[test]]
 name = "wrong"
-action = "Turn On"
+tree = "turn_on_here"
+me = "sim"
+stack_obj = "object"
 expect = {{ result = false, attrs = {{ power = 0 }}, sounds = [] }}
 "#,
             tv = pack.join("objects/open-tv.antics").display(),
