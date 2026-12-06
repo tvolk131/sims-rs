@@ -73,6 +73,11 @@ pub struct TreeHeader {
     /// (`crate::verify::never_branches_false`: an always-true primitive or Random Number) gets `false: error` (0xFD), as the
     /// original compiler writes it, in place of `false: next`. Branches written out stay.
     pub dead_false_error: bool,
+    /// `loop_draws: break`: a loop whose body starts with a Random Number statement (a
+    /// `while random(..)` loop, written `loop { random(..); .. }`) sends that draw's dead false
+    /// branch to the loop's exit, as the original compiler writes the `while` it stands for,
+    /// in place of `false: next` (or `false: error` under `dead_false: error`).
+    pub loop_draws_break: bool,
     /// `narrow_callees: [..]`: trees whose frame holds at most four arguments. A tree that
     /// `share_tails`, `node_order` or `dead_false` rewrites may call only these with inline
     /// arguments: a callee with a wider frame reads the rest from the nodes after the call,
@@ -114,6 +119,7 @@ impl Default for TreeHeader {
             share_tails: false,
             node_order: None,
             dead_false_error: false,
+            loop_draws_break: false,
             narrow_callees: Vec::new(),
             keep_layout: false,
             no_trailing_return: false,

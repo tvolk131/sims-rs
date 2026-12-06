@@ -453,6 +453,7 @@ impl Model {
                         next_id: 0,
                         raw: Vec::new(),
                         raw_count: 0,
+                        loop_draws: false,
                         ranges: &mut stmt_ranges,
                         loop_depth: 0,
                         in_handler: false,
@@ -517,6 +518,21 @@ impl Model {
                     tr.block(body, out);
                     tr.flush_raw(out);
                     raw_count = tr.raw_count;
+                    // Behavioral lifts leave the flag out: a dead branch's target is layout.
+                    if tr.loop_draws && !self.behavioral {
+                        // A hook's short `#[id(..)]` header takes its frame to hold the flag.
+                        let line = &mut out.lines[header_line];
+                        let indent = line.len() - line.trim_start().len();
+                        let header = match as_lifecycle {
+                            Some(kind) if !plan.framed.contains(&t.id) => {
+                                lifecycle_header(t, kind, plan)
+                            }
+                            _ => line.trim_start().to_owned(),
+                        };
+                        if let Some(head) = header.strip_suffix(")]") {
+                            *line = format!("{}{head}, loop_draws = break)]", &line[..indent]);
+                        }
+                    }
                     if tr
                         .hoisted_save
                         .is_some_and(|(_, loops)| tr.hoisted_used != loops)
@@ -938,6 +954,7 @@ impl Model {
                 let indent = line.len() - line.trim_start().len();
                 let header = if let Some(kind) = rec.as_lifecycle
                     && !plan.framed.contains(&rec.id)
+                    && !line.contains(", loop_draws = break)]")
                 {
                     lifecycle_header(t, kind, plan)
                 } else {

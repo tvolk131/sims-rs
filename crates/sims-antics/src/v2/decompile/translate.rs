@@ -15,6 +15,9 @@ pub(super) struct Translator<'a> {
     /// Pending raw lines, merged into one `raw { ... }` block.
     pub(super) raw: Vec<String>,
     pub(super) raw_count: usize,
+    /// A `while random(..)` loop was written `loop { random(..); .. }`: the tree takes
+    /// `loop_draws = break`.
+    pub(super) loop_draws: bool,
     pub(super) ranges: &'a mut Vec<StmtRange>,
     pub(super) loop_depth: usize,
     /// Inside an `animate(...) |event| { ... }` handler, where `param[0]` is `event`.
@@ -578,7 +581,6 @@ impl Translator<'_> {
         self.record(id, start, out);
     }
 
-    /// `loop` statement `id`, `'label:` when it has one.
     /// `loop` statement `id`, `'label:` when it has one; `head` is a first statement of its
     /// own the body runs after (a `while random(..)` loop's draw).
     fn write_loop(
@@ -637,6 +639,8 @@ impl Translator<'_> {
         });
         out.indent += 1;
         if let Some(head) = head {
+            // The draw's dead false branch left the original's loop: the tree's header says so.
+            self.loop_draws = true;
             out.line(head);
         }
         self.loop_depth += 1;

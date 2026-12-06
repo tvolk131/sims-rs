@@ -306,7 +306,13 @@ mod dead_false {
             ))
         };
         let err = call("dead_false: error").expect_err("unlisted callee");
-        assert!(err.message.contains("'dead_false' rewrites"), "{err}");
+        assert!(
+            err.message
+                .contains("'dead_false' and 'loop_draws' rewrite"),
+            "{err}"
+        );
+        let err = call("loop_draws: break").expect_err("unlisted callee");
+        assert!(err.message.contains("'loop_draws' rewrite"), "{err}");
         call("dead_false: error, narrow_callees: [290]").expect("listed narrow");
         call("args: 0").expect("no flag");
         // A tree of the module is checked by the frame it compiles to, listed or not.

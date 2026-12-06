@@ -325,4 +325,6 @@ struct TreeBuilder<'a> {
     wide: bool,
     /// `dead_false: error` ([`crate::ast::TreeHeader::dead_false_error`]).
     dead_false_error: bool,
+    /// `loop_draws: break` ([`crate::ast::TreeHeader::loop_draws_break`]).
+    loop_draws_break: bool,
 }

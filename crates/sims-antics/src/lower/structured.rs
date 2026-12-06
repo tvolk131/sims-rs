@@ -572,6 +572,24 @@ impl<'a> TreeBuilder<'a> {
                 let body_result = self.lower_structured_slice(body, loop_back);
                 self.loop_stack.pop();
                 let body_target = body_result?;
+                // `loop_draws: break`: a draw heading the loop never branches false (Random
+                // Number draws or faults), so its false branch is dead; it leaves the loop,
+                // so that `loop { random(..); B }` builds what a loop testing the draw did.
+                if self.loop_draws_break
+                    && let (
+                        Some(Stmt::Primitive {
+                            prim,
+                            branches: None,
+                            ..
+                        }),
+                        PendingTarget::Node { index, .. },
+                    ) = (body.first(), &body_target)
+                    && *index >= before
+                    && is_random_call(prim)
+                    && self.nodes[*index].opcode == RANDOM_NUMBER
+                {
+                    self.nodes[*index].on_false = next_target.clone();
+                }
                 let resolved_entry = match body_target {
                     PendingTarget::Sentinel(id) if id == header_sid => {
                         let idx = self.nodes.len();
@@ -716,5 +734,17 @@ impl<'a> TreeBuilder<'a> {
                 "internal compiler error: unpatched branch sentinel #{id}"
             ))),
         }
+    }
+}
+
+/// The Random Number primitive's opcode.
+const RANDOM_NUMBER: u16 = 8;
+
+/// Whether `prim` is a Random Number call (padded or not).
+fn is_random_call(prim: &PrimitiveCall) -> bool {
+    match prim {
+        PrimitiveCall::Padded { call, .. } => is_random_call(call),
+        PrimitiveCall::Random { .. } => true,
+        _ => false,
     }
 }

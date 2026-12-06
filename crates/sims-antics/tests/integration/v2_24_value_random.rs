@@ -440,3 +440,76 @@ fn unconditional_traps_are_reported() {
         assert!(of(&tree(body), "unconditional_trap").is_empty(), "{body}");
     }
 }
+
+/// A raw `while random(..)` loop (the draw never branches false) lifts as a `loop` that draws
+/// first; a strict lift builds the bytes again (a loop's head draw sends its dead false branch
+/// out of the loop).
+#[test]
+fn a_while_random_loop_lifts_as_a_loop_that_draws_first() {
+    let src = tree(
+        "        raw {\n            while random(temp[0], 3) {\n                my.attr[0] += 1;\n                if my.attr[0] > 5 {\n                    return true;\n                }\n            }\n        }",
+    );
+    for behavioral in [false, true] {
+        let lifted = lift(&src, behavioral);
+        let start = lifted.find("#[bhav(id = 4300").expect("tree 4300");
+        let work = &lifted[start..];
+        assert!(!work.contains("raw {"), "{lifted}");
+        assert!(!work.contains("while random"), "{lifted}");
+        assert!(work.contains("loop {"), "{lifted}");
+        assert!(
+            work.contains("random(3)") || work.contains("random(&mut "),
+            "{lifted}"
+        );
+        // Strict lifts keep the draw's false edge with the header flag; behavioral ones
+        // leave the layout to the compiler.
+        assert_eq!(work.contains("loop_draws = break"), !behavioral, "{lifted}");
+    }
+}
+
+/// `loop_draws = break` sends a loop's leading draw's false branch to the loop's exit, as a
+/// `while random(..)` loop builds it; without it the branch goes to the next node.
+#[test]
+fn loop_draws_break_builds_the_while_loop_bytes() {
+    let body = "        loop {\n            random(&mut temp[0], 3);\n            self.n += 1;\n            if self.n > 5 {\n                return true;\n            }\n        }";
+    let with_header = |attrs: &str| {
+        object(&format!(
+            "    #[bhav(id = 4300{attrs})]\n    fn work(&mut self) -> bool {{\n{body}\n    }}"
+        ))
+    };
+    let raw_while = tree(
+        "        raw {\n            while random(temp[0], 3) {\n                my.attr[0] += 1;\n                if my.attr[0] > 5 {\n                    return true;\n                }\n            }\n        }",
+    );
+    let flagged = compile_bytes(&with_header(", loop_draws = break"));
+    let plain = compile_bytes(&with_header(""));
+    assert_ne!(flagged, plain);
+    // The raw `while` writes the same nodes (its fields differ only in the cell named).
+    let lifted = lift(&raw_while, false);
+    assert!(lifted.contains("loop_draws = break"), "{lifted}");
+    assert_eq!(
+        compile_bytes(&lifted),
+        compile_bytes(&raw_while),
+        "{lifted}"
+    );
+    let err = try_compile(&with_header(", loop_draws = next")).expect_err("only 'break'");
+    assert!(err.contains("'loop_draws' takes 'break'"), "{err}");
+}
+
+/// A draw whose false edge goes somewhere else (only the original's data writes one) is dead
+/// there: a strict lift pins it `dead_false` and builds the bytes again, with no `?`.
+#[test]
+fn a_draw_with_a_dead_false_edge_lifts_without_a_try() {
+    let src = tree(
+        "        raw {\n            if random(temp[0], 3) {\n                return true;\n            } else {\n                return error;\n            }\n        }",
+    );
+    for behavioral in [false, true] {
+        let lifted = lift(&src, behavioral);
+        let start = lifted.find("#[bhav(id = 4300").expect("tree 4300");
+        let work = &lifted[start..];
+        assert!(!work.contains("raw {"), "{lifted}");
+        assert!(!work.contains(")?"), "{lifted}");
+        assert!(work.contains("random(3)"), "{lifted}");
+        if !behavioral {
+            assert!(lifted.contains("dead_false"), "{lifted}");
+        }
+    }
+}

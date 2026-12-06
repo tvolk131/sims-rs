@@ -27,6 +27,7 @@ impl<'a> TreeBuilder<'a> {
             is_verbatim_explicit,
             wide: false,
             dead_false_error: false,
+            loop_draws_break: false,
         }
     }
 

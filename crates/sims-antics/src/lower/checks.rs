@@ -84,7 +84,7 @@ pub(crate) fn check_sibling_frames(
                     "tree '{}': node {} calls tree {} with inline arguments, and its frame holds \
                      {args} arguments: it reads those past the fourth from the nodes after the \
                      call, which 'share_tails', 'node_order' and 'dead_nodes' move, \
-                     'dead_false' rewrites and 'no_trailing_return' leaves out",
+                     'dead_false' and 'loop_draws' rewrite and 'no_trailing_return' leaves out",
                     call.tree, call.node, call.callee
                 ),
             ));
@@ -135,7 +135,8 @@ pub(super) fn check_inline_calls(
                     "tree '{}': node {i} calls tree {} with inline arguments; a callee whose \
                      frame holds more than four arguments reads the rest from the nodes after the \
                      call, which 'share_tails', 'node_order' and 'dead_nodes' move, \
-                     'dead_false' rewrites and 'no_trailing_return' leaves out. List {} in \
+                     'dead_false' and 'loop_draws' rewrite and 'no_trailing_return' leaves out. \
+                     List {} in \
                      'narrow_callees' when its frame holds at most four",
                     tree.label, node.opcode, node.opcode
                 ),

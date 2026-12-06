@@ -100,7 +100,10 @@ pub(super) fn lower_tree(
         || tree.header.node_order.is_some()
         || !tree.header.dead_nodes.is_empty();
     // A tree that leaves out its final node may not let a call read inline arguments from it.
-    let checks_calls = rewrites || tree.header.dead_false_error || tree.header.no_trailing_return;
+    let checks_calls = rewrites
+        || tree.header.dead_false_error
+        || tree.header.loop_draws_break
+        || tree.header.no_trailing_return;
     let mut builder = TreeBuilder::new(
         symbols,
         named_locals,
@@ -112,6 +115,7 @@ pub(super) fn lower_tree(
     );
     builder.wide = tree.header.share_tails;
     builder.dead_false_error = tree.header.dead_false_error;
+    builder.loop_draws_break = tree.header.loop_draws_break;
     // `no_trailing_return`: the body's final `return true;` builds no node, and nothing may
     // reach where it stood. The rest of the body falls off its end into a sentinel, which no
     // node may name.
@@ -289,7 +293,7 @@ fn pack_tree_locals(
         return Err(Error::at(
             tree.span,
             format!(
-                "tree '{}' has 'packed' with 'share_tails', 'node_order', 'dead_nodes', 'dead_false' or 'no_trailing_return': pack its locals or keep its nodes, not both",
+                "tree '{}' has 'packed' with 'share_tails', 'node_order', 'dead_nodes', 'dead_false', 'loop_draws' or 'no_trailing_return': pack its locals or keep its nodes, not both",
                 tree.label
             ),
         ));

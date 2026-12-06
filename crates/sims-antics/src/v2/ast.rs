@@ -392,8 +392,8 @@ pub struct TreeMemberDecl {
     pub ret: ReturnAbi,
     pub body: Vec<V2Stmt>,
     /// Header pins from `#[bhav(..)]` / `#[frame(..)]`, all optional: `args`, `locals`, `format`,
-    /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `keep_layout`,
-    /// `no_trailing_return` (see [`TreeFrame`]).
+    /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `loop_draws`,
+    /// `keep_layout`, `no_trailing_return` (see [`TreeFrame`]).
     pub frame: Option<TreeFrame>,
     /// The tree took a `#[stack_obj]` parameter, which the compiler's cursor desugar removed:
     /// it is entered with the object its caller's cursor holds.
@@ -428,6 +428,10 @@ pub struct TreeFrame {
     /// Number among them) gets `false: error` in place of `false: next`, as the original
     /// compiler writes it (`.air` `dead_false: error`).
     pub dead_false_error: bool,
+    /// `#[bhav(loop_draws = break)]`: a `loop` whose body starts with a Random Number
+    /// statement sends that draw's dead false branch to the loop's exit, as the original
+    /// compiler writes the `while random(..)` loop it stands for (`.air` `loop_draws: break`).
+    pub loop_draws_break: bool,
     /// `#[bhav(keep_layout)]`: the backend pass leaves the tree's nodes and frame words as
     /// lowered, as it does for a tree whose body ends in a `raw` block that keeps its layout
     /// (`.air` `keep_layout: true`).

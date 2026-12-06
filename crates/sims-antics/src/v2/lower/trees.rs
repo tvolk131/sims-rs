@@ -375,6 +375,9 @@ pub(super) fn write_framed_tree(
     if frame.dead_false_error {
         header.push("dead_false: error".to_owned());
     }
+    if frame.loop_draws_break {
+        header.push("loop_draws: break".to_owned());
+    }
     if frame.keep_layout {
         header.push("keep_layout: true".to_owned());
     }
@@ -392,6 +395,7 @@ pub(super) fn write_framed_tree(
     let rewrites = frame.share_tails
         || frame.node_order.is_some()
         || frame.dead_false_error
+        || frame.loop_draws_break
         || !frame.dead_nodes.is_empty();
     // `no_trailing_return` is decided on the finished text, once the passes have run.
     let wide_call = ctx.wide_call.clone();
@@ -404,8 +408,10 @@ pub(super) fn write_framed_tree(
                 ("node_order", "moves nodes")
             } else if !frame.dead_nodes.is_empty() {
                 ("dead_nodes", "moves nodes")
-            } else {
+            } else if frame.dead_false_error {
                 ("dead_false", "rewrites false branches")
+            } else {
+                ("loop_draws", "rewrites false branches")
             };
             return Err(Error::at(
                 *span,
