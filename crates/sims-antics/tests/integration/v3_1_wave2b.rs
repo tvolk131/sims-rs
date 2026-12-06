@@ -369,14 +369,20 @@ fn a_constant_under_a_trailing_comment_is_not_removed() {
 }
 
 #[test]
-fn sounds_sharing_a_wav_name_stay_where_the_lift_wrote_them() {
+fn sounds_sharing_a_wav_name_are_named_in_id_order_with_a_list() {
     // FWAVs 1 and 2 share a name, code plays only 1, and FWAV 3's name is the placeholder FWAV 1
-    // would take were FWAV 2 declared first.
-    let src = sounding(
+    // would take were FWAV 2 named first.
+    let consts = sounding(
         "",
         "    const TICK: Sound = Sound::fwav(1, \"probe_shared\");\n    const TOCK: Sound = Sound::fwav(2, \"probe_shared\");\n    const HUM: Sound = Sound::fwav(3, \"v2-shared-sound-1\");\n",
     );
-    let bytes = compile_bytes(&src);
+    let bytes = compile_bytes(&consts);
+    // With a list, the lower id keeps the shared name wherever each is declared.
+    let listed = sounding(
+        "    const SOUNDS: &[Sound] = &[Sound::fwav(2, \"probe_shared\"), Sound::fwav(3, \"v2-shared-sound-1\")];\n",
+        "    const TICK: Sound = Sound::fwav(1, \"probe_shared\");\n",
+    );
+    assert_eq!(compile_bytes(&listed), bytes);
     let iff = Iff::parse(bytes.clone()).expect("parse IFF");
     for behavioral in [false, true] {
         let report = decompile_iff_to_v2_report(
@@ -387,7 +393,13 @@ fn sounds_sharing_a_wav_name_stay_where_the_lift_wrote_them() {
             },
         )
         .expect("lift");
-        assert!(!report.source.contains("const SOUNDS"), "{}", report.source);
+        assert!(
+            report
+                .source
+                .contains("        Sound::fwav(2, \"probe_shared\"),\n"),
+            "{}",
+            report.source
+        );
         assert_eq!(compile_bytes(&report.source), bytes);
     }
 }

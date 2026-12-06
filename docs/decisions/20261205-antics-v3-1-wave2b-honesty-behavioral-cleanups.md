@@ -68,6 +68,18 @@ wrote it 298 times on the smoke set (strict), with 472 more in behavioral lifts.
   on the full relift. One build pins every candidate; the trees that come out `Identical`
   keep the pin, and when some do not (or another tree is worse), one more build checks the
   kept ones alone. If any tree is worse than before in that build, nothing is pinned.
+- **`place = random(n);` is one Random Number node only into an `i16` local or
+  `temp[0..=7]`** (with a plain range); any other place keeps the v2.14 lowering, a draw
+  into a fresh local then the assignment. The node probes its destination *before* it
+  draws, while the assignment stores *after* the draw, so into a place that can fault (a
+  parameter past the frame's count, an attribute past the object's, e.g.
+  `stack_obj.attr[100]`) the two differ in whether the random stream advanced. Locals and
+  the eight temps always resolve. The old `place = random(n)?;` built the node into any
+  direct word; that exact node is now spelled `random(&mut place, n);`, which
+  `prefer_random_value` leaves alone outside locals and temps (its fix is byte-checked).
+- `let x = random(n);` builds `let x: i16;` and the draw into it unless the range reads
+  the `x` it shadows, as itself or as a field or index base (`let me = random(me.attr[0])`
+  reads the outer `me`).
 - **The lift writes no `random(..)?`.** A `while random(..) { B }` is written
   `loop { random(..); B }` (§2); a `while !random(..)` runs its body never and is written
   as the bare draw.
@@ -139,8 +151,10 @@ candidate and kept by the lift only where its proof holds:
   form is written `!(..)`, so a few double negations remain.
 - `let Some(x) = f(..) else { return V; }; A V` becomes `if let Some(x) = f(..) { A } V`.
 - `if c { return V; } V` becomes `V` for a pure `c`, and `let _ = f(..); V` for a call.
-- Refused in templates, in bodies with a `defer`, across comments, and when the guard and
-  the tail are in different blocks (an `unsafe { }` block's statements read as the body's).
+- Refused in templates, in bodies with a `defer`, across comments, when the guard and the
+  tail are in different blocks (an `unsafe { }` block's statements read as the body's),
+  when the guard writes out an empty `else {}`, and when the guard shares its line with
+  other code (the signature's `{`), which leaves no indent to copy.
 
 The guard's own exit node goes, so the bytes differ. `Model::same_exit_guards` keeps each
 rewrite as a relative one: the rebuilt tree must be proven to behave as the build before it
@@ -184,7 +198,11 @@ caller's false exit, and a void call does not.
   (default `&[]`). Each entry must name its WAV. The entries are the object's sounds, like
   `const NAME: Sound` members that nothing names.
   - FWAV chunk order follows declaration order. When a `SOUNDS` list is present, the sounds
-    are emitted in id order, which is the order the lift writes them.
+    are emitted in id order, which is the order the lift writes them, and named in id order
+    too: of FWAVs sharing a WAV name, the lowest id keeps the name and the others take a
+    `v2-shared-sound-<id>` placeholder, wherever each is declared. (Named in declaration
+    order, the move below could change which FWAV is first and make a placeholder collide
+    with another FWAV's name.)
 - **The lift** (`decompile/sounds.rs`, before the final full-file build) moves each
   `const NAME: Sound = Sound::fwav(..);` that no other line names into the `SOUNDS` list,
   after the last const of `impl Object for`. It skips objects `from_template`, objects that
@@ -193,7 +211,8 @@ caller's false exit, and a void call does not.
   carries a `MachineApplicable` fix that removes its line. It applies only when:
   - the declaration is alone on its line, starts with `const ` and ends with its only `;`;
   - there is no comment or quote in it;
-  - it is not under an attribute (`#[..]` on the line above) or a comment.
+  - it is not under an attribute (`#[..]` on the line above) or a comment, a trailing
+    `// ..` on the line above included.
 
   A blank line next to it goes with it when that keeps the layout. **Positional `#[bcon]`
   entries are never fixed:** deleting a middle BCON constant would shift every later index.
@@ -269,3 +288,20 @@ hit `BrokenPipe`. The test passes no stdin now, and the `cli` helper tolerates
 - The 4 trees holding both a `while random` loop and a `loop { slot = random(..) }` loop
   (§2): a per-loop spelling would take both.
 - Double negations `short_same_exit_guard` still writes as `!(..)` (§5).
+
+## 13. Review
+
+One fresh review round found five correctness issues, each fixed with a regression test
+(`v2_24_value_random`, `v3_1_wave2b`) and no verifier-soundness issue (`never_false_trees`,
+the void-fn rewrites, accepted same-exit rewrites, `loop_draws = break`, the final pin and
+the verdict standing):
+
+- `place = random(n);` into a place that can fault built one node, which faults before it
+  draws, where the v2.14 lowering draws first: now only locals and temps take the node (§1).
+- `let me = random(me.attr[0]);` resolved the range against the new binding (§1).
+- The `SOUNDS` move could break the build of an object whose FWAVs share a name: with a
+  list, shared names are now assigned in id order (§7). (A first fix that skipped such
+  objects in the lift cost 284 strict lists.)
+- `short_same_exit_guard` produced malformed edits after a written `else {}` and on a
+  guard sharing the signature's line (§5).
+- The const autofix removed a declaration under a trailing comment (§7).
