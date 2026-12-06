@@ -57,9 +57,7 @@ fn a_draw_into_a_place_builds_the_statement_bytes() {
         let stmt = tree(&format!(
             "{decl}        random(&mut {place}, {range});\n{tail}"
         ));
-        let value = tree(&format!(
-            "{decl}        {place} = random({range});\n{tail}"
-        ));
+        let value = tree(&format!("{decl}        {place} = random({range});\n{tail}"));
         assert_eq!(
             compile_bytes(&stmt),
             compile_bytes(&value),
@@ -386,7 +384,9 @@ fn a_draw_into_a_saved_self_local_builds_the_statement_bytes() {
 #[test]
 fn ranges_with_scratch_keep_the_fresh_local() {
     assert_ne!(
-        compile_bytes(&tree("        let k: i16 = 3;\n        self.n = random(-k);")),
+        compile_bytes(&tree(
+            "        let k: i16 = 3;\n        self.n = random(-k);"
+        )),
         compile_bytes(&tree(
             "        let k: i16 = 3;\n        temp[0] = -k;\n        random(&mut self.n, temp[0]);"
         ))

@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The most rounds [`Model::same_exit_guards`] runs (each takes at most one guard a tree).
+const SAME_EXIT_ROUNDS: usize = 3;
+
 impl Model {
     /// In behavioral mode, the final `text` with `prefer_std_rng`'s rewrites
     /// ([`crate::v2::lint::lint_v2_behavioral_idioms`], the rule `lint` shares): a draw into a
@@ -123,6 +126,36 @@ impl Model {
         )
     }
 
+    /// In behavioral mode, the final `text` with `short_same_exit_guard`'s rewrites
+    /// ([`crate::v2::lint::lint_v2_behavioral_idioms`]): a guard returning the value a
+    /// `-> bool` body's tail returns, before a short body, is the `if` it stands for (`if c {
+    /// return V; } A V` is `if !c { A } V`, a `let .. else` is an `if let`, and a guard with
+    /// nothing after it goes, its condition's call kept as `let _ = f(..);`). The guard's exit
+    /// node goes, so the bytes differ: each is kept as [`Self::behavioral_fixes_in`] keeps a
+    /// relative rewrite (a tree reported `Inconclusive` takes one where its rebuilt code is
+    /// proven to behave as the build before it did). A tree takes one guard per round, so the
+    /// pass runs until none is kept.
+    pub(super) fn same_exit_guards(
+        &self,
+        mut text: String,
+        (mut recompiled, mut checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut TreeCheckCache,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        if !self.behavioral || !text.contains("return ") {
+            return (text, recompiled, checks);
+        }
+        for _ in 0..SAME_EXIT_ROUNDS {
+            let before = text.clone();
+            let fixes = behavioral_candidates(&text, crate::v2::lint::SHORT_SAME_EXIT_GUARD);
+            (text, recompiled, checks) =
+                self.behavioral_fixes_in(text, (recompiled, checks), cache, fixes, false, true);
+            if text == before || crate::v2::trial_exhausted() {
+                break;
+            }
+        }
+        (text, recompiled, checks)
+    }
+
     /// The candidates of behavioral-only rule `rule`, each kept only where its tree's proof
     /// holds (see [`Self::std_rng_idioms`]). `unpin`: a tree tried drops its `locals = N` pin
     /// (the rewrite may take a local of its own).
@@ -134,13 +167,7 @@ impl Model {
         rule: &'static str,
         unpin: bool,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
-        use crate::v2::lint::{LintFix, lint_v2_behavioral_idioms};
-        let fixes: Vec<LintFix> = lint_v2_behavioral_idioms(&text, "decompiled.antics")
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| d.rule == rule)
-            .filter_map(|d| d.fix)
-            .collect();
+        let fixes = behavioral_candidates(&text, rule);
         self.behavioral_fixes(text, (recompiled, checks), cache, fixes, unpin)
     }
 
@@ -642,6 +669,17 @@ impl Model {
     }
 }
 
+/// The fixes behavioral-only rule `rule` offers for `text`
+/// ([`crate::v2::lint::lint_v2_behavioral_idioms`]).
+fn behavioral_candidates(text: &str, rule: &str) -> Vec<crate::v2::lint::LintFix> {
+    crate::v2::lint::lint_v2_behavioral_idioms(text, "decompiled.antics")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.rule == rule)
+        .filter_map(|d| d.fix)
+        .collect()
+}
+
 /// Whether verdict `new` stands as `old` does: the same verdict, or (in behavioral mode, which
 /// compares no bytes) `Identical` and `Equivalent` either way, both a proof that the tree
 /// behaves as the original does.
@@ -659,9 +697,11 @@ pub(super) fn same_verdicts(
     behavioral: bool,
 ) -> bool {
     before.len() == after.len()
-        && before
-            .iter()
-            .all(|(id, b)| after.get(id).is_some_and(|a| same_standing(b, a, behavioral)))
+        && before.iter().all(|(id, b)| {
+            after
+                .get(id)
+                .is_some_and(|a| same_standing(b, a, behavioral))
+        })
 }
 
 /// Whether `after` reports every tree `before` does, none worse: `Identical` stays

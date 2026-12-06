@@ -1,7 +1,7 @@
 //! The zero-`temp` polish passes, strict and behavioral.
 
-use super::*;
 use super::idioms::same_standing;
+use super::*;
 
 impl Model {
     /// Runs the Phase 1 byte-identical zero-`temp` polish passes (active in both strict and

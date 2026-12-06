@@ -195,14 +195,16 @@ pub(super) fn restore_idioms_for(
                     checks,
                     unproven,
                 };
-                let others_hold = standing
-                    .iter()
-                    .all(|(id, &old)| tried.contains(id) || no_worse(round.standing(*id, model.behavioral), old));
+                let others_hold = standing.iter().all(|(id, &old)| {
+                    tried.contains(id) || no_worse(round.standing(*id, model.behavioral), old)
+                });
                 let worse: Vec<u16> = if others_hold {
                     tried
                         .iter()
                         .copied()
-                        .filter(|&id| !no_worse(round.standing(id, model.behavioral), standing[&id]))
+                        .filter(|&id| {
+                            !no_worse(round.standing(id, model.behavioral), standing[&id])
+                        })
                         .collect()
                 } else {
                     tried.clone()
@@ -267,12 +269,12 @@ pub(super) fn restore_idioms_for(
             checks,
             unproven,
         };
-        if model
-            .trees
-            .iter()
-            .filter(|t| t.omitted.is_none())
-            .all(|t| no_worse(round.standing(t.id, model.behavioral), base.standing(t.id, model.behavioral)))
-        {
+        if model.trees.iter().filter(|t| t.omitted.is_none()).all(|t| {
+            no_worse(
+                round.standing(t.id, model.behavioral),
+                base.standing(t.id, model.behavioral),
+            )
+        }) {
             return round;
         }
     }
@@ -340,7 +342,9 @@ pub(super) fn pads_for_identity(
     if kept.is_empty() {
         return base;
     }
-    match build(plan, cache).filter(|r| holds(r) && kept.iter().all(|&id| r.standing(id, false).0 == 2)) {
+    match build(plan, cache)
+        .filter(|r| holds(r) && kept.iter().all(|&id| r.standing(id, false).0 == 2))
+    {
         Some(round) => round,
         None => {
             plan.keep_pads = base_pads;

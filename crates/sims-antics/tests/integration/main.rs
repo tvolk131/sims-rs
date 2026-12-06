@@ -120,6 +120,7 @@ mod v2_r3_fixes;
 mod v2_rust_syntax;
 mod v2_typed_std;
 mod v3_1_wave1;
+mod v3_1_wave2b;
 mod v3_stage1_contexts_and_range_match;
 mod v3_stage2_allocators_and_quarantine;
 mod v3_stage2b_cursor_handles;

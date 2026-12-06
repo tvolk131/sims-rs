@@ -22,7 +22,11 @@ pub(super) struct RandomValue<'e> {
 impl<'a> TreeLowerer<'a> {
     /// Whether `callee` names the builtin `random`: no user function or tree of that name is in
     /// scope.
-    pub(in crate::v2::lower) fn is_builtin_random(&self, callee: &V2Expr, span: Span) -> Result<bool> {
+    pub(in crate::v2::lower) fn is_builtin_random(
+        &self,
+        callee: &V2Expr,
+        span: Span,
+    ) -> Result<bool> {
         Ok(matches!(callee, V2Expr::Ident(_, n) if n == "random")
             && self
                 .env

@@ -457,10 +457,13 @@ impl Plan {
         {
             return false;
         }
-        let pin = match_tree_pin_quarantined(&b.instructions, &t.original.instructions).filter(|q| {
-            q.dead_nodes.is_empty()
-                && q.pin.as_ref().is_some_and(|p| p.dead_false_error && !p.share_tails && p.order.is_none())
-        });
+        let pin =
+            match_tree_pin_quarantined(&b.instructions, &t.original.instructions).filter(|q| {
+                q.dead_nodes.is_empty()
+                    && q.pin
+                        .as_ref()
+                        .is_some_and(|p| p.dead_false_error && !p.share_tails && p.order.is_none())
+            });
         let found = pin.is_some();
         if found {
             self.pins.insert(id, (text.clone(), layout, pin));
