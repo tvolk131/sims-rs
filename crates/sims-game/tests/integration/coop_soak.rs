@@ -68,9 +68,12 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 /// The open pack's wall phone: its interactions 0 ("Use Phone") and 1
-/// ("Order Groceries") show blocking modal dialogs, and its file holds the
+/// ("Order Groceries") walk the Sim to it, then show blocking modal dialogs, and its file holds the
 /// strings a non-modal record of its own reads.
 const PHONE: u32 = 0x7F00_0030;
+
+/// Pumps (one tick each) the soak leaves a Sim to walk to the phone.
+const PHONE_WALK: u32 = 200;
 
 /// A seeded generator (SplitMix64), so a failing run replays.
 struct Rng(u64);
@@ -152,6 +155,10 @@ struct Soak {
     phone: Option<u16>,
     /// Pumps left before the pause in force is undone.
     paused_for: u32,
+    /// Pumps left of the walk to the phone a dialog entry starts with: the
+    /// soak gives no other order and cancels nothing meanwhile, so the walk
+    /// reaches the phone and its dialog shows. Cleared when one shows.
+    phone_walk: u32,
     /// The host's world (encoded) after each of its last lockstep batches.
     history: VecDeque<(u64, Vec<u8>)>,
     /// The last batch whose worlds were compared.
@@ -186,6 +193,7 @@ impl Soak {
             modal: None,
             phone,
             paused_for: 0,
+            phone_walk: 0,
             history: VecDeque::new(),
             watched: None,
         };
@@ -402,19 +410,26 @@ impl Soak {
             }
         }
         if let Some(phone) = self.phone
-            && self.rng.one_in(90)
+            && self.phone_walk == 0
+            && self.rng.one_in(40)
         {
             let side = self.side();
             let entry = self.rng.below(2) as i32;
+            self.clear_actions(side);
             self.order_entry(side, phone, entry);
+            self.phone_walk = PHONE_WALK;
         }
-        if self.rng.one_in(12) {
-            let side = self.side();
-            self.order_random(side);
-        }
-        if self.rng.one_in(60) {
-            let side = self.side();
-            self.cancel(side);
+        if self.phone_walk > 0 {
+            self.phone_walk -= 1;
+        } else {
+            if self.rng.one_in(12) {
+                let side = self.side();
+                self.order_random(side);
+            }
+            if self.rng.one_in(60) {
+                let side = self.side();
+                self.cancel(side);
+            }
         }
         if self.rng.one_in(150) {
             let side = self.side();
@@ -472,6 +487,7 @@ impl Soak {
             .is_none_or(|m| (m.tick, m.caller) != (tick, caller))
         {
             self.tally.modal_shown += 1;
+            self.phone_walk = 0;
             let pumps_left = 1 + self.rng.below(6) as u32;
             self.modal = Some(ModalWait {
                 tick,
@@ -566,11 +582,9 @@ impl Soak {
         }
     }
 
-    /// Cancels one of the actions of `side`'s Sim, if it has any.
-    fn cancel(&mut self, side: Side) {
-        let Some(sim) = self.game(side).local_selected_sim() else {
-            return;
-        };
+    /// The uids of the actions `side`'s Sim is doing and has queued.
+    fn action_uids(&mut self, side: Side) -> Option<(u16, Vec<i32>)> {
+        let sim = self.game(side).local_selected_sim()?;
         let uids: Vec<i32> = self
             .host
             .lot()
@@ -585,10 +599,11 @@ impl Soak {
                     .collect()
             })
             .unwrap_or_default();
-        if uids.is_empty() {
-            return;
-        }
-        let uid = uids[self.rng.below(uids.len() as u64) as usize];
+        Some((sim, uids))
+    }
+
+    /// Cancels `side`'s Sim's action `uid`.
+    fn cancel_uid(&mut self, side: Side, sim: u16, uid: i32) {
         self.game(side)
             .coop_submit_command(Command::SimActionCancel {
                 sim_id: sim,
@@ -596,6 +611,29 @@ impl Soak {
             })
             .expect("submit SimActionCancel");
         self.tally.cancels += 1;
+    }
+
+    /// Cancels one of the actions of `side`'s Sim, if it has any.
+    fn cancel(&mut self, side: Side) {
+        let Some((sim, uids)) = self.action_uids(side) else {
+            return;
+        };
+        if uids.is_empty() {
+            return;
+        }
+        let uid = uids[self.rng.below(uids.len() as u64) as usize];
+        self.cancel_uid(side, sim, uid);
+    }
+
+    /// Cancels everything `side`'s Sim is doing and has queued, so the
+    /// next order is the next thing it does.
+    fn clear_actions(&mut self, side: Side) {
+        let Some((sim, uids)) = self.action_uids(side) else {
+            return;
+        };
+        for uid in uids {
+            self.cancel_uid(side, sim, uid);
+        }
     }
 
     /// Waits for `caller`'s non-modal record on both, then has `side`
@@ -999,10 +1037,20 @@ fn the_soak_catches_a_peer_that_diverges() {
     let mut s = Soak::start(host, peer, 5, Some(phone));
     s.play(30, 10, "warm-up");
     let sim = s.peer.local_selected_sim().expect("the peer's Sim");
-    let menu = s.peer.lot_mut().pie_menu(sim, phone).expect("menu");
+    // The phone may be busy by now: any object with something to do will do.
+    let targets: Vec<u16> = std::iter::once(phone)
+        .chain(s.peer.lot().world().objects.keys().copied())
+        .collect();
+    let action = targets
+        .into_iter()
+        .find_map(|target| {
+            let menu = s.peer.lot_mut().pie_menu(sim, target).ok()?;
+            menu.entries.first().map(|e| e.action.clone())
+        })
+        .expect("something on the lot to do");
     s.peer
         .lot_mut()
-        .pick(sim, menu.entries[0].action.clone())
+        .pick(sim, action)
         .expect("queued on the peer's lot alone");
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         s.play(30, 10, "diverged");

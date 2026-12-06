@@ -6,6 +6,9 @@ use crate::common::{object_id, open_pack_game};
 use sims_game::game::Game;
 use sims_vm::FLOOR_MARKER;
 
+/// The open pack's wall phone.
+const PHONE: u32 = 0x7F00_0030;
+
 /// The open pack's sofa.
 const SOFA: u32 = 0x7F00_0051;
 
@@ -53,6 +56,18 @@ fn pick(game: &mut Game, label: &str) {
         .1;
     click(game, [rect.x + rect.width / 2, rect.y + rect.height / 2]);
     assert!(game.menu().is_none(), "choosing {label:?} closes the menu");
+}
+
+/// Clicks a pixel of object `id`, opening its pie menu.
+#[track_caller]
+fn press_object(game: &mut Game, id: u16) {
+    game.render();
+    let rect = game.canvas().drawn(id).expect("the object is drawn");
+    let point = (rect[1]..rect[3])
+        .flat_map(|y| (rect[0]..rect[2]).map(move |x| [x, y]))
+        .find(|&[x, y]| game.canvas().id_at(x, y) == Some(id))
+        .expect("a pixel of the object");
+    click(game, point);
 }
 
 /// Runs ticks until `done` holds (at most `limit`), failing on the first
@@ -169,13 +184,7 @@ fn pressing_the_sofa_walks_the_sim_over_to_relax() {
     });
     pick(&mut game, "Go Here");
     run_until(&mut game, 10, |_| false);
-    game.render();
-    let rect = game.canvas().drawn(sofa).expect("the sofa is drawn");
-    let point = (rect[1]..rect[3])
-        .flat_map(|y| (rect[0]..rect[2]).map(move |x| [x, y]))
-        .find(|&[x, y]| game.canvas().id_at(x, y) == Some(sofa))
-        .expect("a pixel of the sofa");
-    click(&mut game, point);
+    press_object(&mut game, sofa);
     pick(&mut game, "Relax");
     run_until(&mut game, 1_000, |g| !markers(g).contains(&marker));
     let start = position(&game, sim);
@@ -197,38 +206,35 @@ fn pressing_the_sofa_walks_the_sim_over_to_relax() {
 }
 
 #[test]
-#[ignore]
-fn experiment_autonomy() {
+fn using_the_phone_walks_the_sim_over_before_it_asks() {
     let mut game = open_pack_game();
-    let sims: Vec<u16> = game
-        .lot()
-        .world()
-        .objects
-        .iter()
-        .filter(|(_, o)| o.person.is_some())
-        .map(|(&id, _)| id)
-        .collect();
-    let steps: u32 = std::env::var("STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
-    for step in 0..steps {
-        let ran = game.run(250);
-        if let Some(a) = game.asking() {
-            eprintln!("ASK by {} at {}", a.shown.object, a.shown.tick);
-            let p = game.lot().world().objects[&a.shown.object].person.as_ref().unwrap();
-            eprintln!("  active {:?}\n  last {:?}\n  queue {:?}", p.active, p.last, p.queue);
-        }
-        let w = game.lot().world();
-        for &id in &sims {
-            let o = &w.objects[&id];
-            let p = o.person.as_ref().unwrap();
-            let target = u16::try_from(p.active.target).ok();
-            let guid = target.and_then(|t| w.objects.get(&t)).map(|t| t.guid).unwrap_or(0);
-            eprintln!(
-                "s{step} ran {ran} sim {id} pos {:?} act {} on {:#x} motives E{} C{} H{} Hy{} B{} S{} F{} errs {}",
-                [o.position[0] / 16, o.position[1] / 16], p.active.action, guid,
-                p.motives[5] as i32, p.motives[6] as i32, p.motives[7] as i32, p.motives[8] as i32,
-                p.motives[9] as i32, p.motives[14] as i32, p.motives[15] as i32, game.errors().len()
-            );
-        }
-        if ran == 0 { break; }
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let phone = object_id(&game, PHONE);
+    let at = position(&game, phone);
+    let start = position(&game, sim);
+    assert!(
+        tiles_apart(start, at) >= 3.0,
+        "the Sim starts across the room"
+    );
+    press_object(&mut game, phone);
+    pick(&mut game, "Use Phone");
+    // The dialog waits for the Sim to arrive: it is not up on the first tick.
+    assert_eq!(game.run(1), 1);
+    assert!(game.asking().is_none(), "the Sim walks over first");
+    // The dialog stops the lot once it is up.
+    let mut ran = 0;
+    while ran < 1_000 && game.asking().is_none() {
+        game.run(1);
+        ran += 1;
     }
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+    let end = position(&game, sim);
+    assert!(
+        game.asking().is_some(),
+        "the phone asks once the Sim is there"
+    );
+    assert!(
+        tiles_apart(end, at) < 1.6,
+        "the Sim walked from {start:?} to the phone at {at:?}, but stands at {end:?} after {ran} ticks"
+    );
 }

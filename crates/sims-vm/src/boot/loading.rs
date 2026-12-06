@@ -400,7 +400,11 @@ impl Lot {
         // them: a pack that stages a clean-room skeleton (and names it in
         // its characters' body strings) gets it, so its people can walk.
         // Any type still without a skeleton gets a minimal bone-less one.
-        let person_types = catalog.objects.iter().filter(|o| o.kind == 2).map(|o| o.guid);
+        let person_types = catalog
+            .objects
+            .iter()
+            .filter(|o| o.kind == 2)
+            .map(|o| o.guid);
         let mut people = People::load_each_with_registry_result(
             &index,
             &catalog,
@@ -421,8 +425,10 @@ impl Lot {
             .entry("open_sim".to_owned())
             .or_insert_with(|| clean_skeleton.clone());
         for obj in catalog.objects.iter().filter(|o| o.kind == 2) {
-            if !people.skeletons.contains_key(&obj.guid) {
-                people.skeletons.insert(obj.guid, clean_skeleton.clone());
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                people.skeletons.entry(obj.guid)
+            {
+                slot.insert(clean_skeleton.clone());
                 people
                     .skeleton_names
                     .insert(obj.guid, "open_sim".to_owned());

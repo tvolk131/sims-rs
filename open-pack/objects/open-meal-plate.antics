@@ -1,7 +1,16 @@
-// Open Meal Plate (0x7F00_0023) — cooked meal plate spawned on-lot by Open Hearth Stove.
+// Open Meal Plate (0x7F00_0023) — a cooked meal the counter plates. A Sim walks over and eats it
+// bite by bite; the empty plate stays behind, dirty, dragging its room down until someone clears
+// it: scraping the leftovers into the kitchen bin and putting the plate away.
+
+use crate::common::helpers::{approach_near, run_timed_cycles};
+use crate::objects::open_trash_can::OpenPedalTrashCan;
+use std::engine::RefreshMode;
+use std::math::min;
 
 struct OpenMealPlate {
     nutrition: i16,
+    /// Bites taken off this plate so far (a cancelled meal keeps its count).
+    bites_taken: i16,
     is_full: bool,
     occupied: bool,
 }
@@ -10,6 +19,7 @@ impl Default for OpenMealPlate {
     fn default() -> Self {
         Self {
             nutrition: Self::DEFAULT_NUTRITION,
+            bites_taken: 0,
             is_full: true,
             occupied: false,
         }
@@ -20,62 +30,100 @@ impl Object for OpenMealPlate {
     const NAME: &str = "Open Meal Plate";
     const GUID: u32 = 0x7F00_0023;
     const PRICE: u16 = 0;
-    const DESCRIPTION: &str = "A clean-room plated meal spawned by the stove that restores Hunger and cleans itself up after eating.";
+    const DESCRIPTION: &str = "A clean-room plated meal that restores Hunger bite by bite and leaves a dirty plate to clear away.";
     const SPRITE: Sprite = Sprite::procedural("meal_plate", #F2F0EA, #C48044, #58924C);
 
     fn init(&mut self) {
-        self.allowed_heights = Height::Floor;
+        // The floor, or a counter top the counter plates it on.
+        self.allowed_heights = Height::Floor | Height::Counter | Height::NonStandard;
         self.placement = Placement::Floor | Placement::Terrain;
     }
 }
 
 impl OpenMealPlate {
     const DEFAULT_NUTRITION: i16 = 40;
-    const BITE_TICKS: i16 = 1;
-    const BITES: i16 = 2;
+    /// A meal is five bites of four ticks.
+    const BITE_TICKS: i16 = 4;
+    const BITES: i16 = 5;
+    /// The room impact (object data word 7) of a dirty plate left out.
+    const DIRTY_ROOM_IMPACT: i16 = -4;
+    /// Scraping and stacking the plate: two stretches of four ticks.
+    const CLEAR_CYCLES: i16 = 2;
+    const CLEAR_TICKS: i16 = 4;
+    /// The bags a kitchen bin holds: scraps past this go nowhere.
+    const BIN_CAPACITY: i16 = 5;
 
     const EAT_SFX: Sound = Sound::preset("chime", "open_plate_eat");
     const DISPOSE_SFX: Sound = Sound::preset("ui_click", "open_plate_dispose");
 
     const FRONT: Slot = Slot::routing([0.0, -0.55, 0.0]).sitting();
 
-    fn dispose_plate(&mut self) {
-        play_sound(DISPOSE_SFX);
-        destroy_self();
-    }
-
-    #[interaction("Eat Meal", autonomy = 40, advertises = [hunger +70 (min: 0)], lock = self.occupied, guard = Self::can_eat_meal)]
-    fn eat_meal(&mut self, sim: &mut Sim, lot: &mut Lot) {
-        // Each bite takes its share off the plate, so a cancelled meal leaves the rest on a
-        // plate that is still there to finish.
-        let per_bite = self.nutrition / BITES;
-        let mut eaten: i16 = 0;
-        while eaten < BITES cancel_on_abort {
-            sleep(BITE_TICKS);
-            sim.motive.hunger += per_bite;
-            self.nutrition -= per_bite;
-            eaten += 1;
-        }
-        if eaten < BITES {
+    #[interaction("Eat Meal", autonomy = 60, advertises = [hunger +80 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_eat_meal)]
+    fn eat_meal(&mut self, sim: &mut Sim) {
+        if !approach_near() || !self.eat_here(sim) {
             return false;
         }
-        sim.motive.hunger += self.nutrition;
-        play_sound(EAT_SFX);
-
-        self.is_full = false;
-        self.dispose_plate();
     }
 
     fn can_eat_meal(&self, sim: &Sim) -> bool {
         self.is_full
     }
 
-    #[interaction("Clean Up", autonomy = 85, guard = Self::can_clean_up)]
+    /// Eats the meal in five bites, each taking its share off the plate, so a cancelled meal
+    /// leaves the rest on a plate that is still there to finish. A finished meal leaves the plate
+    /// empty and dirty. Returns whether the meal was finished.
+    #[bhav(id = 4200)]
+    fn eat_here(&mut self, sim: &mut Sim) -> bool {
+        let per_bite = self.nutrition / BITES;
+        let mut left = self.nutrition;
+        let mut eaten: i16 = 0;
+        for _ in 0..BITES cancel_on_abort {
+            sleep(BITE_TICKS);
+            sim.motive.hunger += per_bite;
+            left -= per_bite;
+            eaten += 1;
+        }
+        self.bites_taken += eaten;
+        if eaten < BITES {
+            self.nutrition = left;
+            return false;
+        }
+        // The odd points the five bites left over go with the last mouthful.
+        sim.motive.hunger += left;
+        play_sound(EAT_SFX);
+        self.is_full = false;
+        self.room_impact = DIRTY_ROOM_IMPACT;
+        self.refresh(RefreshMode::RecountRoom);
+        true
+    }
+
+    #[interaction("Clean Up", autonomy = 70, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_clean_up)]
     fn clean_up(&mut self, sim: &mut Sim, lot: &mut Lot) {
-        self.dispose_plate();
+        if !approach_near() {
+            return false;
+        }
+        self.clean_up_here(sim, lot);
     }
 
     fn can_clean_up(&self, sim: &Sim) -> bool {
         !self.is_full
+    }
+
+    /// Scrapes the leftovers into the kitchen bin (into a full bin they go nowhere, and a plate
+    /// on a lot with no bin is simply put away) and takes the plate off the lot. A cancelled clear-up
+    /// leaves the plate where it is.
+    #[bhav(id = 4201)]
+    fn clean_up_here(&mut self, sim: &mut Sim, lot: &mut Lot) {
+        if !run_timed_cycles(CLEAR_CYCLES, CLEAR_TICKS) {
+            return;
+        }
+        for bin in objects_of::<OpenPedalTrashCan>() {
+            bin.trash_count = min(bin.trash_count + 1, BIN_CAPACITY);
+            break;
+        }
+        play_sound(DISPOSE_SFX);
+        self.room_impact = 0;
+        self.refresh(RefreshMode::RecountRoom);
+        destroy_self();
     }
 }
