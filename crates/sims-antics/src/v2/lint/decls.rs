@@ -60,9 +60,9 @@ impl FileLinter<'_> {
     }
 
     /// The fix deleting the plain `const NAME = value;` declared at `at`: a line of its own,
-    /// with no attribute, comment or doc above it. A constant like that is a number only (no
-    /// BCON entry, no resource), so nothing in the built file changes. A blank line it leaves
-    /// doubled, or right inside a `{`, goes too.
+    /// with no attribute, doc or comment (a trailing one too) on the line above it. A constant
+    /// like that is a number only (no BCON entry, no resource), so nothing in the built file
+    /// changes. A blank line it leaves doubled, or right inside a `{`, goes too.
     fn const_line_removal(&self, at: Span) -> Option<LintFix> {
         let start = self.offset(at)?;
         let line_start = self.source[..start].rfind('\n').map_or(0, |n| n + 1);
@@ -88,7 +88,8 @@ impl FileLinter<'_> {
             .trim_end_matches('\r');
         let prev_line = before.rsplit('\n').next().unwrap_or("").trim();
         let prev_text = before.trim_end().rsplit('\n').next().unwrap_or("").trim();
-        if prev_text.starts_with("#[") || prev_line.starts_with("//") || prev_line.ends_with("*/") {
+        // A comment anywhere on the line above (a trailing `// ..` too) may be about this one.
+        if prev_text.starts_with("#[") || prev_line.contains("//") || prev_line.contains("*/") {
             return None;
         }
         let mut end = (line_end + 1).min(self.source.len());

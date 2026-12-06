@@ -104,6 +104,11 @@ impl FileLinter<'_> {
             }
             close + 1
         } else {
+            // `if c { return V; } else {}`: an empty `else` written out stays with its `if`.
+            if matches!(toks.get(close + 1).map(|t| &t.kind), Some(TokenKind::Ident(w)) if w == "else")
+            {
+                return;
+            }
             close
         };
         let Some(tail_tok) = self.token_at(stmt_span(tail)) else {
@@ -134,6 +139,10 @@ impl FileLinter<'_> {
             let line_start = self.source[..start].rfind('\n').map_or(0, |n| n + 1);
             &self.source[line_start..start]
         };
+        // A guard sharing its line with other code (the signature's `{`) has no indent to copy.
+        if !indent.chars().all(|c| c == ' ' || c == '\t') {
+            return;
+        }
         let replacement = if between.is_empty() {
             // `if c { return V; } V`: the guard goes, the condition's effects stay.
             if let_else {

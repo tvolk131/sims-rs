@@ -340,3 +340,54 @@ fn constants_under_an_attribute_or_comment_or_bcon_entries_are_not_removed() {
     assert!(diags.iter().all(|d| d.fix.is_none()), "{diags:#?}");
     assert_eq!(fixed(src), src);
 }
+
+// ---- review regressions ----
+
+#[test]
+fn a_guard_with_a_written_else_or_on_the_signature_line_is_not_offered() {
+    let empty_else = probe(
+        "    #[bhav(id = 4300)]\n    fn work(&mut self) -> bool {\n        if self.n > 0 {\n            return true;\n        } else {\n        }\n        self.m = 1;\n        true\n    }\n",
+    );
+    compile_bytes(&empty_else);
+    assert!(guards(&empty_else).is_empty(), "{:#?}", guards(&empty_else));
+    let same_line = probe(
+        "    #[bhav(id = 4300)]\n    fn work(&mut self) -> bool { if self.n > 0 {\n            return true;\n        }\n        self.m = 1;\n        true\n    }\n",
+    );
+    compile_bytes(&same_line);
+    assert!(guards(&same_line).is_empty(), "{:#?}", guards(&same_line));
+}
+
+#[test]
+fn a_constant_under_a_trailing_comment_is_not_removed() {
+    let src = "#[derive(Default)]\nstruct Probe {\n    n: i16,\n}\n\nimpl Object for Probe {\n    const NAME: &str = \"Probe\";\n    const GUID: u32 = 0x7E36_00B6;\n}\n\nimpl Probe {\n    const KEPT = 2; // the one below is reserved\n    const RESERVED = 1;\n\n    #[bhav(id = 4300)]\n    fn work(&mut self) {\n        self.n = KEPT;\n    }\n}\n";
+    assert!(
+        of(src, sims_antics::v2::lint::UNUSED_DECL)
+            .iter()
+            .any(|d| d.message.contains("RESERVED"))
+    );
+    assert_eq!(fixed(src), src);
+}
+
+#[test]
+fn sounds_sharing_a_wav_name_stay_where_the_lift_wrote_them() {
+    // FWAVs 1 and 2 share a name, code plays only 1, and FWAV 3's name is the placeholder FWAV 1
+    // would take were FWAV 2 declared first.
+    let src = sounding(
+        "",
+        "    const TICK: Sound = Sound::fwav(1, \"probe_shared\");\n    const TOCK: Sound = Sound::fwav(2, \"probe_shared\");\n    const HUM: Sound = Sound::fwav(3, \"v2-shared-sound-1\");\n",
+    );
+    let bytes = compile_bytes(&src);
+    let iff = Iff::parse(bytes.clone()).expect("parse IFF");
+    for behavioral in [false, true] {
+        let report = decompile_iff_to_v2_report(
+            &iff,
+            &DecompileV2Options {
+                behavioral,
+                ..DecompileV2Options::default()
+            },
+        )
+        .expect("lift");
+        assert!(!report.source.contains("const SOUNDS"), "{}", report.source);
+        assert_eq!(compile_bytes(&report.source), bytes);
+    }
+}

@@ -1,6 +1,6 @@
-//! The draw `place = random(n);` / `let x[: i16] = random(n);`: where the place is a direct
-//! `i16` word and `n` a plain range, it lowers exactly as the statement `random(&mut place, n);`,
-//! one Random Number node straight into the place. Any other place or range keeps the value's
+//! The draw `place = random(n);` / `let x[: i16] = random(n);`: where the place is an `i16`
+//! local or `temp[0..=7]` and `n` a plain range, it lowers exactly as the statement
+//! `random(&mut place, n);`, one Random Number node straight into the place. Any other place or range keeps the value's
 //! own lowering: a draw into a fresh local, then an assignment (with an assignment's rules, a
 //! motive's clamp among them).
 //!
@@ -66,30 +66,24 @@ impl<'a> TreeLowerer<'a> {
         Ok(Some(RandomValue { call: value }))
     }
 
-    /// Whether `random(&mut target, n)` stores the draw as `target = draw` would: `target` is a
-    /// direct `i16` local, parameter, temp or attribute word. The Random Number node writes a
-    /// motive unclamped and object data words 2, 3 and 11 by their own rules, so those cells, and
-    /// every other engine word, keep the statement form.
-    fn random_draws_into(&mut self, target: &V2Expr, draw: &RandomValue<'_>) -> bool {
-        let V2Expr::Call { args, .. } = draw.call else {
+    /// Whether `random(&mut target, n)` behaves exactly as `target = draw` (a draw into a fresh
+    /// local, then the assignment) would: `target` is an `i16` local or `temp[0..=7]`. The Random
+    /// Number node probes its destination before it draws, while the assignment stores after the
+    /// draw, so a destination that can fault (a parameter past the frame's count, an attribute
+    /// past the object's) would fault there without advancing the random stream. Locals and the
+    /// eight temps always resolve, and every other cell keeps the value's own lowering (a motive's
+    /// clamp, data words 2, 3 and 11, among them).
+    fn random_draws_into(&mut self, target: &V2Expr) -> bool {
+        let Ok(LValue::Direct { air, ty }) = self.resolve_borrowed_lvalue(target) else {
             return false;
         };
-        let Ok(lval) = self.resolve_borrowed_lvalue(target) else {
-            return false;
-        };
-        let LValue::Direct { air, ty } = &lval else {
-            return false;
-        };
-        let word = |prefix: &str| {
-            air.strip_prefix(prefix)
-                .and_then(|rest| rest.strip_suffix(']'))
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        };
+        let temp = air
+            .strip_prefix("temp[")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| n < 8);
         let local = !air.contains(['.', '[', ' ']);
-        matches!(ty, ValueType::I16)
-            && (local || word("temp[") || word("param[") || word("my.attr[") || word("stack.attr["))
-            && !(self.expr_may_move_cursor(&args[0].value)
-                && Self::stack_cell_store(&lval).is_some())
+        matches!(ty, ValueType::I16) && (local || temp)
     }
 
     /// Lowers `random(&mut target, n);` for the draw `target = random(n)`.
@@ -125,8 +119,7 @@ impl<'a> TreeLowerer<'a> {
         op: V2AssignOp,
         draw: &RandomValue<'_>,
     ) -> Result<bool> {
-        if op != V2AssignOp::Set || !self.plain_range(draw) || !self.random_draws_into(target, draw)
-        {
+        if op != V2AssignOp::Set || !self.plain_range(draw) || !self.random_draws_into(target) {
             return Ok(false);
         }
         self.lower_random_draw(target, draw)?;

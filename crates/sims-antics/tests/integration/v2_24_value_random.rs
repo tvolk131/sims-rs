@@ -1,6 +1,6 @@
 //! Integration tests for the whole draw of the Random Number primitive (v2.24, infallible since
 //! v3.1 Wave 2B): `place = random(n);` and `let x = random(n);`, which lower exactly as
-//! `random(&mut place, n);` where the place is a direct `i16` word and the range plain, the
+//! `random(&mut place, n);` where the place is an `i16` local or temp and the range plain, the
 //! lint `prefer_random_value` that writes it, and the lift. Any other place or range keeps the
 //! v2.14 lowering (a fresh local, then an assignment). `random` never fails: `random(..)?` and
 //! the draw as a condition are refused.
@@ -48,9 +48,7 @@ fn a_draw_into_a_place_builds_the_statement_bytes() {
         ("", "temp[3]", "self.m"),
         ("", "temp[3]", "-(4)"),
         ("", "temp[3]", "temp[1]"),
-        ("", "self.n", "7"),
-        ("", "me.attr[3]", "self.m as i16"),
-        ("", "stack_obj.attr[3]", "4"),
+        ("", "temp[7]", "me.attr[3]"),
         ("        let k: i16 = 3;\n", "temp[0]", "k"),
     ] {
         let tail = "        self.m = 1;";
@@ -64,16 +62,41 @@ fn a_draw_into_a_place_builds_the_statement_bytes() {
             "{place} {range}"
         );
     }
-    // A parameter word.
+}
+
+/// A place that can fault (a parameter past the frame's count, an attribute past the
+/// object's) keeps the value's lowering: the Random Number node probes its destination before
+/// it draws, the assignment stores after the draw, so a fault there would leave the random
+/// stream where it was.
+#[test]
+fn a_draw_into_a_place_that_can_fault_keeps_its_fresh_local() {
+    for place in ["self.n", "me.attr[3]", "stack_obj.attr[3]"] {
+        let stmt = tree(&format!("        random(&mut {place}, 4);"));
+        let value = tree(&format!("        {place} = random(4);"));
+        assert_ne!(compile_bytes(&stmt), compile_bytes(&value), "{place}");
+    }
+    let unsafe_attr = |body: &str| tree(&format!("        unsafe {{\n{body}\n        }}"));
+    assert_ne!(
+        compile_bytes(&unsafe_attr(
+            "            random(&mut stack_obj.attr[100], 10);"
+        )),
+        compile_bytes(&unsafe_attr(
+            "            stack_obj.attr[100] = random(10);"
+        ))
+    );
     let with_param = |body: &str| {
         object(&format!(
             "    #[bhav(id = 4300, args = 1)]\n    fn work(&mut self, mut a: i16) {{\n{body}\n        self.m = a;\n    }}"
         ))
     };
-    assert_eq!(
+    assert_ne!(
         compile_bytes(&with_param("        random(&mut a, 9);")),
         compile_bytes(&with_param("        a = random(9);"))
     );
+    // A `let` that shadows the range's base reads the old binding.
+    compile_bytes(&tree(
+        "        unsafe {\n            let me = random(me.attr[0]);\n            temp[1] = me;\n        }",
+    ));
 }
 
 /// A cell the Random Number node stores by its own rules (a motive, a personality or skill
@@ -225,13 +248,13 @@ fn prefer_random_value_is_registered_and_gated() {
 #[test]
 fn a_statement_draw_is_written_as_a_value() {
     for (stmt, value) in [
-        ("random(&mut self.n, 7);", "self.n = random(7);"),
+        ("random(&mut temp[0], 7);", "temp[0] = random(7);"),
         ("random(&mut temp[1], self.m);", "temp[1] = random(self.m);"),
-        ("random(& mut self.n, 7);", "self.n = random(7);"),
-        ("random(&mut self.n, 7,);", "self.n = random(7);"),
+        ("random(& mut temp[0], 7);", "temp[0] = random(7);"),
+        ("random(&mut temp[0], 7,);", "temp[0] = random(7);"),
         (
-            "random(&mut stack_obj.attr[3], me.attr[2]);",
-            "stack_obj.attr[3] = random(me.attr[2]);",
+            "random(&mut temp[2], me.attr[2]);",
+            "temp[2] = random(me.attr[2]);",
         ),
     ] {
         let src = tree(&format!("        {stmt}\n        self.m = 1;"));
@@ -274,6 +297,9 @@ fn other_draws_are_not_reported() {
         // A computed range, and a cell the node stores by its own rules.
         "        random(&mut self.n, (self.m + 1));",
         "        random(&mut stack_obj.data[3], 4);",
+        // A place that can fault.
+        "        random(&mut self.n, 7);",
+        "        random(&mut stack_obj.attr[3], me.attr[2]);",
     ] {
         let src = tree(body);
         compile_bytes(&src);

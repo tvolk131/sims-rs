@@ -1618,12 +1618,18 @@ pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> b
     }
 }
 
-/// Whether the plain range `range` ([`is_plain_random_range`]) reads the binding `name`.
+/// Whether the plain range `range` ([`is_plain_random_range`]) reads the binding `name`, as
+/// itself or as the base of a field or index (`me.attr[0]` reads `me`).
 pub(crate) fn plain_random_range_reads(range: &V2Expr, name: &str) -> bool {
     match range {
         V2Expr::Ident(_, n) => n == name,
         V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
             plain_random_range_reads(inner, name)
+        }
+        // `me.attr[0]`, `temp[1]`: the base names a binding too.
+        V2Expr::Field { base, .. } => plain_random_range_reads(base, name),
+        V2Expr::Index { base, index, .. } => {
+            plain_random_range_reads(base, name) || plain_random_range_reads(index, name)
         }
         _ => false,
     }

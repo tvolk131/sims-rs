@@ -39,7 +39,8 @@ fn sound_const(line: &str) -> Option<(&str, u16, &str)> {
 
 /// `text` with the sound consts no code names listed in `impl Object for`'s `SOUNDS` (see the
 /// module docs); unchanged for an object from a template (whose sounds may override its
-/// template's), or one whose sounds are not all written in id order.
+/// template's), one whose sounds are not all written in id order, or one with two sounds of one
+/// WAV name.
 pub(super) fn list_unnamed_sounds(text: String) -> String {
     if text.contains("from_template") || text.contains("const SOUNDS:") {
         return text;
@@ -51,6 +52,16 @@ pub(super) fn list_unnamed_sounds(text: String) -> String {
         .filter_map(|(i, l)| sound_const(l).map(|(n, id, e)| (i, n, id, e)))
         .collect();
     if !sounds.windows(2).all(|w| w[0].2 < w[1].2) {
+        return text;
+    }
+    // FWAVs sharing a name: the compiler gives the first declared the name and the later ones a
+    // placeholder by id, so moving one would change which is first (and could make a
+    // placeholder collide with another FWAV's name).
+    let mut wavs = std::collections::BTreeSet::new();
+    if !sounds.iter().all(|(.., entry)| {
+        let wav = entry.split_once(", ").map_or(*entry, |(_, w)| w);
+        wavs.insert(wav.to_ascii_lowercase())
+    }) {
         return text;
     }
     let unnamed: Vec<&(usize, &str, u16, &str)> = sounds
