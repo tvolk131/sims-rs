@@ -137,7 +137,7 @@ fn set_to_next_dest_into_param_and_temp_is_no_local() {
 fn a_local_only_written_by_a_builtin_is_unused() {
     // `random(&mut x, ..)` only writes `x`: with no read after, the local is unused.
     let d = one(
-        &tree("        let roll: i16 = 0;\n        random(&mut roll, 5)?;"),
+        &tree("        let roll: i16 = 0;\n        random(&mut roll, 5);"),
         "unused_decl",
     );
     assert_eq!(d.message, "local `roll` is never read");
@@ -148,7 +148,7 @@ fn a_local_only_written_by_a_builtin_is_unused() {
     );
     // A read in another argument counts.
     none(
-        &tree("        let roll: i16 = 3;\n        random(&mut roll, roll)?;"),
+        &tree("        let roll: i16 = 3;\n        random(&mut roll, roll);"),
         "unused_decl",
     );
 }
@@ -707,7 +707,7 @@ fn code_that_may_run_is_not_unreachable() {
         // No `_` arm: a value no arm names goes on.
         "        match self.mode {\n            Mode::Off => return,\n            Mode::Low => return,\n            Mode::High => return,\n        }\n        self.level = 1;",
         // `?` returns only on failure.
-        "        random(&mut self.level, 5)?;\n        self.level += 1;",
+        "        random(&mut self.level, 5);\n        self.level += 1;",
         // A loop's `break` leaves the loop, not the block after it.
         "        loop {\n            sleep(1);\n            break;\n        }\n        self.level = 1;",
         // A `return` that is the last statement.

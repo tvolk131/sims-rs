@@ -142,7 +142,7 @@ fn builtins_that_write_a_local_assign_it() {
     // `!Anim::...step(&mut event)` writes `event` on the event edge, and `random(&mut x, n)`
     // writes its target unconditionally: no read-before-assign, and the target is not unused.
     let source = sim_tree(
-        "        let event: i16;\n        while !Anim::new(1).events(2).step(&mut event) {\n            if event == 0 { sim.person[1] = 1; }\n        }\n        let roll: i16;\n        random(&mut roll, 5)?;\n        self.level = roll;",
+        "        let event: i16;\n        while !Anim::new(1).events(2).step(&mut event) {\n            if event == 0 { sim.person[1] = 1; }\n        }\n        let roll: i16;\n        random(&mut roll, 5);\n        self.level = roll;",
     );
     none(&source, "uninitialized_local_read");
     none(&source, "unused_decl");
@@ -163,7 +163,7 @@ fn builtins_that_write_a_local_assign_it() {
     );
     // A read in another argument of the same call still counts as a read.
     let source = tree(
-        "        let roll: i16;\n        random(&mut roll, roll)?;\n        self.level = roll;",
+        "        let roll: i16;\n        random(&mut roll, roll);\n        self.level = roll;",
     );
     one(&source, "uninitialized_local_read");
 }
@@ -284,13 +284,13 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
 #[test]
 fn a_local_read_by_an_action_label_token_is_used() {
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(431, 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:0\"];\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(431, 1);\n    }",
     );
     none(&source, "unused_decl");
     none(&source, "dialog_local_slot_mismatch");
     // Show String formats no token: its text reads nothing.
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(431, 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:0\"];\n\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: &mut Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(431, 1);\n    }",
     );
     one(&source, "unused_decl");
 }
@@ -298,19 +298,19 @@ fn a_local_read_by_an_action_label_token_is_used() {
 #[test]
 fn a_local_read_only_by_a_string_token_is_used() {
     let body = "        let first = random(5);\n        self.level = first;\n        let shown = random(7);";
-    // Lowered: the `random` temporary is slot 0, `first` slot 1 and `shown` slot 2 (a tree that
-    // formats text keeps every `let` in its own slot).
-    let source = dialog_tree("you got $Local:2", body);
+    // Lowered: `first` is slot 0 and `shown` slot 1, each drawn into straight away (a tree
+    // that formats text keeps every `let` in its own slot).
+    let source = dialog_tree("you got $Local:1", body);
     none(&source, "unused_decl");
     none(&source, "dialog_local_slot_mismatch");
-    let source = dialog_tree("you got $TimeLocal:2", body);
+    let source = dialog_tree("you got $TimeLocal:1", body);
     none(&source, "unused_decl");
     // A token reading another slot leaves `shown` unread, and says where it is.
     let source = dialog_tree("you got $Local:0", body);
     let d = one(&source, "unused_decl");
     assert!(d.message.contains("`shown`"), "{d:?}");
     assert!(
-        d.note.as_deref().unwrap().contains("`shown` is on slot 2"),
+        d.note.as_deref().unwrap().contains("`shown` is on slot 1"),
         "{d:?}"
     );
 }
@@ -325,9 +325,9 @@ fn a_string_token_past_the_frame_is_flagged() {
             .contains("`$Local:4` in string `DLG[0]` reads local slot 4"),
         "{d:?}"
     );
-    assert!(d.note.as_deref().unwrap().contains("1 `shown`"), "{d:?}");
-    // Slot 0 holds the `random` temporary, not a `let`.
-    let source = dialog_tree("you got $Local:0", "        let shown = random(7);");
+    assert!(d.note.as_deref().unwrap().contains("0 `shown`"), "{d:?}");
+    // Slot 1 holds the `random` temporary of a larger expression, not a `let`.
+    let source = dialog_tree("you got $Local:1", "        let shown = 1 + random(7);");
     let d = one(&source, "dialog_local_slot_mismatch");
     assert!(d.message.contains("compiler temporary"), "{d:?}");
     // A raw `local[N]` slot is the raw code's business.
@@ -342,16 +342,17 @@ fn a_string_token_past_the_frame_is_flagged() {
 
 #[test]
 fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
-    // `local[0x2]` reserves slots 0..=2; the `random` temporary is 3, `shown` 4.
+    // `local[0x2]` reserves slots 0..=2; `shown` is 3, and the `random` temporary of a larger
+    // expression 4.
     let hex = |token: &str| {
         dialog_tree(
             &format!("you got $Local:{token}"),
-            "        raw { local[0x2] := 3; }\n        let shown = random(7);",
+            "        raw { local[0x2] := 3; }\n        let shown = 1 + random(7);",
         )
     };
-    none(&hex("4"), "unused_decl");
-    none(&hex("4"), "dialog_local_slot_mismatch");
-    let d = one(&hex("3"), "dialog_local_slot_mismatch");
+    none(&hex("3"), "unused_decl");
+    none(&hex("3"), "dialog_local_slot_mismatch");
+    let d = one(&hex("4"), "dialog_local_slot_mismatch");
     assert!(d.message.contains("compiler temporary"), "{d:?}");
     // A dialog's numeric string is 1-based into `STR#` 301.
     let numeric = obj(

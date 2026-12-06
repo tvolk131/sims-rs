@@ -132,7 +132,7 @@ fn each_literal_range_builds_the_hand_written_loop() {
 fn the_binding_stays_read_only() {
     for body in [
         "        for i in 0..3 {\n            i = 2;\n        }",
-        "        for i in 0..3 {\n            random(&mut i, 2)?;\n        }",
+        "        for i in 0..3 {\n            random(&mut i, 2);\n        }",
         "        #[temp(1)]\n        for i in 0..3 {\n            temp[1] = 4;\n        }",
     ] {
         compile_err(&tree(body));
@@ -411,8 +411,8 @@ fn a_draw_into_a_saved_self_local_forgets_it_held_self() {
         "{overwritten}"
     );
     for draw in [
-        "random(&mut x, 2)?;",
-        "x = random(2)?;",
+        "random(&mut x, 2);",
+        "x = random(2);",
         "inc_lt(&mut x, 9);",
         "dec_gt(&mut x, 0);",
     ] {

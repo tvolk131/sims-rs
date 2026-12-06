@@ -83,6 +83,7 @@ mod raw_native;
 mod render;
 mod symbols;
 mod syntax;
+mod traps;
 mod trials;
 mod unused;
 mod walk;
@@ -284,6 +285,7 @@ pub const DROPPED_BOOL_CALL: &str = "dropped_bool_call";
 pub const UNBOUNDED_LOOP_WITHOUT_YIELD: &str = "unbounded_loop_without_yield";
 pub const STACK_OBJ_CLOBBER_AFTER_SELF: &str = "stack_obj_clobber_after_self";
 pub const UNUSED_DECL: &str = "unused_decl";
+pub const UNCONDITIONAL_TRAP: &str = "unconditional_trap";
 pub const FRAME_HEADROOM: &str = "frame_headroom";
 /// `frame_headroom` reports a compiled tree with more nodes than this.
 pub(crate) const FRAME_NODE_WARN: usize = 200;
@@ -462,6 +464,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         DROPPED_BOOL_CALL,
         "a `bool` / `Result` call used as a statement, its result dropped",
+    ),
+    warn(
+        UNCONDITIONAL_TRAP,
+        "an operation whose literal operands make it fault on every run: `random(0)`, `/ 0`, `% 0`, or a flag outside `0..=16`",
     ),
     warn(
         UNBOUNDED_LOOP_WITHOUT_YIELD,

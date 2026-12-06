@@ -43,7 +43,7 @@ fn every_write_of_the_saved_word_clears_the_saved_self() {
         ("", "bump(&mut saved);"),
         (slot, "local[0] = 7;"),
         (slot, "local[0] += 1;"),
-        (slot, "random(&mut local[0], 2)?;"),
+        (slot, "random(&mut local[0], 2);"),
         (slot, "inc_lt(&mut local[0], 9);"),
         (slot, "dec_gt(&mut local[0], 0);"),
         (slot, "bump(&mut local[0]);"),
