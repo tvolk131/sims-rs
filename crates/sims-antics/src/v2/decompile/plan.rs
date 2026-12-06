@@ -426,6 +426,51 @@ impl Plan {
         found
     }
 
+    /// Pins proven tree `id` with `dead_false = error` alone, in strict mode, when that makes
+    /// it compile to the original's nodes exactly: a tree whose only byte difference is the
+    /// error branch of nodes that never branch false (a Random Number draw, which takes no
+    /// `?`) is proven `Equivalent` without the pin and `Identical` with it. A pin that needs
+    /// a node order, `share_tails` or dead nodes is left to [`Self::pin_nodes`].
+    pub(super) fn pin_dead_false(
+        &mut self,
+        model: &Model,
+        id: u16,
+        generated: &Generated,
+        recompiled: &RecompiledFile,
+    ) -> bool {
+        if generated.pinned.contains(&id) {
+            return false;
+        }
+        let (Some(text), Some(t), Some(b)) = (
+            generated.tree_texts.get(&id),
+            model.tree(id),
+            recompiled.trees.get(&id),
+        ) else {
+            return false;
+        };
+        let layout = generated.layout_kept.contains(&id);
+        if t.original.kind == 4
+            || self
+                .pins
+                .get(&id)
+                .is_some_and(|(written, with, _)| written == text && *with == layout)
+        {
+            return false;
+        }
+        let pin =
+            match_tree_pin_quarantined(&b.instructions, &t.original.instructions).filter(|q| {
+                q.dead_nodes.is_empty()
+                    && q.pin
+                        .as_ref()
+                        .is_some_and(|p| p.dead_false_error && !p.share_tails && p.order.is_none())
+            });
+        let found = pin.is_some();
+        if found {
+            self.pins.insert(id, (text.clone(), layout, pin));
+        }
+        found
+    }
+
     /// Drops tree `id`'s pin when the round wrote it with one: the build refused it (an
     /// inline call to a callee with more than four arguments moves with the nodes), or the
     /// tree is not proven with it.

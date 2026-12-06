@@ -91,6 +91,7 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
         text_locals: Some(TextLocals::from_iff(iff)),
         last_result_overwriters: Some(last_result_overwriters(trees)),
         callee_temp_effects: common_temp_effects.clone(),
+        never_false_callees: opts.live.behavioral.then(|| never_false_trees(trees)),
     };
     let (ctx_a, ctx_b) = (ctx(&iff_a, &trees_a), ctx(&iff_b, &trees_b));
     let main_trees: Option<BTreeSet<u16>> = opts

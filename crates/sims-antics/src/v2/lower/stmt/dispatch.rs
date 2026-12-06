@@ -161,11 +161,11 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 self.reject_read_only_sim_slot(target)?;
                 self.check_place_mutable(target, *span, "mutate 'self'")?;
-                // The whole draw `place = random(n)?;` is the statement
-                // `random(&mut place, n)?;`, with that statement's bookkeeping (none of an
-                // assignment's below); the plain value `random(n)` is assigned below.
+                // The draw `place = random(n);` into a direct word is the statement
+                // `random(&mut place, n);`, with that statement's bookkeeping (none of an
+                // assignment's below); any other draw is assigned below.
                 if let Some(draw) = self.builtin_random_value(value)?
-                    && self.lower_random_assign(*span, target, *op, &draw)?
+                    && self.lower_random_assign(target, *op, &draw)?
                 {
                     return Ok(());
                 }

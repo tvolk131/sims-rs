@@ -58,17 +58,9 @@ pub(super) fn collect_behavioral_block_edits(
                     if let Some(eq_start) = eq_idx.and_then(|e| idx.tok_start(e)) {
                         let dst_text = text[next_range.start..eq_start].trim();
                         if dst_is_local {
-                            let is_try = matches!(
-                                &stmts[i],
-                                V2Stmt::Expr {
-                                    expr: V2Expr::Try { .. },
-                                    ..
-                                }
-                            );
-                            let q = if is_try { "?" } else { "" };
                             edits.push(BehavioralTempEdit {
                                 range: rand_range.start..next_range.end,
-                                text: format!("random(&mut {dst_text}, {range_text}){q};"),
+                                text: format!("random(&mut {dst_text}, {range_text});"),
                                 needs_local: false,
                             });
                             continue;

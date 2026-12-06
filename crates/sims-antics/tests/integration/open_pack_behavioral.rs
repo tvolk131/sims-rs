@@ -10,7 +10,9 @@
 //!   C. Interactive Wall Phone (`open-wall-phone`: 2-way & 3-way `dialog` branching + FWAV SFX)
 //!   D. Repairable Privacy Shower (`open-shower`: guard trees, wear->broken, Mechanic-scaled repair, `vm.cancel`)
 
-use crate::open_pack_helpers::{load_iff_into_vm, make_lot_array, open_pack_dir};
+use crate::open_pack_helpers::{
+    compiled_open_pack, load_iff_into_vm, make_lot_array, open_pack_dir,
+};
 use sims_antics::{CompiledPack, compile_antics, compile_object_from_sources, compile_pack_dir};
 use sims_content::Catalog;
 use sims_core::GameRng;

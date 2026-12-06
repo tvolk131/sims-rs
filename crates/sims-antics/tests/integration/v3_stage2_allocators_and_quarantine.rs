@@ -203,20 +203,27 @@ fn packed_is_a_flag() {
 const GAPPED: &str = "        #[slot(0)] let a: i16 = self.heat + 1;\n        self.heat = a;\n        #[slot(2)] let b: i16 = self.heat + 2;\n        self.heat = b;\n        true\n";
 
 #[test]
-fn behavioral_lifts_drop_layout_only_declarations_and_keep_identical_bytes() {
+fn behavioral_lifts_drop_layout_only_declarations() {
     let iff = compile_iff(&act_with(", locals = 3", GAPPED));
     let strict = lift_source_from(&iff, false);
-    let behavioral = lift_source_from(&iff, true);
+    let report = crate::v2_helpers::lift_report(&iff, true);
+    let behavioral = report.source;
     assert!(strict.contains("#[slot(1)] let slot_1: i16;"), "{strict}");
-    // The bare word-1 declaration goes (the bytes stay the same). The word-2 pin stays: moving
-    // that local would shrink the frame, and a tree proven `Identical` stays `Identical`.
+    // The bare word-1 declaration goes. Since v3.1 Wave 2B a tree proven `Identical` may
+    // come out `Equivalent` in behavioral mode (it compares no frame storage), so the word-2
+    // pin goes too, and the frame shrinks; every tree stays proven.
     assert!(!behavioral.contains("slot_1"), "{behavioral}");
+    assert!(!behavioral.contains("#[slot("), "{behavioral}");
     assert!(
-        behavioral.contains("#[slot(2)] let mut slot_2: i16;"),
-        "{behavioral}"
+        report.trees.iter().all(|t| matches!(
+            t.check,
+            sims_antics::v2::TreeCheck::Identical | sims_antics::v2::TreeCheck::Equivalent
+        )),
+        "{:?}\n{behavioral}",
+        report.trees
     );
     assert!(is_v2_formatted(&behavioral).expect("fmt"), "{behavioral}");
-    assert_eq!(compile_bytes(&behavioral), compile_bytes(&strict));
+    compile_bytes(&behavioral);
 }
 
 fn lift_source_from(iff: &Iff, behavioral: bool) -> String {

@@ -20,15 +20,20 @@ pub(super) fn decompile_iff_to_v2_report_inner(
         return Ok(report);
     }
     match lift(iff, options, &retry) {
-        Ok((cand, _)) if fewer_raw_statements(&cand, &report) => Ok(cand),
+        Ok((cand, _)) if fewer_raw_statements(&cand, &report, options.behavioral) => Ok(cand),
         _ => Ok(report),
     }
 }
 
 /// Whether `cand` writes fewer raw statements than `best`, in no more `raw { }` blocks, and
-/// is no worse for any tree: no tree loses its omission or verdict standing, none that
-/// `best` omitted comes out `Different`, and none that `best` wrote idiomatic is written raw.
-fn fewer_raw_statements(cand: &DecompileV2Report, best: &DecompileV2Report) -> bool {
+/// is no worse for any tree: no tree loses its omission or verdict standing (in behavioral
+/// mode `Identical` and `Equivalent` are one), none that `best` omitted comes out
+/// `Different`, and none that `best` wrote idiomatic is written raw.
+fn fewer_raw_statements(
+    cand: &DecompileV2Report,
+    best: &DecompileV2Report,
+    behavioral: bool,
+) -> bool {
     let blocks = |r: &DecompileV2Report| raw_blocks(&r.source);
     let (cand, best, more_blocks) = (&cand.trees, &best.trees, blocks(cand) > blocks(best));
     !more_blocks
@@ -39,7 +44,7 @@ fn fewer_raw_statements(cand: &DecompileV2Report, best: &DecompileV2Report) -> b
                 && (!matches!(c.check, TreeCheck::Different(_))
                     || matches!(b.check, TreeCheck::Different(_)))
         })
-        && inherit::preserves_report_standing(cand, best)
+        && inherit::preserves_report_standing(cand, best, behavioral)
         && report_cost(cand).4 < report_cost(best).4
 }
 
@@ -167,7 +172,8 @@ fn inherit_raw_callers(model: &Model, plan: &Plan, trees: &[DecompiledTree]) -> 
 }
 
 /// State produced by the cost- and verdict-determining stages of finalization
-/// (`pads_for_identity`, `read_locals_in_place`, and `type_engine_fields`).
+/// (`pads_for_identity`, `dead_false_for_identity`, `read_locals_in_place`, and
+/// `type_engine_fields`).
 ///
 /// Everything that runs after this point in strict mode (`lint_spellings`, `polish` other than
 /// `raw_builtin_spellings`, `flag_methods`, `loop_allows`, `allow_kept_negations`, and
@@ -180,8 +186,9 @@ pub(super) struct FinalizedCore {
     pub(super) checks: BTreeMap<u16, TreeCheck>,
 }
 
-/// Runs `pads_for_identity`, `read_locals_in_place`, and `type_engine_fields` without mutating
-/// `plan`. Stops early and returns an error if the active trial build budget runs out.
+/// Runs `pads_for_identity`, `dead_false_for_identity`, `read_locals_in_place`, and
+/// `type_engine_fields` without mutating `plan`. Stops early and returns an error if the
+/// active trial build budget runs out.
 pub(super) fn finalize_core(
     model: &Model,
     plan: &Plan,
@@ -189,12 +196,16 @@ pub(super) fn finalize_core(
     restored: Checked,
 ) -> Result<FinalizedCore> {
     let mut final_plan = plan.clone();
+    let padded = pads_for_identity(model, &mut final_plan, cache, restored);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let Checked {
         generated,
         recompiled,
         checks,
         unproven,
-    } = pads_for_identity(model, &mut final_plan, cache, restored);
+    } = dead_false_for_identity(model, &mut final_plan, cache, padded);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -328,6 +339,10 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    let (text, recompiled, checks) = model.same_exit_guards(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.flip_negations(text, (recompiled, checks), cache);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
@@ -430,6 +445,11 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: one a caller tries (`f(..)?;`), or a TTAB action nothing calls.
+    let (text, recompiled, checks) = model.behavioral_void_fns(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // A dropped `let` (the step loop's, a search's) may leave a declaration right above its
     // first store, which the gated fixes fold.
     let text = if text == before_loops {
@@ -493,6 +513,8 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // The sounds no code names, in the object's `SOUNDS` list (the same bytes).
+    let text = sounds::list_unnamed_sounds(text);
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.
@@ -546,7 +568,8 @@ pub(super) fn finish_finalize_lift(
     })
 }
 
-/// Runs the post-convergence finalization stages (`pads_for_identity`, `read_locals_in_place`,
+/// Runs the post-convergence finalization stages (`pads_for_identity`,
+/// `dead_false_for_identity`, `read_locals_in_place`,
 /// `type_engine_fields`, `lint_spellings`, `polish`, `flag_methods`, `loop_allows`,
 /// `flip_negations`, `allow_kept_negations`, formatting, and callee-check propagation) without
 /// mutating `plan`.

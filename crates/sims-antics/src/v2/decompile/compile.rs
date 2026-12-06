@@ -354,6 +354,7 @@ impl Model {
                 ),
                 merged_callee_temp_effects,
                 main_trees: main_callback_trees(&iff),
+                never_false: never_false_trees(&recompiled.trees),
             }
         })
     }
@@ -387,7 +388,7 @@ impl Model {
             return TreeCheck::Equivalent;
         }
         let mut live_opts = lift_live_options(self.behavioral);
-        let (mask, allow_zero, merged_effects) = if self.behavioral {
+        let (mask, allow_zero, merged_effects, never_false) = if self.behavioral {
             let meta = self.recompiled_beh_meta(recompiled);
             let mask = self.live_out_temps.get(&t.id).copied().unwrap_or(0xFF)
                 | meta.live_out_temps.get(&t.id).copied().unwrap_or(0xFF);
@@ -397,11 +398,17 @@ impl Model {
                 _ => false,
             };
             live_opts.allow_locals_from_zero = allow_zero;
-            (mask, allow_zero, Some(&meta.merged_callee_temp_effects))
+            (
+                mask,
+                allow_zero,
+                Some(&meta.merged_callee_temp_effects),
+                Some(&meta.never_false),
+            )
         } else {
             (
                 live_opts.live_out_temps,
                 live_opts.allow_locals_from_zero,
+                None,
                 None,
             )
         };
@@ -414,6 +421,7 @@ impl Model {
             b,
             &recompiled.ctx,
             merged_effects,
+            never_false,
             mask,
             allow_zero,
         );
@@ -425,6 +433,8 @@ impl Model {
             let mut cb = recompiled.ctx.clone();
             ca.callee_temp_effects = Some(effects.clone());
             cb.callee_temp_effects = Some(effects.clone());
+            ca.never_false_callees = Some(self.never_false_callees.clone());
+            cb.never_false_callees = never_false.cloned();
             (Cow::Owned(ca), Cow::Owned(cb))
         } else {
             (
@@ -499,6 +509,8 @@ impl Model {
         let mut cb = rebuilt.ctx.clone();
         ca.callee_temp_effects = Some(effects.clone());
         cb.callee_temp_effects = Some(effects);
+        ca.never_false_callees = Some(meta_a.never_false.clone());
+        cb.never_false_callees = Some(meta_b.never_false.clone());
         let (_, result) = check_bhav_equivalent_combined(
             &without_unused_operands(a, &base.ctx),
             &ca,

@@ -771,13 +771,26 @@ EXTRA_CALLERS
             strict_4300.check,
             strict_4310.check
         );
+        // Dropping `inherit` merges the padded writes and the loop into one `raw` block.
+        // (Since v3.1 Wave 2B a behavioral lift spells the padded writes, which it may
+        // since it compares no bytes, so it is no yardstick for the strict count.)
+        let _ = beh_4300;
+        let strict_use_main = report_single
+            .source
+            .split("fn use_main")
+            .nth(1)
+            .and_then(|rest| rest.split("fn check_helper").next())
+            .expect("use_main");
+        assert_eq!(
+            strict_use_main.matches("raw {").count(),
+            1,
+            "dropping inherit should leave 4300 one raw block:\n{}",
+            report_single.source
+        );
         assert!(
-            strict_4300.raw_statements < beh_4300.raw_statements,
-            "dropping inherit should strictly reduce 4300 raw_statements ({} vs beh {}):\nstrict:\n{}\nbeh:\n{}",
-            strict_4300.raw_statements,
-            beh_4300.raw_statements,
-            report_single.source,
-            report_beh.source
+            strict_use_main.contains("while call 4310(temps)"),
+            "{}",
+            report_single.source
         );
 
         // 3. Adding three clean Sim-context callers of `4310` makes dropping `inherit` net-worse

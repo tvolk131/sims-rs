@@ -1,81 +1,92 @@
-//! The whole draw `place = random(n)?;` / `let x[: T] = random(n)?;`: it lowers exactly as the
-//! statement `random(&mut place, n)?;`. The plain value `random(n)` (no `?`) is not touched: it
-//! still draws into a fresh local and assigns that, as since v2.14, so existing sources keep
-//! their bytes and an assignment's rules (a motive's clamp, among them).
+//! The draw `place = random(n);` / `let x[: i16] = random(n);`: where the place is an `i16`
+//! local or `temp[0..=7]` and `n` a plain range, it lowers exactly as the statement
+//! `random(&mut place, n);`, one Random Number node straight into the place. Any other place or range keeps the value's
+//! own lowering: a draw into a fresh local, then an assignment (with an assignment's rules, a
+//! motive's clamp among them).
+//!
+//! `random` never fails: the Random Number node draws or faults (a zero range) and never takes
+//! its false branch (`crates/sims-vm/src/primitives/random.rs`), so `random(..)?` and `random`
+//! as a condition are refused ([`RANDOM_NEVER_FAILS`]).
 
 use super::*;
 use crate::v2::ast::{is_plain_random_range, plain_random_range_reads};
 
-const RANGE_REFUSAL: &str = "'random(n)?' takes a literal, a constant, a local, a parameter, a temp, a 'bcon[N]' or a word of 'self', 'me' or 'stack_obj' as 'n' (write 'random(&mut place, n)?;' for any other range)";
+/// The refusal of `random(..)?` and of `random(&mut place, n)` as a condition or value.
+pub(in crate::v2::lower) const RANDOM_NEVER_FAILS: &str = "'random' never fails: the Random Number node draws or faults (a zero range) and never branches false, so it has no result to test and takes no '?' (write 'place = random(n);' or 'random(&mut place, n);')";
 
-/// The builtin `random(n)` call of a value written `random(n)` or `random(n)?`, with whether it
-/// carries the `?`.
+/// The builtin `random(n)` call of a value written `random(n)`.
 pub(super) struct RandomValue<'e> {
     call: &'e V2Expr,
-    tried: bool,
 }
 
 impl<'a> TreeLowerer<'a> {
-    /// `value` as the builtin draw `random(n)` / `random(n)?`: one argument that is not `&mut`,
-    /// with no user function or tree named `random` in scope.
+    /// Whether `callee` names the builtin `random`: no user function or tree of that name is in
+    /// scope.
+    pub(in crate::v2::lower) fn is_builtin_random(
+        &self,
+        callee: &V2Expr,
+        span: Span,
+    ) -> Result<bool> {
+        Ok(matches!(callee, V2Expr::Ident(_, n) if n == "random")
+            && self
+                .env
+                .lookup_fn(&self.owner_module, "random", self.in_object_scope)
+                .is_none()
+            && !self.user_callable_named(callee, span)?)
+    }
+
+    /// `value` as the builtin draw `random(n)`: one argument that is not `&mut`, with no user
+    /// function or tree named `random` in scope. `random(..)?` is refused
+    /// ([`RANDOM_NEVER_FAILS`]).
     pub(super) fn builtin_random_value<'e>(
         &self,
         value: &'e V2Expr,
     ) -> Result<Option<RandomValue<'e>>> {
-        let (call, tried) = match value {
-            V2Expr::Try { inner, .. } => (inner.as_ref(), true),
-            v => (v, false),
-        };
+        if let V2Expr::Try { span, inner } = value
+            && let V2Expr::Call { callee, .. } = inner.as_ref()
+            && self.is_builtin_random(callee, *span)?
+        {
+            return Err(Error::at(*span, RANDOM_NEVER_FAILS));
+        }
         let V2Expr::Call {
             span,
             callee,
             type_args,
             args,
-        } = call
+        } = value
         else {
             return Ok(None);
         };
-        if !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random")
-            || !type_args.is_empty()
+        if !type_args.is_empty()
             || !matches!(args.as_slice(), [a] if !matches!(a.value, V2Expr::MutRef { .. }))
-            || self
-                .env
-                .lookup_fn(&self.owner_module, "random", self.in_object_scope)
-                .is_some()
-            || self.user_callable_named(callee, *span)?
+            || !self.is_builtin_random(callee, *span)?
         {
             return Ok(None);
         }
-        Ok(Some(RandomValue { call, tried }))
+        Ok(Some(RandomValue { call: value }))
     }
 
-    /// Whether `random(&mut target, n)` stores the draw as `target = draw` would: `target` is a
-    /// direct `i16` local, parameter, temp or attribute word. The Random Number node writes a
-    /// motive unclamped and object data words 2, 3 and 11 by their own rules, so those cells, and
-    /// every other engine word, keep the statement form.
-    fn random_draws_into(&mut self, target: &V2Expr, draw: &RandomValue<'_>) -> bool {
-        let V2Expr::Call { args, .. } = draw.call else {
+    /// Whether `random(&mut target, n)` behaves exactly as `target = draw` (a draw into a fresh
+    /// local, then the assignment) would: `target` is an `i16` local or `temp[0..=7]`. The Random
+    /// Number node probes its destination before it draws, while the assignment stores after the
+    /// draw, so a destination that can fault (a parameter past the frame's count, an attribute
+    /// past the object's) would fault there without advancing the random stream. Locals and the
+    /// eight temps always resolve, and every other cell keeps the value's own lowering (a motive's
+    /// clamp, data words 2, 3 and 11, among them).
+    fn random_draws_into(&mut self, target: &V2Expr) -> bool {
+        let Ok(LValue::Direct { air, ty }) = self.resolve_borrowed_lvalue(target) else {
             return false;
         };
-        let Ok(lval) = self.resolve_borrowed_lvalue(target) else {
-            return false;
-        };
-        let LValue::Direct { air, ty } = &lval else {
-            return false;
-        };
-        let word = |prefix: &str| {
-            air.strip_prefix(prefix)
-                .and_then(|rest| rest.strip_suffix(']'))
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        };
+        let temp = air
+            .strip_prefix("temp[")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| n < 8);
         let local = !air.contains(['.', '[', ' ']);
-        matches!(ty, ValueType::I16)
-            && (local || word("temp[") || word("param[") || word("my.attr[") || word("stack.attr["))
-            && !(self.expr_may_move_cursor(&args[0].value)
-                && Self::stack_cell_store(&lval).is_some())
+        matches!(ty, ValueType::I16) && (local || temp)
     }
 
-    /// Lowers `random(&mut target, n)[?];` for the draw `target = random(n)[?]`.
+    /// Lowers `random(&mut target, n);` for the draw `target = random(n)`.
     fn lower_random_draw(&mut self, target: &V2Expr, draw: &RandomValue<'_>) -> Result<()> {
         let V2Expr::Call {
             span, callee, args, ..
@@ -96,41 +107,23 @@ impl<'a> TreeLowerer<'a> {
             type_args: Vec::new(),
             args: vec![dst, args[0].clone()],
         };
-        let stmt = if draw.tried {
-            V2Expr::Try {
-                span: *span,
-                inner: Box::new(call),
-            }
-        } else {
-            call
-        };
-        self.lower_expr_stmt(&stmt)
+        self.lower_expr_stmt(&call)
     }
 
-    /// `target op= random(n)[?];` after the assignment's own checks: `Ok(true)` when lowered as
-    /// the whole draw `random(&mut target, n)?;`, `Ok(false)` for the plain value (no `?`), which
-    /// keeps its draw into a fresh local. `random(n)?` anywhere else is an error.
+    /// `target op= random(n);` after the assignment's own checks: `Ok(true)` when lowered as the
+    /// statement `random(&mut target, n);` (a plain `=`, a plain range and a place the node
+    /// stores as the assignment would), `Ok(false)` for the value's own lowering.
     pub(super) fn lower_random_assign(
         &mut self,
-        span: Span,
         target: &V2Expr,
         op: V2AssignOp,
         draw: &RandomValue<'_>,
     ) -> Result<bool> {
-        if !draw.tried {
+        if op != V2AssignOp::Set || !self.plain_range(draw) || !self.random_draws_into(target) {
             return Ok(false);
         }
-        let why = if op != V2AssignOp::Set {
-            "'random(n)?' cannot be used with a compound assignment: it is a whole draw, 'place = random(n)?;' or 'let x = random(n)?;'"
-        } else if !self.plain_range(draw) {
-            RANGE_REFUSAL
-        } else if !self.random_draws_into(target, draw) {
-            "'place = random(n)?;' draws into the place itself, which must be a local, a parameter, a temp or an object attribute ('random(&mut place, n)?;' stores into other cells, by the Random Number node's own rules)"
-        } else {
-            self.lower_random_draw(target, draw)?;
-            return Ok(true);
-        };
-        Err(Error::at(span, why))
+        self.lower_random_draw(target, draw)?;
+        Ok(true)
     }
 
     fn plain_range(&self, draw: &RandomValue<'_>) -> bool {
@@ -138,8 +131,9 @@ impl<'a> TreeLowerer<'a> {
             if is_plain_random_range(&args[0].value, &|n| self.lookup_var(n).is_some()))
     }
 
-    /// `let name[: ty] = random(n)?;`: `let name: ty;` then the draw into it. `Ok(false)`
-    /// (nothing emitted) for the plain value `random(n)`, which keeps its fresh local.
+    /// `let name[: i16] = random(n);`: `let name: i16;` then the draw into it. `Ok(false)`
+    /// (nothing emitted) for the value's own lowering: another type, a range that is not plain,
+    /// or one that reads the `name` the binding shadows.
     pub(super) fn lower_random_let(
         &mut self,
         span: Span,
@@ -151,9 +145,6 @@ impl<'a> TreeLowerer<'a> {
         let V2Expr::Call { args, .. } = draw.call else {
             return Ok(false);
         };
-        if !draw.tried {
-            return Ok(false);
-        }
         let resolved = match ty {
             Some(t) => {
                 self.env
@@ -161,23 +152,11 @@ impl<'a> TreeLowerer<'a> {
             }
             None => ValueType::I16,
         };
-        let range = &args[0].value;
-        let refusal = if !matches!(resolved, ValueType::I16) {
-            Some(format!(
-                "'let {name}: {} = random(n)?;': the draw writes an i16",
-                self.env.display_value_type(&resolved)
-            ))
-        } else if !self.plain_range(draw) {
-            Some(RANGE_REFUSAL.to_owned())
-        } else if plain_random_range_reads(range, name) {
-            Some(format!(
-                "'let {name} = random(n)?;': 'n' reads the '{name}' this binding shadows (compute 'n' into a local first)"
-            ))
-        } else {
-            None
-        };
-        if let Some(why) = refusal {
-            return Err(Error::at(span, why));
+        if !matches!(resolved, ValueType::I16)
+            || !self.plain_range(draw)
+            || plain_random_range_reads(&args[0].value, name)
+        {
+            return Ok(false);
         }
         let air_name = self.local_air_name(name, slot, span)?;
         // As `let name: ty;` (the `LetUninit` arm) does.

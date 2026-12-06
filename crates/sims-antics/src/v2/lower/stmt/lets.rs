@@ -17,7 +17,7 @@ impl<'a> TreeLowerer<'a> {
         init: &V2Expr,
         slot: Option<u8>,
     ) -> Result<()> {
-        // `let x = random(n)?;` is `let x: i16;` and the whole draw straight into it.
+        // `let x = random(n);` is `let x: i16;` and the draw straight into it.
         if name != "_"
             && let Some(draw) = self.builtin_random_value(init)?
             && self.lower_random_let(span, name, ty, slot, &draw)?

@@ -392,8 +392,8 @@ pub struct TreeMemberDecl {
     pub ret: ReturnAbi,
     pub body: Vec<V2Stmt>,
     /// Header pins from `#[bhav(..)]` / `#[frame(..)]`, all optional: `args`, `locals`, `format`,
-    /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `keep_layout`,
-    /// `no_trailing_return` (see [`TreeFrame`]).
+    /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `loop_draws`,
+    /// `keep_layout`, `no_trailing_return` (see [`TreeFrame`]).
     pub frame: Option<TreeFrame>,
     /// The tree took a `#[stack_obj]` parameter, which the compiler's cursor desugar removed:
     /// it is entered with the object its caller's cursor holds.
@@ -424,10 +424,14 @@ pub struct TreeFrame {
     /// `#[bhav(node_order = [..])]`: entry `i` names the compiled node that becomes node `i`
     /// (`.air` `node_order: [..]`, [`crate::node_order`]).
     pub node_order: Option<Vec<u16>>,
-    /// `#[bhav(dead_false = error)]`: a statement whose instruction always branches true gets
-    /// `false: error` in place of `false: next`, as the original compiler writes it (`.air`
-    /// `dead_false: error`).
+    /// `#[bhav(dead_false = error)]`: a statement whose instruction always branches true (Random
+    /// Number among them) gets `false: error` in place of `false: next`, as the original
+    /// compiler writes it (`.air` `dead_false: error`).
     pub dead_false_error: bool,
+    /// `#[bhav(loop_draws = break)]`: a `loop` whose body starts with a Random Number
+    /// statement sends that draw's dead false branch to the loop's exit, as the original
+    /// compiler writes the `while random(..)` loop it stands for (`.air` `loop_draws: break`).
+    pub loop_draws_break: bool,
     /// `#[bhav(keep_layout)]`: the backend pass leaves the tree's nodes and frame words as
     /// lowered, as it does for a tree whose body ends in a `raw` block that keeps its layout
     /// (`.air` `keep_layout: true`).
@@ -1532,6 +1536,7 @@ pub(crate) const OBJECT_CONSTS: &[(&str, &str, &str)] = &[
     ("TILES", "&[Tile]", "tiles"),
     ("SEMI_GLOBAL", "&str", "semi_global"),
     ("VARIANTS", "&[Variant]", ""),
+    ("SOUNDS", "&[Sound]", ""),
 ];
 
 /// The catalog categories by `Category::` variant.
@@ -1574,13 +1579,13 @@ pub(crate) fn is_reserved_type_name(name: &str) -> bool {
     )
 }
 
-/// Whether `range` is a range `random(n)?` takes: a literal (or its negation), a constant or
+/// Whether `range` is a range `place = random(n);` draws straight into `place` with: a literal (or its negation), a constant or
 /// enum path, a local, a parameter, `temp[N]` / `param[N]` / `bcon[N]`, a word of `self` /
 /// `me` / `stack_obj`, or an attribute `me.attr[N]` / `stack_obj.attr[N]`, optionally
 /// `as i16`. `shadowed(name)` says a local binding hides `self`, `me` or `stack_obj`. Such a
 /// range is one operand word: no scratch, no cursor setup, never a global (a global 34 range
-/// would turn the draw onto itself), so `place = random(n)?;` is exactly the statement
-/// `random(&mut place, n)?;`.
+/// would turn the draw onto itself), so `place = random(n);` is exactly the statement
+/// `random(&mut place, n);`.
 pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> bool) -> bool {
     let object = |e: &V2Expr| {
         matches!(e, V2Expr::Ident(_, b)
@@ -1613,12 +1618,18 @@ pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> b
     }
 }
 
-/// Whether the plain range `range` ([`is_plain_random_range`]) reads the binding `name`.
+/// Whether the plain range `range` ([`is_plain_random_range`]) reads the binding `name`, as
+/// itself or as the base of a field or index (`me.attr[0]` reads `me`).
 pub(crate) fn plain_random_range_reads(range: &V2Expr, name: &str) -> bool {
     match range {
         V2Expr::Ident(_, n) => n == name,
         V2Expr::Unary { inner, .. } | V2Expr::Unsafe { inner, .. } => {
             plain_random_range_reads(inner, name)
+        }
+        // `me.attr[0]`, `temp[1]`: the base names a binding too.
+        V2Expr::Field { base, .. } => plain_random_range_reads(base, name),
+        V2Expr::Index { base, index, .. } => {
+            plain_random_range_reads(base, name) || plain_random_range_reads(index, name)
         }
         _ => false,
     }

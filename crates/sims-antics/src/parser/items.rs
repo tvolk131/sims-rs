@@ -261,6 +261,20 @@ impl Parser {
                         self.bump();
                         header.dead_false_error = true;
                     }
+                    "loop_draws" => {
+                        if header.loop_draws_break {
+                            return Err(Error::at(kspan, "duplicate header field 'loop_draws'"));
+                        }
+                        if !matches!(&self.peek().kind, TokenKind::Ident(v) if v == "break") {
+                            return Err(Error::at(
+                                self.peek().span,
+                                "expected 'break' after 'loop_draws:' (without it, a loop's \
+                                 leading draw sends its dead false branch to the next node)",
+                            ));
+                        }
+                        self.bump();
+                        header.loop_draws_break = true;
+                    }
                     "narrow_callees" => {
                         header.narrow_callees = self.parse_u16_list("narrow_callees entry")?;
                     }

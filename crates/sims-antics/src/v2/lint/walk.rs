@@ -600,6 +600,7 @@ impl FileLinter<'_> {
         self.written.clear();
         self.assigned = None;
         self.prefer_question_mark(s);
+        self.unconditional_trap(s);
         self.unused_label(s);
         self.unused_unsafe(s);
         self.pad4_outside_unsafe(s);

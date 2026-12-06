@@ -813,7 +813,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
     let pinned = r#"    #[bhav]
     fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         #[slot(0)] let n: i16;
-        random(&mut n, 4)?;
+        random(&mut n, 4);
         if !SetToNext::guid(0x7F40_0A21).step(&mut stack_obj) {
             return false;
         }
@@ -1494,7 +1494,7 @@ impl GlobalProbe {{
         let n: i16;
         raw {{ temp[2] := global[SLOT]; }}
         SetToNext::all().step(&mut stack_obj);
-        random(&mut n, Limits.draw)?;
+        random(&mut n, Limits.draw);
         temp[3] = n;
     }}
 

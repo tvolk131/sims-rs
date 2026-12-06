@@ -60,10 +60,10 @@ impl Model {
         text
     }
 
-    /// The final `text` with each statement draw `random(&mut place, n)?;` written
-    /// `place = random(n)?;` (`prefer_random_value`), then each `let x: i16;` (or run of
+    /// The final `text` with each statement draw `random(&mut place, n);` written
+    /// `place = random(n);` (`prefer_random_value`), then each `let x: i16;` (or run of
     /// `let`s declared together) just before assignments that include a draw folded into
-    /// `let x: i16 = random(n)?;` (`separate_let_init`), kept where the object
+    /// `let x: i16 = random(n);` (`separate_let_init`), kept where the object
     /// builds `recompiled`'s bytes. It runs last, after every pass that reads the statement
     /// form (the `std::rng` idioms and the temp passes).
     pub(super) fn random_values(&self, text: String, recompiled: &RecompiledFile) -> String {

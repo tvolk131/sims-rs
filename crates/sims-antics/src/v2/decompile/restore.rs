@@ -28,11 +28,12 @@ pub(super) struct Checked {
 
 impl Checked {
     /// How well tree `id` came out: proven identical (2), proven (1) or not (0), and its
-    /// raw statements (fewer is better).
-    fn standing(&self, id: u16) -> (u8, usize) {
+    /// raw statements (fewer is better). With `behavioral` (no bytes compared) every proof
+    /// ranks 2.
+    fn standing(&self, id: u16, behavioral: bool) -> (u8, usize) {
         let rank = if self.unproven.contains(&id) {
             0
-        } else if matches!(self.checks.get(&id), Some(TreeCheck::Identical)) {
+        } else if behavioral || matches!(self.checks.get(&id), Some(TreeCheck::Identical)) {
             2
         } else {
             1
@@ -127,7 +128,7 @@ pub(super) fn restore_idioms_for(
         .trees
         .iter()
         .filter(|t| t.omitted.is_none())
-        .map(|t| (t.id, base.standing(t.id)))
+        .map(|t| (t.id, base.standing(t.id, model.behavioral)))
         .collect();
     // The last build every try of its round was kept from, and what the plan wrote then.
     let mut last: Option<(_, Checked)> = None;
@@ -194,20 +195,22 @@ pub(super) fn restore_idioms_for(
                     checks,
                     unproven,
                 };
-                let others_hold = standing
-                    .iter()
-                    .all(|(id, &old)| tried.contains(id) || no_worse(round.standing(*id), old));
+                let others_hold = standing.iter().all(|(id, &old)| {
+                    tried.contains(id) || no_worse(round.standing(*id, model.behavioral), old)
+                });
                 let worse: Vec<u16> = if others_hold {
                     tried
                         .iter()
                         .copied()
-                        .filter(|&id| !no_worse(round.standing(id), standing[&id]))
+                        .filter(|&id| {
+                            !no_worse(round.standing(id, model.behavioral), standing[&id])
+                        })
                         .collect()
                 } else {
                     tried.clone()
                 };
                 for &id in tried.iter().filter(|id| !worse.contains(id)) {
-                    standing.insert(id, round.standing(id));
+                    standing.insert(id, round.standing(id, model.behavioral));
                 }
                 if worse.is_empty() {
                     tries.clear();
@@ -266,12 +269,12 @@ pub(super) fn restore_idioms_for(
             checks,
             unproven,
         };
-        if model
-            .trees
-            .iter()
-            .filter(|t| t.omitted.is_none())
-            .all(|t| no_worse(round.standing(t.id), base.standing(t.id)))
-        {
+        if model.trees.iter().filter(|t| t.omitted.is_none()).all(|t| {
+            no_worse(
+                round.standing(t.id, model.behavioral),
+                base.standing(t.id, model.behavioral),
+            )
+        }) {
             return round;
         }
     }
@@ -320,7 +323,7 @@ pub(super) fn pads_for_identity(
             .trees
             .iter()
             .filter(|t| t.omitted.is_none())
-            .all(|t| no_worse(round.standing(t.id), base.standing(t.id)))
+            .all(|t| no_worse(round.standing(t.id, false), base.standing(t.id, false)))
     };
     plan.keep_pads.extend(&tried);
     let Some(round) = build(plan, cache).filter(|r| holds(r)) else {
@@ -330,7 +333,7 @@ pub(super) fn pads_for_identity(
     let kept: BTreeSet<u16> = tried
         .iter()
         .copied()
-        .filter(|&id| round.standing(id).0 == 2)
+        .filter(|&id| round.standing(id, false).0 == 2)
         .collect();
     if kept == tried {
         return round;
@@ -339,10 +342,98 @@ pub(super) fn pads_for_identity(
     if kept.is_empty() {
         return base;
     }
-    match build(plan, cache).filter(|r| holds(r) && kept.iter().all(|&id| r.standing(id).0 == 2)) {
+    match build(plan, cache)
+        .filter(|r| holds(r) && kept.iter().all(|&id| r.standing(id, false).0 == 2))
+    {
         Some(round) => round,
         None => {
             plan.keep_pads = base_pads;
+            base
+        }
+    }
+}
+
+/// Strict mode, once the idioms are given back: each `Equivalent` tree whose only byte
+/// difference [`Plan::pin_dead_false`] finds to be the error branch of nodes that never
+/// branch false (a Random Number draw, which takes no `?`) takes `dead_false = error`, when
+/// that makes it `Identical`. Run here rather than in the ladder: a tree pinned while a step
+/// has it lowered would keep the lowered text, since giving its idioms back would cost the
+/// pin's identity.
+///
+/// One build pins every such tree. A tree that comes out identical keeps its pin. When only
+/// some do (or another tree is worse than at `base`), one more build checks those alone. If
+/// any tree is worse than at `base` in that build, `base` stands.
+pub(super) fn dead_false_for_identity(
+    model: &Model,
+    plan: &mut Plan,
+    cache: &mut TreeCheckCache,
+    base: Checked,
+) -> Checked {
+    if model.behavioral {
+        return base;
+    }
+    let base_pins = plan.pins.clone();
+    let tried: BTreeSet<u16> = base
+        .checks
+        .iter()
+        .filter(|(_, c)| matches!(c, TreeCheck::Equivalent))
+        .map(|(&id, _)| id)
+        .filter(|&id| plan.pin_dead_false(model, id, &base.generated, &base.recompiled))
+        .collect();
+    if tried.is_empty() {
+        return base;
+    }
+    let build = |plan: &Plan, cache: &mut TreeCheckCache| {
+        let generated = model.generate(plan);
+        let recompiled = model.compile(&generated.text).ok()?;
+        let (checks, unproven) = model.check_all(&recompiled, cache);
+        Some(Checked {
+            generated,
+            recompiled,
+            checks,
+            unproven,
+        })
+    };
+    let holds = |round: &Checked| {
+        model
+            .trees
+            .iter()
+            .filter(|t| t.omitted.is_none())
+            .all(|t| no_worse(round.standing(t.id, false), base.standing(t.id, false)))
+    };
+    let Some(round) = build(plan, cache) else {
+        plan.pins = base_pins;
+        return base;
+    };
+    let kept: BTreeSet<u16> = tried
+        .iter()
+        .copied()
+        .filter(|&id| round.standing(id, false).0 == 2)
+        .collect();
+    if kept == tried && holds(&round) {
+        return round;
+    }
+    // A pin that did not make its tree identical goes back to what `base` had, and the
+    // rest are built again.
+    for id in tried.difference(&kept) {
+        match base_pins.get(id) {
+            Some(v) => {
+                plan.pins.insert(*id, v.clone());
+            }
+            None => {
+                plan.pins.remove(id);
+            }
+        }
+    }
+    if kept.is_empty() {
+        return base;
+    }
+    match build(plan, cache)
+        .filter(|r| holds(r) && kept.iter().all(|&id| r.standing(id, false).0 == 2))
+    {
+        Some(round) => round,
+        None => {
+            plan.pins = base_pins;
             base
         }
     }

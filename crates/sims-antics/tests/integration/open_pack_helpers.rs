@@ -1,6 +1,7 @@
 //! Helpers shared by the integration test modules that load compiled objects into the VM
 //! (`open_pack_behavioral`, `open_pack_household_sim`, `v2_compiler`).
 
+use sims_antics::{CompiledPack, compile_pack_dir};
 use sims_content::Catalog;
 use sims_formats::behavior::{Behavior, InteractionTable};
 use sims_formats::execution::{ObjectFunctions, Slots, constants};
@@ -9,6 +10,7 @@ use sims_formats::lot::Array as LotArray;
 use sims_formats::strings::StringTable;
 use sims_vm::{DEFINITION_WORDS, Library};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// The repository's `open-pack/` directory.
 pub fn open_pack_dir() -> PathBuf {
@@ -16,6 +18,13 @@ pub fn open_pack_dir() -> PathBuf {
         .join("..")
         .join("..")
         .join("open-pack")
+}
+
+/// `open-pack/` compiled once per test binary ([`compile_pack_dir`]), for the tests that only
+/// read it: each compile builds every object, so the tests share one.
+pub fn compiled_open_pack() -> &'static CompiledPack {
+    static PACK: OnceLock<CompiledPack> = OnceLock::new();
+    PACK.get_or_init(|| compile_pack_dir(&open_pack_dir()).expect("compile open-pack"))
 }
 
 /// A VM [`Library`] of the BHAV, BCON, OBJf, OBJD, STR#, CTSS, FWAV, TTAB and SLOT chunks in

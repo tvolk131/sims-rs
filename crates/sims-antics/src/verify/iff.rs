@@ -45,6 +45,7 @@ mod temp_effects;
 
 use arity_tables::{argless, arities, bcons, has_bhav};
 pub use arity_tables::{library_argless_from_iff, library_arities_from_iff};
+pub(crate) use callees::never_false_trees;
 pub use callees::{Reach, check_tree_with_callees, same_tree_bytes, tree_reach};
 use callees::{
     common_dead_args, dead_args, dependency_options, last_result_overwriters, lift_all,

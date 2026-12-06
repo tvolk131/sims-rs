@@ -293,6 +293,9 @@ impl FileLinter<'_> {
         if f.return_type == Some(V2Type::Bool) && !f.is_pub {
             self.always_returns_const(&f.name, f.span, &f.body, None);
         }
+        if f.return_type == Some(V2Type::Bool) {
+            self.short_same_exit_guard(&f.body);
+        }
         self.leave_context();
     }
 
@@ -459,6 +462,7 @@ impl FileLinter<'_> {
                         self.needless_return(&t.body, t.frame.as_ref());
                     } else if matches!(t.ret, ReturnAbi::Bool) {
                         self.always_returns_const(&t.ident, t.span, &t.body, t.frame.as_ref());
+                        self.short_same_exit_guard(&t.body);
                     }
                     self.leave_context();
                     self.layout_pin = None;

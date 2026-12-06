@@ -43,7 +43,7 @@ impl Object for SynthRandomWidget {
 impl SynthRandomWidget {
     #[bhav(id = 4097, label = "roll and store", args = 0, locals = 0)]
     fn roll_and_store(&mut self) -> bool {
-        random(&mut temp[0], 5)?;
+        random(&mut temp[0], 5);
         self.attr_0 = temp[0];
         temp[1] = self.attr_0 + 2;
         temp[1] *= 3;

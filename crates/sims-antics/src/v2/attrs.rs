@@ -610,6 +610,16 @@ impl ItemAttrs {
                 }
                 std::mem::replace(&mut frame.dead_false_error, true)
             }
+            "loop_draws" => {
+                if !matches!(&arg.value, AttrValue::Ident(v) if v == "break") {
+                    return Err(Error::at(
+                        arg.span,
+                        "'loop_draws' takes 'break' (loop_draws = break); without it, a loop's \
+                         leading draw sends its dead false branch to the next node",
+                    ));
+                }
+                std::mem::replace(&mut frame.loop_draws_break, true)
+            }
             other => {
                 let more = if attr == "bhav" {
                     "id, label, context, ret_temp, "
@@ -619,7 +629,7 @@ impl ItemAttrs {
                 return Err(Error::at(
                     arg.span,
                     format!(
-                        "unknown '#[{attr}(..)]' field '{other}' (expected {more}args, locals, format, revision, kind, node_order, dead_false, empty, share_tails, keep_layout, no_trailing_return, or packed)"
+                        "unknown '#[{attr}(..)]' field '{other}' (expected {more}args, locals, format, revision, kind, node_order, dead_false, loop_draws, empty, share_tails, keep_layout, no_trailing_return, or packed)"
                     ),
                 ));
             }

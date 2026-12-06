@@ -282,6 +282,11 @@ pub(super) struct Model {
     /// Per-private-tree conservative `(may_read, may_write)` temp effects from the original
     /// IFF (behavioral only).
     pub(super) callee_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// The original's private trees that never return `false` ([`never_false_trees`];
+    /// behavioral only).
+    pub(super) never_false_callees: BTreeSet<u16>,
+    /// Private TTAB action trees nothing else runs (behavioral only).
+    pub(super) void_actions: BTreeSet<u16>,
     /// Conservative `(may_read, may_write)` temp effects for trusted global and semi-global
     /// library trees (behavioral only).
     pub(super) library_temp_effects: BTreeMap<u16, (u8, u8)>,
@@ -822,7 +827,7 @@ impl Model {
         } else {
             BTreeMap::new()
         };
-        let (live_out_temps, callee_temp_effects, main_trees) = if behavioral {
+        let (live_out_temps, callee_temp_effects, main_trees, never_false_callees) = if behavioral {
             let orig_trees: BTreeMap<u16, BhavChunk> =
                 trees.iter().map(|t| (t.id, t.original.clone())).collect();
             (
@@ -836,9 +841,10 @@ impl Model {
                 ),
                 compute_callee_temp_effects(&orig_trees, &lift_arities, &library_temp_effects),
                 main_callback_trees(iff),
+                never_false_trees(&orig_trees),
             )
         } else {
-            (BTreeMap::new(), BTreeMap::new(), None)
+            (BTreeMap::new(), BTreeMap::new(), None, BTreeSet::new())
         };
         // Behavioral mode only: strict mode's inherit trial (`try_drop_callee_inherit`)
         // proves some callers only once their calls into a callee of the other context go
@@ -850,10 +856,30 @@ impl Model {
                 (primary_init, primary_main),
                 &variants,
                 &options.library_private_callers,
+                true,
             )
         {
             contexts_from_callers(&mut trees, &entries);
         }
+        // Behavioral mode only: the TTAB actions nothing else runs (no guard, callback,
+        // name table, library tree or lifecycle slot names them), which an uncalled void
+        // `fn` may stand for ([`Model::behavioral_void_fns`]).
+        let void_actions: BTreeSet<u16> = if behavioral
+            && let Some(others) = entry_tree_refs(
+                iff,
+                &trees,
+                (primary_init, primary_main),
+                &variants,
+                &options.library_private_callers,
+                false,
+            ) {
+            ttab_actions(iff)
+                .into_iter()
+                .filter(|id| PRIVATE_TREES.contains(id) && !others.contains(id))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let strings = strings_models(iff, &trees);
         Ok(Self {
             name: objd_chunk.label.trim().to_owned(),
@@ -893,6 +919,8 @@ impl Model {
             behavioral,
             live_out_temps,
             callee_temp_effects,
+            never_false_callees,
+            void_actions,
             library_temp_effects,
             library_contexts: if behavioral {
                 options.library_contexts.clone()
@@ -991,13 +1019,15 @@ fn contexts_from_callers(trees: &mut [TreeModel], entries: &BTreeSet<u16>) {
 /// guards, `OBJf` conditions and actions, every definition callback, the init and main trees
 /// (variants' too), trees a `STR#` table names, and private trees an audited library tree
 /// calls, from what this file and the library audit show, however complete the audit is:
-/// `None` when a `TTAB`, `OBJf`, `STR#` or the callback slots do not parse.
+/// `None` when a `TTAB`, `OBJf`, `STR#` or the callback slots do not parse. Without
+/// `ttab_actions`, a TTAB's actions are left out (its guards are not).
 fn entry_tree_refs(
     iff: &Iff,
     trees: &[TreeModel],
     (init, main): (u16, u16),
     variants: &[VariantModel],
     library: &LibraryPrivateCallers,
+    ttab_actions: bool,
 ) -> Option<BTreeSet<u16>> {
     let mut out: BTreeSet<u16> = BTreeSet::from([init, main]);
     for v in variants {
@@ -1006,7 +1036,10 @@ fn entry_tree_refs(
     for c in iff.all(b"TTAB") {
         let table = InteractionTable::parse(iff.data(c)).ok()?;
         for it in &table.interactions {
-            out.extend([it.action, it.test]);
+            out.insert(it.test);
+            if ttab_actions {
+                out.insert(it.action);
+            }
         }
     }
     for c in iff.all(b"OBJf") {
@@ -1040,4 +1073,16 @@ fn entry_tree_refs(
     );
     out.remove(&0);
     Some(out)
+}
+
+/// Every TTAB's action trees (empty when one does not parse).
+fn ttab_actions(iff: &Iff) -> BTreeSet<u16> {
+    let mut out = BTreeSet::new();
+    for c in iff.all(b"TTAB") {
+        let Ok(table) = InteractionTable::parse(iff.data(c)) else {
+            return BTreeSet::new();
+        };
+        out.extend(table.interactions.iter().map(|it| it.action));
+    }
+    out
 }

@@ -47,14 +47,74 @@ impl FileLinter<'_> {
         if self.const_used(&c.name, false) {
             return;
         }
-        self.emit(
+        let fix = self.const_line_removal(c.span);
+        self.emit_with_fix(
             UNUSED_DECL,
             c.span,
             format!("constant `{}` is never used", c.name),
             Some("remove it".to_owned()),
             None,
             None,
+            fix,
         );
+    }
+
+    /// The fix deleting the plain `const NAME = value;` declared at `at`: a line of its own,
+    /// with no attribute, doc or comment (a trailing one too) on the line above it. A constant
+    /// like that is a number only (no BCON entry, no resource), so nothing in the built file
+    /// changes. A blank line it leaves doubled, or right inside a `{`, goes too.
+    fn const_line_removal(&self, at: Span) -> Option<LintFix> {
+        let start = self.offset(at)?;
+        let line_start = self.source[..start].rfind('\n').map_or(0, |n| n + 1);
+        let line_end = self.source[start..]
+            .find('\n')
+            .map_or(self.source.len(), |n| start + n);
+        let decl = self.source[start..line_end].trim_end();
+        if !self.source[line_start..start].trim().is_empty()
+            || !decl.starts_with("const ")
+            || !decl.ends_with(';')
+            || decl.matches(';').count() != 1
+            || decl.contains("//")
+            || decl.contains("/*")
+            || decl.contains('"')
+        {
+            return None;
+        }
+        // The line right above, and the last one above with text (an attribute applies
+        // across blank lines).
+        let before = self.source[..line_start]
+            .strip_suffix('\n')
+            .unwrap_or("")
+            .trim_end_matches('\r');
+        let prev_line = before.rsplit('\n').next().unwrap_or("").trim();
+        let prev_text = before.trim_end().rsplit('\n').next().unwrap_or("").trim();
+        // A comment anywhere on the line above (a trailing `// ..` too) may be about this one.
+        if prev_text.starts_with("#[") || prev_line.contains("//") || prev_line.contains("*/") {
+            return None;
+        }
+        let mut end = (line_end + 1).min(self.source.len());
+        let next_line = self.source[end..].split('\n').next().unwrap_or("x");
+        let prev_open = line_start == 0 || prev_line.is_empty() || prev_line.ends_with('{');
+        let mut start = line_start;
+        if prev_open && next_line.trim().is_empty() && end < self.source.len() {
+            end = (end + next_line.len() + 1).min(self.source.len());
+        } else if prev_line.is_empty() && line_start > 0 && next_line.trim_start().starts_with('}')
+        {
+            // A blank line right above the block's `}` goes too.
+            start = before.rfind('\n').map_or(0, |n| n + 1);
+            if !self.source[start..line_start].trim().is_empty() {
+                start = line_start;
+            }
+        }
+        Some(LintFix {
+            edits: vec![TextEdit {
+                start,
+                end,
+                replacement: String::new(),
+            }],
+            imports: Vec::new(),
+            applicability: Applicability::MachineApplicable,
+        })
     }
 
     /// Whether the constant `name` may be used: a `_` name, a name written anywhere in the

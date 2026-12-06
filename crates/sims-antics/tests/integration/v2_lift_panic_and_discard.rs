@@ -109,14 +109,20 @@ impl FableDiscardCalls {
     }
 }
 "#;
-    for lifted in lift_both(source) {
+    for (behavioral, lifted) in [false, true].into_iter().zip(lift_both(source)) {
         has(&lifted, &["let _ = self.make_food();"]);
         lacks(
             &lifted,
             &["if self.make_food() {}", "if !self.make_food() {}"],
         );
-        // A comparison is no call: it keeps its `if`.
-        has(&lifted, &["if temp[0] == 1 {}"]);
+        if behavioral {
+            // `needless_if`: a pure test with nothing under it goes (behavioral mode compares
+            // no bytes, so an identical tree takes it too).
+            lacks(&lifted, &["if temp[0] == 1 {}"]);
+        } else {
+            // A comparison is no call: it keeps its `if`.
+            has(&lifted, &["if temp[0] == 1 {}"]);
+        }
         same_bytes_as_older_spelling(&lifted);
     }
 }

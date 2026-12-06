@@ -296,6 +296,13 @@ impl Translator<'_> {
     /// A primitive usable as a condition.
     pub(super) fn prim_cond(&self, p: &PrimitiveCall) -> Option<String> {
         match p {
+            // Random Number never branches false: it is no test (see [`Self::stmt`]).
+            PrimitiveCall::Random { .. } => None,
+            PrimitiveCall::Padded { call, .. }
+                if matches!(call.as_ref(), PrimitiveCall::Random { .. }) =>
+            {
+                None
+            }
             PrimitiveCall::TestObjectType { guid, object } => {
                 if !self.type_test_object(object) {
                     return None;

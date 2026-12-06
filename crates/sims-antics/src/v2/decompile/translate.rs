@@ -15,6 +15,9 @@ pub(super) struct Translator<'a> {
     /// Pending raw lines, merged into one `raw { ... }` block.
     pub(super) raw: Vec<String>,
     pub(super) raw_count: usize,
+    /// A `while random(..)` loop was written `loop { random(..); .. }`: the tree takes
+    /// `loop_draws = break`.
+    pub(super) loop_draws: bool,
     pub(super) ranges: &'a mut Vec<StmtRange>,
     pub(super) loop_depth: usize,
     /// Inside an `animate(...) |event| { ... }` handler, where `param[0]` is `event`.
@@ -336,6 +339,9 @@ impl Translator<'_> {
                 if self.try_dialog(id, cond, then_body, else_body, out) {
                     return;
                 }
+                if self.random_test(id, s, cond, then_body, else_body, out) {
+                    return;
+                }
                 if self.match_chain(id, s, out) {
                     return;
                 }
@@ -397,6 +403,27 @@ impl Translator<'_> {
                 self.if_rest(id, start, then_body, else_body, out);
                 self.merge_arms(id, start, out);
             }
+            // `while random(..) { B }`: Random Number never branches false, so the loop is
+            // `loop { random(..); B }` (and `while !random(..)` never runs its body).
+            Stmt::While {
+                cond, body, label, ..
+            } if let Some((negated, call)) = self.random_head(cond) => {
+                if negated {
+                    self.flush_raw(out);
+                    let start = out.lines.len();
+                    out.line(format!("{call};"));
+                    self.record(id, start, out);
+                    skip_children(self);
+                    return;
+                }
+                let head = format!("{call};");
+                match label {
+                    Some(l) => self.labelled(id, s, l, out, |me, out| {
+                        me.write_loop(id, body, Some(l), Some(&head), out);
+                    }),
+                    None => self.write_loop(id, body, None, Some(&head), out),
+                }
+            }
             Stmt::While {
                 cond, body, label, ..
             } => match label {
@@ -407,9 +434,9 @@ impl Translator<'_> {
             },
             Stmt::Loop { body, label, .. } => match label {
                 Some(l) => self.labelled(id, s, l, out, |me, out| {
-                    me.write_loop(id, body, Some(l), out);
+                    me.write_loop(id, body, Some(l), None, out);
                 }),
-                None => self.write_loop(id, body, None, out),
+                None => self.write_loop(id, body, None, None, out),
             },
             Stmt::Block { body, label, .. } => self.labelled(id, s, label, out, |me, out| {
                 let start = out.lines.len();
@@ -431,6 +458,56 @@ impl Translator<'_> {
                 None => self.emit_raw(id, s),
             },
         }
+    }
+
+    /// `if [!]random(..) { A } else { B }`, statement `id`: Random Number never takes its false
+    /// branch (it draws or faults, `crates/sims-vm/src/primitives/random.rs`), so the test is
+    /// the draw as a statement, `random(&mut place, n);`, and the branch it takes, `A` (`B`
+    /// when negated). The other branch is dead code and goes: its error exit or return is what
+    /// the original compiler wrote there (`?` on a draw is refused), and a strict lift, which
+    /// compares those bytes, proves the tree with `dead_false = error` or keeps it raw.
+    fn random_test(
+        &mut self,
+        id: usize,
+        s: &Stmt,
+        cond: &Condition,
+        then_body: &[Stmt],
+        else_body: &[Stmt],
+        out: &mut Out,
+    ) -> bool {
+        let Some((negated, call)) = self.random_head(cond) else {
+            return false;
+        };
+        self.flush_raw(out);
+        let start = out.lines.len();
+        out.line(format!("{call};"));
+        self.record(id, start, out);
+        let end = id + count_stmts(std::slice::from_ref(s));
+        if negated {
+            self.next_id = id + 1 + count_stmts(then_body);
+            self.block(else_body, out);
+        } else {
+            self.next_id = id + 1;
+            self.block(then_body, out);
+        }
+        self.next_id = end;
+        true
+    }
+
+    /// `cond` as a draw `random(&mut place, n)` (`Random Number`), and whether it is negated.
+    fn random_head(&self, cond: &Condition) -> Option<(bool, String)> {
+        let (negated, prim) = match cond {
+            Condition::Primitive { prim, .. } => (false, prim),
+            Condition::Not(inner) => match inner.as_ref() {
+                Condition::Primitive { prim, .. } => (true, prim),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if !matches!(unpadded(prim), PrimitiveCall::Random { .. }) {
+            return None;
+        }
+        Some((negated, self.builtin(prim)?))
     }
 
     /// `while` statement `id` (or an animation's handler loop), `'label:` when it has one.
@@ -504,8 +581,16 @@ impl Translator<'_> {
         self.record(id, start, out);
     }
 
-    /// `loop` statement `id`, `'label:` when it has one.
-    fn write_loop(&mut self, id: usize, body: &[Stmt], label: Option<&str>, out: &mut Out) {
+    /// `loop` statement `id`, `'label:` when it has one; `head` is a first statement of its
+    /// own the body runs after (a `while random(..)` loop's draw).
+    fn write_loop(
+        &mut self,
+        id: usize,
+        body: &[Stmt],
+        label: Option<&str>,
+        head: Option<&str>,
+        out: &mut Out,
+    ) {
         self.flush_raw(out);
         // A primitive whose true branch is itself: the original's own loop (a
         // breakpoint trap, for one), which runs until the VM errors the object out.
@@ -517,6 +602,7 @@ impl Translator<'_> {
             _ => false,
         };
         let allow = match body {
+            _ if head.is_some() => None,
             [
                 Stmt::Primitive {
                     prim,
@@ -552,6 +638,11 @@ impl Translator<'_> {
             None => "loop {".to_owned(),
         });
         out.indent += 1;
+        if let Some(head) = head {
+            // The draw's dead false branch left the original's loop: the tree's header says so.
+            self.loop_draws = true;
+            out.line(head);
+        }
         self.loop_depth += 1;
         self.block(body, out);
         self.loop_depth -= 1;

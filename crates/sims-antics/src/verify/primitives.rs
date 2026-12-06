@@ -38,6 +38,15 @@ pub(crate) fn is_always_true_instruction(ins: &Instruction) -> bool {
     }
 }
 
+/// Whether `ins` never takes its false branch: [`is_always_true_instruction`], or Random
+/// Number (opcode 8), which draws or faults and never branches false (`random.rs` returns
+/// `Ok(true)` on every path that does not trap). Random stays out of
+/// [`is_always_true_instruction`] because the checkers model its draw on their own; this is
+/// the predicate the compiler's `dead_false = error` and the lift's pins use.
+pub(crate) fn never_branches_false(ins: &Instruction) -> bool {
+    ins.opcode == 8 || is_always_true_instruction(ins)
+}
+
 /// Conservative trap predicate for primitives inside [`prove_interaction_lock_safety`]:
 /// Returns the attribute array length `sims-vm` allocates for an `OBJD` chunk:
 /// word 58 read as signed `i16`, clamped to at least 8 (`sims-vm/src/factory.rs:314`).

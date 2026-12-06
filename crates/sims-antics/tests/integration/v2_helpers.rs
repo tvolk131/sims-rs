@@ -387,11 +387,13 @@ pub fn lifts_to_in_each_mode(src: &str, strict: &[&str], behavioral_want: &[&str
         let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
         assert!(report.compiled);
         let lifted = &report.source;
+        // A behavioral lift holds Identical and Equivalent as one proven standing.
         assert!(
             report
                 .trees
                 .iter()
-                .all(|t| matches!(t.check, TreeCheck::Identical)),
+                .all(|t| matches!(t.check, TreeCheck::Identical)
+                    || (behavioral && matches!(t.check, TreeCheck::Equivalent))),
             "{:?}\n{lifted}",
             report.trees
         );

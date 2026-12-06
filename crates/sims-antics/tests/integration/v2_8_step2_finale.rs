@@ -129,7 +129,8 @@ impl V28FinaleSimTemps {
 "#;
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
-        assert!(caller.contains("helper(sim, temps)?;"), "{caller}");
+        // A behavioral lift drops the `?` of a helper that never returns `false`.
+        assert!(caller.contains("helper(sim, temps)"), "{caller}");
     }
 }
 

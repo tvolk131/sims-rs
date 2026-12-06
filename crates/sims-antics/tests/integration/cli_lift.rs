@@ -3,11 +3,10 @@
 //! Uses only clean-room `open-pack/` and synthetic in-memory `.iff` / `.far`
 //! fixtures (zero commercial assets; runs in CI without `SIMS_INSTALL`).
 
+use crate::open_pack_helpers::compiled_open_pack;
 use sims_antics::encode::{encode_bhav, encode_objd};
 use sims_antics::ir::{BhavChunk, ObjdChunk};
-use sims_antics::{
-    EquivOptions, EquivResult, check_bhav_equivalent, compile_antics, compile_pack_dir, package_far,
-};
+use sims_antics::{EquivOptions, EquivResult, check_bhav_equivalent, compile_antics, package_far};
 use sims_formats::behavior::Instruction;
 use sims_formats::iff::{ChunkData, write as write_iff};
 use std::collections::BTreeSet;
@@ -49,15 +48,6 @@ impl Drop for CleanupDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn open_pack_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates dir")
-        .parent()
-        .expect("workspace root")
-        .join("open-pack")
 }
 
 fn cli_bin() -> &'static str {

@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn open_pack_compiles_from_disk_and_all_chunks_and_sprites_validate_without_clipping() {
-    let pack = compile_pack_dir(&open_pack_dir()).expect("open-pack compile failed");
+    let pack = compiled_open_pack();
     assert_eq!(pack.name, "Open Starter Pack");
     assert_eq!(pack.archive_name, "open-pack.far");
     assert_eq!(pack.objects.len(), 20);

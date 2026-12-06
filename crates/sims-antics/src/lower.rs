@@ -11,7 +11,7 @@ use crate::node_order::{
     Edge, WideNode, apply_node_order, check_dead_nodes, check_node_order, insert_dead_nodes,
     narrow, share_tails,
 };
-use crate::verify::{apply_operand_pad, is_always_true_instruction};
+use crate::verify::{apply_operand_pad, never_branches_false};
 use sims_formats::behavior::Instruction;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -325,4 +325,6 @@ struct TreeBuilder<'a> {
     wide: bool,
     /// `dead_false: error` ([`crate::ast::TreeHeader::dead_false_error`]).
     dead_false_error: bool,
+    /// `loop_draws: break` ([`crate::ast::TreeHeader::loop_draws_break`]).
+    loop_draws_break: bool,
 }

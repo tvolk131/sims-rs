@@ -265,7 +265,7 @@ mod lint {
     #[test]
     fn a_mapped_local_token_reads_its_slot() {
         let body = "        let first = random(5);\n        self.m = first;\n        let shown = random(7);";
-        for token in ["$Local:2", "$L\u{a1}cal:2", "$TimeL\u{a1}cal:2"] {
+        for token in ["$Local:1", "$L\u{a1}cal:1", "$TimeL\u{a1}cal:1"] {
             let source = dialog_tree(&format!("you got {token}"), body);
             assert!(of(&source, "unused_decl").is_empty(), "{token}");
             assert!(

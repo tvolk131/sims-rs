@@ -430,11 +430,10 @@ impl FileLinter<'_> {
     }
 
     /// `prefer_std_rng`, offered to behavioral lifts only: a draw into a plain local whose
-    /// value only the next statement's `if` test reads (`random(&mut r, 3)?; if r == 0 {`) is
+    /// value only the next statement's `if` test reads (`random(&mut r, 3); if r == 0 {`) is
     /// `if one_in(3) {` (`coin_flip()` for a range of 2, `chance_percent(p)` for `r < p` on a
     /// range of 100; `!(..)`, `r != 0` and `r >= p` as the negations). The helper draws into a
-    /// local of its own and the `?` goes (a draw never fails: it returns true or faults), so
-    /// the rewrite builds other bytes. The local is declared once (`let r: i16;`), and nothing
+    /// local of its own, so the rewrite builds other bytes. The local is declared once (`let r: i16;`), and nothing
     /// else in the body reads it (every other place that names it writes it), so the drawn
     /// value is dead after the test on every path. A local named nowhere else loses its `let`
     /// too, but a `#[slot(N)]` one keeps its frame word and is rewritten only where the body
@@ -459,16 +458,12 @@ impl FileLinter<'_> {
         else {
             return;
         };
-        let call = match expr {
-            V2Expr::Try { inner, .. } => inner.as_ref(),
-            e => e,
-        };
         let V2Expr::Call {
             callee,
             type_args,
             args,
             ..
-        } = call
+        } = expr
         else {
             return;
         };
@@ -580,7 +575,7 @@ impl FileLinter<'_> {
         };
         let draw_stmt = draw_line.trim();
         let call_text = format!("random(&mut {cell_text}, {range})");
-        if draw_stmt != format!("{call_text}?;") && draw_stmt != format!("{call_text};") {
+        if draw_stmt != format!("{call_text};") {
             return;
         }
         let indent = if_line.len() - if_line.trim_start().len();

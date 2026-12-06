@@ -307,6 +307,7 @@ fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
             rebuilt,
             &rec0.ctx,
             None,
+            None,
             0xFF,
             false,
         );

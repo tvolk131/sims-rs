@@ -63,14 +63,23 @@ fn preserves_omissions(cand_trees: &[TreeModel], best_trees: &[TreeModel]) -> bo
 
 /// Whether finalized `cand` preserves every non-omitted tree's omission and verification
 /// standing relative to finalized `best` (after `type_engine_fields`, `flip_negations`, and
-/// `propagate_unproven_callees`).
-pub(super) fn preserves_report_standing(cand: &[DecompiledTree], best: &[DecompiledTree]) -> bool {
+/// `propagate_unproven_callees`); in behavioral mode `Identical` and `Equivalent` are one
+/// proven standing ([`super::idioms::same_standing`]).
+pub(super) fn preserves_report_standing(
+    cand: &[DecompiledTree],
+    best: &[DecompiledTree],
+    behavioral: bool,
+) -> bool {
+    let rank = |c: &TreeCheck| match c {
+        TreeCheck::Identical if behavioral => verdict_rank(&TreeCheck::Equivalent),
+        other => verdict_rank(other),
+    };
     for (ct, bt) in cand.iter().zip(best) {
         if !matches!(bt.check, TreeCheck::Omitted(_)) {
             if matches!(ct.check, TreeCheck::Omitted(_) | TreeCheck::Different(_)) {
                 return false;
             }
-            if verdict_rank(&ct.check) < verdict_rank(&bt.check) {
+            if rank(&ct.check) < rank(&bt.check) {
                 return false;
             }
         }
@@ -79,9 +88,9 @@ pub(super) fn preserves_report_standing(cand: &[DecompiledTree], best: &[Decompi
 }
 
 /// Whether finalized `cand` strictly improves on finalized `best` without regressing any
-/// tree's omission or verification standing.
+/// tree's omission or verification standing (strict mode: `Identical` outranks `Equivalent`).
 pub(super) fn is_report_improvement(cand: &[DecompiledTree], best: &[DecompiledTree]) -> bool {
-    preserves_report_standing(cand, best) && report_cost(cand) < report_cost(best)
+    preserves_report_standing(cand, best, false) && report_cost(cand) < report_cost(best)
 }
 
 /// Strict mode, after [`restore_idioms`]: tests whether dropping `context = inherit` on

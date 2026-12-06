@@ -409,12 +409,16 @@ fn cli(args: &[&str], stdin: Option<&str>) -> std::process::Output {
         .spawn()
         .expect("run sims-antics");
     if let Some(text) = stdin {
-        child
+        // A command that exits before it reads stdin closes the pipe first: its output, not
+        // the write, is what a test checks.
+        if let Err(e) = child
             .stdin
             .take()
             .expect("stdin")
             .write_all(text.as_bytes())
-            .expect("write stdin");
+        {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "write stdin: {e}");
+        }
     }
     drop(child.stdin.take());
     child.wait_with_output().expect("wait")
@@ -511,7 +515,8 @@ fn the_lifts_internal_forms_build_only_in_its_scope() {
 /// The CLI has no `migrate` command and `lint` no `--v3` flag.
 #[test]
 fn the_cli_has_no_migrate_command() {
-    let run = cli(&["migrate", "--text"], Some("fn f() {}\n"));
+    // `migrate` is refused before anything reads stdin, so it is given none.
+    let run = cli(&["migrate", "--text"], None);
     assert!(!run.status.success(), "{run:?}");
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("stage3b-nov3-{}", std::process::id()));

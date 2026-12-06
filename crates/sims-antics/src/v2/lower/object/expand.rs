@@ -920,10 +920,7 @@ pub(super) fn lower_object_with(
     }
     let mut next_sound_id = 1u16;
     let mut sounds = BTreeMap::new();
-    let mut sound_specs = Vec::with_capacity(sound_order.len());
-    // Sound names already used (lowercased, as the compiler compares them) -> (preset, name).
-    let mut sound_names: BTreeMap<String, (crate::audio::SoundPreset, String)> = BTreeMap::new();
-    let mut shared_sound_names = Vec::new();
+    let mut sound_ids = Vec::with_capacity(sound_order.len());
     for sname in &sound_order {
         let s = &raw_sounds[sname];
         let id = if let Some(eid) = s.explicit_id {
@@ -939,13 +936,28 @@ pub(super) fn lower_object_with(
             next_sound_id = next_sound_id.saturating_add(1);
             assigned
         };
+        sounds.insert(sname.clone(), ResolvedSound { id });
+        sound_ids.push((sname, id));
+    }
+    // An object that lists sounds no code names (`SOUNDS`) writes its FWAVs in id order, the
+    // order a lift writes them in, and names them in that order too (below: the first of a
+    // shared name keeps it), so where its sounds are declared does not matter; otherwise
+    // declaration order.
+    if sound_order.iter().any(|n| n.starts_with("SOUNDS[")) {
+        sound_ids.sort_by_key(|&(_, id)| id);
+    }
+    let mut sound_specs = Vec::with_capacity(sound_order.len());
+    // Sound names already used (lowercased, as the compiler compares them) -> (preset, name).
+    let mut sound_names: BTreeMap<String, (crate::audio::SoundPreset, String)> = BTreeMap::new();
+    let mut shared_sound_names = Vec::new();
+    for (sname, id) in sound_ids {
+        let s = &raw_sounds[sname];
         let wav_name = s
             .wav_name
             .clone()
             .unwrap_or_else(|| format!("{}_{}", slug.replace('-', "_"), sname));
         crate::manifest::validate_relative_filename(&wav_name, "sound wav name")
             .map_err(|e| Error::at(s.span, e.message))?;
-        sounds.insert(sname.clone(), ResolvedSound { id });
         // Several FWAV ids may name one sound: the later ones get a unique placeholder in the
         // manifest, and the compiled chunk is renamed back.
         let manifest_name = match sound_names.get(&wav_name.to_ascii_lowercase()) {

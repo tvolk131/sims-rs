@@ -2,6 +2,62 @@
 
 use super::*;
 
+/// The private trees of `trees` that never return `false` ([`LiveContext::never_false_callees`]):
+/// not indexed (kind 4: a call may enter one at any node), entered at node 0
+/// (`interpreter.rs` `entry_node`), and with no edge to the false exit (0xFF) on any node
+/// they can run. A node that never takes its false branch (an always-true primitive, Random,
+/// or a call to a tree already in the set) has only its true edge followed. The set grows
+/// from empty until no tree joins: a tree joins only on what the trees before it showed, so
+/// by induction on call depth a call to one returns `true` or faults (a return pops the
+/// frame and branches the caller on its value, `interpreter/step.rs` `branch`).
+pub(crate) fn never_false_trees(trees: &BTreeMap<u16, BhavChunk>) -> BTreeSet<u16> {
+    const LAST_NODE: usize = 250;
+    let mut set = BTreeSet::new();
+    loop {
+        let mut grew = false;
+        for (&id, tree) in trees {
+            if set.contains(&id)
+                || !runs_from_own_file(id)
+                || tree.kind == 4
+                || tree.instructions.is_empty()
+            {
+                continue;
+            }
+            let n = tree.instructions.len().min(LAST_NODE + 1);
+            let mut seen = vec![false; n];
+            let mut stack = vec![0usize];
+            let mut returns_false = false;
+            while let Some(node) = stack.pop() {
+                if node >= n || seen[node] {
+                    continue;
+                }
+                seen[node] = true;
+                let ins = &tree.instructions[node];
+                let never_false = ins.opcode == 8
+                    || is_always_true_instruction(ins)
+                    || (runs_from_own_file(ins.opcode) && set.contains(&ins.opcode));
+                let mut edges = vec![ins.on_true];
+                if !never_false {
+                    edges.push(ins.on_false);
+                }
+                for e in edges {
+                    if e == crate::lower::TARGET_FALSE {
+                        returns_false = true;
+                    }
+                    stack.push(usize::from(e));
+                }
+            }
+            if !returns_false {
+                set.insert(id);
+                grew = true;
+            }
+        }
+        if !grew {
+            return set;
+        }
+    }
+}
+
 /// The private trees of `trees` a call runs from their first node, and whose first node
 /// sets the last branch result before anything reads it
 /// ([`LiveContext::last_result_overwriters`]).
@@ -323,6 +379,7 @@ pub fn check_tree_with_callees(
         last_result_overwriters: Some(last_result_overwriters(trees)),
         dead_args: Some(common_dead.clone()),
         callee_temp_effects: common_temp_effects.clone(),
+        never_false_callees: live.behavioral.then(|| never_false_trees(trees)),
         argless_callees: Some(
             arities
                 .iter()

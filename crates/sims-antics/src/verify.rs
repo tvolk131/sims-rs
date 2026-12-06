@@ -21,7 +21,7 @@ mod domains;
 mod iff;
 pub(crate) use iff::{
     common_callee_temp_effects, compute_callee_temp_effects, compute_live_out_temps,
-    main_callback_trees,
+    main_callback_trees, never_false_trees,
 };
 mod live;
 mod rename;
@@ -78,7 +78,7 @@ use node_consts::{
     compute_node_const_sets, compute_private_helper_param_consts, is_known_generic_call,
     is_known_primitive, is_read_only_scope, is_valid_memory_scope, reachable_nodes,
 };
-pub(crate) use primitives::is_always_true_instruction;
+pub(crate) use primitives::{is_always_true_instruction, never_branches_false};
 use primitives::{primitive_may_trap_in_lock_prover, word_i16};
 use safety::bhav_local_limit;
 pub(crate) use safety::{bhav_param_limit, call_operands, is_argless_call, reads_no_call_operands};

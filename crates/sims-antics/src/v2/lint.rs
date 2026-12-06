@@ -77,12 +77,14 @@ mod prefer_std;
 mod quarantine;
 mod random_value;
 mod range_loop;
+mod same_exit;
 use quarantine::raw_register_place;
 mod raw_forms;
 mod raw_native;
 mod render;
 mod symbols;
 mod syntax;
+mod traps;
 mod trials;
 mod unused;
 mod walk;
@@ -284,6 +286,7 @@ pub const DROPPED_BOOL_CALL: &str = "dropped_bool_call";
 pub const UNBOUNDED_LOOP_WITHOUT_YIELD: &str = "unbounded_loop_without_yield";
 pub const STACK_OBJ_CLOBBER_AFTER_SELF: &str = "stack_obj_clobber_after_self";
 pub const UNUSED_DECL: &str = "unused_decl";
+pub const UNCONDITIONAL_TRAP: &str = "unconditional_trap";
 pub const FRAME_HEADROOM: &str = "frame_headroom";
 /// `frame_headroom` reports a compiled tree with more nodes than this.
 pub(crate) const FRAME_NODE_WARN: usize = 200;
@@ -342,6 +345,7 @@ pub const UNUSED_LABEL: &str = "unused_label";
 pub const PREFER_STD_SIM: &str = "prefer_std_sim";
 pub const PREFER_STD_TIME: &str = "prefer_std_time";
 pub const PREFER_STD_RNG: &str = "prefer_std_rng";
+pub const SHORT_SAME_EXIT_GUARD: &str = "short_same_exit_guard";
 pub const PREFER_STD_REL: &str = "prefer_std_rel";
 pub const DIRECT_TEMP_ACCESS: &str = "direct_temp_access";
 pub const RAW_STACK_OBJ: &str = "raw_stack_obj";
@@ -464,6 +468,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "a `bool` / `Result` call used as a statement, its result dropped",
     ),
     warn(
+        UNCONDITIONAL_TRAP,
+        "an operation whose literal operands make it fault on every run: `random(0)`, `/ 0`, `% 0`, or a flag outside `0..=16`",
+    ),
+    warn(
         UNBOUNDED_LOOP_WITHOUT_YIELD,
         "`loop` with no exit and nothing that yields",
     ),
@@ -583,7 +591,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     warn(
         PREFER_RANDOM_VALUE,
-        "`random(&mut place, n)?;` instead of `place = random(n)?;`",
+        "`random(&mut place, n);` instead of `place = random(n);`",
     ),
     warn(
         MANUAL_RANGE_LOOP,
@@ -647,7 +655,11 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     warn(
         PREFER_STD_RNG,
-        "a draw into a local only the next test reads (`random(&mut r, n)?; if r == 0`) is `std::rng::one_in(n)`; offered to behavioral lifts only",
+        "a draw into a local only the next test reads (`random(&mut r, n); if r == 0`) is `std::rng::one_in(n)`; offered to behavioral lifts only",
+    ),
+    warn(
+        SHORT_SAME_EXIT_GUARD,
+        "a guard returning the value a `-> bool` body's tail returns, before a short body (`if c { return V; } A V` is `if !c { A } V`); offered to behavioral lifts only",
     ),
     warn(
         PREFER_STD_REL,

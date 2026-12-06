@@ -412,11 +412,7 @@ pub(super) fn temp_unread_until_written(list: &[V2Stmt], k: u8) -> bool {
                 ..
             } => is_temp_index(target, k) && temp_mentions(value, k) == 0,
             V2Stmt::Expr { expr, .. } => {
-                let call = match expr {
-                    V2Expr::Try { inner, .. } => inner.as_ref(),
-                    e => e,
-                };
-                matches!(call, V2Expr::Call { callee, args, .. }
+                matches!(expr, V2Expr::Call { callee, args, .. }
                     if is_ident(callee, "random")
                         && matches!(args.as_slice(), [cell, range]
                             if matches!(&cell.value, V2Expr::MutRef { inner, .. } if is_temp_index(inner, k))

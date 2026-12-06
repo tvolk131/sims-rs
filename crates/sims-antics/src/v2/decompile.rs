@@ -34,7 +34,8 @@ use crate::v2::{
 use crate::verify::{
     EquivOptions, EquivResult, LibraryPrivateCallers, LiveContext, LiveOptions, apply_operand_pad,
     canonicalize_primitive_operands, check_bhav_equivalent_combined, common_callee_temp_effects,
-    compute_callee_temp_effects, compute_live_out_temps, main_callback_trees, same_tree_bytes,
+    compute_callee_temp_effects, compute_live_out_temps, main_callback_trees, never_false_trees,
+    same_tree_bytes,
 };
 use crate::verify::{FrameUse, primitive_frame_uses};
 use sims_formats::behavior::{Instruction, InteractionTable, ObjectDefinition};
@@ -74,6 +75,7 @@ mod polish;
 mod resources;
 mod restore;
 mod rewrites;
+mod sounds;
 mod spelling;
 mod strings;
 mod table;
@@ -133,9 +135,9 @@ use resources::{
     primary_object_name, resource_chunks, runs_callbacks, variant_words,
 };
 use restore::{
-    Checked, allow_engine_fields, apply_lint_fixes, keep_fixes, keep_joint, keep_joint_onto,
-    keep_joint_tracked, pads_for_identity, read_locals_in_place, restore_idioms,
-    restore_idioms_for, settle_pads,
+    Checked, allow_engine_fields, apply_lint_fixes, dead_false_for_identity, keep_fixes,
+    keep_joint, keep_joint_onto, keep_joint_tracked, pads_for_identity, read_locals_in_place,
+    restore_idioms, restore_idioms_for, settle_pads,
 };
 use rewrites::{
     Rewrite, SKILL_WORDS, apply_groups, apply_rewrites, clear_unused_guid_consts, empty_if_calls,

@@ -116,7 +116,7 @@ fn dialog_entry_save_drops_when_no_text_reads_a_moved_word() {
     let highest = r#"    #[bhav]
     fn a(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         #[slot(0)] let n: i16;
-        random(&mut n, 4)?;
+        random(&mut n, 4);
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
@@ -163,7 +163,7 @@ fn random_into_a_constant_range_defines_its_destination() {
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
-        random(&mut n, LIMIT)?;
+        random(&mut n, LIMIT);
         stack_obj.attr[0] = n;
         return true;
     }
@@ -180,7 +180,7 @@ fn random_into_a_constant_range_defines_its_destination() {
         if !SetToNext::guid(0x7F40_0903).step(&mut stack_obj) {
             return false;
         }
-        random(&mut n, Limits.draw)?;
+        random(&mut n, Limits.draw);
         stack_obj.attr[0] = n;
         return true;
     }
@@ -307,19 +307,19 @@ fn inlined_out_operand_locals_share_across_copies_only() {
 
     fn roll(&mut self) {
         let r: i16;
-        random(&mut r, 10)?;
+        random(&mut r, 10);
         me.attr[2] = r;
     }
 
     fn pick_one(&mut self) {
         let pick: i16;
-        random(&mut pick, 2)?;
+        random(&mut pick, 2);
         me.attr[3] = pick;
     }
 
     fn pick_event(&mut self) {
         let ev: i16;
-        random(&mut ev, 3)?;
+        random(&mut ev, 3);
         me.attr[4] = ev;
     }
 
@@ -368,7 +368,7 @@ fn out_operand_locals_read_first_do_not_share() {
         r#"    fn peek(&mut self, k: i16) {
         let ev: i16;
         me.attr[0] = ev;
-        random(&mut ev, k)?;
+        random(&mut ev, k);
         me.attr[1] = ev;
     }
     #[bhav]
@@ -623,7 +623,7 @@ fn same_spelled_out_operand_locals_of_different_helpers_do_not_share() {
     }
     fn second(&mut self) {
         let event: i16;
-        random(&mut event, 4)?;
+        random(&mut event, 4);
         me.attr[2] = event;
     }
     #[bhav]
@@ -652,18 +652,18 @@ fn out_operand_groups_follow_declarations_through_let_some_and_specialization() 
         "Plain",
         r#"    fn first(target: ObjectId) {
         let Some(value) = target.run_functional::<i16>(prep) else { return; };
-        random(&mut value, 4)?;
+        random(&mut value, 4);
         temp[3] = value;
     }
     fn second(target: ObjectId) {
         let Some(value) = target.run_functional::<i16>(prep) else { return; };
-        random(&mut value, 6)?;
+        random(&mut value, 6);
         temp[4] = value;
     }
     fn pick(draw: bool) {
         let value: i16;
         if draw {
-            random(&mut value, 4)?;
+            random(&mut value, 4);
         } else {
             value = temp[0];
         }
@@ -747,7 +747,7 @@ fn a_tree_that_may_read_global_34_keeps_stores_out_operands_kill() {
         if 0 == global[34] {
             temp[2] = 1;
         }
-        random(&mut n, 1)?;
+        random(&mut n, 1);
         temp[1] = n;
     }"#,
     );
@@ -805,7 +805,7 @@ fn only_a_raw_expression_or_ui_effect_naming_global_34_reads_it() {
         if 0 == global[5] {{
             temp[2] = 1;
         }}
-        random(&mut n, 1)?;
+        random(&mut n, 1);
         temp[1] = n;
     }}
     #[bhav]
@@ -861,7 +861,7 @@ fn a_bottom_frame_that_reads_a_local_first_keeps_main_rules() {
         temp[2] = 1;
         let n = a;
         temp[3] = 1;
-        random(&mut n, 1)?;
+        random(&mut n, 1);
         {use_line}
         temp[1] = n;
     }}"#
@@ -920,7 +920,7 @@ fn declaration_groups_never_overflow_the_largest_frame() {
     );
     for i in 0..16 {
         src.push_str(&format!(
-            "    fn h{i}() {{ let n{i}: i16 = me.attr[0]; random(&mut n{i}, 4)?; temp[0] = n{i}; }}\n"
+            "    fn h{i}() {{ let n{i}: i16 = me.attr[0]; random(&mut n{i}, 4); temp[0] = n{i}; }}\n"
         ));
     }
     src.push_str("    #[bhav] fn a(&mut self) -> bool {\n");
@@ -994,7 +994,7 @@ fn a_raw_layout_tree_that_may_read_global_34_keeps_its_entry_save() {
         let n: i16;
         raw { const K = 2; temp[K] := global[34]; }
         SetToNext::all().step(&mut stack_obj);
-        random(&mut n, Limits.draw)?;
+        random(&mut n, Limits.draw);
         temp[3] = n;
     }
 
@@ -1057,7 +1057,7 @@ fn push_interaction_pins_only_where_main_pins() {
     fn a(&mut self, sim: &mut Sim) {{
         let h = stack_obj;
         let n: i16;
-        random(&mut n, {range})?;
+        random(&mut n, {range});
         temp[3] = n;
         Rel::to_me().column(0).get(&mut temp[2]);
         {text}
@@ -1156,7 +1156,7 @@ impl RoundThree {
     fn second() {
         let event: i16 = temp[6];
         temp[5] = 0;
-        random(&mut event, 4)?;
+        random(&mut event, 4);
         temp[2] = event;
     }
 
@@ -1189,7 +1189,7 @@ fn a_format_limited_frame_shares_out_operand_locals_as_main() {
     let helpers: String = (0..5)
         .map(|i| {
             format!(
-                "    fn h{i}() {{\n        let n{i}: i16 = me.attr[0];\n        random(&mut n{i}, 4)?;\n        temp[{i}] = n{i};\n    }}\n"
+                "    fn h{i}() {{\n        let n{i}: i16 = me.attr[0];\n        random(&mut n{i}, 4);\n        temp[{i}] = n{i};\n    }}\n"
             )
         })
         .collect();

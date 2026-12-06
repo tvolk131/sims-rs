@@ -293,7 +293,8 @@ fn the_lift_spells_the_node_as_the_builtins() {
             report
                 .trees
                 .iter()
-                .all(|t| matches!(t.check, TreeCheck::Identical)),
+                .all(|t| matches!(t.check, TreeCheck::Identical)
+                    || (behavioral && matches!(t.check, TreeCheck::Equivalent))),
             "{:?}\n{}",
             report.trees,
             report.source
@@ -395,7 +396,8 @@ fn the_lift_spells_a_distance_from_an_id_word() {
             report
                 .trees
                 .iter()
-                .all(|t| matches!(t.check, TreeCheck::Identical)),
+                .all(|t| matches!(t.check, TreeCheck::Identical)
+                    || (behavioral && matches!(t.check, TreeCheck::Equivalent))),
             "{:?}\n{}",
             report.trees,
             report.source

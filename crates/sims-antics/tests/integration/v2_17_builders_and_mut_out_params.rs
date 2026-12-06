@@ -596,8 +596,8 @@ impl LiftRoundtripBuilders {
         report.source
     );
     assert!(
-        report.source.contains("random(&mut "),
-        "expected random(&mut ...):\n{}",
+        report.source.contains(" = random("),
+        "expected a random draw value:\n{}",
         report.source
     );
     assert!(
@@ -962,7 +962,7 @@ impl ZeroTempRandomLocal {
     #[interaction("Roll")]
     fn roll(&mut self, sim: &mut Sim) {
         #[slot(0)] let dst: i16 = 0;
-        random(&mut temp[0], 5)?;
+        random(&mut temp[0], 5);
         dst = temp[0];
         temp[0] = 0;
         if dst > 2 {
@@ -1237,8 +1237,9 @@ impl MethodPreludeCoexist {
         "self.method(...) should still call the receiver-taking BHAVs:\n{air_r2_p2_3}"
     );
 
-    // R2-P2-4: Two-argument `random(&mut x, n)` works in bool value position.
-    let air_r2_p2_4 = lower_air(
+    // R2-P2-4: Two-argument `random(&mut x, n)` in bool value position is refused: the draw
+    // never fails, so it has no result to read (v3.1 Wave 2B).
+    let err_r2_p2_4 = compile_err(
         r#"struct RandomTwoArgValue {
     n: i16,
 }
@@ -1269,8 +1270,8 @@ impl RandomTwoArgValue {
 "#,
     );
     assert!(
-        air_r2_p2_4.contains("random("),
-        "expected random primitive in bool value position:\n{air_r2_p2_4}"
+        err_r2_p2_4.contains("'random' never fails"),
+        "expected the never-fails refusal:\n{err_r2_p2_4}"
     );
 
     // R2-P2-5: `Rel::legacy()` rejects `.local(...)`, while `Rel::between(stack_obj, who).legacy()`

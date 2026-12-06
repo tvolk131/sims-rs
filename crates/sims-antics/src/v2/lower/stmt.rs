@@ -11,6 +11,7 @@ mod lets;
 mod loops;
 mod option;
 mod random_value;
+pub(in crate::v2::lower) use random_value::RANDOM_NEVER_FAILS;
 
 use combinators::iter_combinator;
 pub(in crate::v2::lower) use combinators::{is_object_search, iter_combinator_misuse};

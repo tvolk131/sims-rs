@@ -250,7 +250,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "temp[1] = event;",
         "if !can_afford(5) {",
         "debit_funds(5);",
-        "random(&mut temp[2], 10);",
+        "temp[2] = random(10);",
         "label = \"Can_TurnOn\"",
         "fn can_turn_on(&self, sim: &Sim) -> bool {",
         "sim.motive.room += SynthLampTuning::E0;",
