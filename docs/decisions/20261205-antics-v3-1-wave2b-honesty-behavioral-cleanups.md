@@ -239,8 +239,10 @@ The integration tests that read the compiled open-pack built it once per test.
 
 ## 10. Results
 
-Full 1,191-object `--release` relift into `cache/track8/v72/`, against
-`v71/r2_{beh,strict}`:
+Full 1,191-object `--release` relift into `cache/track8/v72/` on the final head (after the
+review fixes: `r4_{strict,beh}`, verdicts and raw counts identical to the pre-review
+`r2_*`), against `v71/r2_{beh,strict}`. v71's `place = random(` counts its `random(n)?`
+draws; v72 writes the value form only into locals and temps (§1):
 
 | | v71 strict | v72 strict | v71 behavioral | v72 behavioral |
 |---|---|---|---|---|
@@ -249,6 +251,8 @@ Full 1,191-object `--release` relift into `cache/track8/v72/`, against
 | inconclusive | 18,525 | 18,525 | 18,525 | 18,525 |
 | omitted / different | 1 / 0 | 1 / 0 | 1 / 0 | 1 / 0 |
 | `random(..)?` | 2,941 | **0** | 3,808 | **0** |
+| `place = random(` | 2,933 | 3,178 | 3,804 | 3,761 |
+| `random(&mut ` statements | 586 | 319 | 334 | 366 |
 | `)?;` | 24,517 | 21,556 | 36,368 | 28,320 |
 | `-> bool {` | 18,430 | 18,430 | 18,323 | **16,443** |
 | `const SOUNDS` lists | 0 | 815 | 0 | 772 |
@@ -270,6 +274,16 @@ Full 1,191-object `--release` relift into `cache/track8/v72/`, against
   - EntertainerSI (+2 raw statements): callees 4207–4209 and 4243 lose a raw block each,
     and their caller 4127 (`Identical` before and after, with the same pin) keeps 6
     statements raw as the ladder settles the callers' contexts against them.
+- **Behavioral raw-ups, explained.** Raw statements fall 1,348 → 1,329 overall; 3 files
+  hold more: NectarPress +9 (tree 4103), Campfire_SP +2, NPC_Unleashed_Raccoon +1 (tree
+  4112). Each is a tree the checker cannot prove (it reads a callback table or runs a
+  callback), so its code counts as proven only while it builds the original's bytes. The
+  original guards a draw with `false: error`, which v71 wrote byte-exact as
+  `if !random(&mut local[N], n) { panic!(); }`, now illegal (§1). The statement form
+  `random(&mut local[N], n);` builds, but differs in that dead edge; the strict ladder gets
+  the bytes back with a `pin_nodes` pin (`dead_false = error` with a node order), and the
+  behavioral one, which writes no layout pins, keeps the draw (and, in NectarPress, the
+  locals its lowering then fixes) in `raw { }`. Verdicts are unchanged.
 - Every v72 file, in both modes: `check` 1,191/1,191, `fmt --check` 0, `lint` 0 errors,
   `lint --fix --dry-run` 0 changes.
 - `open-pack/`: 65/65 SHA-identical to v58, `check` / `fmt` / `lint` / `lint --fix
@@ -288,6 +302,9 @@ hit `BrokenPipe`. The test passes no stdin now, and the `cli` helper tolerates
 - The 4 trees holding both a `while random` loop and a `loop { slot = random(..) }` loop
   (§2): a per-loop spelling would take both.
 - Double negations `short_same_exit_guard` still writes as `!(..)` (§5).
+- The 3 unprovable behavioral trees whose draws stay raw (§10): compare an unproven tree's
+  bytes modulo never-false nodes' false edges, or let a behavioral lift keep
+  `dead_false = error` on a tree it cannot prove.
 
 ## 13. Review
 
