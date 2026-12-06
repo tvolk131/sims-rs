@@ -1,5 +1,6 @@
 // Open Plush Sofa (0x7F00_0051) — Comfort relax, Energy nap, and Social chat seating.
 
+use crate::common::helpers::approach;
 use crate::common::helpers::restore_two_motives_loop;
 use crate::templates::seat::SeatBase;
 
@@ -40,8 +41,16 @@ impl SeatBase for OpenPlushSofa {
     const CREAK: Sound = Sound::preset("wood_creak", "open_sofa_creak");
     const CHIME: Sound = Sound::preset("chime", "open_sofa_chime");
 
-    #[interaction("Relax", autonomy = 55, advertises = [comfort +65], lock = self.occupied, guard = Self::can_relax)]
+    #[interaction("Relax", autonomy = 55, advertises = [comfort +65 (min: 0)], lock = self.occupied, guard = Self::can_relax)]
     fn relax(&mut self, sim: &mut Sim) {
+        if !approach() {
+            return false;
+        }
+        self.relax_here(sim);
+    }
+
+    #[bhav(id = 4200)]
+    fn relax_here(&mut self, sim: &mut Sim) {
         play_sound(CREAK);
         self.sit_comfort_loop(sim);
         self.sessions += 1;
@@ -51,7 +60,7 @@ impl SeatBase for OpenPlushSofa {
         sim.motive.comfort < MAX_ENTRY_COMFORT
     }
 
-    #[interaction("Take Nap", autonomy = 50, advertises = [energy +45, comfort +35], lock = self.occupied, guard = Self::can_take_nap)]
+    #[interaction("Take Nap", autonomy = 50, advertises = [energy +45 (min: 0), comfort +35 (min: 0)], lock = self.occupied, guard = Self::can_take_nap)]
     fn take_nap(&mut self, sim: &mut Sim) {
         play_sound(CREAK);
         restore_two_motives_loop(
@@ -71,7 +80,7 @@ impl SeatBase for OpenPlushSofa {
         sim.motive.energy < MAX_NAP_ENERGY
     }
 
-    #[interaction("Chat on Sofa", autonomy = 45, advertises = [social +40, comfort +30], lock = self.occupied)]
+    #[interaction("Chat on Sofa", autonomy = 45, advertises = [social +40 (min: 0), comfort +30 (min: 0)], lock = self.occupied)]
     fn chat_on_sofa(&mut self, sim: &mut Sim) {
         play_sound(CHIME);
         restore_two_motives_loop(

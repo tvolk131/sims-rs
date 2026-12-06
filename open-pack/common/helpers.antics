@@ -136,3 +136,16 @@ pub fn run_timed_cycles(target_cycles: i16, ticks: i16 = 2) -> bool {
     }
     cycles >= target_cycles
 }
+
+/// Walks the Sim to the tile in front of the object it is using and turns it to face the
+/// object. Returns `false` when no route reaches it, so an interaction can give up cleanly
+/// instead of running from across the lot.
+pub fn approach() -> bool {
+    GoToRelative::in_front().facing(RelFacing::FaceTarget).run()
+}
+
+/// Walks the Sim to any free tile next to the object it is using, facing it. Returns `false`
+/// when no route reaches it.
+pub fn approach_near() -> bool {
+    GoToRelative::anywhere_near().facing(RelFacing::FaceTarget).run()
+}

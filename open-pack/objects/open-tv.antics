@@ -39,7 +39,7 @@ impl ToggleableDevice for OpenRetroTelevision {
 
     const VIEWER: Slot = Slot::routing([0.0, -1.25, 0.0]).sitting();
 
-    #[interaction("Watch TV", autonomy = 60, advertises = [fun +75], lock = self.occupied, guard = Self::can_watch_tv)]
+    #[interaction("Watch TV", autonomy = 60, advertises = [fun +75 (min: 0)], lock = self.occupied, guard = Self::can_watch_tv)]
     fn watch_tv(&mut self, sim: &mut Sim) {
         if !self.power {
             set_toggle_state(&mut self.power, true, SWITCH_CLICK);

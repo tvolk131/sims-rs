@@ -44,7 +44,7 @@ impl OpenMealPlate {
         destroy_self();
     }
 
-    #[interaction("Eat Meal", autonomy = 40, advertises = [hunger +70], lock = self.occupied, guard = Self::can_eat_meal)]
+    #[interaction("Eat Meal", autonomy = 40, advertises = [hunger +70 (min: 0)], lock = self.occupied, guard = Self::can_eat_meal)]
     fn eat_meal(&mut self, sim: &mut Sim, lot: &mut Lot) {
         // Each bite takes its share off the plate, so a cancelled meal leaves the rest on a
         // plate that is still there to finish.

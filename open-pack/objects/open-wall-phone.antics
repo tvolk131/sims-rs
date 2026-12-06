@@ -66,7 +66,7 @@ impl OpenWallPhone {
         return false;
     }
 
-    #[interaction("Use Phone", autonomy = 80, advertises = [social +40, fun +15], lock = self.occupied)]
+    #[interaction("Use Phone", autonomy = 80, advertises = [social +40 (min: 0), fun +15 (min: 0)], lock = self.occupied)]
     fn use_phone(&mut self, sim: &mut Sim, lot: &Lot) {
         play_sound(RING);
         play_sound(DIAL);

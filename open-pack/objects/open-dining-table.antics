@@ -49,7 +49,7 @@ impl OpenDiningTable {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Set Table", autonomy = 30, advertises = [room +30], lock = self.occupied, guard = Self::can_set_table)]
+    #[interaction("Set Table", autonomy = 30, advertises = [room +30 (min: 0)], lock = self.occupied, guard = Self::can_set_table)]
     fn set_table(&mut self, sim: &mut Sim) {
         self.toggle_table_setting(true);
     }

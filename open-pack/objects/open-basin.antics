@@ -35,7 +35,7 @@ impl OpenCeramicBasin {
         play_sound(FLUSH);
     }
 
-    #[interaction("Use Basin", autonomy = 70, attenuation = 0.025, advertises = [bladder +80, hygiene +25], guard = Self::can_use_basin)]
+    #[interaction("Use Basin", autonomy = 70, attenuation = 0.025, advertises = [bladder +80 (min: 0), hygiene +25 (min: 0)], guard = Self::can_use_basin)]
     fn use_basin(&mut self, sim: &mut Sim) {
         self.uses += 1;
         sim.motive.bladder = 100;

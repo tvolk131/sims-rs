@@ -39,7 +39,7 @@ impl OpenFrostFridge {
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Cook Meal", autonomy = 55, advertises = [hunger +75], guard = Self::can_cook_meal)]
+    #[interaction("Cook Meal", autonomy = 55, advertises = [hunger +75 (min: 0)], guard = Self::can_cook_meal)]
     fn cook_meal(&mut self, sim: &mut Sim, lot: &Lot) {
         if self.stock <= 0 {
             return false;

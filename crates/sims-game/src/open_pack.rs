@@ -606,8 +606,9 @@ fn read_listed_file(path: &Path, listed: &std::fs::Metadata) -> Option<Vec<u8>> 
 const BODY_STRINGS_TABLE: u16 = 200;
 /// The definition's body-strings word (OBJD word 19), as a byte offset.
 const OBJD_BODY_STRINGS: usize = 19 * 2;
-/// The starter Sim's `Init` tree.
+/// The starter Sim's `Init` and `Main` trees.
 const SIM_INIT_TREE: u16 = 4096;
+const SIM_MAIN_TREE: u16 = 4097;
 
 /// Rewrites a compiled starter-Sim character file so the VM can route it:
 /// its definition names body strings whose skeleton is the clean-room rig
@@ -623,15 +624,28 @@ tree 4096 "Init" {
     my.data[4] := 1;
     my.data[8] := 8;
     my.data[42] := 3;
+    my.person[36] := 100;
     return true;
+}
+tree 4097 "Main" (args: 1) {
+    while true {
+        param[0] := 20;
+        idle_for_input(param[0], 1);
+        if find_best_interaction() {
+            gosub_found_action();
+        }
+        idle(1);
+    }
 }
 "#,
     )
     .map_err(|e| format!("compiling the starter Sim's Init: {e}"))?;
-    let init = init
-        .behaviors
-        .get(&SIM_INIT_TREE)
-        .ok_or("the starter Sim's Init did not compile")?;
+    let tree = |id: u16| {
+        init.behaviors
+            .get(&id)
+            .ok_or("the starter Sim's trees did not compile")
+    };
+    let (init, main) = (tree(SIM_INIT_TREE)?, tree(SIM_MAIN_TREE)?);
     let mut chunks = Vec::new();
     for chunk in &iff.chunks {
         if &chunk.tag == b"rsmp" {
@@ -645,6 +659,9 @@ tree 4096 "Init" {
         }
         if &chunk.tag == b"BHAV" && chunk.id == SIM_INIT_TREE {
             data = encode_bhav(init).map_err(|e| e.to_string())?;
+        }
+        if &chunk.tag == b"BHAV" && chunk.id == SIM_MAIN_TREE {
+            data = encode_bhav(main).map_err(|e| e.to_string())?;
         }
         chunks.push(ChunkData {
             tag: chunk.tag,
@@ -697,6 +714,47 @@ fn build_clean_room_global_iff() -> Result<Vec<u8>, String> {
             flags: IFF_CONVERTED_FLAG,
             label: label.to_owned(),
             data: empty_fcns.clone(),
+        });
+    }
+
+    // Clean-room autonomy score curves for adult (`501`) & child (`503`), one
+    // per scored motive in the engine's order (energy, comfort, hunger,
+    // hygiene, bladder, mood, room, social, fun). Each is steepest near the
+    // bottom, so the neediest motive wins, and flattens toward the top, so a
+    // full motive draws a Sim to nothing; mood is left flat. An entry's
+    // advertisement moves a motive by thousandths of a point, so the curves
+    // rise by thousands.
+    let score_entries: Vec<StringEntry> = [
+        "(-100;-40000)(-30;-12000)(70;-900)(100;0)",
+        "(-100;-14000)(-30;-5000)(70;-500)(100;0)",
+        "(-100;-45000)(-30;-14000)(70;-1000)(100;0)",
+        "(-100;-24000)(-30;-8000)(70;-700)(100;0)",
+        "(-100;-50000)(-40;-18000)(70;-1100)(100;0)",
+        "(-100;0)(100;0)",
+        "(-100;-9000)(0;-2500)(70;-300)(100;0)",
+        "(-100;-24000)(-30;-8000)(70;-800)(100;0)",
+        "(-100;-24000)(-30;-8000)(70;-800)(100;0)",
+    ]
+    .into_iter()
+    .map(StringEntry::english)
+    .collect();
+    for &(id, label) in &[
+        (501u16, "Open Adult Score Curves"),
+        (503u16, "Open Child Score Curves"),
+    ] {
+        let table = StringTableChunk::new(
+            *b"STR#",
+            id,
+            label,
+            StringFormat::Localized,
+            score_entries.clone(),
+        );
+        chunks.push(ChunkData {
+            tag: *b"STR#",
+            id,
+            flags: IFF_CONVERTED_FLAG,
+            label: table.label.clone(),
+            data: encode_string_table(&table).map_err(|e| e.to_string())?,
         });
     }
 

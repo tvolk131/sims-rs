@@ -37,7 +37,7 @@ impl OpenOakFrontDoor {
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40, fun +15], lock = self.occupied, guard = Self::can_knock_and_welcome)]
+    #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40 (min: 0), fun +15 (min: 0)], lock = self.occupied, guard = Self::can_knock_and_welcome)]
     fn knock_and_welcome(&mut self, sim: &mut Sim) {
         play_sound(KNOCK);
         sleep(GREET_TICKS);

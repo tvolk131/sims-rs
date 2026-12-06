@@ -59,7 +59,7 @@ impl OpenStreetMailbox {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Pay Bills", autonomy = 70, advertises = [room +25], lock = self.occupied, guard = Self::can_pay_bills)]
+    #[interaction("Pay Bills", autonomy = 70, advertises = [room +25 (min: 0)], lock = self.occupied, guard = Self::can_pay_bills)]
     fn pay_bills(&mut self, sim: &mut Sim) {
         play_sound(LATCH);
         if self.unpaid_bills <= 0 {
@@ -79,7 +79,7 @@ impl OpenStreetMailbox {
         self.unpaid_bills > 0 && can_afford(BILL_AMOUNT, 5)
     }
 
-    #[interaction("Check Mail", autonomy = 25, advertises = [fun +10], lock = self.occupied)]
+    #[interaction("Check Mail", autonomy = 25, advertises = [fun +10 (min: 0)], lock = self.occupied)]
     fn check_mail(&mut self, sim: &mut Sim) {
         play_sound(LATCH);
         if self.unpaid_bills == 0 {

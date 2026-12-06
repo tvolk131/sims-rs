@@ -54,19 +54,19 @@ impl OpenTimberBookshelf {
         }
     }
 
-    #[interaction("Read Novel", autonomy = 50, advertises = [fun +55], lock = self.occupied)]
+    #[interaction("Read Novel", autonomy = 50, advertises = [fun +55 (min: 0)], lock = self.occupied)]
     fn read_novel(&mut self, sim: &mut Sim) {
         play_sound(PAGE_TURN);
         restore_motive_loop(sim, Motive::Fun, READ_CYCLES, NOVEL_FUN_STEP, READ_TICKS);
         self.sessions += 1;
     }
 
-    #[interaction("Study Cooking", autonomy = 35, advertises = [fun +15], lock = self.occupied)]
+    #[interaction("Study Cooking", autonomy = 35, advertises = [fun +15 (min: 0)], lock = self.occupied)]
     fn study_cooking(&mut self, sim: &mut Sim) {
         self.study_skill(sim, Skill::Cooking);
     }
 
-    #[interaction("Study Mechanical", autonomy = 35, advertises = [fun +15], lock = self.occupied)]
+    #[interaction("Study Mechanical", autonomy = 35, advertises = [fun +15 (min: 0)], lock = self.occupied)]
     fn study_mechanical(&mut self, sim: &mut Sim) {
         self.study_skill(sim, Skill::Mechanical);
     }

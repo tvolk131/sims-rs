@@ -10,9 +10,9 @@ pack = ".."
 motives = { comfort = 0, energy = 0, social = 0 }
 
 [[test]]
-name = "relaxing restores 72 Comfort"
+name = "Relax gives up cleanly when no route reaches the sofa"
 interaction = "Relax"
-expect = { attrs = { sessions = 1, occupied = 0 }, sim = { motives = { comfort = 72 } }, sounds = ["open_sofa_creak"] }
+expect = { attrs = { sessions = 0, occupied = 0 }, sim = { motives = { comfort = 0 } }, sounds = [] }
 
 [[test]]
 name = "Relax is offered below full Comfort"
@@ -59,3 +59,12 @@ name = "an occupied sofa is not offered"
 interaction = "Relax"
 given = { attrs = { occupied = 1 } }
 expect = { result = "unavailable", attrs = { sessions = 0 } }
+
+[[test]]
+name = "relaxing in place restores Comfort"
+tree = "relax_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { sim = { priority = 50 } }
+expect = { result = true, attrs = { sessions = 1 }, sim = { motives = { comfort = 72 } } }

@@ -87,7 +87,7 @@ impl BedBase for OpenDoubleBed {
         self.run_sleep_loop_tracked(sim, &mut self.completed_cycles);
     }
 
-    #[interaction("Sleep (Left Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90, comfort +40], guard = Self::can_sleep_left_side)]
+    #[interaction("Sleep (Left Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90 (min: 0), comfort +40 (min: 0)], guard = Self::can_sleep_left_side)]
     fn sleep_left_side(&mut self, sim: &mut Sim) {
         self.sleep_side(sim, BedSide::Left);
     }
@@ -96,7 +96,7 @@ impl BedBase for OpenDoubleBed {
         !self.occupancy.contains(BedSide::Left) && sim.motive.energy < MAX_ENTRY_ENERGY
     }
 
-    #[interaction("Sleep (Right Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90, comfort +40], guard = Self::can_sleep_right_side)]
+    #[interaction("Sleep (Right Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90 (min: 0), comfort +40 (min: 0)], guard = Self::can_sleep_right_side)]
     fn sleep_right_side(&mut self, sim: &mut Sim) {
         self.sleep_side(sim, BedSide::Right);
     }

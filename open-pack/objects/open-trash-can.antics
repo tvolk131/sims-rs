@@ -60,7 +60,7 @@ impl OpenPedalTrashCan {
         self.trash_count < MAX_TRASH
     }
 
-    #[interaction("Empty Trash", autonomy = 65, advertises = [room +45], lock = self.occupied, guard = Self::can_empty_trash)]
+    #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]
     fn empty_trash(&mut self, sim: &mut Sim) {
         play_sound(LID);
         while self.trash_count > 0 cancel_on_abort {

@@ -27,7 +27,7 @@ impl SeatBase for OpenDiningChair {
 
     const SEAT_ENTRY: Slot = Slot::routing([0.0, -0.65, 0.0]).sitting();
 
-    #[interaction("Sit", autonomy = 45, advertises = [comfort +45], lock = self.occupied, guard = Self::can_sit)]
+    #[interaction("Sit", autonomy = 45, advertises = [comfort +45 (min: 0)], lock = self.occupied, guard = Self::can_sit)]
     fn sit(&mut self, sim: &mut Sim) {
         play_sound(CREAK);
         self.sit_comfort_loop(sim);
