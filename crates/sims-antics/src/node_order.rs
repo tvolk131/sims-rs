@@ -19,7 +19,7 @@
 use sims_formats::behavior::Instruction;
 
 use crate::lower::{MAX_BHAV_NODES, TARGET_ERROR, TARGET_FALSE, TARGET_TRUE};
-use crate::verify::is_always_true_instruction;
+use crate::verify::never_branches_false;
 
 /// A branch of a node before the tree is numbered: another node, or a return
 /// (`TARGET_ERROR`, `TARGET_TRUE` or `TARGET_FALSE`).
@@ -249,13 +249,13 @@ pub fn match_node_order(compiled: &[Instruction], original: &[Instruction]) -> O
 
 /// Whether `original` is a tree the original compiler wrote with its dead false branches as
 /// `false: error`: it has a node whose instruction always branches true
-/// (`is_always_true_instruction`), and every such node's false branch is `error` (0xFD).
-/// A tree with `#[bhav(.., dead_false = error)]` compiles its statements so.
+/// (`never_branches_false`: an always-true primitive or Random Number), and every such node's
+/// false branch is `error` (0xFD). A tree with `#[bhav(.., dead_false = error)]` compiles its statements so.
 #[must_use]
 pub fn wants_dead_false_error(original: &[Instruction]) -> bool {
     let mut dead = original
         .iter()
-        .filter(|i| is_always_true_instruction(i))
+        .filter(|i| never_branches_false(i))
         .peekable();
     dead.peek().is_some() && dead.all(|i| i.on_false == TARGET_ERROR)
 }
@@ -270,7 +270,7 @@ pub fn with_dead_false_error(compiled: &[Instruction]) -> Vec<Instruction> {
         .iter()
         .map(|i| {
             let mut i = i.clone();
-            if i.on_false == i.on_true && is_always_true_instruction(&i) {
+            if i.on_false == i.on_true && never_branches_false(&i) {
                 i.on_false = TARGET_ERROR;
             }
             i
@@ -319,7 +319,7 @@ fn with_dead_false_error_keeping(
 ) -> Vec<Instruction> {
     let kept: Vec<(u16, [u8; 8])> = original
         .iter()
-        .filter(|i| i.on_false != TARGET_ERROR && is_always_true_instruction(i))
+        .filter(|i| i.on_false != TARGET_ERROR && never_branches_false(i))
         .map(|i| (i.opcode, i.operands))
         .collect();
     compiled
@@ -327,7 +327,7 @@ fn with_dead_false_error_keeping(
         .map(|i| {
             let mut i = i.clone();
             if i.on_false == i.on_true
-                && is_always_true_instruction(&i)
+                && never_branches_false(&i)
                 && !kept.contains(&(i.opcode, i.operands))
             {
                 i.on_false = TARGET_ERROR;
@@ -364,7 +364,7 @@ pub fn match_tree_pin(compiled: &[Instruction], original: &[Instruction]) -> Opt
     let mut flagged = Vec::new();
     if original
         .iter()
-        .any(|i| i.on_false == TARGET_ERROR && is_always_true_instruction(i))
+        .any(|i| i.on_false == TARGET_ERROR && never_branches_false(i))
     {
         let flipped = with_dead_false_error(compiled);
         let kept = with_dead_false_error_keeping(compiled, original);

@@ -18,9 +18,13 @@ impl<'a> TreeLowerer<'a> {
                     args,
                 } = inner.as_ref()
                     && type_args.is_empty()
-                    && let Some(sig) = self.resolve_callable(callee, *cspan)?
                 {
-                    return self.emit_callable_stmt(&sig, args, *cspan, true);
+                    if self.is_builtin_random(callee, *cspan)? {
+                        return Err(Error::at(*span, RANDOM_NEVER_FAILS));
+                    }
+                    if let Some(sig) = self.resolve_callable(callee, *cspan)? {
+                        return self.emit_callable_stmt(&sig, args, *cspan, true);
+                    }
                 }
                 if let V2Expr::MethodCall {
                     span: cspan,

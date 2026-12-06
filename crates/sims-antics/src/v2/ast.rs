@@ -424,9 +424,9 @@ pub struct TreeFrame {
     /// `#[bhav(node_order = [..])]`: entry `i` names the compiled node that becomes node `i`
     /// (`.air` `node_order: [..]`, [`crate::node_order`]).
     pub node_order: Option<Vec<u16>>,
-    /// `#[bhav(dead_false = error)]`: a statement whose instruction always branches true gets
-    /// `false: error` in place of `false: next`, as the original compiler writes it (`.air`
-    /// `dead_false: error`).
+    /// `#[bhav(dead_false = error)]`: a statement whose instruction always branches true (Random
+    /// Number among them) gets `false: error` in place of `false: next`, as the original
+    /// compiler writes it (`.air` `dead_false: error`).
     pub dead_false_error: bool,
     /// `#[bhav(keep_layout)]`: the backend pass leaves the tree's nodes and frame words as
     /// lowered, as it does for a tree whose body ends in a `raw` block that keeps its layout
@@ -1574,13 +1574,13 @@ pub(crate) fn is_reserved_type_name(name: &str) -> bool {
     )
 }
 
-/// Whether `range` is a range `random(n)?` takes: a literal (or its negation), a constant or
+/// Whether `range` is a range `place = random(n);` draws straight into `place` with: a literal (or its negation), a constant or
 /// enum path, a local, a parameter, `temp[N]` / `param[N]` / `bcon[N]`, a word of `self` /
 /// `me` / `stack_obj`, or an attribute `me.attr[N]` / `stack_obj.attr[N]`, optionally
 /// `as i16`. `shadowed(name)` says a local binding hides `self`, `me` or `stack_obj`. Such a
 /// range is one operand word: no scratch, no cursor setup, never a global (a global 34 range
-/// would turn the draw onto itself), so `place = random(n)?;` is exactly the statement
-/// `random(&mut place, n)?;`.
+/// would turn the draw onto itself), so `place = random(n);` is exactly the statement
+/// `random(&mut place, n);`.
 pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> bool) -> bool {
     let object = |e: &V2Expr| {
         matches!(e, V2Expr::Ident(_, b)

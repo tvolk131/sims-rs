@@ -176,6 +176,9 @@ impl<'a> TreeLowerer<'a> {
                         .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                         .is_none()
                     {
+                        if fname == "random" {
+                            return Err(Error::at(*span, crate::v2::lower::stmt::RANDOM_NEVER_FAILS));
+                        }
                         return self.format_prim_builtin(fname, args, *span);
                     }
                     return Ok(None);

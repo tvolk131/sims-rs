@@ -1078,17 +1078,14 @@ impl<'a> TreeLowerer<'a> {
                     {
                         return self.lower_random_expr(args, *span);
                     }
+                    if is_random_mut_pair && self.is_builtin_random(callee, *span)? {
+                        return Err(Error::at(*span, crate::v2::lower::stmt::RANDOM_NEVER_FAILS));
+                    }
                     if matches!(
                         fname.as_str(),
                         "can_afford" | "debit_funds" | "credit_funds"
                     ) || (matches!(fname.as_str(), "find_best_object" | "expr")
                         && !self.user_callable_named(callee, *span)?)
-                        || (is_random_mut_pair
-                            && self
-                                .env
-                                .lookup_fn(&self.owner_module, fname, self.in_object_scope)
-                                .is_none()
-                            && !self.user_callable_named(callee, *span)?)
                     {
                         let tmp = self.fresh("call");
                         self.line(format!("let {tmp} = 0;"));
@@ -1214,9 +1211,13 @@ impl<'a> TreeLowerer<'a> {
                     args,
                 } = inner.as_ref()
                     && type_args.is_empty()
-                    && let Some(sig) = self.resolve_callable(callee, *cspan)?
                 {
-                    return self.lower_callable_value(&sig, args, *cspan, true, false);
+                    if self.is_builtin_random(callee, *cspan)? {
+                        return Err(Error::at(*span, crate::v2::lower::stmt::RANDOM_NEVER_FAILS));
+                    }
+                    if let Some(sig) = self.resolve_callable(callee, *cspan)? {
+                        return self.lower_callable_value(&sig, args, *cspan, true, false);
+                    }
                 }
                 if let V2Expr::MethodCall {
                     span: cspan,

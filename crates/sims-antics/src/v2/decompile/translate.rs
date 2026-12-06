@@ -336,6 +336,9 @@ impl Translator<'_> {
                 if self.try_dialog(id, cond, then_body, else_body, out) {
                     return;
                 }
+                if self.random_test(id, s, cond, then_body, else_body, out) {
+                    return;
+                }
                 if self.match_chain(id, s, out) {
                     return;
                 }
@@ -431,6 +434,51 @@ impl Translator<'_> {
                 None => self.emit_raw(id, s),
             },
         }
+    }
+
+    /// `if [!]random(..) { A } else { B }`, statement `id`: Random Number never takes its false
+    /// branch (it draws or faults, `crates/sims-vm/src/primitives/random.rs`), so the test is
+    /// the draw as a statement, `random(&mut place, n);`, and the branch it takes, `A` (`B`
+    /// when negated). The other branch is dead code and goes: its error exit or return is what
+    /// the original compiler wrote there (`?` on a draw is refused), and a strict lift, which
+    /// compares those bytes, proves the tree with `dead_false = error` or keeps it raw.
+    fn random_test(
+        &mut self,
+        id: usize,
+        s: &Stmt,
+        cond: &Condition,
+        then_body: &[Stmt],
+        else_body: &[Stmt],
+        out: &mut Out,
+    ) -> bool {
+        let (negated, prim) = match cond {
+            Condition::Primitive { prim, .. } => (false, prim),
+            Condition::Not(inner) => match inner.as_ref() {
+                Condition::Primitive { prim, .. } => (true, prim),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if !matches!(unpadded(prim), PrimitiveCall::Random { .. }) {
+            return false;
+        }
+        let Some(call) = self.builtin(prim) else {
+            return false;
+        };
+        self.flush_raw(out);
+        let start = out.lines.len();
+        out.line(format!("{call};"));
+        self.record(id, start, out);
+        let end = id + count_stmts(std::slice::from_ref(s));
+        if negated {
+            self.next_id = id + 1 + count_stmts(then_body);
+            self.block(else_body, out);
+        } else {
+            self.next_id = id + 1;
+            self.block(then_body, out);
+        }
+        self.next_id = end;
+        true
     }
 
     /// `while` statement `id` (or an animation's handler loop), `'label:` when it has one.

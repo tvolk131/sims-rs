@@ -70,7 +70,7 @@ pub struct TreeHeader {
     /// node `i` ([`crate::node_order`]).
     pub node_order: Option<Vec<u16>>,
     /// `dead_false: error`: a statement node whose instruction always branches true
-    /// (`crate::verify::is_always_true_instruction`) gets `false: error` (0xFD), as the
+    /// (`crate::verify::never_branches_false`: an always-true primitive or Random Number) gets `false: error` (0xFD), as the
     /// original compiler writes it, in place of `false: next`. Branches written out stay.
     pub dead_false_error: bool,
     /// `narrow_callees: [..]`: trees whose frame holds at most four arguments. A tree that

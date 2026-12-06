@@ -190,7 +190,7 @@ impl<'a> TreeBuilder<'a> {
         operands: [u8; 8],
         next: PendingTarget,
     ) -> Result<usize> {
-        let always_true = is_always_true_instruction(&Instruction {
+        let always_true = never_branches_false(&Instruction {
             opcode,
             on_true: 0,
             on_false: 0,

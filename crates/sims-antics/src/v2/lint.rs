@@ -583,7 +583,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     warn(
         PREFER_RANDOM_VALUE,
-        "`random(&mut place, n)?;` instead of `place = random(n)?;`",
+        "`random(&mut place, n);` instead of `place = random(n);`",
     ),
     warn(
         MANUAL_RANGE_LOOP,
@@ -647,7 +647,7 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
     warn(
         PREFER_STD_RNG,
-        "a draw into a local only the next test reads (`random(&mut r, n)?; if r == 0`) is `std::rng::one_in(n)`; offered to behavioral lifts only",
+        "a draw into a local only the next test reads (`random(&mut r, n); if r == 0`) is `std::rng::one_in(n)`; offered to behavioral lifts only",
     ),
     warn(
         PREFER_STD_REL,

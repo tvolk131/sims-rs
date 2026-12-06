@@ -1,13 +1,13 @@
-//! `prefer_random_value`: `random(&mut place, n)?;` instead of `place = random(n)?;`.
+//! `prefer_random_value`: `random(&mut place, n);` instead of `place = random(n);`.
 
 use super::*;
 use crate::v2::lexer::{Token, TokenKind as K};
 
-/// For the statement starting at token `at` (the `random` of `random(&mut place, n)?;`): the
-/// edit writing it `place = random(n)?;`, and that text. `None` unless the statement is exactly
+/// For the statement starting at token `at` (the `random` of `random(&mut place, n);`): the
+/// edit writing it `place = random(n);`, and that text. `None` unless the statement is exactly
 /// that call (a trailing `,` allowed), with `&mut` on its first argument, a second argument,
-/// nothing after the `)` but `?;`, and no comment or string in it. The caller checks the
-/// bytes: the compiler lowers the whole draw as this statement wherever it takes the place.
+/// nothing after the `)` but `;`, and no comment or string in it. The caller checks the
+/// bytes: the compiler lowers the draw as this statement wherever the place is a direct word.
 fn find_random_value_edit(
     source: &str,
     tokens: &[Token],
@@ -53,8 +53,8 @@ fn find_random_value_edit(
         return None;
     }
     let range_end = trailing.unwrap_or(close);
-    let semi = close + 2;
-    if kind(close + 1) != Some(&K::Question) || kind(semi) != Some(&K::Semicolon) {
+    let semi = close + 1;
+    if kind(semi) != Some(&K::Semicolon) {
         return None;
     }
     let start = offset_of(tokens[at].span)?;
@@ -78,7 +78,7 @@ fn find_random_value_edit(
         return None;
     }
     let place = place.trim();
-    let text = format!("{place} = random({range})?;");
+    let text = format!("{place} = random({range});");
     Some((
         TextEdit {
             start,
@@ -90,10 +90,10 @@ fn find_random_value_edit(
 }
 
 impl FileLinter<'_> {
-    /// `prefer_random_value`: the statement `random(&mut place, n)?;` of the builtin draw, with
+    /// `prefer_random_value`: the statement `random(&mut place, n);` of the builtin draw, with
     /// a plain range ([`crate::v2::ast::is_plain_random_range`]). Reported only where
-    /// `place = random(n)?;` builds the same bytes (the rewrite is the fix). A statement without
-    /// `?` is left: the plain value `place = random(n);` keeps its fresh local.
+    /// `place = random(n);` builds the same bytes (the rewrite is the fix): a place the draw
+    /// is assigned to through a local of its own (a motive, an engine word) is left.
     pub(super) fn prefer_random_value(&mut self, s: &V2Stmt) {
         if self.user_fn("random") || self.bound.contains("random") {
             return;
@@ -101,15 +101,12 @@ impl FileLinter<'_> {
         let V2Stmt::Expr { expr, .. } = s else {
             return;
         };
-        let V2Expr::Try { inner: call, .. } = expr else {
-            return;
-        };
         let V2Expr::Call {
             callee,
             type_args,
             args,
             ..
-        } = call.as_ref()
+        } = expr
         else {
             return;
         };
@@ -134,7 +131,7 @@ impl FileLinter<'_> {
         self.propose(
             PREFER_RANDOM_VALUE,
             *at_span,
-            "`random(&mut place, n)?` as a statement: the draw is the value of `random(n)?`"
+            "`random(&mut place, n)` as a statement: the draw is the value of `random(n)`"
                 .to_owned(),
             format!("write `{text}`; it builds the same Random Number node"),
             text,
