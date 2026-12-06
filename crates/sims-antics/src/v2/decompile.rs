@@ -36,6 +36,7 @@ use crate::verify::{
     canonicalize_primitive_operands, check_bhav_equivalent_combined, common_callee_temp_effects,
     compute_callee_temp_effects, compute_live_out_temps, main_callback_trees, same_tree_bytes,
 };
+use crate::verify::{FrameUse, primitive_frame_uses};
 use sims_formats::behavior::{Instruction, InteractionTable, ObjectDefinition};
 use sims_formats::iff::{Chunk, Iff};
 use sims_formats::strings::StringTable;
@@ -209,21 +210,40 @@ const CREATE_FROM_RECORD: u8 = 0x04;
 const RUN_FUNCTIONAL_TREE: u16 = 20;
 /// Primitives whose VM work may run object callbacks (`sims-vm` `.callback(`): of the
 /// object they move, of its container, or of the target of a queued action they
-/// cancel. Grab (4), Drop (5), Burn (9), Push Interaction (13), Find Location For (16),
-/// Idle For Input (17), Remove Object Instance (18), Go To Relative Position (27), UI
-/// Effect (34), Create Object Instance (42), Drop Onto (43), Go To Routing Slot (45),
-/// Snap (46) and Reach (47); Dialog (36) too when it builds a portrait person
-/// ([`runs_callbacks`]).
-const CALLBACK_PRIMITIVES: [u16; 14] = [4, 5, 9, 13, 16, 17, 18, 27, 34, 42, 43, 45, 46, 47];
+/// cancel, or the check trees Find Best Object (14) runs from the candidates' function
+/// tables. Generic Sims Call (1; routine 13 cancels the stack object's queued actions,
+/// others create and place people), Grab (4), Drop (5), Burn (9), Push Interaction
+/// (13), Find Location For (16), Idle For Input (17), Remove Object Instance (18), Go To
+/// Relative Position (27), UI Effect (34), Create Object Instance (42), Drop Onto (43),
+/// Go To Routing Slot (45), Snap (46) and Reach (47); Dialog (36) too when it builds a
+/// portrait person, and Generic Sims Call only for some routines ([`runs_callbacks`]).
+const CALLBACK_PRIMITIVES: [u16; 16] = [1, 4, 5, 9, 13, 14, 16, 17, 18, 27, 34, 42, 43, 45, 46, 47];
 const DIALOG: u16 = 36;
-/// Expression, and the operand scopes through which it reads object definitions
-/// (`sims-vm` `memory.rs`): the stack object's words (21), the type-attribute record
-/// that definition words 92 and 93 of me (36) or the stack object (37) may name, and
-/// a neighbor's linked definition (38); and whether the stack object's callback table
-/// names a tree (35).
+/// Generic Sims Call, and the routines whose work runs no object code (`sims-vm`
+/// `generic.rs` `generic_call`): 7 and 22 trap (as do routines past 43 and negative
+/// ones), 10 and 11 keep the fire list, 12 reads the tile depth, 14 sets a global, 28
+/// reads a lot's zoning, 30 and 31 read outfits, 38 reads a number string, and 41 does
+/// nothing.
+const GENERIC_SIMS_CALL: u16 = 1;
+const QUIET_GENERIC_ROUTINES: [i16; 11] = [7, 10, 11, 12, 14, 22, 28, 30, 31, 38, 41];
+/// Expression, and the operand scopes through which a primitive reads object definitions
+/// (`sims-vm` `memory.rs`): the stack object's words (21), the type-attribute record that
+/// definition words 92 and 93 of me (36) or the stack object (37) may name, and a
+/// neighbor's linked definition (38).
 const EXPRESSION: u16 = 2;
 const DEFINITION_SCOPES: [u8; 4] = [21, 36, 37, 38];
+/// The operand scope that reads whether the stack object's callback table names a tree.
 const CALLBACK_SCOPE: u8 = 35;
+/// The person-data scopes (`sims-vm` `memory.rs`): mine (18), the stack object's (19), and
+/// either indexed by a temp (30, 31).
+const PERSON_SCOPES: [u8; 4] = [18, 19, 30, 31];
+/// Get Distance To, which reads the object-type word of the definition of the object it
+/// measures to (`sims-vm` `distance.rs` `OBJECT_TYPE`).
+const GET_DISTANCE_TO: u16 = 11;
+/// The definition word that holds the object type (`sims-vm` `distance.rs`, `ui_effect.rs`).
+const OBJECT_TYPE_WORD: usize = 9;
+/// The object type the compiler writes when the source names none (`object_type:`).
+const DEFAULT_OBJECT_TYPE: u16 = 4;
 /// When an OBJD has no OBJf table, the VM reads its callbacks from these OBJD byte
 /// offsets, in callback order (`sims-vm` `program.rs` `DEFINITION_CALLBACKS`).
 const DEFINITION_CALLBACKS: [usize; 30] = [

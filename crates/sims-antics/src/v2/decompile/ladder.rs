@@ -488,6 +488,11 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // The callback table as `#[functional(..)]` / `#[callback(..)]` attributes on its trees.
+    let (text, recompiled) = model.callback_entries(text, recompiled);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Last: the file's v2 items in their v3.0 form (`struct` + `impl Object for`, ..).
     let text = model.v3_items(text, &recompiled);
     if crate::v2::trial_exhausted() {

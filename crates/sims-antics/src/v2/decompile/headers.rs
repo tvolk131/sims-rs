@@ -4,7 +4,7 @@
 use super::*;
 
 /// Builds a round may spend before the header pass settles for what it has proven.
-const HEADER_ROUNDS: usize = 10;
+const HEADER_ROUNDS: usize = 32;
 
 /// What a tree leaves out: its `args = N`, its `locals = N`, and its locals' `#[slot(N)]`
 /// pins. Each is kept again once the rebuilt tree's word it decides differs.
@@ -280,19 +280,23 @@ impl Model {
         // word named outside the tree's argument count fails, rather than widening it.
         let _strict_params = crate::v2::AmbientParamsGuard::set(false);
         let lines = HeaderLines::new(&text);
-        // A build, or the tree a failed one names (`None` when it names none).
+        // A build, or the tree a failed one names (`None` when it names none) and whether the
+        // error is a local read before it is set, which a dropped pin causes.
         // `from` maps the built text's lines to `lines` (a rendered text may leave lines out).
         let build = |t: &str, from: &[usize]| {
             if !crate::v2::take_trial_build() {
-                return Err(None);
+                return Err((None, false));
             }
             self.compile_full_unchecked(t).map_err(|e| match e {
-                Failure::V2 { line, .. } => line.and_then(|l| {
-                    let i = *from.get(l.checked_sub(1)?)?;
-                    lines.trees.get(i).copied().flatten()
-                }),
-                Failure::Air { tree, .. } => tree,
-                Failure::Budget => None,
+                Failure::V2 { line, message } => (
+                    line.and_then(|l| {
+                        let i = *from.get(l.checked_sub(1)?)?;
+                        lines.trees.get(i).copied().flatten()
+                    }),
+                    message.contains("may be read before it is initialized"),
+                ),
+                Failure::Air { tree, .. } => (tree, false),
+                Failure::Budget => (None, false),
             })
         };
         // A tree naming a `param` word reads its frame's arguments: it keeps its count.
@@ -352,8 +356,16 @@ impl Model {
                                 .map(|i| (i.opcode, i.on_true, i.on_false, i.operands))
                                 .collect::<Vec<_>>()
                         };
+                        // The code differs: the pins decide it first; a tree whose pins
+                        // are kept and whose code still differs (a local count the body's
+                        // allocation reads) keeps its counts too.
                         if code(new) != code(old) {
-                            keep(&mut d.slots);
+                            if d.slots {
+                                keep(&mut d.slots);
+                            } else {
+                                keep(&mut d.locals);
+                                keep(&mut d.args);
+                            }
                             decided = true;
                         }
                         if !decided {
@@ -364,10 +376,13 @@ impl Model {
                     }
                 }
                 // The file does not build: the tree the error names keeps its argument count,
-                // then its local count, then its pins.
-                Err(Some(id)) => {
+                // then its local count, then its pins; a local read before it is set keeps
+                // its pins first.
+                Err((Some(id), unset)) => {
                     if let Some(d) = drops.get_mut(id) {
-                        if d.args {
+                        if *unset && d.slots {
+                            keep(&mut d.slots);
+                        } else if d.args {
                             keep(&mut d.args);
                         } else if d.locals {
                             keep(&mut d.locals);
@@ -376,7 +391,7 @@ impl Model {
                         }
                     }
                 }
-                Err(None) => {}
+                Err((None, _)) => {}
             }
             if !moved {
                 // What differs is not a tree's own header or pins.

@@ -429,6 +429,19 @@ impl FileLinter<'_> {
             V2Stmt::While { cond, body, .. } => (cond, body.first().or(Some(&list[i])), next),
             _ => return,
         };
+        if let (
+            V2Stmt::If { .. },
+            V2Expr::Binary {
+                op: V2BinOp::And | V2BinOp::Or,
+                ..
+            },
+        ) = (&list[i], cond)
+        {
+            self.negated_chain_leaves(cond);
+            return;
+        }
+        // An `unsafe { }` block builds what its statements build.
+        let (on_true, on_false) = (unsafe_first(on_true), unsafe_first(on_false));
         let V2Expr::Unary {
             span,
             op: V2UnaryOp::Not,
@@ -506,6 +519,85 @@ impl FileLinter<'_> {
             Some("v2 keeps `!(a op b)` as the negated compare node with its branches swapped (the opposite last-result polarity); this one is only reported because both branches go on to a node that overwrites the last result without reading it or faulting (a plain store or test, directly or past a `break`, `continue` or the block's end), so the node's own result is never observed. Before a call, a primitive, `sleep` or the tree's end the result is observable, and that is not reported. If you mirror an original tree's node bytes on purpose, allow this lint".to_owned()),
             fix,
         );
+    }
+
+    /// `negated_comparison` on the leaves of an `if a || b ..` / `if a && b ..` chain: a leaf
+    /// `!(x op y)` lowering found quiet ([`ExpandedV2Object::quiet_negations`]: each exit, the
+    /// next leaf's test or an arm, overwrites the last result before anything reads it).
+    ///
+    /// [`ExpandedV2Object::quiet_negations`]: crate::v2::lower::ExpandedV2Object
+    fn negated_chain_leaves(&mut self, cond: &V2Expr) {
+        let V2Expr::Binary { op, .. } = cond else {
+            return;
+        };
+        let mut leaves = Vec::new();
+        chain_leaves(cond, *op, &mut leaves);
+        for leaf in leaves {
+            let V2Expr::Unary {
+                span,
+                op: V2UnaryOp::Not,
+                inner,
+            } = leaf
+            else {
+                continue;
+            };
+            let V2Expr::Binary { lhs, op, rhs, .. } = inner.as_ref() else {
+                continue;
+            };
+            let Some(flip) = flipped(*op) else {
+                continue;
+            };
+            let quiet = print_expr(inner).is_some_and(|text| {
+                self.quiet_negations
+                    .contains(&(span.line, span.column, text))
+            });
+            let (Some(op_s), Some(flip_s)) = (binop_str(*op), binop_str(flip)) else {
+                continue;
+            };
+            if !quiet {
+                continue;
+            }
+            let operand = |e: &V2Expr| {
+                print_expr(e).map(|t| {
+                    if matches!(e, V2Expr::Binary { .. } | V2Expr::If { .. }) {
+                        format!("({t})")
+                    } else {
+                        t
+                    }
+                })
+            };
+            let suggestion = operand(lhs)
+                .zip(operand(rhs))
+                .map(|(l, r)| format!("{l} {flip_s} {r}"));
+            let fix = self.token_at(*span).and_then(|bang_idx| {
+                let (edit, close) = find_negated_comparison_edit(
+                    self.source,
+                    self.tokens,
+                    &|s| self.offset(s),
+                    bang_idx,
+                    self.tokens.len(),
+                )?;
+                // A leaf of the chain: `||` / `&&` or the body's `{` follows.
+                matches!(
+                    self.tokens.get(close + 1).map(|t| &t.kind),
+                    Some(TokenKind::LBrace | TokenKind::OrOr | TokenKind::AndAnd)
+                )
+                .then(|| LintFix {
+                    edits: vec![edit],
+                    imports: Vec::new(),
+                    applicability: Applicability::MachineApplicable,
+                })
+            });
+            self.emit_with_fix(
+                NEGATED_COMPARISON,
+                *span,
+                format!("`!(a {op_s} b)` is `a {flip_s} b`"),
+                Some(format!("write the comparison with `{flip_s}`")),
+                suggestion,
+                Some("v2 keeps `!(a op b)` as the negated compare node with its exits swapped (the opposite last-result polarity); in this `||` / `&&` chain lowering found that both exits, the next operand's test or a branch, overwrite the last result without reading it or faulting, so the node's own result is never observed. If you mirror an original tree's node bytes on purpose, allow this lint".to_owned()),
+                fix,
+            );
+        }
     }
 
     /// `raw_bare_call_false_exit`: a `raw` block that v2 code follows, ending in a bare
@@ -601,4 +693,30 @@ impl FileLinter<'_> {
             self.user_fn(name)
         }
     }
+}
+
+/// The operands of a flat `a op b op ..` chain, in evaluation order.
+fn chain_leaves<'e>(expr: &'e V2Expr, op: V2BinOp, out: &mut Vec<&'e V2Expr>) {
+    match expr {
+        V2Expr::Binary {
+            lhs, op: o, rhs, ..
+        } if *o == op => {
+            chain_leaves(lhs, op, out);
+            chain_leaves(rhs, op, out);
+        }
+        other => out.push(other),
+    }
+}
+
+/// `s`, or past `unsafe { }` wrappers their first statement (`None` for an empty one).
+fn unsafe_first(mut s: Option<&V2Stmt>) -> Option<&V2Stmt> {
+    while let Some(V2Stmt::Block {
+        is_unsafe: true,
+        body,
+        ..
+    }) = s
+    {
+        s = body.first();
+    }
+    s
 }

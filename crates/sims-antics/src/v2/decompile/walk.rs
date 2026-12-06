@@ -406,7 +406,7 @@ fn prim_local_indices(p: &PrimitiveCall, out: &mut Vec<i16>) {
                 local(icon_local);
             }
             if flags & 2 != 0 {
-                out.push(i16::from(*object_slot));
+                local(object_slot);
             }
         }
         // A `local:` field the mode does not read parses as local 0, which is where a

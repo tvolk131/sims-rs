@@ -1426,10 +1426,10 @@ impl V210FlipNegations {
 
     #[test]
     fn behavioral_flips_in_settled_gap_tree_whose_code_is_formally_proven_equivalent() {
-        // Tree 4097 (`main`) is parsed from an IFF whose `4097` chunk carries label `"main"`
-        // while `#[id(4097)] main { ... }` compiles with label `"Main"`, triggering a settled
-        // label gap (`TreeCheck::Inconclusive`) even though `verify/live.rs` formally proves its
-        // BHAV code `Equivalent`. Its provably-equivalent negation must still flip in behavioral
+        // Tree 4097 (`main`) is parsed from an IFF whose `4097` chunk carries a 64-byte label,
+        // which the compiler cuts to fit, triggering a settled label gap
+        // (`TreeCheck::Inconclusive`) even though `verify/live.rs` formally proves its BHAV
+        // code `Equivalent`. Its provably-equivalent negation must still flip in behavioral
         // mode without changing the reported verdict.
         let src = r#"#[derive(Default)]
 struct V210SettledGapFlip {}
@@ -1453,7 +1453,7 @@ impl Object for V210SettledGapFlip {
         let mut iff = Iff::parse(iff_bytes).expect("parse IFF");
         for chunk in &mut iff.chunks {
             if chunk.tag == *b"BHAV" && chunk.id == 4097 {
-                chunk.label = "main".to_owned();
+                chunk.label = format!("M{}X", " ".repeat(62));
             }
         }
         let strict_opts = DecompileV2Options {

@@ -400,6 +400,9 @@ pub struct TreeMemberDecl {
     pub cursor_param: bool,
     /// The `#[interaction(..)]` entries whose action is this tree (v3.0 Stage 3A).
     pub interactions: Vec<TableEntryDecl>,
+    /// The `#[functional(kind)]` / `#[callback(N)]` callback-table (OBJf) entries whose action
+    /// is this tree (v3.1).
+    pub callbacks: Vec<CallbackEntryDecl>,
 }
 
 /// Explicit BHAV header fields for a standalone `#[bhav] fn` (`#[frame(...)]`).
@@ -446,6 +449,10 @@ pub struct TreeFrame {
     /// where their live ranges never meet (`.air` `packed: true`). `#[slot(N)]` lets keep
     /// their words.
     pub packed: bool,
+    /// `#[bhav(label = "..")]` on a lifecycle hook: the tree's label, in place of the hook's
+    /// default (`Init`, `Main`, `Load`, `Reset`, `Cleanup`). A standalone tree's label is its
+    /// own attribute.
+    pub label: Option<String>,
 }
 
 /// Zero-cost integer enum declaration (`[pub] enum Name { VariantA, VariantB = 2 }`).
@@ -950,6 +957,25 @@ pub struct TableEntryDecl {
     pub advertises: Vec<AdvertiseDecl>,
     /// `index = N`: the entry's place in the table (every entry has one, or none does).
     pub index: Option<(Span, u16)>,
+}
+
+/// One `#[functional(kind[, guard = ..])]` or `#[callback(N[, guard = ..])]` on a `#[bhav] fn`
+/// (v3.1): the object's callback-table (OBJf) entry whose action is that tree, with no code of
+/// its own (a functional method writes its tree; this one registers the tree it is on).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallbackEntryDecl {
+    pub span: Span,
+    pub slot: CallbackSlotRef,
+    pub guard: Option<TableGuard>,
+}
+
+/// Which callback-table entry a [`CallbackEntryDecl`] fills.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallbackSlotRef {
+    /// `#[functional(kind)]`: the entry the function runs (`prep`, `cook`, ..).
+    Kind(Span, String),
+    /// `#[callback(N)]`: entry `N` by number.
+    Index(Span, u16),
 }
 
 /// The guard of a [`TableEntryDecl`].

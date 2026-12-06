@@ -443,10 +443,13 @@ impl Parser {
             }
             "push_interaction" => {
                 let mut menu = 0u8;
-                let mut object_slot = 0u8;
+                let mut object_slot = LocalRef::Index(0);
                 let mut priority = 0u8;
                 let mut flags = 0u8;
                 let mut icon_local = LocalRef::Index(0);
+                // Where `object` is spelled as a local (`local[N]` or a local's name): the
+                // VM reads a local only under flag 0x02, else param N.
+                let mut object_local = None;
                 self.parse_args(
                     "push_interaction",
                     &["menu", "object", "priority", "flags", "icon"],
@@ -454,7 +457,13 @@ impl Parser {
                         match key {
                             "menu" => menu = p.expect_u8("push_interaction menu")?,
                             "object" => {
-                                object_slot = p.expect_u8("push_interaction object slot")?
+                                let span = p.span();
+                                let indexed =
+                                    matches!(&p.peek().kind, TokenKind::Ident(s) if s == "local");
+                                object_slot = p.parse_local_ref("push_interaction object")?;
+                                object_local = (indexed
+                                    || matches!(object_slot, LocalRef::Named(_)))
+                                .then_some(span);
                             }
                             "priority" => priority = p.expect_u8("push_interaction priority")?,
                             "flags" => flags = p.expect_u8("push_interaction flags")?,
@@ -466,6 +475,15 @@ impl Parser {
                         Ok(true)
                     },
                 )?;
+                if let Some(span) = object_local
+                    && flags & 0x02 == 0
+                {
+                    return Err(Error::at(
+                        span,
+                        "push_interaction object names a local, which the VM reads only with \
+                         flag 0x02 (without it, it reads the param of that number)",
+                    ));
+                }
                 PrimitiveCall::PushInteraction {
                     menu,
                     object_slot,

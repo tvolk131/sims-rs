@@ -213,7 +213,7 @@ impl FileLinter<'_> {
                 // operand does not always type-check as.
                 let words = OBJECT_WORDS
                     .iter()
-                    .filter(|f| data_flags(f.index).is_none() && !ENUM_WORDS.contains(&f.name));
+                    .filter(|f| data_flags(f.index).is_none() && !is_enum_word(f.name));
                 let typed = table.iter().chain(words).find(|f| {
                     f.cell == field
                         && f.index == n

@@ -302,15 +302,19 @@ impl<'a> TreeLowerer<'a> {
         }
         let pad_suffix = format_pad_suffix(&mut pads);
 
-        // Object handle / slot resolution (same semantics as legacy `push_interaction`).
+        // The local that holds the object (flag 0x02): a `#[slot(N)]` local by its number, an
+        // `i16` `let` local by name (the frame places it), or `local[N]`. Any other
+        // object-handle local is pinned to the push's slot below.
         let slot_object = match obj_arg {
             Some(CallArg {
                 value: V2Expr::Ident(_, name),
                 ..
             }) => match self.lookup_var(name) {
-                Some(Binding::Local { air_name, ty }) if ty.is_object_handle() => {
-                    slot_word(air_name)
-                }
+                Some(Binding::Local { air_name, ty }) => match slot_word(air_name) {
+                    Some(n) if ty.is_object_handle() || i16_like(ty) => Some(n.to_string()),
+                    None if i16_like(ty) => Some(air_name.clone()),
+                    _ => None,
+                },
                 _ => None,
             },
             Some(CallArg {
@@ -323,6 +327,7 @@ impl<'a> TreeLowerer<'a> {
                 air.strip_prefix("local[")
                     .and_then(|r| r.strip_suffix(']'))
                     .and_then(|d| d.parse::<u8>().ok())
+                    .map(|n| n.to_string())
             }
             _ => None,
         };

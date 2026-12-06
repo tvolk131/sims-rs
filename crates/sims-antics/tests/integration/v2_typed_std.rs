@@ -251,15 +251,25 @@ fn engine_field_types_are_enforced() {
         &sim_tree("", "stack_obj.container = stack_obj;"),
         "cannot assign to 'stack_obj.container': it is read-only",
     );
-    expect_err_named(
+    // v3.1: an engine word's enum is lenient, as its flags words are: it takes and gives raw
+    // words exactly as the cell does.
+    let named = expand(
         "facing_int.antics",
-        &sim_tree("", "self.facing = 3;"),
-        "cannot assign 'i16' expression to 'Direction' target",
+        &sim_tree("", "self.facing = 3;\n        self.n = self.facing;"),
     );
+    expect_lines(
+        "facing_int",
+        &named,
+        &["stack.data[1] := 3;", "stack.attr[0] := stack.data[1];"],
+    );
+    // Other engine enums stay strict.
     expect_err_named(
-        "facing_read.antics",
-        &sim_tree("", "self.n = self.facing;"),
-        "cannot assign 'Direction' expression to 'i16' target",
+        "facing_from_raw.antics",
+        &sim_tree(
+            "",
+            "self.facing = Direction::from_raw(RefreshMode::RecountRoom);",
+        ),
+        "expects an i16",
     );
     // A state of the same name wins over the engine word.
     let air = expand(

@@ -367,7 +367,12 @@ pub(crate) fn value_operands_only(text: &str, map: &BTreeMap<String, String>) ->
             let label_start = label_end
                 .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .map_or(0, |p| p + 1);
-            if LOCAL_SLOT_ARGS.contains(&&label_end[label_start..]) {
+            let label = &label_end[label_start..];
+            // Push Interaction's `object:` names the local holding the object (flag 0x02);
+            // Test Object Type's is a value.
+            if LOCAL_SLOT_ARGS.contains(&label)
+                || (label == "object" && stripped.contains("push_interaction("))
+            {
                 return false;
             }
             let after = stripped[i..].trim_start();

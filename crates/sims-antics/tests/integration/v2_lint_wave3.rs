@@ -196,16 +196,14 @@ fn container_is_read_only_and_an_object_id() {
 }
 
 #[test]
-fn an_engine_enum_word_stands_in_only_cast_back() {
-    // `facing` is a `Direction`: as an `i16` it does not type-check.
-    none(
-        &tree("", "        temp[0] = self.data[1];"),
-        "untyped_engine_field",
-    );
-    none(
-        &tree("", "        self.data[1] = 3;"),
-        "untyped_engine_field",
-    );
+fn an_engine_enum_word_names_its_cell_in_any_use() {
+    // v3.1: `facing` is a lenient `Direction`, which takes and gives raw words as the cell does.
+    for (body, cell) in [
+        ("        temp[0] = self.data[1];", "self.data[1]"),
+        ("        self.data[1] = 3;", "self.data[1]"),
+    ] {
+        rewrites(&tree("", body), "untyped_engine_field", cell, "self.facing");
+    }
     let source = tree("", "        temp[0] = self.data[1] as i16;");
     rewrites(
         &source,
@@ -220,9 +218,11 @@ fn an_engine_enum_word_stands_in_only_cast_back() {
         "sim.person[65]",
         "sim.gender_kind",
     );
-    none(
+    rewrites(
         &sim_tree("", "        temp[0] = sim.person[65];"),
         "untyped_engine_field",
+        "sim.person[65]",
+        "sim.gender_kind",
     );
 }
 
@@ -232,7 +232,7 @@ fn stack_obj_and_handles_name_their_cells() {
         ("stack_obj.data[41]", "stack_obj.value"),
         ("stack_obj.data[28]", "stack_obj.support_strength"),
         ("stack_obj.person[58]", "stack_obj.age"),
-        ("stack_obj.person[65]", "stack_obj.kind"),
+        ("stack_obj.person[65]", "stack_obj.gender_kind"),
     ] {
         let source = tree("", &format!("        temp[0] = {cell};"));
         rewrites(&source, "untyped_engine_field", cell, typed);

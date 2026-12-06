@@ -372,7 +372,8 @@ pub enum PrimitiveCall {
     },
     PushInteraction {
         menu: u8,
-        object_slot: u8,
+        /// The object: a parameter index, or with flag 0x02 the local that holds its ID.
+        object_slot: LocalRef,
         priority: u8,
         flags: u8,
         icon_local: LocalRef,

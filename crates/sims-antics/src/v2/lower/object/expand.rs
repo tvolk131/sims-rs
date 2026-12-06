@@ -1,7 +1,11 @@
 //! Expanding one object declaration: `lower_object_with`.
 
 use super::*;
-use crate::v2::ast::{AdvertiseDecl, TableGuard};
+use crate::v2::ast::{AdvertiseDecl, CallbackSlotRef, TableGuard};
+
+/// The last callback-table entry `#[callback(N)]` names: the game's tables hold 31 entries
+/// (0..=30), and the definition fallback the engine reads without one holds 30.
+const MAX_CALLBACK_ENTRY: usize = 30;
 
 /// [`lower_object`], finishing every tree with `text_reads` as the object's text facts (all
 /// reads, and those besides a `$Me` name's) when they are given, and otherwise with the fact the strings known before any tree is lowered give, and
@@ -1412,14 +1416,25 @@ pub(super) fn lower_object_with(
         if let Some(b) = &main_block {
             hooks.push(("run", b));
         }
-        let needs =
-            capabilities::check_object(&env, &tree_members, &interactions, &functionals, &hooks)?;
+        let hook_labels: BTreeMap<&'static str, String> = lifecycle_frames
+            .iter()
+            .filter_map(|(&kind, f)| f.label.clone().map(|l| (kind, l)))
+            .collect();
+        let needs = capabilities::check_object(
+            &env,
+            &tree_members,
+            &interactions,
+            &functionals,
+            &hooks,
+            &hook_labels,
+        )?;
         // An incremental trial reruns the check with its dirty trees swapped in.
         captured_units = capture.then(|| incremental::CapturedUnits {
             trees: tree_members.clone(),
             interactions: interactions.clone(),
             functionals: functionals.clone(),
             hooks: hooks.iter().map(|&(name, b)| (name, b.clone())).collect(),
+            hook_labels,
         });
         needs
     };
@@ -1570,7 +1585,8 @@ pub(super) fn lower_object_with(
             ctx.emit_all_cleanups()?;
             ctx.line("return true;".to_owned());
         }
-        write_framed_tree(&mut trees_air, ctx, init_id, "Init", &frame, 0, "Init")?;
+        let label = frame.label.clone().unwrap_or_else(|| "Init".to_owned());
+        write_framed_tree(&mut trees_air, ctx, init_id, &label, &frame, 0, "Init")?;
     }
 
     // 8d. Main tree (`impl Object { fn run(...) }`).
@@ -1627,7 +1643,8 @@ pub(super) fn lower_object_with(
             ctx.em.dedent();
             ctx.line("}".to_owned());
         }
-        write_framed_tree(&mut trees_air, ctx, main_id, "Main", &frame, 0, "Main")?;
+        let label = frame.label.clone().unwrap_or_else(|| "Main".to_owned());
+        write_framed_tree(&mut trees_air, ctx, main_id, &label, &frame, 0, "Main")?;
     }
 
     // 8d2. Optional OBJf lifecycle hooks: `load` (OBJf 2), `reset` (OBJf 3), `cleanup` (OBJf 4).
@@ -1711,7 +1728,8 @@ pub(super) fn lower_object_with(
             ctx.emit_all_cleanups()?;
             ctx.line("return true;".to_owned());
         }
-        write_framed_tree(&mut trees_air, ctx, tid, tree_label, &frame, 0, tree_label)?;
+        let label = frame.label.clone().unwrap_or_else(|| tree_label.to_owned());
+        write_framed_tree(&mut trees_air, ctx, tid, &label, &frame, 0, tree_label)?;
         callback_specs.push(CallbackSpec {
             index: cb_index,
             action: Some(TreeRef::Id(tid)),
@@ -2256,6 +2274,56 @@ pub(super) fn lower_object_with(
         check_menu_ids(&named)?;
     }
     interaction_specs.extend(table.into_iter().map(|(_, _, spec)| spec));
+
+    // 8j. `#[functional(kind)]` / `#[callback(N)]` on a `#[bhav] fn`: callback-table (OBJf)
+    // entries whose action is the tree. Entries 0 and 1 are the definition's init and main;
+    // every entry is filled once (a lifecycle hook or functional method fills its own).
+    for t in &tree_members {
+        for e in &t.decl.callbacks {
+            let index = match &e.slot {
+                CallbackSlotRef::Kind(kspan, kind) => functional_kind_info(kind, *kspan)?.0,
+                CallbackSlotRef::Index(ispan, n) => {
+                    let n = usize::from(*n);
+                    if !(2..=MAX_CALLBACK_ENTRY).contains(&n) {
+                        return Err(Error::at(
+                            *ispan,
+                            format!(
+                                "'#[callback({n})]': entries 0 and 1 are the object's 'init' and 'run'; a callback is entry 2..={MAX_CALLBACK_ENTRY}"
+                            ),
+                        ));
+                    }
+                    n
+                }
+            };
+            let condition = match &e.guard {
+                None => None,
+                Some(TableGuard::Id(_, id)) => Some(TreeRef::Id(*id)),
+                Some(TableGuard::Tree(gspan, name)) => {
+                    let Some(g) = env.trees.get(name) else {
+                        return Err(Error::at(
+                            *gspan,
+                            format!("'guard = Self::{name}' names no '#[bhav] fn' of this object"),
+                        ));
+                    };
+                    Some(TreeRef::Id(g.id))
+                }
+            };
+            if callback_specs
+                .iter()
+                .any(|c: &CallbackSpec| c.index == index)
+            {
+                return Err(Error::at(
+                    e.span,
+                    format!("callback-table entry {index} is filled twice"),
+                ));
+            }
+            callback_specs.push(CallbackSpec {
+                index,
+                action: Some(TreeRef::Id(env.trees[&t.decl.ident].id)),
+                condition,
+            });
+        }
+    }
 
     // 8g. Assemble final `.air` output: header + BCON 4096 + STR# tables (including auto-interned 301) + trees.
     let mut air = String::new();

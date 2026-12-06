@@ -127,9 +127,8 @@ fn scan_primitive(prim: &PrimitiveCall, usage: &mut TreeUsage) {
             ..
         } => {
             if flags & 2 != 0 {
-                let idx = usize::from(*object_slot);
-                usage.explicit_locals.insert(idx);
-            } else if *object_slot == 0 {
+                scan_local_ref(object_slot, usage);
+            } else if *object_slot == LocalRef::Index(0) {
                 usage.uses_param0 = true;
             }
             if flags & 1 != 0 {

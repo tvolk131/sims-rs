@@ -111,13 +111,20 @@ impl Translator<'_> {
             // the icon from local M (`.icon(var)`); an unread icon byte is `.pad(4, icon)`.
             PrimitiveCall::PushInteraction {
                 menu,
-                object_slot,
+                object_slot: LocalRef::Index(object_slot),
                 priority,
                 flags,
                 icon_local: LocalRef::Index(icon),
             } if (flags & 0x02 != 0 || (flags & 0x01 == 0 && *icon != 0)) && self.wave3() => {
+                // A named local holds the object as it holds the icon (v3.1). Strict lifts
+                // keep `local[N]`: there a named object word can leave the node raw (15 files
+                // in the v70 strict relift), where the number keeps it idiomatic.
                 let object = if flags & 0x02 != 0 {
-                    self.local_word(i16::from(*object_slot), false)?
+                    self.model
+                        .behavioral
+                        .then(|| self.local_name(u16::from(*object_slot)))
+                        .flatten()
+                        .or_else(|| self.local_word(i16::from(*object_slot), false))?
                 } else {
                     object_slot.to_string()
                 };
@@ -142,7 +149,7 @@ impl Translator<'_> {
             }
             PrimitiveCall::PushInteraction {
                 menu,
-                object_slot,
+                object_slot: LocalRef::Index(object_slot),
                 priority,
                 flags,
                 icon_local: LocalRef::Index(0),
@@ -159,7 +166,7 @@ impl Translator<'_> {
             // Flag 0x01 reads the icon from a local, which `.icon(var)` names (and implies).
             PrimitiveCall::PushInteraction {
                 menu,
-                object_slot,
+                object_slot: LocalRef::Index(object_slot),
                 priority,
                 flags,
                 icon_local: LocalRef::Index(icon),

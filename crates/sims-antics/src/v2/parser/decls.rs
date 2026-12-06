@@ -642,6 +642,7 @@ impl Parser {
             frame,
             cursor_param: false,
             interactions: Vec::new(),
+            callbacks: Vec::new(),
         })
     }
 

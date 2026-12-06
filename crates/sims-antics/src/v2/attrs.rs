@@ -100,8 +100,10 @@ pub(crate) struct ItemAttrs {
     pub derive_default: Option<Span>,
     /// `#[interaction(..)]` on a method, once per attribute (the parser reads the arguments).
     pub interactions: Vec<Span>,
-    /// `#[functional(..)]` on a method (the parser reads the arguments).
-    pub functional: Option<Span>,
+    /// `#[functional(..)]` on a method, once per attribute (the parser reads the arguments).
+    pub functional: Vec<Span>,
+    /// `#[callback(N, ..)]` on a `#[bhav] fn`, once per attribute (the parser reads them).
+    pub callbacks: Vec<Span>,
 }
 
 /// Number of shared per-thread SimAntics temporaries (`temp[0..=7]`).
@@ -230,7 +232,8 @@ impl ItemAttrs {
             }
             // Their arguments are read by the parser (`Parser::parse_attrs`).
             "interaction" => self.interactions.push(span),
-            "functional" => set_once(&mut self.functional, span, span, "#[functional]")?,
+            "functional" => self.functional.push(span),
+            "callback" => self.callbacks.push(span),
             "id" | "guard_id" => {
                 let args = needs_args(args)?;
                 let arg = single_positional(span, &name, args)?;

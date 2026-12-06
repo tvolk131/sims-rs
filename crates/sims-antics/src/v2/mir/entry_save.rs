@@ -112,7 +112,7 @@ pub(crate) fn forward_entry_save(nodes: &mut [Stmt]) {
 /// falling off the end of `nodes` still has the entry stack object.
 pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, String>) -> bool {
     // `Err` when a primitive names the save other than as a labelled value operand: it may be
-    // a local-slot operand (`icon:`, `local:`, ...) or a destination, so forwarding stops.
+    // a local-slot operand (`icon:`, `local:`, Push Interaction's `object:`, ...) or a destination, so forwarding stops.
     let renamed = |text: &str| -> Result<Option<String>, ()> {
         if !idents(text).iter().any(|id| map.contains_key(*id)) {
             return Ok(None);

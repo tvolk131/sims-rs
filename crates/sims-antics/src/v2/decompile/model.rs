@@ -32,6 +32,17 @@ impl Lifecycle {
             Self::Cleanup => "cleanup",
         }
     }
+
+    /// The label the build gives the hook's tree when its `#[bhav]` names none.
+    pub(super) fn default_label(self) -> &'static str {
+        match self {
+            Self::Init => "Init",
+            Self::Main => "Main",
+            Self::Load => "Load",
+            Self::Reset => "Reset",
+            Self::Cleanup => "Cleanup",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -224,6 +235,9 @@ pub(super) struct Model {
     pub(super) states: BTreeSet<i16>,
     /// The OBJD's attribute count, pinned with `attributes:` so states never grow it.
     pub(super) attributes: Option<u16>,
+    /// The OBJD's object type (word 9) when it is not the compiler's default (4), kept with
+    /// `object_type:`: Get Distance To and person writes read it.
+    pub(super) object_type: Option<u16>,
     /// Highest attribute slot spelled `self.attr_N` (others stay `raw`).
     pub(super) state_limit: i16,
     /// GUIDs used more than once -> `const` name.
@@ -848,6 +862,8 @@ impl Model {
             extern_bcons,
             states,
             attributes,
+            // `objd_word` counts from after the version (VM words 0 and 1).
+            object_type: objd_word(OBJECT_TYPE_WORD - 2).filter(|&t| t != DEFAULT_OBJECT_TYPE),
             state_limit,
             guid_consts,
             extern_calls,

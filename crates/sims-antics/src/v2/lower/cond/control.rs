@@ -462,6 +462,7 @@ impl<'a> TreeLowerer<'a> {
                     trial.line("}".to_owned());
                 }
                 self.commit_trial(trial, marks_len);
+                self.note_negations_loud(cond);
                 return Ok(true);
             }
             return Ok(false);
@@ -480,7 +481,10 @@ impl<'a> TreeLowerer<'a> {
             trial.line("while true {".to_owned());
             trial.em.indent();
         }
+        // Whether each leaf's setup and test overwrite the last result first (`negated_comparison`).
+        let mut leaf_ignores = Vec::with_capacity(leaves.len());
         for leaf in &leaves {
+            let leaf_mark = trial.em.mark();
             let text = match trial.try_lower_simple_air_cond(leaf) {
                 Ok(Some(text)) => text,
                 Ok(None) => {
@@ -492,6 +496,10 @@ impl<'a> TreeLowerer<'a> {
                     return Err(e);
                 }
             };
+            leaf_ignores.push(air_leaf_ignores_last_result(
+                trial.em.since(leaf_mark),
+                &text,
+            ));
             let text = if op == V2BinOp::Or {
                 negate_air_cond(&text)
             } else {
@@ -501,6 +509,7 @@ impl<'a> TreeLowerer<'a> {
             trial.em.indent();
         }
         self.commit_trial(trial, marks_len);
+        self.note_chain_negations(op, &leaves, &leaf_ignores, &then_body, &else_body, &result);
         let (inner, outer) = if op == V2BinOp::Or {
             (else_body, then_body)
         } else {
@@ -546,5 +555,69 @@ impl<'a> TreeLowerer<'a> {
         self.em.append(trial.em.text());
         trial.em.set_text(self.em.take_text());
         *self = trial;
+    }
+}
+
+impl TreeLowerer<'_> {
+    /// Notes, for `negated_comparison`, each `!(a op b)` leaf of a short-circuit `if a op b ..`
+    /// chain lowered as one test per leaf ([`TreeLowerer::try_lower_short_circuit_if`]): a
+    /// leaf's true and false exits go to the next leaf's test or to an arm, and the leaf is
+    /// quiet when each overwrites the last result before anything reads it (the next leaf by
+    /// [`air_leaf_ignores_last_result`], an arm by [`TreeLowerer::stmts_ignore_last_result`]).
+    /// A value arm (`match` result) is not looked at.
+    fn note_chain_negations(
+        &self,
+        op: V2BinOp,
+        leaves: &[&V2Expr],
+        leaf_ignores: &[bool],
+        then_body: &ArmBody<'_>,
+        else_body: &ArmBody<'_>,
+        result: &Option<&mut MatchResult>,
+    ) {
+        let (ArmBody::Stmts(then_body), ArmBody::Stmts(else_body), None) =
+            (then_body, else_body, result)
+        else {
+            for leaf in leaves {
+                self.note_negation(leaf, false, false);
+            }
+            return;
+        };
+        let after = self.next_ignores_last_result;
+        let then_quiet = self.stmts_ignore_last_result(then_body, after);
+        let else_quiet = self.stmts_ignore_last_result(else_body, after);
+        for (k, leaf) in leaves.iter().enumerate() {
+            let next = leaf_ignores.get(k + 1).copied();
+            let (on_true, on_false) = match op {
+                V2BinOp::Or => (then_quiet, next.unwrap_or(else_quiet)),
+                _ => (next.unwrap_or(then_quiet), else_quiet),
+            };
+            self.note_negation(leaf, on_true, on_false);
+        }
+    }
+
+    /// Notes every `!(a op b)` in the `&&` / `||` tree of `cond` loud: it is lowered here some
+    /// way [`Self::note_chain_negations`] does not follow.
+    pub(in crate::v2::lower) fn note_negations_loud(&self, cond: &V2Expr) {
+        match cond {
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::And | V2BinOp::Or,
+                rhs,
+                ..
+            } => {
+                self.note_negations_loud(lhs);
+                self.note_negations_loud(rhs);
+            }
+            V2Expr::Unsafe { inner, .. } => self.note_negations_loud(inner),
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } => {
+                self.note_negation(cond, false, false);
+                self.note_negations_loud(inner);
+            }
+            _ => {}
+        }
     }
 }

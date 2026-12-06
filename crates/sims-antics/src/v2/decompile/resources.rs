@@ -181,6 +181,12 @@ pub(super) fn functional_callback(i: &sims_formats::behavior::Instruction) -> Op
 /// keeps one table per chunk ID (the last definition of that ID in resource order), and
 /// every definition with that ID uses it. None when the resource map, a definition or a
 /// table does not parse.
+///
+/// A table's trailing empty entries (no condition, no action) are dropped: every reader of
+/// a table in the VM takes an entry past its end as empty (`Program::callback`, the
+/// `run_functional_tree` and `find_best_object` primitives, `visits.rs`, `removal.rs`,
+/// `placement/query.rs`, `routing/portals.rs` and the callback test in `memory.rs` all read
+/// `table.get(slot)` as no tree), and none reads its length.
 pub(super) fn callback_slots(iff: &Iff) -> Option<Callbacks> {
     let definitions = iff.resource_order(b"OBJD").ok()?;
     let mut by_chunk: BTreeMap<u16, Vec<(u16, u16)>> = BTreeMap::new();
@@ -213,7 +219,10 @@ pub(super) fn callback_slots(iff: &Iff) -> Option<Callbacks> {
         let nth = seen.entry(guid).or_default();
         let order = *nth;
         *nth += 1;
-        let functions = by_chunk.get(&chunk.id)?.clone();
+        let mut functions = by_chunk.get(&chunk.id)?.clone();
+        while functions.last() == Some(&(0, 0)) {
+            functions.pop();
+        }
         for (slot, &(condition, action)) in functions.iter().enumerate() {
             for (tree, is_action) in [(action, true), (condition, false)] {
                 if tree != 0 {
@@ -315,10 +324,15 @@ pub(super) fn resource_chunks(iff: &Iff) -> BTreeMap<([u8; 4], u16), Vec<Vec<u8>
 /// Whether instruction `i` may run object callbacks in the VM ([`CALLBACK_PRIMITIVES`]).
 /// Dialog does when it builds a temporary person for a portrait (`sims-vm`
 /// `dialog_portrait`, whose `init` runs): kinds 0 to 4 (operand 5) with icon mode 0
-/// or 2 (operand 7 bits 1 to 3).
+/// or 2 (operand 7 bits 1 to 3). Generic Sims Call does unless its routine (operand
+/// word 0) is one that only reads or keeps a number ([`QUIET_GENERIC_ROUTINES`]).
 pub(super) fn runs_callbacks(i: &sims_formats::behavior::Instruction) -> bool {
     if i.opcode == DIALOG {
         return i.operands[5] <= 4 && matches!((i.operands[7] >> 1) & 7, 0 | 2);
+    }
+    if i.opcode == GENERIC_SIMS_CALL {
+        let routine = i16::from_le_bytes([i.operands[0], i.operands[1]]);
+        return (0..=43).contains(&routine) && !QUIET_GENERIC_ROUTINES.contains(&routine);
     }
     CALLBACK_PRIMITIVES.contains(&i.opcode)
 }

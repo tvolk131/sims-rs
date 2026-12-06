@@ -81,6 +81,11 @@ use self::raw::*;
 use self::schema::*;
 use self::scope::air_label_prefix;
 use self::stmt::iter_combinator_misuse;
+/// The engine-word tables lowering names fields by, which the lint's typed-field tables are
+/// built from.
+pub(crate) use self::tree::{
+    DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
+};
 use self::tree::{
     definition_field, neighbor_cell, neighbor_indexed_scope, object_data_word, sim_person_word,
 };
@@ -756,25 +761,42 @@ fn flag_op_key(ty: &ValueType) -> Option<&str> {
 /// A user bitflags type, whose flag operations take only its own constants (an engine word or
 /// an `i16` cell also takes a raw bit number).
 fn is_strict_flags(ty: &ValueType) -> bool {
-    matches!(ty, ValueType::Bitflags(_)) && !is_engine_flags(ty)
+    matches!(ty, ValueType::Bitflags(_)) && !is_engine_word(ty)
 }
 
-/// [`is_engine_flags_key`] of a value type.
-fn is_engine_flags(ty: &ValueType) -> bool {
-    matches!(ty, ValueType::Bitflags(k) if is_engine_flags_key(k))
+/// Whether `ty` is a lenient engine word: an engine bit-field word ([`is_engine_flags_key`]) or
+/// the enum of an engine word ([`is_engine_word_enum_key`], `self.facing: Direction`,
+/// `sim.gender_kind: PersonKind`). Either also takes raw `i16` operands exactly as the `i16`
+/// cell does, so typing an engine field never breaks numeric code (v3.1).
+fn is_engine_word(ty: &ValueType) -> bool {
+    match ty {
+        ValueType::Bitflags(k) => is_engine_flags_key(k),
+        ValueType::Enum(k) => is_engine_word_enum_key(k),
+        _ => false,
+    }
+}
+
+/// Whether enum `key` is the type of a named engine word (`facing`'s `Direction`,
+/// `gender_kind`'s `PersonKind`): lenient as the engine flags words are. Every other engine enum
+/// (`BudgetCategory`, `RefreshMode`, ..) stays strict.
+fn is_engine_word_enum_key(key: &str) -> bool {
+    OBJECT_DATA_WORDS
+        .iter()
+        .chain(SIM_PERSON_WORDS)
+        .any(|(_, w)| matches!(w.ty, EngineWordTy::Enum(k) if k == key))
 }
 
 /// Whether a value of type `ty` goes where an `i16` is asked for: an `i16`, or a lenient engine
 /// `bitflags` word (`self.wall_placement`, `world.expansions`), which keeps every numeric use
 /// it had before it was typed.
 fn i16_like(ty: &ValueType) -> bool {
-    *ty == ValueType::I16 || is_engine_flags(ty)
+    *ty == ValueType::I16 || is_engine_word(ty)
 }
 
 /// The `i16` a lenient engine `bitflags` value reads as where a number is wanted; any other
 /// type unchanged.
 fn numeric_view(ty: ValueType) -> ValueType {
-    if is_engine_flags(&ty) {
+    if is_engine_word(&ty) {
         ValueType::I16
     } else {
         ty
@@ -792,9 +814,15 @@ fn types_compatible_for_assign(target: &ValueType, value: &ValueType) -> bool {
         {
             true
         }
-        // Engine bit-field words (`std::flags` types, `self.flags`) also take raw words.
+        // Engine bit-field words (`std::flags` types, `self.flags`) and the enums of engine
+        // words (`self.facing`) also take raw words.
         (ValueType::Bitflags(k), ValueType::I16) | (ValueType::I16, ValueType::Bitflags(k))
             if is_engine_flags_key(k) =>
+        {
+            true
+        }
+        (ValueType::Enum(k), ValueType::I16) | (ValueType::I16, ValueType::Enum(k))
+            if is_engine_word_enum_key(k) =>
         {
             true
         }

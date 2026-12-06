@@ -114,6 +114,8 @@ pub(super) struct CapturedUnits {
     pub(super) interactions: Vec<OwnedInteraction>,
     pub(super) functionals: Vec<OwnedFunctional>,
     pub(super) hooks: Vec<(&'static str, OwnedStmtBlock)>,
+    /// A relabelled hook's label, by its engine label (`check_object`'s `hook_labels`).
+    pub(super) hook_labels: BTreeMap<&'static str, String>,
 }
 
 /// Result of attempting an incremental trial compile against [`IncrementalV2Base`].

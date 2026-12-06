@@ -1,6 +1,10 @@
 //! Typed engine fields, statement spans and read facts.
 
 use super::*;
+use crate::v2::lower::{
+    DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
+};
+use std::sync::LazyLock;
 
 /// An engine cell with a typed name (`untyped_engine_field`).
 #[derive(Debug, Clone, Copy)]
@@ -64,121 +68,70 @@ pub(super) const SIM_FIELDS: &[TypedField] = &[
     typed("person", 61, "family", true, false),
 ];
 
-/// Object-data words every object (Sims included) names (`lower/tree.rs`
-/// `OBJECT_DATA_WORDS`), past [`SELF_FIELDS`]: `untyped_engine_field` proposes them and
-/// keeps a proposal that builds the same bytes (the typed words are not all `i16`).
-pub(super) const OBJECT_WORDS: &[TypedField] = &[
-    typed("data", 1, "facing", true, false),
-    typed("data", 2, "container", false, true),
-    typed("data", 4, "allowed_heights", true, false),
-    typed("data", 5, "wall_adjacency", true, false),
-    typed("data", 7, "room_impact", true, false),
-    typed("data", 8, "flags", true, false),
-    // v2.23: the route planner's cost switch, the placement rule on outdoor tiles, and the
-    // object a Snap that did not fit collided with.
-    typed("data", 10, "route_cost", true, false),
-    typed("data", 30, "outdoor_rule", true, false),
-    typed("data", 54, "snap_blocker", true, false),
-    typed("data", 13, "wall_placement", true, false),
-    typed("data", 15, "broken", true, false),
-    // How a light source lights the lot (#495): 1 casts floor pools and light on Sims.
-    typed("data", 16, "light_mode", true, false),
-    typed("data", 27, "weight", true, false),
-    typed("data", 28, "support_strength", true, false),
-    typed("data", 40, "flags2", true, false),
-    typed("data", 41, "value", true, false),
-    typed("data", 42, "placement", true, false),
-    typed("data", 43, "buy_flags", true, false),
-    // The light the object gives (#491).
-    typed("data", 51, "light", true, false),
-    typed("data", 59, "category", true, false),
-    // #541's words: every object names them, `stack_obj` and handles too (`self` spells
-    // `graphic`, `in_use`, `prep_score` and `cook_score` from [`SELF_FIELDS`] first).
-    typed("data", 0, "graphic", true, false),
-    typed("data", 17, "pace", true, false),
-    typed("data", 25, "in_use", true, false),
-    typed("data", 31, "prep_score", true, false),
-    typed("data", 32, "cook_score", true, false),
-    typed("data", 33, "surface_score", true, false),
-    typed("data", 34, "hidden", true, false),
-    typed("data", 36, "dispose_score", true, false),
-    typed("data", 37, "wash_dish_score", true, false),
-    typed("data", 38, "eating_surface_score", true, false),
-    typed("data", 39, "clean_score", true, false),
-    typed("data", 61, "serving_surface_score", true, false),
-    typed("data", 62, "use_count", true, false),
-    typed("data", 64, "gardening_score", true, false),
-    typed("data", 65, "wash_hands_score", true, false),
-    // v2.36's VM-verified words (`lower/tree.rs` `OBJECT_DATA_WORDS` cites each).
-    typed("data", 3, "container_slot", true, false),
-    typed("data", 9, "route_keeps_facing", true, false),
-    typed("data", 21, "minute_made", true, false),
-    typed("data", 23, "rotation_step", true, false),
-    typed("data", 24, "hour_made", true, false),
-    typed("data", 45, "year_made", true, false),
-    typed("data", 46, "month_made", true, false),
-    typed("data", 47, "day_made", true, false),
-    typed("data", 48, "age_months", true, false),
-    typed("data", 52, "snap_result", true, false),
-    typed("data", 53, "closed_directions", true, false),
-    typed("data", 63, "tile_exclusive", true, false),
-    typed("data", 67, "last_slot", true, false),
-];
+/// A typed field from one of lowering's engine-word tables.
+fn engine_typed(cell: &'static str, name: &'static str, w: EngineWord) -> TypedField {
+    typed(
+        cell,
+        i64::from(w.index),
+        name,
+        w.writable,
+        matches!(w.ty, EngineWordTy::ObjectId),
+    )
+}
 
-/// v2.36: the read-only definition words an object handle names (`lower/tree.rs`
-/// `definition_field`), `self` and `stack_obj` and handles alike: `h.definition[65]` is
-/// `h.dynamic_sprite_count`.
-pub(super) const DEFINITION_WORDS: &[TypedField] = &[
-    typed("definition", 3, "base_graphic", false, false),
-    typed("definition", 4, "graphic_count", false, false),
-    typed("definition", 8, "interaction_group", false, false),
-    typed("definition", 10, "group_id", false, false),
-    typed("definition", 14, "guid_low", false, false),
-    typed("definition", 15, "guid_high", false, false),
-    typed("definition", 18, "catalog_price", false, false),
-    typed("definition", 65, "dynamic_sprite_count", false, false),
-    typed("definition", 69, "build_kind", false, false),
-    typed("definition", 70, "original_guid_low", false, false),
-];
+/// Object-data words every object (Sims included) names, built from lowering's
+/// `OBJECT_DATA_WORDS` (`lower/tree.rs` cites the engine for each): `untyped_engine_field`
+/// proposes them and keeps a proposal that builds the same bytes (the typed words are not all
+/// `i16`). `self` spells the [`SELF_FIELDS`] first.
+pub(super) static OBJECT_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
+    OBJECT_DATA_WORDS
+        .iter()
+        .map(|&(name, w)| engine_typed("data", name, w))
+        .collect()
+});
 
-/// The typed words whose type is a `std::engine` enum.
-pub(super) const ENUM_WORDS: &[&str] = &["facing", "gender_kind"];
+/// The read-only definition words an object handle names (lowering's `DEFINITION_FIELDS`),
+/// `self` and `stack_obj` and handles alike: `h.definition[65]` is `h.dynamic_sprite_count`.
+pub(super) static DEFINITION_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
+    DEFINITION_FIELDS
+        .iter()
+        .map(|&(name, i)| typed("definition", i64::from(i), name, false, false))
+        .collect()
+});
 
-/// A Sim's person words past [`SIM_FIELDS`] (`lower/tree.rs` `SIM_PERSON_WORDS`).
-pub(super) const SIM_WORDS: &[TypedField] = &[
-    typed("person", 1, "show_request", true, false),
-    typed("person", 8, "suit", true, false),
-    typed("person", 21, "outfit_variant", true, false),
-    typed("person", 22, "hand_left", true, false),
-    typed("person", 23, "hand_right", true, false),
-    typed("person", 27, "tick_count", true, false),
-    typed("person", 29, "no_motive_decay", true, false),
-    typed("person", 30, "censor", true, false),
-    typed("person", 31, "neighbor_id", true, false),
-    typed("person", 36, "autonomy_level", true, false),
-    typed("person", 37, "route_side", true, false),
-    typed("person", 41, "head_target", true, false),
-    typed("person", 42, "head_mode", true, false),
-    typed("person", 44, "head_at_limit", true, false),
-    typed("person", 45, "head_countdown", true, false),
-    typed("person", 60, "skin_tone", true, false),
-    typed("person", 62, "route_result", true, false),
-    typed("person", 65, "gender_kind", true, false),
-    typed("person", 67, "home_house", true, false),
-    typed("person", 68, "no_room", true, false),
-    typed("person", 71, "no_idle_interrupt", true, false),
-    typed("person", 73, "footprint_extension", true, false),
-    typed("person", 77, "date_partner", true, false),
-    typed("person", 81, "fame", true, false),
-    typed("person", 84, "carried", true, false),
-    // v2.36's VM-verified words (`lower/tree.rs` `SIM_PERSON_WORDS` cites each).
-    typed("person", 25, "no_attach", true, false),
-    typed("person", 40, "upper_level", true, false),
-    typed("person", 63, "job_performance", true, false),
-    typed("person", 64, "on_pool_tile", true, false),
-    typed("person", 78, "seated_hold", true, false),
-    typed("person", 80, "fame_score", true, false),
-];
+/// The typed engine words whose type is a `std::engine` enum, with the enum (`facing` is a
+/// `Direction`), from lowering's tables.
+pub(super) static ENGINE_ENUM_WORDS: LazyLock<Vec<(&'static str, &'static str)>> =
+    LazyLock::new(|| {
+        OBJECT_DATA_WORDS
+            .iter()
+            .chain(SIM_PERSON_WORDS)
+            .filter_map(|&(name, w)| match w.ty {
+                EngineWordTy::Enum(key) => {
+                    Some((name, key.strip_prefix("enum::std::engine::").unwrap_or(key)))
+                }
+                _ => None,
+            })
+            .collect()
+    });
+
+/// Whether a typed word's type is a `std::engine` enum ([`ENGINE_ENUM_WORDS`]).
+pub(super) fn is_enum_word(name: &str) -> bool {
+    ENGINE_ENUM_WORDS.iter().any(|(n, _)| *n == name)
+}
+
+/// A Sim's person words past [`SIM_FIELDS`], built from lowering's `SIM_PERSON_WORDS`.
+pub(super) static SIM_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
+    SIM_PERSON_WORDS
+        .iter()
+        .map(|&(name, w)| engine_typed("person", name, w))
+        .filter(|f| {
+            !SIM_FIELDS
+                .iter()
+                .any(|s| s.cell == f.cell && s.index == f.index)
+        })
+        .collect()
+});
 
 /// A Sim's skills, personality traits and motives by number, with their dot names
 /// (`parser.rs` `skill_by_name` and `motive_by_name`, `lower/prim_table.rs`
@@ -209,51 +162,23 @@ pub(super) const SIM_GROUP_WORDS: &[TypedField] = &[
 ];
 
 /// The cells `stack_obj` and handles name (`lower/tree.rs` `handle_field_cell`), besides
-/// [`OBJECT_WORDS`]; the person words only through an untyped handle.
-pub(super) const HANDLE_WORDS: &[TypedField] = &[
-    typed("slot", 0, "hand", false, true),
-    typed("data", 29, "room", false, false),
-    typed("person", 0, "posture", true, false),
-    typed("person", 1, "show_request", true, false),
-    typed("person", 8, "suit", true, false),
-    typed("person", 21, "outfit_variant", true, false),
-    typed("person", 22, "hand_left", true, false),
-    typed("person", 23, "hand_right", true, false),
-    typed("person", 27, "tick_count", true, false),
-    typed("person", 29, "no_motive_decay", true, false),
-    typed("person", 30, "censor", true, false),
-    typed("person", 31, "neighbor_id", true, false),
-    typed("person", 32, "visitor_kind", true, false),
-    typed("person", 33, "priority", true, false),
-    typed("person", 34, "pets_outside", true, false),
-    typed("person", 36, "autonomy_level", true, false),
-    typed("person", 37, "route_side", true, false),
-    typed("person", 41, "head_target", true, false),
-    typed("person", 42, "head_mode", true, false),
-    typed("person", 44, "head_at_limit", true, false),
-    typed("person", 45, "head_countdown", true, false),
-    typed("person", 56, "job_type", true, false),
-    typed("person", 57, "job_level", true, false),
-    typed("person", 58, "age", true, false),
-    typed("person", 60, "skin_tone", true, false),
-    typed("person", 61, "family", true, false),
-    typed("person", 62, "route_result", true, false),
-    typed("person", 65, "kind", true, false),
-    typed("person", 67, "home_house", true, false),
-    typed("person", 68, "no_room", true, false),
-    typed("person", 71, "no_idle_interrupt", true, false),
-    typed("person", 73, "footprint_extension", true, false),
-    typed("person", 77, "date_partner", true, false),
-    typed("person", 81, "fame", true, false),
-    typed("person", 84, "carried", true, false),
-    // v2.36's VM-verified words (`lower/tree.rs` `SIM_PERSON_WORDS` cites each).
-    typed("person", 25, "no_attach", true, false),
-    typed("person", 40, "upper_level", true, false),
-    typed("person", 63, "job_performance", true, false),
-    typed("person", 64, "on_pool_tile", true, false),
-    typed("person", 78, "seated_hold", true, false),
-    typed("person", 80, "fame_score", true, false),
-];
+/// [`OBJECT_WORDS`]; the person words only through an untyped handle. `priority` and `age`
+/// are lowering's own spellings; the rest are `SIM_PERSON_WORDS`.
+pub(super) static HANDLE_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
+    [
+        typed("slot", 0, "hand", false, true),
+        typed("data", 29, "room", false, false),
+        typed("person", 33, "priority", true, false),
+        typed("person", 58, "age", true, false),
+    ]
+    .into_iter()
+    .chain(
+        SIM_PERSON_WORDS
+            .iter()
+            .map(|&(name, w)| engine_typed("person", name, w)),
+    )
+    .collect()
+});
 
 pub(super) fn stmt_span(s: &V2Stmt) -> Span {
     {
@@ -581,4 +506,66 @@ fn reads_a_place(e: &V2Expr) -> bool {
         );
     });
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lint's static tables name each cell as lowering does: a name lowering's engine-word
+    /// tables hold has the same cell, word and writability; the rest are lowering's own
+    /// spellings (`lower/tree.rs`, `lower/expr.rs`, `lower/lvalue.rs`).
+    #[test]
+    fn static_fields_agree_with_lowering() {
+        const LOWERING_OWN: &[&str] = &["id", "room", "hand", "priority", "age"];
+        for f in SELF_FIELDS.iter().chain(SIM_FIELDS) {
+            let word = match f.cell {
+                "data" => OBJECT_DATA_WORDS.iter().find(|(n, _)| *n == f.name),
+                "person" => SIM_PERSON_WORDS.iter().find(|(n, _)| *n == f.name),
+                _ => None,
+            };
+            match word {
+                Some(&(_, w)) => {
+                    assert_eq!(i64::from(w.index), f.index, "{}", f.name);
+                    assert_eq!(w.writable, f.writable, "{}", f.name);
+                    assert_eq!(
+                        matches!(w.ty, EngineWordTy::ObjectId),
+                        f.object_id,
+                        "{}",
+                        f.name
+                    );
+                }
+                None => assert!(
+                    LOWERING_OWN.contains(&f.name),
+                    "{} is not lowering's",
+                    f.name
+                ),
+            }
+        }
+    }
+
+    /// Each derived table names a cell once, so a proposal is never ambiguous.
+    #[test]
+    fn derived_tables_name_a_cell_once() {
+        for table in [
+            &*OBJECT_WORDS,
+            &*SIM_WORDS,
+            &*HANDLE_WORDS,
+            &*DEFINITION_WORDS,
+        ] {
+            let mut seen = std::collections::BTreeSet::new();
+            for f in table {
+                assert!(
+                    seen.insert((f.cell, f.index)),
+                    "{}[{}] twice",
+                    f.cell,
+                    f.index
+                );
+            }
+        }
+        assert_eq!(
+            *ENGINE_ENUM_WORDS,
+            [("facing", "Direction"), ("gender_kind", "PersonKind")]
+        );
+    }
 }
