@@ -70,3 +70,23 @@ opt-level = 1
 
 [profile.release]
 lto = "thin"
+
+# Distribution builds (`cargo build --profile dist`): the smallest binary for
+# players. `release` stays as it is (thin LTO, symbols kept, unwinding on) so
+# `cargo test --release` links quickly and profilers can read stack traces.
+[profile.dist]
+inherits = "release"
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Third-party crates (networking, storage, windowing) are optimized for size;
+# workspace crates stay at opt-level 3, except the `.antics` compiler, which
+# only runs while loading. Together these took `sims-game` from 20.6 MB to
+# 18.6 MB at about 2% more CPU time per run.
+[profile.dist.package."*"]
+opt-level = "s"
+
+[profile.dist.package.sims-antics]
+opt-level = "s"
