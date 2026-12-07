@@ -44,6 +44,8 @@ mod common_tail;
 mod consts;
 mod control;
 mod cursor_handle;
+mod cursor_target;
+mod cursor_walk;
 mod decls;
 mod directives;
 mod draw_sites;
@@ -119,8 +121,9 @@ pub use entry::{
     lint_v2_raw_local_blocks, lint_v2_spellings, lint_v2_void_fns,
 };
 pub use entry::{
-    lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_explicit_contexts, lint_v2_paths,
-    lint_v2_quarantine, lint_v2_sources, pack_dir_of,
+    lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_cursor_targets,
+    lint_v2_cursor_walks, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
+    lint_v2_sources, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENGINE_ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -356,6 +359,8 @@ pub const RAW_REGISTER: &str = "raw_register";
 pub const UNUSED_UNSAFE: &str = "unused_unsafe";
 pub const QUARANTINE_RAW_REGISTERS: &str = "quarantine_raw_registers";
 pub const CURSOR_HANDLE: &str = "cursor_handle";
+pub const CURSOR_WALK: &str = "cursor_walk";
+pub const CURSOR_TARGET: &str = "cursor_target";
 
 /// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
 /// `stack_obj` cursor) outside `raw { }`. Advisory for hand-written code, with no fix; the
@@ -648,6 +653,14 @@ pub const LINT_RULES: &[LintRule] = &[
         "the behavioral lift's runs of statements reading the object a `stack_obj = ..;` put in the cursor, written with a cursor handle (`let obj: Object = ..;`); proposed by the lift alone",
     ),
     warn(
+        CURSOR_WALK,
+        "the lift's `SetToNext` step loops walking the cursor (`stack_obj = 0; while SetToNext::X(..).step() { .. }`), written as the walk `for obj in SetToNext::X(..) { .. }`; proposed by the lift alone",
+    ),
+    warn(
+        CURSOR_TARGET,
+        "the lift's moves of the cursor (`stack_obj = o;`) right before a primitive acting on the cursor's object, written as that primitive's `.on(o)`; proposed by the lift alone",
+    ),
+    warn(
         UNUSED_UNSAFE,
         "an `unsafe { }` block that names no raw register (or sits inside another one)",
     ),
@@ -771,6 +784,12 @@ struct FileLinter<'a> {
     /// The lift's cursor-handle mode (`LintMode::CursorHandles`): the only one that proposes
     /// `cursor_handle`.
     cursor_handles: bool,
+    /// The lift's cursor-walk mode (`LintMode::CursorWalks`): the only one that proposes
+    /// `cursor_walk`.
+    cursor_walks: bool,
+    /// The lift's cursor-target mode (`LintMode::CursorTargets`): the only one that proposes
+    /// `cursor_target`.
+    cursor_targets: bool,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.

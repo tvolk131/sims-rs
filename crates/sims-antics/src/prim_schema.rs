@@ -37,6 +37,19 @@ pub enum Cursor {
     Operands,
 }
 
+/// Whether a primitive acts on the object the running frame's stack object (`stack_obj`)
+/// holds: the object `.on(o)` names in `.antics` (`sims_antics::v2::cursor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// It does, in every form.
+    Cursor,
+    /// Some operand forms do: see [`Prim::targets_cursor`].
+    Operands,
+    /// Not stated here: it acts on no object through the cursor, or reads the cursor in a way
+    /// this column does not model yet (it may still read `stack_obj`).
+    Unstated,
+}
+
 /// What a primitive does to the lot's object list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lot {
@@ -59,6 +72,8 @@ pub struct Prim {
     pub branch: Branch,
     /// Whether it writes `stack_obj`.
     pub cursor: Cursor,
+    /// Whether it acts on the cursor's object.
+    pub target: Target,
     /// What it does to the lot.
     pub lot: Lot,
     /// Whether its handler reads no operand byte, so any operand bytes run the same.
@@ -66,7 +81,7 @@ pub struct Prim {
 }
 
 macro_rules! prims {
-    ($($opcode:literal $name:ident [$kw0:literal $(, $kw:literal)*] $branch:ident $cursor:ident $lot:ident $free:literal;)*) => {
+    ($($opcode:literal $name:ident [$kw0:literal $(, $kw:literal)*] $branch:ident $cursor:ident $target:ident $lot:ident $free:literal;)*) => {
         /// The opcode of each primitive, named as `sims-vm` names it.
         pub mod op {
             $(#[doc = concat!("`", $kw0, "`")] pub const $name: u16 = $opcode;)*
@@ -77,6 +92,7 @@ macro_rules! prims {
             keywords: &[$kw0 $(, $kw)*],
             branch: Branch::$branch,
             cursor: Cursor::$cursor,
+            target: Target::$target,
             lot: Lot::$lot,
             operand_free: $free,
         }),*];
@@ -92,56 +108,62 @@ macro_rules! prims {
 // `headline.rs:123..176`. Notify Idle is `notify.rs:36,64`. Action String is
 // `action_string.rs:102,105,120`. Random Number returns `Ok(true)` on every path that does not
 // trap (`random.rs`).
+// The "Target" sources: Push Interaction queues on the person in the stack object
+// (`push.rs:83,99`); Look Towards mode 0 follows it and modes 2 and 3 turn by it
+// (`look_towards.rs:67..121`; any other mode traps); Relationship and Old Relationship read it
+// in every direction (`relationship.rs:113..129`), as an object unless flag 2 (the
+// neighborhood's records, flags byte 2 / byte 4) makes it a neighbor ID; Go To Relative and Go To Routing Slot go to it
+// (`go_to_slot.rs:340,455`); Notify Idle wakes it (`notify.rs:38`).
 prims! {
-    0 SLEEP ["sleep"] True Keeps None false;
-    1 GENERIC_SIMS_CALL ["generic_call"] Both Keeps None false;
-    2 EXPRESSION ["expr"] Operands Operands None false;
-    3 FIND_BEST_INTERACTION ["find_best_interaction"] Both Sets None true;
-    4 GRAB ["grab"] Both Keeps None true;
-    5 DROP ["drop"] Both Keeps None true;
-    6 CHANGE_SUIT ["change_suit"] True Keeps None false;
-    7 REFRESH ["refresh"] True Keeps None false;
-    8 RANDOM_NUMBER ["random"] Draws Operands None false;
-    9 BURN ["burn"] Both Keeps None false;
-    10 TUTORIAL ["tutorial"] Both Keeps None false;
-    11 GET_DISTANCE_TO ["get_distance_to"] True Keeps None false;
-    12 GET_DIRECTION_TO ["get_direction_to"] True Operands None false;
-    13 PUSH_INTERACTION ["push_interaction"] Both Keeps None false;
-    14 FIND_BEST_OBJECT ["find_best_object"] Both Sets Reads false;
-    15 BREAKPOINT ["breakpoint"] True Keeps None false;
-    16 FIND_LOCATION ["find_location"] Operands Keeps None false;
-    17 IDLE_FOR_INPUT ["idle_for_input"] Both Keeps None false;
-    18 REMOVE_OBJECT ["remove_object"] Both Keeps Writes false;
-    19 MAKE_NEW_CHARACTER ["make_new_character"] Both Sets Writes false;
-    20 RUN_FUNCTIONAL_TREE ["run_functional_tree"] Both Keeps None false;
-    21 SHOW_STRING ["show_string"] True Keeps None false;
-    22 LOOK_TOWARDS ["look_towards"] Operands Keeps None false;
-    23 PLAY_SOUND ["play_sound"] True Keeps None false;
-    24 OLD_RELATIONSHIP ["old_relationship"] Operands Keeps None false;
-    25 ALTER_BUDGET ["alter_budget"] Both Keeps None false;
-    26 RELATIONSHIP ["relationship"] Operands Operands None false;
-    27 GO_TO_RELATIVE ["go_to_relative"] Both Keeps None false;
-    28 RUN_TREE_BY_NAME ["run_tree_by_name"] Both Keeps None false;
-    29 SET_MOTIVE_CHANGE ["set_motive_change", "clear_motive_changes"] True Keeps None false;
-    30 GOSUB_FOUND_ACTION ["gosub_found_action"] Both Keeps None true;
-    31 SET_TO_NEXT ["set_to_next"] Both Operands Reads false;
-    32 TEST_OBJECT_TYPE ["test_object_type"] Both Keeps None false;
-    33 FIND_WORST_MOTIVES ["find_worst_motives"] True Keeps None false;
-    34 UI_EFFECT ["ui_effect"] True Keeps None false;
-    35 SPECIAL_EFFECT ["special_effect"] True Keeps None false;
-    36 DIALOG ["dialog"] Both Keeps None false;
-    37 TEST_SIM_INTERACTING_WITH ["test_sim_interacting_with"] Both Keeps None false;
-    41 SET_HEADLINE ["set_headline"] True Keeps None false;
-    42 CREATE_OBJECT ["create_object"] Both Sets Writes false;
-    43 DROP_ONTO ["drop_onto"] Both Keeps None false;
-    44 ANIMATE ["animate"] Both Keeps None false;
-    45 GO_TO_ROUTING_SLOT ["route", "route_to"] Both Keeps None false;
-    46 SNAP ["snap"] Both Keeps None false;
-    47 REACH ["reach"] Both Keeps None false;
-    48 STOP_ALL_SOUNDS ["stop_all_sounds"] True Keeps None false;
-    49 NOTIFY_IDLE ["notify_idle"] True Keeps None true;
-    50 ACTION_STRING ["action_string"] True Keeps None false;
-    51 MANAGE_INVENTORY ["manage_inventory"] Both Keeps None false;
+    0 SLEEP ["sleep"] True Keeps Unstated None false;
+    1 GENERIC_SIMS_CALL ["generic_call"] Both Keeps Unstated None false;
+    2 EXPRESSION ["expr"] Operands Operands Unstated None false;
+    3 FIND_BEST_INTERACTION ["find_best_interaction"] Both Sets Unstated None true;
+    4 GRAB ["grab"] Both Keeps Unstated None true;
+    5 DROP ["drop"] Both Keeps Unstated None true;
+    6 CHANGE_SUIT ["change_suit"] True Keeps Unstated None false;
+    7 REFRESH ["refresh"] True Keeps Unstated None false;
+    8 RANDOM_NUMBER ["random"] Draws Operands Unstated None false;
+    9 BURN ["burn"] Both Keeps Unstated None false;
+    10 TUTORIAL ["tutorial"] Both Keeps Unstated None false;
+    11 GET_DISTANCE_TO ["get_distance_to"] True Keeps Unstated None false;
+    12 GET_DIRECTION_TO ["get_direction_to"] True Operands Unstated None false;
+    13 PUSH_INTERACTION ["push_interaction"] Both Keeps Cursor None false;
+    14 FIND_BEST_OBJECT ["find_best_object"] Both Sets Unstated Reads false;
+    15 BREAKPOINT ["breakpoint"] True Keeps Unstated None false;
+    16 FIND_LOCATION ["find_location"] Operands Keeps Unstated None false;
+    17 IDLE_FOR_INPUT ["idle_for_input"] Both Keeps Unstated None false;
+    18 REMOVE_OBJECT ["remove_object"] Both Keeps Unstated Writes false;
+    19 MAKE_NEW_CHARACTER ["make_new_character"] Both Sets Unstated Writes false;
+    20 RUN_FUNCTIONAL_TREE ["run_functional_tree"] Both Keeps Unstated None false;
+    21 SHOW_STRING ["show_string"] True Keeps Unstated None false;
+    22 LOOK_TOWARDS ["look_towards"] Operands Keeps Operands None false;
+    23 PLAY_SOUND ["play_sound"] True Keeps Unstated None false;
+    24 OLD_RELATIONSHIP ["old_relationship"] Operands Keeps Operands None false;
+    25 ALTER_BUDGET ["alter_budget"] Both Keeps Unstated None false;
+    26 RELATIONSHIP ["relationship"] Operands Operands Operands None false;
+    27 GO_TO_RELATIVE ["go_to_relative"] Both Keeps Cursor None false;
+    28 RUN_TREE_BY_NAME ["run_tree_by_name"] Both Keeps Unstated None false;
+    29 SET_MOTIVE_CHANGE ["set_motive_change", "clear_motive_changes"] True Keeps Unstated None false;
+    30 GOSUB_FOUND_ACTION ["gosub_found_action"] Both Keeps Unstated None true;
+    31 SET_TO_NEXT ["set_to_next"] Both Operands Unstated Reads false;
+    32 TEST_OBJECT_TYPE ["test_object_type"] Both Keeps Unstated None false;
+    33 FIND_WORST_MOTIVES ["find_worst_motives"] True Keeps Unstated None false;
+    34 UI_EFFECT ["ui_effect"] True Keeps Unstated None false;
+    35 SPECIAL_EFFECT ["special_effect"] True Keeps Unstated None false;
+    36 DIALOG ["dialog"] Both Keeps Unstated None false;
+    37 TEST_SIM_INTERACTING_WITH ["test_sim_interacting_with"] Both Keeps Unstated None false;
+    41 SET_HEADLINE ["set_headline"] True Keeps Unstated None false;
+    42 CREATE_OBJECT ["create_object"] Both Sets Unstated Writes false;
+    43 DROP_ONTO ["drop_onto"] Both Keeps Unstated None false;
+    44 ANIMATE ["animate"] Both Keeps Unstated None false;
+    45 GO_TO_ROUTING_SLOT ["route", "route_to"] Both Keeps Cursor None false;
+    46 SNAP ["snap"] Both Keeps Unstated None false;
+    47 REACH ["reach"] Both Keeps Unstated None false;
+    48 STOP_ALL_SOUNDS ["stop_all_sounds"] True Keeps Unstated None false;
+    49 NOTIFY_IDLE ["notify_idle"] True Keeps Cursor None true;
+    50 ACTION_STRING ["action_string"] True Keeps Unstated None false;
+    51 MANAGE_INVENTORY ["manage_inventory"] Both Keeps Unstated None false;
 }
 
 /// The operand scope of the frame's stack object.
@@ -199,6 +221,24 @@ impl Prim {
     /// [`Prim::always_true`], or Random Number, which draws and branches true.
     pub fn never_false(&self, ops: &[u8; 8]) -> bool {
         self.branch == Branch::Draws || self.always_true(ops)
+    }
+
+    /// Whether the instruction acts on the object the running frame's `stack_obj` holds,
+    /// decoded the way `sims-vm` runs it.
+    pub fn targets_cursor(&self, ops: &[u8; 8]) -> bool {
+        match self.target {
+            Target::Cursor => true,
+            Target::Unstated => false,
+            Target::Operands => match self.opcode {
+                // Modes 0, 2 and 3 (word 0); mode 1 turns towards the camera, and any other
+                // mode traps.
+                op::LOOK_TOWARDS => matches!(u16::from_le_bytes([ops[0], ops[1]]), 0 | 2 | 3),
+                // Without flag 2, which reads the cursor as a neighbor ID.
+                op::RELATIONSHIP => ops[2] & 2 == 0,
+                op::OLD_RELATIONSHIP => ops[4] & 2 == 0,
+                _ => unreachable!("opcode {} has no operand target rule", self.opcode),
+            },
+        }
     }
 
     /// Whether the instruction may write the running frame's `stack_obj`, decoded the way

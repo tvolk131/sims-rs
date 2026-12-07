@@ -431,6 +431,12 @@ impl FileLinter<'_> {
             if self.cursor_handles {
                 self.cursor_handles(members);
             }
+            if self.cursor_walks {
+                self.cursor_walks(members);
+            }
+            if self.cursor_targets {
+                self.cursor_targets(members);
+            }
         }
         // An object whose trees are all private predates `pub fn`: any of them may be an
         // entry point (a test's, or another object's by name), so none is dead.

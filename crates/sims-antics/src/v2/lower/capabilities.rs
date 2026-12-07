@@ -395,7 +395,8 @@ impl<'a> Walker<'a, '_> {
             ForEachIter::LotSims
             | ForEachIter::LotObjects
             | ForEachIter::ObjectsByGuid(_)
-            | ForEachIter::ObjectsOf { .. } => self.out.needs.note(Capability::Lot, false, span),
+            | ForEachIter::ObjectsOf { .. }
+            | ForEachIter::SetToNext { .. } => self.out.needs.note(Capability::Lot, false, span),
             // The step loop animates the runner.
             ForEachIter::Anim(_) => self.runner_write(span),
             ForEachIter::Take { inner, .. } => self.iter(inner, span),

@@ -270,7 +270,8 @@ fn the_behavioral_lift_names_an_object_a_step_or_spawn_puts_in_the_cursor() {
     );
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains("step(&mut stack_obj) {\n                let obj: Object = stack_obj;\n                obj.attr[1] = 2;\n"),
+        // The step loop is the cursor walk (Wave 3B), its handle the binding.
+        lifted.contains("#[stack_obj] for obj in SetToNext::guid(GUID_7E3B0002) {\n            obj.attr[1] = 2;\n"),
         "{lifted}"
     );
     assert!(

@@ -230,8 +230,9 @@ fn a_tree_that_steps_the_cursor_keeps_its_lot_loop_on_the_cursor() {
         &object(
             "    #[bhav(id = 4300, locals = 1)]\n    fn count(&mut self, lot: &Lot) {\n        let n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        SetToNext::part().step(&mut stack_obj);\n        self.mood = n;\n    }\n",
         ),
+        // The step loop is the cursor walk (Wave 3B), not `lot.objects()`.
         &[
-            "while SetToNext::all().step(&mut stack_obj) {",
+            "#[stack_obj] for obj in SetToNext::all() {",
             "SetToNext::part().step(&mut stack_obj);",
         ],
         &["lot.objects()"],
