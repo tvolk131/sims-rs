@@ -16,10 +16,45 @@ use super::*;
 /// words that text may read keep their locals.
 pub(crate) fn drop_unread_entry_save(
     body: &str,
-    text_unmoved: &dyn Fn(&str, &str) -> bool,
+    text_unmoved: &dyn Fn(Body<'_>, Body<'_>) -> bool,
     ranges: DrawRanges,
 ) -> Option<String> {
-    const SAVE: &str = "let __self_obj = stack_obj;";
+    let save_at = unread_entry_save_line(body, ranges)?;
+    let mut out = String::with_capacity(body.len());
+    for (i, l) in body.lines().enumerate() {
+        if i != save_at {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    text_unmoved(Body::Text(body), Body::Text(&out)).then_some(out)
+}
+
+/// [`drop_unread_entry_save`] on MIR nodes printed as they are ([`print_nodes`]), whose first
+/// line is the save when it goes: the nodes after it, or `None` where the save stays.
+pub(crate) fn drop_unread_entry_save_nodes(
+    nodes: &[Stmt],
+    text_unmoved: &dyn Fn(Body<'_>, Body<'_>) -> bool,
+    ranges: DrawRanges,
+) -> Option<Vec<Stmt>> {
+    if !matches!(nodes.first(), Some(Stmt::Inst(l)) if l.trim() == SAVE) {
+        return None;
+    }
+    // The checks read the body's text: they look at it line by line, comments and strings
+    // included.
+    if unread_entry_save_line(&print_body(nodes), ranges)? != 0 {
+        return None;
+    }
+    let rest = &nodes[1..];
+    text_unmoved(Body::Nodes(nodes), Body::Nodes(rest)).then(|| rest.to_vec())
+}
+
+/// The entry save `.air` spells.
+const SAVE: &str = "let __self_obj = stack_obj;";
+
+/// The line of `body` holding an entry save nothing reads, which may go but for the frame
+/// words text reads ([`drop_unread_entry_save`]).
+fn unread_entry_save_line(body: &str, ranges: DrawRanges) -> Option<usize> {
     // Deleting the node would shift numeric branch targets (`-> true: 3`), and deleting the
     // local would move the frame words of the named locals after it, which a raw op or a
     // `scope(25, N)` cell may name by number. (`.air` places named locals after every explicit
@@ -71,17 +106,7 @@ pub(crate) fn drop_unread_entry_save(
         Some(nodes) => locals_defined_before_reads(&nodes, ranges),
         None => !moves_a_local,
     };
-    if !defined {
-        return None;
-    }
-    let mut out = String::with_capacity(body.len());
-    for (i, l) in body.lines().enumerate() {
-        if i != save_at {
-            out.push_str(l);
-            out.push('\n');
-        }
-    }
-    text_unmoved(body, &out).then_some(out)
+    defined.then_some(save_at)
 }
 
 /// The entry save `let __self_obj = stack_obj;` (or `__saved_stack_obj`), as its name.
@@ -135,7 +160,7 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                     return false;
                 }
                 match renamed(l) {
-                    Ok(Some(r)) => *l = r,
+                    Ok(Some(r)) => *l = Inst::new(r),
                     Ok(None) => {}
                     Err(()) => return false,
                 }
@@ -147,7 +172,7 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                 let mut kept = true;
                 for (cond, body) in arms.iter_mut() {
                     match renamed(cond) {
-                        Ok(Some(r)) => *cond = r,
+                        Ok(Some(r)) => *cond = Cond::new(r),
                         Ok(None) => {}
                         Err(()) => return false,
                     }
@@ -164,14 +189,13 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                 }
             }
             Stmt::While { cond, body, .. } => {
-                if cond.as_deref().is_some_and(may_write_stack_obj)
-                    || writes_stack_obj_anywhere(body)
+                if cond.as_ref().is_some_and(may_write_stack_obj) || writes_stack_obj_anywhere(body)
                 {
                     return false;
                 }
                 if let Some(c) = cond {
                     match renamed(c) {
-                        Ok(Some(r)) => *c = r,
+                        Ok(Some(r)) => *c = Cond::new(r),
                         Ok(None) => {}
                         Err(()) => return false,
                     }

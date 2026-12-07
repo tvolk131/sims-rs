@@ -11,17 +11,34 @@ pub(crate) fn is_push_interaction(text: &str) -> bool {
     t.starts_with("push_interaction(")
 }
 
+/// [`pin_in_place_nodes`] on a body's text, for tests: the printed
+/// result, or the body as it is where that leaves it.
+#[cfg(test)]
+pub(crate) fn pin_in_place(body: &str, ranges: DrawRanges) -> String {
+    let Some(nodes) = parse_body(body) else {
+        return body.to_owned();
+    };
+    match pin_in_place_nodes(&nodes, ranges) {
+        Some(nodes) => {
+            let mut out = String::with_capacity(body.len());
+            print_nodes(&nodes, 1, &mut out);
+            out
+        }
+        None => body.to_owned(),
+    }
+}
+
 /// In a tree whose pinned pushes all copy the same plain local `s` into `local[0]`
 /// (`local[0] := s;` right before each `push_interaction(.., object: 0, ..)`), makes `s` live in
 /// `local[0]` itself and drops the copies. `.air` places named locals after `local[0]`, a pinned
 /// tree has no `raw`, and only the push reads the slot, so the slot and `s` always agree.
 ///
 /// `ranges` says which Random Number ranges define their destination ([`DrawRanges`]).
-pub(crate) fn pin_in_place(body: &str, ranges: DrawRanges) -> String {
+///
+/// The result is the new nodes, or `None` where it leaves the body as it is.
+pub(crate) fn pin_in_place_nodes(nodes: &[Stmt], ranges: DrawRanges) -> Option<Vec<Stmt>> {
     const PIN: &str = "local[0]";
-    let Some(mut nodes) = parse_body(body) else {
-        return body.to_owned();
-    };
+    let mut nodes = nodes.to_vec();
     let mut copied: BTreeSet<String> = BTreeSet::new();
     let mut ok = true;
     check_pins(&nodes, &mut copied, &mut ok);
@@ -29,7 +46,7 @@ pub(crate) fn pin_in_place(body: &str, ranges: DrawRanges) -> String {
     collect_lets(&nodes, &mut lets);
     let source = match copied.iter().next() {
         Some(s) if ok && copied.len() == 1 => s.clone(),
-        _ => return body.to_owned(),
+        _ => return None,
     };
     if !lets.contains(&source)
         || merge_group(&source).is_none()
@@ -40,14 +57,12 @@ pub(crate) fn pin_in_place(body: &str, ranges: DrawRanges) -> String {
             .iter()
             .all(|name| defined_before_reads(&nodes, name, &mut false, ranges))
     {
-        return body.to_owned();
+        return None;
     }
     drop_pins(&mut nodes);
     let rename = BTreeMap::from([(source, PIN.to_owned())]);
     rewrite(&mut nodes, &rename);
-    let mut out = String::with_capacity(body.len());
-    print_nodes(&nodes, 1, &mut out);
-    out
+    Some(nodes)
 }
 
 /// Places a tree's `#[slot(N)] let` locals (`pinned`, which lowering names and numbers) in
@@ -66,15 +81,39 @@ pub(crate) fn assign_frame_slots(
     raw_declared: &BTreeSet<String>,
     packed: bool,
 ) -> String {
-    let Some((_, slots)) = plan_frame_slots(body, pinned, raw_declared, packed) else {
+    let Some((_, slots)) = plan_frame_slots(Body::Text(body), pinned, raw_declared, packed) else {
         return body.to_owned();
     };
     place_locals(body, &slots).unwrap_or_else(|| body.to_owned())
 }
 
+/// [`assign_frame_slots`] on MIR nodes: `None` where it leaves the body as it is.
+pub(crate) fn assign_frame_slots_nodes(
+    nodes: &[Stmt],
+    pinned: &BTreeMap<String, usize>,
+    raw_declared: &BTreeSet<String>,
+    packed: bool,
+) -> Option<Vec<Stmt>> {
+    let (_, slots) = plan_frame_slots(Body::Nodes(nodes), pinned, raw_declared, packed)?;
+    place_locals_nodes(nodes, &slots)
+}
+
 /// The `.air` compiler's local-slot scan of a tree body, or `None` if `.air` cannot parse it.
-fn body_local_usage(body: &str) -> Option<crate::lower::AirLocalUsage> {
-    let wrapped = format!("tree 4096 \"__slots\" {{\n{body}\n}}\n");
+/// MIR nodes are read from their instructions' typed forms ([`body_ast`]), and from their text
+/// only where those do not give the parse.
+fn body_local_usage(body: Body<'_>) -> Option<crate::lower::AirLocalUsage> {
+    let text = match body {
+        Body::Nodes(nodes) => match body_ast(nodes, Layout::Printed, 2) {
+            Some((stmts, _)) => return Some(crate::lower::air_local_usage(&stmts)),
+            None => {
+                let mut text = String::new();
+                print_nodes(nodes, 1, &mut text);
+                std::borrow::Cow::Owned(text)
+            }
+        },
+        Body::Text(text) => std::borrow::Cow::Borrowed(text),
+    };
+    let wrapped = format!("tree 4096 \"__slots\" {{\n{text}\n}}\n");
     crate::parser::parse_module(&wrapped)
         .ok()
         .and_then(|m| match m.items.first() {
@@ -87,7 +126,7 @@ fn body_local_usage(body: &str) -> Option<crate::lower::AirLocalUsage> {
 /// A `packed` tree places only its `#[slot(N)]` locals: the rest stay named `let`s, which the
 /// `.air` live-range allocator packs around the pinned words.
 fn plan_frame_slots(
-    body: &str,
+    body: Body<'_>,
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
     packed: bool,
@@ -126,7 +165,7 @@ fn plan_frame_slots(
 /// `param[0]` there around an `idle`: when the tree uses both (the same scan `.air`'s allocation
 /// makes). `None` if `.air` cannot parse the body.
 pub(crate) fn frame_occupancy(
-    body: &str,
+    body: Body<'_>,
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
     has_slots: bool,
@@ -135,7 +174,13 @@ pub(crate) fn frame_occupancy(
 ) -> Option<BTreeMap<usize, String>> {
     let (usage, slots) = if has_slots {
         let (_, slots) = plan_frame_slots(body, pinned, raw_declared, packed)?;
-        (body_local_usage(&place_locals(body, &slots)?)?, slots)
+        let usage = match body {
+            Body::Nodes(nodes) => {
+                body_local_usage(Body::Nodes(&place_locals_nodes(nodes, &slots)?))
+            }
+            Body::Text(text) => body_local_usage(Body::Text(&place_locals(text, &slots)?)),
+        };
+        (usage?, slots)
     } else {
         (body_local_usage(body)?, BTreeMap::new())
     };
@@ -172,8 +217,90 @@ pub(crate) const IDLE_SCRATCH: &str = "<idle scratch>";
 /// called name (`call x(`, `x(`, `subroutine(x)`), a name after `const`, or among a node's
 /// branch targets (`-> .. ;`) is not an operand and stays. `None` if the body does not lex.
 pub(crate) fn place_locals(body: &str, slots: &BTreeMap<String, usize>) -> Option<String> {
-    use crate::lexer::TokenKind as T;
     let tokens = crate::lexer::tokenize_shared(body).ok()?;
+    Some(place_locals_in(body, &tokens, slots))
+}
+
+/// [`place_locals`] on MIR nodes, each instruction and condition placed on its own tokens (no
+/// pattern it matches spans two lines): an instruction left blank (a declaration) goes. `None`
+/// if a line does not lex.
+pub(crate) fn place_locals_nodes(
+    nodes: &[Stmt],
+    slots: &BTreeMap<String, usize>,
+) -> Option<Vec<Stmt>> {
+    let place = |text: &str, tokens: &[crate::lexer::Token]| -> String {
+        let placed = place_locals_in(text, tokens, slots);
+        placed.strip_suffix('\n').unwrap_or(&placed).to_owned()
+    };
+    let mut out = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        out.push(match n {
+            Stmt::Inst(l) => {
+                let tokens = l.tokens()?;
+                if !tokens.iter().any(|t| matches!(&t.kind, crate::lexer::TokenKind::Ident(n) if slots.contains_key(n))) {
+                    n.clone()
+                } else {
+                    let placed = place(l, tokens);
+                    if placed.trim().is_empty() && !l.trim().is_empty() {
+                        continue;
+                    }
+                    Stmt::Inst(Inst::new(placed))
+                }
+            }
+            Stmt::If { arms, else_body } => {
+                let mut placed_arms = Vec::with_capacity(arms.len());
+                for (c, b) in arms {
+                    let tokens = c.tokens()?;
+                    let c = if tokens.iter().any(|t| matches!(&t.kind, crate::lexer::TokenKind::Ident(n) if slots.contains_key(n))) {
+                        Cond::new(place(c, tokens))
+                    } else {
+                        c.clone()
+                    };
+                    placed_arms.push((c, place_locals_nodes(b, slots)?));
+                }
+                let else_body = match else_body {
+                    Some(b) => Some(place_locals_nodes(b, slots)?),
+                    None => None,
+                };
+                Stmt::If {
+                    arms: placed_arms,
+                    else_body,
+                }
+            }
+            Stmt::While { label, cond, body } => {
+                let cond = match cond {
+                    Some(c) => {
+                        let tokens = c.tokens()?;
+                        Some(if tokens.iter().any(|t| matches!(&t.kind, crate::lexer::TokenKind::Ident(n) if slots.contains_key(n))) {
+                            Cond::new(place(c, tokens))
+                        } else {
+                            c.clone()
+                        })
+                    }
+                    None => None,
+                };
+                Stmt::While {
+                    label: label.clone(),
+                    cond,
+                    body: place_locals_nodes(body, slots)?,
+                }
+            }
+            Stmt::Block { label, body } => Stmt::Block {
+                label: label.clone(),
+                body: place_locals_nodes(body, slots)?,
+            },
+        });
+    }
+    Some(out)
+}
+
+/// [`place_locals`] on `body` lexed as `tokens`.
+fn place_locals_in(
+    body: &str,
+    tokens: &[crate::lexer::Token],
+    slots: &BTreeMap<String, usize>,
+) -> String {
+    use crate::lexer::TokenKind as T;
     let mut line_starts = vec![0];
     line_starts.extend(body.match_indices('\n').map(|(i, _)| i + 1));
     // The lexer counts columns in bytes.
@@ -247,7 +374,7 @@ pub(crate) fn place_locals(body: &str, slots: &BTreeMap<String, usize>) -> Optio
         placed.push_str(line);
         placed.push('\n');
     }
-    Some(placed)
+    placed
 }
 
 /// Collects the sources of `local[0] := s;` copies; clears `ok` if `local[0]` is named in any
@@ -442,7 +569,7 @@ pub(crate) fn flow_defined(
 /// `if`/`else if`/`else` from arm `0`: each condition runs only when the ones before it were
 /// false, so a write on a condition's false exit reaches the arms after it.
 pub(crate) fn if_chain_defined(
-    arms: &[(String, Vec<Stmt>)],
+    arms: &[(Cond, Vec<Stmt>)],
     else_body: Option<&[Stmt]>,
     name: &str,
     defined: &mut bool,
@@ -620,40 +747,48 @@ pub(crate) const MAX_FRAME_LOCALS: usize = 255;
 /// declaration grouping ([`FrameFacts::fixed_frame`]); the `.air` compiler still rejects a tree
 /// whose locals outgrow its frame, so a slot it misses (a raw primitive's numeric local operand)
 /// is caught there.
-pub(crate) fn count_frame_locals(body: &str) -> usize {
-    use crate::lexer::{TokenKind as T, tokenize};
-    let Ok(tokens) = tokenize(body) else {
-        // `.air` rejects the body anyway.
-        return 0;
-    };
-    let kinds: Vec<&T> = tokens.iter().map(|t| &t.kind).collect();
-    let mut names = BTreeSet::new();
-    let mut explicit: Option<i64> = None;
-    for (i, k) in kinds.iter().enumerate() {
-        let next = |n: usize| kinds.get(i + n).copied();
-        match k {
-            T::Ident(w) if w == "let" || (w == "local" && matches!(next(1), Some(T::Ident(_)))) => {
-                if let Some(T::Ident(name)) = next(1) {
-                    names.insert(name.as_str());
+pub(crate) fn count_frame_locals(body: Body<'_>) -> usize {
+    use crate::lexer::TokenKind as T;
+    // `.air` rejects a body that does not lex anyway.
+    with_body_tokens(body, |lines| {
+        let mut names = BTreeSet::new();
+        let mut explicit: Option<i64> = None;
+        for tokens in lines {
+            let kinds: Vec<&T> = tokens.iter().map(|t| &t.kind).collect();
+            for (i, k) in kinds.iter().enumerate() {
+                let next = |n: usize| kinds.get(i + n).copied();
+                match k {
+                    T::Ident(w)
+                        if w == "let" || (w == "local" && matches!(next(1), Some(T::Ident(_)))) =>
+                    {
+                        if let Some(T::Ident(name)) = next(1) {
+                            names.insert(name.as_str());
+                        }
+                    }
+                    T::Ident(w) if w == "local" => {
+                        if let (Some(T::LBracket), Some(T::Int(n))) = (next(1), next(2)) {
+                            explicit = explicit.max(Some(*n));
+                        }
+                    }
+                    T::Ident(w) if w == "scope" => {
+                        if let (
+                            Some(T::LParen),
+                            Some(T::Int(25)),
+                            Some(T::Comma),
+                            Some(T::Int(n)),
+                        ) = (next(1), next(2), next(3), next(4))
+                        {
+                            explicit = explicit.max(Some(*n));
+                        }
+                    }
+                    _ => {}
                 }
             }
-            T::Ident(w) if w == "local" => {
-                if let (Some(T::LBracket), Some(T::Int(n))) = (next(1), next(2)) {
-                    explicit = explicit.max(Some(*n));
-                }
-            }
-            T::Ident(w) if w == "scope" => {
-                if let (Some(T::LParen), Some(T::Int(25)), Some(T::Comma), Some(T::Int(n))) =
-                    (next(1), next(2), next(3), next(4))
-                {
-                    explicit = explicit.max(Some(*n));
-                }
-            }
-            _ => {}
         }
-    }
-    let first_named = explicit.map_or(0, |m| usize::try_from(m).unwrap_or(0) + 1);
-    first_named + names.len()
+        let first_named = explicit.map_or(0, |m| usize::try_from(m).unwrap_or(0) + 1);
+        first_named + names.len()
+    })
+    .unwrap_or(0)
 }
 
 /// The frame words `.air` allocates for the finished (slot-placed) tree `body` under a header
@@ -661,7 +796,7 @@ pub(crate) fn count_frame_locals(body: &str) -> usize {
 /// explicit local and the floor, and the `idle` scratch word after them when the tree uses
 /// both `idle` and `param[0]`. `None` when `.air` cannot parse the body, or raw `op` bytes may
 /// name locals no scan reads.
-pub(crate) fn frame_words(body: &str, min_locals: usize) -> Option<usize> {
+pub(crate) fn frame_words(body: Body<'_>, min_locals: usize) -> Option<usize> {
     let usage = body_local_usage(body)?;
     if usage.has_raw_ops {
         return None;
@@ -680,40 +815,42 @@ pub(crate) fn frame_words(body: &str, min_locals: usize) -> Option<usize> {
 /// tree declares at its top) or a `const NAME = N;` in the body. It is the number it names when
 /// every declaration of the name gives the same number and no `let` / `local` reuses the name;
 /// otherwise it may be anything.
-pub(crate) fn may_read_global_34(body: &str, consts: &BTreeMap<String, String>) -> bool {
+pub(crate) fn may_read_global_34(body: Body<'_>, consts: &BTreeMap<String, String>) -> bool {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize_shared(body) else {
-        return true;
-    };
-    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
-    let known = const_numbers(&tokens, consts);
-    // The number an index token names, if it is a literal or a known constant.
-    let number = |k: Option<&T>| match k {
-        Some(T::Int(n)) => Some(*n),
-        Some(T::Ident(name)) => known.get(name).copied().flatten(),
-        _ => None,
-    };
-    tokens.iter().enumerate().any(|(i, t)| match &t.kind {
-        T::Ident(id) if id == "global" => {
-            matches!(kind(i + 1), Some(T::LBracket))
-                && !(number(kind(i + 2)).is_some_and(|n| n != 34)
-                    && matches!(kind(i + 3), Some(T::RBracket)))
-        }
-        T::Ident(id) if id == "scope" => {
-            matches!(kind(i + 1), Some(T::LParen))
-                && !(number(kind(i + 2)).is_some_and(|n| n != 6)
-                    && matches!(kind(i + 3), Some(T::Comma)))
-        }
-        T::Ident(id) if id == "op" => raw_op_may_read_global_34(&tokens[i + 1..]),
-        _ => false,
+    with_body_tokens(body, |lines| {
+        let known = const_numbers(lines, consts);
+        // The number an index token names, if it is a literal or a known constant.
+        let number = |k: Option<&T>| match k {
+            Some(T::Int(n)) => Some(*n),
+            Some(T::Ident(name)) => known.get(name).copied().flatten(),
+            _ => None,
+        };
+        lines.iter().any(|tokens| {
+            let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+            tokens.iter().enumerate().any(|(i, t)| match &t.kind {
+                T::Ident(id) if id == "global" => {
+                    matches!(kind(i + 1), Some(T::LBracket))
+                        && !(number(kind(i + 2)).is_some_and(|n| n != 34)
+                            && matches!(kind(i + 3), Some(T::RBracket)))
+                }
+                T::Ident(id) if id == "scope" => {
+                    matches!(kind(i + 1), Some(T::LParen))
+                        && !(number(kind(i + 2)).is_some_and(|n| n != 6)
+                            && matches!(kind(i + 3), Some(T::Comma)))
+                }
+                T::Ident(id) if id == "op" => raw_op_may_read_global_34(&tokens[i + 1..]),
+                _ => false,
+            })
+        })
     })
+    .unwrap_or(true)
 }
 
 /// The number each constant names: `Some(n)` when every declaration of the name (in `consts`, or
 /// a `const NAME = N;` in `tokens`) gives the literal `n` and no `let` / `local` declares it, and
 /// `None` when they disagree or one is not a literal.
 fn const_numbers(
-    tokens: &[crate::lexer::Token],
+    lines: &[&[crate::lexer::Token]],
     consts: &BTreeMap<String, String>,
 ) -> BTreeMap<String, Option<i64>> {
     use crate::lexer::TokenKind as T;
@@ -737,20 +874,22 @@ fn const_numbers(
         });
         note(name, literal);
     }
-    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
-    for (i, t) in tokens.iter().enumerate() {
-        match (&t.kind, kind(i + 1)) {
-            (T::Ident(kw), Some(T::Ident(name))) if kw == "const" => {
-                let literal = match (kind(i + 2), kind(i + 3), kind(i + 4)) {
-                    (Some(T::Assign), Some(T::Int(n)), Some(T::Semicolon)) => Some(*n),
-                    _ => None,
-                };
-                note(name, literal);
+    for tokens in lines {
+        let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+        for (i, t) in tokens.iter().enumerate() {
+            match (&t.kind, kind(i + 1)) {
+                (T::Ident(kw), Some(T::Ident(name))) if kw == "const" => {
+                    let literal = match (kind(i + 2), kind(i + 3), kind(i + 4)) {
+                        (Some(T::Assign), Some(T::Int(n)), Some(T::Semicolon)) => Some(*n),
+                        _ => None,
+                    };
+                    note(name, literal);
+                }
+                (T::Ident(kw), Some(T::Ident(name))) if kw == "let" || kw == "local" => {
+                    note(name, None);
+                }
+                _ => {}
             }
-            (T::Ident(kw), Some(T::Ident(name))) if kw == "let" || kw == "local" => {
-                note(name, None);
-            }
-            _ => {}
         }
     }
     known
@@ -777,16 +916,22 @@ fn raw_op_may_read_global_34(tokens: &[crate::lexer::Token]) -> bool {
     if !matches!(tokens.get(1).map(|t| &t.kind), Some(T::LParen)) {
         return true;
     }
+    // A list cut short (the line ends before its `)`) may be anything, as the next line's
+    // first token would make it in the whole text's scan.
     let mut bytes = Vec::new();
+    let mut closed = false;
     for t in &tokens[2..] {
         match &t.kind {
             T::Int(b) => bytes.push(*b),
             T::Comma => {}
-            T::RParen => break,
+            T::RParen => {
+                closed = true;
+                break;
+            }
             _ => return true,
         }
     }
-    bytes.len() != 8 || (bytes[scope_byte] == 6 && bytes[2] | bytes[3] << 8 == 34)
+    !closed || bytes.len() != 8 || (bytes[scope_byte] == 6 && bytes[2] | bytes[3] << 8 == 34)
 }
 
 /// Whether a Random Number range operand (`.air` text) may resolve to a word pointer, which
@@ -857,21 +1002,21 @@ pub(crate) fn rewrite(nodes: &mut Vec<Stmt>, rename: &BTreeMap<String, String>) 
                     && let Some(to) = rename.get(name)
                 {
                     if let Some(init) = init {
-                        out.push(Stmt::Inst(format!(
+                        out.push(Stmt::Inst(Inst::new(format!(
                             "{to} := {};",
                             rename_idents(init, rename)
-                        )));
+                        ))));
                     }
                     continue;
                 }
-                out.push(Stmt::Inst(rename_idents(&l, rename)));
+                out.push(Stmt::Inst(Inst::new(rename_idents(&l, rename))));
             }
             Stmt::If {
                 mut arms,
                 mut else_body,
             } => {
                 for (cond, body) in &mut arms {
-                    *cond = rename_idents(cond, rename);
+                    *cond = Cond::new(rename_idents(cond, rename));
                     rewrite(body, rename);
                 }
                 if let Some(body) = &mut else_body {
@@ -887,7 +1032,7 @@ pub(crate) fn rewrite(nodes: &mut Vec<Stmt>, rename: &BTreeMap<String, String>) 
                 rewrite(&mut body, rename);
                 out.push(Stmt::While {
                     label,
-                    cond: cond.map(|c| rename_idents(&c, rename)),
+                    cond: cond.map(|c| Cond::new(rename_idents(&c, rename))),
                     body,
                 });
             }

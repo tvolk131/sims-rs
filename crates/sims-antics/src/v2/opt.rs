@@ -25,6 +25,37 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::mir::*;
 
+/// [`optimize_nodes`] on a body's text, for tests: the printed
+/// result, or the body as it is where that leaves it.
+#[cfg(test)]
+pub(crate) fn optimize_tree_body(
+    body: &str,
+    text_reads: bool,
+    origins: &BTreeMap<String, String>,
+    decl_groups: bool,
+    main_rules: bool,
+    keep_exit_stack_obj: bool,
+) -> String {
+    let Some(nodes) = parse_body(body) else {
+        return body.to_owned();
+    };
+    match optimize_nodes(
+        &nodes,
+        text_reads,
+        origins,
+        decl_groups,
+        main_rules,
+        keep_exit_stack_obj,
+    ) {
+        Some(nodes) => {
+            let mut out = String::with_capacity(body.len());
+            print_nodes(&nodes, 1, &mut out);
+            out
+        }
+        None => body.to_owned(),
+    }
+}
+
 /// Optimizes one lowered tree body (the lines between the tree's braces, indented by 4 per
 /// level from 4). Returns the input unchanged when the body is outside the modelled subset or
 /// nothing applies.
@@ -38,18 +69,18 @@ use super::mir::*;
 /// read global 34 too.
 /// `keep_exit_stack_obj` keeps every `stack_obj` store that only the exit makes dead
 /// (`mir::FrameFacts::keeps_exit_stack_obj`).
-pub(crate) fn optimize_tree_body(
-    body: &str,
+///
+/// The result is the new nodes, or `None` when no pass changes them.
+pub(crate) fn optimize_nodes(
+    nodes: &[Stmt],
     text_reads: bool,
     origins: &BTreeMap<String, String>,
     decl_groups: bool,
     main_rules: bool,
     keep_exit_stack_obj: bool,
-) -> String {
-    let Some(mut nodes) = parse_body(body) else {
-        return body.to_owned();
-    };
-    let before = nodes.clone();
+) -> Option<Vec<Stmt>> {
+    let before = nodes;
+    let mut nodes = nodes.to_vec();
     // A tree that may read global 34 keeps main's rules (`out_defs` off, literal draw ranges):
     // the read depends on the scratch pointer an Expression sets, so the tree keeps or drops
     // an Expression exactly where main does. The caller folds the body's own possible read into
@@ -77,12 +108,7 @@ pub(crate) fn optimize_tree_body(
     }
     // Last, so no later pass rewrites the node an identity store was checked against.
     drop_identity_stores(&mut nodes);
-    if nodes == before {
-        return body.to_owned();
-    }
-    let mut out = String::with_capacity(body.len());
-    print_nodes(&nodes, 1, &mut out);
-    out
+    (nodes != before).then_some(nodes)
 }
 
 fn drop_unreachable(nodes: &mut Vec<Stmt>) {
@@ -100,7 +126,7 @@ fn drop_unreachable(nodes: &mut Vec<Stmt>) {
         collect_lets(&dropped, &mut names);
         let decls: Vec<Stmt> = names
             .into_iter()
-            .map(|n| Stmt::Inst(format!("let {n};")))
+            .map(|n| Stmt::Inst(Inst::new(format!("let {n};"))))
             .collect();
         // Keep the declarations (no nodes) ahead of the jump; unused ones are dropped later.
         block.splice(cut..cut, decls);
@@ -358,7 +384,7 @@ fn drop_dead_local_stores(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: boo
                 continue;
             }
             match name {
-                Some(name) => block[i] = Stmt::Inst(format!("let {name};")),
+                Some(name) => block[i] = Stmt::Inst(Inst::new(format!("let {name};"))),
                 None => {
                     block.remove(i);
                 }
@@ -424,10 +450,10 @@ fn forward_copies(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: bool) {
                 format!("{d} := {e};")
             };
             let decl = t_is_let.then(|| format!("let {t};"));
-            block[i + 1] = Stmt::Inst(merged);
+            block[i + 1] = Stmt::Inst(Inst::new(merged));
             skip = true;
             match decl {
-                Some(decl) => block[i] = Stmt::Inst(decl),
+                Some(decl) => block[i] = Stmt::Inst(Inst::new(decl)),
                 None => {
                     block.remove(i);
                 }
@@ -518,7 +544,7 @@ fn drop_unused_decls(nodes: &mut Vec<Stmt>, text_reads: bool) {
                 && lhs == name
                 && !idents(rhs).contains(&name)
             {
-                block[i] = Stmt::Inst(format!("let {name} = {rhs};"));
+                block[i] = Stmt::Inst(Inst::new(format!("let {name} = {rhs};")));
                 block.remove(i + 1);
             }
             i += 1;

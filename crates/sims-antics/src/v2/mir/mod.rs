@@ -55,6 +55,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod body;
+mod code;
 pub(crate) mod cursor;
 mod effects;
 mod emit;
@@ -68,8 +69,10 @@ mod pipeline;
 mod tests;
 mod text;
 mod text_reads;
+mod typed;
 
 pub(crate) use self::body::*;
+pub(crate) use self::code::*;
 pub(crate) use self::effects::*;
 pub(crate) use self::emit::*;
 pub(crate) use self::entry_save::*;
@@ -80,3 +83,4 @@ pub(crate) use self::option_alias::*;
 pub(crate) use self::pipeline::*;
 pub(crate) use self::text::*;
 pub(crate) use self::text_reads::*;
+pub(crate) use self::typed::*;

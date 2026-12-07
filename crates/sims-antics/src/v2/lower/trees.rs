@@ -2,11 +2,10 @@
 //! layout, slot spans).
 
 use super::*;
-use crate::node_order::DeadNode;
 
 /// Lowers and emits one standalone `#[bhav] fn` member as a real (non-inlined) BHAV.
 pub(super) fn emit_standalone_tree(
-    trees_air: &mut String,
+    trees_air: &mut AirTrees,
     env: &ObjectEnv<'_>,
     t: &OwnedTree,
 ) -> Result<()> {
@@ -30,12 +29,12 @@ pub(super) fn emit_standalone_tree(
         // and `__saved_stack_obj` in the other), so the texts are compared with every declared
         // local renamed by declaration order, which keeps each local's frame word.
         let sim_air = sim_air.map_err(|e| e.with_context(context_error()))?;
-        if canonical_locals(&sim_air) != canonical_locals(&air) {
+        if !same_up_to_locals(&sim_air, &air) {
             let span = differing_statement(&lowered, &sim_lowered).unwrap_or(t.decl.span);
             return Err(Error::at(span, context_error()));
         }
     }
-    trees_air.push_str(&air);
+    trees_air.push(air);
     Ok(())
 }
 
@@ -60,7 +59,7 @@ pub(super) struct HookTree {
 /// most one for `run`) and writes it into `trees_air` when `h.write`. With no `run` block,
 /// `Main` idles.
 pub(super) fn emit_hook_tree(
-    trees_air: &mut String,
+    trees_air: &mut AirTrees,
     env: &ObjectEnv<'_>,
     module_id: &str,
     h: &HookTree,
@@ -216,21 +215,57 @@ pub(super) struct ContextProbe {
 /// after this rename assemble to the same instructions. Text that does not lex is returned as
 /// it is.
 pub(super) fn canonical_locals(air: &str) -> String {
-    use crate::lexer::TokenKind as T;
     let Ok(tokens) = crate::lexer::tokenize_shared(air) else {
         return air.to_owned();
     };
+    mir::rename_idents(air, &declaration_order_names([&tokens[..]]))
+}
+
+/// `__ctx_local_<N>` for each local a `let` or `local` in `lines` declares, by declaration
+/// order ([`canonical_locals`]).
+fn declaration_order_names<'a>(
+    lines: impl IntoIterator<Item = &'a [crate::lexer::Token]>,
+) -> BTreeMap<String, String> {
+    use crate::lexer::TokenKind as T;
     let mut rename: BTreeMap<String, String> = BTreeMap::new();
-    for pair in tokens.windows(2) {
-        if let (T::Ident(kw), T::Ident(name)) = (&pair[0].kind, &pair[1].kind)
-            && (kw == "let" || kw == "local")
-            && !rename.contains_key(name)
-        {
-            let canonical = format!("__ctx_local_{}", rename.len());
-            rename.insert(name.clone(), canonical);
+    for tokens in lines {
+        for pair in tokens.windows(2) {
+            if let (T::Ident(kw), T::Ident(name)) = (&pair[0].kind, &pair[1].kind)
+                && (kw == "let" || kw == "local")
+                && !rename.contains_key(name)
+            {
+                let canonical = format!("__ctx_local_{}", rename.len());
+                rename.insert(name.clone(), canonical);
+            }
         }
     }
-    mir::rename_idents(air, &rename)
+    rename
+}
+
+/// Whether the trees `a` and `b` agree once each has its locals renamed by declaration order:
+/// their [`canonical_locals`] texts are equal. Two printed MIR bodies are compared on their
+/// instructions' tokens (no declaration pattern spans a line), others on their texts.
+fn same_up_to_locals(a: &AirTree, b: &AirTree) -> bool {
+    let canonical_nodes = |tree: &AirTree| -> Option<String> {
+        let mir::Finished::Mir(nodes) = &tree.body else {
+            return None;
+        };
+        let rename = declaration_order_names(mir::line_tokens(nodes)?);
+        let mut head = String::new();
+        tree.head.write_line(&mut head);
+        let mut out = mir::rename_idents(&head, &rename);
+        let nodes = mir::map_lines(
+            nodes,
+            &mut |l| mir::Inst::new(mir::rename_idents(l, &rename)),
+            &mut |c| mir::Cond::new(mir::rename_idents(c, &rename)),
+        );
+        mir::print_nodes(&nodes, 1, &mut out);
+        Some(out)
+    };
+    match (canonical_nodes(a), canonical_nodes(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => canonical_locals(&a.text()) == canonical_locals(&b.text()),
+    }
 }
 
 /// The tree statement whose lowering first differs between the two passes: the last statement
@@ -271,7 +306,7 @@ pub(super) fn lower_standalone_tree(
     t: &OwnedTree,
     checking_inherited_sim: bool,
     probe: Option<&mut ContextProbe>,
-) -> Result<String> {
+) -> Result<AirTree> {
     let d = &t.decl;
     let sig = &env.trees[&d.ident];
     let frame = d.frame.clone().unwrap_or_default();
@@ -458,27 +493,20 @@ pub(super) fn lower_standalone_tree(
         probe.text = ctx.em.text().to_owned();
         probe.marks = std::mem::take(&mut ctx.stmt_marks);
     }
-    let mut air = String::new();
+    let mut air = AirTrees::default();
     write_framed_tree(
         &mut air, ctx, sig.id, &d.label, &frame, positional, &d.ident,
     )?;
-    Ok(air)
-}
-
-/// ` (a, b)` for the `.air` header fields `parts`, or nothing when there are none.
-pub(super) fn air_header(parts: &[String]) -> String {
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", parts.join(", "))
-    }
+    Ok(air
+        .into_single()
+        .expect("write_framed_tree writes one tree"))
 }
 
 /// Finishes `ctx` and writes it as tree `id` with the `.air` header of its `#[frame(...)]`
 /// (`frame` is the default when there is none), checked against its `positional` parameter
 /// count. `name` is the tree's name in diagnostics.
 pub(super) fn write_framed_tree(
-    trees_air: &mut String,
+    trees_air: &mut AirTrees,
     ctx: TreeLowerer<'_>,
     id: u16,
     label: &str,
@@ -486,8 +514,7 @@ pub(super) fn write_framed_tree(
     positional: usize,
     name: &str,
 ) -> Result<()> {
-    let label = escape_str(label);
-    let mut header: Vec<String> = Vec::new();
+    let mut header: Vec<HeaderField> = Vec::new();
     match frame.args {
         Some(args) if usize::from(args) < positional => {
             return Err(Error::at(
@@ -497,12 +524,12 @@ pub(super) fn write_framed_tree(
                 ),
             ));
         }
-        Some(args) => header.push(format!("args: {args}")),
-        None if positional > 0 => header.push(format!("args: {positional}")),
+        Some(args) => header.push(HeaderField::Args(usize::from(args))),
+        None if positional > 0 => header.push(HeaderField::Args(positional)),
         None => {}
     }
     if let Some(locals) = frame.locals {
-        header.push(format!("locals: {locals}"));
+        header.push(HeaderField::Locals(locals));
     } else {
         ctx.push_frame_floor(&mut header);
     }
@@ -525,36 +552,34 @@ pub(super) fn write_framed_tree(
                 ),
             ));
         }
-        header.push(format!("format: {format:#06x}"));
+        header.push(HeaderField::Format(format));
     }
     if let Some(revision) = frame.revision {
-        header.push(format!("revision: {revision}"));
+        header.push(HeaderField::Revision(revision));
     }
     if let Some(kind) = frame.kind {
-        header.push(format!("kind: {kind}"));
+        header.push(HeaderField::Kind(kind));
     }
     if frame.share_tails {
-        header.push("share_tails: true".to_owned());
+        header.push(HeaderField::ShareTails);
     }
     if frame.dead_false_error {
-        header.push("dead_false: error".to_owned());
+        header.push(HeaderField::DeadFalse);
     }
     if frame.loop_draws_break {
-        header.push("loop_draws: break".to_owned());
+        header.push(HeaderField::LoopDraws);
     }
     if frame.keep_layout {
-        header.push("keep_layout: true".to_owned());
+        header.push(HeaderField::KeepLayout);
     }
     if frame.packed {
-        header.push("packed: true".to_owned());
+        header.push(HeaderField::Packed);
     }
     if let Some(order) = &frame.node_order {
-        let order: Vec<String> = order.iter().map(u16::to_string).collect();
-        header.push(format!("node_order: [{}]", order.join(", ")));
+        header.push(HeaderField::NodeOrder(order.clone()));
     }
     if !frame.dead_nodes.is_empty() {
-        let entries: Vec<String> = frame.dead_nodes.iter().map(DeadNode::entry_text).collect();
-        header.push(format!("dead_nodes: [{}]", entries.join(" ")));
+        header.push(HeaderField::DeadNodes(frame.dead_nodes.clone()));
     }
     let rewrites = frame.share_tails
         || frame.node_order.is_some()
@@ -563,7 +588,7 @@ pub(super) fn write_framed_tree(
         || !frame.dead_nodes.is_empty();
     // `no_trailing_return` is decided on the finished text, once the passes have run.
     let wide_call = ctx.wide_call.clone();
-    let narrow_callees: Vec<String> = ctx.narrow_callees.iter().map(u16::to_string).collect();
+    let narrow_callees: Vec<u16> = ctx.narrow_callees.iter().copied().collect();
     if rewrites {
         if let Some((span, callee)) = &ctx.wide_call {
             let (option, effect) = if frame.share_tails {
@@ -587,7 +612,7 @@ pub(super) fn write_framed_tree(
             ));
         }
         if !narrow_callees.is_empty() {
-            header.push(format!("narrow_callees: [{}]", narrow_callees.join(", ")));
+            header.push(HeaderField::NarrowCallees(narrow_callees.clone()));
         }
     }
     let event_local = ctx.event_local;
@@ -602,13 +627,13 @@ pub(super) fn write_framed_tree(
     }
     // A 0-node tree keeps no entry code either (temp-bound parameter snapshots).
     let body = if frame.empty {
-        String::new()
+        mir::Finished::from_nodes(Vec::new())
     } else {
         ctx.finish()?
     };
     if let (Some((espan, slot)), Some(locals)) = (event_local, frame.locals) {
         // `.air` grows the frame to fit the named locals (after an explicit `local[0]` pin).
-        let used = mir::count_frame_locals(&body);
+        let used = mir::count_frame_locals(body.body());
         if used > usize::from(locals) || usize::from(slot) < used {
             return Err(Error::at(
                 espan,
@@ -621,13 +646,7 @@ pub(super) fn write_framed_tree(
     // The `.air` backend leaves out the final `return true;`: only when the passes kept it
     // (a body they found always returns has none to leave out), and only when no call reads
     // inline arguments from the node after it.
-    if frame.no_trailing_return
-        && body
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .is_some_and(|l| l.trim() == "return true;")
-    {
+    if frame.no_trailing_return && body.last_line_is("return true;") {
         if !rewrites {
             if let Some((span, callee)) = &wide_call {
                 return Err(Error::at(
@@ -640,27 +659,23 @@ pub(super) fn write_framed_tree(
                 ));
             }
             if !narrow_callees.is_empty() {
-                header.push(format!("narrow_callees: [{}]", narrow_callees.join(", ")));
+                header.push(HeaderField::NarrowCallees(narrow_callees));
             }
         }
-        header.push("no_trailing_return: true".to_owned());
+        header.push(HeaderField::NoTrailingReturn);
     }
-    if header.is_empty() {
-        let _ = writeln!(trees_air, "tree {id} \"{label}\" {{");
-    } else {
-        let _ = writeln!(
-            trees_air,
-            "tree {id} \"{label}\" ({}) {{",
-            header.join(", ")
-        );
-    }
-    trees_air.push_str(&body);
-    trees_air.push_str("}\n\n");
+    trees_air.push(AirTree {
+        head: TreeHead {
+            escape_label: true,
+            ..TreeHead::tree(id, label, header)
+        },
+        body,
+    });
     Ok(())
 }
 
 pub(super) fn emit_guard_tree(
-    air: &mut String,
+    air: &mut AirTrees,
     env: &ObjectEnv<'_>,
     owner_module: &str,
     tree_id: u16,
@@ -733,12 +748,13 @@ pub(super) fn emit_guard_tree(
     };
     let mut header = Vec::new();
     if arg_count > 0 {
-        header.push(format!("args: {arg_count}"));
+        header.push(HeaderField::Args(arg_count));
     }
     ctx.push_frame_floor(&mut header);
-    let _ = writeln!(air, "tree {tree_id} \"{label}\"{} {{", air_header(&header));
-    air.push_str(&ctx.finish()?);
-    air.push_str("}\n\n");
+    air.push(AirTree {
+        head: TreeHead::tree(tree_id, label, header),
+        body: ctx.finish()?,
+    });
     Ok(())
 }
 

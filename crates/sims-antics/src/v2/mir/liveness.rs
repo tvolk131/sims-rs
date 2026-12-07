@@ -94,7 +94,7 @@ impl Liveness<'_> {
                     InstKind::Assign { lhs, op: ":=", rhs } if self.locals.contains(lhs) => {
                         (Some(lhs), rhs)
                     }
-                    _ => (None, l.as_str()),
+                    _ => (None, l.text()),
                 };
                 // A primitive that stores into a local through an out-operand on both exits
                 // defines it like a plain store (it is not a removable store, so it is never a

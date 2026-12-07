@@ -109,7 +109,7 @@ impl<'a> TreeLowerer<'a> {
         self.current_defer_id.is_some()
     }
 
-    pub(super) fn finish(mut self) -> Result<String> {
+    pub(super) fn finish(mut self) -> Result<mir::Finished> {
         // `#[bhav(keep_layout)]` keeps the backend pass off as a `raw` block that ends the body
         // and keeps its layout would: lowering itself is unchanged.
         self.keep_layout |= self.pinned_layout;
@@ -132,7 +132,12 @@ impl<'a> TreeLowerer<'a> {
             || self.inherited_entry_save)
             && self.frame_args == 0;
         let body = replace_outside_strings(self.em.text(), PIN_SLOT, "0");
-        let body_reads_global_34 = mir::may_read_global_34(&body, &self.raw_consts);
+        let body_nodes = mir::parse_body_shared(&body);
+        let body_ref = match &body_nodes {
+            Some(nodes) => mir::Body::Nodes(nodes),
+            None => mir::Body::Text(&body),
+        };
+        let body_reads_global_34 = mir::may_read_global_34(body_ref, &self.raw_consts);
         if body_reads_global_34 {
             self.env.saw_global_34.set(true);
         }
@@ -140,8 +145,8 @@ impl<'a> TreeLowerer<'a> {
         // as well: dropping a store, or the local it initializes, shifts which local lives in
         // word 0, and that read sees what Create Object wrote there.
         let bottom_reads_unwritten = bottom_frame
-            && !mir::parse_body(&body).is_some_and(|nodes| {
-                mir::locals_defined_before_reads(&nodes, mir::DrawRanges::Literal)
+            && !body_nodes.as_deref().is_some_and(|nodes| {
+                mir::locals_defined_before_reads(nodes, mir::DrawRanges::Literal)
             });
         let main_rules = self.env.reads_global_34
             || body_reads_global_34
@@ -278,7 +283,7 @@ impl<'a> TreeLowerer<'a> {
         // tree's own text may name a frame word (a copy may fill the word it shows), with a
         // kept layout, a wide inline call (it reads the nodes after it), or main's rules (the
         // copy is an Expression, whose scratch-pointer write global 34 reads).
-        let words = |body: &str| mir::frame_words(body, facts.min_locals);
+        let words = |body: &mir::Finished| mir::frame_words(body.body(), facts.min_locals);
         if let Some(n) = self.frame_locals
             && !self.fit_aliases.is_empty()
             && !self.keep_layout
@@ -311,7 +316,7 @@ impl<'a> TreeLowerer<'a> {
             let empty_bottom = bottom_frame
                 && self.frame_locals.is_none()
                 && facts.min_locals == 0
-                && !finished.lines().any(|l| l.trim_start().starts_with("let "));
+                && !finished.has_line_starting("let ");
             if self.keep_layout
                 || facts.main_rules
                 || mir::reads_a_word(&facts.text_reads)
@@ -342,9 +347,9 @@ impl<'a> TreeLowerer<'a> {
     /// number), and `.air` sizes the frame by the words the body names.
     /// The header's `#[frame(locals = K)]` sets the frame size in its place, with no floor
     /// (`write_framed_tree`).
-    pub(super) fn push_frame_floor(&self, header: &mut Vec<String>) {
+    pub(super) fn push_frame_floor(&self, header: &mut Vec<HeaderField>) {
         if let Some(floor) = self.frame_floor() {
-            header.push(format!("min_locals: {floor}"));
+            header.push(HeaderField::MinLocals(floor));
         }
     }
 
@@ -1314,32 +1319,50 @@ impl<'a> TreeLowerer<'a> {
 /// and neither is a part of a qualified constant's name such as `name.tuning`, since a local has
 /// no fields, nor the tree a `call name` runs). A body that does not lex counts as naming it.
 fn names_token(body: &str, name: &str) -> bool {
+    // The MIR keeps `if`, `else`, `while` and a `while true` loop's `true` in its structure,
+    // not in any line's tokens: those names scan the text.
+    if matches!(name, "if" | "else" | "while" | "true") {
+        return crate::lexer::tokenize_shared(body).map_or(true, |t| names_token_in(&t, name));
+    }
+    let nodes = mir::parse_body_shared(body);
+    let body = match &nodes {
+        Some(nodes) => mir::Body::Nodes(nodes),
+        None => mir::Body::Text(body),
+    };
+    // A token scan over each instruction and condition alone is one over the text: no pattern
+    // below spans a line break.
+    mir::with_body_tokens(body, |lines| {
+        lines.iter().any(|tokens| names_token_in(tokens, name))
+    })
+    .unwrap_or(true)
+}
+
+/// [`names_token`] over one instruction's or condition's tokens.
+fn names_token_in(tokens: &[crate::lexer::Token], name: &str) -> bool {
     use crate::lexer::TokenKind as T;
-    crate::lexer::tokenize_shared(body).map_or(true, |tokens| {
-        let dot = |i: Option<usize>| {
-            i.and_then(|i| tokens.get(i))
-                .is_some_and(|t| matches!(t.kind, T::Dot))
-        };
-        let ident = |i: Option<usize>, word: &str| {
-            i.and_then(|i| tokens.get(i))
-                .is_some_and(|t| matches!(&t.kind, T::Ident(k) if k == word))
-        };
-        // The tree `call x`, `subroutine x` or `subroutine(x ..)` names.
-        let after_call = |i: usize| {
-            ident(i.checked_sub(1), "call")
-                || ident(i.checked_sub(1), "subroutine")
-                || (i
-                    .checked_sub(1)
-                    .and_then(|i| tokens.get(i))
-                    .is_some_and(|t| matches!(t.kind, T::LParen))
-                    && ident(i.checked_sub(2), "subroutine"))
-        };
-        tokens.iter().enumerate().any(|(i, t)| {
-            matches!(&t.kind, T::Ident(n) if n == name)
-                && !dot(i.checked_sub(1))
-                && !dot(Some(i + 1))
-                && !after_call(i)
-        })
+    let dot = |i: Option<usize>| {
+        i.and_then(|i| tokens.get(i))
+            .is_some_and(|t| matches!(t.kind, T::Dot))
+    };
+    let ident = |i: Option<usize>, word: &str| {
+        i.and_then(|i| tokens.get(i))
+            .is_some_and(|t| matches!(&t.kind, T::Ident(k) if k == word))
+    };
+    // The tree `call x`, `subroutine x` or `subroutine(x ..)` names.
+    let after_call = |i: usize| {
+        ident(i.checked_sub(1), "call")
+            || ident(i.checked_sub(1), "subroutine")
+            || (i
+                .checked_sub(1)
+                .and_then(|i| tokens.get(i))
+                .is_some_and(|t| matches!(t.kind, T::LParen))
+                && ident(i.checked_sub(2), "subroutine"))
+    };
+    tokens.iter().enumerate().any(|(i, t)| {
+        matches!(&t.kind, T::Ident(n) if n == name)
+            && !dot(i.checked_sub(1))
+            && !dot(Some(i + 1))
+            && !after_call(i)
     })
 }
 
@@ -1727,4 +1750,37 @@ fn frame_local_word(air_name: &str) -> Option<u16> {
         return None;
     }
     digits.parse().ok()
+}
+
+#[cfg(test)]
+mod names_token_tests {
+    use super::{names_token, names_token_in};
+
+    /// A body's instructions name a token as the body's whole text does, MIR or not.
+    #[test]
+    fn names_token_reads_each_line_as_the_text() {
+        let bodies = [
+            "    let x = 1;\n    call x(1);\n    if x.tuning == 2 {\n        y := x;\n    }\n",
+            "    subroutine(x, 1);\n    my.attr[0] := \"x\";\n    return true;\n",
+            "    subroutine x;\n    while y != 2 {\n        y := y;\n    }\n",
+            "    // x\n    y := 1;\n",
+            "    @n0: x := 1 -> true: 1, false: 2;\n",
+            "    while true {\n        if x == 1 {\n            break;\n        } else {\n            \
+             y := 2;\n        }\n    }\n",
+        ];
+        for body in bodies {
+            let tokens = crate::lexer::tokenize_shared(body).expect("lexes");
+            for name in [
+                "x", "y", "tuning", "call", "n0", "if", "else", "while", "true",
+            ] {
+                assert_eq!(
+                    names_token(body, name),
+                    names_token_in(&tokens, name),
+                    "{name} in {body}"
+                );
+            }
+        }
+        // A body that does not lex counts as naming it.
+        assert!(names_token("    y := \"open;\n", "x"));
+    }
 }

@@ -2,25 +2,27 @@
 //! text to lex and parse again.
 //!
 //! The lowering builds the object's `BCON` and `STR#` tables as [`crate::ast`] declarations
-//! and each tree as the text the MIR backend finishes it with. [`AirModule::to_ast`] hands
-//! the backend the [`crate::ast::Module`] those give: the tables as built, and each tree parsed
-//! from its own text once per distinct text across the process ([`crate::text_memo`]; most
-//! trees of a lift's or a `lint --fix`'s trial builds come out the same), with its spans moved
-//! to the lines it holds in [`AirModule::text`]. That is the module the whole text parses to,
-//! spans included ([`AirModule::to_ast`] checks the one assumption that rests on), so a build
-//! is byte for byte the build of the text.
+//! and each tree as a typed header and the MIR body the backend finishes ([`AirTree`]).
+//! [`AirModule::to_ast`] hands the backend the [`crate::ast::Module`] those give: the tables as
+//! built, and each tree's [`crate::ast::TreeDecl`] built from its header fields and its MIR
+//! instructions' typed forms ([`AirTree::decl`]), on the lines it holds in [`AirModule::text`].
+//! A tree outside that path (a raw node graph's body, a tree a lifter edited as text) is parsed
+//! from its own text, once per distinct text across the process ([`crate::text_memo`]). That
+//! is the module the whole text parses to, spans included ([`AirModule::to_ast`] checks the one
+//! assumption that rests on), so a build is byte for byte the build of the text.
 //!
 //! [`AirModule::text`] prints the module for `sims-antics expand` and the diagnostics that
 //! show `.air`; the compile path never prints it, except to report an error exactly as the
 //! whole text's parse words it.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::sync::Arc;
 
 use crate::ast::{BconDecl, Item, Module, Stmt, StrDecl, TreeDecl};
 use crate::error::{Result, Span};
 
 use super::air_text::escape_str;
+use super::air_tree::AirTree;
 
 /// The lowered `.air` of one object ([`super::ExpandedV2Object::air`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,13 +40,12 @@ enum AirUnit {
     Bcon(BconDecl),
     /// A `STR#` table, every entry named. Its spans are set by [`AirModule::to_ast`].
     Str(StrDecl),
+    /// A tree the lowering built.
+    Tree(AirTree),
     /// One tree's whole text: `tree ID "Label" (..) {` (or `interaction`), its body, `}` and
-    /// the blank line after it.
-    Tree(String),
+    /// the blank line after it (a tree [`AirModule::tree_texts_mut`] handed out to edit).
+    TreeText(String),
 }
-
-/// What a tree's text parses to on its own (spans from line 1), shared across the process.
-type ParsedTree = std::result::Result<Arc<TreeDecl>, ()>;
 
 impl AirModule {
     /// A module that starts with the comment lines `preamble` (each ending in a newline).
@@ -107,21 +108,28 @@ impl AirModule {
 
     /// Adds the trees `trees` wrote, in order.
     pub(super) fn push_trees(&mut self, trees: AirTrees) {
-        self.units.extend(trees.0.into_iter().map(AirUnit::Tree));
+        self.units.extend(trees.0);
     }
 
-    /// Each tree's text, in order, to rewrite in place (the lifter drops header fields).
+    /// Each tree's text, in order, to rewrite in place (the lifter drops header fields). The
+    /// trees are text from then on: the module parses each from its text.
     pub fn tree_texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        self.units.iter_mut().filter_map(|u| match u {
-            AirUnit::Tree(text) => Some(text),
-            _ => None,
+        self.units.iter_mut().filter_map(|u| {
+            if let AirUnit::Tree(tree) = u {
+                *u = AirUnit::TreeText(tree.text());
+            }
+            match u {
+                AirUnit::TreeText(text) => Some(text),
+                _ => None,
+            }
         })
     }
 
     /// Each tree's text, in order.
-    pub fn tree_texts(&self) -> impl Iterator<Item = &str> {
+    pub fn tree_texts(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.units.iter().filter_map(|u| match u {
-            AirUnit::Tree(text) => Some(text.as_str()),
+            AirUnit::Tree(tree) => Some(Cow::Owned(tree.text())),
+            AirUnit::TreeText(text) => Some(Cow::Borrowed(text.as_str())),
             _ => None,
         })
     }
@@ -160,16 +168,18 @@ impl AirModule {
                     }
                     out.push_str("}\n\n");
                 }
-                AirUnit::Tree(text) => out.push_str(text),
+                AirUnit::Tree(tree) => tree.write_text(&mut out),
+                AirUnit::TreeText(text) => out.push_str(text),
             }
         }
         out
     }
 
     /// The [`Module`] [`Self::text`] parses to, built without parsing it: the tables as built,
-    /// each tree parsed from its own text (shared, see the module docs). When a tree does not
-    /// parse, or a table holds a name `.air` would not read back as one identifier, this
-    /// parses the whole text instead, so the error (or result) is the text's own.
+    /// each tree from its header and MIR body, or parsed from its own text (shared, see the
+    /// module docs). When a tree does not parse, or a table holds a name `.air` would not read
+    /// back as one identifier, this parses the whole text instead, so the error (or result) is
+    /// the text's own.
     ///
     /// Runs on the deep stack, like the parser: copying a tree's statements and shifting their
     /// spans recurse as deep as the tree nests.
@@ -185,7 +195,9 @@ impl AirModule {
     /// A unit's text lexes alone as it does inside the whole text only when the text before it
     /// ends a line with nothing left open, so the preamble must be comments and blank lines
     /// ending in a newline, and each tree text (which [`Self::tree_texts_mut`] can change) must
-    /// end in a newline. A comment or string a tree leaves open fails the tree's own parse.
+    /// end in a newline. A comment or string a tree leaves open fails the tree's own parse. A
+    /// built tree's text ends in its blank line, and its body's lines lex alone
+    /// ([`crate::v2::mir::body_ast`]).
     fn typed_ast(&self) -> Option<Module> {
         if !ends_a_line(&self.preamble)
             || !crate::lexer::tokenize_shared(&self.preamble).is_ok_and(|t| t.len() == 1)
@@ -225,14 +237,22 @@ impl AirModule {
                     items.push(Item::Str(decl));
                     line += s.entries.len() + 3;
                 }
-                AirUnit::Tree(text) => {
+                AirUnit::Tree(tree) => match tree.decl(line) {
+                    Some((decl, lines)) => {
+                        items.push(Item::Tree(decl));
+                        line += lines;
+                    }
+                    None => {
+                        let text = tree.text();
+                        items.push(Item::Tree(parse_tree_text(&text, line)?));
+                        line += newlines(&text);
+                    }
+                },
+                AirUnit::TreeText(text) => {
                     if !ends_a_line(text) {
                         return None;
                     }
-                    let tree = parse_tree_shared(text).ok()?;
-                    let mut tree = TreeDecl::clone(&tree);
-                    shift_tree(&mut tree, line - 1);
-                    items.push(Item::Tree(tree));
+                    items.push(Item::Tree(parse_tree_text(text, line)?));
                     line += newlines(text);
                 }
             }
@@ -241,24 +261,29 @@ impl AirModule {
     }
 }
 
-/// The trees an object's lowering writes, one text each (see [`AirUnit::Tree`]).
+/// The trees an object's lowering writes, in order.
 #[derive(Debug, Default)]
-pub(super) struct AirTrees(Vec<String>);
+pub(crate) struct AirTrees(Vec<AirUnit>);
 
 impl AirTrees {
-    /// Adds one tree's whole text.
-    pub(super) fn push(&mut self, text: String) {
-        if !text.is_empty() {
-            self.0.push(text);
-        }
+    /// Adds a tree the lowering built.
+    pub(super) fn push(&mut self, tree: AirTree) {
+        self.0.push(AirUnit::Tree(tree));
     }
 
-    /// Adds the tree `write` writes (nothing when it writes none).
-    pub(super) fn tree(&mut self, write: impl FnOnce(&mut String) -> Result<()>) -> Result<()> {
-        let mut text = String::new();
-        write(&mut text)?;
-        self.push(text);
-        Ok(())
+    /// Adds one tree's whole text (see [`AirUnit::TreeText`]).
+    #[cfg(test)]
+    pub(super) fn push_text(&mut self, text: String) {
+        self.0.push(AirUnit::TreeText(text));
+    }
+
+    /// The one tree written, if exactly one was.
+    pub(super) fn into_single(self) -> Option<AirTree> {
+        let mut units = self.0;
+        match (units.pop(), units.is_empty()) {
+            (Some(AirUnit::Tree(tree)), true) => Some(tree),
+            _ => None,
+        }
     }
 }
 
@@ -280,23 +305,19 @@ fn is_air_ident(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// The tree a tree's text parses to on its own, from line 1 (`Err` when it is not exactly one
-/// tree that parses). Such a text lexes to the same tokens inside the whole text: it starts a
-/// line after a unit that lexed, and no comment or string of it runs on past its end.
-fn parse_tree_shared(text: &str) -> ParsedTree {
-    static MEMO: crate::text_memo::TextMemo<ParsedTree> =
-        crate::text_memo::TextMemo::new(256 << 20);
-    MEMO.get_or(
-        text,
-        || match crate::parser::parse_module(text) {
-            Ok(Module { mut items }) if items.len() == 1 => match items.pop() {
-                Some(Item::Tree(tree)) => Ok(Arc::new(tree)),
-                _ => Err(()),
-            },
-            _ => Err(()),
-        },
-        |_| text.len() * 8,
-    )
+/// The tree `text` (one tree's whole text) parses to with its first line at `line`, or `None`
+/// when it is not exactly one tree that parses. Such a text lexes to the same tokens inside the
+/// whole text: it starts a line after a unit that lexed, and no comment or string of it runs on
+/// past its end. Parsed once per distinct text across the process
+/// ([`crate::parser::parse_module_shared`]).
+fn parse_tree_text(text: &str, line: usize) -> Option<TreeDecl> {
+    let module = crate::parser::parse_module_shared(text).ok()?;
+    let [Item::Tree(tree)] = module.items.as_slice() else {
+        return None;
+    };
+    let mut tree = tree.clone();
+    shift_tree(&mut tree, line - 1);
+    Some(tree)
 }
 
 /// Moves every span of `tree` down `by` lines.
@@ -358,7 +379,230 @@ fn shift_cond(cond: &mut crate::ast::Condition, by: usize) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::air_tree::{HeaderField, TreeHead};
     use super::*;
+    use crate::node_order::DeadNode;
+    use crate::v2::mir::Finished;
+
+    /// A built tree: `head` over the finished body `body` (MIR nodes where the MIR reads it).
+    fn built(head: TreeHead, body: &str) -> AirTree {
+        AirTree {
+            head,
+            body: Finished::from_text(body.to_owned()),
+        }
+    }
+
+    /// Checks that `tree` builds its declaration from its header and nodes (when `typed`) and
+    /// that the module holding it is the one its text parses to.
+    fn check_tree(tree: AirTree, typed: bool) {
+        let text = tree.text();
+        let decl = tree.decl(4);
+        assert_eq!(decl.is_some(), typed, "{text}");
+        if let Some((decl, lines)) = decl {
+            assert_eq!(Some(decl), parse_tree_text(&text, 4), "{text}");
+            assert_eq!(lines, newlines(&text), "{text}");
+        }
+        let mut m = AirModule::new("// c\n\n".to_owned());
+        m.push_named_bcon(4096, "T".to_owned(), vec![("k".to_owned(), 7)]);
+        let mut trees = AirTrees::default();
+        trees.push(tree);
+        trees.push(built(
+            TreeHead::tree(4097, "After", Vec::new()),
+            "    return true;\n",
+        ));
+        m.push_trees(trees);
+        assert_eq!(m.to_ast(), crate::parser::parse_module(&m.text()), "{text}");
+    }
+
+    /// Built trees of every MIR shape, header field and layout give the declaration their text
+    /// parses to, spans included.
+    #[test]
+    fn built_trees_are_the_parse_of_their_text() {
+        let mir = "    let x = 1;\n    if x == 1 {\n        x := 2;\n    } else if x != 3 {\n        \
+                   x := 4;\n    } else {\n        x := 5;\n    }\n    while x != 9 {\n        \
+                   x += 1;\n    }\n    'outer: while true {\n        'inner: {\n            \
+                   break 'inner;\n        }\n        break 'outer;\n    }\n    return true;\n";
+        assert!(matches!(
+            Finished::from_text(mir.to_owned()),
+            Finished::Mir(_)
+        ));
+        let all_fields = vec![
+            HeaderField::Args(2),
+            HeaderField::Locals(3),
+            HeaderField::MinLocals(1),
+            HeaderField::Format(0x8001),
+            HeaderField::Revision(70_000),
+            HeaderField::Kind(4),
+            HeaderField::ShareTails,
+            HeaderField::DeadFalse,
+            HeaderField::LoopDraws,
+            HeaderField::KeepLayout,
+            HeaderField::Packed,
+            HeaderField::NodeOrder(vec![1, 0]),
+            HeaderField::DeadNodes(vec![DeadNode {
+                at: 3,
+                opcode: 2,
+                operands: [1, 2, 3, 4, 5, 6, 7, 8],
+                on_true: 0xfd,
+                on_false: 4,
+            }]),
+            HeaderField::NarrowCallees(vec![4100, 4101]),
+            HeaderField::NoTrailingReturn,
+        ];
+        check_tree(built(TreeHead::tree(4096, "Main", Vec::new()), mir), true);
+        check_tree(built(TreeHead::tree(4096, "Main", all_fields), mir), true);
+        check_tree(
+            built(
+                TreeHead {
+                    interaction: true,
+                    escape_label: true,
+                    ..TreeHead::tree(4096, "Go # //", vec![HeaderField::MinLocals(2)])
+                },
+                mir,
+            ),
+            true,
+        );
+        // A node label on an instruction, no body (an `empty` tree), and constants that later
+        // lines read.
+        check_tree(
+            built(
+                TreeHead::tree(4096, "Node", Vec::new()),
+                "    @n0: return true;\n",
+            ),
+            true,
+        );
+        check_tree(built(TreeHead::tree(4096, "Empty", Vec::new()), ""), true);
+        check_tree(
+            built(
+                TreeHead::tree(4096, "Consts", Vec::new()),
+                "    const K = 3;\n    let x = K;\n    if x == K {\n        x := 1;\n    }\n    \
+                 return true;\n",
+            ),
+            true,
+        );
+        // MIR nodes in a layout of their own: blank lines, indentation and tabs.
+        let laid = "\n    let x = 1;\n\t if x == 1 {\n  x := 2;\n\n      }\n  return true;\n";
+        assert!(matches!(
+            Finished::from_text(laid.to_owned()),
+            Finished::Laid { .. }
+        ));
+        check_tree(built(TreeHead::tree(4096, "Laid", Vec::new()), laid), true);
+    }
+
+    /// A tree whose header or body `.air` might read otherwise takes its text's parse, error
+    /// included.
+    #[test]
+    fn irregular_built_trees_take_their_texts_parse() {
+        let body = "    return true;\n";
+        // A label the text escapes (or should), and values out of their fields' range.
+        for (label, escape) in [("say \"hi\"", true), ("back\\slash", true), ("q\"", false)] {
+            let head = TreeHead {
+                escape_label: escape,
+                ..TreeHead::tree(4096, label, Vec::new())
+            };
+            check_tree(built(head, body), false);
+        }
+        for field in [HeaderField::Args(256), HeaderField::MinLocals(70_000)] {
+            check_tree(built(TreeHead::tree(4096, "T", vec![field]), body), false);
+        }
+        for twice in [HeaderField::DeadFalse, HeaderField::LoopDraws] {
+            let head = TreeHead::tree(4096, "T", vec![twice.clone(), twice]);
+            check_tree(built(head, body), false);
+        }
+        // A body outside the MIR (one with a comment), an instruction that does not parse, a
+        // condition that runs into its brace, and one with a comment inside.
+        for body in [
+            "    // note\n    return true;\n",
+            // An `else` after an `if` with none is the `if`'s, on whatever line: not a label.
+            "    if temp[0] == 0 {\n    }\n    else: return true;\n",
+            "\n\tif temp[0] == 0 {\n\t}\n\telse: return true;\n",
+            "    nonsense here;\n",
+            "    let x = 1;\n    if x == \"open {\n        x := 2;\n    }\n",
+            "    let x = 1;\n    while x != 3 /* c */ {\n        x += 1;\n    }\n",
+        ] {
+            check_tree(built(TreeHead::tree(4096, "T", Vec::new()), body), false);
+        }
+    }
+
+    /// A `raw` block that starts with an `else:` label after a structured `if` reads as the
+    /// `if`'s `else` in the tree's text, so the module gives the text's error, laid out or not.
+    #[test]
+    fn a_raw_else_after_an_if_takes_the_texts_parse() {
+        for attr in ["", ", keep_layout"] {
+            let input = format!(
+                r#"
+#[derive(Default)]
+struct TestLamp {{ level: i16 }}
+impl Object for TestLamp {{
+    const NAME: &str = "TestLamp";
+    const GUID: u32 = 0x00100001;
+}}
+impl TestLamp {{
+    #[bhav(id = 4096{attr})]
+    fn action(&mut self) {{
+        if self.level == 1 {{
+            self.level = 2;
+        }}
+        raw {{
+            else: temp[1] := 2;
+        }}
+    }}
+}}
+"#
+            );
+            let mut objects =
+                crate::v2::expand_v2_source_to_objects("test.antics", &input, &Default::default())
+                    .expect("expands");
+            let object = objects.pop().expect("one object");
+            let text = object.air.text();
+            assert!(text.contains("}\n    else: temp[1] := 2;"), "{text}");
+            let parsed = crate::parser::parse_module(&text);
+            assert_eq!(
+                parsed.as_ref().map_err(|e| e.message.as_str()).err(),
+                Some("expected '{', found Colon")
+            );
+            assert_eq!(object.air.to_ast(), parsed);
+        }
+    }
+
+    /// The nesting limit falls where the whole text's parse puts it: a body nested to just
+    /// under it builds directly, and past it gives the text's error.
+    #[test]
+    fn built_trees_nest_as_their_text_parses() {
+        let nested = |depth: usize, inner: &str| {
+            let mut body = "    let x = 1;\n".to_owned();
+            for d in 0..depth {
+                body.push_str(&"    ".repeat(d + 1));
+                body.push_str("if x == 1 {\n");
+            }
+            body.push_str(&"    ".repeat(depth + 1));
+            body.push_str(inner);
+            body.push('\n');
+            for d in (0..depth).rev() {
+                body.push_str(&"    ".repeat(d + 1));
+                body.push_str("}\n");
+            }
+            body
+        };
+        let run = |depth: usize, inner: &'static str, typed: bool| {
+            let tree = built(
+                TreeHead::tree(4096, "Deep", Vec::new()),
+                &nested(depth, inner),
+            );
+            std::thread::Builder::new()
+                .stack_size(512 << 10)
+                .spawn(move || crate::deep_stack::run(move || check_tree(tree, typed)))
+                .expect("spawn")
+                .join()
+                .expect("no overflow");
+        };
+        run(290, "x := 2;", true);
+        run(298, "x := 2;", true);
+        run(299, "x := 2;", true);
+        run(300, "x := 2;", false);
+        // Blocks on one line are outside the MIR, so the text parses them.
+        run(1, "'o: { x := 2; break 'o; }", false);
+    }
 
     /// Every corner the typed module must agree with the text's parse on: spans of each kind
     /// of unit, both `BCON` forms, a `mac_resource` table, escapes, and a tree that names a
@@ -386,8 +630,8 @@ mod tests {
             [("m".to_owned(), String::new())],
         );
         let mut trees = AirTrees::default();
-        trees.push("tree 4096 \"Main\" (args: 1) {\n    let x = 1;\n    if x == 1 {\n        x := 2;\n    }\n    return true;\n}\n\n".to_owned());
-        trees.push("interaction 4097 \"Go # // \\\"\" {\n    let y = 0;\n    while y != 3 {\n        y += 1;\n    }\n    if y != 0 {\n        y := 1;\n    } else {\n        y := 2;\n    }\n    return false;\n}\n\n".to_owned());
+        trees.push_text("tree 4096 \"Main\" (args: 1) {\n    let x = 1;\n    if x == 1 {\n        x := 2;\n    }\n    return true;\n}\n\n".to_owned());
+        trees.push_text("interaction 4097 \"Go # // \\\"\" {\n    let y = 0;\n    while y != 3 {\n        y += 1;\n    }\n    if y != 0 {\n        y := 1;\n    } else {\n        y := 2;\n    }\n    return false;\n}\n\n".to_owned());
         m.push_trees(trees);
         let parsed = crate::parser::parse_module(&m.text());
         assert!(parsed.is_ok(), "{parsed:?}\n{}", m.text());
@@ -409,8 +653,8 @@ mod tests {
 
         let mut m = AirModule::new("// c\n\n".to_owned());
         let mut trees = AirTrees::default();
-        trees.push("tree 4096 \"A\" {\n    return true;\n}\n\n".to_owned());
-        trees.push("tree 4097 \"B\" {\n    nonsense here;\n}\n\n".to_owned());
+        trees.push_text("tree 4096 \"A\" {\n    return true;\n}\n\n".to_owned());
+        trees.push_text("tree 4097 \"B\" {\n    nonsense here;\n}\n\n".to_owned());
         m.push_trees(trees);
         assert!(m.typed_ast().is_none());
         let err = m.to_ast().expect_err("B does not parse");
@@ -419,8 +663,8 @@ mod tests {
         // A block comment left open runs on in the whole text; the tree alone does not lex.
         let mut m = AirModule::new(String::new());
         let mut trees = AirTrees::default();
-        trees.push("tree 4096 \"A\" {\n    /* open\n    return true;\n}\n\n".to_owned());
-        trees.push("tree 4097 \"B\" {\n    return true; */\n}\n\n".to_owned());
+        trees.push_text("tree 4096 \"A\" {\n    /* open\n    return true;\n}\n\n".to_owned());
+        trees.push_text("tree 4097 \"B\" {\n    return true; */\n}\n\n".to_owned());
         m.push_trees(trees);
         assert!(m.typed_ast().is_none());
         assert_eq!(m.to_ast(), crate::parser::parse_module(&m.text()));
@@ -433,8 +677,8 @@ mod tests {
         let two_trees = || {
             let mut m = AirModule::new("// c\n\n".to_owned());
             let mut trees = AirTrees::default();
-            trees.push("tree 4096 \"A\" {\n    return true;\n}\n\n".to_owned());
-            trees.push("tree 4097 \"B\" {\n    let y = 0;\n    while y != 3 {\n        y += 1;\n    }\n    return false;\n}\n\n".to_owned());
+            trees.push_text("tree 4096 \"A\" {\n    return true;\n}\n\n".to_owned());
+            trees.push_text("tree 4097 \"B\" {\n    let y = 0;\n    while y != 3 {\n        y += 1;\n    }\n    return false;\n}\n\n".to_owned());
             m.push_trees(trees);
             m
         };
@@ -475,7 +719,7 @@ mod tests {
         text.push_str("    return true;\n}\n\n");
         let mut m = AirModule::new(String::new());
         let mut trees = AirTrees::default();
-        trees.push(text);
+        trees.push_text(text);
         m.push_trees(trees);
         std::thread::Builder::new()
             .stack_size(512 << 10)
@@ -505,6 +749,16 @@ mod tests {
             let resolved = crate::v2::loader::resolve_v2_file(file, Some(&pack)).expect("resolves");
             for object in super::super::lower_resolved_module(&resolved).expect("lowers") {
                 let text = object.air.text();
+                for unit in &object.air.units {
+                    if let AirUnit::Tree(tree) = unit {
+                        assert!(
+                            tree.decl(1).is_some(),
+                            "{}: a tree takes its text's parse\n{}",
+                            file.display(),
+                            tree.text()
+                        );
+                    }
+                }
                 let typed = object.air.typed_ast();
                 assert!(
                     typed.is_some(),

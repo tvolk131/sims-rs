@@ -39,7 +39,7 @@ impl Parser {
         Ok(stmts)
     }
 
-    fn parse_stmt(&mut self) -> Result<Stmt> {
+    pub(super) fn parse_stmt(&mut self) -> Result<Stmt> {
         let tok = self.peek().clone();
         match &tok.kind {
             TokenKind::LoopLabel(name) => {
