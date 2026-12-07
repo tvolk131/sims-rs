@@ -61,8 +61,13 @@ keep the basin off locked land whatever the bypass, so a new basin never
 moves a vertex beside a locked tile. Undo and Redo only put back heights
 that the entry itself moved.
 
-Undo and Redo no longer depend on the bypass, so they give the same result
-with or without co-op.
+Undo and Redo no longer depend on the bypass, so a co-op attach no longer
+changes their result. That does not make history a co-op action. The
+lockstep protocol has no Undo command, and the game turns Undo/Redo off
+while a session is active (`Game::apply_buy_history`).
+Before this change, attaching co-op made a locked Pool/Water entry refuse.
+A direct `Lot::undo()` under co-op now replays such an entry locally, as it
+already did for every wall, floor and unlocked entry. See the residuals.
 
 **What stays.** These checks are the port's own, and history keeps them:
 
@@ -114,7 +119,9 @@ the crate split (#854):
     removal. Each is made under the bypass over a locked tile, and each
     undoes and redoes with the bypass off (the co-op case) and on.
   - Ordinary edits undo over tiles locked since. That includes a pond
-    whose basin sank.
+    whose basin vertex is shared with a dry tile locked since: its own tile
+    stays open, so only the vertex test sees the lock, and Undo and Redo
+    put the heights back exactly.
   - A lock and an object elsewhere change nothing.
   - A chair still refuses a dig's Redo.
 
@@ -126,11 +133,19 @@ the crate split (#854):
   runs on a layout-less store and on a layout-0 store. Each:
   - refuses with the store's words, `(save file: <path>;` and
     `--saves <new file>`;
-  - leaves the store as it was written.
+  - leaves the store as it was written: every metadata record (the
+    identity, the `active` record, the missing or old layout), and no
+    table added.
 
   It fails without the hint on the store's open.
 
 ## Residuals
+
+- **`Lot::undo()` and `Lot::redo()` are not gated under co-op.** No kind
+  of history is. The game refuses Undo/Redo while a session is active, but
+  a direct `sims-vm` caller can still replay local history on an attached
+  lot. The gate belongs in `boot/build_mode.rs`, at the `Lot` boundary,
+  for every kind of entry.
 
 - **Terrain Undo/Redo** still re-checks vertices with the current masked
   bypass. 1.91's Terrain history was not traced here.

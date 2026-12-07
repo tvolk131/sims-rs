@@ -5,7 +5,7 @@
 //! `Install::detect` accepts is enough.
 
 use super::*;
-use redb::ReadableDatabase;
+use redb::{ReadableDatabase, ReadableTable, TableHandle};
 
 /// The store's metadata table and keys, as `sims_sim::neighborhood_store`
 /// names them. They are private there, so they are spelled out here.
@@ -13,8 +13,12 @@ const META: redb::TableDefinition<&str, &[u8]> = redb::TableDefinition::new("nei
 const STORE_ID_KEY: &str = "store_id";
 const STORE_LAYOUT_KEY: &str = "store_layout";
 
-/// Writes a store at `path` that has an identity and, unless `layout` is
-/// `None`, that table layout.
+/// The active neighborhood record, which an older build kept beside the
+/// identity and which the shell writes once a store opens.
+const LEGACY_KEY: &str = "active";
+
+/// Writes a store at `path` that has an identity, a legacy record and,
+/// unless `layout` is `None`, that table layout.
 fn write_store(path: &Path, layout: Option<u32>) {
     let db = redb::Database::create(path).expect("create the store");
     let txn = db.begin_write().expect("begin write");
@@ -22,6 +26,8 @@ fn write_store(path: &Path, layout: Option<u32>) {
         let mut meta = txn.open_table(META).expect("open the metadata table");
         meta.insert(STORE_ID_KEY, 0x1234_u128.to_le_bytes().as_slice())
             .expect("write the store id");
+        meta.insert(LEGACY_KEY, b"UserData".as_slice())
+            .expect("write the legacy record");
         if let Some(layout) = layout {
             meta.insert(STORE_LAYOUT_KEY, layout.to_le_bytes().as_slice())
                 .expect("write the store layout");
@@ -30,14 +36,26 @@ fn write_store(path: &Path, layout: Option<u32>) {
     txn.commit().expect("commit");
 }
 
-/// The store's layout record, read without the store's own checks.
-fn stored_layout(path: &Path) -> Option<Vec<u8>> {
+/// Every record of the store's metadata table, and the names of its
+/// tables, read without the store's own checks.
+fn stored_meta(path: &Path) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let db = redb::Database::open(path).expect("open the store");
     let txn = db.begin_read().expect("begin read");
     let meta = txn.open_table(META).expect("open the metadata table");
-    meta.get(STORE_LAYOUT_KEY)
-        .expect("read the layout")
-        .map(|v| v.value().to_vec())
+    let records = meta
+        .iter()
+        .expect("walk the metadata")
+        .map(|entry| {
+            let (key, value) = entry.expect("read a record");
+            (key.value().to_owned(), value.value().to_vec())
+        })
+        .collect();
+    let tables = txn
+        .list_tables()
+        .expect("list the tables")
+        .map(|table| table.name().to_owned())
+        .collect();
+    (records, tables)
 }
 
 /// An install root `Install::detect` accepts, holding no game files.
@@ -58,6 +76,7 @@ fn the_shell_refuses_a_store_an_older_build_laid_out_and_names_the_file() {
     ] {
         let saves = dir.path().join(name);
         write_store(&saves, layout);
+        let written = stored_meta(&saves);
         let Err(err) = NeighborhoodShell::open(
             install_root.clone(),
             saves.clone(),
@@ -78,10 +97,12 @@ fn the_shell_refuses_a_store_an_older_build_laid_out_and_names_the_file() {
             err.contains("start fresh with --saves <new file>."),
             "{name}: says how to start fresh: {err}"
         );
-        // Refused, not migrated: the store is as it was written.
+        // Refused, not migrated: the identity, the legacy record and the
+        // missing or old layout are as they were written, and no table was
+        // added.
         assert_eq!(
-            stored_layout(&saves),
-            layout.map(|l| l.to_le_bytes().to_vec()),
+            stored_meta(&saves),
+            written,
             "{name}: the store is left as it was"
         );
     }

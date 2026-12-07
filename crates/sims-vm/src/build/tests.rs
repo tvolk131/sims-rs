@@ -1041,25 +1041,36 @@ fn pool_and_water_undo_and_redo_read_no_lock_or_bypass() {
         .build_commit_pool(&mut world, &dig)
         .unwrap()
         .expect("the dig commits");
+    let heights = |world: &World| world.arrays[&HEIGHTS_ARRAY].data.clone();
+    let flat = heights(&world);
     let paint = plan_water_edit(&world, [10, 10], [10, 10], WaterMode::Paint, &tools);
     let mut painted = interp(false)
         .build_commit_water(&mut world, &paint)
         .unwrap()
         .expect("the paint commits");
-    let BuildHistory::Water { height_changes, .. } = &painted else {
-        unreachable!()
-    };
-    assert!(!height_changes.is_empty(), "the paint sinks a basin");
-    for tile in [[4, 4], [5, 4], [10, 10], [15, 15]] {
+    let sunk = heights(&world);
+    assert_ne!(
+        terrain_vertex_height(&world, 11, 10),
+        Some(3),
+        "the basin sinks the vertex the pond shares with dry tile (11, 10)"
+    );
+    // The pond's own tile stays open, so only the basin's vertex test sees
+    // the lock on its dry neighbour (11, 10).
+    for tile in [[4, 4], [5, 4], [11, 10], [15, 15]] {
         lock(&mut world, tile);
     }
+    assert!(!terrain::is_terrain_vertex_editable_inner(
+        &world, 11, 10, true, false
+    ));
     put_on_tile(&mut world, 70, CHAIR, [15, 15]);
     assert!(
         interp(false)
             .build_undo_entry(&mut world, &mut painted)
-            .unwrap()
+            .unwrap(),
+        "the pond's Undo over a basin vertex locked since"
     );
     assert!(!is_water_tile(&world, 10, 10));
+    assert_eq!(heights(&world), flat, "Undo raises the basin back");
     assert!(
         interp(false)
             .build_undo_entry(&mut world, &mut dug)
@@ -1077,7 +1088,9 @@ fn pool_and_water_undo_and_redo_read_no_lock_or_bypass() {
     assert!(
         interp(false)
             .build_redo_entry(&mut world, &mut painted)
-            .unwrap()
+            .unwrap(),
+        "the pond's Redo over a basin vertex locked since"
     );
     assert!(is_water_tile(&world, 10, 10));
+    assert_eq!(heights(&world), sunk, "Redo sinks the basin again");
 }
