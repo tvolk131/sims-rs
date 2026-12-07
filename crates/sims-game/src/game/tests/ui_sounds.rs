@@ -525,6 +525,93 @@ fn a_stale_options_help_label_is_silent() {
     assert_eq!(heard(&mut game), names(&[CLICK, WHOOSH]), "redrawn");
 }
 
+/// Every Options control (the Neighborhood, Save and Quit buttons, the tab
+/// buttons, the checkboxes, the detail radios, the volume sliders, Reset
+/// Tutorial and the help labels) laid out before the strip collapsed
+/// (`F10`) or the mode changed is gone, and so is a subpanel control laid
+/// out before another tab opened. Its press neither clicks nor acts: no
+/// setting, tab or balloon changes, no action button is held for its
+/// release, and no slider captures a drag.
+#[test]
+fn every_stale_options_control_is_silent_and_inert() {
+    use sims_ui::command::OptionsAction as A;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Stale {
+        Collapsed,
+        AnotherTab,
+        AnotherMode,
+    }
+    // Whether the control sits on one tab's subpanel rather than on the
+    // panel whatever tab is open.
+    let on_subpanel = |command: &Command| match command {
+        Command::OpenOptionsTab(_) => false,
+        Command::OptionsAction(action) => *action == A::TutorialReset,
+        _ => true,
+    };
+    let mut pressed = 0;
+    for tab in [OptionsTab::Graphics, OptionsTab::Sound, OptionsTab::Play] {
+        for stale in [Stale::Collapsed, Stale::AnotherTab, Stale::AnotherMode] {
+            let mut game = open(State::Tab(tab));
+            let controls: Vec<(Command, [i32; 2])> = game
+                .panel()
+                .iter()
+                .filter_map(|i| {
+                    let command = i.command.clone()?;
+                    matches!(
+                        command,
+                        Command::OpenOptionsTab(_)
+                            | Command::ToggleOption(_)
+                            | Command::SetDetail { .. }
+                            | Command::SetVolume { .. }
+                            | Command::OptionsAction(_)
+                            | Command::OptionsHelp(_)
+                    )
+                    .then(|| (command, centre(i)))
+                })
+                .filter(|(command, _)| stale != Stale::AnotherTab || on_subpanel(command))
+                .collect();
+            assert!(controls.len() >= 4, "{tab:?} {stale:?}: {controls:?}");
+            match stale {
+                Stale::Collapsed => assert!(game.toggle_panel()),
+                Stale::AnotherTab => {
+                    let other = if tab == OptionsTab::Play {
+                        OptionsTab::Graphics
+                    } else {
+                        OptionsTab::Play
+                    };
+                    // A tab press relays the panel out at once
+                    // (`Game::command`), so the tab has to change before
+                    // the next draw some other way for a subpanel control
+                    // to go stale.
+                    game.hud.controls.options.tab = Some(other);
+                }
+                // `Game::set_mode` relays the panel out at once too.
+                Stale::AnotherMode => game.hud.controls.mode = Mode::Live,
+            }
+            let _ = heard(&mut game);
+            let before = game.hud.controls.options;
+            let mode = (game.hud.controls.mode, game.hud.controls.expanded);
+            for (command, at) in controls {
+                let why = format!("{tab:?} {stale:?} {command:?}");
+                game.press(at);
+                assert!(!game.hud.has_pointer_capture(), "{why}: held");
+                // A slider drag would follow the pointer to the far end.
+                game.hover([at[0] + 200, at[1]]);
+                game.release([at[0] + 200, at[1]]);
+                assert!(heard(&mut game).is_empty(), "{why}: heard");
+                assert_eq!(game.hud.controls.options, before, "{why}: acted");
+                assert_eq!(
+                    (game.hud.controls.mode, game.hud.controls.expanded),
+                    mode,
+                    "{why}: the panel"
+                );
+                pressed += 1;
+            }
+        }
+    }
+    assert!(pressed >= 60, "{pressed} presses");
+}
+
 /// An inventory item is a `cWinGift` button: its press clicks and
 /// selects. One laid out before the strip collapsed, or before another
 /// panel opened, is gone: its press neither clicks nor selects.
