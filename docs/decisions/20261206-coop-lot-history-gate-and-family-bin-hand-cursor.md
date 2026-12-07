@@ -28,8 +28,10 @@ session (`Game::apply_buy_history`), but a direct `sims-vm` caller could
 still replay history on an attached lot.
 
 **Now.** `Lot::undo`, `Lot::redo`, `Lot::buy_undo` and `Lot::buy_redo`
-return `Err(OrderError::Refused(_))` while `Lot::coop` is `Some`. They stop
-after the `ready` check and before the emergency check. These four are every
+return `Err(OrderError::Refused(_))` while `Lot::coop` is `Some`. The gate
+sits after the `ready` check and before the emergency check, so a lot that
+is not ready (a blocking dialog asking, a halted lot) still answers with
+`ready`'s error first. These four are every
 public history entry point (`undo` and `redo` reach `buy_undo` and
 `buy_redo` through `HistoryKind::Buy`).
 
@@ -38,7 +40,9 @@ When they refuse:
 - the world is untouched;
 - all six stacks are untouched (`buy_undo`, `buy_redo`, `build_undo`,
   `build_redo`, `undo_order`, `redo_order`);
-- once co-op detaches, the same entry undoes and redoes as it did offline.
+- once co-op detaches, the entry is still on top and replays under the
+  usual checks. A co-op edit that changed what the entry recorded can
+  still make it return `Ok(false)`, as any later edit can offline.
 
 `can_undo` and `can_redo` still report what is on the stacks.
 
@@ -74,6 +78,19 @@ the wanted cursor differs from the last one set. `Hand` maps to winit's
 
 Moving off the button, leaving the window, a modal opening and the bin
 closing each put the arrow back. The last two need no pointer move.
+
+A wheel scroll under a still pointer measures the hover again
+(`FamilyBin::relayout`), so the member button the scroll brings under the
+pointer lights and keeps the hand. `FamilyBin::scroll` alone still drops
+the member hover, as before; the shell re-measures after it.
+
+**Left as is.**
+
+- A focus loss during a press clears the bin's hover
+  (`release_outside`). If focus comes back without a pointer move, the
+  arrow shows until the next move.
+- A thumb drag over a window resized so small that the scrollbar goes
+  (under 36 pixels high) can record a member hover while the drag is held.
 
 The port uses the system's pointing hand, not 1.91's own cursor art.
 

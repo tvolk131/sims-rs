@@ -176,3 +176,37 @@ fn a_family_bin_member_under_the_pointer_asks_for_the_hand_cursor() {
     shell.close_family_bin();
     assert_eq!(shell.cursor(), ShellCursor::Default, "the bin closed");
 }
+
+/// A wheel scroll under a still pointer measures the hover again: the
+/// member button the scroll brings under the pointer lights and keeps the
+/// hand cursor, with no pointer move.
+#[test]
+fn a_wheel_scroll_under_a_still_pointer_keeps_the_hand_on_the_new_member() {
+    use crate::neighborhood::ShellCursor;
+    let Some((mut shell, _dir)) = shell() else {
+        return;
+    };
+    shell.resize([800, 600]);
+    shell.open_family_bin();
+    let entries = shell.family_bin_entries();
+    assert!(
+        entries.len() > sims_ui::family_bin::VISIBLE_ROWS
+            && !entries[0].members.is_empty()
+            && !entries[1].members.is_empty(),
+        "neighborhood 1's bin scrolls, and its first two families have members"
+    );
+    let layout = FamilyBinLayout::compute(800, 600, entries.len(), 0, FamilyBinMode::Standard);
+    let row = layout.row_rects[0];
+    // The first member's button: (110, 14) in the row, 45 wide.
+    let point = [row.x + 110 + 20, row.y + 14 + 20];
+    shell.hover(point);
+    assert_eq!(shell.family_bin().hovered_member(), Some((0, 0)));
+    assert_eq!(shell.cursor(), ShellCursor::Hand);
+
+    assert!(shell.wheel(-1.0), "the list scrolls down a row");
+    assert_eq!(shell.family_bin().scroll_offset(), 1);
+    assert_eq!(shell.family_bin().hovered_member(), Some((1, 0)));
+    assert_eq!(shell.cursor(), ShellCursor::Hand);
+    assert!(shell.wheel(1.0));
+    assert_eq!(shell.family_bin().hovered_member(), Some((0, 0)));
+}

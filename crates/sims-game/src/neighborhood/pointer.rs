@@ -246,7 +246,23 @@ impl NeighborhoodShell {
                     self.family_bin_entries.len(),
                     sims_ui::family_bin::VISIBLE_ROWS,
                 );
-                self.family_bin.scroll_offset() != before
+                let moved = self.family_bin.scroll_offset() != before;
+                if moved {
+                    // The scroll drops the member hover, and the wheel moves
+                    // no pointer: measure again at the still pointer, so the
+                    // button now under it lights and keeps the hand cursor.
+                    let frame_size = self.frame_size_u32();
+                    let view = FamilyBinView {
+                        mode: if self.kind == NeighborhoodKind::MagicTown {
+                            FamilyBinMode::MagicTown
+                        } else {
+                            FamilyBinMode::Standard
+                        },
+                        families: &self.family_bin_entries,
+                    };
+                    let _ = self.family_bin.relayout(frame_size, &view);
+                }
+                moved
             }
             _ => false,
         }

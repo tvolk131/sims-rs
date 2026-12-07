@@ -90,8 +90,22 @@ fn a_family_bin_member_sets_the_hand_cursor_once() {
     app.handle_cursor_left();
     assert_eq!(app.sync_cursor_icon(), Some(CursorIcon::Default), "left");
 
+    // A modal opening and closing under the still pointer: the tick's
+    // rehover gives the hand back with no pointer move.
     app.handle_cursor_moved(at(member), Some(size));
     assert_eq!(app.sync_cursor_icon(), Some(CursorIcon::Pointer));
+    shell_of(&mut app).open_credits_modal();
+    assert_eq!(app.sync_cursor_icon(), Some(CursorIcon::Default), "modal");
+    app.tick_session(Instant::now(), 16_000, 16_000);
+    assert_eq!(app.sync_cursor_icon(), None);
+    shell_of(&mut app).close_credits_modal();
+    app.tick_session(Instant::now(), 32_000, 16_000);
+    assert_eq!(
+        app.sync_cursor_icon(),
+        Some(CursorIcon::Pointer),
+        "the modal closed under a still pointer"
+    );
+
     shell_of(&mut app).close_family_bin();
     assert_eq!(app.sync_cursor_icon(), Some(CursorIcon::Default), "closed");
     app.shutdown_session();
