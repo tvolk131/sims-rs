@@ -311,6 +311,7 @@ pub(super) fn run() -> Result<(), CliError> {
         "lift" => cmd_lift(&args),
         "fmt" => cmd_fmt(&args),
         "lint" => cmd_lint(&args),
+        "check-corpus" => cmd_check_corpus(&args),
         "test" => cmd_test(&args),
         "verify-equiv" => match cmd_verify_equiv(&args) {
             Err(CliError::Message(msg)) => {

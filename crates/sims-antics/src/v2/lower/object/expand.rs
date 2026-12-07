@@ -1486,211 +1486,107 @@ pub(super) fn lower_object_with(
     }
     let mut trees_air = String::new();
 
-    // 8c. Init tree.
-    {
-        let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
-        let frame = lifecycle_frames.get("Init").cloned().unwrap_or_default();
-        ctx.set_lifecycle_frame(&frame);
-        let mut stack_ops = ExplicitStackOps::default();
-        ctx.explicit_stack_obj = init_blocks
-            .iter()
-            .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
-        let mut stack_ops = ExplicitStackOps::for_tree();
-        ctx.reassigns_stack_obj = init_blocks
-            .iter()
-            .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
-        // Set functional score data words first (e.g., `my.prep_score := ...`).
-        for func in &functionals {
-            if let Some(score_expr) = &func.decl.score {
-                let (_, score_word) = functional_kind_info(&func.decl.kind, func.decl.kind_span)?;
-                let Some(word_idx) = score_word else {
-                    return Err(Error::at(
-                        func.decl.span,
-                        format!(
-                            "functional '{}' has no score data word (Find Best Object uses a fixed score or never searches for it)",
-                            func.decl.kind
-                        ),
-                    ));
-                };
-                let rhs = match score_expr {
-                    ConstIntExpr::Literal(v) => v.to_string(),
-                    ConstIntExpr::Param { name, negate } => {
-                        let resolved_v = env.resolve_const_int(score_expr, func.decl.span)?;
-                        if *negate {
-                            resolved_v.to_string()
-                        } else {
-                            format!("bcon.{name}")
-                        }
+    // 8c. The Init tree's leading lines: functional score data words first (e.g.,
+    // `my.prep_score := ...`), then every declared state's auto-initialization in declaration
+    // order.
+    let mut init_prefix: Vec<String> = Vec::new();
+    for func in &functionals {
+        if let Some(score_expr) = &func.decl.score {
+            let (_, score_word) = functional_kind_info(&func.decl.kind, func.decl.kind_span)?;
+            let Some(word_idx) = score_word else {
+                return Err(Error::at(
+                    func.decl.span,
+                    format!(
+                        "functional '{}' has no score data word (Find Best Object uses a fixed score or never searches for it)",
+                        func.decl.kind
+                    ),
+                ));
+            };
+            let rhs = match score_expr {
+                ConstIntExpr::Literal(v) => v.to_string(),
+                ConstIntExpr::Param { name, negate } => {
+                    let resolved_v = env.resolve_const_int(score_expr, func.decl.span)?;
+                    if *negate {
+                        resolved_v.to_string()
+                    } else {
+                        format!("bcon.{name}")
                     }
-                };
-                ctx.line(format!("my.data[{word_idx}] := {rhs};"));
-            }
+                }
+            };
+            init_prefix.push(format!("my.data[{word_idx}] := {rhs};"));
         }
-        // Auto-initialize all declared states in declaration order.
-        for sname in &env.state_order {
-            let st = &env.states[sname];
-            if st.skip_zero_init {
-                // `match` lowers the last enum arm as a plain `else`, so an uninitialized explicit
-                // slot (0, or whatever a previous owner left) would silently dispatch to it.
+    }
+    for sname in &env.state_order {
+        let st = &env.states[sname];
+        if st.skip_zero_init {
+            // `match` lowers the last enum arm as a plain `else`, so an uninitialized explicit
+            // slot (0, or whatever a previous owner left) would silently dispatch to it.
+            if let ValueType::Enum(ref key) = st.ty
+                && let Some(e) = env.all_enums.get(key)
+            {
+                return Err(Error::at(
+                    st.span,
+                    format!(
+                        "state '{sname}' @ {} of enum type '{}' requires an explicit initializer (init leaves an explicit slot without one untouched, so it may hold an undeclared value)",
+                        st.attr_index, e.display_name
+                    ),
+                ));
+            }
+            continue;
+        }
+        let owner_mod = state_owners
+            .get(sname)
+            .map_or(resolved.module_id.as_str(), String::as_str);
+        let rhs = match &st.init {
+            None => {
                 if let ValueType::Enum(ref key) = st.ty
                     && let Some(e) = env.all_enums.get(key)
+                    && !e.variants.values().any(|&v| v == 0)
                 {
                     return Err(Error::at(
                         st.span,
                         format!(
-                            "state '{sname}' @ {} of enum type '{}' requires an explicit initializer (init leaves an explicit slot without one untouched, so it may hold an undeclared value)",
-                            st.attr_index, e.display_name
+                            "state '{sname}' of enum type '{}' requires an explicit initializer (0 is not a declared variant)",
+                            e.display_name
                         ),
                     ));
                 }
-                continue;
+                "0".to_owned()
             }
-            let owner_mod = state_owners
-                .get(sname)
-                .map_or(resolved.module_id.as_str(), String::as_str);
-            let rhs = match &st.init {
-                None => {
-                    if let ValueType::Enum(ref key) = st.ty
-                        && let Some(e) = env.all_enums.get(key)
-                        && !e.variants.values().any(|&v| v == 0)
-                    {
-                        return Err(Error::at(
-                            st.span,
-                            format!(
-                                "state '{sname}' of enum type '{}' requires an explicit initializer (0 is not a declared variant)",
-                                e.display_name
-                            ),
-                        ));
-                    }
-                    "0".to_owned()
-                }
-                Some(init_val) => {
-                    resolve_state_init_air(&env, owner_mod, sname, &st.ty, init_val, st.span)?
-                }
-            };
-            ctx.line(format!("my.attr[{}] := {rhs};", st.attr_index));
-        }
-        // Append template + object `impl Object { fn init(...) }` hooks, each in its own lexical/cleanup scope.
-        ctx.tree_display = Some("lifecycle hook 'init'".to_owned());
-        let init_returns_bool = init_blocks.iter().any(|b| b.returns_bool);
-        if init_returns_bool
-            && let Some(last) = init_blocks.last()
-            && !last.returns_bool
-        {
-            return Err(Error::at(
-                last.span,
-                "lifecycle hook 'init' inherits '-> bool' from a template; declare '-> bool' on the derived hook and return a boolean value on all control-flow paths",
-            ));
-        }
-        let init_always_returns = init_blocks
-            .iter()
-            .any(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true));
-        for (idx, blk) in init_blocks.iter().enumerate() {
-            let is_last = idx + 1 == init_blocks.len();
-            if init_returns_bool
-                && is_last
-                && !frame.empty
-                && !frame.no_trailing_return
-                && !init_always_returns
-            {
-                return Err(Error::at(
-                    blk.span,
-                    "lifecycle hook 'init' declares '-> bool' and must return a boolean value on all control-flow paths",
-                ));
+            Some(init_val) => {
+                resolve_state_init_air(&env, owner_mod, sname, &st.ty, init_val, st.span)?
             }
-            ctx.return_mode = if init_returns_bool {
-                TreeReturnMode::Bool
-            } else {
-                TreeReturnMode::Void
-            };
-            ctx.set_self_receiver(blk.receiver, "lifecycle hook 'init'");
-            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
-            ctx.with_owner_module(&blk.owner_module, |c| {
-                c.push_scope(ScopeFrame::block());
-                let r = c.lower_stmts(&blk.stmts);
-                let p = if stmts_always_return(&blk.stmts, &env, &blk.owner_module, true) {
-                    c.pop_scope_discard_cleanups();
-                    Ok(())
-                } else {
-                    c.pop_scope_and_run_cleanups()
-                };
-                r.and(p)
-            })?;
-        }
-        if !init_blocks
-            .last()
-            .is_some_and(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true))
-        {
-            ctx.emit_all_cleanups()?;
-            ctx.line("return true;".to_owned());
-        }
-        let label = frame.label.clone().unwrap_or_else(|| "Init".to_owned());
-        if generate_init {
-            write_framed_tree(&mut trees_air, ctx, init_id, &label, &frame, 0, "Init")?;
-        }
+        };
+        init_prefix.push(format!("my.attr[{}] := {rhs};", st.attr_index));
     }
 
-    // 8d. Main tree (`impl Object { fn run(...) }`).
-    {
-        let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
-        ctx.tree_display = Some("lifecycle hook 'run'".to_owned());
-        let frame = lifecycle_frames.get("Main").cloned().unwrap_or_default();
-        ctx.set_lifecycle_frame(&frame);
-        ctx.explicit_stack_obj = main_block.as_ref().is_some_and(|b| {
-            ExplicitStackOps::default().in_stmts(&b.stmts, &env, &b.owner_module, true)
-        });
-        ctx.reassigns_stack_obj = main_block.as_ref().is_some_and(|b| {
-            ExplicitStackOps::for_tree().in_stmts(&b.stmts, &env, &b.owner_module, true)
-        });
-        if let Some(blk) = &main_block {
-            if blk.returns_bool
-                && !frame.empty
-                && !frame.no_trailing_return
-                && !stmts_always_return(&blk.stmts, &env, &blk.owner_module, true)
-            {
-                return Err(Error::at(
-                    blk.span,
-                    "lifecycle hook 'run' declares '-> bool' and must return a boolean value on all control-flow paths",
-                ));
-            }
-            ctx.return_mode = if blk.returns_bool {
-                TreeReturnMode::Bool
-            } else {
-                TreeReturnMode::Void
-            };
-            ctx.set_self_receiver(blk.receiver, "lifecycle hook 'run'");
-            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
-            ctx.with_owner_module(&blk.owner_module, |c| {
-                c.push_scope(ScopeFrame::block());
-                let r = c.lower_stmts(&blk.stmts);
-                let p = if stmts_always_return(&blk.stmts, &env, &blk.owner_module, true) {
-                    c.pop_scope_discard_cleanups();
-                    Ok(())
-                } else {
-                    c.pop_scope_and_run_cleanups()
-                };
-                r.and(p)
-            })?;
-            if !stmts_always_return(&blk.stmts, &env, &blk.owner_module, true) {
-                ctx.emit_all_cleanups()?;
-                ctx.line("return true;".to_owned());
-            }
-        } else {
-            // An object with no `run` idles: `loop { sleep(1); }`. A Main that returns is
-            // an error (0x3e9) in the original engine, so the default never returns.
-            ctx.line("while true {".to_owned());
-            ctx.em.indent();
-            ctx.line("idle(1);".to_owned());
-            ctx.em.dedent();
-            ctx.line("}".to_owned());
-        }
-        let label = frame.label.clone().unwrap_or_else(|| "Main".to_owned());
-        if generate_main {
-            write_framed_tree(&mut trees_air, ctx, main_id, &label, &frame, 0, "Main")?;
-        }
-    }
-
-    // 8d2. Optional OBJf lifecycle hooks: `load` (OBJf 2), `reset` (OBJf 3), `cleanup` (OBJf 4).
+    // 8d. The lifecycle hook trees: `Init`, `Main` (`impl Object { fn run(...) }`, or an idle
+    // loop) and the optional OBJf hooks `load` (OBJf 2), `reset` (OBJf 3), `cleanup` (OBJf 4).
+    let frame_of = |label: &str| lifecycle_frames.get(label).cloned().unwrap_or_default();
+    let mut hook_trees: Vec<(HookTree, &[OwnedStmtBlock])> = vec![
+        (
+            HookTree {
+                hook_name: "init",
+                tree_label: "Init",
+                id: init_id,
+                frame: frame_of("Init"),
+                prefix: init_prefix,
+                write: generate_init,
+            },
+            init_blocks.as_slice(),
+        ),
+        (
+            HookTree {
+                hook_name: "run",
+                tree_label: "Main",
+                id: main_id,
+                frame: frame_of("Main"),
+                prefix: Vec::new(),
+                write: generate_main,
+            },
+            main_block.as_slice(),
+        ),
+    ];
     let mut callback_specs = Vec::with_capacity(functionals.len() + 3);
     for (cb_index, tree_label, hook_name, tid_opt, blocks) in [
         (2usize, "Load", "load", load_id, &load_blocks),
@@ -1700,84 +1596,38 @@ pub(super) fn lower_object_with(
         let Some(tid) = tid_opt else {
             continue;
         };
-        let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
-        ctx.tree_display = Some(format!("lifecycle hook '{hook_name}'"));
-        let frame = lifecycle_frames
-            .get(tree_label)
-            .cloned()
-            .unwrap_or_default();
-        ctx.set_lifecycle_frame(&frame);
-        let mut stack_ops = ExplicitStackOps::default();
-        ctx.explicit_stack_obj = blocks
-            .iter()
-            .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
-        let mut stack_ops = ExplicitStackOps::for_tree();
-        ctx.reassigns_stack_obj = blocks
-            .iter()
-            .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
-        let hook_returns_bool = blocks.iter().any(|b| b.returns_bool);
-        if hook_returns_bool
-            && let Some(last) = blocks.last()
-            && !last.returns_bool
-        {
-            return Err(Error::at(
-                last.span,
-                format!(
-                    "lifecycle hook '{hook_name}' inherits '-> bool' from a template; declare '-> bool' on the derived hook and return a boolean value on all control-flow paths"
-                ),
-            ));
-        }
-        let hook_always_returns = blocks
-            .iter()
-            .any(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true));
-        for (idx, blk) in blocks.iter().enumerate() {
-            let is_last = idx + 1 == blocks.len();
-            if hook_returns_bool
-                && is_last
-                && !frame.empty
-                && !frame.no_trailing_return
-                && !hook_always_returns
-            {
-                return Err(Error::at(
-                    blk.span,
-                    format!(
-                        "lifecycle hook '{hook_name}' declares '-> bool' and must return a boolean value on all control-flow paths"
-                    ),
-                ));
-            }
-            ctx.return_mode = if hook_returns_bool {
-                TreeReturnMode::Bool
-            } else {
-                TreeReturnMode::Void
-            };
-            ctx.set_self_receiver(blk.receiver, format!("lifecycle hook '{hook_name}'"));
-            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
-            ctx.with_owner_module(&blk.owner_module, |c| {
-                c.push_scope(ScopeFrame::block());
-                let r = c.lower_stmts(&blk.stmts);
-                let p = if stmts_always_return(&blk.stmts, &env, &blk.owner_module, true) {
-                    c.pop_scope_discard_cleanups();
-                    Ok(())
-                } else {
-                    c.pop_scope_and_run_cleanups()
-                };
-                r.and(p)
-            })?;
-        }
-        if !blocks
-            .last()
-            .is_some_and(|b| stmts_always_return(&b.stmts, &env, &b.owner_module, true))
-        {
-            ctx.emit_all_cleanups()?;
-            ctx.line("return true;".to_owned());
-        }
-        let label = frame.label.clone().unwrap_or_else(|| tree_label.to_owned());
-        write_framed_tree(&mut trees_air, ctx, tid, &label, &frame, 0, tree_label)?;
+        hook_trees.push((
+            HookTree {
+                hook_name,
+                tree_label,
+                id: tid,
+                frame: frame_of(tree_label),
+                prefix: Vec::new(),
+                write: true,
+            },
+            blocks.as_slice(),
+        ));
         callback_specs.push(CallbackSpec {
             index: cb_index,
             action: Some(TreeRef::Id(tid)),
             condition: None,
         });
+    }
+    // A capturing build records each hook tree's own lowering facts (an incremental trial
+    // relowers a hook whose body alone changed); the facts of everything lowered before and
+    // after the hooks are kept apart and joined again before the standalone trees.
+    let pre_hook_facts = capture.then(|| incremental::TreeEmitFacts::take(&env, 0));
+    let mut captured_hooks: Vec<incremental::CapturedHook> = Vec::new();
+    for (h, blocks) in &hook_trees {
+        let dialog_len_before = env.dialog_strings.borrow().entries.len();
+        emit_hook_tree(&mut trees_air, &env, &resolved.module_id, h, blocks)?;
+        if capture {
+            captured_hooks.push(incremental::CapturedHook {
+                tree: h.clone(),
+                blocks: blocks.to_vec(),
+                facts: incremental::TreeEmitFacts::take(&env, dialog_len_before),
+            });
+        }
     }
 
     // 8e. Functional callback trees (OBJf).
@@ -2152,6 +2002,19 @@ pub(super) fn lower_object_with(
     }
 
     // 8h. Standalone `#[bhav] fn` declarations (non-inlined BHAVs callable via `.air` `call`).
+    // A capturing build joins the facts of the units before the hooks, of each hook and of
+    // the units after them, in lowering order, as one build that never split them collects.
+    let mut post_hook_facts = None;
+    if let Some(pre_hook) = &pre_hook_facts {
+        let post_hook = incremental::TreeEmitFacts::take(&env, 0);
+        let mut joined = pre_hook.clone();
+        for h in &captured_hooks {
+            joined.join(&h.facts);
+        }
+        joined.join(&post_hook);
+        joined.restore(&env);
+        post_hook_facts = Some(post_hook);
+    }
     let pre_tree_saw_global_34 = env.saw_global_34.get();
     let pre_tree_saw_layout_staging = env.saw_layout_staging.get();
     let pre_tree_saw_in_place = env.saw_in_place.get();
@@ -2489,6 +2352,15 @@ pub(super) fn lower_object_with(
                     .iter()
                     .map(|(_, _, _, f)| (f.saw_layout_staging, f.saw_in_place, f.saw_keep_layout))
                     .collect(),
+                pre_hook: pre_hook_facts
+                    .as_ref()
+                    .expect("captured with the object")
+                    .staging(),
+                per_hook: captured_hooks.iter().map(|h| h.facts.staging()).collect(),
+                post_hook: post_hook_facts
+                    .as_ref()
+                    .expect("captured with the object")
+                    .staging(),
             })
         } else {
             None
@@ -2693,6 +2565,9 @@ pub(super) fn lower_object_with(
             member_modules,
             variant_tree_idents,
             standalone_trees: standalone_tree_facts,
+            pre_hook_facts: pre_hook_facts.expect("captured with the object"),
+            hooks: captured_hooks,
+            post_hook_facts: post_hook_facts.expect("captured with the object"),
         })
     } else {
         None

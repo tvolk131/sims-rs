@@ -196,7 +196,10 @@ impl Parser {
             V2Expr::Int(..) | V2Expr::Unary { .. } => Some("i16"),
             V2Expr::Ident(_, m) => match self.block_consts.iter().rev().find(|(k, _)| k == m) {
                 Some(&(_, t)) => t,
-                None => self.item_consts.get(m).copied(),
+                None => {
+                    self.item_const_read = true;
+                    self.item_consts.get(m).copied()
+                }
             },
             _ => None,
         };
