@@ -10197,8 +10197,9 @@ through their public interfaces only; the simulation never depends on it.
       line, so message 1 is not shown). Not ported: the Pool and Water removal
       checks (`0x48fe8b`, `0x498127`), so a removal press 1.91 refuses still
       starts a drag (#821, Batch 65, ported the checks into the planners and
-      #823 plans through them, so the drag's plan is refused; the press itself
-      still starts the drag); and the upper floor's support refusals
+      #823 plans through them, so the drag's plan is refused; closed by #847,
+      Batch 66: the press runs the check and a refused removal starts no
+      drag); and the upper floor's support refusals
       (`0x48b041..0x48b207`), which need `sims-vm` to export its private
       `has_upper_support` and to port the wall cursor's corner check
       `0x496cd6`. (#808, Batch 63, ported them in `sims-vm` as
@@ -10782,7 +10783,8 @@ through their public interfaces only; the simulation never depends on it.
     - **Left open:** #821's residuals; and the removal press (a Pool or
       Water removal, or a press on a tile already dug, still starts a drag
       whose plan may be refused, where 1.91 refuses silently at the press,
-      `0x48fe8b`/`0x498127`; #821's items 11–15). A co-op Pool or Water
+      `0x48fe8b`/`0x498127`; #821's items 11–15; closed by #847, Batch 66,
+      which runs the validator at the press). A co-op Pool or Water
       command, or a trace of the press reading the bypass outside its
       validator, would reopen this.
     - FORMAT 18, PROTOCOL 12, ALBUM 2; the ratchet's 28 scenes and
@@ -10992,7 +10994,9 @@ through their public interfaces only; the simulation never depends on it.
       spelling; the incremental split knows only v2 `object "`, so v3
       files take the full build; contexts for raw code stay coarse; and
       the retired forms live on inside the lift until its generator
-      writes v3.0 directly.
+      writes v3.0 directly. (Batch 66, #836: the lift writes v3.0
+      natively and the incremental split reads the v3 layout; `migrate`
+      is deleted, so its gaps are moot.)
     - FORMAT 18, PROTOCOL 12, ALBUM 2 and `ratchet.txt` are unchanged
       across v2.36 to Stage 3B (no crate but `sims-antics` changes).
   - **Consolidation complete:** Waves 1 to 7 (#812, #815, #814, #819,
@@ -11001,6 +11005,355 @@ through their public interfaces only; the simulation never depends on it.
     were). No test was lost, and every assertion that went was a deleted
     duplicate helper's copy; every wave kept FORMAT 18, PROTOCOL 12,
     ALBUM 2 and the ratchet (28/28).
+- **Done (Batch 66 — Roadmap Batch 65, the CI Cache and Build Profiles, `.antics` v3.1 Waves 1, 2A, 2B and 2C and the Lift Speedups, Open-Pack Waves 1 and 2, Current-Only Internal Save Formats, Compact `.redb` Saves, and the Pool and Water Presses' Check, #830, #833–#850):**
+  - **Roadmap Batch 65 (#833, `ed5671455`; no ADR):** the Batch 65 entry
+    above.
+  - **Build and CI velocity (no ADRs; no test or assertion removed):**
+    - **The compiled-dependency cache (#830, `3fe934fa8`):** the `rust`
+      job's `actions/cache` of `~/.cargo/registry` and `~/.cargo/git`
+      becomes `Swatinem/rust-cache` (v2.9.3, pinned by SHA), which also
+      keeps compiled dependencies in `target/`; `CARGO_INCREMENTAL: 0`;
+      and `rustup default 1.99.0` so the cache keys on the pinned
+      compiler. #837 (`fa6ea5f95`) adds `key: hashFiles('Cargo.toml')`,
+      since rust-cache v2.9.3 leaves a virtual workspace's root
+      `Cargo.toml` out of its key and #835's profile change restored a
+      stale cache (12 m 38 s of rebuilt dependencies, then no save).
+    - **Faster tests (#835, `caed924b7`):** dependencies build at
+      opt-level 2 (`[profile.dev.package."*"]`; plain workspace builds
+      stay at 0), with debug assertions and overflow checks kept.
+      `stage_open_pack` keeps the finished open-pack image (every staged
+      file, the WAV bank and the starter Sims) in an in-process LRU
+      (4 entries, 32 MiB), keyed by a SHA-256 of the pack's paths and
+      every file's full contents; a hit writes a fresh staging directory
+      of its own. Nothing is cached for a pack with `[dependencies]`, a
+      symlink or special file, over 4,096 entries or 64 MiB, or a file
+      that changes while read; a miss compiles a private snapshot of the
+      hashed bytes, and a failed build is never kept (15 new unit tests).
+      The open-pack two-peer soak went 38.1 s → 3.2 s and `sims-game`'s
+      lib tests 141.2 s → 11–15 s (both at the `[profile.test]`
+      opt-level 1 that #844 then narrowed).
+    - **The size-optimized `[profile.dist]` (#838, `20e21d4e3`):**
+      inherits `release` with fat LTO, one codegen unit,
+      `panic = "abort"` and stripped symbols; dependencies and
+      `sims-antics` build at `opt-level = "s"`, every other workspace
+      crate at 3. `sims-game` 45,584,624 → 18,641,664 bytes (−59.1%;
+      `cargo build --profile dist -p sims-game`), with byte-identical
+      PNGs at 0 and 20,000 ticks and CPU within noise (about +5 ms at
+      startup, where the open pack compiles). `[profile.release]` is
+      unchanged, and `sims-game` takes `sims-antics` with
+      `default-features = false`. Not touched: an open-pack run stops at
+      tick 26,281, when one object's tree runs out of its instruction
+      budget.
+    - **Selective test optimization and a parallel CI (#844,
+      `a727c9710`):** `[profile.test]` is back at opt-level 0, with
+      opt-level 1 only for `sims-vm`, `sims-sim`, `sims-render`,
+      `sims-ui`, `sims-formats`, `sims-content`, `sims-audio` and
+      `sims-people` (`sims-antics`, `sims-game`, `sims-net`,
+      `sims-core`, `sims-cli` and `sims-viewer` stay at 0). The full
+      workspace's build and test CPU fall 1,223 → 766 CPU-s (−37%; wall
+      about half at `-j4`, on a loaded machine); the soak keeps about
+      #835's 10× (3.4 s). Each OS's single job becomes `Rust lint and
+      docs` (fmt, clippy, the five rustdoc builds) beside `Rust tests`,
+      taking about 2 minutes of checks off the critical path; CI now
+      starts four Rust jobs, so macOS jobs may queue. The Ubuntu job
+      already links with `rust-lld` (the default since Rust 1.90).
+  - **`.antics` v3.1 Wave 1: one engine-field table, hook labels and
+    callback entries, leaner headers and read-only primitives (#834,
+    `8d7c4eee0`,
+    `docs/decisions/20261205-antics-v3-1-wave1-fields-hooks-headers.md`):**
+    - **One engine-field table**, checked against the VM, drives
+      lowering, lint and lift, so they can no longer disagree about an
+      engine word's name or type.
+    - Push Interaction takes its object from a named `let` local
+      (`.air` refuses a local object without flag 0x02);
+      `negated_comparison` works inside `unsafe {}` and on `||`/`&&`
+      leaves; hooks keep their labels and callback trees carry
+      `#[functional(..)]`/`#[callback(..)]` entries, so `OBJf`
+      round-trips; behavioral lifts drop redundant `args`/`locals`
+      headers; and `&Actor`/`&Sim` admit a table of read-only
+      primitives, each with a `sims-vm` citation.
+    - **Review fixes (two Sol rounds):** Find Best Object and the Generic
+      Sims Calls that run object code count as callback primitives (the
+      exempt routines are listed); Get Distance To and person-data writes
+      read the object-type word (word 9), compared by GUID; a read of
+      data word 25 counts as a runner write. A file-wide "definitions
+      must match byte for byte" rule was rejected (the lifter does not
+      rebuild installed `OBJD`s, so it lost every verdict). Documented
+      limits: runner aliases through `stack_obj`, an `OBJD` difference
+      counted object-wide, and callbacks run by a store that selects
+      another Sim.
+    - **v70 relift (1,191 objects):** 0 Different, `raw_up` 0; 179
+      trees newly proven and 45 newly unproven, all from the soundness
+      fixes. Behavioral Identical 1,153 → 1,186 and Equivalent 6,393 →
+      6,494; strict 4,814 → 4,852 and 2,732 → 2,828. The open pack is
+      65/65 SHA-identical to v58 and passes 156/156.
+  - **`.antics` v3.1 Wave 2A: a native v3.0 decompiler, the legacy stack
+    deleted and a faster lift (#836, `ecb18708a`,
+    `docs/decisions/20261205-antics-v3-1-wave2a-native-v3-delete-legacy-speed.md`):**
+    - **The lift writes v3.0 natively** (`struct`, `impl Object for`
+      with catalog consts and lifecycle hooks, `impl Name` members), and
+      the incremental splitter splits the v3 layout, closing #832's two
+      lift items.
+    - **The legacy stack is deleted (net −4,163 lines in
+      `crates/sims-antics/`):** `v2/cutover.rs`, `v2/migrate.rs`,
+      `sims-antics migrate`, `lint --fix --v3` and the `v3_items` lint,
+      the `object`/`template`/`bitflags` parsers and the source overlay.
+      The retired forms are still refused, each error naming its v3.0
+      spelling; `LegacySyntaxGuard` becomes `LiftSyntaxGuard`, covering
+      only the lift's intermediate tree-signature forms. A pack in the v2
+      item spelling can no longer be migrated by this crate (every pack
+      in the repository was already v3.0), so #832's `migrate` gaps are
+      moot.
+    - **Speed:** a process-wide `finish_body` memo, a per-thread build
+      memo (hits still charge the trial budget), a `OnceLock` cache of
+      parsed `std` modules and incremental trials for `#[stack_obj]`
+      changes and `std` imports. v70 → v71 (`--jobs 12`): behavioral
+      4:47.7 → 2:55.7 (1.64× wall, 1.69× CPU), strict 4:25.2 → 3:18.5
+      (1.34×, 1.42×), short of the 3–5× target; hook edits and the lint's
+      baseline builds each still cost about 18% of a profile.
+    - **Review (one Sol round):** three soundness blockers where an
+      incremental trial could accept what the full build refuses, all
+      fixed: changed callback/functional attributes, a `std` import
+      taking a tree's name, and `#[stack_obj]` detection now build in
+      full.
+    - **v71:** 0 verdict moves tree for tree (behavioral 1,186 / 6,494 /
+      18,525; strict 4,852 / 2,828 / 18,525); the open pack is 65/65
+      SHA-identical to v58 and passes 156/156.
+  - **`.antics` v3.1 Wave 2B: language honesty, behavioral cleanups and
+    a shared test pack (#839, `f76ec7839`,
+    `docs/decisions/20261205-antics-v3-1-wave2b-honesty-behavioral-cleanups.md`):**
+    - **`random` never fails:** `random(..)?` and a draw used as a
+      condition are compile errors (`RANDOM_NEVER_FAILS`). `place =
+      random(n);` compiles to one Random Number node only into an `i16`
+      local or `temp[0..=7]`; any other place keeps the draw-then-assign
+      form, since the node checks its destination before drawing. Strict
+      lifts stay byte-exact through a `dead_false = error` pin, and the
+      new `loop_draws = break` header covers `while random` loops.
+    - **New lint `unconditional_trap`** (`random(0)`, division or
+      remainder by a literal 0, flag indices outside `0..=16`).
+    - **Behavioral mode:** Identical and Equivalent are one proven
+      standing (lifting the Identical freeze); `short_same_exit_guard`
+      is behavioral-only and kept only when relatively proven; void
+      `fn`s through a dead `?` rest on the per-build, behavioral-only
+      verifier fact `never_false_trees`.
+    - **`const SOUNDS: &[Sound]`** on `impl Object for` (FWAVs written
+      and named in id order; the lift moves sounds no code names into
+      it), an `unused_decl` autofix for pure private `const`s (never a
+      positional `#[bcon]` entry), one `OnceLock`-compiled open pack
+      shared by the tests, and a `BrokenPipe` CI flake fixed.
+    - **v72 relift:** strict Identical 4,852 → 7,299 and Equivalent
+      2,828 → 381; behavioral 1,186 → 1,128 and 6,494 → 6,552 (a net 58
+      trees moving to Equivalent, as intended); `random(..)?` 2,941 → 0
+      (strict) and 3,808 → 0 (behavioral). 0 Different and 0
+      proven → inconclusive in either mode; raw-ups in 5 strict and 3
+      behavioral files, none changing a verdict.
+    - **Left:** the 4 trees mixing `while random` with `loop { slot =
+      random(..) }`, double negations `short_same_exit_guard` writes as
+      `!(..)`, and 3 unprovable behavioral trees whose draws stay raw.
+  - **`.antics` v3.1 Wave 2C: asset overlay, library actions, `pub fn`
+    and attribute field names (#842, `960267108`,
+    `docs/decisions/20261206-antics-v3-1-wave2c-overlay-pub-fn-str256.md`):**
+    - **Asset overlay:** `build --overlay <base.iff>` places a compiled
+      object inside the original's asset envelope (the source owns
+      private code and constants; tables and `OBJf` match by GUID; text
+      and sound by ID; the base owns the rest with its resource-map
+      keys), and `lift --overlay` checks each tree inside that envelope.
+      A base the overlay cannot reproduce is refused (`check_base`); 0
+      originals were refused. A plain `build` still writes the whole
+      object from the source, and the source header says which claim it
+      carries.
+    - **Library actions:** `#[interaction(.., action = globals::f)]` on
+      the inherent `impl`, its `extern mod` path checked against the
+      semi-global link (35 lifted files, 157 entries).
+    - **`pub fn`** changes no byte and is refused on `impl Object for`;
+      a pack refuses a by-name run into another object's private tree;
+      `dead_code` applies only to objects that declare a `pub fn`, so
+      legacy and open-pack files stay warning-free; `--prune-dead` is
+      deferred. **`STR#` 256 field names:** 30 fields in 8 files.
+    - **v73 relift (`--install --overlay`):** strict 24,201 Identical /
+      1,909 Equivalent / 95 inconclusive / 1 omitted / 0 Different;
+      behavioral 2,797 / 23,313 / 95 / 1 / 0. That is 26,110 of 26,205
+      trees proven (99.64%), inconclusive 18,525 → 95, with 0 trees moved
+      from proven to inconclusive and raw trees and statements
+      unchanged. The 95 are in two files, both older than this wave: 85
+      in a catalog controller whose base variant has its own `load`
+      callback the source cannot give a shared table, and 10 (+1
+      omitted, a 224-argument format-0x8001 `BHAV` v2 cannot spell) in a
+      service-person file. New `dead_code` warnings: 1,848 (strict). The
+      built open pack (rebased on #840) is 73/73 SHA-identical to
+      `main`'s build and passes 300/300.
+  - **`.antics` v3.1 lift speedups: incremental hook trials and
+    `sims-antics check-corpus` (#850, `5fe8bb6ee`,
+    `docs/decisions/20261206-antics-v3-1-lift-speedups-check-corpus.md`):**
+    - **Incremental hook trials:** a trial re-lowers a lifecycle hook
+      whose body alone changed; a field, catalog const, `SOUNDS`, the
+      trait header or a hook's signature or attribute still builds in
+      full. Review fixes: the no-context shortcut applies only under
+      `LiftSyntaxGuard`, a base refuses trials under other modes, a
+      slice that reads a `const` item falls back, and trials follow the
+      full build's order (so the first error reported is the file's).
+    - **`sims-antics check-corpus <path...> [--jobs N]`** runs `check`,
+      `fmt --check`, `lint` and `lint --fix --dry-run` on every file in
+      one process, loading `std` once, with results matching the four
+      commands per file (an integration test covers every pass and fail
+      case): 21.4 s behavioral and 22.0 s strict at `--jobs 8`, 0
+      failures.
+    - **v74:** verdicts match v73 object by object, and the lifted text
+      is byte-identical in all 1,191 files in both modes. The gain over
+      `main` is small (0.1% behavioral and 5.2% strict user CPU; about
+      28% on the six-object trace that motivated it).
+    - **Not done:** incremental lint baselines (about 5% of relift CPU,
+      and a rebased base must remap five kinds of per-unit facts; a
+      mistake would change the lifted text).
+  - **Open pack Wave 1: routed Sims, richer interactions, tuned autonomy
+    and the Go Here floor marker (#840, `df9b57571`; no ADR):**
+    - Every open-pack entry walks the Sim over first (`approach` /
+      `approach_near`) and gives up cleanly when the walk fails. Richer
+      clean-room behaviors across all 20 objects: seats, a cot and a
+      double bed with synced sides, plumbing, per-cycle progress at the
+      TV, lamp and books, the phone, mail, door and trash (scraps through
+      the bin's dispose functional), and a kitchen chain from the fridge
+      through the counter and stove, with plated meals, scorching, grime
+      and crumbs. Autonomy has its word, score curves and ad minimums;
+      player-only entries advertise 0.
+    - **The Go Here floor marker in `sims-game` (#751's press hook):** a
+      Live-mode press that finds no object, with a person selected, puts
+      down the marker (`0x7c4`, through `sims-vm`'s
+      `Lot::place_floor_marker`) and opens its pie menu
+      (`Game::press_floor`); a menu closed with no pick removes the
+      marker (`0x48d310`), and a refused order (a full queue) removes it
+      too. In co-op the press does nothing (no command puts a marker
+      down), and a lot with no marker type opens nothing.
+    - **Sol review fixes:** a Sim in critical Hunger, Bladder or Energy
+      holds its own need's idle interrupt for the walk; an action
+      cancelled on the walk stops on arrival before its body runs (the
+      walk itself finished until #846); a double-bed side is checked and
+      claimed together after the walk; the stove re-checks `occupied`
+      right before the lock; a meal served with the counter top taken
+      goes on a free floor tile beside the cook.
+    - The open-pack save slot key becomes `open-pack:v3:` (older
+      open-pack saves are not migrated). `sims-vm`'s `load_open_pack`
+      resolves the pack's person types as a full boot does, so a
+      staged clean-room skeleton is used. 300/300 specs pass.
+  - **Open pack Wave 2: starter-Sim socials and an instant mid-walk
+    cancel (#846, `02382c1be`; no ADR):**
+    - **The cancel:** the starter Sim gets its own interaction table
+      (TTAB/TTAs 300) with a menu-33 Stop entry that is never listed,
+      never autonomous and whose check never passes. The VM's cancel
+      contract queues it at priority 50, above the zeroed running
+      priority, so the route stops where the Sim stands (no VM change);
+      the cancelled phone call now ends its walk within 30 ticks.
+    - **Socials:** Chat, Joke, Compliment and Hug, listed on the target
+      Sim and refused for the Sim itself and a target in critical need
+      (Hug also needs daily relationship ≥ 30). A shared tree walks
+      over (anywhere near, facing) and talks in stretches that raise
+      Social (and Fun for Joke and Hug) and grow daily and lifetime
+      relationship both ways, re-checking the cancel, both Sims' needs
+      and the range before each, and following a target that walked off.
+      Chat and Joke advertise Social at threshold 50 only while the Sim's
+      Social is below 50; Compliment and Hug are player-only.
+    - **Sol fixes:** a walk under a critical-need hold (word 71) still
+      finishes, but the interaction gives up on arrival and the Stop
+      entry drains unrun; payment needs a distance below 2 tiles (Get
+      Distance To truncates); both Sims' neighbor records (word 31) are
+      confirmed before the Relationship primitive. 11 new socials tests;
+      the slot key stays `open-pack:v3:` (loading a save from #840 was
+      not exercised).
+  - **Internal save formats read only their current version (#841,
+    `ccdca8317`; no ADR):** −5,041 net lines across 57 files. `Saved`
+    drops the v6–v17 migration chain, `MIN_FORMAT`, the animator-offset
+    backfill and the star-pool adoption (FORMAT stays 18 with the wire
+    golden unchanged; a record whose `animator_offsets` is `None` is now
+    refused). The neighborhood store drops its v1–v6 upgraders, the
+    schema-version table and the startup migrate-all (`migration.rs` →
+    `versioned.rs`); the CAF names sidecar migration, the V1 autosave,
+    album and lot-thumbnail decoders, the format-32 named-snapshot read
+    and the `<stem>.options.iff` fallback go too. `World::decode_snapshot`
+    is strict. `AUTOSAVE_FORMAT` 3 → 4, so format-3 records that listed
+    as intact and failed to load are refused up front. `docs/vision.md`
+    now says saves are versioned and never migrated. Compatibility with
+    the original's `.iff`/`.far` files is unchanged; `SNAPSHOT_FORMAT`
+    32, PROTOCOL 12 and `COOP_SNAPSHOT_VERSION` 3 are kept.
+  - **The travel envelope reads only version 12 (#843, `53c3cee94`; no
+    ADR):** −630 net lines. `decode_travel_envelope` refuses every
+    other version (`unsupported travel envelope version N (expected
+    12)`); the v12 layout and its re-encoded bytes are unchanged. The
+    per-version tail gates, the pre-v3 made-type sort, the pre-v10
+    attachment-order bump, the pre-v12 `origin_is_residential` default
+    and the v2–v11 resume upgrade are gone, and the arrival family,
+    instance types, baseline family flags and avatar state are no
+    longer `Option`. A trip `main` had resumed from a v2–v8 envelope
+    (rewritten with a v12 header but legacy tails) is now refused as a
+    corrupt envelope, on purpose.
+  - **Compact `.redb` saves (#848, `8b3b309ef`; no ADR):**
+    - A new `neighborhood_blobs` table stores each distinct character
+      and base house file once, keyed by the SHA-256 of its bytes, with
+      per-neighborhood reference tables; every delete, re-import, file
+      save and lot commit that drops a reference frees blobs nothing
+      names, in the same transaction. Import hashes and frames on all
+      cores and frames only blobs the store lacks (a damaged one is
+      framed again).
+    - Frames carry a magic, the length, the SHA-256 of the uncompressed
+      bytes and raw deflate (level 6 for blobs, 1 for saved lots); a
+      wrong magic, a length over 128 MiB, an over-long stream, one that
+      inflates to another length, trailing bytes or a digest mismatch is
+      refused.
+    - A new `store_layout` key (`STORE_LAYOUT` 1) refuses a store an
+      older build wrote; it is never migrated (`NEIGHBORHOOD_FORMAT`
+      stays 6). `NeighborhoodStore::open` compacts a file of at least
+      16 MiB that is more than twice its allocated pages, and
+      `NeighborhoodStore::compact` compacts on demand (refused while
+      autosave or album handles share the database).
+    - **Measured:** one neighborhood's fresh store about 81 MiB → 20.25
+      MiB on disk (12.44 MiB compacted); all 8 neighborhood slots 13.9
+      MiB of allocated pages (277 distinct blobs); the first
+      neighborhood imports in 160–230 ms and a second in 63–90 ms.
+  - **A fresh import is compacted on open (#849, `1f47e9843`; no ADR):**
+    `NeighborhoodShell::open` imports a missing neighborhood before the
+    autosave worker shares the store, then calls `store.compact()`
+    (best-effort; a failure is reported and the open carries on):
+    21,237,760 → 13,045,760 bytes (20.25 → 12.44 MiB), unchanged on
+    reopen. The refused `store layout` gets #847's save-file hint; a
+    shell-level test of a pre-#848 store was run once by hand, not
+    committed (`sims-game` has no `redb` dependency).
+  - **The Pool and Water presses run their check, and a refused save
+    format names the save file (#847, `0d6f2a93c`,
+    `docs/decisions/20261206-sims-game-pool-water-press-check-and-save-file-hint.md`):**
+    - **The press (#821/#823's residual):** 1.91's Pool (`0x48effb`) and
+      Water (`0x497774`) presses run the tool's validator on the press
+      tile and return before any drag when it refuses: a removal
+      (`0x48fe8b`, `0x498127`) in silence, a dig or paint (`0x48fa7b`,
+      `0x498310`) with the limited error sound. `sims-vm`'s new
+      `pool_drag`/`water_drag` tell a refusal (`None`) from an accepted
+      drag that changes no tile (dry land for a removal, a dug tile for
+      a dig), and `Lot::pool_drag_refused`/`water_drag_refused` answer
+      with the lot's masked bypass and definitions; `plan_pool` and
+      `plan_water` are unchanged. `sims-game`'s `water_press` returns
+      `Drag`, `Quiet`, `Refused` or `Stopped`, so a refused removal
+      press and a refused press over a dug tile start no drag.
+    - **The save-file hint:** `NeighborhoodShell::open`, `enter_lot`
+      and `resume_active_trip` add the `--saves` path and a "start
+      fresh with `--saves <new file>`" hint, once, after the store's own
+      text, when a record's format or version is refused (and on the
+      database's "upgrade required"); import errors from the install
+      get none. A lot whose `TRVL` record does not decode now refuses in
+      the envelope's own words, not as a lot format mismatch.
+    - **Left open:** 1.91 shows the validator's message at a refused
+      press (`0x4863ba`), the port none; the dig and paint whitelist
+      (item 5), Water flatness (item 7) and the dig's object test over a
+      dug tile, which the press inherits; the hint matches wording, not
+      a typed error. Static trace only, no live replay.
+  - **The report-card test closes the Go Here menu (#845, `c587a12ee`;
+    no ADR):** #840's floor press made the installed control-panel
+    test's balloon-dismissing press on empty floor open a Go Here menu,
+    which then took the next press, as 1.91 does (`0x5eb3d1`). The test
+    now checks the balloon was open, the tile is empty floor, exactly
+    one new marker was put down with its menu open, and closing the menu
+    removes it (`0x48d310`). Test only; no assertion weakened.
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2 and
+    `COOP_SNAPSHOT_VERSION` 3 are unchanged across the batch;
+    `AUTOSAVE_FORMAT` is 4 (#841), the travel envelope reads only 12
+    (#843) and the store layout is 1 (#848).
 - **Next (in flight, in order of player impact):**
   - **Closed parity waves (Batches 46–65):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
@@ -11162,14 +11515,26 @@ through their public interfaces only; the simulation never depends on it.
       Waves 4 (`sims-game`, #819), 6 (`sims-sim`, #822) and 7
       (`sims-antics`, #826), completing the sweep at −7,769 lines: all
       landed.
+    - **Batch 66:** the CI cache of compiled dependencies (#830, #837),
+      the optimized test profile and cached open-pack compile (#835,
+      narrowed by #844, which also runs lint and docs beside the tests)
+      and the `dist` profile (#838); `.antics` v3.1 Waves 1, 2A, 2B and 2C
+      (#834, #836, #839, #842: a native v3.0 lift, the legacy stack and
+      `migrate` deleted, `random` that never fails, the asset overlay and
+      26,110 of 26,205 trees proven) and the incremental hook trials and
+      `check-corpus` (#850); open-pack Waves 1 and 2 with `sims-game`'s Go
+      Here floor marker (#840, #846, #845); internal save and travel
+      formats read only their current version (#841, #843); compact
+      `.redb` saves (#848, #849); and the Pool and Water presses' check
+      with the save-file hint (#847): all landed.
   - **Active / queued waves:**
-    - **In flight at Batch 65, not yet landed:** the CI cache of
-      compiled Rust dependencies (#830, open). Queued from Batch 65's
-      ADRs: Pool and Water commits that re-check the whole drag (#821),
-      the removal press's silent refusal (#823), and `.antics` after
-      v3.0: a lift generator that writes v3.0 directly, `migrate`'s gaps
-      (contexts, `#[param]`, template aliases) and the incremental split
-      for v3 files (#832).
+    - **Queued from Batch 66's ADRs and PRs:** Pool and Water commits
+      that re-check the whole drag (#821); the validator's message at a
+      refused Pool or Water press (`0x4863ba`, #847); `.antics` incremental
+      lint baselines (#836, deferred by #850), the 95 inconclusive trees
+      in two files (#842), `--prune-dead` (#842) and Wave 2B's leftovers
+      (#839); and a committed test of a pre-#848 store through the shell
+      (#849).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
@@ -11283,7 +11648,8 @@ through their public interfaces only; the simulation never depends on it.
           (#797, `Lot::buy_sell_wall_object`) and wired by `sims-game`
           on the release (Batch 62, #802; bit 4 has no reader). #751: the scenario pins that list the floor marker as
           unported (`scenario3.rs:235`, `scenario3b.rs:207`, `:223`) wait
-          for `sims-game`'s press hook; the debug menus.
+          for `sims-game`'s press hook (which #840 wired, Batch 66; the
+          pins still say unported); the debug menus.
       - `sims-formats`: Batch 60 (#764) closed byte-swapped type tables
         (#718's F3), bone parents linked as they are added (F5), and
         `SLOT`'s stored units and parser defaults (`Slot::proximity`'s
@@ -11368,7 +11734,9 @@ through their public interfaces only; the simulation never depends on it.
         #816, Batch 64, co-op refuses a Build list object as it is chosen
         and sends nothing). #751: the Go Here press hook (and a
         protocol message for recordings and co-op; #784 found it still
-        has no caller). #753: the relationship-icon hook (slot-2 dirty
+        has no caller; #840, Batch 66, wired it offline as
+        `Game::press_floor`, and a co-op press still does nothing). #753:
+        the relationship-icon hook (slot-2 dirty
         event, slot → file → build, `sims-vm`'s temporary person and its
         random draws, the `BMP_` 2003 file write, 5-5-5 displays); #774
         deferred it. #754's tutorial marker's 167 ms cell and 1 px
@@ -11385,9 +11753,9 @@ through their public interfaces only; the simulation never depends on it.
         or Water press off the inner edge or refused by its build check
         starting a drag (left: the Pool and Water removal checks
         `0x48fe8b`/`0x498127`, so a refused removal press still starts a
-        drag; #821 and #823, Batch 65, refuse its plan, and 1.91's silent
-        refusal at the press is still open). The upper floor's support
-        refusals are closed: `sims-vm`
+        drag; #821 and #823, Batch 65, refuse its plan, and #847, Batch 66,
+        refuses it at the press, silently, as 1.91 does). The upper floor's
+        support refusals are closed: `sims-vm`
         answers them as `Lot::wall_press` (Batch 63, #808), and Wave 19
         (#813, Batch 64) asks it from `press_build` and plays the
         Shift+Control press sound (`0x48b1a4`); Wave 20 (#816) rounds the
