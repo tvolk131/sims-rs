@@ -1247,6 +1247,12 @@ pub(super) fn pressed_item(items: &[Item], point: [i32; 2]) -> Option<&Item> {
 ///   controls are `cFlashyBtn` (`0x52c60d`), or `cPerformanceBtn` for the
 ///   performance. The sign (`0x519df1`) and the house labels
 ///   (`0x52df1e`) are plain `cTSWinBtn`s.
+/// - the Options panel's help labels, the setting names that open its
+///   help balloon (`0x516719..0x51679a`). Each is a plain `cTSWinBtn`
+///   (`0x514578`, `0x514867`, `0x515067`, `0x5155c3`, `0x515b88`) with
+///   no picture (`+0x19c`), a toggle (`+0xf8 = 2`), a font (`0x5e418b`)
+///   and its help record (`+0xac`); the panel neither changes its mask
+///   nor disables it.
 ///
 /// The pause, speed and help buttons clear their mask
 /// (`0x538d23..0x538fd7`), so they make no button sound at all. A Sound
@@ -1272,7 +1278,7 @@ pub(super) fn button_sound(item: &Item) -> Option<ButtonSound> {
         hud::Kind::Area if item.command == Some(Command::OpenBudget) => Some(ButtonSound::Click),
         _ if matches!(
             item.command,
-            Some(Command::Help(_) | Command::SelectInventoryItem(_))
+            Some(Command::Help(_) | Command::OptionsHelp(_) | Command::SelectInventoryItem(_))
         ) =>
         {
             Some(ButtonSound::Click)

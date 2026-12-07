@@ -88,17 +88,21 @@ fn record_swap(
 
 impl Interpreter<'_> {
     /// Undoes one committed [`BuildHistory`] entry (`0x493e5f`, `0x4881e6`,
-    /// `0x493547`). Returns `Ok(false)` if the household cannot afford to
-    /// reverse a refund.
+    /// `0x493547`, `0x492217`, `0x48f2a7`, `0x497a4b`). Returns `Ok(false)`
+    /// if the world no longer holds what the entry left, or one of the
+    /// port's guards refuses.
+    ///
+    /// No kind tests the funds: 1.91's undoables move their cost through
+    /// the tool (`0x4929e7`, `0x4929f1`) and spend it (`0x4929fb` →
+    /// `0x46d91c`), and none calls the tools' affordability test
+    /// (`0x4929b8`) or reads the funds (`0x46d8c9`). So an Undo that takes
+    /// back a refund may take the household below zero, as a Buy Mode Sell's
+    /// Undo does ([`Self::buy_undo_purchase`]).
     pub fn build_undo_entry(
         &self,
         world: &mut World,
         entry: &mut BuildHistory,
     ) -> Result<bool, Fault> {
-        let reverse_cost = -entry.net_cost();
-        if reverse_cost > 0 && reverse_cost > available_funds(world) {
-            return Ok(false);
-        }
         match entry {
             BuildHistory::Wall {
                 level,
@@ -107,11 +111,6 @@ impl Interpreter<'_> {
                 net_cost,
                 removed_objects,
             } => {
-                // Check affordability of restoring demolished wall objects first.
-                let obj_cost: i32 = removed_objects.iter().map(|p| p.price).sum();
-                if reverse_cost + obj_cost > 0 && reverse_cost + obj_cost > available_funds(world) {
-                    return Ok(false);
-                }
                 if !cell_diffs_match(world, *level, wall_changes, floor_changes, false) {
                     return Ok(false);
                 }
@@ -219,7 +218,7 @@ impl Interpreter<'_> {
                         world,
                         height_changes,
                         grass_changes,
-                        self.move_objects,
+                        self.history_land_checks().bypass,
                     )
                 {
                     return Ok(false);
@@ -344,16 +343,14 @@ impl Interpreter<'_> {
     }
 
     /// Redoes one undone [`BuildHistory`] entry (`0x49409a`, `0x488230`,
-    /// `0x49359c`). Returns `Ok(false)` if the household cannot afford it.
+    /// `0x49359c`, `0x492241`, `0x48f36c`, `0x497ae2`). Returns `Ok(false)`
+    /// as [`Self::build_undo_entry`] does, and like it never tests the
+    /// funds: a Redo charges its cost even past zero.
     pub fn build_redo_entry(
         &self,
         world: &mut World,
         entry: &mut BuildHistory,
     ) -> Result<bool, Fault> {
-        let forward_cost = entry.net_cost();
-        if forward_cost > 0 && forward_cost > available_funds(world) {
-            return Ok(false);
-        }
         match entry {
             BuildHistory::Wall {
                 level,
@@ -460,7 +457,7 @@ impl Interpreter<'_> {
                         world,
                         height_changes,
                         grass_changes,
-                        self.move_objects,
+                        self.history_land_checks().bypass,
                     )
                 {
                     return Ok(false);

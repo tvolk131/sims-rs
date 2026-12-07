@@ -421,6 +421,61 @@ fn help_balloon_triggers_click_once() {
     assert!(heard(&mut game).is_empty(), "a stale trigger");
 }
 
+/// Each Options help label is a plain `cTSWinBtn` toggle with mask 9
+/// (`0x514578`, `0x514867`, `0x515067`, `0x5155c3`, `0x515b88`): the press
+/// clicks (`0x5e44a8`), and then the panel opens the balloon, whooshing
+/// (`0x50fa95`), or closes it when its own label is pressed again
+/// (`0x516732` → `0x50fb7f`, whooshing). Another label swaps the balloon
+/// in place (`0x50fab1`): only the click.
+#[test]
+fn options_help_labels_click_and_then_open_or_close_the_balloon() {
+    let labels = |game: &Game| -> Vec<(Command, [i32; 2])> {
+        game.panel()
+            .iter()
+            .filter(|i| matches!(i.command, Some(Command::OptionsHelp(_))))
+            .map(|i| (i.command.clone().unwrap(), centre(i)))
+            .collect()
+    };
+    let mut pressed = 0;
+    for tab in [OptionsTab::Graphics, OptionsTab::Sound, OptionsTab::Play] {
+        let all = labels(&open(State::Tab(tab)));
+        assert!(all.len() >= 3, "{tab:?}: {} labels", all.len());
+        for (command, at) in &all {
+            let mut game = open(State::Tab(tab));
+            game.press(*at);
+            assert_eq!(heard(&mut game), names(&[CLICK, WHOOSH]), "{command:?}");
+            game.release(*at);
+            game.render();
+            assert!(heard(&mut game).is_empty(), "{command:?}: the release");
+            assert!(game.hud.controls.options.help.is_some(), "{command:?}");
+            // The same label again closes the balloon.
+            game.press(*at);
+            assert_eq!(
+                heard(&mut game),
+                names(&[CLICK, WHOOSH]),
+                "{command:?}: the close"
+            );
+            game.release(*at);
+            assert!(game.hud.controls.options.help.is_none(), "{command:?}");
+            pressed += 1;
+        }
+        // A second label while the first's balloon is open swaps it.
+        let mut game = open(State::Tab(tab));
+        game.press(all[0].1);
+        game.release(all[0].1);
+        game.render();
+        let _ = heard(&mut game);
+        game.press(all[1].1);
+        assert_eq!(heard(&mut game), names(&[CLICK]), "{tab:?}: the swap");
+        game.release(all[1].1);
+        assert_eq!(
+            game.hud.controls.options.help.map(Command::OptionsHelp),
+            Some(all[1].0.clone())
+        );
+    }
+    assert!(pressed >= 10, "{pressed} labels");
+}
+
 /// An inventory item is a `cWinGift` button: its press clicks and
 /// selects. One laid out before the strip collapsed, or before another
 /// panel opened, is gone: its press neither clicks nor selects.

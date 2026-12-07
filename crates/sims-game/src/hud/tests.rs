@@ -657,8 +657,9 @@ fn the_build_version_notice_reads_the_installs_misc_strings() {
 
 /// Every help balloon trigger and inventory item is a `cTSWinBtn`
 /// subclass with the default mask 9 that is never disabled, so a press
-/// on one clicks (`0x5e44a8`). The Sound volume sliders are
-/// `cTSWinSlider`s, which call no sound (#765).
+/// on one clicks (`0x5e44a8`). So is each Options help label
+/// (`0x514578`). The Sound volume sliders are `cTSWinSlider`s, which call
+/// no sound (#765).
 #[test]
 fn help_triggers_and_inventory_items_click_and_the_sliders_are_silent() {
     use pointer::{ButtonSound, button_sound, pressed_item};
@@ -733,6 +734,29 @@ fn help_triggers_and_inventory_items_click_and_the_sliders_are_silent() {
         Some(Command::SelectInventoryItem(Some(7))),
     );
     assert_eq!(button_sound(&gift), Some(ButtonSound::Click));
+    // An Options help label is a plain `cTSWinBtn` toggle (`0x514578`).
+    let label = [at(
+        Kind::Text {
+            text: "Shadows".to_owned(),
+            size: 10,
+            rgb: [0; 3],
+            align: sims_ui::hud::Align::Left,
+        },
+        Some(Command::OptionsHelp(sims_ui::command::OptionsHelp::Shadows)),
+    )];
+    let pressed = pressed_item(&label, [20, 20]).expect("the label takes the press");
+    assert_eq!(button_sound(pressed), Some(ButtonSound::Click));
+    // A text with nothing to ask for is no button.
+    let plain = at(
+        Kind::Text {
+            text: "Sound".to_owned(),
+            size: 10,
+            rgb: [0; 3],
+            align: sims_ui::hud::Align::Left,
+        },
+        None,
+    );
+    assert_eq!(button_sound(&plain), None);
 
     // The slider's press finds no button at all.
     let slider = [at(

@@ -101,6 +101,10 @@ fn touched_height_vertices(
     touched
 }
 
+/// Whether the vertices `height_changes` moves, or with no heights the
+/// tiles `grass_changes` paints, accept the change. `bypass` passes the
+/// lock: the placement bypass at a commit, and always for history
+/// ([`Interpreter::history_land_checks`]).
 pub(super) fn terrain_changes_allowed(
     world: &World,
     height_changes: &[(usize, [u8; 4], [u8; 4])],
