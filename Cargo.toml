@@ -58,14 +58,42 @@ disallowed_types = "deny"
 
 # The simulation tests run thousands of ticks, which is slow unoptimized.
 # Dependencies build at opt-level 2 (`test` inherits this from `dev`;
-# CI's cache keeps them), and workspace crates at opt-level 1 under
-# `cargo test`: on a full workspace run that measured fastest overall
-# (opt-level 2 compiled 76 s longer and ran no faster). Debug assertions
-# and overflow checks stay on, as in `dev`.
+# CI's cache keeps them). Under `cargo test`, workspace crates build at
+# opt-level 0 except the ones listed below, whose code the tests spend
+# their time in. `sims-antics` (the `.antics` compiler) and `sims-game`
+# stay at 0: they are the two largest crates, and optimizing them added
+# far more compile time than it saved in test time. Against opt-level 1
+# for every workspace crate, on a full workspace run at `-j4`, this list
+# cut the build from 1150 to 637 CPU-seconds and added 57 to the tests'
+# 73. Debug assertions and overflow checks stay on, as in `dev`.
 [profile.dev.package."*"]
 opt-level = 2
 
 [profile.test]
+opt-level = 0
+
+[profile.test.package.sims-vm]
+opt-level = 1
+
+[profile.test.package.sims-sim]
+opt-level = 1
+
+[profile.test.package.sims-render]
+opt-level = 1
+
+[profile.test.package.sims-ui]
+opt-level = 1
+
+[profile.test.package.sims-formats]
+opt-level = 1
+
+[profile.test.package.sims-content]
+opt-level = 1
+
+[profile.test.package.sims-audio]
+opt-level = 1
+
+[profile.test.package.sims-people]
 opt-level = 1
 
 [profile.release]
