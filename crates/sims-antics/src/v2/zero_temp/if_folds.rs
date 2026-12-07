@@ -8,7 +8,7 @@ use super::*;
 // Pass 1E: `distance_to` condition folding + `if/else` temp-assign expression folding
 // ============================================================================
 
-pub(in crate::v2) fn distance_and_if_expr_rewrites_with_cache(
+pub fn distance_and_if_expr_rewrites_with_cache(
     text: &str,
     cache: &mut ZeroTempCache,
 ) -> Vec<TextRewrite> {

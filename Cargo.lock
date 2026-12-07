@@ -3593,6 +3593,36 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "libm",
+ "sims-formats",
+]
+
+[[package]]
+name = "sims-antics-lift"
+version = "0.1.0"
+dependencies = [
+ "sims-antics",
+ "sims-antics-lint",
+ "sims-antics-verify",
+ "sims-content",
+ "sims-core",
+ "sims-formats",
+ "sims-sim",
+ "sims-vm",
+]
+
+[[package]]
+name = "sims-antics-lint"
+version = "0.1.0"
+dependencies = [
+ "sims-antics",
+ "sims-formats",
+]
+
+[[package]]
+name = "sims-antics-verify"
+version = "0.1.0"
+dependencies = [
+ "sims-antics",
  "sims-content",
  "sims-core",
  "sims-formats",

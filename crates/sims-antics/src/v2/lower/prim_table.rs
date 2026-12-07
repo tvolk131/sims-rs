@@ -57,7 +57,7 @@ pub(super) fn personality_trait(span: Span, name: &str) -> Result<u8> {
 /// Implicit-target mutation effect of a primitive builtin on the frame's `me` object and/or
 /// current `stack_obj` cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PrimSelfEffect {
+pub enum PrimSelfEffect {
     None,
     MutatesMe,
     MutatesStackObj,
@@ -66,7 +66,7 @@ pub(crate) enum PrimSelfEffect {
 
 /// Implicit-target mutation effect of a primitive builtin (used by both lowering's `&self`
 /// enforcement and the lifter's `&self` / `&mut self` receiver inference).
-pub(crate) fn prim_self_effect(name: &str) -> PrimSelfEffect {
+pub fn prim_self_effect(name: &str) -> PrimSelfEffect {
     match name {
         "snap" | "grab" | "drop_onto" | "burn" | "gosub_found_action" | "run_tree_by_name" => {
             PrimSelfEffect::MutatesBoth

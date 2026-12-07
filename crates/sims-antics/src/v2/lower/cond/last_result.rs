@@ -170,10 +170,10 @@ impl<'a> TreeLowerer<'a> {
         let V2Expr::Binary { op, .. } = inner.as_ref() else {
             return;
         };
-        if crate::v2::lint::flipped_comparison(*op).is_none() {
+        if crate::v2::analysis::flipped_comparison(*op).is_none() {
             return;
         }
-        let Some(text) = crate::v2::lint::print_lint_expr(inner) else {
+        let Some(text) = crate::v2::analysis::print_lint_expr(inner) else {
             return;
         };
         let cleanup_pending = self.cleanup_scopes.iter().any(|f| !f.cleanups.is_empty());

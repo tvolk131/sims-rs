@@ -59,7 +59,7 @@ pub(super) fn is_int_literal_expr(e: &V2Expr) -> bool {
 /// [`extract_builder_chain`]).
 pub(super) const LOCAL_WRITING_BUILTINS: &[&str] = &[];
 
-pub(crate) fn stmts_mutate_or_borrow_ident(stmts: &[V2Stmt], target_name: &str) -> bool {
+pub fn stmts_mutate_or_borrow_ident(stmts: &[V2Stmt], target_name: &str) -> bool {
     stmts_mutate_or_borrow_ident_in(stmts, target_name, LOCAL_WRITING_BUILTINS)
 }
 
@@ -1577,7 +1577,7 @@ pub(crate) fn raw_moves_cursor(code: &str) -> bool {
 
 /// Whether a `raw { .. }` block defines a jump label (another raw block may branch to), or
 /// does not parse (for cursor handles: a save the compiler puts before it could be skipped).
-pub(crate) fn raw_defines_label(code: &str) -> bool {
+pub fn raw_defines_label(code: &str) -> bool {
     match super::raw::parse_raw_air_stmts(code) {
         Some(stmts) => {
             let mut labels = BTreeSet::new();

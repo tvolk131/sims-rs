@@ -3,13 +3,13 @@
 //! `const NAME[: T] = v;` inside a block names a compile-time operand (a literal, another
 //! constant, an enum path or a tuning field) for the statements after it, as Rust's `const`
 //! items inside a function do. The parser substitutes the value where the name is used when it
-//! closes the block ([`expand_block`]), so later passes never see the name. Since v2.36 a
+//! closes the block (`expand_block`), so later passes never see the name. Since v2.36 a
 //! block `const` takes no run-time `if` / `match` selector: a value chosen at run time is a
 //! `let` (or the branches written out), as in Rust.
 //!
 //! A `match` / `if` expression whose arms are compile-time operands, used directly as a
 //! builtin's operand, is split by the lowering into one statement per arm
-//! ([`split_inline_operand`]), so an operand that must be a compile-time constant (a GUID, a
+//! (`split_inline_operand`), so an operand that must be a compile-time constant (a GUID, a
 //! string index, an animation) can still vary by branch.
 //!
 //! Soundness rules for a block `const`, checked here:
@@ -239,7 +239,7 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
 }
 
 /// The bodies of any `|param| { ... }` closures nested in `expr` (an iterator combinator's test).
-pub(super) fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
+pub fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
     fn walk<'e>(e: &'e V2Expr, out: &mut Vec<&'e [V2Stmt]>) {
         match e {
             V2Expr::Closure { body, .. } => out.push(body),
@@ -306,7 +306,7 @@ pub(super) fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
 }
 
 /// The statement lists nested in a statement.
-pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
+pub fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
     match s {
         V2Stmt::LetSome { else_body, .. } => vec![else_body],
         V2Stmt::ForEach {

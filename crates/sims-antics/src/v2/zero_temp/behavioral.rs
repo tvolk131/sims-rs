@@ -171,7 +171,7 @@ fn header_unpin_locals_edit(idx: &SourceIndex, decl_span: Span) -> Option<Behavi
 /// Computes Stage 2 (behavioral equivalence) dead-temp and call-staging edits per eligible tree,
 /// paired with an optional header edit removing `, locals = N` when the tree can safely add locals.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::v2) fn behavioral_temp_edits_with_cache(
+pub fn behavioral_temp_edits_with_cache(
     text: &str,
     eligible_trees: &BTreeSet<u16>,
     live_out_temps: &BTreeMap<u16, u8>,

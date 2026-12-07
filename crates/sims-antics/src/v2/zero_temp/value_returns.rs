@@ -749,7 +749,7 @@ fn fold_tuple_call_site(
 
 /// Behavioral lift candidates only. Keep the declaration, exits and all sites in one
 /// byte-verified rewrite group, separate from the single-temp inference fallback.
-pub(in crate::v2) fn tuple_return_groups_with_cache(
+pub fn tuple_return_groups_with_cache(
     text: &str,
     cache: &mut ZeroTempCache,
 ) -> Vec<Vec<TextRewrite>> {
@@ -820,7 +820,7 @@ pub(in crate::v2) fn tuple_return_groups_with_cache(
 
 /// Lifts value-returning `#[ret(temp = k)] -> Option<i16>` / `-> i16` (`k in 0..8`) on private
 /// standalone `#[bhav]` helpers and `extern` functions, folding call sites in the same group.
-pub(in crate::v2) fn value_return_groups_with_cache(
+pub fn value_return_groups_with_cache(
     text: &str,
     cache: &mut ZeroTempCache,
 ) -> Vec<Vec<TextRewrite>> {

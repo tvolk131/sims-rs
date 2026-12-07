@@ -181,7 +181,7 @@ pub(super) fn param_temp_slots(slots: &[AbiParamSlot]) -> Vec<u8> {
 
 /// Folds `temp[k0] = e0; ...; callee([sim,] temps)` into `callee([sim,] e0, ...)` for callables
 /// that ALREADY declare parameters, when lowering produces byte-identical temp staging.
-pub(in crate::v2) fn existing_param_call_arg_rewrites_with_cache(
+pub fn existing_param_call_arg_rewrites_with_cache(
     text: &str,
     std_globals: &BTreeMap<&'static str, usize>,
     cache: &mut ZeroTempCache,

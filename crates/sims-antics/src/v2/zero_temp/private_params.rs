@@ -9,7 +9,7 @@ use super::*;
 /// When `atomic_only` is true, only folds call sites whose staged expressions are atomic
 /// (`is_atomic_stage_expr`), leaving compound expressions as `(temps)` for Stage 2 behavioral
 /// folding when callers use `copy_staging`.
-pub(in crate::v2) fn private_param_groups_with_cache(
+pub fn private_param_groups_with_cache(
     text: &str,
     atomic_only: bool,
     cache: &mut ZeroTempCache,

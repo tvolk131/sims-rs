@@ -317,7 +317,7 @@ pub struct ContextParam {
 impl ContextParam {
     /// The parameter's source spelling.
     #[must_use]
-    pub(crate) fn declaration(self) -> String {
+    pub fn declaration(self) -> String {
         format!(
             "{}: &{}{}",
             self.cap.param_name(),
@@ -354,7 +354,7 @@ impl ContextSig {
     }
 
     /// Whether two signatures have the same context contract, ignoring source positions.
-    pub(crate) fn same_requirements(&self, other: &Self) -> bool {
+    pub fn same_requirements(&self, other: &Self) -> bool {
         self.sim_access == other.sim_access
             && self.contexts.len() == other.contexts.len()
             && self
@@ -1336,7 +1336,7 @@ pub struct CallArg {
 
 impl V2Stmt {
     /// Names introduced by a declaration, including `if let`'s then-only bindings.
-    pub(crate) fn binding_names(&self) -> impl Iterator<Item = &String> {
+    pub fn binding_names(&self) -> impl Iterator<Item = &String> {
         let names = match self {
             Self::Let { name, tuple, .. }
             | Self::LetSome { name, tuple, .. }
@@ -1351,7 +1351,7 @@ impl V2Stmt {
         names.iter().filter(|name| name.as_str() != "_")
     }
 
-    pub(crate) fn binds(&self, name: &str) -> bool {
+    pub fn binds(&self, name: &str) -> bool {
         self.binding_names().any(|bound| bound == name)
     }
 }
@@ -1497,7 +1497,7 @@ impl V2Expr {
 #[must_use]
 /// The v3.0 struct name of an object named `name` (its [`object_type_ident`], or `Object..`
 /// where that starts with a digit or is a reserved type name).
-pub(crate) fn struct_name(name: &str) -> String {
+pub fn struct_name(name: &str) -> String {
     let ident = object_type_ident(name);
     if ident.starts_with(|c: char| c.is_ascii_digit()) || is_reserved_type_name(&ident) {
         format!("Object{ident}")
@@ -1506,7 +1506,7 @@ pub(crate) fn struct_name(name: &str) -> String {
     }
 }
 
-pub(crate) fn object_type_ident(name: &str) -> String {
+pub fn object_type_ident(name: &str) -> String {
     let mut out = String::new();
     let mut cap = true;
     for ch in name.chars() {
@@ -1571,14 +1571,14 @@ pub(crate) const CATEGORIES: &[(&str, u16)] = &[
 
 /// The reserved type names `std::flags` declares (the prelude types every module sees).
 #[must_use]
-pub(crate) fn is_std_prelude_type_name(name: &str) -> bool {
+pub fn is_std_prelude_type_name(name: &str) -> bool {
     matches!(name, "Height" | "Placement")
 }
 
 /// Returns `true` if `name` is a built-in/reserved type name that user `enum`, `bitflags`,
 /// `object` type identifiers, and `use ... as <Alias>` bindings may not shadow.
 #[must_use]
-pub(crate) fn is_reserved_type_name(name: &str) -> bool {
+pub fn is_reserved_type_name(name: &str) -> bool {
     matches!(
         name,
         "i16"
@@ -1604,7 +1604,7 @@ pub(crate) fn is_reserved_type_name(name: &str) -> bool {
 /// range is one operand word: no scratch, no cursor setup, never a global (a global 34 range
 /// would turn the draw onto itself), so `place = random(n);` is exactly the statement
 /// `random(&mut place, n);`.
-pub(crate) fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> bool) -> bool {
+pub fn is_plain_random_range(range: &V2Expr, shadowed: &dyn Fn(&str) -> bool) -> bool {
     let object = |e: &V2Expr| {
         matches!(e, V2Expr::Ident(_, b)
             if matches!(b.as_str(), "self" | "me" | "stack_obj") && !shadowed(b))

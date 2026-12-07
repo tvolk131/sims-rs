@@ -52,14 +52,14 @@ mod promotion;
 mod source_index;
 mod value_returns;
 
-pub(super) use behavioral::behavioral_temp_edits_with_cache;
+pub use behavioral::behavioral_temp_edits_with_cache;
 use behavioral::{
     is_simple_relationship_value, match_relationship_read_expr, match_relationship_read_stmt,
     match_relationship_write_stmt,
 };
 use behavioral_block::collect_behavioral_block_edits;
-pub(super) use builtin_args::builtin_temp_arg_rewrites_with_cache;
-pub(super) use call_args::existing_param_call_arg_rewrites_with_cache;
+pub use builtin_args::builtin_temp_arg_rewrites_with_cache;
+pub use call_args::existing_param_call_arg_rewrites_with_cache;
 use call_args::{
     classify_call, collect_declared_params, collect_extern_mods, collect_private_trees,
     is_temps_call_args, is_zero_arg_call, param_temp_slots,
@@ -70,34 +70,34 @@ use common::{
     is_temp_independent_builder, is_temp_independent_builtin, may_pack_as_literal, non_overlapping,
     stmt_span, trailing_temp_prefix,
 };
-pub(super) use extern_params::extern_temp_param_groups_with_cache;
+pub use extern_params::extern_temp_param_groups_with_cache;
 use extern_params::{is_atomic_stage_expr, stmt_direct_exprs};
-pub(super) use if_folds::distance_and_if_expr_rewrites_with_cache;
+pub use if_folds::distance_and_if_expr_rewrites_with_cache;
 use liveness::{
     backward_temp_liveness_ctx, distance_to_written_temp, expr_reads_stack_obj_or_self,
     expr_temp_read_mask_env, is_pure_stack_obj_assign, match_random_into_temp, resolve_callee_id,
     stmt_temp_live_in_ctx, tree_can_add_local, wrap_expr_for_paste,
 };
-pub(super) use private_params::private_param_groups_with_cache;
+pub use private_params::private_param_groups_with_cache;
 use promotion::{
     expr_temp_read_mask_stmt, stmt_blocks_temp_promo, temp_token_ranges_in_span,
     trailing_temp_prefix_with_stack_obj,
 };
-pub(super) use value_returns::{tuple_return_groups_with_cache, value_return_groups_with_cache};
+pub use value_returns::{tuple_return_groups_with_cache, value_return_groups_with_cache};
 
 /// A single byte-range source replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TextRewrite {
-    pub(super) range: Range<usize>,
-    pub(super) text: String,
+pub struct TextRewrite {
+    pub range: Range<usize>,
+    pub text: String,
 }
 
-/// Cached parsed AST and [`SourceIndex`] reused across consecutive zero-`temp` sub-passes.
+/// Cached parsed AST and `SourceIndex` reused across consecutive zero-`temp` sub-passes.
 ///
 /// Rebuilds only when the input source text actually changes, avoiding repeated lex/parse/index
 /// work across no-op passes.
 #[derive(Default)]
-pub(super) struct ZeroTempCache {
+pub struct ZeroTempCache {
     cached: Option<(V2File, SourceIndex)>,
     #[cfg(test)]
     builds: usize,
@@ -178,13 +178,13 @@ pub(super) fn distance_and_if_expr_rewrites(text: &str) -> Vec<TextRewrite> {
 
 /// A candidate behavioral rewrite tied to its owning BHAV tree ID.
 #[derive(Debug, Clone)]
-pub(super) struct BehavioralTempEdit {
-    pub(super) range: Range<usize>,
-    pub(super) text: String,
+pub struct BehavioralTempEdit {
+    pub range: Range<usize>,
+    pub text: String,
     /// True when this edit introduces a new local slot (`let tmp_k`, `random(...)`,
     /// `distance_to(...)`), requiring any pinned `locals = N` in `#[bhav(...)]`/`#[frame(...)]`
     /// to be unpinned.
-    pub(super) needs_local: bool,
+    pub needs_local: bool,
 }
 
 /// Loop-aware backward liveness context for `temp[0..8]`.

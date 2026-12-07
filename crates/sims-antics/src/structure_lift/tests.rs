@@ -1,11 +1,6 @@
-//! Unit tests for the structured lifter.
+//! Unit tests for the structured lifter. The round trips the equivalence checker proves are
+//! `sims-antics-verify`'s `structure_lift` integration tests.
 
 use super::*;
-use crate::compile::compile_antics;
-use crate::verify::{EquivOptions, EquivResult, check_bhav_equivalent};
 
-mod comments;
-mod padding;
-mod primitives;
 mod regressions;
-mod roundtrip;

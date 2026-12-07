@@ -6,18 +6,19 @@
 //! - **`.antics` v2 ([`v2`]):** High-level Rust-flavored object authoring language
 //!   (`use`, `pub fn`, `pub template`, `object`, `with lock`, `defer`, `repeat cancel_on_abort`).
 //! - **`.air` (Antics IR):** Explicit low-level textual IR ([`lexer`], [`parser`], [`ast`],
-//!   [`lower`], [`lift`], [`structure_lift`], [`verify`]) with 100% lossless round-trip and
+//!   [`lower`], [`lift`], [`structure_lift`], `verify`) with 100% lossless round-trip and
 //!   formal trace-equivalence proofs.
 //!
 //! See `docs/decisions/20261122-antics-v2-language-and-air-ir.md` and
 //! `docs/decisions/20261122-sims-antics-compiler-and-open-pack.md`.
 
+pub mod analysis;
 pub mod arity_catalog;
 pub mod art;
 pub mod ast;
 pub mod audio;
 pub mod compile;
-mod deep_stack;
+pub mod deep_stack;
 pub mod encode;
 pub mod error;
 pub mod house;
@@ -31,9 +32,7 @@ pub mod overlay;
 pub mod parser;
 pub mod sim_pack;
 pub mod structure_lift;
-pub mod test_runner;
 pub mod v2;
-pub mod verify;
 
 pub use compile::{
     CompiledModule, CompiledObject, CompiledPack, CompiledPackObject, compile_air, compile_antics,
@@ -56,11 +55,4 @@ pub use structure_lift::{
 pub use v2::{
     ExpandedV2Object, PackResolverConfig, compile_v2_object_file, compile_v2_pack_dir,
     compile_v2_source, expand_v2_to_air,
-};
-pub use verify::{
-    EquivMethod, EquivOptions, EquivResult, GUARANTEED_ATTRIBUTES, IffEquivOptions, IffEquivReport,
-    IffVerdict, LiveContext, LiveOptions, PackSafetyReport, ResourceReport, ResourceVerdict,
-    SafetyCategory, SafetyReport, SafetyViolation, TraceStep, check_bhav_equivalent,
-    check_bhav_equivalent_combined, check_bhav_equivalent_with_arities, check_bhav_live_equivalent,
-    check_iff_equivalent, verify_iff_safety, verify_object_safety, verify_pack_safety,
 };

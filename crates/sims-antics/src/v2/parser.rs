@@ -42,7 +42,7 @@ pub(crate) const MAX_STATE_SLOT: u16 = 255;
 /// The engine globals `world.<name>` names (`world.hour` is `global[0]`), as the engine uses
 /// them (sims-vm `tick.rs`, `daily.rs`, `selection.rs`, `coop.rs`, `buy.rs`; sims-sim
 /// `load.rs`).
-pub(crate) const WORLD_GLOBALS: &[(&str, u8)] = &[
+pub const WORLD_GLOBALS: &[(&str, u8)] = &[
     ("hour", 0),
     ("day", 1),
     // The selected Sim's object ID (0 = none).
@@ -199,7 +199,7 @@ pub fn parse_v2_file(source: &str) -> Result<V2File> {
 
 /// Parses a built-in `std` module, which alone may declare the prelude types (`Height`,
 /// `Placement`).
-pub(crate) fn parse_v2_std_file(source: &str) -> Result<V2File> {
+pub fn parse_v2_std_file(source: &str) -> Result<V2File> {
     parse_v2_source(source, true, false)
 }
 
@@ -225,7 +225,7 @@ fn parse_v2_source(source: &str, std_module: bool, erase_unsafe_exprs: bool) -> 
 }
 
 #[derive(Default)]
-pub(super) struct ExprSyntax {
+pub struct ExprSyntax {
     pub ranges: BTreeMap<(usize, usize), std::ops::Range<usize>>,
     pub unsafe_openers: std::collections::BTreeSet<usize>,
     pub unsafe_closers: std::collections::BTreeSet<usize>,
@@ -238,7 +238,7 @@ struct ExprSyntaxTokens {
 }
 
 /// Parses the source AST together with expression ranges needed for source edits and layout.
-pub(super) fn parse_v2_with_expr_syntax(source: &str) -> Result<(V2File, ExprSyntax)> {
+pub fn parse_v2_with_expr_syntax(source: &str) -> Result<(V2File, ExprSyntax)> {
     crate::deep_stack::run(|| {
         let mut ranges = Vec::new();
         let tokens = crate::v2::lexer::tokenize_with_ranges(source, &mut ranges)?;
@@ -689,7 +689,7 @@ pub(crate) fn bcon_chunk_table(id: u16) -> Option<u16> {
 }
 
 /// Derives a `snake_case` call identifier from a tree label (`"CT - Is Fridge"` -> `ct_is_fridge`).
-pub(crate) fn snake_case_ident(label: &str) -> String {
+pub fn snake_case_ident(label: &str) -> String {
     let mut out = String::new();
     let mut pending_sep = false;
     let mut prev_lower = false;

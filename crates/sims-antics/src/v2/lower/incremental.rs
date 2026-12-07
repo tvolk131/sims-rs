@@ -193,7 +193,7 @@ pub(super) struct CapturedUnits {
 }
 
 /// Result of attempting an incremental trial compile against [`IncrementalV2Base`].
-pub(crate) enum IncrementalOutcome {
+pub enum IncrementalOutcome {
     /// Compiled cleanly and produced byte-for-byte identical IFF bytes to the base.
     SameAsBase,
     /// Compiled cleanly with different IFF bytes (returned only when `bytes_only == true`).
@@ -289,7 +289,7 @@ struct CachedPreamble {
 }
 
 /// Cached compilation base for one single-object `.antics` v2 source file.
-pub(crate) struct IncrementalV2Base {
+pub struct IncrementalV2Base {
     source_name: String,
     base_text: String,
     /// The thread's parse and lowering modes the base was built under: a trial under others
@@ -328,17 +328,17 @@ pub(crate) struct IncrementalV2Base {
 
 /// Full compilation output paired with an optional [`IncrementalV2Base`] for subsequent trials.
 #[derive(Clone)]
-pub(crate) struct IncrementalBuilt {
-    pub(crate) compiled: CompiledObject,
-    pub(crate) air_source: String,
-    pub(crate) self_attr_indices: BTreeSet<i64>,
-    pub(crate) quiet_negations: BTreeSet<(usize, usize, String)>,
-    pub(crate) context_needs: Vec<super::capabilities::ContextNeed>,
-    pub(crate) base: Option<std::rc::Rc<IncrementalV2Base>>,
+pub struct IncrementalBuilt {
+    pub compiled: CompiledObject,
+    pub air_source: String,
+    pub self_attr_indices: BTreeSet<i64>,
+    pub quiet_negations: BTreeSet<(usize, usize, String)>,
+    pub context_needs: Vec<super::capabilities::ContextNeed>,
+    pub base: Option<std::rc::Rc<IncrementalV2Base>>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum IncrementalBuildErr {
+pub enum IncrementalBuildErr {
     V2 {
         line: Option<usize>,
         message: String,

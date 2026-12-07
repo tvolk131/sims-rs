@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// One word's folds: each use written by its constant, and the writes that go with them
 /// (`drop_writes`, every `param[i] = K;` of the body) when nothing else reads the word.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WordFold {
+pub struct WordFold {
     pub word: i64,
     /// Each foldable use: the span of the `Route::to_param(..)` / `Snap::to(..)` call and
     /// the slot it names.
@@ -447,8 +447,8 @@ impl Walk<'_> {
 /// The folds of a tree body ([`WordFold`]): `names` maps the tree's positional `i16`
 /// parameters to their words (a `#[param(N)] let` in the body is added). Only words some use
 /// names. `user_call` tells a call that may run user code inlined into the frame (see
-/// [`Walk::user_call`]). A slot is folded only to a value a literal slot can name (`0..`).
-pub(crate) fn constant_slot_params(
+/// `Walk::user_call`). A slot is folded only to a value a literal slot can name (`0..`).
+pub fn constant_slot_params(
     body: &[V2Stmt],
     params: &BTreeMap<String, i64>,
     slot_names: &BTreeSet<String>,

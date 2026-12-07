@@ -26,10 +26,10 @@ impl IncrementalV2Base {
     /// `base` is `Some` when `base_text` is a single template-free object suitable for
     /// incremental trials.
     ///
-    /// The last few builds of this thread are kept ([`BUILD_MEMO`]): the lifter and its
+    /// The last few builds of this thread are kept (`BUILD_MEMO`): the lifter and its
     /// linter often build a text just built (a lint run starts with a build of the text the
     /// pass before it built).
-    pub(crate) fn build_with_compile(
+    pub fn build_with_compile(
         source_name: &str,
         base_text: &str,
     ) -> std::result::Result<IncrementalBuilt, IncrementalBuildErr> {
@@ -532,15 +532,15 @@ impl IncrementalV2Base {
         })
     }
 
-    pub(crate) fn base_text(&self) -> &str {
+    pub fn base_text(&self) -> &str {
         &self.base_text
     }
 
-    pub(crate) fn base_iff_bytes(&self) -> &[u8] {
+    pub fn base_iff_bytes(&self) -> &[u8] {
         &self.base_iff_bytes
     }
 
-    pub(crate) fn base_behaviors(&self) -> &BTreeMap<u16, BhavChunk> {
+    pub fn base_behaviors(&self) -> &BTreeMap<u16, BhavChunk> {
         &self.base_behaviors
     }
 }

@@ -6,7 +6,7 @@ use super::*;
 // Pass 1A: Builtin temp-arg folding (run_tree_by_name, generic_call, manage_inventory)
 // ============================================================================
 
-pub(in crate::v2) fn builtin_temp_arg_rewrites_with_cache(
+pub fn builtin_temp_arg_rewrites_with_cache(
     text: &str,
     cache: &mut ZeroTempCache,
 ) -> Vec<TextRewrite> {
@@ -140,7 +140,7 @@ pub(in crate::v2) fn builtin_temp_arg_rewrites_with_cache(
                         Some(V2Expr::Path(_, segs))
                             if segs.len() == 2 && segs[0] == "InventoryOp" =>
                         {
-                            match crate::v2::lint::std_engine_value(
+                            match crate::v2::analysis::std_engine_value(
                                 "engine",
                                 "InventoryOp",
                                 &segs[1],

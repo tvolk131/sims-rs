@@ -37,7 +37,7 @@ mod ast_facts;
 pub(crate) mod builders;
 mod builtins;
 mod callable;
-pub(crate) mod capabilities;
+pub mod capabilities;
 mod cond;
 mod consteval;
 mod dialog;
@@ -52,7 +52,7 @@ mod matching;
 mod object;
 mod prim_table;
 mod raw;
-pub(crate) use raw::raw_air_frame_writes;
+pub use raw::raw_air_frame_writes;
 mod raw_consts;
 mod schema;
 mod scope;
@@ -64,26 +64,25 @@ mod trees;
 use self::air_text::*;
 use self::ast_facts::*;
 pub(crate) use self::ast_facts::{
-    node_moves_cursor_implicitly, pure_const_bool_lit, raw_defines_label, raw_moves_cursor,
-    stmts_mutate_or_borrow_ident,
+    node_moves_cursor_implicitly, pure_const_bool_lit, raw_moves_cursor,
 };
+pub use self::ast_facts::{raw_defines_label, stmts_mutate_or_borrow_ident};
+pub(crate) use self::builders::anim_step_cond;
 use self::builders::require_mut_ref;
-pub(crate) use self::builders::{
-    BuilderChain, anim_step_cond, extract_builder_chain, is_builder_noun,
-};
+pub use self::builders::{BuilderChain, extract_builder_chain, is_builder_noun};
 use self::env::*;
-pub(crate) use self::incremental::{IncrementalBuildErr, IncrementalOutcome, IncrementalV2Base};
+pub use self::incremental::{IncrementalBuildErr, IncrementalOutcome, IncrementalV2Base};
 use self::matching::*;
 use self::object::*;
 use self::prim_table::*;
-pub(crate) use self::prim_table::{PrimSelfEffect, prim_self_effect};
+pub use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
 use self::scope::air_label_prefix;
 use self::stmt::iter_combinator_misuse;
 /// The engine-word tables lowering names fields by, which the lint's typed-field tables are
 /// built from.
-pub(crate) use self::tree::{
+pub use self::tree::{
     DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
 };
 use self::tree::{
@@ -113,7 +112,7 @@ pub struct ExpandedV2Object {
     /// object-tree `me.attr[..]`) during lowering, after module/template resolution,
     /// constant-index evaluation, and block `const` substitution. Diagnostic-only metadata for
     /// `lint`; never read by lowering or compilation.
-    pub(crate) self_attr_indices: BTreeSet<i64>,
+    pub self_attr_indices: BTreeSet<i64>,
     /// The IDs of the plain `#[bhav] fn` trees that are not `pub` (no interaction or callback
     /// entry either): no other object may run them by name. Never read by lowering or
     /// compilation: a pack build checks by-name runs across its objects against them
@@ -121,18 +120,18 @@ pub struct ExpandedV2Object {
     pub(crate) private_trees: BTreeSet<u16>,
     /// The whole-condition `!(a op b)` tests of `if` / `while` whose flipped compare's
     /// opposite result no node reads, in every copy lowered: both successors overwrite the
-    /// last result first ([`TreeLowerer::stmts_ignore_last_result`]), as `(line, column of
+    /// last result first (`TreeLowerer::stmts_ignore_last_result`), as `(line, column of
     /// the '!', the comparison printed)`. Diagnostic-only metadata for `lint`'s
     /// `negated_comparison`; never read by lowering or compilation.
-    pub(crate) quiet_negations: BTreeSet<(usize, usize, String)>,
+    pub quiet_negations: BTreeSet<(usize, usize, String)>,
     /// Each tree's, hook's, guard's and `run` handler's capability contexts as lowering found
     /// them ([`capabilities`]), keyed by its declaration. Diagnostic-only metadata for the
     /// lifter's `explicit_contexts` rewrite; never read by lowering or compilation.
-    pub(crate) context_needs: Vec<capabilities::ContextNeed>,
+    pub context_needs: Vec<capabilities::ContextNeed>,
     /// The other whole-condition `!(a op b)` tests lowered: another object of the file may
     /// lower the same source test (a shared helper) where it is not quiet, which `lint`
     /// subtracts. Diagnostic-only, like [`Self::quiet_negations`].
-    pub(crate) loud_negations: BTreeSet<(usize, usize, String)>,
+    pub loud_negations: BTreeSet<(usize, usize, String)>,
 }
 
 /// One extra catalog variant of an object: the primary OBJD with these words replaced.
@@ -168,11 +167,11 @@ fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<Expan
                 continue;
             }
             validate_helper_self_usage(fn_decl, false)?;
-            crate::v2::lint::check_stmts_definite_init(&fn_decl.body, &enums, &|f| {
+            crate::v2::analysis::check_stmts_definite_init(&fn_decl.body, &enums, &|f| {
                 scope
                     .functions
                     .get(f)
-                    .is_some_and(|(m, d)| !crate::v2::lint::is_std_rel_try(m, d, f, false))
+                    .is_some_and(|(m, d)| !crate::v2::analysis::is_std_rel_try(m, d, f, false))
             })?;
         }
         for (_, tpl) in scope.templates.values() {

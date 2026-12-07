@@ -1,0 +1,1124 @@
+//! Verified lint fixes, lint spellings, flag methods, raw builtin polish and the main polish pass.
+
+use super::*;
+
+impl Model {
+    /// Unified verified `LintFix` application engine backed by `IncrementalV2Base`
+    /// (`self.same_bytes`): finds machine-applicable structured fixes via `find`, selects a
+    /// non-overlapping pass batch, bisects with [`keep_joint`] under `build_budget`, and
+    /// applies verified edits via [`sims_antics_lint::apply_fix_plan_raw`] up to `max_passes`.
+    fn apply_verified_lint_fixes(
+        &self,
+        mut text: String,
+        recompiled: &RecompiledFile,
+        find: impl Fn(&str) -> Vec<sims_antics_lint::LintDiagnostic>,
+        max_passes: usize,
+        build_budget: usize,
+    ) -> String {
+        for _ in 0..max_passes {
+            let diags: Vec<sims_antics_lint::LintDiagnostic> = find(&text)
+                .into_iter()
+                .filter(|d| {
+                    d.fix.as_ref().is_some_and(|f| {
+                        f.applicability == sims_antics_lint::Applicability::MachineApplicable
+                    })
+                })
+                .collect();
+            if diags.is_empty() {
+                break;
+            }
+            let fix_refs: Vec<&sims_antics_lint::LintFix> =
+                diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+            let pass_fixes: Vec<sims_antics_lint::LintFix> =
+                sims_antics_lint::select_non_overlapping_fixes(&fix_refs)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            if pass_fixes.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let same = |batch: &[sims_antics_lint::LintFix]| {
+                let refs: Vec<&sims_antics_lint::LintFix> = batch.iter().collect();
+                sims_antics_lint::apply_fix_plan_raw(&base, &refs)
+                    .ok()
+                    .is_some_and(|p| self.same_bytes(&p.source, &recompiled.iff_bytes))
+            };
+            let kept = keep_joint(&pass_fixes, &same, build_budget);
+            if kept.is_empty() {
+                break;
+            }
+            let refs: Vec<&sims_antics_lint::LintFix> = kept.iter().collect();
+            let Ok(applied) = sims_antics_lint::apply_fix_plan_raw(&text, &refs) else {
+                break;
+            };
+            if applied.source == text {
+                break;
+            }
+            text = applied.source;
+        }
+        text
+    }
+
+    /// The final `text` with each statement draw `random(&mut place, n);` written
+    /// `place = random(n);` (`prefer_random_value`), then each `let x: i16;` (or run of
+    /// `let`s declared together) just before assignments that include a draw folded into
+    /// `let x: i16 = random(n);` (`separate_let_init`), kept where the object
+    /// builds `recompiled`'s bytes. It runs last, after every pass that reads the statement
+    /// form (the `std::rng` idioms and the temp passes).
+    pub(super) fn random_values(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use sims_antics_lint::{PREFER_RANDOM_VALUE, SEPARATE_LET_INIT};
+        if !text.contains("random(&mut ") {
+            return text;
+        }
+        let text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_random_values(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == PREFER_RANDOM_VALUE)
+                    .collect()
+            },
+            1,
+            POLISH_RANDOM_BUILDS,
+        );
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                let lines: Vec<&str> = t.lines().collect();
+                sims_antics_lint::lint_v2_no_byte_trials(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        // The run of `let`s the finding starts (one, or several declared
+                        // together), then as many assignments: one of them is a draw.
+                        let start = d.line.saturating_sub(1);
+                        let decls = lines
+                            .iter()
+                            .skip(start)
+                            .take_while(|l| {
+                                let l = l.trim_start();
+                                (l.starts_with("let ") || l.starts_with("#[slot("))
+                                    && l.ends_with(';')
+                                    && !l.contains(" = ")
+                            })
+                            .count();
+                        d.rule == SEPARATE_LET_INIT
+                            && lines
+                                .iter()
+                                .skip(start + decls)
+                                .take(decls)
+                                .any(|l| l.contains(" = random("))
+                    })
+                    .collect()
+            },
+            1,
+            POLISH_RANDOM_BUILDS,
+        )
+    }
+
+    /// The final `text` with each counter that only counts hand-written bottom-tested loops
+    /// `i = K; loop { ..; if !inc_lt(&mut i, N) { break; } }` (or their `dec_gt` form) counting
+    /// range loops `for i in K..N { .. }` instead (`manual_range_loop`), kept where the object
+    /// builds `recompiled`'s bytes. It runs after every pass that reads the hand-written loop's
+    /// counter assignment and step, in two passes: a `temp[N]` loop followed by others on the
+    /// same temp becomes a range loop only once theirs no longer read the temp by name.
+    ///
+    /// A counter's `let` goes with its loops, which may leave the `let` declared next to it
+    /// right before its first assignment: those are then folded (`separate_let_init`), also
+    /// kept where the bytes stay the same. `had_loops` says whether a pass before this one
+    /// (the behavioral [`Model::range_loops_behavioral`]) already wrote range loops.
+    pub(super) fn range_loops(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        had_loops: bool,
+    ) -> String {
+        use sims_antics_lint::{MANUAL_RANGE_LOOP, SEPARATE_LET_INIT};
+        let before = text.len();
+        let text = if text.contains("inc_lt(&mut ") || text.contains("dec_gt(&mut ") {
+            self.apply_verified_lint_fixes(
+                text,
+                recompiled,
+                |t| {
+                    sims_antics_lint::lint_v2_range_loops(t, "decompiled.antics")
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|d| d.rule == MANUAL_RANGE_LOOP)
+                        .collect()
+                },
+                2,
+                POLISH_RANGE_LOOP_BUILDS,
+            )
+        } else {
+            text
+        };
+        if !had_loops && text.len() == before {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_no_byte_trials(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == SEPARATE_LET_INIT)
+                    .collect()
+            },
+            1,
+            POLISH_RANGE_LOOP_BUILDS,
+        )
+    }
+
+    /// The final `text` with each `let` saying `mut` exactly when its binding is written after
+    /// it may hold a value (`missing_mut`, `needless_mut`). The compiler gives a `let` the same
+    /// frame word either way, so every fix builds `recompiled`'s bytes, which the build here
+    /// confirms. It runs after every pass that moves statements or writes a `let`.
+    pub(super) fn mut_bindings(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use sims_antics_lint::{MISSING_MUT, NEEDLESS_MUT};
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| matches!(d.rule, MISSING_MUT | NEEDLESS_MUT))
+                    .collect()
+            },
+            2,
+            POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
+    /// The final `text` with each tree's top-level `#[param(N)] let` bindings declared as its
+    /// positional parameters, and its argument-less calls written `f(temps)`
+    /// (`prefer_positional_param`), kept where the object builds `recompiled`'s bytes. It runs
+    /// after [`Self::mut_bindings`], which settles each binding's `mut`.
+    pub(super) fn positional_params(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("#[param(") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_positional_params(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::PREFER_POSITIONAL_PARAM)
+                    .collect()
+            },
+            2,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// The final `text` with each tree and lifecycle hook declaring the capability contexts it
+    /// reaches (`me: &mut Actor`, `sim: &Sim`, `lot: &Lot`, `world: &World`, ..) in place of
+    /// `context = inherit`, `sim: Sim` and the ambient access, and each call of a tree passing
+    /// the caller's (`explicit_contexts`), kept where the object builds `recompiled`'s bytes.
+    /// It runs last, after [`Self::positional_params`] (whose calls it then extends).
+    pub(super) fn explicit_contexts(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_explicit_contexts(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::EXPLICIT_CONTEXTS)
+                    .collect()
+            },
+            1,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// In behavioral mode, writes the cursor's reads with cursor handles (`cursor_handle`:
+    /// `let obj: Object = E;` for `stack_obj = E;`, a handle of the cursor after a move that
+    /// names nothing, a tree's `#[stack_obj] obj: Object` parameter), kept where the object
+    /// still builds `recompiled`'s bytes. Strict mode keeps the cursor spelling.
+    pub(super) fn cursor_handles(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !self.behavioral || !text.contains("stack_obj") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_cursor_handles(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::CURSOR_HANDLE)
+                    .collect()
+            },
+            // A `stack_obj` a tree's new `#[stack_obj]` parameter has its callers pass is
+            // named in the next pass, once the stretch it is in has its handle.
+            3,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// Wraps raw register accesses in `unsafe { }` blocks or expressions where the object
+    /// still builds `recompiled`'s bytes (both modes). Earlier passes see the unwrapped source.
+    pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_quarantine(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::QUARANTINE_RAW_REGISTERS)
+                    .collect()
+            },
+            1,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// The final `text` with each animation's step loop whose events go to a local of its own
+    /// (`let v: i16; .. while !Anim::..step(&mut v) { .. }`) written as the loop over its
+    /// events `for event in Anim::.. { .. }` (`manual_anim_loop`), kept where the object builds
+    /// `recompiled`'s bytes. It runs after the passes that move a `let` (the loop's local is
+    /// declared where the loop is), and before [`Self::mut_bindings`].
+    pub(super) fn anim_loops(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let loops = text.matches("while !Anim::").count();
+        if loops == 0 {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_anim_loops(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::MANUAL_ANIM_LOOP)
+                    .collect()
+            },
+            loops.min(4),
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// The final `text` with each search loop over objects that returns as soon as one passes
+    /// (`for p in ITER { if test { return true; } } false`, or the `SetToNext` cursor loop it
+    /// lowers to) written as the tree's result
+    /// `ITER.any(|p| test)` (`manual_any`), kept where the object builds `recompiled`'s bytes.
+    pub(super) fn iter_anys(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let loops = text.matches("for ").count() + text.matches("while SetToNext::").count();
+        if loops == 0 || !(text.contains("return true;") || text.contains("return false;")) {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_iter_anys(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::MANUAL_ANY)
+                    .collect()
+            },
+            loops.min(4),
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// The final `text` with each private always-`true` tree that the file only calls as a
+    /// statement written as a void `fn`, its `let _ =` calls as plain calls
+    /// (`prefer_void_fn`), kept where the object builds `recompiled`'s bytes.
+    pub(super) fn void_fns(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("-> bool") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_void_fns(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::PREFER_VOID_FN)
+                    .collect()
+            },
+            2,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// The final `text` with each `else { if .. }` that a pass after [`Model::polish`] left
+    /// (or that its all-or-nothing try refused with another) written `else if ..`
+    /// (`collapsible_else_if`), kept where the object builds `recompiled`'s bytes.
+    pub(super) fn final_else_ifs(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::COLLAPSIBLE_ELSE_IF)
+                    .collect()
+            },
+            2,
+            POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
+    /// `text` with each `while` the structurer wrote that never goes round again written as
+    /// the `if` it is (`never_loop`), kept where the object builds `recompiled`'s bytes. It
+    /// runs first: a guard's `!b` joins the `if`'s test, for the spellings and the
+    /// negated-test flips after it.
+    ///
+    /// A loop nested in one rewritten is found by the next round, and a round that rewrites
+    /// nothing is the last: there are at most as many rounds as loops.
+    pub(super) fn never_loops(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let loops = text.matches("while ").count() + text.matches("loop {").count();
+        if loops == 0 {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_never_loops(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::NEVER_LOOP)
+                    .collect()
+            },
+            loops,
+            POLISH_ELSE_IF_BUILDS,
+        )
+    }
+
+    /// The final `text` with the gated findings the lift's own spellers leave to the passes
+    /// after them written as the lint asks, kept where the object builds `recompiled`'s bytes:
+    /// - `collapsible_guard_chain` and `prefer_if_let`, whose shapes a pass after
+    ///   [`Model::polish`] may make (a range loop, a flipped negation), as the lint proves them
+    ///   ([`sims_antics_lint::lint_v2_late_gated`]);
+    /// - `separate_let_init`, whose fix the lint calls maybe-incorrect where it cannot tell the
+    ///   value builds the same either way: the build here tells;
+    /// - `collapsible_if_chain`, whose fix writes a chain as its `match`
+    ///   ([`Self::match_chains`]), then `never_loop` for a loop such a `match` now ends.
+    ///
+    /// It runs after every pass that changes statements, so the lint finds none of them left
+    /// that a build here proved within its budget.
+    pub(super) fn final_gated_fixes(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use sims_antics_lint::{
+            Applicability, COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, SEPARATE_LET_INIT,
+        };
+        let mut text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_late_gated(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        [COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, SEPARATE_LET_INIT]
+                            .contains(&d.rule)
+                    })
+                    .map(|mut d| {
+                        // The build below decides what the lint could not.
+                        if d.rule == SEPARATE_LET_INIT
+                            && let Some(fix) = d.fix.as_mut()
+                        {
+                            fix.applicability = Applicability::MachineApplicable;
+                        }
+                        d
+                    })
+                    .collect()
+            },
+            2,
+            POLISH_FINAL_GATED_BUILDS,
+        );
+        // The chains' `match` is written at a chain's indent, each body one deeper: the
+        // canonical layout, which the passes before it (an `else { if .. }` written
+        // `else if`) do not keep; the lift's output gets it anyway.
+        if let Ok(formatted) = format_v2_source(&text) {
+            text = formatted;
+        }
+        let chained = self.match_chains(text.clone(), recompiled, POLISH_FINAL_GATED_BUILDS);
+        let chained = if chained == text {
+            chained
+        } else {
+            // A loop whose body a `match` now ends may never go round again (`never_loop`
+            // reads a final `match` whose arms all leave it).
+            self.never_loops(chained, recompiled)
+        };
+        self.common_tails(chained, recompiled)
+    }
+
+    /// `text` with each tail chain (an `if` chain ending in `else`, a `match` with a `_` arm)
+    /// whose every branch ends in the same `return X;` written with that statement once after
+    /// it, as lint `hoist_common_tail` asks (its byte-checked fix), kept where the object
+    /// builds `recompiled`'s bytes: outermost first, a chain in a branch on the next round.
+    /// The same rounds join what a hoist leaves: an `if` holding only an `if`
+    /// (`collapsible_if`) or an `else` holding only one (`collapsible_else_if`).
+    pub(super) fn common_tails(&self, text: String, recompiled: &RecompiledFile) -> String {
+        // A chain nested in a branch is hoisted the round after its parent, and the `if` a
+        // hoist leaves joined the round after that: at most a round per chain and per join,
+        // and a round that keeps nothing is the last.
+        let rounds = 2 * (text.matches("} else {").count() + text.matches("_ => ").count()) + 1;
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_common_tails(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        [
+                            sims_antics_lint::HOIST_COMMON_TAIL,
+                            sims_antics_lint::COLLAPSIBLE_IF,
+                            sims_antics_lint::COLLAPSIBLE_ELSE_IF,
+                        ]
+                        .contains(&d.rule)
+                    })
+                    .collect()
+            },
+            rounds,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// `text` with each `if x == a { } else if x == b { } else if x == c { }` chain on one
+    /// place written as the `match` lint `collapsible_if_chain` asks for (its byte-checked
+    /// fix), kept where the object builds `recompiled`'s bytes: outermost first, the chains
+    /// in an arm (or in a chain whose `match` builds otherwise) on the next round.
+    pub(super) fn match_chains(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        build_budget: usize,
+    ) -> String {
+        if !text.contains("} else if ") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_match_chains(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::COLLAPSIBLE_IF_CHAIN)
+                    .collect()
+            },
+            MATCH_SPELLING_PASSES,
+            build_budget,
+        )
+    }
+
+    /// The final `text` with each BCON entry no tree of the file reads, among those the lift
+    /// named itself (`eN` for entry `N`, which has no usable TRCN or STR# label:
+    /// [`bcon_entries`]), named `_eN`: the slot is
+    /// kept, and the name says nothing reads it by name. This is the rename `unused_decl`'s help
+    /// asks for, so the lint reports none of them. It finds only what that rule finds, so an
+    /// object whose semi-global library may read its private tables by number keeps its names.
+    /// Names do not reach the built bytes, which a trial build confirms.
+    pub(super) fn unread_bcon_entries(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use sims_antics_lint::{Applicability, LintFix, TextEdit, UNUSED_DECL};
+        let line_starts = |t: &str| -> Vec<usize> {
+            std::iter::once(0)
+                .chain(t.match_indices('\n').map(|(i, _)| i + 1))
+                .collect()
+        };
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                let starts = line_starts(t);
+                sims_antics_lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == UNUSED_DECL)
+                    .filter_map(|mut d| {
+                        let name = d
+                            .message
+                            .strip_prefix("BCON entry `")?
+                            .split('`')
+                            .next()?
+                            .to_owned();
+                        let table: u16 = d
+                            .message
+                            .split("of table ")
+                            .nth(1)?
+                            .split(' ')
+                            .next()?
+                            .parse()
+                            .ok()?;
+                        // Only a name the lift gave: entry `i` of the table named `E{i}` (a
+                        // label that reads `E7` sits at another index, or is refused).
+                        let index: usize = name.strip_prefix('E')?.parse().ok()?;
+                        let fallback = self.bcons.iter().any(|b| {
+                            b.id == table && b.entries.get(index).is_some_and(|(n, _)| *n == name)
+                        });
+                        if !fallback || name != format!("E{index}") {
+                            return None;
+                        }
+                        let at = starts.get(d.line.checked_sub(1)?)? + d.column.checked_sub(1)?;
+                        if !t.get(at..)?.starts_with(&name) {
+                            return None;
+                        }
+                        d.fix = Some(LintFix {
+                            edits: vec![TextEdit {
+                                start: at,
+                                end: at,
+                                replacement: "_".to_owned(),
+                            }],
+                            imports: Vec::new(),
+                            applicability: Applicability::MachineApplicable,
+                        });
+                        Some(d)
+                    })
+                    .collect()
+            },
+            1,
+            2,
+        )
+    }
+
+    /// The final `text` with lint wave 3's spellings written: typed `std` constants
+    /// (`untyped_engine_constant`), method forms (`prefer_method_syntax`) and `?`
+    /// (`prefer_question_mark`), applied through the unified structured
+    /// [`sims_antics_lint::LintFix`] engine and verified against `recompiled`'s exact bytes.
+    pub(super) fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use sims_antics_lint::{LIFT_SPELLING_RULES, PREFER_STD_REL};
+        let text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_spellings(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| LIFT_SPELLING_RULES.contains(&d.rule))
+                    .collect()
+            },
+            LINT_SPELLING_PASSES,
+            LINT_SPELLING_BUILDS,
+        );
+        // `prefer_std_rel` is a secondary proposal (its trials come after every other rule's),
+        // so a file with many spellings may run out of passes before its turn: it gets passes
+        // of its own once the others are written.
+        if !text.contains(".try_get(") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_spellings(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == PREFER_STD_REL)
+                    .collect()
+            },
+            LINT_SPELLING_PASSES,
+            LINT_SPELLING_BUILDS,
+        )
+    }
+
+    /// The final `text` in plainer Rust, where the object still builds to the bytes of
+    /// `recompiled` (so every check stands):
+    /// - a tree whose short name (its label in `snake_case`) is its own is called by it,
+    ///   without the `_{id}` suffix (see [`Self::tree_renames`]);
+    /// - `else { if f() {} }` is `else { let _ = f(); }`;
+    /// - a named motive or skill cell is a field (`sim.motive.hunger`, `sim.skill.cooking`),
+    ///   and a typed flag operation a method (`.set(..)`, `.clear(..)`, `.contains(..)`); see
+    ///   [`cell_spellings`];
+    /// - a `raw { }` block of builtins only is those builtins ([`raw_builtin_spellings`]);
+    /// - in behavioral mode, a local without `#[slot(N)]` and an argument by name, per
+    ///   function (see [`Self::keep_frame_groups`]);
+    /// - `else { if .. }` holding the chain alone is `else if ..`;
+    /// - `use` lines importing from one module are one braced line.
+    ///
+    /// Each kind is tried together, then in halves (the frame changes per tree first); the
+    /// last two never change the bytes, but are checked the same way. Also returns, per tree,
+    /// the raw statements the text no longer writes raw.
+    /// `text` with its typed flag operations written as methods (`.set(..)`, `.clear(..)`,
+    /// `.contains(..)`) where the object still builds `recompiled`'s bytes; one group per
+    /// place: a place v2 types as `i16` (not `bitflags`, such as an `i16` local) refuses every
+    /// method. `world.expansions` and `wall_placement` are lenient engine `bitflags` words,
+    /// which take methods. A step of [`Self::polish`], and run again on a text the last lint
+    /// pass changed (a constant it names may be the flag a method needs).
+    pub(super) fn flag_methods(&self, text: String, recompiled: &RecompiledFile) -> String {
+        let tables: BTreeSet<&str> = self.bcons.iter().map(|b| b.label.as_str()).collect();
+        let mut places: BTreeMap<String, Vec<Rewrite>> = BTreeMap::new();
+        for (place, r) in cell_spellings(&text, &tables) {
+            if let Some(place) = place {
+                places.entry(place).or_default().push(r);
+            }
+        }
+        if places.is_empty() {
+            return text;
+        }
+        let groups: Vec<Vec<Rewrite>> = places.into_values().collect();
+        let ok =
+            |g: &[Vec<Rewrite>]| self.same_bytes(&apply_groups(&text, g), &recompiled.iff_bytes);
+        let kept = keep_joint(&groups, &ok, POLISH_CELL_BUILDS);
+        apply_groups(&text, &kept)
+    }
+
+    /// Replaces `raw { }` blocks of builtins only with those builtins (pairing refused blocks
+    /// with `keep_layout` when that keeps `recompiled`'s bytes) and returns `(text, raw_spelled)`.
+    pub(super) fn polish_raw_builtins(
+        &self,
+        text: &str,
+        recompiled: &RecompiledFile,
+    ) -> (String, BTreeMap<u16, usize>) {
+        let mut raw_spelled: BTreeMap<u16, usize> = BTreeMap::new();
+        let mut text = self.raw_builtin_blocks(text, recompiled, &mut raw_spelled);
+        for _ in 0..POLISH_RAW_LOCAL_PASSES {
+            let blocks = raw_blocks_naming_local(&text);
+            if blocks == 0 {
+                break;
+            }
+            let before = text.clone();
+            text = self.raw_local_blocks(text, recompiled, &mut raw_spelled);
+            // A lint run tries at least `LAYOUT_BUDGET` blocks alone, so with no more blocks
+            // than that it tried every one, and a further run would try those it refused.
+            if text == before
+                || blocks <= sims_antics_lint::LAYOUT_BUDGET
+                || sims_antics::v2::trial_exhausted()
+            {
+                break;
+            }
+        }
+        (text, raw_spelled)
+    }
+
+    /// The blocks [`raw_builtin_spellings`] spells, as [`Self::polish_raw_builtins`] writes
+    /// them; adds the raw statements each tree loses to `raw_spelled`.
+    fn raw_builtin_blocks(
+        &self,
+        text: &str,
+        recompiled: &RecompiledFile,
+        raw_spelled: &mut BTreeMap<u16, usize>,
+    ) -> String {
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
+        let raws = raw_builtin_spellings(text, &self.guid_consts);
+        if raws.is_empty() {
+            return text.to_owned();
+        }
+        let rewrites =
+            |r: &[(Rewrite, usize)]| -> Vec<Rewrite> { r.iter().map(|(w, _)| w.clone()).collect() };
+        let ok = |r: &[(Rewrite, usize)]| same(&apply_rewrites(text, &rewrites(r)));
+        let mut kept = keep_joint(&raws, &ok, POLISH_RAW_BUILDS);
+        // A block refused alone may be the last that keeps its tree's layout (a raw block
+        // keeps the backend pass off the tree): it goes with `keep_layout` added to the
+        // tree's `#[bhav(..)]`, which keeps the layout as the block did.
+        let pinned: Vec<Vec<(Rewrite, usize)>> = raws
+            .iter()
+            .filter(|(w, _)| !kept.iter().any(|(k, _)| k.range == w.range))
+            .filter_map(|(w, n)| {
+                let pin = keep_layout_pin(text, w.range.start)?;
+                Some(vec![(w.clone(), *n), (pin, 0)])
+            })
+            .collect();
+        if !pinned.is_empty() {
+            let with = |g: &[Vec<(Rewrite, usize)>]| {
+                let mut all = kept.clone();
+                all.extend(g.iter().flatten().cloned());
+                ok(&unique_rewrites(all))
+            };
+            let more = keep_joint(&pinned, &with, POLISH_LAYOUT_BUILDS);
+            kept = unique_rewrites(kept.into_iter().chain(more.into_iter().flatten()).collect());
+        }
+        for (w, n) in &kept {
+            if let Some(id) = tree_id_before(text, w.range.start) {
+                *raw_spelled.entry(id).or_default() += n;
+            }
+        }
+        apply_rewrites(text, &rewrites(&kept))
+    }
+
+    /// The raw blocks naming a frame word `local[N]` that [`raw_builtin_spellings`] does not
+    /// spell (a store to `stack_obj.attr[N]` or from `sim.attr[N]`, which the locals pass
+    /// left raw in a tree it blamed as a whole), as lint `manual_raw_has_builtin` spells them
+    /// ([`sims_antics_lint::lint_v2_raw_local_blocks`]), where the file builds `recompiled`'s
+    /// bytes. Adds the raw statements each tree loses to `raw_spelled`.
+    fn raw_local_blocks(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+        raw_spelled: &mut BTreeMap<u16, usize>,
+    ) -> String {
+        use sims_antics_lint::{Applicability, LintFix, MANUAL_RAW_HAS_BUILTIN};
+        let found = sims_antics_lint::lint_v2_raw_local_blocks(&text, "decompiled.antics")
+            .unwrap_or_default();
+        let fixes: Vec<&LintFix> = found
+            .iter()
+            .filter(|d| d.rule == MANUAL_RAW_HAS_BUILTIN)
+            .filter_map(|d| d.fix.as_ref())
+            .filter(|f| f.applicability == Applicability::MachineApplicable)
+            .collect();
+        let fixes: Vec<LintFix> = sims_antics_lint::select_non_overlapping_fixes(&fixes)
+            .into_iter()
+            .cloned()
+            .collect();
+        if fixes.is_empty() {
+            return text;
+        }
+        let apply = |batch: &[LintFix]| {
+            let refs: Vec<&LintFix> = batch.iter().collect();
+            sims_antics_lint::apply_fix_plan_raw(&text, &refs)
+                .ok()
+                .map(|p| p.source)
+        };
+        let ok = |batch: &[LintFix]| {
+            apply(batch).is_some_and(|t| self.same_bytes(&t, &recompiled.iff_bytes))
+        };
+        let kept = keep_joint(&fixes, &ok, POLISH_RAW_BUILDS);
+        let Some(spelled) = apply(&kept) else {
+            return text;
+        };
+        // One native statement (ending in `;`) per raw statement; a `keep_layout` pin has none.
+        for edit in kept.iter().flat_map(|f| &f.edits) {
+            if let Some(id) = tree_id_before(&text, edit.start) {
+                *raw_spelled.entry(id).or_default() += edit.replacement.matches(';').count();
+            }
+        }
+        spelled
+    }
+
+    /// `text` with the engine cells lint `untyped_engine_field` names by their names, where
+    /// the file builds `recompiled`'s bytes.
+    fn engine_field_names(&self, text: String, recompiled: &RecompiledFile) -> String {
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_engine_fields(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::UNTYPED_ENGINE_FIELD)
+                    .collect()
+            },
+            1,
+            POLISH_CELL_BUILDS,
+        )
+    }
+
+    pub(super) fn polish(
+        &self,
+        text: String,
+        recompiled: &RecompiledFile,
+    ) -> (String, BTreeMap<u16, usize>) {
+        self.refresh_incremental_base(&text, &recompiled.iff_bytes);
+        let same = |t: &str| self.same_bytes(t, &recompiled.iff_bytes);
+        let mut text = text;
+        // Engine cells lint `untyped_engine_field` names only once lint wave 3 typed what they
+        // are used with (a flag test against an `ObjectFlags` constant), where the name keeps
+        // the bytes.
+        text = self.engine_field_names(text, recompiled);
+        let renames = self.tree_renames(&text);
+        if !renames.is_empty() {
+            let base = text.clone();
+            let ok = |r: &[(String, String)]| same(&apply_renames(&base, r));
+            let kept = keep_joint(&renames, &ok, POLISH_NAME_BUILDS);
+            if !kept.is_empty() {
+                text = apply_renames(&text, &kept);
+                // A label the new name spells is the one the compiler gives it.
+                for t in &self.trees {
+                    if kept
+                        .iter()
+                        .any(|(old, new)| *old == t.ident && *new == t.label)
+                    {
+                        let attr = format!("#[bhav(id = {}, label = \"{}\", ", t.id, t.label);
+                        let plain = format!("#[bhav(id = {}, ", t.id);
+                        let dropped = text.replacen(&attr, &plain, 1);
+                        if dropped != text && same(&dropped) {
+                            text = dropped;
+                        }
+                    }
+                }
+            }
+        }
+        // Before `else if`: `else { let _ = f(); }` is the plainer form of `else if f() {}`.
+        let discards = empty_if_calls(&text);
+        if !discards.is_empty() {
+            let base = text.clone();
+            let ok = |d: &[Rewrite]| same(&apply_rewrites(&base, d));
+            let kept = keep_joint(&discards, &ok, POLISH_DISCARD_BUILDS);
+            text = apply_rewrites(&text, &kept);
+        }
+        // `if f() { A } else { A }` as `let _ = f(); A` where it builds the same (both of the
+        // call's exits reach one copy of `A`), outermost first, then the twins inside.
+        let mut twins_refused = BTreeSet::new();
+        for _ in 0..MATCH_SPELLING_PASSES {
+            let twins = if_twin_calls(&text, &twins_refused);
+            if twins.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |d: &[Rewrite]| same(&apply_rewrites(&base, d));
+            let kept = keep_joint(&twins, &ok, POLISH_TWIN_BUILDS);
+            for t in &twins {
+                if !kept.iter().any(|k| k.range == t.range) {
+                    twins_refused.insert(text[t.range.clone()].to_owned());
+                }
+            }
+            text = apply_rewrites(&text, &kept);
+        }
+        // `loop { if c { break; } .. }` as `while !c { .. }`: one test node either way. The
+        // replaced ranges never overlap, a nested loop's included.
+        let heads = loop_head_whiles(&text);
+        if !heads.is_empty() {
+            let base = text.clone();
+            let ok = |d: &[Rewrite]| same(&apply_rewrites(&base, d));
+            let kept = keep_joint(&heads, &ok, POLISH_WHILE_BUILDS);
+            text = apply_rewrites(&text, &kept);
+        }
+        // Motive and skill cells by name: tried together, then in halves (reading the same
+        // cell by name in one place and by number in another may lower otherwise).
+        let tables: BTreeSet<&str> = self.bcons.iter().map(|b| b.label.as_str()).collect();
+        let cells: Vec<Rewrite> = cell_spellings(&text, &tables)
+            .into_iter()
+            .filter_map(|(place, r)| place.is_none().then_some(r))
+            .collect();
+        if !cells.is_empty() {
+            let base = text.clone();
+            let ok = |c: &[Rewrite]| same(&apply_rewrites(&base, c));
+            let kept = keep_joint(&cells, &ok, POLISH_CELL_BUILDS);
+            text = apply_rewrites(&text, &kept);
+        }
+        text = self.flag_methods(text, recompiled);
+        // `raw { }` blocks of builtins only, as the builtins.
+        let (next_text, raw_spelled) = self.polish_raw_builtins(&text, recompiled);
+        // A block written as its statements may hold an engine cell by number
+        // (`stack_obj.data[29]`), which takes its name as the others did.
+        text = if raw_spelled.is_empty() {
+            next_text
+        } else {
+            self.engine_field_names(next_text, recompiled)
+        };
+        // The GUID constants kept for a spelling the step refused.
+        text = clear_unused_guid_consts(&text, &self.guid_consts, &[]);
+        // `if let Some(v) = globals::f()` and `let Some(v) = globals::f() else { .. };`, one
+        // statement at a time.
+        let if_lets = if_let_spellings(&text);
+        if !if_lets.is_empty() {
+            let base = text.clone();
+            let ok = |g: &[Vec<Rewrite>]| same(&apply_groups(&base, g));
+            // A binding takes a frame word, which a tree whose header fixes its locals may
+            // not have: one build of every statement at once, with the counts left out,
+            // names each such tree (parts of them when one statement keeps that from
+            // building). Its statements are tried after the others, so a file
+            // with many refusals still reaches the ones that build. They get the builds the
+            // others left (all of them when every statement is in such a tree, which is the
+            // single search over every statement), and at least `POLISH_IF_LET_SHORT_BUILDS`.
+            let short = self.short_of_locals(&base, &if_lets, POLISH_IF_LET_CENSUS_BUILDS);
+            let (later, first): (Vec<_>, Vec<_>) = if_lets.into_iter().partition(|g| {
+                g.first()
+                    .and_then(|r| tree_id_at(&base, r.range.start))
+                    .is_some_and(|id| short.contains(&id))
+            });
+            let mut budget = POLISH_IF_LET_BUILDS;
+            let kept = keep_joint_onto(Vec::new(), &first, &ok, &mut budget);
+            let mut budget = budget.max(POLISH_IF_LET_SHORT_BUILDS);
+            let kept = keep_joint_onto(kept, &later, &ok, &mut budget);
+            text = apply_groups(&text, &kept);
+        }
+        // Behavioral mode: locals without `#[slot]`, then arguments by name. Every function's
+        // change is tried at once; a function's is kept when its own tree builds the same
+        // bytes and the lint reports nothing new on its lines (an unpinned local is linted,
+        // a pinned one never is). The file must then build the same bytes and lint nothing
+        // new; else the kept ones are tried together, then in halves. A text linted once is
+        // not linted again (the second pass starts from the first one's last text).
+        if self.behavioral {
+            let lints = std::cell::RefCell::new(Vec::new());
+            let passes: [fn(&str) -> Vec<FrameGroup>; 2] = [unpinned_locals, named_params];
+            for pass in passes {
+                let groups = pass(&text);
+                if groups.is_empty() {
+                    continue;
+                }
+                let kept = self.keep_frame_groups(&text, groups, recompiled, &lints);
+                let rewrites: Vec<Rewrite> = kept.into_iter().flat_map(|g| g.rewrites).collect();
+                text = apply_rewrites(&text, &rewrites);
+            }
+        }
+        text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::COLLAPSIBLE_ELSE_IF)
+                    .collect()
+            },
+            1,
+            1,
+        );
+        // Consecutive sibling `if c1 { X } if c2 { X }` diverging guards -> `if c1 || c2 { X }`.
+        // Return guards run before loop jumps so an ineligible `break`/`continue` chain cannot
+        // exhaust `keep_joint`'s build budget and drop return guard collapses in the same file.
+        for returns_only in [true, false] {
+            let guards = guard_chain_spellings(&text, returns_only);
+            if !guards.is_empty() {
+                let base = text.clone();
+                let ok = |g: &[Rewrite]| same(&apply_rewrites(&base, g));
+                let kept = keep_joint(&guards, &ok, POLISH_RAW_BUILDS);
+                text = apply_rewrites(&text, &kept);
+            }
+        }
+        // Nested single-statement `if a { if b { X } }` (no `else`) -> `if a && b { X }`.
+        let mut nested_refused = BTreeSet::new();
+        for _ in 0..MATCH_SPELLING_PASSES {
+            let nested = nested_if_spellings(&text, &nested_refused);
+            if nested.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |n: &[Rewrite]| same(&apply_rewrites(&base, n));
+            let kept = keep_joint(&nested, &ok, POLISH_RAW_BUILDS);
+            for n in &nested {
+                if !kept.iter().any(|k| k.range == n.range) {
+                    nested_refused.insert(text[n.range.clone()].to_owned());
+                }
+            }
+            text = apply_rewrites(&text, &kept);
+        }
+        // `if` chains on one operand as `match`, outermost first, then the ones inside (also
+        // inside a chain whose `match` builds otherwise).
+        text = self.match_chains(text, recompiled, POLISH_RAW_BUILDS);
+        // Structurally isomorphic `if`/`else if`/`else` and `match` arms differing only in one
+        // compile-time operand of their first statement -> that statement with an inline
+        // `if` / `match` operand + the shared body once, outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
+        // enclosing scope + per-scope occurrence + snippet) are recorded in `const_refused`,
+        // so budget-deferred candidates and combination failures can still compete on a later pass.
+        let mut const_refused = BTreeSet::new();
+        for _ in 0..INLINE_SELECTOR_PASSES {
+            let folds = inline_selector_spellings(&text, &const_refused);
+            if folds.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |f: &[InlineSelectorCandidate]| {
+                let rws: Vec<Rewrite> = f.iter().map(|c| c.rewrite.clone()).collect();
+                same(&apply_rewrites(&base, &rws))
+            };
+            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_INLINE_SELECTOR_BUILDS);
+            let mut added_refused = false;
+            for r in &rejected {
+                if const_refused.insert(r.key.clone()) {
+                    added_refused = true;
+                }
+            }
+            if kept.is_empty() && !added_refused {
+                break;
+            }
+            let kept_rewrites: Vec<Rewrite> = kept.into_iter().map(|c| c.rewrite).collect();
+            text = apply_rewrites(&text, &kept_rewrites);
+        }
+        // Phase 1 byte-identical zero-`temp` passes (active in both strict and behavioral modes):
+        // runs after `guard_chain_spellings`, `match_spellings`, and `inline_selector_spellings` so
+        // guard chains are already collapsed and unified inline operands / `match` arms fold too.
+        text = self.polish_zero_temp(text, recompiled);
+        let grouped = group_imports(&text);
+        if grouped != text && same(&grouped) {
+            text = grouped;
+        }
+        (text, raw_spelled)
+    }
+
+    /// The groups of `groups` that keep `text` building the bytes of `recompiled` and add no
+    /// lint diagnostic (see [`Self::polish`]).
+    fn keep_frame_groups(
+        &self,
+        text: &str,
+        groups: Vec<FrameGroup>,
+        recompiled: &RecompiledFile,
+        lints: &std::cell::RefCell<Vec<(String, Option<LintCounts>)>>,
+    ) -> Vec<FrameGroup> {
+        use sims_antics_lint::lint_v2_source;
+        let diagnostics = |t: &str| -> Option<LintCounts> {
+            if let Some((_, counts)) = lints.borrow().iter().find(|(linted, _)| linted == t) {
+                return counts.clone();
+            }
+            let counts = lint_v2_source(t, "decompiled.antics").ok().map(|found| {
+                let mut out = LintCounts::new();
+                for d in found {
+                    if sims_antics_lint::gates_lift_rewrites(d.rule) {
+                        *out.entry((d.rule, d.line, d.message)).or_insert(0) += 1;
+                    }
+                }
+                out
+            });
+            lints.borrow_mut().push((t.to_owned(), counts.clone()));
+            counts
+        };
+        let Some(before) = diagnostics(text) else {
+            return Vec::new();
+        };
+        // The lines of the diagnostics `t` has that `text` does not (the rewrites keep every
+        // line where it is); `None` when `t` does not lint.
+        let new_lines = |t: &str| -> Option<BTreeSet<usize>> {
+            Some(
+                diagnostics(t)?
+                    .into_iter()
+                    .filter(|(k, n)| before.get(k).is_none_or(|b| n > b))
+                    .map(|((_, line, _), _)| line)
+                    .collect(),
+            )
+        };
+        let apply = |g: &[FrameGroup]| {
+            let all: Vec<Rewrite> = g.iter().flat_map(|g| g.rewrites.iter().cloned()).collect();
+            apply_rewrites(text, &all)
+        };
+        let ok = |g: &[FrameGroup]| {
+            let t = apply(g);
+            self.same_bytes(&t, &recompiled.iff_bytes)
+                && new_lines(&t).is_some_and(|l| l.is_empty())
+        };
+        let all = apply(&groups);
+        let likely: Vec<FrameGroup> = match (self.compile(&all), new_lines(&all)) {
+            (Ok(built), Some(lines))
+                if built.iff_bytes == recompiled.iff_bytes && lines.is_empty() =>
+            {
+                return groups;
+            }
+            (Ok(built), Some(lines)) => groups
+                .iter()
+                .filter(|g| {
+                    let same_tree = match (recompiled.trees.get(&g.tree), built.trees.get(&g.tree))
+                    {
+                        (Some(a), Some(b)) => same_tree_bytes(a, b),
+                        _ => false,
+                    };
+                    same_tree && !lines.iter().any(|l| g.lines.contains(l))
+                })
+                .cloned()
+                .collect(),
+            _ => groups,
+        };
+        if likely.is_empty() {
+            return likely;
+        }
+        if ok(&likely) {
+            return likely;
+        }
+        keep_joint(&likely, &ok, POLISH_FRAME_BUILDS)
+    }
+}
+
+/// The `raw { }` blocks of `text` that name a frame word `local[N]`.
+pub(super) fn raw_blocks_naming_local(text: &str) -> usize {
+    use sims_antics::v2::lexer::{TokenKind, tokenize};
+    tokenize(text).map_or(0, |tokens| {
+        tokens
+            .iter()
+            .filter(|t| matches!(&t.kind, TokenKind::RawBlock(body) if body.contains("local[")))
+            .count()
+    })
+}

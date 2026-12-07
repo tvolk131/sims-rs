@@ -46,14 +46,14 @@ pub(crate) const BUILDER_NOUNS: &[&str] = &[
 ];
 
 #[must_use]
-pub(crate) fn is_builder_noun(name: &str) -> bool {
+pub fn is_builder_noun(name: &str) -> bool {
     BUILDER_NOUNS.contains(&name)
 }
 
 /// Unwrapped representation of a compile-time noun builder chain:
 /// `Noun::ctor::<T>(ctor_args).mod1(a1)...terminal(terminal_args)`.
 #[derive(Debug)]
-pub(crate) struct BuilderChain<'e> {
+pub struct BuilderChain<'e> {
     pub noun: &'e str,
     pub ctor: &'e str,
     pub ctor_span: Span,
@@ -67,10 +67,10 @@ pub(crate) struct BuilderChain<'e> {
     pub terminal_span: Span,
 }
 
-/// Unwraps a method-call chain rooted at `Noun::ctor(...)` where `Noun` is in [`BUILDER_NOUNS`].
+/// Unwraps a method-call chain rooted at `Noun::ctor(...)` where `Noun` is in `BUILDER_NOUNS`.
 /// Returns `None` if `expr` is not a method call rooted at a builder constructor.
 #[must_use]
-pub(crate) fn extract_builder_chain(expr: &V2Expr) -> Option<BuilderChain<'_>> {
+pub fn extract_builder_chain(expr: &V2Expr) -> Option<BuilderChain<'_>> {
     let V2Expr::MethodCall {
         span: terminal_span,
         receiver,

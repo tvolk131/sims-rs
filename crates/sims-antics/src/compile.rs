@@ -95,7 +95,7 @@ const MAX_SEMI_GLOBAL_NAME: usize = 47;
 /// digits, `_`, `-` or spaces, starting with a letter or digit. The engine appends `.iff` and
 /// matches it against the loaded files' names, ignoring case. A first character at or above
 /// `'0'` (48) is what makes the reader take the name as NUL-terminated, not length-prefixed.
-pub(crate) fn check_semi_global_name(name: &str) -> std::result::Result<(), String> {
+pub fn check_semi_global_name(name: &str) -> std::result::Result<(), String> {
     let first_ok = name
         .chars()
         .next()

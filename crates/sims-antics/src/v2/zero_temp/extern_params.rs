@@ -30,7 +30,7 @@ pub(super) fn is_atomic_stage_expr(e: &V2Expr) -> bool {
 /// Infers `#[temp(k)]` parameters for 0-param `extern` functions (`semi_globals::*`,
 /// `more_globals::*`, local `globals::*`) and folds every matching call site (rewriting
 /// non-matching call sites to `(temps)`). One rewrite group per `extern fn`.
-pub(in crate::v2) fn extern_temp_param_groups_with_cache(
+pub fn extern_temp_param_groups_with_cache(
     text: &str,
     atomic_only: bool,
     cache: &mut ZeroTempCache,

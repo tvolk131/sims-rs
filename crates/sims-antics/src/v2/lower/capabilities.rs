@@ -21,7 +21,7 @@
 //! - the runner (`me`, `my`, a tree's or handler's Sim) is read through its cells and written by
 //!   a store to one, by a read that may resolve its data word 25 (`in_use`, which wakes it), by `&mut` of one, by any primitive, library tree or other object's
 //!   method (the engine runs those on the runner, so only pure tests (`has_bit`, `is_type`,
-//!   ..) and the primitives of [`READ_ONLY_PRIMITIVES`] keep it read-only), and by letting it
+//!   ..) and the primitives of `READ_ONLY_PRIMITIVES` keep it read-only), and by letting it
 //!   escape as a value (`let h = sim;`, a store, a return, an argument other than the runner
 //!   place of a tree call): the copy may be written through.
 //! - a `raw { .. }` block writes the runner, and reads its `.air` tokens (so spacing, comments
@@ -87,8 +87,8 @@ impl Needs {
 
 /// Ambient requirements of one raw primitive. Scoped operands conservatively count
 /// as writes, matching the source check. An unmodeled opcode has no known bound.
-pub(crate) fn primitive_contexts(opcode: u16, ops: &[u8; 8]) -> Option<(CapSet, CapSet)> {
-    use crate::verify::FrameUse;
+pub fn primitive_contexts(opcode: u16, ops: &[u8; 8]) -> Option<(CapSet, CapSet)> {
+    use crate::analysis::FrameUse;
 
     let mut read = CapSet::default();
     let mut write = CapSet::default();
@@ -104,7 +104,7 @@ pub(crate) fn primitive_contexts(opcode: u16, ops: &[u8; 8]) -> Option<(CapSet, 
             scope(ops[7]);
         }
         _ => {
-            for frame_use in crate::verify::primitive_frame_uses(opcode, ops) {
+            for frame_use in crate::analysis::primitive_frame_uses(opcode, ops) {
                 match frame_use {
                     FrameUse::Read(owner, ..) | FrameUse::Dst(owner, ..) => scope(owner),
                     FrameUse::AllLocals(_) => {}
@@ -165,11 +165,11 @@ fn scope_context(scope: u8) -> Option<Capability> {
 /// One unit's contexts as lowering found them, keyed by its declaration's position: what the
 /// lifter's `explicit_contexts` rewrite declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ContextNeed {
+pub struct ContextNeed {
     /// The declaration's `(line, column)`.
-    pub(crate) at: (usize, usize),
-    pub(crate) read: CapSet,
-    pub(crate) write: CapSet,
+    pub at: (usize, usize),
+    pub read: CapSet,
+    pub write: CapSet,
 }
 
 /// How a unit's runner is named and checked.
@@ -485,7 +485,7 @@ impl<'a> Walker<'a, '_> {
     }
 
     /// The scoped operands of a raw `op N(..)` primitive node, decoded exactly as the verifier
-    /// decodes them ([`crate::verify::primitive_frame_uses`], one table for both): each
+    /// decodes them ([`crate::analysis::primitive_frame_uses`], one table for both): each
     /// operand a mode of the primitive reads or writes, at the scope its bytes name. A
     /// primitive that table does not model, or bytes that are not eight bytes (the `.air`
     /// compiler refuses them), may reach every context.

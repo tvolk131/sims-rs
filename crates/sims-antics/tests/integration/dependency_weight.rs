@@ -1,11 +1,11 @@
-//! Compiler-only builds (`--no-default-features`) must not pull in the VM or the
-//! networking and storage crates it depends on; only the `install-catalog` feature
-//! (on by default, used by `lift`) does.
+//! The compiler and the linter must not pull in the VM or the networking and storage crates
+//! it depends on; only `sims-antics-verify` and `sims-antics-lift` do
+//! (`docs/decisions/20261206-sims-antics-crate-split.md`).
 
 use std::process::Command;
 
 #[test]
-fn compiler_only_build_skips_the_vm_and_networking() {
+fn compiler_and_linter_skip_the_vm_and_networking() {
     let output = Command::new(env!("CARGO"))
         .args([
             "tree",
@@ -14,7 +14,8 @@ fn compiler_only_build_skips_the_vm_and_networking() {
             concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
             "-p",
             "sims-antics",
-            "--no-default-features",
+            "-p",
+            "sims-antics-lint",
             "-e",
             "normal",
             "--prefix",
@@ -38,5 +39,8 @@ fn compiler_only_build_skips_the_vm_and_networking() {
             )
         })
         .collect();
-    assert!(heavy.is_empty(), "compiler-only build depends on {heavy:?}");
+    assert!(
+        heavy.is_empty(),
+        "the compiler or linter depends on {heavy:?}"
+    );
 }

@@ -6,7 +6,7 @@
 //! gives it: its `strings` tables, the `STR#` 301 entries its dialogs' inline literals add, and
 //! the catalog strings (`CTSS`: each catalog name and description). So the words any of its
 //! text can read are the union over those strings, read by the verifier's own token rules
-//! ([`crate::verify::string_locals`]). A string with a token whose number cannot be known makes
+//! ([`crate::analysis::string_locals`]). A string with a token whose number cannot be known makes
 //! the whole union [`TableLocals::Unknown`].
 //!
 //! A numeric string index the object does not hold reads nothing in the compiled object. Text
@@ -21,7 +21,7 @@
 
 use super::*;
 
-pub(crate) use crate::verify::TableLocals;
+pub(crate) use crate::analysis::TableLocals;
 
 /// The frame words that any of `texts` may make the formatter read. Each text is also read as
 /// the original's loader leaves a length-prefixed string (`#[mac_resource]` tables): byte 0xa1
@@ -34,7 +34,7 @@ pub(crate) fn strings_read<'a>(texts: impl IntoIterator<Item = &'a str>) -> Tabl
             .contains(['\u{a1}', '\u{d5}'])
             .then(|| text.replace('\u{a1}', "o").replace('\u{d5}', "'"));
         for read in std::iter::once(text).chain(loaded.as_deref()) {
-            match (&mut all, crate::verify::string_locals(read)) {
+            match (&mut all, crate::analysis::string_locals(read)) {
                 (_, TableLocals::Unknown) => return TableLocals::Unknown,
                 (TableLocals::Known(set), TableLocals::Known(more)) => set.extend(more),
                 (TableLocals::Unknown, TableLocals::Known(_)) => unreachable!("returned above"),
