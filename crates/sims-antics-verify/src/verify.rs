@@ -44,6 +44,7 @@ mod equiv;
 mod frames;
 mod lock_ops;
 mod lock_proof;
+mod lock_slice;
 mod lock_state;
 mod lockstep;
 mod node_consts;
@@ -64,7 +65,8 @@ use frames::{FrameCheckErr, check_primitive_frame_reads, format_pc};
 use lock_ops::{
     LockProofFailure, eval_sym_operand, lookup_bcon, verify_object_locks, write_sym_operand,
 };
-use lock_proof::{eval_expr_compare, prove_interaction_lock_safety};
+use lock_proof::{LockProofMode, eval_expr_compare, prove_interaction_lock_safety};
+use lock_slice::{LockRelevance, compute_lock_relevance};
 use lock_state::{
     LockKey, NamedTreeResolution, collect_guard_mutexes, collect_mutated_params,
     resolve_named_tree_local,
@@ -77,7 +79,12 @@ use node_consts::{
 use primitives::primitive_may_trap_in_lock_prover;
 use safety::bhav_local_limit;
 pub(crate) use safety::{bhav_param_limit, call_operands, is_argless_call, reads_no_call_operands};
-pub use safety::{verify_iff_safety, verify_object_safety, verify_pack_safety};
+#[cfg(test)]
+use safety::{build_object_model, verify_iff_safety_with};
+pub use safety::{
+    verify_iff_safety, verify_object_safety, verify_object_safety_measuring_locks,
+    verify_pack_safety,
+};
 pub use sims_antics::analysis::canon::canonicalize_primitive_operands;
 pub use sims_antics::analysis::frames::{FrameUse, primitive_frame_uses};
 pub use sims_antics::analysis::primitives::{
@@ -126,6 +133,22 @@ pub struct SafetyReport {
     pub trees_checked: usize,
     pub locks_verified: usize,
     pub violations: Vec<SafetyViolation>,
+    /// How the lock prover explored each interaction it ran on.
+    pub lock_proofs: Vec<LockProofStats>,
+}
+
+/// How the lock prover explored one interaction (`docs/decisions/20261207-antics-v3-1-wave5a-sliced-lock-prover.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockProofStats {
+    pub tree_id: u16,
+    pub tree_name: String,
+    /// Symbolic states the relevance-sliced exploration visited.
+    pub sliced_states: usize,
+    /// Symbolic states the exact (unsliced) exploration visited, when it ran: after a sliced
+    /// failure, or always under [`verify_object_safety_measuring_locks`].
+    pub full_states: Option<usize>,
+    /// Whether the verdict is the sliced exploration's proof.
+    pub proved_by_slice: bool,
 }
 
 impl SafetyReport {

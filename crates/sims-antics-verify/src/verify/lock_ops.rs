@@ -155,6 +155,7 @@ fn collect_tree_lock_ops(
     }
 }
 
+#[derive(Debug)]
 pub(super) enum LockProofFailure {
     Leak {
         lock: LockKey,
@@ -180,7 +181,9 @@ pub(super) fn lookup_bcon(model: &ObjectModel, addr: i16) -> Option<i16> {
 
 pub(super) fn verify_object_locks(
     model: &ObjectModel,
+    mode: LockProofMode,
     violations: &mut Vec<SafetyViolation>,
+    stats: &mut Vec<LockProofStats>,
 ) -> usize {
     // First collect all (action, test) pairs from TTABs and gather releases across all interactions
     // so persistent state toggles (e.g. TurnOn sets attr[1]:=1, TurnOff sets attr[1]:=0) are
@@ -297,7 +300,15 @@ pub(super) fn verify_object_locks(
             continue;
         }
 
-        match prove_interaction_lock_safety(model, action, &tracked_locks) {
+        let (verdict, run) = prove_interaction_lock_safety(model, action, &tracked_locks, mode);
+        stats.push(LockProofStats {
+            tree_id: action,
+            tree_name: tree_name.clone(),
+            sliced_states: run.sliced_states,
+            full_states: run.full_states,
+            proved_by_slice: run.proved_by_slice,
+        });
+        match verdict {
             Ok(verified_count) => {
                 locks_verified += verified_count;
             }

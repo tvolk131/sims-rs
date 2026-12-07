@@ -2,13 +2,203 @@
 
 use super::*;
 
+/// The most states one exploration may visit before it gives up as `Inconclusive`.
+const MAX_EXPLORED_STATES: usize = 8192;
+
+/// How one interaction's lock proof ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LockProofRun {
+    /// States the relevance-sliced exploration visited.
+    pub(super) sliced_states: usize,
+    /// States the exact (unsliced) exploration visited, when it ran.
+    pub(super) full_states: Option<usize>,
+    /// Whether the reported verdict is the sliced exploration's proof.
+    pub(super) proved_by_slice: bool,
+}
+
+/// Which explorations [`prove_interaction_lock_safety`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LockProofMode {
+    /// Sliced first; the exact exploration only when the sliced one fails (the verdict).
+    Sliced,
+    /// Both, always, reporting the same verdict as [`Self::Sliced`] (state-count measurement).
+    Measure,
+    /// The sliced exploration alone, failures included (tests of the slice itself).
+    SlicedOnly,
+    /// The exact exploration alone (the pre-slice prover).
+    Exact,
+}
+
+/// Proves every tracked lock of the interaction rooted at `root_tree` is released on every
+/// reachable exit. The sliced exploration runs first; its proof is sound on its own
+/// ([`super::lock_slice`]). Its failure may come from a projected slot, so the exact
+/// exploration then decides the verdict.
 pub(super) fn prove_interaction_lock_safety(
     model: &ObjectModel,
     root_tree: u16,
     tracked_locks: &BTreeSet<LockKey>,
-) -> std::result::Result<usize, LockProofFailure> {
-    const MAX_EXPLORED_STATES: usize = 8192;
+    mode: LockProofMode,
+) -> (std::result::Result<usize, LockProofFailure>, LockProofRun) {
+    if mode == LockProofMode::Exact {
+        let (result, states) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let run = LockProofRun {
+            sliced_states: states,
+            full_states: Some(states),
+            proved_by_slice: false,
+        };
+        return (result, run);
+    }
+    let relevance = compute_lock_relevance(model, root_tree, tracked_locks);
+    let (sliced, sliced_states) =
+        explore_lock_states(model, root_tree, tracked_locks, Some(&relevance));
+    let proved_by_slice = sliced.is_ok();
+    let mut run = LockProofRun {
+        sliced_states,
+        full_states: None,
+        proved_by_slice,
+    };
+    // Unit tests cross-check every sliced proof against the exact exploration: a slice is
+    // sound only if the exact exploration finds neither a leak nor a reachable instruction it
+    // cannot model (every `Inconclusive` but the state limit) that the slice proved absent.
+    #[cfg(test)]
+    if proved_by_slice && mode == LockProofMode::Sliced {
+        let (exact, _) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let only_state_limit = matches!(
+            &exact,
+            Err(LockProofFailure::Inconclusive { reason, .. })
+                if reason.starts_with("exceeded symbolic state limit")
+        );
+        assert!(
+            exact.is_ok() || only_state_limit,
+            "slice proved tree #{root_tree} the exact exploration refutes: {exact:?}"
+        );
+    }
+    if mode == LockProofMode::SlicedOnly || (proved_by_slice && mode == LockProofMode::Sliced) {
+        return (sliced, run);
+    }
+    let (full, full_states) = explore_lock_states(model, root_tree, tracked_locks, None);
+    run.full_states = Some(full_states);
+    (if proved_by_slice { sliced } else { full }, run)
+}
 
+/// Which edge of an instruction a [`Step`] took.
+#[derive(Debug, Clone, Copy)]
+enum Edge {
+    True,
+    False,
+    Trap,
+}
+
+impl std::fmt::Display for Edge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::True => "true",
+            Self::False => "false",
+            Self::Trap => "trap",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StepKind {
+    Expr(u8, Edge),
+    Cond(u8, Edge),
+    NamedNoMatch,
+    NamedEmpty(u16),
+    NamedEnter(u16, u8),
+    CallEmpty(u16),
+    Enter(u16, u8),
+    Prim(u16, Edge),
+}
+
+/// One step of an exploration path, formatted only when a failure reports its trace.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    tree: u16,
+    pc: u8,
+    kind: StepKind,
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "tree#{}@n{}:", self.tree, self.pc)?;
+        match self.kind {
+            StepKind::Expr(op, e) => write!(f, "expr(op={op})->{e}"),
+            StepKind::Cond(op, e) => write!(f, "cond(op={op})->{e}"),
+            StepKind::NamedNoMatch => f.write_str("run_tree_by_name(nomatch)->false"),
+            StepKind::NamedEmpty(c) => write!(f, "run_tree_by_name#{c}(empty)->true"),
+            StepKind::NamedEnter(c, p) => write!(f, "run_tree_by_name#{c}@{p}"),
+            StepKind::CallEmpty(c) => write!(f, "call#{c}(empty)->true"),
+            StepKind::Enter(c, p) => write!(f, "enter#{c}@{p}"),
+            StepKind::Prim(op, e) => write!(f, "prim({op})->{e}"),
+        }
+    }
+}
+
+/// The exploration's visited set, work queue and path arena (each queued state points at the
+/// step that reached it, so a path is rebuilt only when a failure reports it).
+struct Frontier<'r> {
+    visited: BTreeSet<LockState>,
+    queue: VecDeque<(LockState, Option<usize>)>,
+    trail: Vec<(Option<usize>, Step)>,
+    relevance: Option<&'r LockRelevance>,
+}
+
+impl Frontier<'_> {
+    fn trace(&self, mut at: Option<usize>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Some(i) = at {
+            let (parent, step) = self.trail[i];
+            out.push(step.to_string());
+            at = parent;
+        }
+        out.reverse();
+        out
+    }
+
+    fn trace_with(&self, at: Option<usize>, step: Step) -> Vec<String> {
+        let mut out = self.trace(at);
+        out.push(step.to_string());
+        out
+    }
+
+    /// Projects `state` onto the slice (if any) and queues it unless already visited.
+    fn push(&mut self, mut state: LockState, from: Option<usize>, step: Step) {
+        if let Some(r) = self.relevance {
+            r.project(&mut state);
+        }
+        if !self.visited.contains(&state) {
+            self.trail.push((from, step));
+            self.visited.insert(state.clone());
+            self.queue.push_back((state, Some(self.trail.len() - 1)));
+        }
+    }
+}
+
+/// Explores the interaction's symbolic states, projecting every stored state onto `relevance`
+/// when given. Returns the verdict and the number of states visited.
+fn explore_lock_states(
+    model: &ObjectModel,
+    root_tree: u16,
+    tracked_locks: &BTreeSet<LockKey>,
+    relevance: Option<&LockRelevance>,
+) -> (std::result::Result<usize, LockProofFailure>, usize) {
+    let mut frontier = Frontier {
+        visited: BTreeSet::new(),
+        queue: VecDeque::new(),
+        trail: Vec::new(),
+        relevance,
+    };
+    let result = explore_into(model, root_tree, tracked_locks, &mut frontier);
+    (result, frontier.visited.len())
+}
+
+fn explore_into(
+    model: &ObjectModel,
+    root_tree: u16,
+    tracked_locks: &BTreeSet<LockKey>,
+    frontier: &mut Frontier<'_>,
+) -> std::result::Result<usize, LockProofFailure> {
     let Some((_, root_bhav)) = model.behaviors.get(&root_tree) else {
         return Ok(0);
     };
@@ -29,7 +219,7 @@ pub(super) fn prove_interaction_lock_safety(
         }
     }
 
-    let init_state = LockState {
+    let mut init_state = LockState {
         frames: vec![SymFrame {
             tree_id: root_tree,
             pc: 0,
@@ -44,20 +234,20 @@ pub(super) fn prove_interaction_lock_safety(
         target_attrs: initial_attrs,
         acquired: BTreeSet::new(),
     };
-
-    let mut visited: BTreeSet<LockState> = BTreeSet::new();
-    let mut queue: VecDeque<(LockState, Vec<String>)> = VecDeque::new();
-    visited.insert(init_state.clone());
-    queue.push_back((init_state, Vec::new()));
+    if let Some(r) = frontier.relevance {
+        r.project(&mut init_state);
+    }
+    frontier.visited.insert(init_state.clone());
+    frontier.queue.push_back((init_state, None));
 
     // Track per-node visit counts so counter-increment loops widen cleanly instead of exploding.
     let mut pc_visits: BTreeMap<(u16, u8), usize> = BTreeMap::new();
 
-    while let Some((state, trace)) = queue.pop_front() {
-        if visited.len() > MAX_EXPLORED_STATES {
+    while let Some((state, cur_trail)) = frontier.queue.pop_front() {
+        if frontier.visited.len() > MAX_EXPLORED_STATES {
             return Err(LockProofFailure::Inconclusive {
                 reason: format!("exceeded symbolic state limit ({MAX_EXPLORED_STATES})"),
-                trace,
+                trace: frontier.trace(cur_trail),
             });
         }
         let frame = state.frames.last().expect("frame stack non-empty");
@@ -75,14 +265,16 @@ pub(super) fn prove_interaction_lock_safety(
         let widen_counters = *visits > 12;
 
         // Helper to push a successor state (handling return from nested calls & terminal checks).
+        let at = |kind: StepKind| Step {
+            tree: cur_tree,
+            pc: cur_pc,
+            kind,
+        };
         let advance = |mut next_state: LockState,
                        target: u8,
-                       step_note: String,
-                       visited: &mut BTreeSet<LockState>,
-                       queue: &mut VecDeque<(LockState, Vec<String>)>|
+                       step: Step,
+                       frontier: &mut Frontier<'_>|
          -> std::result::Result<(), LockProofFailure> {
-            let mut next_trace = trace.clone();
-            next_trace.push(step_note);
             if widen_counters {
                 // Abstract loop-varying locals (except those holding InitialTarget or small bit flags)
                 // so symbolic loop exploration converges quickly without losing lock/target precision.
@@ -140,7 +332,7 @@ pub(super) fn prove_interaction_lock_safety(
                                     return Err(LockProofFailure::Leak {
                                         lock,
                                         exit_label,
-                                        trace: next_trace,
+                                        trace: frontier.trace_with(cur_trail, step),
                                     });
                                 }
                             }
@@ -158,9 +350,7 @@ pub(super) fn prove_interaction_lock_safety(
                     }
                     node => {
                         next_state.frames.last_mut().expect("frame").pc = node;
-                        if visited.insert(next_state.clone()) {
-                            queue.push_back((next_state, next_trace));
-                        }
+                        frontier.push(next_state, cur_trail, step);
                         return Ok(());
                     }
                 }
@@ -238,9 +428,8 @@ pub(super) fn prove_interaction_lock_safety(
                     advance(
                         state.clone(),
                         TARGET_ERROR,
-                        format!("tree#{cur_tree}@n{cur_pc}:expr(op={op})->trap"),
-                        &mut visited,
-                        &mut queue,
+                        at(StepKind::Expr(op, Edge::Trap)),
+                        frontier,
                     )?;
                 }
 
@@ -353,9 +542,8 @@ pub(super) fn prove_interaction_lock_safety(
                     advance(
                         next,
                         ins.on_true,
-                        format!("tree#{cur_tree}@n{cur_pc}:expr(op={op})->true"),
-                        &mut visited,
-                        &mut queue,
+                        at(StepKind::Expr(op, Edge::True)),
+                        frontier,
                     )?;
                 } else {
                     // Comparison (or inc_lt / dec_gt).
@@ -427,9 +615,8 @@ pub(super) fn prove_interaction_lock_safety(
                         advance(
                             true_state,
                             ins.on_true,
-                            format!("tree#{cur_tree}@n{cur_pc}:cond(op={op})->true"),
-                            &mut visited,
-                            &mut queue,
+                            at(StepKind::Cond(op, Edge::True)),
+                            frontier,
                         )?;
                     }
                     if known_truth != Some(true) {
@@ -445,9 +632,8 @@ pub(super) fn prove_interaction_lock_safety(
                         advance(
                             false_state,
                             ins.on_false,
-                            format!("tree#{cur_tree}@n{cur_pc}:cond(op={op})->false"),
-                            &mut visited,
-                            &mut queue,
+                            at(StepKind::Cond(op, Edge::False)),
+                            frontier,
                         )?;
                     }
                 }
@@ -461,18 +647,12 @@ pub(super) fn prove_interaction_lock_safety(
                         reason: format!(
                             "reachable Run Tree By Name at tree#{cur_tree}@n{cur_pc} targets non-initial stack object"
                         ),
-                        trace,
+                        trace: frontier.trace(cur_trail),
                     });
                 }
                 match resolve_named_tree_local(model, ops) {
                     NamedTreeResolution::NoMatchFalse => {
-                        advance(
-                            state,
-                            ins.on_false,
-                            format!("tree#{cur_tree}@n{cur_pc}:run_tree_by_name(nomatch)->false"),
-                            &mut visited,
-                            &mut queue,
-                        )?;
+                        advance(state, ins.on_false, at(StepKind::NamedNoMatch), frontier)?;
                     }
                     NamedTreeResolution::Private(callee_id) => {
                         if state.frames.len() >= 8 {
@@ -480,7 +660,7 @@ pub(super) fn prove_interaction_lock_safety(
                                 reason: format!(
                                     "exceeded call depth limit (8) calling named BHAV #{callee_id}"
                                 ),
-                                trace,
+                                trace: frontier.trace(cur_trail),
                             });
                         }
                         let callee = &model.behaviors[&callee_id].1;
@@ -488,11 +668,8 @@ pub(super) fn prove_interaction_lock_safety(
                             advance(
                                 state,
                                 ins.on_true,
-                                format!(
-                                    "tree#{cur_tree}@n{cur_pc}:run_tree_by_name#{callee_id}(empty)->true"
-                                ),
-                                &mut visited,
-                                &mut queue,
+                                at(StepKind::NamedEmpty(callee_id)),
+                                frontier,
                             )?;
                         } else {
                             // Mode 1 runs on target's thread with target's own temps (unknown),
@@ -535,13 +712,11 @@ pub(super) fn prove_interaction_lock_safety(
                                     saved_caller_temps,
                                     synchronous: is_sync,
                                 });
-                                if visited.insert(next.clone()) {
-                                    let mut next_trace = trace.clone();
-                                    next_trace.push(format!(
-                                        "tree#{cur_tree}@n{cur_pc}:run_tree_by_name#{callee_id}@{entry_pc}"
-                                    ));
-                                    queue.push_back((next, next_trace));
-                                }
+                                frontier.push(
+                                    next,
+                                    cur_trail,
+                                    at(StepKind::NamedEnter(callee_id, entry_pc)),
+                                );
                             }
                         }
                     }
@@ -550,7 +725,7 @@ pub(super) fn prove_interaction_lock_safety(
                             reason: format!(
                                 "reachable Run Tree By Name at tree#{cur_tree}@n{cur_pc}: {why}"
                             ),
-                            trace,
+                            trace: frontier.trace(cur_trail),
                         });
                     }
                 }
@@ -565,7 +740,7 @@ pub(super) fn prove_interaction_lock_safety(
                     reason: format!(
                         "reachable {name} at tree#{cur_tree}@n{cur_pc} can invoke dynamic trees"
                     ),
-                    trace,
+                    trace: frontier.trace(cur_trail),
                 });
             }
             opcode if (4096..=8191).contains(&opcode) && model.behaviors.contains_key(&opcode) => {
@@ -574,7 +749,7 @@ pub(super) fn prove_interaction_lock_safety(
                         reason: format!(
                             "exceeded call depth limit (8) calling private BHAV #{opcode}"
                         ),
-                        trace,
+                        trace: frontier.trace(cur_trail),
                     });
                 } else {
                     let callee = &model.behaviors[&opcode].1;
@@ -582,9 +757,8 @@ pub(super) fn prove_interaction_lock_safety(
                         advance(
                             state,
                             ins.on_true,
-                            format!("tree#{cur_tree}@n{cur_pc}:call#{opcode}(empty)->true"),
-                            &mut visited,
-                            &mut queue,
+                            at(StepKind::CallEmpty(opcode)),
+                            frontier,
                         )?;
                     } else {
                         let caller_frame = state.frames.last().expect("frame");
@@ -641,13 +815,7 @@ pub(super) fn prove_interaction_lock_safety(
                                 saved_caller_temps: None,
                                 synchronous: caller_sync,
                             });
-                            if visited.insert(next.clone()) {
-                                let mut next_trace = trace.clone();
-                                next_trace.push(format!(
-                                    "tree#{cur_tree}@n{cur_pc}:enter#{opcode}@{entry_pc}"
-                                ));
-                                queue.push_back((next, next_trace));
-                            }
+                            frontier.push(next, cur_trail, at(StepKind::Enter(opcode, entry_pc)));
                         }
                     }
                 }
@@ -659,9 +827,8 @@ pub(super) fn prove_interaction_lock_safety(
                     advance(
                         state.clone(),
                         TARGET_ERROR,
-                        format!("tree#{cur_tree}@n{cur_pc}:prim({})->trap", ins.opcode),
-                        &mut visited,
-                        &mut queue,
+                        at(StepKind::Prim(ins.opcode, Edge::Trap)),
+                        frontier,
                     )?;
                 }
 
@@ -841,24 +1008,21 @@ pub(super) fn prove_interaction_lock_safety(
                     advance(
                         next_true,
                         ins.on_true,
-                        format!("tree#{cur_tree}@n{cur_pc}:prim({})->true", ins.opcode),
-                        &mut visited,
-                        &mut queue,
+                        at(StepKind::Prim(ins.opcode, Edge::True)),
+                        frontier,
                     )?;
                 } else {
                     advance(
                         next_true,
                         ins.on_true,
-                        format!("tree#{cur_tree}@n{cur_pc}:prim({})->true", ins.opcode),
-                        &mut visited,
-                        &mut queue,
+                        at(StepKind::Prim(ins.opcode, Edge::True)),
+                        frontier,
                     )?;
                     advance(
                         next_false,
                         ins.on_false,
-                        format!("tree#{cur_tree}@n{cur_pc}:prim({})->false", ins.opcode),
-                        &mut visited,
-                        &mut queue,
+                        at(StepKind::Prim(ins.opcode, Edge::False)),
+                        frontier,
                     )?;
                 }
             }
