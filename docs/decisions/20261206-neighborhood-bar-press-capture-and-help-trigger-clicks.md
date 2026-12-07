@@ -110,10 +110,9 @@ a slider, and a test pins that.
     release, and a silent stale trigger.
   - `an_inventory_item_clicks_and_a_stale_one_is_silent`.
 - The install-backed help-balloon tests in
-  `tests/integration/goth/control_panel.rs` still expect a press to
-  whoosh only. They need the click before it, and a click alone where a
-  balloon is replaced in place. That file belongs to another track, so
-  the update lands there.
+  `tests/integration/goth/control_panel.rs` expected a press to whoosh
+  only. They now expect the click before it, and a click alone where a
+  balloon is replaced in place.
 
 ## Residuals
 

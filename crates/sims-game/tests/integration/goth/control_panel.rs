@@ -606,7 +606,7 @@ fn pet_subpanels_ultra_speed_blink_and_duplicate_instance_selection() {
 /// closes it, as the skill labels' do.
 #[test]
 fn the_job_panels_gadgets_open_balloons_from_the_install() {
-    use sims_game::hud::{Hud, INTERFACE, WHOOSH};
+    use sims_game::hud::{CLICK, Hud, INTERFACE, WHOOSH};
     use sims_game::pace::Pace;
     use sims_ui::balloon::{Help, JobGadget, Picture, Texts};
     use sims_ui::command::{Command, Panel};
@@ -671,6 +671,15 @@ fn the_job_panels_gadgets_open_balloons_from_the_install() {
         object: INTERFACE,
         name: WHOOSH.into(),
     }];
+    // A gadget is a `cFlashyBtn`: its press clicks (`0x5e44a8`) before the
+    // balloon opens or closes.
+    let click_whoosh = [
+        SoundEvent::Play {
+            object: INTERFACE,
+            name: CLICK.into(),
+        },
+        whoosh[0].clone(),
+    ];
     let _ = hud.take_sounds();
 
     // The career: the level's title over its hours and description, with
@@ -681,7 +690,7 @@ fn the_job_panels_gadgets_open_balloons_from_the_install() {
         hud.press(centre(career), lot.world(), true),
         Some(Command::Help(Help::JobGadget(JobGadget::Career)))
     );
-    assert_eq!(hud.take_sounds(), whoosh);
+    assert_eq!(hud.take_sounds(), click_whoosh);
     draw(&mut hud);
     let shown = balloon(&hud).expect("the career balloon");
     assert_eq!(shown.title, level.title);
@@ -711,7 +720,7 @@ fn the_job_panels_gadgets_open_balloons_from_the_install() {
         hud.press(centre(salary), lot.world(), true),
         Some(Command::Help(Help::JobGadget(JobGadget::Salary)))
     );
-    assert!(hud.take_sounds().is_empty());
+    assert_eq!(hud.take_sounds(), click_whoosh[..1]);
     draw(&mut hud);
     let shown = balloon(&hud).expect("the salary balloon");
     let text = job(JobGadget::Salary, &work);
@@ -734,7 +743,7 @@ fn the_job_panels_gadgets_open_balloons_from_the_install() {
         hud.press(centre(rating), lot.world(), true),
         Some(Command::Help(Help::JobGadget(JobGadget::Performance)))
     );
-    assert!(hud.take_sounds().is_empty());
+    assert_eq!(hud.take_sounds(), click_whoosh[..1]);
     draw(&mut hud);
     let shown = balloon(&hud).expect("the performance balloon");
     let text = job(JobGadget::Performance, &work);
@@ -751,7 +760,7 @@ fn the_job_panels_gadgets_open_balloons_from_the_install() {
         hud.press(centre(rating), lot.world(), true),
         Some(Command::Help(Help::JobGadget(JobGadget::Performance)))
     );
-    assert_eq!(hud.take_sounds(), whoosh);
+    assert_eq!(hud.take_sounds(), click_whoosh);
     draw(&mut hud);
     assert_eq!(balloon(&hud), None);
     assert_eq!(hud.controls.help, None);
@@ -800,7 +809,7 @@ fn the_job_panels_gadgets_open_balloons_from_the_install() {
 /// Report Card / Fame help balloons on the Complete Collection install.
 #[test]
 fn report_card_superstar_panel_and_help_balloons() {
-    use sims_game::hud::{Hud, INTERFACE, WHOOSH};
+    use sims_game::hud::{CLICK, Hud, INTERFACE, WHOOSH};
     use sims_game::pace::Pace;
     use sims_ui::balloon::Help;
     use sims_ui::command::{Command, Panel};
@@ -833,7 +842,7 @@ fn report_card_superstar_panel_and_help_balloons() {
     let view = View::new([800, 600], [0, 0], opened.rotation);
     let mut canvas = Canvas::new(800, 600, [0; 3]);
 
-    // 1. Human Needs help balloons: clicking Hunger opens balloon (+ UI_whoosh),
+    // 1. Human Needs help balloons: clicking Hunger clicks and opens balloon (+ UI_whoosh),
     //    clicking Social replaces in-place (no extra UI_whoosh, 0x50fbdf), and
     //    clicking Social again closes it (+ UI_whoosh, 0x50fb7f).
     hud.controls.panel = Some(Panel::Needs);
@@ -882,10 +891,16 @@ fn report_card_superstar_panel_and_help_balloons() {
     );
     assert_eq!(
         hud.take_sounds(),
-        [SoundEvent::Play {
-            object: INTERFACE,
-            name: WHOOSH.into(),
-        }]
+        [
+            SoundEvent::Play {
+                object: INTERFACE,
+                name: CLICK.into(),
+            },
+            SoundEvent::Play {
+                object: INTERFACE,
+                name: WHOOSH.into(),
+            }
+        ]
     );
     assert_eq!(
         hud.press(center(social_rect), lot.world(), true),
@@ -894,8 +909,12 @@ fn report_card_superstar_panel_and_help_balloons() {
             index: 5
         }))
     );
-    assert!(
-        hud.take_sounds().is_empty(),
+    assert_eq!(
+        hud.take_sounds(),
+        [SoundEvent::Play {
+            object: INTERFACE,
+            name: CLICK.into(),
+        }],
         "switching between open balloons replaces in place without UI_whoosh"
     );
     assert_eq!(
@@ -908,10 +927,16 @@ fn report_card_superstar_panel_and_help_balloons() {
     assert_eq!(hud.controls.help, None);
     assert_eq!(
         hud.take_sounds(),
-        [SoundEvent::Play {
-            object: INTERFACE,
-            name: WHOOSH.into(),
-        }]
+        [
+            SoundEvent::Play {
+                object: INTERFACE,
+                name: CLICK.into(),
+            },
+            SoundEvent::Play {
+                object: INTERFACE,
+                name: WHOOSH.into(),
+            }
+        ]
     );
 
     // 2. Child Report Card on Cassandra (object 16): opens grade button ->
@@ -947,7 +972,7 @@ fn report_card_superstar_panel_and_help_balloons() {
         Some(Command::Help(Help::ReportCard))
     );
     assert_eq!(hud.controls.help, Some(Help::ReportCard));
-    assert_eq!(hud.take_sounds().len(), 1);
+    assert_eq!(hud.take_sounds().len(), 2);
     // Drawing with Mortimer selected closes Report Card balloon + WHOOSH.
     hud.draw(
         lot.world(),
@@ -999,7 +1024,7 @@ fn report_card_superstar_panel_and_help_balloons() {
         hud.press(center(fame_lvl_rect), &fame_world, true),
         Some(Command::Help(Help::FameLevel(4)))
     );
-    assert_eq!(hud.take_sounds().len(), 1);
+    assert_eq!(hud.take_sounds().len(), 2);
     hud.draw(
         &fame_world,
         true,
