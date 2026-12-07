@@ -1121,6 +1121,9 @@ impl Game {
         if !report.command_sounds.is_empty() {
             self.keep_sounds(report.command_sounds.clone());
         }
+        // L2/L4 for this player's own picks, after the sounds the picks'
+        // trees made and before the tick's.
+        self.sound_local_coop_picks(report);
         if !report.command_ui_effects.is_empty() {
             self.keep_ui_effects(report.command_ui_effects.clone());
         }
