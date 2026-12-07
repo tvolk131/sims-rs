@@ -112,6 +112,25 @@ impl Lot {
                 .is_some_and(|a| !a.world.fires.is_empty())
     }
 
+    /// Refuses a local Buy/Build history replay while a co-op session is
+    /// attached. The lockstep protocol carries no Undo or Redo command, so a
+    /// replay on one peer would split the shared world; the game already
+    /// turns Undo/Redo off during a session (`Game::apply_buy_history`), and
+    /// this gate holds the same line at the `Lot` boundary for direct
+    /// callers. The stacks and the world are left untouched.
+    pub(crate) fn refuse_history_during_coop(&self, action: &str) -> Result<(), OrderError> {
+        if self.coop.is_some() {
+            return Err(OrderError::Refused(crate::Fault {
+                object: 0,
+                at: None,
+                trap: crate::Trap::invalid(format!(
+                    "{action} is unavailable while a co-op session is attached"
+                )),
+            }));
+        }
+        Ok(())
+    }
+
     pub(crate) fn refuse_during_emergency(&self, action: &str) -> Result<(), OrderError> {
         if self.has_active_emergency() {
             return Err(OrderError::Refused(crate::Fault {

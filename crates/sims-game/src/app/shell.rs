@@ -282,6 +282,33 @@ impl App {
         shell.rehover()
     }
 
+    /// The cursor the session asks for: a shell's ([`NeighborhoodShell::cursor`])
+    /// while the pointer is on the window, else the arrow.
+    pub(super) fn wanted_cursor(&self) -> ShellCursor {
+        match &self.session {
+            Session::Shell(shell) if self.cursor.is_some() => shell.cursor(),
+            Session::Shell(_) | Session::Standalone { .. } | Session::Starting(_) => {
+                ShellCursor::Default
+            }
+        }
+    }
+
+    /// Sets the window's cursor to [`Self::wanted_cursor`] when it differs
+    /// from the one last set, so a pointer move over the same control
+    /// sets nothing. Returns the icon it set, if any.
+    pub(super) fn sync_cursor_icon(&mut self) -> Option<CursorIcon> {
+        let want = self.wanted_cursor();
+        if want == self.shown_cursor {
+            return None;
+        }
+        self.shown_cursor = want;
+        let icon = cursor_icon(want);
+        if let Some(window) = &self.window {
+            window.set_cursor(icon);
+        }
+        Some(icon)
+    }
+
     pub(super) fn live_point_in(
         &mut self,
         window_size: Option<winit::dpi::PhysicalSize<u32>>,
@@ -621,5 +648,14 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// The window's icon for a shell cursor: the hand is the system's
+/// pointing hand.
+pub(super) fn cursor_icon(cursor: ShellCursor) -> CursorIcon {
+    match cursor {
+        ShellCursor::Default => CursorIcon::Default,
+        ShellCursor::Hand => CursorIcon::Pointer,
     }
 }

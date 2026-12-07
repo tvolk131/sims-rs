@@ -6,7 +6,7 @@ use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_game::game::goth_house;
 use sims_game::hud::DialogKey;
 use sims_game::neighborhood::{
-    LoadingPresenter, NeighborhoodShell, PointerLayer, ScreenKind, ShellOutcome,
+    LoadingPresenter, NeighborhoodShell, PointerLayer, ScreenKind, ShellCursor, ShellOutcome,
 };
 use sims_game::sound::{self, Input};
 use sims_game::user_files;
@@ -30,7 +30,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 mod cli;
 mod events;

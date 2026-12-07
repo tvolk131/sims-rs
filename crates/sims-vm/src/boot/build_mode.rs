@@ -374,8 +374,11 @@ impl Lot {
     }
 
     /// Undoes the most recent Buy or Build Mode action in chronological order.
+    /// Refused, with both stacks and the world untouched, while a co-op
+    /// session is attached: no lockstep command carries Undo.
     pub fn undo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_history_during_coop("Buy/Build undo")?;
         self.refuse_during_emergency("Buy/Build undo")?;
         let kind = match self.undo_order.last().copied() {
             Some(k) => k,
@@ -466,9 +469,11 @@ impl Lot {
     }
 
     /// Redoes the most recently undone Buy or Build Mode action in chronological
-    /// order.
+    /// order. Refused, with both stacks and the world untouched, while a co-op
+    /// session is attached: no lockstep command carries Redo.
     pub fn redo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_history_during_coop("Buy/Build redo")?;
         self.refuse_during_emergency("Buy/Build redo")?;
         let kind = match self.redo_order.last().copied() {
             Some(k) => k,

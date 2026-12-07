@@ -17,6 +17,9 @@ pub(super) struct App {
     /// The shell's [`PointerLayer`] when the window last looked
     /// ([`App::rehover_after_switch`]).
     pub(super) last_pointer_layer: Option<PointerLayer>,
+    /// The cursor last set on the window ([`App::sync_cursor_icon`]); a
+    /// new window starts with the arrow.
+    pub(super) shown_cursor: ShellCursor,
     pub(super) window: Option<Rc<Window>>,
     pub(super) surface: SharedSurface,
     pub(super) surface_size: SharedSurfaceSize,

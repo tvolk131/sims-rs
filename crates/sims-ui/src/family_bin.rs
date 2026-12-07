@@ -749,6 +749,16 @@ impl FamilyBin {
         self.hovered_member
     }
 
+    /// Whether the pointer wants the hand cursor: it is on a member's
+    /// button. 1.91 gives each member button the hand cursor on hover
+    /// (`0x542cbc`: `0x5e4b80(1)` sets `+0x16e`, cursor `0x1a` at
+    /// `0x5e4bb4`); every other control on the screen keeps the arrow.
+    /// Follows [`hovered_member`](Self::hovered_member), so moving off the
+    /// button or [`clear_pointer`](Self::clear_pointer) turns it off.
+    pub fn wants_hand_cursor(&self) -> bool {
+        self.hovered_member.is_some()
+    }
+
     /// The atlas cell ([`member_cell`]) the member's button shows now:
     /// [`member_cell::HOVERED`] under the pointer (`0x543287`), else
     /// [`member_cell::NORMAL`]. The host passes
@@ -1476,5 +1486,49 @@ fn draw_four_cell_button(frame: &mut Frame, art: &Art, id: i32, cell: u32, dest:
         };
         frame.fill(dest, color);
         draw_outline(frame, dest, PORTRAIT_FRAME);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A member's button asks for the hand cursor (`0x542cbc`); the row
+    /// around it, the gap between buttons, a bottom button and a pointer
+    /// gone from the window ask for the arrow.
+    #[test]
+    fn only_a_member_button_wants_the_hand_cursor() {
+        let families = vec![FamilyEntry {
+            id: 1,
+            name: "F".into(),
+            members: vec![FamilyMemberPortrait::default(); 2],
+            ..FamilyEntry::default()
+        }];
+        let view = FamilyBinView {
+            mode: FamilyBinMode::Standard,
+            families: &families,
+        };
+        let size = [800, 600];
+        let layout = FamilyBinLayout::compute(800, 600, 1, 0, FamilyBinMode::Standard);
+        let row = layout.row_rects[0];
+        let first = [row.x + 110, row.y + 14];
+        let mut bin = FamilyBin::new();
+        assert!(!bin.wants_hand_cursor());
+
+        bin.hover(first[0] + 20, first[1] + 20, size, &view);
+        assert!(bin.wants_hand_cursor(), "on the first member");
+        bin.hover(first[0] + 46, first[1] + 20, size, &view);
+        assert!(!bin.wants_hand_cursor(), "the gap between buttons");
+        bin.hover(first[0] + 48 + 20, first[1] + 20, size, &view);
+        assert!(bin.wants_hand_cursor(), "on the second member");
+        bin.hover(row.x + 4, row.y + 4, size, &view);
+        assert!(!bin.wants_hand_cursor(), "the row outside the members");
+        let cancel = layout.button_rect(FamilyBinButton::Cancel).expect("Cancel");
+        bin.hover(cancel.x + 2, cancel.y + 2, size, &view);
+        assert!(!bin.wants_hand_cursor(), "a bottom button keeps the arrow");
+
+        bin.hover(first[0] + 20, first[1] + 20, size, &view);
+        bin.clear_pointer();
+        assert!(!bin.wants_hand_cursor(), "the pointer left the window");
     }
 }

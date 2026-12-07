@@ -132,6 +132,18 @@ pub struct PointerLayer {
     modals: u8,
 }
 
+/// The pointer shape a [`NeighborhoodShell`] asks its window for
+/// ([`NeighborhoodShell::cursor`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ShellCursor {
+    /// The system arrow.
+    #[default]
+    Default,
+    /// The pointing hand: a Family Bin member's button under the pointer
+    /// (`0x542cbc`).
+    Hand,
+}
+
 /// Host-visible side effects from a [`NeighborhoodShell`] input event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ShellOutcome {
