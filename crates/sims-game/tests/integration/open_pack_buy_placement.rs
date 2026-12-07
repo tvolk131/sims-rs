@@ -2,11 +2,13 @@
 //! off): every buyable object places on a free floor or lawn tile, turns a
 //! quarter at a time, and is still turned down on an occupied tile, across
 //! a wall or off the lot; the wall phone hangs only with a wall behind it,
-//! and the starter house's own phone stands where a player could put it
-//! back.
+//! in co-op Buy too, and the starter house's own phone stands where a
+//! player could put it back.
 
-use crate::common::{object_id, open_pack_game};
+use crate::common::{object_id, open_pack_game, pump, start_coop_pair};
 use sims_game::game::Game;
+use sims_net::MemoryMesh;
+use sims_ui::command::Mode;
 use sims_vm::BuyCursor;
 
 /// Every object the open pack sells, with its catalog price.
@@ -340,4 +342,125 @@ fn every_starter_object_sells_back_for_its_catalog_price() {
     assert!(game.lot_mut().buy_sell(&held).expect("buy_sell"));
     assert_eq!(funds(&game), before);
     assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+/// The tile of the living room's west wall the wall phone hangs on
+/// facing east, into the room (the starter phone hangs on the east wall).
+const WEST_WALL: [i32; 2] = [22, 26];
+const EAST: i16 = 2;
+
+/// The first point of the view over `object`.
+#[track_caller]
+fn point_over(game: &Game, object: u16) -> [i32; 2] {
+    (40..440)
+        .step_by(2)
+        .flat_map(|y| (40..760).step_by(2).map(move |x| [x, y]))
+        .find(|&p| game.under(p) == Some(object))
+        .expect("the object is in view")
+}
+
+/// Moves the pointer (no button held) until the co-op Buy marker stands
+/// on tile `at` of the ground floor; returns the point.
+#[track_caller]
+fn hover_coop_marker_onto(game: &mut Game, at: [i32; 2]) -> [i32; 2] {
+    let want = [centre(at)[0], centre(at)[1], 1];
+    for y in (40..440).step_by(2) {
+        for x in (40..760).step_by(2) {
+            game.hover([x, y]);
+            if game.coop_buy_marker().is_some_and(|m| m.2 == want) {
+                return [x, y];
+            }
+        }
+    }
+    panic!("tile {at:?} is in view");
+}
+
+/// In co-op Buy, the wall phone moved with the Hand Tool from the living
+/// room's east wall to its west wall turns to face into the room by
+/// itself, as it does outside co-op, with no turn by hand: the move is
+/// sent facing east, which every peer takes, and the two lots stay the
+/// same bytes. (A new phone from the catalog goes the same way: the
+/// shell's own tests cover it, as the open pack's catalog lists no
+/// object.)
+#[test]
+fn coop_buy_turns_the_wall_phone_away_from_the_wall() {
+    let mut host = open_pack_game();
+    let mut peer = open_pack_game();
+    let mesh = MemoryMesh::new(8_610);
+    start_coop_pair(
+        &mesh,
+        &mut host,
+        &mut peer,
+        ["mem://wall-phone-host", "mem://wall-phone-peer"],
+        sims_net::ManifestDigest([0x61; 32]),
+        "Peer",
+        sims_game::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: true,
+            ..sims_game::coop::CoopStartOptions::default()
+        },
+    );
+    for _ in 0..24 {
+        pump(&mesh, &mut host, &mut peer);
+        if host.coop_controller().session().unwrap().players.len() == 2
+            && peer.coop_controller().snapshot_restore_count() >= 1
+        {
+            break;
+        }
+    }
+    host.set_mode(Mode::Buy);
+    peer.set_mode(Mode::Buy);
+    for _ in 0..8 {
+        pump(&mesh, &mut host, &mut peer);
+    }
+    assert_eq!((host.mode(), peer.mode()), (Mode::Buy, Mode::Buy));
+
+    let phone = object_id(&host, WALL_PHONE);
+    assert_eq!(facing(&host, phone), WEST, "on the east wall");
+    let funds_before = funds(&host);
+    // Picked up, carried over to the west wall without a button held (so
+    // nothing turns it by hand), and put down there.
+    host.render();
+    let over_phone = point_over(&host, phone);
+    host.press(over_phone);
+    host.release(over_phone);
+    assert_eq!(
+        host.coop_buy_marker().map(|m| m.1),
+        Some(Some(phone)),
+        "picked up"
+    );
+    let over_west_wall = hover_coop_marker_onto(&mut host, WEST_WALL);
+    assert_eq!(
+        host.coop_buy_marker().map(|m| m.3),
+        Some(EAST),
+        "the marker turns away from the wall"
+    );
+    host.press(over_west_wall);
+    host.release(over_west_wall);
+    assert_eq!(host.coop_buy_marker(), None, "put down");
+    assert!(
+        host.note().is_none_or(|n| !n.starts_with("Co-op")),
+        "sent: {:?}",
+        host.note()
+    );
+    for _ in 0..12 {
+        pump(&mesh, &mut host, &mut peer);
+    }
+    assert!(
+        host.note().is_none_or(|n| !n.starts_with("Co-op")),
+        "taken: {:?}",
+        host.note()
+    );
+    for game in [&host, &peer] {
+        assert_eq!(tile_of(game, phone), (WEST_WALL, 1), "moved");
+        assert_eq!(facing(game, phone), EAST, "facing into the room");
+        assert_eq!(funds(game), funds_before, "a move costs nothing");
+        assert!(game.errors().is_empty(), "{:?}", game.errors());
+    }
+    assert_eq!(host.lot().ticks(), peer.lot().ticks());
+    assert!(
+        host.lot().world().encode() == peer.lot().world().encode(),
+        "the two lots are the same bytes"
+    );
+    assert_eq!(host.lot().coop_world_hash(), peer.lot().coop_world_hash());
 }
