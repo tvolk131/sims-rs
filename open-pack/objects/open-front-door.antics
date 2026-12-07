@@ -12,8 +12,9 @@ use crate::common::work::fit_for_work;
 use crate::common::work::is_employed;
 use crate::common::work::is_top_tier;
 use crate::common::work::job_tier;
-use crate::common::work::promote;
+use crate::common::work::next_tier;
 use crate::common::work::record_shift;
+use crate::common::work::set_job;
 use crate::common::work::shifts_at_tier;
 use crate::common::work::worked_today;
 use std::math::min;
@@ -65,15 +66,16 @@ impl OpenOakFrontDoor {
     const BELL: Sound = Sound::preset("chime", "open_door_bell");
 
     /// A shift at the co-op: an hour of work at the door (1800 ticks, a tick being two game
-    /// seconds), in 120 short stretches. Every fourth stretch wears Energy down a point, and every
-    /// eighth Hunger, Hygiene and Fun, with a point of Social from the crew; a stretch's wear is
-    /// felt as it starts. Only a finished shift is paid; one cut short (a cancel, or Hunger,
-    /// Bladder or Energy run down to `WORK_NEED_FLOOR`) pays nothing and leaves the day's shift
-    /// still to work.
-    const SHIFT_CYCLES: i16 = 120;
-    const SHIFT_TICKS: i16 = 15;
-    const ENERGY_EVERY: i16 = 4;
-    const WEAR_EVERY: i16 = 8;
+    /// seconds), in 40 stretches of 45 ticks. Each stretch costs a point of Energy and earns two
+    /// points of Social from the crew (the Social the entry advertises); every second one costs a
+    /// point of Hunger and Hygiene, and every fourth a point of Fun. A stretch's wear is felt as it starts. Only a finished shift
+    /// is paid: one cut short (a cancel, or Hunger, Bladder or Energy run down to
+    /// `WORK_NEED_FLOOR`) pays nothing and leaves the day's shift still to work.
+    const SHIFT_CYCLES: i16 = 40;
+    const SHIFT_TICKS: i16 = 45;
+    const HUNGER_EVERY: i16 = 2;
+    const FUN_EVERY: i16 = 4;
+    const CREW_SOCIAL: i16 = 2;
     /// A shift's pay by tier, into the budget's first income row (category 1).
     const TIER_1_WAGE: i16 = 60;
     const TIER_2_WAGE: i16 = 95;
@@ -90,6 +92,8 @@ impl OpenOakFrontDoor {
     const WORK_START_HOUR: i16 = 8;
     const WORK_END_HOUR: i16 = 17;
     const AUTONOMOUS_NEED_FLOOR: i16 = -20;
+    /// The door's tallies stop here rather than wrap.
+    const MAX_TALLY: i16 = 30000;
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
@@ -149,67 +153,87 @@ impl OpenOakFrontDoor {
         set_toggle_state(&mut self.locked, locked, KNOCK);
     }
 
-    #[interaction("Go to Work", autonomy = 40, advertises = [social +70 (min: 0), fun +30 (min: 0)], guard = Self::can_go_to_work)]
-    fn go_to_work(&mut self, sim: &mut Sim, world: &World) {
+    #[interaction("Go to Work", autonomy = 40, advertises = [social +80 (min: 0)], guard = Self::can_go_to_work)]
+    fn go_to_work(&mut self, sim: &mut Sim, world: &World, lot: &Lot) {
         if !approach_near(sim) {
             return false;
         }
-        return self.work_shift(sim, world);
+        // Locked (or the shift already worked) while the Sim was on its way: it stays in.
+        if !self.can_start_shift(sim, world.days_played) {
+            return false;
+        }
+        return self.work_shift(sim, world, lot);
     }
 
     /// An employed Sim that has not worked today, through an unlocked door, with Hunger, Bladder
     /// and Energy above `WORK_NEED_FLOOR`. On its own, a Sim goes only in working hours and with
     /// its needs above `AUTONOMOUS_NEED_FLOOR`.
     fn can_go_to_work(&self, sim: &mut Sim, is_autonomous: bool, world: &World) -> bool {
-        if self.locked || !is_employed(sim) || worked_today(sim, world.days_played) {
+        if !self.can_start_shift(sim, world.days_played) {
             return false;
         }
         if is_autonomous {
             return world.hour >= WORK_START_HOUR && world.hour < WORK_END_HOUR && fit_for_work(sim, AUTONOMOUS_NEED_FLOOR);
         }
-        fit_for_work(sim)
+        true
+    }
+
+    /// The door is unlocked, the Sim has a job and has not worked today, and it is fit to.
+    fn can_start_shift(&self, sim: &mut Sim, today: i16) -> bool {
+        !self.locked && is_employed() && !worked_today(today) && fit_for_work(sim)
     }
 
     /// Works a shift, standing by the door, and clocks out ([`Self::clock_out`]) if it is
     /// finished. Fails when the shift was cut short.
     #[bhav(id = 4202)]
-    fn work_shift(&mut self, sim: &mut Sim, world: &World) -> bool {
+    fn work_shift(&mut self, sim: &mut Sim, world: &World, lot: &Lot) -> bool {
         play_sound(KNOCK);
         let mut stretches: i16 = 0;
         for _ in 0..SHIFT_CYCLES cancel_on_abort {
             if !fit_for_work(sim) {
                 break;
             }
-            if stretches % ENERGY_EVERY == 0 {
-                drain_motive(sim, Motive::Energy, 1);
-            }
-            if stretches % WEAR_EVERY == 0 {
+            drain_motive(sim, Motive::Energy, 1);
+            sim.motive.social = min(sim.motive.social + CREW_SOCIAL, 100);
+            if stretches % HUNGER_EVERY == 0 {
                 drain_motive(sim, Motive::Hunger, 1);
                 drain_motive(sim, Motive::Hygiene, 1);
+            }
+            if stretches % FUN_EVERY == 0 {
                 drain_motive(sim, Motive::Fun, 1);
-                sim.motive.social = min(sim.motive.social + 1, 100);
             }
             sleep(SHIFT_TICKS);
-            if sim.priority == 0 {
+            // A cancel, or a need run down during the stretch, ends the shift before it counts.
+            if sim.priority == 0 || !fit_for_work(sim) {
                 break;
             }
             stretches += 1;
         }
         if stretches < SHIFT_CYCLES {
-            self.shifts_cut_short += 1;
+            self.shifts_cut_short = min(self.shifts_cut_short + 1, MAX_TALLY);
             return false;
         }
-        self.clock_out(sim, world);
+        self.clock_out(sim, world, lot);
         true
     }
 
-    /// Ends a finished shift: pays the Sim's tier's wage, counts the shift as today's, and
-    /// promotes the Sim when it has earned it.
+    /// Ends a finished shift: pays the Sim's tier's wage, counts the shift as today's at every
+    /// front door, and promotes the Sim when it has earned it.
     #[bhav(id = 4203)]
-    fn clock_out(&mut self, sim: &mut Sim, world: &World) {
-        credit_funds(wage(job_tier(sim)), WAGE_CATEGORY);
-        record_shift(sim, world.days_played);
-        self.shifts_worked += 1;
+    fn clock_out(&mut self, sim: &mut Sim, world: &World, lot: &Lot) {
+        let tier = job_tier();
+        credit_funds(wage(tier), WAGE_CATEGORY);
+        let today = world.days_played;
+        for door in objects_of::<OpenOakFrontDoor>() {
+            // Every front door keeps the record, as its relationship row toward the Sim, which
+            // `Rel` reaches from the stack object: point it at each door in turn, then back.
+            unsafe {
+                stack_obj = door;
+                record_shift(today);
+                stack_obj = self;
+            }
+        }
+        self.shifts_worked = min(self.shifts_worked + 1, MAX_TALLY);
         play_sound(BELL);
         if self.earned_promotion(sim) {
             self.promote_worker(sim);
@@ -229,8 +253,8 @@ impl OpenOakFrontDoor {
 
     /// Enough shifts at a tier below the top, and the Mechanical skill the next tier asks for.
     fn earned_promotion(&self, sim: &mut Sim) -> bool {
-        let tier = job_tier(sim);
-        if is_top_tier(tier) || shifts_at_tier(sim) < SHIFTS_PER_PROMOTION {
+        let tier = job_tier();
+        if tier <= 0 || is_top_tier(tier) || shifts_at_tier() < SHIFTS_PER_PROMOTION {
             return false;
         }
         if tier == 1 {
@@ -239,13 +263,22 @@ impl OpenOakFrontDoor {
         sim.skill.mechanical >= TIER_3_MECHANICAL
     }
 
-    /// Moves the Sim up a tier, pays the bonus and tells the player.
+    /// Moves the Sim up a tier at every front door, pays the bonus and tells the player.
     fn promote_worker(&mut self, sim: &mut Sim) {
-        promote(sim);
+        let tier = next_tier(job_tier());
+        for door in objects_of::<OpenOakFrontDoor>() {
+            // Every front door keeps the record, as its relationship row toward the Sim, which
+            // `Rel` reaches from the stack object: point it at each door in turn, then back.
+            unsafe {
+                stack_obj = door;
+                set_job(tier, 0);
+                stack_obj = self;
+            }
+        }
         credit_funds(PROMOTION_BONUS, WAGE_CATEGORY);
-        self.promotions += 1;
+        self.promotions = min(self.promotions + 1, MAX_TALLY);
         play_sound(BELL);
-        if job_tier(sim) == 2 {
+        if tier == 2 {
             Dialog::ok(
                 "Lanternway Repair Co-op",
                 "Promoted to Repair Hand (tier 2)! Shifts now pay $95, and a $75 bonus is on its way.",

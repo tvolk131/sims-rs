@@ -6,9 +6,9 @@
 
 use crate::common::helpers::approach;
 use crate::common::work::is_employed;
-use crate::common::work::leave_job;
-use crate::common::work::take_job;
+use crate::common::work::set_job;
 use crate::objects::open_fridge::OpenFrostFridge;
+use crate::objects::open_front_door::OpenOakFrontDoor;
 use std::math::min;
 
 enum CallOutcome {
@@ -208,24 +208,64 @@ impl OpenWallPhone {
         self.completed_calls += 1;
     }
 
-    #[interaction("Find Work", autonomy = 0, lock = self.occupied, guard = Self::can_find_work)]
-    fn find_work(&mut self, sim: &mut Sim) {
+    /// Find Work and Quit Work are quick calls: they wait for a free line (neither is offered
+    /// while the phone is occupied) but do not hold it, as their write to the co-op's record at
+    /// the front door could fault with the lock still held.
+    #[interaction("Find Work", autonomy = 0, guard = Self::can_find_work)]
+    fn find_work(&mut self, sim: &mut Sim, lot: &Lot) {
         if !approach(sim) {
             return false;
         }
-        self.sign_on(sim);
+        self.sign_on(sim, lot);
     }
 
-    fn can_find_work(&self, sim: &mut Sim) -> bool {
-        !is_employed(sim)
+    fn can_find_work(&self, sim: &mut Sim, lot: &Lot) -> bool {
+        !self.occupied && self.has_front_door() && !self.is_employed_at_door()
+    }
+
+    /// Whether the lot has a front door: the co-op keeps its record of a Sim there, and the Sim
+    /// heads out through it.
+    fn has_front_door(&self) -> bool {
+        for _door in objects_of::<OpenOakFrontDoor>() {
+            return true;
+        }
+        false
+    }
+
+    /// Whether the co-op's record (the same at every front door) has the Sim working there.
+    fn is_employed_at_door(&self) -> bool {
+        for door in objects_of::<OpenOakFrontDoor>() {
+            let mut employed = false;
+            // The record is the door's relationship row toward the Sim, which `Rel` reaches from
+            // the stack object: point it at the door for the read, then back.
+            unsafe {
+                stack_obj = door;
+                employed = is_employed();
+                stack_obj = self;
+            }
+            return employed;
+        }
+        false
+    }
+
+    /// Writes the Sim's tier and shift count into the record at every front door.
+    fn set_job_at_doors(&mut self, tier: i16, shifts: i16) {
+        for door in objects_of::<OpenOakFrontDoor>() {
+            // As in `is_employed_at_door`: the stack object is the door for the write.
+            unsafe {
+                stack_obj = door;
+                set_job(tier, shifts);
+                stack_obj = self;
+            }
+        }
     }
 
     /// Calls the co-op, standing at the phone: the Sim starts as a Co-op Helper, and the player is
     /// told the pay.
     #[bhav(id = 4203)]
-    fn sign_on(&mut self, sim: &mut Sim) {
+    fn sign_on(&mut self, sim: &mut Sim, lot: &Lot) {
         play_sound(DIAL);
-        take_job(sim);
+        self.set_job_at_doors(1, 0);
         play_sound(CONFIRM);
         self.last_outcome = CallOutcome::JobTaken;
         self.completed_calls += 1;
@@ -235,28 +275,30 @@ impl OpenWallPhone {
         ).inform().icon_mode(1).show();
     }
 
-    #[interaction("Quit Work", autonomy = 0, lock = self.occupied, guard = Self::can_quit_work)]
-    fn quit_work(&mut self, sim: &mut Sim) {
+    #[interaction("Quit Work", autonomy = 0, guard = Self::can_quit_work)]
+    fn quit_work(&mut self, sim: &mut Sim, lot: &Lot) {
         if !approach(sim) {
             return false;
         }
-        self.resign(sim);
+        self.resign(sim, lot);
     }
 
-    fn can_quit_work(&self, sim: &mut Sim) -> bool {
-        is_employed(sim)
+    fn can_quit_work(&self, sim: &mut Sim, lot: &Lot) -> bool {
+        !self.occupied && self.is_employed_at_door()
     }
 
     /// Asks before quitting, standing at the phone: quitting loses the Sim's tier and shifts.
     #[bhav(id = 4204)]
-    fn resign(&mut self, sim: &mut Sim) {
+    fn resign(&mut self, sim: &mut Sim, lot: &Lot) {
         play_sound(DIAL);
         match Dialog::yes_no(
             "Lanternway Repair Co-op",
             "Leave the co-op? Your tier and the shifts toward your next promotion will be lost.",
         ).buttons(("Quit", "Stay")).icon_mode(1).show() {
             Yes => {
-                leave_job(sim);
+                // The day of the last shift stays, so quitting and signing on again does not
+                // buy a second shift that day.
+                self.set_job_at_doors(0, 0);
                 play_sound(CONFIRM);
                 self.last_outcome = CallOutcome::JobLeft;
                 self.completed_calls += 1;

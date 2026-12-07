@@ -5,9 +5,12 @@
 # route there, so the walks are tested as clean refusals and the work as the trees that run once
 # the Sim stands at the door.
 #
-# The Sim's job is its own attributes (`common/work.antics`): 0 its tier (0 = no job), 1 the
-# shifts finished at that tier, 2 the day of its last finished shift plus one. Global 0 is the
-# hour and global 28 the days played.
+# The co-op keeps its record of a Sim at the front door, as the door's relationship row toward the
+# Sim (`common/work.antics`), which a case cannot set up or read back. These cases pin what does
+# not need a job on record: the refusal without one, the shift's wear, cut-short shifts and the
+# first tier's pay. The sims-game integration test `open_pack_work` covers the rest on a real lot:
+# the once-a-day, worn-out, locked-door and working-hours guards with a job on record, every
+# tier's pay, promotions, a whole shift, and cancels on the walk and mid-shift.
 
 [subject]
 antics = "../objects/open-front-door.antics"
@@ -121,103 +124,15 @@ expect = { attrs = { locked = 0 }, sounds = [] }
 [[test]]
 name = "a Sim with no job is not offered Go to Work"
 guard = "Go to Work"
+params = [0]
 expect = { result = false }
 
 [[test]]
-name = "an employed Sim is offered Go to Work"
-guard = "Go to Work"
-given = { sim = { attrs = { 0 = 1 } } }
-expect = { result = true }
-
-[[test]]
-name = "nobody goes to work through a locked door"
-guard = "Go to Work"
-given = { attrs = { locked = 1 }, sim = { attrs = { 0 = 1 } } }
-expect = { result = false }
-
-[[test]]
-name = "one shift a day: a Sim that worked today is not offered another"
-guard = "Go to Work"
-given = { globals = { 28 = 4 }, sim = { attrs = { 0 = 1, 2 = 5 } } }
-expect = { result = false }
-
-[[test]]
-name = "a Sim that worked yesterday may work today"
-guard = "Go to Work"
-given = { globals = { 28 = 5 }, sim = { attrs = { 0 = 1, 2 = 5 } } }
-expect = { result = true }
-
-[[test]]
-name = "a Sim with Hunger just above the floor may work"
-guard = "Go to Work"
-given = { sim = { attrs = { 0 = 1 }, motives = { hunger = -49 } } }
-expect = { result = true }
-
-[[test]]
-name = "a Sim with Hunger at the floor is too worn out to work"
-guard = "Go to Work"
-given = { sim = { attrs = { 0 = 1 }, motives = { hunger = -50 } } }
-expect = { result = false }
-
-[[test]]
-name = "a Sim with Bladder at the floor is too worn out to work"
-guard = "Go to Work"
-given = { sim = { attrs = { 0 = 1 }, motives = { bladder = -50 } } }
-expect = { result = false }
-
-[[test]]
-name = "a Sim with Energy at the floor is too worn out to work"
-guard = "Go to Work"
-given = { sim = { attrs = { 0 = 1 }, motives = { energy = -50 } } }
-expect = { result = false }
-
-[[test]]
-name = "on its own, a Sim heads out once working hours start"
+name = "nor is one sent out on its own"
 guard = "Go to Work"
 params = [1]
-given = { globals = { 0 = 8 }, sim = { attrs = { 0 = 1 } } }
-expect = { result = true }
-
-[[test]]
-name = "on its own, a Sim does not head out before working hours"
-guard = "Go to Work"
-params = [1]
-given = { globals = { 0 = 7 }, sim = { attrs = { 0 = 1 } } }
+given = { globals = { 0 = 9 } }
 expect = { result = false }
-
-[[test]]
-name = "on its own, a Sim still heads out in the last working hour"
-guard = "Go to Work"
-params = [1]
-given = { globals = { 0 = 16 }, sim = { attrs = { 0 = 1 } } }
-expect = { result = true }
-
-[[test]]
-name = "on its own, a Sim does not head out once working hours end"
-guard = "Go to Work"
-params = [1]
-given = { globals = { 0 = 17 }, sim = { attrs = { 0 = 1 } } }
-expect = { result = false }
-
-[[test]]
-name = "the player may send a Sim out after hours"
-guard = "Go to Work"
-given = { globals = { 0 = 20 }, sim = { attrs = { 0 = 1 } } }
-expect = { result = true }
-
-[[test]]
-name = "on its own, a tired Sim rests before heading out"
-guard = "Go to Work"
-params = [1]
-given = { globals = { 0 = 10 }, sim = { attrs = { 0 = 1 }, motives = { energy = -20 } } }
-expect = { result = false }
-
-[[test]]
-name = "on its own, a Sim with its needs clear of the bar heads out"
-guard = "Go to Work"
-params = [1]
-given = { globals = { 0 = 10 }, sim = { attrs = { 0 = 1 }, motives = { energy = -19, hunger = -19, bladder = -19 } } }
-expect = { result = true }
 
 [[test]]
 name = "a shift wears the Sim down a stretch at a time, and nothing is paid before it ends"
@@ -225,17 +140,17 @@ tree = "work_shift"
 me = "sim"
 stack_obj = "object"
 turns = 50
-given = { funds = 100, sim = { priority = 50, attrs = { 0 = 1 }, motives = { energy = 50, hunger = 50, hygiene = 50, fun = 50, social = 0 } } }
-expect = { result = "yield", funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 0 }, sounds = ["open_door_knock"], sim = { attrs = { 1 = 0, 2 = 0 }, motives = { energy = 49, hunger = 49, hygiene = 49, fun = 49, social = 1 } } }
+given = { funds = 100, sim = { priority = 50, motives = { energy = 50, hunger = 50, hygiene = 50, fun = 50, social = 0 } } }
+expect = { result = "yield", funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 0 }, sounds = ["open_door_knock"], sim = { motives = { energy = 48, hunger = 49, hygiene = 49, fun = 49, social = 4 } } }
 
 [[test]]
-name = "a shift called off pays nothing and leaves the day's shift to work"
+name = "a shift called off pays nothing"
 tree = "work_shift"
 me = "sim"
 stack_obj = "object"
 turns = 20
-given = { funds = 100, sim = { priority = 0, attrs = { 0 = 1 }, motives = { energy = 50 } } }
-expect = { result = false, funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 1 }, sounds = ["open_door_knock"], sim = { attrs = { 0 = 1, 1 = 0, 2 = 0 }, motives = { energy = 50 } } }
+given = { funds = 100, sim = { priority = 0, motives = { energy = 50 } } }
+expect = { result = false, funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 1 }, sounds = ["open_door_knock"], sim = { motives = { energy = 50 } } }
 
 [[test]]
 name = "a Sim worn down to the floor mid-shift stops there, unpaid"
@@ -243,8 +158,8 @@ tree = "work_shift"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { funds = 100, sim = { priority = 50, attrs = { 0 = 1 }, motives = { energy = -49, hunger = 20 } } }
-expect = { result = false, funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 1 }, sounds = ["open_door_knock"], sim = { attrs = { 1 = 0, 2 = 0 }, motives = { energy = -50, hunger = 19 } } }
+given = { funds = 100, sim = { priority = 50, motives = { energy = -49, hunger = 20 } } }
+expect = { result = false, funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 1 }, sounds = ["open_door_knock"], sim = { motives = { energy = -50, hunger = 19 } } }
 
 [[test]]
 name = "a Sim already worn down does not start the shift"
@@ -252,89 +167,19 @@ tree = "work_shift"
 me = "sim"
 stack_obj = "object"
 turns = 20
-given = { funds = 100, sim = { priority = 50, attrs = { 0 = 1 }, motives = { bladder = -50, energy = 30 } } }
-expect = { result = false, funds = 100, attrs = { shifts_cut_short = 1 }, sim = { attrs = { 1 = 0, 2 = 0 }, motives = { energy = 30 } } }
+given = { funds = 100, sim = { priority = 50, motives = { bladder = -50, energy = 30 } } }
+expect = { result = false, funds = 100, attrs = { shifts_cut_short = 1 }, sim = { motives = { energy = 30 } } }
 
 [[test]]
-name = "clocking out pays the first tier's wage and counts today's shift"
+name = "clocking out pays the first tier's wage into the income row and counts the shift"
 tree = "clock_out"
 me = "sim"
 stack_obj = "object"
-given = { funds = 100, globals = { 28 = 3 }, sim = { attrs = { 0 = 1 } } }
-expect = { result = true, funds = 160, attrs = { shifts_worked = 1, promotions = 0 }, dialogs = [], sounds = ["open_door_bell"], sim = { attrs = { 0 = 1, 1 = 1, 2 = 4 } } }
-
-[[test]]
-name = "the second tier's shift pays more"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 2 } } }
-expect = { result = true, funds = 195, attrs = { shifts_worked = 1 }, sim = { attrs = { 0 = 2, 1 = 1, 2 = 1 } } }
-
-[[test]]
-name = "the top tier's shift pays most"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 3 } } }
-expect = { result = true, funds = 240, attrs = { shifts_worked = 1 }, sim = { attrs = { 0 = 3, 1 = 1, 2 = 1 } } }
-
-[[test]]
-name = "the third shift with enough Mechanical skill promotes the Sim, with a bonus"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 1, 1 = 2 }, skills = { mechanical = 200 } } }
-expect = { result = true, funds = 235, attrs = { shifts_worked = 1, promotions = 1 }, dialogs = ["ok"], sounds = ["open_door_bell", "open_door_bell"], sim = { attrs = { 0 = 2, 1 = 0, 2 = 1 } } }
-
-[[test]]
-name = "without the Mechanical skill, shifts pile up but no promotion comes"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 1, 1 = 2 }, skills = { mechanical = 199 } } }
-expect = { result = true, funds = 160, attrs = { promotions = 0 }, dialogs = [], sim = { attrs = { 0 = 1, 1 = 3 } } }
-
-[[test]]
-name = "too few shifts at a tier: no promotion yet, whatever the skill"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 1, 1 = 1 }, skills = { mechanical = 900 } } }
-expect = { result = true, funds = 160, attrs = { promotions = 0 }, dialogs = [], sim = { attrs = { 0 = 1, 1 = 2 } } }
-
-[[test]]
-name = "the top tier asks for more Mechanical skill"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 2, 1 = 2 }, skills = { mechanical = 399 } } }
-expect = { result = true, funds = 195, attrs = { promotions = 0 }, dialogs = [], sim = { attrs = { 0 = 2, 1 = 3 } } }
-
-[[test]]
-name = "a promotion to the top tier"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 2, 1 = 2 }, skills = { mechanical = 400 } } }
-expect = { result = true, funds = 270, attrs = { promotions = 1 }, dialogs = ["ok"], sim = { attrs = { 0 = 3, 1 = 0 } } }
-
-[[test]]
-name = "nobody is promoted past the top tier"
-tree = "clock_out"
-me = "sim"
-stack_obj = "object"
-given = { funds = 100, sim = { attrs = { 0 = 3, 1 = 5 }, skills = { mechanical = 1000 } } }
-expect = { result = true, funds = 240, attrs = { promotions = 0 }, dialogs = [], sim = { attrs = { 0 = 3, 1 = 6 } } }
-
-[[test]]
-name = "Go to Work gives up cleanly when no route reaches the door"
-interaction = "Go to Work"
-given = { funds = 100, sim = { attrs = { 0 = 1 } } }
-expect = { funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 0 }, sounds = [], sim = { attrs = { 0 = 1, 1 = 0, 2 = 0 } } }
+given = { funds = 100, sim = { skills = { mechanical = 1000 } } }
+expect = { result = true, funds = 160, attrs = { shifts_worked = 1, promotions = 0 }, dialogs = [], sounds = ["open_door_bell"] }
 
 [[test]]
 name = "a locked door is not offered for work"
 interaction = "Go to Work"
-given = { funds = 100, attrs = { locked = 1 }, sim = { attrs = { 0 = 1 } } }
+given = { funds = 100, attrs = { locked = 1 } }
 expect = { result = "unavailable", funds = 100, attrs = { shifts_worked = 0 } }

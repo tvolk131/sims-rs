@@ -1,10 +1,18 @@
 //! The open pack's Sims earn a living: a starter Sim signs on at the
 //! clean-room repair co-op on the wall phone, walks out to the front door
-//! for a shift that wears it down, and brings home its pay; the door offers
-//! one shift a day; quitting on the phone ends the job; and an employed Sim
-//! heads out to work on its own in working hours, but not after them.
+//! for an hour-long shift that wears it down, and brings home its pay; the
+//! door offers one shift a day, none through a locked door or to a worn-out
+//! Sim; enough shifts and Mechanical skill promote the Sim, for more pay;
+//! quitting on the phone ends the job; a shift called off on the walk or
+//! partway pays nothing; and an employed Sim heads out to work on its own in
+//! working hours, but not after them.
+//!
+//! The co-op's record of a Sim is the front door's relationship row toward
+//! it (`open-pack/common/work.antics`), which these tests read and set up
+//! through the world: the `.antics` specs cannot.
 
 use crate::common::{object_id, open_pack_game, patch_world};
+use sims_formats::saved_objects::Relationship;
 use sims_game::game::Game;
 
 /// The open pack's wall phone and front door.
@@ -17,23 +25,28 @@ const QUIT_WORK: u32 = 4;
 /// The door's menu number for a shift.
 const GO_TO_WORK: u32 = 3;
 
-/// The Sim's own attributes that hold its job (`open-pack/common/work.antics`):
-/// its tier (0 no job), the shifts finished at it, and the day of its last
-/// finished shift plus one.
-const TIER: usize = 0;
-const SHIFTS: usize = 1;
-const LAST_SHIFT: usize = 2;
-/// The door's attributes counting finished and cut-short shifts.
+/// The door's attributes counting finished and cut-short shifts, and
+/// promotions.
 const DOOR_SHIFTS_WORKED: usize = 3;
 const DOOR_SHIFTS_CUT_SHORT: usize = 4;
+const DOOR_PROMOTIONS: usize = 5;
 
-/// The first tier's pay for a shift, and the budget category it goes to.
-const TIER_1_WAGE: i32 = 60;
+/// A shift's pay by tier, the promotion bonus, and the budget category they
+/// go to.
+const WAGES: [i32; 3] = [60, 95, 140];
+const PROMOTION_BONUS: i32 = 75;
 const WAGE_CATEGORY: usize = 1;
+
+/// A shift: 40 stretches of 45 ticks.
+const SHIFT_TICKS: u32 = 1_800;
 
 /// Globals: the hour and the days played.
 const HOUR: usize = 0;
 const DAYS_PLAYED: usize = 28;
+
+/// Person data: Mechanical skill, and the word that stops motives decaying.
+const MECHANICAL: usize = 12;
+const NO_MOTIVE_DECAY: usize = 29;
 
 /// Motives.
 const ENERGY: usize = 5;
@@ -42,6 +55,59 @@ const HYGIENE: usize = 8;
 const BLADDER: usize = 9;
 const SOCIAL: usize = 14;
 const FUN: usize = 15;
+
+/// The co-op's record of a Sim: its tier (0 no job), the shifts finished at
+/// it, whether it finished one yet (1), and the day of the last one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Record {
+    tier: i32,
+    shifts: i32,
+    worked: i32,
+    day: i32,
+}
+
+/// The co-op's record of `sim` at `door`: the door's relationship row toward
+/// the Sim, a missing row or column reading 0.
+fn record(game: &Game, door: u16, sim: u16) -> Record {
+    let key = i32::from(sim as i16);
+    let values = game.lot().world().objects[&door]
+        .relationships
+        .iter()
+        .find(|r| r.present != 0 && r.target == key)
+        .map(|r| r.values.clone())
+        .unwrap_or_default();
+    let at = |i: usize| values.get(i).copied().unwrap_or(0);
+    Record {
+        tier: at(0),
+        shifts: at(1),
+        worked: at(2),
+        day: at(3),
+    }
+}
+
+/// Writes `rec` as the co-op's record of each of `sims` at `door`.
+fn set_record(game: &mut Game, door: u16, sims: &[u16], rec: Record) {
+    patch_world(game, |world| {
+        let rows = &mut world.objects.get_mut(&door).unwrap().relationships;
+        for &sim in sims {
+            let key = i32::from(sim as i16);
+            rows.retain(|r| r.target != key);
+            rows.push(Relationship {
+                present: 1,
+                target: key,
+                values: vec![rec.tier, rec.shifts, rec.worked, rec.day],
+            });
+        }
+    });
+}
+
+/// The first tier, with no shift worked yet.
+const NEW_HIRE: Record = Record {
+    tier: 1,
+    shifts: 0,
+    worked: 0,
+    day: 0,
+};
 
 fn attr(game: &Game, id: u16, index: usize) -> i16 {
     game.lot().world().objects[&id].attributes[index]
@@ -62,6 +128,10 @@ fn funds(game: &Game) -> i32 {
 /// Today's budget entry for `category` (income is negative).
 fn today(game: &Game, category: usize) -> i32 {
     game.lot().world().budget.days[0].expect("today's entry")[category]
+}
+
+fn days_played(game: &Game) -> i32 {
+    i32::from(game.lot().world().globals[DAYS_PLAYED])
 }
 
 /// The household's Sims, the selected one first.
@@ -90,6 +160,10 @@ fn menu(game: &mut Game, sim: u16, object: u16) -> Vec<u32> {
         .collect();
     menus.sort_unstable();
     menus
+}
+
+fn offered(game: &mut Game, sim: u16, object: u16, entry: u32) -> bool {
+    menu(game, sim, object).contains(&entry)
 }
 
 fn active(game: &Game, sim: u16) -> sims_formats::saved_objects::Interaction {
@@ -122,6 +196,20 @@ fn set_motives(game: &mut Game, sims: &[u16], motives: &[(usize, f32)]) {
                 person.motives[motive] = value;
             }
         }
+    });
+}
+
+/// Sets person data `word` to `value` on `sim`.
+fn set_person(game: &mut Game, sim: u16, word: usize, value: i16) {
+    patch_world(game, |world| {
+        world
+            .objects
+            .get_mut(&sim)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[word] = value;
     });
 }
 
@@ -161,69 +249,134 @@ fn start(game: &mut Game, sim: u16, target: u16, menu: u32) -> i32 {
     uid
 }
 
+/// Sends `sim` out for a shift and runs until it is over; returns the
+/// ticks it took.
+#[track_caller]
+fn work_a_shift(game: &mut Game, sim: u16, door: u16) -> u32 {
+    rested(game, &[sim]);
+    let uid = start(game, sim, door, GO_TO_WORK);
+    let ran = run_until(game, 4_000, |g| active(g, sim).uid != uid);
+    assert_ne!(active(game, sim).uid, uid, "the shift ends ({ran} ticks)");
+    ran
+}
+
+/// Answers the dialog the lot is waiting on with its first button, once it
+/// asks.
+#[track_caller]
+fn answer_first_button(game: &mut Game) {
+    let mut ran = 0;
+    while ran < 1_000 && game.asking().is_none() {
+        game.run(1);
+        ran += 1;
+    }
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+    let asking = game.asking().expect("a question").shown.object;
+    game.answer(asking, 0);
+}
+
 #[test]
 fn a_starter_sim_signs_on_works_a_shift_and_brings_home_pay() {
     let mut game = open_pack_game();
     let (me, other) = household(&game);
     let phone = object_id(&game, PHONE);
     let door = object_id(&game, DOOR);
-    assert!(menu(&mut game, me, phone).contains(&FIND_WORK));
-    assert!(!menu(&mut game, me, phone).contains(&QUIT_WORK));
+    assert!(offered(&mut game, me, phone, FIND_WORK));
+    assert!(!offered(&mut game, me, phone, QUIT_WORK));
     assert!(
-        !menu(&mut game, me, door).contains(&GO_TO_WORK),
+        !offered(&mut game, me, door, GO_TO_WORK),
         "no shift without a job"
     );
 
     // Signing on, at the phone.
     rested(&mut game, &[me, other]);
     start(&mut game, me, phone, FIND_WORK);
-    run_until(&mut game, 1_000, |g| attr(g, me, TIER) == 1);
+    run_until(&mut game, 1_000, |g| record(g, door, me).tier == 1);
     assert_eq!(
-        attr(&game, me, TIER),
-        1,
+        record(&game, door, me),
+        NEW_HIRE,
         "the Sim signs on at the first tier"
     );
     assert!(
         tiles_apart(&game, me, phone) < 1.6,
         "it called from the phone"
     );
-    assert_eq!(attr(&game, other, TIER), 0, "the other Sim has no job");
-    assert!(menu(&mut game, me, phone).contains(&QUIT_WORK));
-    assert!(!menu(&mut game, me, phone).contains(&FIND_WORK));
-    assert!(menu(&mut game, me, door).contains(&GO_TO_WORK));
+    assert_eq!(
+        record(&game, door, other),
+        Record::default(),
+        "the other Sim has no job"
+    );
+    assert!(offered(&mut game, me, phone, QUIT_WORK));
+    assert!(!offered(&mut game, me, phone, FIND_WORK));
+    assert!(offered(&mut game, me, door, GO_TO_WORK));
     assert!(
-        !menu(&mut game, other, door).contains(&GO_TO_WORK),
+        !offered(&mut game, other, door, GO_TO_WORK),
         "the job is the Sim's own"
     );
 
-    // A shift, out at the front door.
+    // A shift, out at the front door. With the Sim's motives held still,
+    // what changes them is the shift alone.
     rested(&mut game, &[me, other]);
-    let day = game.lot().world().globals[DAYS_PLAYED];
+    set_motives(&mut game, &[me], &[(SOCIAL, 10.0)]);
+    set_person(&mut game, me, NO_MOTIVE_DECAY, 1);
+    let day = days_played(&game);
     let (funds_before, income_before) = (funds(&game), today(&game, WAGE_CATEGORY));
     let others_before: i32 = (0..8)
         .filter(|&c| c != WAGE_CATEGORY)
         .map(|c| today(&game, c))
         .sum();
-    let energy_before = motive(&game, me, ENERGY);
-    let uid = start(&mut game, me, door, GO_TO_WORK);
-    let mut nearest = f64::MAX;
-    let ran = run_until(&mut game, 4_000, |g| {
-        nearest = nearest.min(tiles_apart(g, me, door));
-        active(g, me).uid != uid
-    });
-    assert_ne!(active(&game, me).uid, uid, "the shift ends ({ran} ticks)");
-    assert!(ran >= 1_800, "a shift is an hour of work, not {ran} ticks");
-    assert!(
-        nearest < 2.0,
-        "the Sim worked at the door ({nearest} tiles)"
+    let before = |m| motive(&game, me, m);
+    let (energy, hunger, hygiene, fun, social) = (
+        before(ENERGY),
+        before(HUNGER),
+        before(HYGIENE),
+        before(FUN),
+        before(SOCIAL),
     );
-    assert_eq!(attr(&game, door, DOOR_SHIFTS_WORKED), 1);
+    let uid = start(&mut game, me, door, GO_TO_WORK);
+    let walk = run_until(&mut game, 1_000, |g| motive(g, me, ENERGY) != energy);
+    assert!(
+        tiles_apart(&game, me, door) < 2.0,
+        "the shift starts at the door, after a {walk}-tick walk"
+    );
+    assert_eq!(funds(&game), funds_before, "nothing is paid up front");
+    let shift = run_until(&mut game, 2_000, |g| attr(g, door, DOOR_SHIFTS_WORKED) == 1);
+    assert!(
+        (SHIFT_TICKS..SHIFT_TICKS + 40).contains(&shift),
+        "a shift is an hour of work (1800 ticks), paid at its end, not after {shift}"
+    );
+    run_until(&mut game, 100, |g| active(g, me).uid != uid);
+    assert_ne!(active(&game, me).uid, uid, "the shift is over");
     assert_eq!(attr(&game, door, DOOR_SHIFTS_CUT_SHORT), 0);
-    assert_eq!(attr(&game, me, SHIFTS), 1);
-    assert_eq!(attr(&game, me, LAST_SHIFT), day + 1);
+    let after = |m| motive(&game, me, m);
+    assert_eq!(
+        [
+            after(ENERGY),
+            after(HUNGER),
+            after(HYGIENE),
+            after(FUN),
+            after(SOCIAL)
+        ],
+        [
+            energy - 40.0,
+            hunger - 20.0,
+            hygiene - 20.0,
+            fun - 10.0,
+            social + 80.0
+        ],
+        "40 stretches: Energy and two Social each, Hunger and Hygiene every other, Fun every fourth"
+    );
+    assert_eq!(
+        record(&game, door, me),
+        Record {
+            tier: 1,
+            shifts: 1,
+            worked: 1,
+            day
+        }
+    );
     assert_eq!(
         today(&game, WAGE_CATEGORY),
-        income_before - TIER_1_WAGE,
+        income_before - WAGES[0],
         "the wage is booked as income"
     );
     let others_after: i32 = (0..8)
@@ -232,51 +385,197 @@ fn a_starter_sim_signs_on_works_a_shift_and_brings_home_pay() {
         .sum();
     assert_eq!(
         funds(&game),
-        funds_before + TIER_1_WAGE - (others_after - others_before),
+        funds_before + WAGES[0] - (others_after - others_before),
         "the household is paid, whatever else it spent meanwhile"
     );
-    assert!(
-        motive(&game, me, ENERGY) < energy_before - 20.0,
-        "the shift wore the Sim down: {energy_before} -> {}",
-        motive(&game, me, ENERGY)
-    );
+    set_person(&mut game, me, NO_MOTIVE_DECAY, 0);
 
     // One shift a day.
-    assert!(!menu(&mut game, me, door).contains(&GO_TO_WORK));
-    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] += 1);
     rested(&mut game, &[me]);
+    assert!(!offered(&mut game, me, door, GO_TO_WORK));
+    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] += 1);
     assert!(
-        menu(&mut game, me, door).contains(&GO_TO_WORK),
+        offered(&mut game, me, door, GO_TO_WORK),
         "a new day, a new shift"
     );
 
-    // Quitting, at the phone, after saying so.
+    // Quitting, at the phone, after saying so. The day's shift stays
+    // counted, so signing on again buys no second shift today.
     start(&mut game, me, phone, QUIT_WORK);
-    let mut ran = 0;
-    while ran < 1_000 && game.asking().is_none() {
-        game.run(1);
-        ran += 1;
-    }
-    assert!(game.errors().is_empty(), "{:?}", game.errors());
-    let asking = game.asking().expect("the phone asks first").shown.object;
-    game.answer(asking, 0);
-    run_until(&mut game, 200, |g| attr(g, me, TIER) == 0);
-    assert_eq!(attr(&game, me, TIER), 0, "the Sim quit");
-    assert_eq!(attr(&game, me, SHIFTS), 0);
-    assert!(menu(&mut game, me, phone).contains(&FIND_WORK));
-    assert!(!menu(&mut game, me, door).contains(&GO_TO_WORK));
+    answer_first_button(&mut game);
+    run_until(&mut game, 200, |g| record(g, door, me).tier == 0);
+    assert_eq!(
+        record(&game, door, me),
+        Record {
+            tier: 0,
+            shifts: 0,
+            worked: 1,
+            day
+        },
+        "the Sim quit"
+    );
+    assert!(offered(&mut game, me, phone, FIND_WORK));
+    assert!(!offered(&mut game, me, door, GO_TO_WORK));
 }
 
-/// Gives both Sims the first tier with no shift today.
-fn employ(game: &mut Game, sims: &[u16]) {
-    patch_world(game, |world| {
-        for id in sims {
-            let o = world.objects.get_mut(id).unwrap();
-            o.attributes[TIER] = 1;
-            o.attributes[SHIFTS] = 0;
-            o.attributes[LAST_SHIFT] = 0;
-        }
+/// The door's guards with a job on record: once a day, never through a
+/// locked door, never for a Sim worn down to the floor.
+#[test]
+fn the_door_offers_a_shift_once_a_day_through_an_unlocked_door_to_a_fit_sim() {
+    let mut game = open_pack_game();
+    let (me, _) = household(&game);
+    let door = object_id(&game, DOOR);
+    let today = days_played(&game);
+    set_record(&mut game, door, &[me], NEW_HIRE);
+    rested(&mut game, &[me]);
+    assert!(offered(&mut game, me, door, GO_TO_WORK));
+
+    // A shift worked today, yesterday, and on day 0 by a Sim on day 0: the
+    // record's day is real, never a sentinel.
+    for (day, offer) in [(today, false), (today - 1, true)] {
+        let worked = Record {
+            tier: 1,
+            shifts: 1,
+            worked: 1,
+            day,
+        };
+        set_record(&mut game, door, &[me], worked);
+        assert_eq!(
+            offered(&mut game, me, door, GO_TO_WORK),
+            offer,
+            "worked on day {day}"
+        );
+    }
+    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] = -1);
+    set_record(&mut game, door, &[me], NEW_HIRE);
+    assert!(
+        offered(&mut game, me, door, GO_TO_WORK),
+        "a first shift on day -1 is offered"
+    );
+    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] = today as i16);
+
+    // Worn down to the floor of -50, or just above it.
+    for need in [HUNGER, BLADDER, ENERGY] {
+        rested(&mut game, &[me]);
+        set_motives(&mut game, &[me], &[(need, -50.0)]);
+        assert!(
+            !offered(&mut game, me, door, GO_TO_WORK),
+            "motive {need} at -50"
+        );
+        set_motives(&mut game, &[me], &[(need, -49.0)]);
+        assert!(
+            offered(&mut game, me, door, GO_TO_WORK),
+            "motive {need} at -49"
+        );
+    }
+
+    // Locked, then unlocked.
+    rested(&mut game, &[me]);
+    patch_world(&mut game, |world| {
+        world.objects.get_mut(&door).unwrap().attributes[2] = 1;
     });
+    assert!(!offered(&mut game, me, door, GO_TO_WORK), "locked");
+    patch_world(&mut game, |world| {
+        world.objects.get_mut(&door).unwrap().attributes[2] = 0;
+    });
+    assert!(offered(&mut game, me, door, GO_TO_WORK), "unlocked");
+}
+
+/// Three shifts at a tier with enough Mechanical skill move the Sim up, with
+/// a bonus, and the next tier pays more; the top tier stays the top.
+#[test]
+fn shifts_and_mechanical_skill_promote_a_sim_to_better_pay() {
+    let mut game = open_pack_game();
+    let (me, _) = household(&game);
+    let door = object_id(&game, DOOR);
+    let next_day = |game: &mut Game| patch_world(game, |world| world.globals[DAYS_PLAYED] += 1);
+
+    // Two shifts in at the first tier, one short of the Mechanical skill: the
+    // third shift pays the first tier's wage and promotes nobody.
+    set_person(&mut game, me, MECHANICAL, 199);
+    set_record(
+        &mut game,
+        door,
+        &[me],
+        Record {
+            tier: 1,
+            shifts: 2,
+            ..Record::default()
+        },
+    );
+    let income = today(&game, WAGE_CATEGORY);
+    work_a_shift(&mut game, me, door);
+    assert_eq!(today(&game, WAGE_CATEGORY), income - WAGES[0]);
+    assert_eq!(record(&game, door, me).tier, 1);
+    assert_eq!(record(&game, door, me).shifts, 3);
+    assert_eq!(attr(&game, door, DOOR_PROMOTIONS), 0);
+
+    // With the skill, the next shift promotes the Sim, with the bonus.
+    set_person(&mut game, me, MECHANICAL, 200);
+    next_day(&mut game);
+    let income = today(&game, WAGE_CATEGORY);
+    work_a_shift(&mut game, me, door);
+    assert_eq!(
+        today(&game, WAGE_CATEGORY),
+        income - WAGES[0] - PROMOTION_BONUS,
+        "the shift's pay at the old tier, and the bonus"
+    );
+    assert_eq!(record(&game, door, me).tier, 2);
+    assert_eq!(
+        record(&game, door, me).shifts,
+        0,
+        "shifts count again from the new tier"
+    );
+    assert_eq!(attr(&game, door, DOOR_PROMOTIONS), 1);
+
+    // The second tier pays more.
+    next_day(&mut game);
+    let income = today(&game, WAGE_CATEGORY);
+    work_a_shift(&mut game, me, door);
+    assert_eq!(today(&game, WAGE_CATEGORY), income - WAGES[1]);
+
+    // The top tier asks for 400 Mechanical; then it pays most, and nothing
+    // promotes past it.
+    let day = days_played(&game);
+    set_record(
+        &mut game,
+        door,
+        &[me],
+        Record {
+            tier: 2,
+            shifts: 2,
+            worked: 1,
+            day,
+        },
+    );
+    set_person(&mut game, me, MECHANICAL, 400);
+    next_day(&mut game);
+    let income = today(&game, WAGE_CATEGORY);
+    work_a_shift(&mut game, me, door);
+    assert_eq!(
+        today(&game, WAGE_CATEGORY),
+        income - WAGES[1] - PROMOTION_BONUS
+    );
+    assert_eq!(record(&game, door, me).tier, 3);
+    let day = days_played(&game);
+    set_record(
+        &mut game,
+        door,
+        &[me],
+        Record {
+            tier: 3,
+            shifts: 5,
+            worked: 1,
+            day,
+        },
+    );
+    set_person(&mut game, me, MECHANICAL, 1_000);
+    next_day(&mut game);
+    let income = today(&game, WAGE_CATEGORY);
+    work_a_shift(&mut game, me, door);
+    assert_eq!(today(&game, WAGE_CATEGORY), income - WAGES[2]);
+    assert_eq!(record(&game, door, me).tier, 3);
+    assert_eq!(attr(&game, door, DOOR_PROMOTIONS), 2);
 }
 
 /// Whether `sim` is running the door's Go to Work.
@@ -290,7 +589,7 @@ fn employed_sims_head_out_to_work_on_their_own_in_working_hours() {
     let mut game = open_pack_game();
     let (me, other) = household(&game);
     let door = object_id(&game, DOOR);
-    employ(&mut game, &[me, other]);
+    set_record(&mut game, door, &[me, other], NEW_HIRE);
     rested(&mut game, &[me, other]);
 
     // After hours, nobody heads out.
@@ -307,8 +606,22 @@ fn employed_sims_head_out_to_work_on_their_own_in_working_hours() {
     assert!(game.errors().is_empty(), "{:?}", game.errors());
     assert_eq!(attr(&game, door, DOOR_SHIFTS_WORKED), 0);
 
-    // In working hours, they do.
-    employ(&mut game, &[me, other]);
+    // In working hours, but tired: they rest first.
+    rested(&mut game, &[me, other]);
+    set_motives(&mut game, &[me, other], &[(ENERGY, -25.0)]);
+    patch_world(&mut game, |world| world.globals[HOUR] = 9);
+    for tick in 0..600 {
+        assert_eq!(game.run(1), 1, "the lot stopped: {:?}", game.stopped());
+        for sim in [me, other] {
+            assert!(
+                !at_work(&game, sim, door) || motive(&game, sim, ENERGY) > -20.0,
+                "tick {tick}: Sim {sim} went to work too tired"
+            );
+        }
+    }
+
+    // In working hours and rested, they do.
+    set_record(&mut game, door, &[me, other], NEW_HIRE);
     rested(&mut game, &[me, other]);
     patch_world(&mut game, |world| world.globals[HOUR] = 9);
     let ran = run_until(&mut game, 1_800, |g| {
@@ -318,7 +631,7 @@ fn employed_sims_head_out_to_work_on_their_own_in_working_hours() {
         .into_iter()
         .find(|&s| at_work(&game, s, door))
         .unwrap_or_else(|| panic!("nobody headed out to work within {ran} ticks"));
-    let worked = |g: &Game| attr(g, worker, SHIFTS) == 1;
+    let worked = |g: &Game| record(g, door, worker).shifts == 1;
     let ran = run_until(&mut game, 4_000, worked);
     assert!(
         worked(&game),
@@ -334,7 +647,7 @@ fn a_shift_called_off_partway_pays_nothing_and_can_be_worked_again() {
     let mut game = open_pack_game();
     let (me, other) = household(&game);
     let door = object_id(&game, DOOR);
-    employ(&mut game, &[me]);
+    set_record(&mut game, door, &[me], NEW_HIRE);
     rested(&mut game, &[me, other]);
     let income_before = today(&game, WAGE_CATEGORY);
     let uid = start(&mut game, me, door, GO_TO_WORK);
@@ -350,12 +663,41 @@ fn a_shift_called_off_partway_pays_nothing_and_can_be_worked_again() {
     );
     assert_eq!(attr(&game, door, DOOR_SHIFTS_CUT_SHORT), 1);
     assert_eq!(attr(&game, door, DOOR_SHIFTS_WORKED), 0);
-    assert_eq!(attr(&game, me, SHIFTS), 0);
-    assert_eq!(attr(&game, me, LAST_SHIFT), 0);
+    assert_eq!(record(&game, door, me), NEW_HIRE, "nothing counted");
     assert_eq!(today(&game, WAGE_CATEGORY), income_before, "no pay");
     rested(&mut game, &[me]);
     assert!(
-        menu(&mut game, me, door).contains(&GO_TO_WORK),
+        offered(&mut game, me, door, GO_TO_WORK),
         "the day's shift is still to work"
     );
+}
+
+/// A shift called off on the walk out never starts: nothing is paid,
+/// counted or cut short.
+#[test]
+fn a_shift_called_off_on_the_walk_out_never_starts() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    let door = object_id(&game, DOOR);
+    set_record(&mut game, door, &[me], NEW_HIRE);
+    rested(&mut game, &[me, other]);
+    let income_before = today(&game, WAGE_CATEGORY);
+    let far = tiles_apart(&game, me, door);
+    assert!(far > 3.0, "the Sim starts {far} tiles from the door");
+    let uid = start(&mut game, me, door, GO_TO_WORK);
+    run_until(&mut game, 10, |_| false);
+    assert!(
+        tiles_apart(&game, me, door) > 2.0,
+        "still on its way to the door"
+    );
+    assert!(game.lot_mut().cancel(me, uid).expect("the cancel").counts);
+    let stopped = run_until(&mut game, 120, |g| active(g, me).uid != uid);
+    assert!(
+        stopped < 60,
+        "the walk ends soon after the cancel ({stopped} ticks)"
+    );
+    assert_eq!(attr(&game, door, DOOR_SHIFTS_CUT_SHORT), 0);
+    assert_eq!(attr(&game, door, DOOR_SHIFTS_WORKED), 0);
+    assert_eq!(record(&game, door, me), NEW_HIRE);
+    assert_eq!(today(&game, WAGE_CATEGORY), income_before, "no pay");
 }
