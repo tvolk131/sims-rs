@@ -80,6 +80,29 @@ impl<F: Form> PartialEq for Code<F> {
 
 impl<F: Form> Eq for Code<F> {}
 
+impl<F: Form> PartialOrd for Code<F> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Ordered by spelling, as they compare (a memo key).
+impl<F: Form> Ord for Code<F> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return std::cmp::Ordering::Equal;
+        }
+        self.text().cmp(other.text())
+    }
+}
+
+/// Hashed by spelling, as they compare.
+impl<F: Form> std::hash::Hash for Code<F> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.text().hash(state);
+    }
+}
+
 impl<F: Form> PartialEq<str> for Code<F> {
     fn eq(&self, other: &str) -> bool {
         self.text() == other
@@ -123,6 +146,11 @@ pub(crate) struct StmtForm {
     /// It has a `const` token: it may declare a named constant, which changes how the lines
     /// after it parse, so a tree holding one reads its lines in order ([`super::typed`]).
     pub(crate) names_const: bool,
+    /// It is a modelled line ([`super::line_modelled`], and one simple statement: exactly one
+    /// `;`, at the end, and no braces).
+    pub(crate) modelled: bool,
+    /// It holds only `.air`'s whitespace ([`super::air_whitespace_only`]).
+    pub(crate) air_whitespace: bool,
 }
 
 impl Form for StmtForm {
@@ -137,10 +165,17 @@ impl Form for StmtForm {
             t.iter()
                 .any(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "const"))
         });
+        let stripped = super::strip_strings(text);
+        let modelled = super::line_modelled(text)
+            && stripped.ends_with(';')
+            && stripped.matches(';').count() == 1
+            && !stripped.contains(['{', '}']);
         Self {
             tokens,
             stmts,
             names_const,
+            modelled,
+            air_whitespace: super::air_whitespace_only(text),
         }
     }
 
@@ -156,6 +191,10 @@ pub(crate) struct CondForm {
     pub(crate) tokens: Option<Arc<[Token]>>,
     /// The condition it parses to in a tree with no named constants, spans from line 1.
     pub(crate) cond: Option<ast::Condition>,
+    /// It is a modelled condition ([`super::line_modelled`], and no `;`, `{` or `}`).
+    pub(crate) modelled: bool,
+    /// It holds only `.air`'s whitespace ([`super::air_whitespace_only`]).
+    pub(crate) air_whitespace: bool,
 }
 
 impl CondForm {
@@ -174,7 +213,14 @@ impl Form for CondForm {
                 .cond(t)
                 .ok()
         });
-        Self { tokens, cond }
+        let modelled =
+            super::line_modelled(text) && !super::strip_strings(text).contains([';', '{', '}']);
+        Self {
+            tokens,
+            cond,
+            modelled,
+            air_whitespace: super::air_whitespace_only(text),
+        }
     }
 
     fn memo() -> &'static TextMemo<Arc<Self>> {

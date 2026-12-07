@@ -79,7 +79,7 @@ impl<'a> TreeLowerer<'a> {
             Some(d) => d.to_owned(),
             None => {
                 let d = self.fresh("mval");
-                self.line(format!("let {d};"));
+                self.inst(format!("let {d};"));
                 d
             }
         };
@@ -693,28 +693,25 @@ impl<'a> TreeLowerer<'a> {
             ));
             let is_last_exhaustive = exhaustive && wildcard.is_none() && idx == last_idx && idx > 0;
             if is_last_exhaustive {
-                self.line("} else {".to_owned());
+                self.open_else();
             } else if let [Some(cond)] = tests.as_slice() {
                 if idx == 0 {
-                    self.line(format!("if {cond} {{"));
+                    self.open_if(cond);
                 } else {
-                    self.line(format!("}} else if {cond} {{"));
+                    self.else_if(cond);
                 }
             } else {
                 if idx > 0 {
-                    self.line("} else {".to_owned());
-                    self.em.indent();
+                    self.open_else();
                     extra_closes += 1;
                 }
                 if tests.len() > 1
                     && tests.iter().all(Option::is_some)
                     && self.match_loop_form_ok(&cases[idx..], wildcard)
                 {
-                    self.line("while true {".to_owned());
-                    self.em.indent();
+                    self.open_while(None, "true");
                     for cond in tests.iter().flatten() {
-                        self.line(format!("if {} {{", negate_air_cond(cond)));
-                        self.em.indent();
+                        self.open_if(negate_air_cond(cond));
                     }
                     self.stack_obj_may_be_self = before_stack_self;
                     self.cursor_moved_here = before_cursor_moved;
@@ -727,10 +724,9 @@ impl<'a> TreeLowerer<'a> {
                     );
                     let rest_stack_self = self.stack_obj_may_be_self;
                     let rest_cursor_moved = self.cursor_moved_here;
-                    self.line("break;".to_owned());
+                    self.inst("break;");
                     for _ in &tests {
-                        self.em.dedent();
-                        self.line("}".to_owned());
+                        self.close();
                     }
                     rest?;
                     self.stack_obj_may_be_self = before_stack_self;
@@ -738,9 +734,8 @@ impl<'a> TreeLowerer<'a> {
                     let r = self.lower_match_arm(case.body, result);
                     let case_stack_self = self.stack_obj_may_be_self;
                     let case_cursor_moved = self.cursor_moved_here;
-                    self.line("break;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.inst("break;");
+                    self.close();
                     self.close_match_chain(extra_closes);
                     self.stack_obj_may_be_self =
                         after_stack_self || rest_stack_self || case_stack_self;
@@ -749,52 +744,43 @@ impl<'a> TreeLowerer<'a> {
                     return r;
                 }
                 let flag = self.fresh("in_range");
-                self.line(format!("let {flag} = 0;"));
+                self.inst(format!("let {flag} = 0;"));
                 for (&(lo, hi), test) in case.alts.iter().zip(&tests) {
                     if let Some(cond) = test {
-                        self.line(format!("if {cond} {{"));
-                        self.em.indent();
+                        self.open_if(cond);
                     } else {
-                        self.line(format!("if {scrut} >= {lo} {{"));
-                        self.em.indent();
-                        self.line(format!("if {scrut} <= {hi} {{"));
-                        self.em.indent();
+                        self.open_if(format!("{scrut} >= {lo}"));
+                        self.open_if(format!("{scrut} <= {hi}"));
                     }
                     self.emit_store(&flag, ":=", "1");
                     if test.is_none() {
-                        self.em.dedent();
-                        self.line("}".to_owned());
+                        self.close();
                     }
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                 }
-                self.line(format!("if {flag} != 0 {{"));
+                self.open_if(format!("{flag} != 0"));
             }
-            self.em.indent();
             self.stack_obj_may_be_self = before_stack_self;
             self.cursor_moved_here = before_cursor_moved;
             let r = self.lower_match_arm(case.body, result.as_deref_mut());
             after_stack_self |= self.stack_obj_may_be_self;
             after_cursor_moved |= self.cursor_moved_here;
-            self.em.dedent();
             r?;
         }
         if let Some(wc) = wildcard {
-            self.line("} else {".to_owned());
-            self.em.indent();
+            self.open_else();
             self.stack_obj_may_be_self = before_stack_self;
             self.cursor_moved_here = before_cursor_moved;
             let r = self.lower_match_arm(wc, result);
             after_stack_self |= self.stack_obj_may_be_self;
             after_cursor_moved |= self.cursor_moved_here;
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
             self.close_match_chain(extra_closes);
             self.stack_obj_may_be_self = after_stack_self;
             self.cursor_moved_here = after_cursor_moved;
             r
         } else {
-            self.line("}".to_owned());
+            self.close();
             self.close_match_chain(extra_closes);
             self.stack_obj_may_be_self = after_stack_self;
             self.cursor_moved_here = after_cursor_moved;
@@ -840,8 +826,7 @@ impl<'a> TreeLowerer<'a> {
 
     pub(super) fn close_match_chain(&mut self, extra_closes: usize) {
         for _ in 0..extra_closes {
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
         }
     }
 }

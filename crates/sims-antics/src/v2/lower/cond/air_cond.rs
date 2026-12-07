@@ -266,12 +266,10 @@ impl<'a> TreeLowerer<'a> {
                             let call = self.prepare_callable_call(&sig, args, *span)?;
                             if let Some(saved) = self.begin_self_cursor_call(&sig, wrap, *span)? {
                                 let tmp = self.fresh("call");
-                                self.line(format!("let {tmp} = 0;"));
-                                self.line(format!("if {call} {{"));
-                                self.em.indent();
+                                self.inst(format!("let {tmp} = 0;"));
+                                self.open_if(&call);
                                 self.emit_store(&tmp, ":=", "1");
-                                self.em.dedent();
-                                self.line("}".to_owned());
+                                self.close();
                                 self.stack_op(mir::StackObjOp::Set(&saved));
                                 Ok(Some(format!("{tmp} != 0")))
                             } else {

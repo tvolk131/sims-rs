@@ -1,9 +1,10 @@
 //! The MIR body: a structured control-flow tree of statements (`Stmt`): simple instructions, `if` /
-//! `else if` / `else` chains and `while` loops, plus block walkers and name-mention queries.
+//! `else if` / `else` chains, `while` loops, labelled blocks and raw regions, plus block walkers
+//! and name-mention queries.
 
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Stmt {
     /// One simple instruction: a single `;`-terminated `.air` statement, typed by
     /// [`classify`] as an [`InstKind`].
@@ -23,6 +24,9 @@ pub(crate) enum Stmt {
     },
     /// `'label: { .. }`: a block (no node of its own) that `break 'label;` inside leaves.
     Block { label: String, body: Vec<Stmt> },
+    /// A raw block's lines outside the modelled subset ([`RawRegion`]): a body holding one is
+    /// not [`Finished::modelled`], so the passes that need the control flow leave it alone.
+    Raw(RawRegion),
 }
 
 /// A loop or labelled block a `break` / `continue` inside may leave, as the flow analyses track
@@ -68,7 +72,7 @@ pub(crate) fn is_decl(n: &Stmt) -> bool {
 pub(crate) fn for_each_block(nodes: &mut Vec<Stmt>, f: &mut impl FnMut(&mut Vec<Stmt>)) {
     for n in nodes.iter_mut() {
         match n {
-            Stmt::Inst(_) => {}
+            Stmt::Inst(_) | Stmt::Raw(_) => {}
             Stmt::If { arms, else_body } => {
                 for (_, body) in arms.iter_mut() {
                     for_each_block(body, f);
@@ -100,6 +104,13 @@ pub(crate) fn collect_lets(nodes: &[Stmt], out: &mut Vec<String>) {
                 }
             }
             Stmt::While { body, .. } | Stmt::Block { body, .. } => collect_lets(body, out),
+            Stmt::Raw(region) => {
+                for line in region.lines() {
+                    if let InstKind::Let { name, .. } = classify(line) {
+                        out.push(name.to_owned());
+                    }
+                }
+            }
         }
     }
 }
@@ -117,6 +128,7 @@ pub(crate) fn mentions(nodes: &[Stmt], name: &str) -> bool {
             cond.as_deref().is_some_and(named) || mentions(body, name)
         }
         Stmt::Block { body, .. } => mentions(body, name),
+        Stmt::Raw(region) => named(region.text()),
     })
 }
 
@@ -161,6 +173,7 @@ pub(crate) fn mention_counts<'a>(
                 mention_counts(body, counts);
             }
             Stmt::Block { body, .. } => mention_counts(body, counts),
+            Stmt::Raw(region) => add_text(region.text(), counts),
         }
     }
 }
@@ -182,6 +195,8 @@ pub(crate) fn has_loop_exit(nodes: &[Stmt]) -> bool {
             }
             Stmt::Block { body, .. } => walk(body, nested),
             Stmt::While { body, .. } => walk(body, true),
+            // A region's jumps are not modelled: it may leave any loop.
+            Stmt::Raw(_) => true,
         })
     }
     walk(nodes, false)

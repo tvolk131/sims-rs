@@ -608,7 +608,6 @@ impl<'a> TreeLowerer<'a> {
         f: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         let out_len = self.em.mark();
-        let indent = self.em.depth();
         let used_saved = self.used_saved_stack_obj;
         let sets_stack_obj = self.sets_stack_obj;
         let stack_obj_may_be_self = self.stack_obj_may_be_self;
@@ -684,7 +683,6 @@ impl<'a> TreeLowerer<'a> {
             saved_self_locals.retain(|name| self.saved_self_locals.contains(name));
         }
         self.em.truncate(out_len);
-        self.em.set_depth(indent);
         self.used_saved_stack_obj = used_saved;
         self.sets_stack_obj = sets_stack_obj;
         self.stack_obj_may_be_self = stack_obj_may_be_self;

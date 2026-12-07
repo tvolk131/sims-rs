@@ -84,12 +84,12 @@ impl<'a> TreeLowerer<'a> {
                         }
                         "debit_funds" => {
                             let s = self.format_alter_budget(args, *span, false, false)?;
-                            self.line(format!("{s};"));
+                            self.inst(format!("{s};"));
                             return Ok(());
                         }
                         "credit_funds" => {
                             let s = self.format_alter_budget(args, *span, false, true)?;
-                            self.line(format!("{s};"));
+                            self.inst(format!("{s};"));
                             return Ok(());
                         }
                         "destroy_self" => {
@@ -121,7 +121,7 @@ impl<'a> TreeLowerer<'a> {
                         }
                         "set_motive_change" => {
                             let s = self.format_set_motive_change(args, *span)?;
-                            self.line(format!("{s};"));
+                            self.inst(format!("{s};"));
                             return Ok(());
                         }
                         "clear_motive_changes" => {
@@ -171,7 +171,7 @@ impl<'a> TreeLowerer<'a> {
                                     ));
                                 }
                             };
-                            self.line(format!("clear_motive_changes(){pad};"));
+                            self.inst(format!("clear_motive_changes(){pad};"));
                             return Ok(());
                         }
                         _ => {
@@ -195,7 +195,7 @@ impl<'a> TreeLowerer<'a> {
                                             false,
                                         )?
                                         .expect("std::prelude bool helper returns a condition");
-                                    self.line(format!("{prim};"));
+                                    self.inst(format!("{prim};"));
                                     return Ok(());
                                 }
                                 let _ = self.inline_helper_call(
@@ -217,16 +217,16 @@ impl<'a> TreeLowerer<'a> {
                             // exits on to the next statement (as `if expr(..) {}`).
                             if fname == "expr" {
                                 let cmp = self.format_padded_compare(args, *span)?;
-                                self.line(format!("if {cmp} {{"));
-                                self.line("}".to_owned());
+                                self.open_if(&cmp);
+                                self.close();
                                 return Ok(());
                             }
                             if let Some(prim) = self.format_prim_builtin(fname, args, *span)? {
                                 if matches!(fname.as_str(), "inc_lt" | "dec_gt") {
-                                    self.line(format!("if {prim} {{"));
-                                    self.line("}".to_owned());
+                                    self.open_if(&prim);
+                                    self.close();
                                 } else {
-                                    self.line(format!("{prim};"));
+                                    self.inst(format!("{prim};"));
                                 }
                                 return Ok(());
                             }
@@ -299,7 +299,7 @@ impl<'a> TreeLowerer<'a> {
                                 let prim = self
                                     .format_prim_builtin("refresh", &full, *span)?
                                     .expect("refresh is a primitive builtin");
-                                self.line(format!("{prim};"));
+                                self.inst(format!("{prim};"));
                             }
                             "play_sound" => {
                                 if args.len() != 1 {
@@ -330,7 +330,7 @@ impl<'a> TreeLowerer<'a> {
                     "debit_funds" | "credit_funds" => {
                         let s =
                             self.format_budget_method(receiver, method, type_args, args, *span)?;
-                        self.line(format!("{s};"));
+                        self.inst(format!("{s};"));
                         Ok(())
                     }
                     "set" | "clear" | "set_all" | "clear_all" => {
@@ -344,7 +344,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                     "remove" => {
                         let prim = self.format_remove_method(receiver, type_args, args, *span)?;
-                        self.line(format!("{prim};"));
+                        self.inst(format!("{prim};"));
                         Ok(())
                     }
                     _ => {
@@ -385,7 +385,7 @@ impl<'a> TreeLowerer<'a> {
         if on_self {
             self.emit_on_self(prim.to_owned());
         } else {
-            self.line(format!("{prim};"));
+            self.inst(format!("{prim};"));
         }
         Ok(())
     }
@@ -397,7 +397,7 @@ impl<'a> TreeLowerer<'a> {
         _span: Span,
     ) -> Result<String> {
         let dst = self.fresh("snd");
-        self.line(format!("let {dst} = 0;"));
+        self.inst(format!("let {dst} = 0;"));
         let saved = if on_self && self.self_stack_target() != "stack_obj" {
             let s = self.save_stack_obj_for_move();
             let target = self.self_stack_target().to_owned();
@@ -406,11 +406,9 @@ impl<'a> TreeLowerer<'a> {
         } else {
             None
         };
-        self.line(format!("if {prim} {{"));
-        self.em.indent();
+        self.open_if(prim);
         self.emit_store(&dst, ":=", "1");
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.close();
         if let Some(s) = saved {
             self.emit_restore_stack_obj(s.as_deref());
         }
@@ -510,8 +508,8 @@ impl<'a> TreeLowerer<'a> {
             self.emit_lvalue_assign(&lval, V2AssignOp::BitOr, &rhs_air)
         } else {
             let inv = self.fresh("bf_inv");
-            self.line(format!("let {inv} = -1;"));
-            self.line(format!("{inv} ^= {rhs_air};"));
+            self.inst(format!("let {inv} = -1;"));
+            self.inst(format!("{inv} ^= {rhs_air};"));
             self.emit_lvalue_assign(&lval, V2AssignOp::BitAnd, &inv)
         }
     }

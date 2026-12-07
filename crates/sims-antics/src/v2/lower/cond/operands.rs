@@ -382,7 +382,7 @@ impl<'a> TreeLowerer<'a> {
             }
             let tmp = self.fresh("bf_tst");
             self.emit_let(&tmp, &lhs_air);
-            self.line(format!("{tmp} &= {mask};"));
+            self.inst(format!("{tmp} &= {mask};"));
             return Ok(if contains {
                 if negated {
                     format!("{tmp} != {mask}")
@@ -417,7 +417,7 @@ impl<'a> TreeLowerer<'a> {
         }
         let tmp = self.fresh("bf_tst");
         self.emit_let(&tmp, &lhs_snap);
-        self.line(format!("{tmp} &= {rhs_air};"));
+        self.inst(format!("{tmp} &= {rhs_air};"));
         Ok(if contains {
             if negated {
                 format!("{tmp} != {rhs_air}")

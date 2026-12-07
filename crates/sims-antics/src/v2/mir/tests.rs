@@ -4,36 +4,73 @@
 use super::*;
 
 #[test]
-fn emitter_writes_indented_lines_and_rewinds_to_marks() {
-    let mut em = Emitter::new(1);
-    em.line("let __a_1 = 0;");
-    em.line("if __a_1 == 0 {");
-    em.indent();
+fn emitter_writes_events_and_rewinds_to_marks() {
+    let mut em = Emitter::new();
+    em.inst("let __a_1 = 0;");
+    em.open_if("__a_1 == 0");
     let mark = em.mark();
-    em.line("return true;");
-    assert_eq!(em.since(mark), "        return true;\n");
+    em.inst("return true;");
+    assert_eq!(events_text(em.since(mark)), "return true;");
     em.truncate(mark);
-    em.line("return false;");
-    em.dedent();
-    em.line("}");
+    em.inst("return false;");
+    em.close();
     assert_eq!(
-        em.text(),
+        Finished::from_events(em.events()).text(),
         "    let __a_1 = 0;\n    if __a_1 == 0 {\n        return false;\n    }\n"
     );
     let tail_at = em.mark();
-    em.line("return true;");
-    assert_eq!(em.split_off(tail_at), "    return true;\n");
-    // Trial lowering: take the text out, write elsewhere, put it back and append.
-    let before = em.take_text();
-    assert_eq!(em.text(), "");
-    let old = em.set_depth(0);
-    em.line("break;");
-    let arm = em.take_text();
-    em.set_depth(old);
-    em.set_text(before);
-    em.append(&arm);
-    assert_eq!(em.depth(), 1);
-    assert!(em.into_text().ends_with("    }\nbreak;\n"));
+    em.inst("return true;");
+    assert_eq!(events_text(&em.split_off(tail_at)), "return true;");
+    // Trial lowering: take the events out, write elsewhere, put them back and append.
+    let before = em.take();
+    assert!(em.events().is_empty());
+    em.inst("break;");
+    let arm = em.take();
+    em.set(before);
+    em.append(arm);
+    assert!(events_text(em.events()).ends_with("}\nbreak;"));
+    // A `while true` header is the condition-free loop; blank instructions write nothing and
+    // several lines write one instruction each.
+    let mut em = Emitter::new();
+    em.open_while(Some("l"), "true");
+    em.inst("  \n");
+    em.inst("x := 1;\ny := 2;");
+    em.close();
+    assert_eq!(
+        Finished::from_events(em.events()).text(),
+        "    'l: while true {\n        x := 1;\n        y := 2;\n    }\n"
+    );
+}
+
+/// A raw block's lines become MIR events when each is a MIR line and they nest alone, and one raw
+/// region otherwise: a one-line `if`, a dangling closer, or whitespace `.air` refuses, which the
+/// region keeps for `.air` to read.
+#[test]
+fn raw_lines_are_events_or_one_region() {
+    let mut em = Emitter::new();
+    em.raw_lines(["  if x == 1 {", "", "y := 2;", "}  "]);
+    assert!(matches!(
+        em.events(),
+        [Event::If(_), Event::Inst(_), Event::End]
+    ));
+    // A node-graph line is one statement: an instruction outside the modelled subset.
+    let mut em = Emitter::new();
+    em.raw_lines(["@n0: x := 1 -> true: 1, false: 2;"]);
+    assert!(matches!(em.events(), [Event::Inst(_)]));
+    assert!(!Finished::from_events(em.events()).modelled());
+    for lines in [
+        &["if x == 1 { return false; }"][..],
+        &["}", "x := 1;"],
+        &["'outer:\u{a0}{", "break 'outer;", "}"],
+    ] {
+        let mut em = Emitter::new();
+        em.raw_lines(lines.iter().copied());
+        let [Event::Raw(region)] = em.events() else {
+            panic!("one region: {lines:?}");
+        };
+        assert_eq!(region.line_count(), lines.len(), "{lines:?}");
+        assert!(!Finished::from_events(em.events()).modelled(), "{lines:?}");
+    }
 }
 
 #[test]
@@ -133,7 +170,7 @@ fn pipeline_applies_frame_facts() {
     // Layout kept: only the unread entry save goes; undeclared raw constants are prepended.
     let body = "    let __self_obj = stack_obj;\n    my.attr[0] := K;\n    return true;\n";
     assert_eq!(
-        finish_body(body.to_owned(), &facts).text(),
+        finish_body(Finished::from_text(body), &facts).text(),
         "    const K = 3;\n    my.attr[0] := K;\n    return true;\n"
     );
     // Text that may read any frame word only through a `$Me` name: with no named local to move,
@@ -145,13 +182,16 @@ fn pipeline_applies_frame_facts() {
         ..facts
     };
     assert_eq!(
-        finish_body(body.to_owned(), &facts).text(),
+        finish_body(Finished::from_text(body), &facts).text(),
         "    my.attr[0] := K;\n    return true;\n"
     );
     // A named local after the save would move down a word that text may read: the save stays.
     let moving =
         "    let __self_obj = stack_obj;\n    let x = 1;\n    my.attr[0] := x;\n    return true;\n";
-    assert_eq!(finish_body(moving.to_owned(), &facts).text(), moving);
+    assert_eq!(
+        finish_body(Finished::from_text(moving), &facts).text(),
+        moving
+    );
     // Text that may read the save's own word by number (`$Local:0`) keeps the save.
     let mut word_0 = BTreeSet::new();
     word_0.insert(0);
@@ -160,14 +200,14 @@ fn pipeline_applies_frame_facts() {
         text_reads_besides_me: TableLocals::Known(word_0),
         ..facts
     };
-    assert_eq!(finish_body(body.to_owned(), &facts).text(), body);
+    assert_eq!(finish_body(Finished::from_text(body), &facts).text(), body);
     // Text unbounded besides any `$Me` (or a frame whose layout is observable) keeps it too.
     let facts = FrameFacts {
         text_reads: TableLocals::Unknown,
         text_reads_besides_me: TableLocals::Unknown,
         ..facts
     };
-    assert_eq!(finish_body(body.to_owned(), &facts).text(), body);
+    assert_eq!(finish_body(Finished::from_text(body), &facts).text(), body);
 }
 
 /// Renaming a variable leaves a label of the same spelling alone, as `idents` skips it.
@@ -239,9 +279,9 @@ fn expression_syntax_is_not_a_callee() {
 }
 
 /// The frame reads over MIR nodes (each instruction and condition on its own typed tokens) give
-/// what the same reads over the body's text give.
+/// what the same reads over the body read as one raw region (its text's tokens) give.
 #[test]
-fn typed_frame_reads_are_the_text_reads() {
+fn typed_frame_reads_are_the_region_reads() {
     let bodies = [
         "    let __self_obj = stack_obj;\n    let __a_1 = 0;\n    __a_1 := my.attr[0];\n    \
          my.attr[1] := __a_1;\n    let __b_2 = my.attr[2];\n    my.attr[3] := __b_2;\n    \
@@ -268,15 +308,22 @@ fn typed_frame_reads_are_the_text_reads() {
     for body in bodies {
         let nodes = parse_body(body).unwrap_or_else(|| panic!("a MIR body: {body}"));
         assert_eq!(print_body(&nodes), body, "the bodies are canonical");
-        let (n, t) = (Body::Nodes(&nodes), Body::Text(body));
-        assert_eq!(count_frame_locals(n), count_frame_locals(t), "{body}");
+        if body.is_empty() {
+            continue;
+        }
+        // The same body read as one raw region: the region arms give the nodes' reads.
+        let region = vec![Stmt::Raw(RawRegion::new(
+            body.lines().map(str::trim).filter(|l| !l.is_empty()),
+        ))];
+        let (n, r) = (&nodes[..], &region[..]);
+        assert_eq!(count_frame_locals(n), count_frame_locals(r), "{body}");
         for min in [0, 1, 9] {
-            assert_eq!(frame_words(n, min), frame_words(t, min), "{body}");
+            assert_eq!(frame_words(n, min), frame_words(r, min), "{body}");
         }
         for consts in [&BTreeMap::new(), &consts] {
             assert_eq!(
                 may_read_global_34(n, consts),
-                may_read_global_34(t, consts),
+                may_read_global_34(r, consts),
                 "{body}"
             );
         }
@@ -287,20 +334,22 @@ fn typed_frame_reads_are_the_text_reads() {
         {
             slots.insert((*name).to_owned(), i + 1);
         }
+        let placed = place_locals_nodes(&nodes, &slots).map(|n| print_body(&n));
+        let placed_region = place_locals_nodes(&region, &slots).map(|n| {
+            let [Stmt::Raw(region)] = n.as_slice() else {
+                panic!("one region: {body}");
+            };
+            region.text().to_owned()
+        });
         assert_eq!(
-            place_locals_nodes(&nodes, &slots).map(|n| print_body(&n)),
-            place_locals(body, &slots),
+            placed.map(|t| t
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")),
+            placed_region,
             "{body}"
         );
-        for ranges in [DrawRanges::NotGlobal, DrawRanges::Literal] {
-            for unmoved in [true, false] {
-                let unmoved = move |_: Body<'_>, _: Body<'_>| unmoved;
-                assert_eq!(
-                    drop_unread_entry_save_nodes(&nodes, &unmoved, ranges).map(|n| print_body(&n)),
-                    drop_unread_entry_save(body, &unmoved, ranges),
-                    "{body}"
-                );
-            }
-        }
     }
 }

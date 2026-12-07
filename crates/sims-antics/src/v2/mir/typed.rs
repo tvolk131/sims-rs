@@ -11,11 +11,14 @@
 //! - a `const` token anywhere in the body (a raw block's constant, which later lines read)
 //!   makes it read every line in text order, with the constants so far and the tree's locals
 //!   ([`crate::parser::LineParser`]); otherwise each line's shared parse is the one in place;
+//! - a raw region is its lines' statements, read together: its tokens (lexed alone, as no
+//!   comment or string of a raw block runs on past it) parse as a block's statements at the
+//!   region's nesting level. An `else` the region starts with, or one after a region that ends
+//!   in a `}`, might join an `if` across the region's edge, so the text says;
 //! - `while true {` (a condition that is the one token `true`) is a condition-free loop;
 //! - the nesting limit is checked where the parser checks it: entering each block, an
 //!   `else if` arm one level deeper than the arm before it.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::*;
@@ -25,14 +28,6 @@ use crate::error::Span;
 /// The deepest block nesting `.air` reads (`parser::MAX_NESTING_DEPTH`).
 const MAX_NESTING_DEPTH: usize = 300;
 
-/// A tree body a pass reads: MIR nodes (read from their instructions' typed forms) or `.air`
-/// text (lexed whole).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Body<'a> {
-    Nodes(&'a [Stmt]),
-    Text(&'a str),
-}
-
 /// The body text of the MIR `nodes` ([`print_nodes`] at depth 1).
 pub(crate) fn print_body(nodes: &[Stmt]) -> String {
     let mut out = String::new();
@@ -40,99 +35,100 @@ pub(crate) fn print_body(nodes: &[Stmt]) -> String {
     out
 }
 
-/// Runs `f` over the tokens of `body`: one stream per instruction and condition of MIR nodes
-/// ([`line_tokens`]), or the text's own. `None` when the body does not lex (a node whose line
-/// does not lex alone is read from the printed text instead).
+/// Runs `f` over the tokens of `nodes`: one stream per instruction, condition and raw region
+/// ([`line_tokens`]). `None` when the body does not lex (a node that does not lex alone is read
+/// from the printed text instead).
 pub(crate) fn with_body_tokens<R>(
-    body: Body<'_>,
+    nodes: &[Stmt],
     f: impl FnOnce(&[&[crate::lexer::Token]]) -> R,
 ) -> Option<R> {
-    let text = match body {
-        Body::Nodes(nodes) => match line_tokens(nodes) {
-            Some(lines) => return Some(f(&lines)),
-            None => Cow::Owned(print_body(nodes)),
-        },
-        Body::Text(text) => Cow::Borrowed(text),
-    };
-    let tokens = crate::lexer::tokenize_shared(&text).ok()?;
+    if let Some(lines) = line_tokens(nodes) {
+        return Some(f(&lines));
+    }
+    let tokens = crate::lexer::tokenize(&print_body(nodes)).ok()?;
     Some(f(&[&tokens[..]]))
 }
 
-/// [`parse_body`] of `body`, shared per spelling across the process: the lowering reads the
-/// same finished body several times (its frame facts, the passes, the built tree), and a
-/// `check-corpus` or lift run builds the same trees again. Shared nodes share their lines'
-/// typed forms too.
-pub(crate) fn parse_body_shared(body: &str) -> Option<Arc<Vec<Stmt>>> {
-    static MEMO: crate::text_memo::TextMemo<Option<Arc<Vec<Stmt>>>> =
-        crate::text_memo::TextMemo::new(256 << 20);
-    MEMO.get_or(
-        body,
-        || parse_body(body).map(Arc::new),
-        // The nodes hold each line once more, with a node and a line handle apiece.
-        |_| body.len() * 2 + 128,
-    )
-}
-
-/// A tree body the backend passes finished.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Finished {
-    /// MIR nodes, whose text is [`print_nodes`] at depth 1 (printed only on demand). A body the
-    /// lowering wrote with a layout of its own (a raw block's lines, each at the depth of the
-    /// block) is these nodes too: its text is printed canonically.
-    Mir(Arc<Vec<Stmt>>),
-    /// A body outside the MIR subset ([`parse_body`] rejects it): a raw node graph.
-    Text(String),
+/// A tree body the backend passes finished: its MIR nodes, whose text is [`print_nodes`] at
+/// depth 1 (printed only on demand).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Finished {
+    nodes: Arc<Vec<Stmt>>,
+    /// Every node is in the modelled subset ([`nodes_modelled`]) and holds only `.air`
+    /// whitespace ([`air_whitespace_only`]): the passes that need the control flow (the
+    /// optimizer, the option aliasing, `pin_in_place`) run on it.
+    modelled: bool,
 }
 
 impl Finished {
-    /// The body `text` is: MIR nodes when [`parse_body`] reads it. A body holding whitespace
-    /// the `.air` lexer refuses (anything but a space, a tab and line breaks) stays text for
-    /// `.air` to refuse: [`parse_body`] trims any whitespace, and the nodes print without it.
-    pub(crate) fn from_text(text: String) -> Self {
-        let air_whitespace_only = !text
-            .chars()
-            .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t' | '\r' | '\n'));
-        match air_whitespace_only
-            .then(|| parse_body_shared(&text))
-            .flatten()
-        {
-            Some(nodes) => Finished::Mir(nodes),
-            None => Finished::Text(text),
+    /// The body lowering wrote as `events` ([`assemble`]). A log whose blocks do not nest is
+    /// read whole as one raw region of its lines, as `.air` reads them.
+    pub(crate) fn from_events(events: &[Event]) -> Self {
+        match assemble(events) {
+            Some(nodes) => Self::from_nodes(nodes),
+            None => {
+                let lines: Vec<String> = events
+                    .iter()
+                    .flat_map(|e| e.line().lines().map(str::to_owned).collect::<Vec<_>>())
+                    .collect();
+                Self::from_nodes(vec![Stmt::Raw(RawRegion::new(
+                    lines.iter().map(String::as_str),
+                ))])
+            }
         }
+    }
+
+    /// The body of `.air` text `body` (for tests): each line trimmed, blank ones skipped, a MIR
+    /// event where it is a modelled MIR line ([`parse_body`]'s rule) and a one-line raw region
+    /// otherwise.
+    #[cfg(test)]
+    pub(crate) fn from_text(body: &str) -> Self {
+        let events: Vec<Event> = body
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                line_modelled(l)
+                    .then(|| raw_line_event(l))
+                    .flatten()
+                    .unwrap_or_else(|| Event::Raw(RawRegion::new([l])))
+            })
+            .collect();
+        Self::from_events(&events)
     }
 
     /// The body of the MIR `nodes`, printed as [`print_nodes`] prints them.
     pub(crate) fn from_nodes(nodes: Vec<Stmt>) -> Self {
-        Finished::Mir(Arc::new(nodes))
+        let modelled = nodes_modelled_by(&nodes, &|f| f.modelled && f.air_whitespace, &|f| {
+            f.modelled && f.air_whitespace
+        });
+        Self {
+            nodes: Arc::new(nodes),
+            modelled,
+        }
     }
 
-    /// The body's MIR nodes, unless it is outside the MIR subset.
+    /// The body's MIR nodes when they are all in the modelled subset (no raw region, every line
+    /// one the flow analyses read).
     pub(crate) fn nodes(&self) -> Option<&[Stmt]> {
-        match self {
-            Finished::Mir(nodes) => Some(nodes),
-            Finished::Text(_) => None,
-        }
+        self.modelled.then_some(self.nodes.as_slice())
     }
 
-    /// The body's `.air` text (printed for MIR nodes).
-    pub(crate) fn text(&self) -> Cow<'_, str> {
-        match self {
-            Finished::Mir(nodes) => {
-                let mut out = String::new();
-                print_nodes(nodes, 1, &mut out);
-                Cow::Owned(out)
-            }
-            Finished::Text(text) => Cow::Borrowed(text),
-        }
+    /// The body's MIR nodes, raw regions included.
+    pub(crate) fn stmts(&self) -> &[Stmt] {
+        &self.nodes
     }
 
-    /// The body as the passes read it: its nodes (whose lines are the text's, so a token scan
-    /// over them is one over the text), or its text outside the MIR subset.
-    pub(crate) fn body(&self) -> Body<'_> {
-        match self {
-            Finished::Mir(nodes) => Body::Nodes(nodes),
-            Finished::Text(text) => Body::Text(text),
-        }
+    /// Whether every node is in the modelled subset ([`Finished::nodes`]).
+    #[cfg(test)]
+    pub(crate) fn modelled(&self) -> bool {
+        self.modelled
+    }
+
+    /// The body's `.air` text.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        print_body(&self.nodes)
     }
 
     /// The length of the body's text, about (for a memo's bound).
@@ -158,19 +154,16 @@ impl Finished {
                                     + len(body, depth + 1)
                             }
                             Stmt::Block { label, body } => label.len() + 8 + len(body, depth + 1),
+                            Stmt::Raw(region) => region.text().len() * 2,
                         }
                 })
                 .sum()
         }
-        match self {
-            Finished::Mir(nodes) => len(nodes, 1),
-            Finished::Text(text) => text.len(),
-        }
+        len(&self.nodes, 1)
     }
 
-    /// The body a MIR pass makes of this one's nodes: `None` when the body is outside the MIR
-    /// subset or `pass` leaves its nodes as they are (`None`). The text form of each such pass
-    /// returns its body unchanged in just those cases, and otherwise prints the new nodes.
+    /// The body a MIR pass makes of this one's nodes: `None` when the body is outside the
+    /// modelled subset or `pass` leaves its nodes as they are (`None`).
     pub(crate) fn map_nodes(
         &self,
         pass: impl FnOnce(&[Stmt]) -> Option<Vec<Stmt>>,
@@ -180,41 +173,81 @@ impl Finished {
 
     /// Appends the body's `.air` text to `out`.
     pub(crate) fn write_text(&self, out: &mut String) {
-        match self {
-            Finished::Mir(nodes) => print_nodes(nodes, 1, out),
-            Finished::Text(text) => out.push_str(text),
-        }
+        print_nodes(&self.nodes, 1, out);
     }
 
-    /// Whether the body's last non-blank line is `line` (trimmed).
+    /// Whether the body's last line is `line` (trimmed): its last node is that instruction, or
+    /// a raw region whose last line it is.
     pub(crate) fn last_line_is(&self, line: &str) -> bool {
-        match self {
-            Finished::Mir(nodes) => matches!(nodes.last(), Some(Stmt::Inst(l)) if l.trim() == line),
-            Finished::Text(text) => text
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .is_some_and(|l| l.trim() == line),
+        match self.nodes.last() {
+            Some(Stmt::Inst(l)) => l.trim() == line,
+            Some(Stmt::Raw(region)) => region.lines().last() == Some(line),
+            _ => false,
         }
     }
 
-    /// Whether some line of the body, trimmed of leading space, starts with `prefix` (which no
-    /// `if` / `while` / `}` / label line starts with).
+    /// Whether some instruction or raw region line of the body, trimmed of leading space,
+    /// starts with `prefix` (which no `if` / `while` / `}` / label line starts with).
     pub(crate) fn has_line_starting(&self, prefix: &str) -> bool {
-        match self {
-            Finished::Mir(nodes) => any_inst(nodes, &mut |l| l.trim_start().starts_with(prefix)),
-            Finished::Text(text) => text.lines().any(|l| l.trim_start().starts_with(prefix)),
-        }
+        any_inst(&self.nodes, &mut |l| l.trim_start().starts_with(prefix))
+            || any_region(&self.nodes, &mut |r| {
+                r.lines().any(|l| l.trim_start().starts_with(prefix))
+            })
     }
 
     /// The statements the body parses to as a tree body whose first line is `first_line`, with
     /// the lines it takes; `None` where [`body_ast`] gives none.
     pub(crate) fn ast(&self, first_line: usize) -> Option<(Vec<ast::Stmt>, usize)> {
-        match self {
-            Finished::Mir(nodes) => body_ast(nodes, first_line),
-            Finished::Text(_) => None,
-        }
+        body_ast(&self.nodes, first_line)
     }
+}
+
+/// Whether every node of `nodes` is in the modelled subset: no raw region, every instruction
+/// and condition in it ([`StmtForm::modelled`], [`CondForm::modelled`]), every label an
+/// identifier. These are exactly the nodes whose printed text [`parse_body`] reads back.
+pub(crate) fn nodes_modelled(nodes: &[Stmt]) -> bool {
+    nodes_modelled_by(nodes, &|f| f.modelled, &|f| f.modelled)
+}
+
+/// Whether `nodes` hold no raw region, every label is an identifier, and `inst` holds for every
+/// instruction's form and `cond` for every condition's.
+fn nodes_modelled_by(
+    nodes: &[Stmt],
+    inst: &impl Fn(&StmtForm) -> bool,
+    cond: &impl Fn(&CondForm) -> bool,
+) -> bool {
+    let block = |b: &[Stmt]| nodes_modelled_by(b, inst, cond);
+    nodes.iter().all(|n| match n {
+        Stmt::Inst(l) => inst(l.form()),
+        Stmt::If { arms, else_body } => {
+            arms.iter().all(|(c, b)| cond(c.form()) && block(b))
+                && else_body.as_deref().is_none_or(block)
+        }
+        Stmt::While {
+            label,
+            cond: c,
+            body,
+        } => {
+            label.as_deref().is_none_or(is_ident)
+                && c.as_ref().is_none_or(|c| cond(c.form()))
+                && block(body)
+        }
+        Stmt::Block { label, body } => is_ident(label) && block(body),
+        Stmt::Raw(_) => false,
+    })
+}
+
+/// Whether `f` holds for some raw region in `nodes`.
+pub(crate) fn any_region(nodes: &[Stmt], f: &mut impl FnMut(&RawRegion) -> bool) -> bool {
+    nodes.iter().any(|n| match n {
+        Stmt::Raw(r) => f(r),
+        Stmt::Inst(_) => false,
+        Stmt::If { arms, else_body } => {
+            arms.iter().any(|(_, b)| any_region(b, f))
+                || else_body.as_deref().is_some_and(|b| any_region(b, f))
+        }
+        Stmt::While { body, .. } | Stmt::Block { body, .. } => any_region(body, f),
+    })
 }
 
 /// Whether `f` holds for some instruction in `nodes`.
@@ -226,6 +259,7 @@ pub(crate) fn any_inst(nodes: &[Stmt], f: &mut impl FnMut(&Inst) -> bool) -> boo
                 || else_body.as_deref().is_some_and(|b| any_inst(b, f))
         }
         Stmt::While { body, .. } | Stmt::Block { body, .. } => any_inst(body, f),
+        Stmt::Raw(_) => false,
     })
 }
 
@@ -259,14 +293,15 @@ pub(crate) fn map_lines(
                 label: label.clone(),
                 body: map_lines(body, inst, cond),
             },
+            Stmt::Raw(region) => Stmt::Raw(region.clone()),
         })
         .collect()
 }
 
-/// The token stream of each instruction and condition of `nodes`, in text order (`None` when
-/// one does not lex). The keyword, brace and label tokens of the structural lines are left out:
-/// every scan over these lines matches within one instruction or condition, and such a token
-/// next to one is none a scan looks for.
+/// The token stream of each instruction, condition and raw region of `nodes`, in text order
+/// (`None` when one does not lex). The keyword, brace and label tokens of the structural lines
+/// are left out: every scan over these lines matches within one instruction, condition or
+/// region, and such a token next to one is none a scan looks for.
 pub(crate) fn line_tokens(nodes: &[Stmt]) -> Option<Vec<&[crate::lexer::Token]>> {
     fn walk<'a>(nodes: &'a [Stmt], out: &mut Vec<&'a [crate::lexer::Token]>) -> Option<()> {
         for n in nodes {
@@ -288,6 +323,7 @@ pub(crate) fn line_tokens(nodes: &[Stmt]) -> Option<Vec<&[crate::lexer::Token]>>
                     walk(body, out)?;
                 }
                 Stmt::Block { body, .. } => walk(body, out)?,
+                Stmt::Raw(region) => out.push(region.tokens()?),
             }
         }
         Some(())
@@ -318,7 +354,9 @@ enum Reader {
 
 impl Reader {
     fn for_body(nodes: &[Stmt]) -> Option<Self> {
-        if !any_inst(nodes, &mut |l| l.form().names_const) {
+        if !any_inst(nodes, &mut |l| l.form().names_const)
+            && !any_region(nodes, &mut RawRegion::names_const)
+        {
             return Some(Reader::Shared);
         }
         // The tree's locals, as the parser scans them: `let` / `local` and the name after it.
@@ -352,6 +390,14 @@ impl Reader {
             Reader::InOrder(p) => p.cond(cond.tokens()?).ok(),
         }
     }
+
+    /// A raw region's statements read inside `level` nested blocks.
+    fn region(&mut self, region: &RawRegion, level: usize) -> Option<Vec<ast::Stmt>> {
+        match self {
+            Reader::Shared => region.shared_stmts().map(<[_]>::to_vec),
+            Reader::InOrder(p) => p.stmts_at(region.tokens()?, level).ok(),
+        }
+    }
 }
 
 /// Whether a condition's tokens end where its text does in a header line: no comment (which
@@ -381,18 +427,24 @@ impl Builder {
         let mut out = Vec::with_capacity(nodes.len());
         for (i, n) in nodes.iter().enumerate() {
             // The parser reads an `else` after an `if`'s closing brace as the `if`'s own, even
-            // on the next line: an instruction spelled from `else` (a raw block's `else:`
-            // label) after an `if` with no `else` reads otherwise in place, so the text says.
-            if let (
+            // on the next line: a line spelled from `else` (a raw block's `else:` label) after
+            // an `if` with no `else` (or a raw region that may end in one) reads otherwise in
+            // place, so the text says.
+            let may_end_open_if = match n {
                 Stmt::If {
                     else_body: None, ..
-                },
-                Some(Stmt::Inst(next)),
-            ) = (n, nodes.get(i + 1))
-                && next.tokens()?.first().is_some_and(
+                } => true,
+                Stmt::Raw(region) => region.ends_with_brace(),
+                _ => false,
+            };
+            let next_starts_else = match nodes.get(i + 1) {
+                Some(Stmt::Inst(next)) => next.tokens()?.first().is_some_and(
                     |t| matches!(&t.kind, crate::lexer::TokenKind::Ident(w) if w == "else"),
-                )
-            {
+                ),
+                Some(Stmt::Raw(next)) => next.starts_with_else(),
+                _ => false,
+            };
+            if may_end_open_if && next_starts_else {
                 return None;
             }
             match n {
@@ -414,7 +466,27 @@ impl Builder {
                         return None;
                     }
                     let mut stmts = self.reader.stmts(l)?;
-                    relocate_stmts(&mut stmts, line, indent);
+                    relocate_stmts(&mut stmts, &|span| {
+                        span.line = line;
+                        span.column += indent;
+                    });
+                    out.extend(stmts);
+                }
+                Stmt::Raw(region) => {
+                    // The region's lines, each at this depth: its tokens (read alone, from line
+                    // 1 and unindented) move down to its first line and right by the indent.
+                    let (first, indent) = self.next_line(depth);
+                    self.next += region.line_count() - 1;
+                    // Each `{` nests the parser at most two levels (a block, an `else if` arm):
+                    // a region that might reach the limit takes the text's parse.
+                    if level + 2 * region.braces()? >= MAX_NESTING_DEPTH {
+                        return None;
+                    }
+                    let mut stmts = self.reader.region(region, level)?;
+                    relocate_stmts(&mut stmts, &|span| {
+                        span.line += first - 1;
+                        span.column += indent;
+                    });
                     out.extend(stmts);
                 }
                 Stmt::If { arms, else_body } => {
@@ -424,7 +496,10 @@ impl Builder {
                         // `if COND {` / `} else if COND {`: the keyword's column, past the `}`.
                         let at = if k == 0 { 0 } else { 7 };
                         let mut c = self.reader.cond(cond)?;
-                        relocate_cond(&mut c, line, indent + at + 3);
+                        relocate_cond(&mut c, &|span| {
+                            span.line = line;
+                            span.column += indent + at + 3;
+                        });
                         if level + k >= MAX_NESTING_DEPTH {
                             return None;
                         }
@@ -466,7 +541,10 @@ impl Builder {
                     let cond = match cond {
                         Some(c) if !c.form().is_true() => {
                             let mut c = self.reader.cond(c)?;
-                            relocate_cond(&mut c, line, indent + keyword_at + 6);
+                            relocate_cond(&mut c, &|span| {
+                                span.line = line;
+                                span.column += indent + keyword_at + 6;
+                            });
                             Some(c)
                         }
                         _ => None,
@@ -508,8 +586,8 @@ impl Builder {
     }
 }
 
-/// Moves the spans of `stmts` (parsed alone, on line 1) to line `line`, `by` columns right.
-fn relocate_stmts(stmts: &mut [ast::Stmt], line: usize, by: usize) {
+/// Moves the spans of `stmts` (parsed alone) to where they are in place, by `to`.
+fn relocate_stmts(stmts: &mut [ast::Stmt], to: &dyn Fn(&mut Span)) {
     use ast::Stmt as S;
     for stmt in stmts {
         match stmt {
@@ -523,34 +601,34 @@ fn relocate_stmts(stmts: &mut [ast::Stmt], line: usize, by: usize) {
             | S::Idle { span, .. }
             | S::Break { span, .. }
             | S::Continue { span, .. }
-            | S::Return { span, .. } => relocate(span, line, by),
+            | S::Return { span, .. } => to(span),
             S::If {
                 span,
                 cond,
                 then_body,
                 else_body,
             } => {
-                relocate(span, line, by);
-                relocate_cond(cond, line, by);
-                relocate_stmts(then_body, line, by);
-                relocate_stmts(else_body, line, by);
+                to(span);
+                relocate_cond(cond, to);
+                relocate_stmts(then_body, to);
+                relocate_stmts(else_body, to);
             }
             S::While {
                 span, cond, body, ..
             } => {
-                relocate(span, line, by);
-                relocate_cond(cond, line, by);
-                relocate_stmts(body, line, by);
+                to(span);
+                relocate_cond(cond, to);
+                relocate_stmts(body, to);
             }
             S::Loop { span, body, .. } | S::Block { span, body, .. } => {
-                relocate(span, line, by);
-                relocate_stmts(body, line, by);
+                to(span);
+                relocate_stmts(body, to);
             }
         }
     }
 }
 
-fn relocate_cond(cond: &mut ast::Condition, line: usize, by: usize) {
+fn relocate_cond(cond: &mut ast::Condition, to: &dyn Fn(&mut Span)) {
     use ast::Condition as C;
     let mut cond = cond;
     loop {
@@ -558,13 +636,8 @@ fn relocate_cond(cond: &mut ast::Condition, line: usize, by: usize) {
             C::Compare { span, .. }
             | C::Call { span, .. }
             | C::Primitive { span, .. }
-            | C::RawOp { span, .. } => return relocate(span, line, by),
+            | C::RawOp { span, .. } => return to(span),
             C::Not(inner) => cond = inner,
         }
     }
-}
-
-fn relocate(span: &mut Span, line: usize, by: usize) {
-    span.line = line;
-    span.column += by;
 }

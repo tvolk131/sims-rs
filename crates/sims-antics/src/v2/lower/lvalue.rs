@@ -833,7 +833,7 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let saved = self.save_stack_obj_for_move();
                 self.stack_op(mir::StackObjOp::Set(obj_air));
-                self.line(format!(
+                self.inst(format!(
                     "stack.attr[{attr_index}] {op_str} {effective_rhs};"
                 ));
                 self.emit_restore_stack_obj(saved.as_deref());
@@ -854,7 +854,7 @@ impl<'a> TreeLowerer<'a> {
                     rhs_air.to_owned()
                 };
                 if let Some(setup) = setup {
-                    self.line(setup.clone());
+                    self.inst(setup.clone());
                 }
                 let saved = if switches {
                     let saved = self.save_stack_obj_for_move();
@@ -905,7 +905,7 @@ impl<'a> TreeLowerer<'a> {
                 let tmp = self.fresh("fattr");
                 let saved = self.save_stack_obj_for_move();
                 self.stack_op(mir::StackObjOp::Set(obj_air));
-                self.line(format!("let {tmp} = stack.attr[{attr_index}];"));
+                self.inst(format!("let {tmp} = stack.attr[{attr_index}];"));
                 self.emit_restore_stack_obj(saved.as_deref());
                 Ok((tmp, ty.clone()))
             }
@@ -917,7 +917,7 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 let tmp = self.fresh("fdata");
                 if let Some(setup) = setup {
-                    self.line(setup.clone());
+                    self.inst(setup.clone());
                 }
                 if obj_air == "stack_obj" {
                     self.emit_let(&tmp, cell);

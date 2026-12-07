@@ -160,7 +160,7 @@ impl<'a> TreeLowerer<'a> {
         }
         let air_name = self.local_air_name(name, slot, span)?;
         // As `let name: ty;` (the `LetUninit` arm) does.
-        self.line(format!("let {air_name};"));
+        self.inst(format!("let {air_name};"));
         self.bind_var(
             name.to_owned(),
             Binding::Local {

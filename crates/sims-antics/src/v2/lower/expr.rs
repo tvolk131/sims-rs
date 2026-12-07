@@ -437,7 +437,7 @@ impl<'a> TreeLowerer<'a> {
         // Constant-fold compile-time `Bitflags` expressions (e.g. `Placement::Floor | Placement::Terrain` -> `3`).
         if let Some((key, mask, _)) = self.try_eval_any_const_bitflag(expr)? {
             if declare_let {
-                self.line(format!("let {dst_air} = {mask};"));
+                self.inst(format!("let {dst_air} = {mask};"));
             } else {
                 self.emit_store(dst_air, ":=", &mask.to_string());
             }
@@ -461,7 +461,7 @@ impl<'a> TreeLowerer<'a> {
                             Error::at(*span, format!("negated integer -{v} out of i16 range"))
                         })?;
                     if declare_let {
-                        self.line(format!("let {dst_air} = {n};"));
+                        self.inst(format!("let {dst_air} = {n};"));
                     } else {
                         self.emit_store(dst_air, ":=", &n.to_string());
                     }
@@ -478,11 +478,11 @@ impl<'a> TreeLowerer<'a> {
                         ));
                     }
                     if declare_let {
-                        self.line(format!("let {dst_air} = 0;"));
+                        self.inst(format!("let {dst_air} = 0;"));
                     } else {
                         self.emit_store(dst_air, ":=", "0");
                     }
-                    self.line(format!("{dst_air} -= {v_air};"));
+                    self.inst(format!("{dst_air} -= {v_air};"));
                     ValueType::I16
                 }
             }
@@ -552,7 +552,7 @@ impl<'a> TreeLowerer<'a> {
                 V2BinOp::BitXor => "^=",
                 _ => unreachable!(),
             };
-            self.line(format!("{dst_air} {aop} {r_air};"));
+            self.inst(format!("{dst_air} {aop} {r_air};"));
         }
 
         Ok(base_ty)
@@ -636,12 +636,10 @@ impl<'a> TreeLowerer<'a> {
                         }
                         Binding::AutonomousFlag => {
                             let tmp = self.fresh("auto");
-                            self.line(format!("let {tmp} = 0;"));
-                            self.line("if param[0] == 1 {".to_owned());
-                            self.em.indent();
+                            self.inst(format!("let {tmp} = 0;"));
+                            self.open_if("param[0] == 1");
                             self.emit_store(&tmp, ":=", "1");
-                            self.em.dedent();
-                            self.line("}".to_owned());
+                            self.close();
                             Ok((tmp, ValueType::Bool))
                         }
                         Binding::BhavParam { index, ty, .. } => {
@@ -942,7 +940,7 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Unary { span, op, inner } => match op {
                 V2UnaryOp::Not => {
                     let tmp = self.fresh("not");
-                    self.line(format!("let {tmp} = 0;"));
+                    self.inst(format!("let {tmp} = 0;"));
                     self.emit_bool_into_local(expr, &tmp)?;
                     Ok((tmp, ValueType::Bool))
                 }
@@ -995,7 +993,7 @@ impl<'a> TreeLowerer<'a> {
                 | V2BinOp::Ge
                 | V2BinOp::FlagTest => {
                     let tmp = self.fresh("bool");
-                    self.line(format!("let {tmp} = 0;"));
+                    self.inst(format!("let {tmp} = 0;"));
                     self.emit_bool_into_local(expr, &tmp)?;
                     Ok((tmp, ValueType::Bool))
                 }
@@ -1094,7 +1092,7 @@ impl<'a> TreeLowerer<'a> {
                         && !self.user_callable_named(callee, *span)?)
                     {
                         let tmp = self.fresh("call");
-                        self.line(format!("let {tmp} = 0;"));
+                        self.inst(format!("let {tmp} = 0;"));
                         self.emit_bool_into_local(expr, &tmp)?;
                         return Ok((tmp, ValueType::Bool));
                     }
@@ -1114,7 +1112,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                     if is_prim_builtin_name(fname) {
                         let tmp = self.fresh("call");
-                        self.line(format!("let {tmp} = 0;"));
+                        self.inst(format!("let {tmp} = 0;"));
                         self.emit_bool_into_local(expr, &tmp)?;
                         return Ok((tmp, ValueType::Bool));
                     }
@@ -1127,7 +1125,7 @@ impl<'a> TreeLowerer<'a> {
                 || matches!(method.as_str(), "debit_funds" | "credit_funds" | "remove") =>
             {
                 let tmp = self.fresh("call");
-                self.line(format!("let {tmp} = 0;"));
+                self.inst(format!("let {tmp} = 0;"));
                 self.emit_bool_into_local(expr, &tmp)?;
                 Ok((tmp, ValueType::Bool))
             }
@@ -1152,13 +1150,13 @@ impl<'a> TreeLowerer<'a> {
                 }
                 let change_icon = method == "run_functional_with_icon";
                 let tmp = self.fresh("rf");
-                self.line(format!("let {tmp} = 0;"));
+                self.inst(format!("let {tmp} = 0;"));
                 self.emit_run_functional(receiver, args, *span, Some(&tmp), change_icon)?;
                 Ok((tmp, ValueType::Bool))
             }
             V2Expr::MethodCall { method, .. } if is_bitflag_predicate(method) => {
                 let tmp = self.fresh("bf");
-                self.line(format!("let {tmp} = 0;"));
+                self.inst(format!("let {tmp} = 0;"));
                 self.emit_bool_into_local(expr, &tmp)?;
                 Ok((tmp, ValueType::Bool))
             }
@@ -1283,10 +1281,10 @@ impl<'a> TreeLowerer<'a> {
         if reads_temp0(&level) {
             level = self.snapshot_operand(level, "job_level");
         }
-        self.line(format!("temp[0] := {career};"));
-        self.line(format!("temp[1] := {level};"));
+        self.inst(format!("temp[0] := {career};"));
+        self.inst(format!("temp[1] := {level};"));
         let tmp = self.fresh("job");
-        self.line(format!("let {tmp} = scope(33, {field});"));
+        self.inst(format!("let {tmp} = scope(33, {field});"));
         Ok((tmp, ValueType::I16))
     }
 
@@ -1457,7 +1455,7 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<(String, ValueType)> {
         let temp = self.emit_get_distance_to(target_arg, from_arg, temp_arg)?;
         let tmp = self.fresh("dist");
-        self.line(format!("let {tmp} = temp[{temp}];"));
+        self.inst(format!("let {tmp} = temp[{temp}];"));
         self.record_option_alias(&tmp);
         Ok((tmp, ValueType::I16))
     }
@@ -1583,7 +1581,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             None
         };
-        self.line(match &from {
+        self.inst(match &from {
             Some(f) => format!("get_distance_to(temp[{temp}], from: {f});"),
             None => format!("get_distance_to(temp[{temp}]);"),
         });
@@ -1615,8 +1613,8 @@ impl<'a> TreeLowerer<'a> {
             range_air = tmp;
         }
         let dst = self.fresh("rand");
-        self.line(format!("let {dst};"));
-        self.line(format!("random({dst}, {range_air});"));
+        self.inst(format!("let {dst};"));
+        self.inst(format!("random({dst}, {range_air});"));
         Ok((dst, ValueType::I16))
     }
 

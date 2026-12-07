@@ -450,7 +450,7 @@ pub(super) fn raw_block_is_layout_free(code: &crate::v2::ast::RawCode) -> bool {
 fn raw_arms_end_alike(code: &str) -> bool {
     fn any_alike(nodes: &[mir::Stmt]) -> bool {
         nodes.iter().any(|n| match n {
-            mir::Stmt::Inst(_) => false,
+            mir::Stmt::Inst(_) | mir::Stmt::Raw(_) => false,
             mir::Stmt::While { body, .. } | mir::Stmt::Block { body, .. } => any_alike(body),
             mir::Stmt::If { arms, else_body } => {
                 // Other passes run first and may reshape an arm's end (a single-pass loop is
@@ -476,14 +476,17 @@ fn raw_arms_end_alike(code: &str) -> bool {
             }
         })
     }
-    // A block the backend cannot parse is left alone by it.
-    mir::parse_body(&layout_free_raw_lines(code).join("\n")).is_some_and(|nodes| any_alike(&nodes))
+    // A block outside the modelled subset is left alone by the backend.
+    let lines = layout_free_raw_lines(code);
+    mir::raw_events(&lines.iter().map(String::as_str).collect::<Vec<_>>())
+        .and_then(|events| mir::assemble(&events))
+        .is_some_and(|nodes| mir::nodes_modelled(&nodes) && any_alike(&nodes))
 }
 
-/// A layout-free raw block ([`raw_block_is_layout_free`]) as the lowering prints its own code:
-/// one statement per line, `{` ending its line, `}` alone (or `} else {`), comments dropped, so
-/// the backend passes parse it like lowered text. The block has no strings, so every `{`, `}`
-/// and `;` is punctuation.
+/// A layout-free raw block's lines ([`raw_block_is_layout_free`]) as the lowering writes its own
+/// code: one statement per line, `{` ending its line, `}` alone (or `} else {`), comments
+/// dropped, so each is one MIR event ([`mir::raw_events`]) as lowered code is. The block has no
+/// strings, so every `{`, `}` and `;` is punctuation.
 pub(super) fn layout_free_raw_lines(code: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -523,19 +526,5 @@ pub(super) fn layout_free_raw_lines(code: &str) -> Vec<String> {
             joined.push(l);
         }
     }
-    // Nested lines indent like lowered code (the backend passes ignore indentation).
-    let mut depth = 0usize;
     joined
-        .into_iter()
-        .map(|l| {
-            if l.starts_with('}') {
-                depth = depth.saturating_sub(1);
-            }
-            let out = format!("{}{l}", "    ".repeat(depth));
-            if l.ends_with('{') {
-                depth += 1;
-            }
-            out
-        })
-        .collect()
 }

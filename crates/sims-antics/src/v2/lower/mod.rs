@@ -23,6 +23,7 @@ use crate::v2::ast::{
     VariantDecl, object_type_ident,
 };
 use crate::v2::loader::{ModuleScope, ResolvedModule};
+use crate::v2::mir::{Event, Inst};
 use crate::v2::parser::snake_case_ident;
 use crate::v2::specialize;
 use crate::v2::{mir, raw_facts};
@@ -83,7 +84,7 @@ use self::prim_table::*;
 pub use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
-use self::scope::air_label_prefix;
+use self::scope::air_loop_label;
 use self::stmt::iter_combinator_misuse;
 /// The engine-word tables lowering names fields by, which the lint's typed-field tables are
 /// built from.
@@ -1059,8 +1060,8 @@ enum InlineReturnTarget {
 }
 
 struct InlineBranchArms {
-    on_true: String,
-    on_false: String,
+    on_true: Vec<Event>,
+    on_false: Vec<Event>,
     /// Both arms exit the tree, so the helper needs no single-pass loop.
     terminal: bool,
 }

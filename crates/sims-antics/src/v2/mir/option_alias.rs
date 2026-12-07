@@ -110,6 +110,7 @@ fn count_mentions(nodes: &[Stmt], name: &str) -> usize {
                 cond.as_deref().map_or(0, named) + count_mentions(body, name)
             }
             Stmt::Block { body, .. } => count_mentions(body, name),
+            Stmt::Raw(region) => named(region.text()),
         })
         .sum()
 }
@@ -134,6 +135,10 @@ fn rename_all(nodes: &mut [Stmt], map: &BTreeMap<String, String>) {
                 rename_all(body, map);
             }
             Stmt::Block { body, .. } => rename_all(body, map),
+            Stmt::Raw(region) => {
+                let renamed: Vec<String> = region.lines().map(|l| rename_idents(l, map)).collect();
+                *region = RawRegion::new(renamed.iter().map(String::as_str));
+            }
         }
     }
 }
@@ -203,6 +208,13 @@ fn scan(nodes: &[Stmt], name: &str, temp: u8, mut clean: bool) -> Option<bool> {
                     scan(body, name, temp, clean)?;
                 }
             }
+            // A region's reads and writes are not modelled.
+            Stmt::Raw(region) => {
+                if idents(region.text()).contains(&name) {
+                    return None;
+                }
+                clean = false;
+            }
         }
     }
     Some(clean)
@@ -239,6 +251,7 @@ fn writes_temp_anywhere(nodes: &[Stmt], temp: u8) -> bool {
                 || writes_temp_anywhere(body, temp)
         }
         Stmt::Block { body, .. } => writes_temp_anywhere(body, temp),
+        Stmt::Raw(_) => true,
     })
 }
 

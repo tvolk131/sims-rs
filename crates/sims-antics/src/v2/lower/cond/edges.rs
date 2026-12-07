@@ -86,7 +86,7 @@ impl<'a> TreeLowerer<'a> {
                 (test, None)
             } else {
                 let local = self.fresh("cond");
-                self.line(format!("let {local};"));
+                self.inst(format!("let {local};"));
                 self.emit_bool_into_local(expr, &local)?;
                 (format!("{local} != 0"), None)
             };
@@ -109,7 +109,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         expr: &V2Expr,
         terminal: bool,
-        arms: (&str, &str),
+        arms: (&[Event], &[Event]),
         edge: &mut dyn FnMut(&mut Self, bool) -> Result<()>,
     ) -> Result<()> {
         let value = match self.try_eval_const_bool(expr) {
@@ -122,10 +122,10 @@ impl<'a> TreeLowerer<'a> {
                 None => None,
             },
         };
-        let exits_with_result = |arm: &str| {
-            arm.lines()
-                .next()
-                .is_some_and(|l| matches!(l.trim(), "return true;" | "return false;"))
+        let exits_with_result = |arm: &[Event]| {
+            arm.first().is_some_and(|e| {
+                matches!(e, Event::Inst(l) if matches!(l.text(), "return true;" | "return false;"))
+            })
         };
         let Some(value) = value else {
             // A constant leaf inside the chain (`temp[0] == 1 && false`) follows the same rule.
@@ -138,14 +138,12 @@ impl<'a> TreeLowerer<'a> {
             return edge(self, value);
         }
         if value {
-            self.line("if 1 == 1 {".to_owned());
-            self.em.indent();
+            self.open_if("1 == 1");
             edge(self, true)?;
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
         } else {
-            self.line("if 1 == 0 {".to_owned());
-            self.line("}".to_owned());
+            self.open_if("1 == 0");
+            self.close();
             edge(self, false)?;
         }
         Ok(())
@@ -156,8 +154,8 @@ impl<'a> TreeLowerer<'a> {
     /// whose arm exits the tree with a result: the test that decided the path before it left
     /// the opposite value.
     fn emit_const_result_node(&mut self, value: bool) {
-        self.line(format!("if 1 == {} {{", u8::from(value)));
-        self.line("}".to_owned());
+        self.open_if(format!("1 == {}", u8::from(value)));
+        self.close();
         self.edge_node_result = Some(value);
     }
 
@@ -166,13 +164,8 @@ impl<'a> TreeLowerer<'a> {
     /// return true); the branch's polarity first thing in an `if <test> {` arm (a node branches on
     /// its result). `None` when unknown.
     fn last_node_result(&self) -> Option<bool> {
-        let line = self
-            .em
-            .text()
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())?
-            .trim();
+        let event = self.em.events().last()?.line();
+        let line = event.lines().next_back()?.trim();
         if is_cell_assignment(line) {
             return Some(true);
         }
@@ -192,8 +185,7 @@ impl<'a> TreeLowerer<'a> {
         terminal: bool,
         edge: &mut dyn FnMut(&mut Self, bool) -> Result<()>,
     ) -> Result<()> {
-        self.line(format!("if {test} {{"));
-        self.em.indent();
+        self.open_if(test);
         // The node's own result on each edge: its polarity, as `!` swaps the exits.
         let simple = restore.is_none() && !test.contains("&&") && !test.contains("||");
         let node_result = |edge: bool| simple.then_some(edge != test.starts_with('!'));
@@ -202,24 +194,21 @@ impl<'a> TreeLowerer<'a> {
         }
         self.edge_node_result = node_result(true);
         edge(self, true)?;
-        self.em.dedent();
         if terminal {
-            self.line("}".to_owned());
+            self.close();
         } else {
             let else_at = self.em.mark();
-            self.line("} else {".to_owned());
-            self.em.indent();
+            self.open_else();
             let arm_at = self.em.mark();
             if let Some(saved) = restore {
                 self.emit_stack_restore(saved);
             }
             self.edge_node_result = node_result(false);
             edge(self, false)?;
-            self.em.dedent();
             if self.em.mark() == arm_at {
                 self.em.truncate(else_at);
             }
-            self.line("}".to_owned());
+            self.close();
             return Ok(());
         }
         if let Some(saved) = restore {
@@ -250,7 +239,7 @@ impl<'a> TreeLowerer<'a> {
             {
                 self.emit_const_result_node(b);
             }
-            self.line(if b {
+            self.inst(if b {
                 "return true;".to_owned()
             } else {
                 "return false;".to_owned()
@@ -266,21 +255,17 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 // `!` swaps the test's exits, so the false exit still ends on `lhs`'s own result.
                 if let Some(pos_lhs) = self.try_lower_simple_air_cond(lhs)? {
-                    self.line(format!("if {} {{", swap_exits(&pos_lhs)));
-                    self.em.indent();
-                    self.line("return false;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.open_if(swap_exits(&pos_lhs));
+                    self.inst("return false;");
+                    self.close();
                     self.emit_return_bool_expr_after(rhs, Some(test_result(&pos_lhs, true)))
                 } else {
                     let tmp = self.fresh("and");
-                    self.line(format!("let {tmp} = 0;"));
+                    self.inst(format!("let {tmp} = 0;"));
                     self.emit_bool_into_local(lhs, &tmp)?;
-                    self.line(format!("if {tmp} == 0 {{"));
-                    self.em.indent();
-                    self.line("return false;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.open_if(format!("{tmp} == 0"));
+                    self.inst("return false;");
+                    self.close();
                     self.emit_return_bool_expr_after(rhs, Some(Some(false)))
                 }
             }
@@ -291,21 +276,17 @@ impl<'a> TreeLowerer<'a> {
                 ..
             } => {
                 if let Some(pos_lhs) = self.try_lower_simple_air_cond(lhs)? {
-                    self.line(format!("if {pos_lhs} {{"));
-                    self.em.indent();
-                    self.line("return true;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.open_if(&pos_lhs);
+                    self.inst("return true;");
+                    self.close();
                     self.emit_return_bool_expr_after(rhs, Some(test_result(&pos_lhs, false)))
                 } else {
                     let tmp = self.fresh("or");
-                    self.line(format!("let {tmp} = 0;"));
+                    self.inst(format!("let {tmp} = 0;"));
                     self.emit_bool_into_local(lhs, &tmp)?;
-                    self.line(format!("if {tmp} != 0 {{"));
-                    self.em.indent();
-                    self.line("return true;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.open_if(format!("{tmp} != 0"));
+                    self.inst("return true;");
+                    self.close();
                     self.emit_return_bool_expr_after(rhs, Some(Some(false)))
                 }
             }
@@ -319,39 +300,31 @@ impl<'a> TreeLowerer<'a> {
                         ..
                     } = self.prepare_run_functional(receiver, args, rspan, change_icon)?;
                     let bang = if negated { "!" } else { "" };
-                    self.line(format!("if {bang}{prim} {{"));
-                    self.em.indent();
+                    self.open_if(format!("{bang}{prim}"));
                     self.emit_stack_restore(&saved_stack_obj);
-                    self.line("return true;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.inst("return true;");
+                    self.close();
                     self.emit_stack_restore(&saved_stack_obj);
-                    self.line("return false;".to_owned());
+                    self.inst("return false;");
                     return Ok(());
                 }
                 // `return a == b;` tests `a == b` itself and returns on its exits, so the last
                 // result at each return is the test's own (a flipped `a != b` would invert it).
                 if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
-                    self.line(format!("if {pos} {{"));
-                    self.em.indent();
-                    self.line("return true;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                    self.line("return false;".to_owned());
+                    self.open_if(&pos);
+                    self.inst("return true;");
+                    self.close();
+                    self.inst("return false;");
                     Ok(())
                 } else {
                     let tmp = self.fresh("ret");
-                    self.line(format!("let {tmp} = 0;"));
+                    self.inst(format!("let {tmp} = 0;"));
                     self.emit_bool_into_local(expr, &tmp)?;
-                    self.line(format!("if {tmp} != 0 {{"));
-                    self.em.indent();
-                    self.line("return true;".to_owned());
-                    self.em.dedent();
-                    self.line("} else {".to_owned());
-                    self.em.indent();
-                    self.line("return false;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.open_if(format!("{tmp} != 0"));
+                    self.inst("return true;");
+                    self.open_else();
+                    self.inst("return false;");
+                    self.close();
                     Ok(())
                 }
             }

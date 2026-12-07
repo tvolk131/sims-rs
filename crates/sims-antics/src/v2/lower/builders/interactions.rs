@@ -375,7 +375,7 @@ impl<'a> TreeLowerer<'a> {
                         ));
                     }
                 }
-                self.line(format!("local[{PIN_SLOT}] := {obj};"));
+                self.inst(format!("local[{PIN_SLOT}] := {obj};"));
                 true
             }
             _ => false,

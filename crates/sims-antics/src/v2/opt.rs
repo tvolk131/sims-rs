@@ -249,7 +249,7 @@ fn stack_obj_fate(nodes: &[Stmt], keep_exit: bool) -> StackObjFate {
                     return StackObjFate::Dead;
                 }
             }
-            Stmt::While { .. } | Stmt::Block { .. } => return StackObjFate::Live,
+            Stmt::While { .. } | Stmt::Block { .. } | Stmt::Raw(_) => return StackObjFate::Live,
         }
     }
     StackObjFate::Through
@@ -287,7 +287,7 @@ fn drop_stack_obj_stores_before_exit(nodes: &mut Vec<Stmt>, tail_returns: bool) 
             Stmt::While { body, .. } | Stmt::Block { body, .. } => {
                 drop_stack_obj_stores_before_exit(body, false);
             }
-            Stmt::Inst(_) => {}
+            Stmt::Inst(_) | Stmt::Raw(_) => {}
         }
     }
     if tail_returns {
@@ -719,6 +719,11 @@ fn collect_out_written(nodes: &[Stmt], locals: &BTreeSet<String>, out: &mut BTre
                 collect_out_written(body, locals, out);
             }
             Stmt::Block { body, .. } => collect_out_written(body, locals, out),
+            Stmt::Raw(region) => {
+                for line in region.lines() {
+                    note(line, locals, out);
+                }
+            }
         }
     }
 }
@@ -904,9 +909,13 @@ mod tests {
             "    let __self_obj = stack_obj;\n    let __v_x_0 = 1;\n    local[0] := stack_obj;\n    stack_obj := my.id;\n{raw_line}    stack_obj := local[0];\n    temp[0] := __v_x_0;\n    return true;\n"
         );
         assert!(parse_body(&body).is_none());
+        // The kept lines print canonically: the raw line at its block's depth.
         assert_eq!(
-            drop_unread_entry_save(&body, &|_, _| true, DrawRanges::NotGlobal).as_deref(),
-            Some(&body["    let __self_obj = stack_obj;\n".len()..])
+            drop_unread_entry_save(&body, &|_, _| true, DrawRanges::NotGlobal),
+            Some(
+                body["    let __self_obj = stack_obj;\n".len()..]
+                    .replace("\n    if push", "\n        if push")
+            )
         );
         // The pipeline's text check vetoes the drop when a word the text reads changes hands.
         assert_eq!(

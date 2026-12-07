@@ -65,6 +65,7 @@ mod inst;
 mod liveness;
 mod option_alias;
 mod pipeline;
+mod raw_region;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -81,6 +82,7 @@ pub(crate) use self::inst::*;
 pub(crate) use self::liveness::*;
 pub(crate) use self::option_alias::*;
 pub(crate) use self::pipeline::*;
+pub(crate) use self::raw_region::*;
 pub(crate) use self::text::*;
 pub(crate) use self::text_reads::*;
 pub(crate) use self::typed::*;
