@@ -14,6 +14,7 @@ mod coop_focus_pause;
 mod coop_focus_resume;
 mod coop_focus_teardown;
 mod coop_resync;
+mod coop_ui_sounds;
 mod dialogs;
 mod door_window_tool;
 mod drag_and_hover;

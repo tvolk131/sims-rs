@@ -353,7 +353,17 @@ impl Game {
                     args: [0; 4],
                 },
             };
-            let sent = self.coop.submit_command(cmd);
+            // Sent only with room for it in the local queue and, for a
+            // guest, the host's ingress as far as the guest can see, so a
+            // pick the host would drop unseen is refused here instead.
+            let sent = self.coop.submit_command_batch(vec![cmd]).map(|_| ());
+            // L2/L4 wait for the batch that runs the pick
+            // ([`Game::sound_local_coop_picks`]); a pick never sent is
+            // refused here, and only this player hears it.
+            if sent.is_err() {
+                self.play_pick_error();
+                self.flush_hud_sounds();
+            }
             self.hand_off_floor_marker(from_marker, sent.is_ok());
             self.note = Some(match sent {
                 Ok(()) => format!("Sent \"{label}\" for person {on}."),
@@ -400,6 +410,41 @@ impl Game {
             self.floor_marker = None;
         } else {
             self.settle_floor_marker();
+        }
+    }
+
+    /// Sounds this player's co-op pie picks that `report`'s batch ran, as
+    /// [`Game::order`] sounds an offline pick (`0x48dd67`): `UI_queued`
+    /// for one the lot took, `UI_error` (400 ms limited) for one it
+    /// refused, ignored or never offered. Only the issuer hears it; the
+    /// lot, the batch and the wire are untouched, so every peer still
+    /// runs the same bytes.
+    pub(in crate::game) fn sound_local_coop_picks(
+        &mut self,
+        report: &sims_vm::coop::CoopBatchReport,
+    ) {
+        let Some(local) = self.coop.local_player_id() else {
+            return;
+        };
+        let mut any = false;
+        for (stamped, status) in &report.command_results {
+            if stamped.issuer != local
+                || !matches!(stamped.command, NetCommand::SimActionPick { .. })
+            {
+                continue;
+            }
+            any = true;
+            if matches!(
+                status,
+                sims_vm::coop::CoopCommandStatus::QueuedInteraction { uid: Some(_) }
+            ) {
+                self.hud.play(crate::hud::QUEUED);
+            } else {
+                self.play_pick_error();
+            }
+        }
+        if any {
+            self.flush_hud_sounds();
         }
     }
 
