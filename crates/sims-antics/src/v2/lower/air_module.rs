@@ -513,11 +513,55 @@ mod tests {
         // condition that runs into its brace, and one with a comment inside.
         for body in [
             "    // note\n    return true;\n",
+            // An `else` after an `if` with none is the `if`'s, on whatever line: not a label.
+            "    if temp[0] == 0 {\n    }\n    else: return true;\n",
+            "\n\tif temp[0] == 0 {\n\t}\n\telse: return true;\n",
             "    nonsense here;\n",
             "    let x = 1;\n    if x == \"open {\n        x := 2;\n    }\n",
             "    let x = 1;\n    while x != 3 /* c */ {\n        x += 1;\n    }\n",
         ] {
             check_tree(built(TreeHead::tree(4096, "T", Vec::new()), body), false);
+        }
+    }
+
+    /// A `raw` block that starts with an `else:` label after a structured `if` reads as the
+    /// `if`'s `else` in the tree's text, so the module gives the text's error, laid out or not.
+    #[test]
+    fn a_raw_else_after_an_if_takes_the_texts_parse() {
+        for attr in ["", ", keep_layout"] {
+            let input = format!(
+                r#"
+#[derive(Default)]
+struct TestLamp {{ level: i16 }}
+impl Object for TestLamp {{
+    const NAME: &str = "TestLamp";
+    const GUID: u32 = 0x00100001;
+}}
+impl TestLamp {{
+    #[bhav(id = 4096{attr})]
+    fn action(&mut self) {{
+        if self.level == 1 {{
+            self.level = 2;
+        }}
+        raw {{
+            else: temp[1] := 2;
+        }}
+    }}
+}}
+"#
+            );
+            let mut objects =
+                crate::v2::expand_v2_source_to_objects("test.antics", &input, &Default::default())
+                    .expect("expands");
+            let object = objects.pop().expect("one object");
+            let text = object.air.text();
+            assert!(text.contains("}\n    else: temp[1] := 2;"), "{text}");
+            let parsed = crate::parser::parse_module(&text);
+            assert_eq!(
+                parsed.as_ref().map_err(|e| e.message.as_str()).err(),
+                Some("expected '{', found Colon")
+            );
+            assert_eq!(object.air.to_ast(), parsed);
         }
     }
 

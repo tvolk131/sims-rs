@@ -471,7 +471,22 @@ impl Builder<'_> {
     /// depth `level` inside the block.
     fn block(&mut self, nodes: &[Stmt], depth: usize, level: usize) -> Option<Vec<ast::Stmt>> {
         let mut out = Vec::with_capacity(nodes.len());
-        for n in nodes {
+        for (i, n) in nodes.iter().enumerate() {
+            // The parser reads an `else` after an `if`'s closing brace as the `if`'s own, even
+            // on the next line: an instruction spelled from `else` (a raw block's `else:`
+            // label) after an `if` with no `else` reads otherwise in place, so the text says.
+            if let (
+                Stmt::If {
+                    else_body: None, ..
+                },
+                Some(Stmt::Inst(next)),
+            ) = (n, nodes.get(i + 1))
+                && next.tokens()?.first().is_some_and(
+                    |t| matches!(&t.kind, crate::lexer::TokenKind::Ident(w) if w == "else"),
+                )
+            {
+                return None;
+            }
             match n {
                 Stmt::Inst(l) => {
                     let (line, indent, text) = self.lines.next(depth)?;

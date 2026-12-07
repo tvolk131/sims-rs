@@ -16,8 +16,8 @@
   - **Passes on nodes** (§3): `mir/pipeline.rs`, `mir/frame.rs`, `mir/option_alias.rs`,
     `mir/effects.rs`, `mir/entry_save.rs`, `opt.rs`, `lower/trees.rs` and `lower/tree.rs`.
   - **Trials** (§2.5): `lower/incremental/trial.rs` `compile_tree_air`.
-- **Tests:** four new tests in `air_module.rs`, one in `mir/tests.rs` and one in
-  `lower/tree.rs` (§4). The open-pack test in `air_module.rs` is stronger. Every other test
+- **Tests:** five new tests in `air_module.rs`, one in `mir/tests.rs` and one in
+  `lower/tree.rs` (§4, §8). The open-pack test in `air_module.rs` is stronger. Every other test
   is unchanged in what it checks.
 - **Track:** Track 8 `.antics` language, lints and lifter.
 - **Builds on:**
@@ -209,6 +209,10 @@ the spelling costs nothing worth removing.
   the whole text, MIR body or not. A body that does not lex still counts as naming the
   token.
 
+- `air_module.rs` `a_raw_else_after_an_if_takes_the_texts_parse`: a v2 tree whose `raw`
+  block starts with an `else:` label right after a structured `if`. Both with and without
+  `keep_layout`, the module gives the text's error (§8).
+
 ## 5. Verification
 
 ### 5.1 Byte-exact parity
@@ -266,7 +270,7 @@ errors and 0 `--fix` changes. The warning counts are unchanged (8,395 and 7,264)
 - `cargo doc --no-deps`: clean. So is `--document-private-items` for `sims-antics` and for
   the `sims-antics-lift` bins.
 - `cargo test --no-fail-fast` for `sims-antics`, `sims-antics-lint`, `sims-antics-lift` and
-  `sims-antics-verify`: 2,435 passed, 0 failed.
+  `sims-antics-verify`: 2,436 passed, 0 failed.
 
 ## 6. Shopping list: what still reads `.air` text
 
@@ -324,3 +328,36 @@ raw node graphs spliced into a tree.
   layout must be kept, or as test wrappers.
 - `MIR` line forms are memoized per `Code`, so a line cloned across passes is parsed once.
   The 5B-1 process-wide memos are unchanged.
+
+## 8. Review
+
+One Sol review round (GPT-6.2 Sol, high effort). A first run was stopped by the provider's
+content filter and produced no review. A reworded run found three issues, all fixed with
+regression tests:
+
+1. **An `else` on the line after an `if`.** The tree parser reads an `else` token after an
+   `if`'s closing brace as that `if`'s `else`, even on the next line. A `raw` block that
+   starts with an `else:` label right after a structured `if` therefore makes the text
+   fail (`expected '{', found Colon`). `body_ast` read the label as its own statement and
+   built a tree. `Builder::block` now returns `None` (the text's parse) when an `if` with no
+   `else` is followed by an instruction whose first token is `else`. The two bodies are in
+   `irregular_built_trees_take_their_texts_parse`. The v2 source case is
+   `a_raw_else_after_an_if_takes_the_texts_parse`.
+2. **A raw op whose operand list a line cuts short.** In `raw_op_may_read_global_34`, a
+   condition such as `my.op 2 (0, 0, 0, 0, 0, 0, 0, 0 {` ran out of tokens before `)`. The
+   whole-text scan reaches `{` and counts the op as a read, but the per-line scan did not.
+   An unclosed list now counts as a read. The `.air` parser rejects such a line anyway. The
+   body is in `typed_frame_reads_are_the_text_reads`.
+3. **`names_token` and structural keywords.** The MIR keeps `if`, `else`, `while` and a
+   `while true` loop's `true` in its structure, not in any line's tokens. Those names now
+   scan the text. The only production query is `__self_obj`, so no output changed.
+
+The reviewer found no other difference between the typed and text paths:
+
+- postfix and branch-target lookahead ends at the line's `;`;
+- spans and line counts match for tabs, blank lines, labelled blocks and loops, and
+  multibyte strings;
+- a body without a final newline falls back;
+- in-order constants match, including one declared in an `if` arm and a later `let` that
+  shadows a constant;
+- `const_numbers` and `count_frame_locals` are the same per line as over the whole text.

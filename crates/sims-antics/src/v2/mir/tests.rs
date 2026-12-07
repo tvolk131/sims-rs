@@ -257,6 +257,8 @@ fn typed_frame_reads_are_the_text_reads() {
         "    let x = 1;\n    let y = x;\n    while true {\n        y := global[3];\n        \
          break;\n    }\n    my.attr[0] := \"text\";\n    return true;\n",
         "    let x = global[K];\n    let K = 2;\n    return true;\n",
+        // A raw op whose operand list the line cuts short may read anything.
+        "    if my.op 2 (0, 0, 0, 0, 0, 0, 0, 0 {\n    }\n",
         "    let o = stack_obj;\n    \
          push_interaction(menu: 0, object: 0, priority: 2, flags: 3, icon: o);\n    return true;\n",
         "",

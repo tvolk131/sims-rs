@@ -1319,6 +1319,11 @@ impl<'a> TreeLowerer<'a> {
 /// and neither is a part of a qualified constant's name such as `name.tuning`, since a local has
 /// no fields, nor the tree a `call name` runs). A body that does not lex counts as naming it.
 fn names_token(body: &str, name: &str) -> bool {
+    // The MIR keeps `if`, `else`, `while` and a `while true` loop's `true` in its structure,
+    // not in any line's tokens: those names scan the text.
+    if matches!(name, "if" | "else" | "while" | "true") {
+        return crate::lexer::tokenize_shared(body).map_or(true, |t| names_token_in(&t, name));
+    }
     let nodes = mir::parse_body_shared(body);
     let body = match &nodes {
         Some(nodes) => mir::Body::Nodes(nodes),
@@ -1760,10 +1765,14 @@ mod names_token_tests {
             "    subroutine x;\n    while y != 2 {\n        y := y;\n    }\n",
             "    // x\n    y := 1;\n",
             "    @n0: x := 1 -> true: 1, false: 2;\n",
+            "    while true {\n        if x == 1 {\n            break;\n        } else {\n            \
+             y := 2;\n        }\n    }\n",
         ];
         for body in bodies {
             let tokens = crate::lexer::tokenize_shared(body).expect("lexes");
-            for name in ["x", "y", "tuning", "call", "n0"] {
+            for name in [
+                "x", "y", "tuning", "call", "n0", "if", "else", "while", "true",
+            ] {
                 assert_eq!(
                     names_token(body, name),
                     names_token_in(&tokens, name),

@@ -916,16 +916,22 @@ fn raw_op_may_read_global_34(tokens: &[crate::lexer::Token]) -> bool {
     if !matches!(tokens.get(1).map(|t| &t.kind), Some(T::LParen)) {
         return true;
     }
+    // A list cut short (the line ends before its `)`) may be anything, as the next line's
+    // first token would make it in the whole text's scan.
     let mut bytes = Vec::new();
+    let mut closed = false;
     for t in &tokens[2..] {
         match &t.kind {
             T::Int(b) => bytes.push(*b),
             T::Comma => {}
-            T::RParen => break,
+            T::RParen => {
+                closed = true;
+                break;
+            }
             _ => return true,
         }
     }
-    bytes.len() != 8 || (bytes[scope_byte] == 6 && bytes[2] | bytes[3] << 8 == 34)
+    !closed || bytes.len() != 8 || (bytes[scope_byte] == 6 && bytes[2] | bytes[3] << 8 == 34)
 }
 
 /// Whether a Random Number range operand (`.air` text) may resolve to a word pointer, which
