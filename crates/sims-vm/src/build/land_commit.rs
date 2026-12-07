@@ -26,8 +26,7 @@ impl Interpreter<'_> {
     /// bypass (`0x6e4ad4`). So an edit made under the bypass still undoes
     /// and redoes once the bypass is off, and a tile locked since does not
     /// hold the entry on the stack. Terrain's vertices
-    /// ([`terrain_changes_allowed`]) and Water's basin vertices
-    /// ([`water_changes_allowed`]) lift the lock too. The object, person,
+    /// ([`terrain_changes_allowed`]) lift the lock too. The object, person,
     /// wall, floor, ground and mask guards stay: they are the port's, as
     /// [`pool_restore_open`] says.
     pub(super) fn history_land_checks(&self) -> LandChecks<'_> {
@@ -80,7 +79,7 @@ impl Interpreter<'_> {
     }
 
     /// Commits a planned Pond/Water edit to `world`, updating `Arry 10`,
-    /// terrain depression/grass diffs, tile flags, and Architecture category `7`.
+    /// tile flags, and Architecture category `7`.
     /// Staged transactionally so any fault leaves `world` untouched.
     ///
     /// Before it changes anything, the commit re-runs the Water validator
@@ -103,15 +102,7 @@ impl Interpreter<'_> {
                 plan.created_water_array,
                 true,
             )
-            || !terrain_diffs_match(world, &plan.height_changes, &plan.grass_changes, true)
-            || !water_changes_allowed(
-                world,
-                &plan.water_changes,
-                &plan.height_changes,
-                true,
-                self.land_checks(),
-                false,
-            )
+            || !water_changes_allowed(world, &plan.water_changes, true, self.land_checks())
             || !water_drag_still_plans(world, plan, self.land_checks())
         {
             return Ok(None);
@@ -124,11 +115,7 @@ impl Interpreter<'_> {
             plan.created_water_array,
             true,
         )?;
-        apply_terrain_diffs(&mut staged, &plan.height_changes, &plan.grass_changes, true)?;
         self.rebuild_architecture_rooms(&mut staged)?;
-        if !plan.height_changes.is_empty() {
-            self.heights_changed(&mut staged)?;
-        }
         if plan.net_cost != 0 {
             spend(&mut staged, ARCHITECTURE_BUDGET, plan.net_cost).map_err(|trap| Fault {
                 object: 0,
@@ -139,8 +126,6 @@ impl Interpreter<'_> {
         *world = staged;
         Ok(Some(BuildHistory::Water {
             water_changes: plan.water_changes.clone(),
-            height_changes: plan.height_changes.clone(),
-            grass_changes: plan.grass_changes.clone(),
             created_water_array: plan.created_water_array,
             net_cost: plan.net_cost,
         }))

@@ -102,17 +102,11 @@ pub(super) fn tile_has_non_cursor_object(
 /// changes (bounds, off-road, unlocked, no walls/floors/pool/water/objects).
 /// The lock passes under the placement bypass `bypass` (`0x491642` calls
 /// `0x4887a4` at `0x4918d5` and `0x4918fb`).
-fn tile_allows_terrain_elevation(
-    world: &World,
-    x: usize,
-    y: usize,
-    allow_water: bool,
-    bypass: bool,
-) -> bool {
+fn tile_allows_terrain_elevation(world: &World, x: usize, y: usize, bypass: bool) -> bool {
     if !buildable_tile(world, x, y, 1, bypass) {
         return false;
     }
-    if is_pool_tile(world, x, y) || (!allow_water && is_water_tile(world, x, y)) {
+    if is_pool_or_water_tile(world, x, y) {
         return false;
     }
     if tile_has_any_wall(world, x, y, 0)
@@ -172,16 +166,14 @@ pub(super) fn write_vertex_height(heights: &mut [u8], vx: usize, vy: usize, valu
 /// incident tiles are editable buildable land without roads, locks, walls,
 /// floors, pools, water, or objects).
 pub fn is_terrain_vertex_editable(world: &World, vx: usize, vy: usize) -> bool {
-    is_terrain_vertex_editable_inner(world, vx, vy, false, false)
+    is_terrain_vertex_editable_inner(world, vx, vy, false)
 }
 
-/// [`is_terrain_vertex_editable`], allowing pond water on the incident
-/// tiles when `allow_water`, with the placement bypass `bypass`.
+/// [`is_terrain_vertex_editable`] with the placement bypass `bypass`.
 pub(super) fn is_terrain_vertex_editable_inner(
     world: &World,
     vx: usize,
     vy: usize,
-    allow_water: bool,
     bypass: bool,
 ) -> bool {
     let active = usize::try_from(world.size).unwrap_or(0);
@@ -189,7 +181,7 @@ pub(super) fn is_terrain_vertex_editable_inner(
         return false;
     }
     for (tx, ty) in [(vx - 1, vy - 1), (vx, vy - 1), (vx - 1, vy), (vx, vy)] {
-        if !tile_allows_terrain_elevation(world, tx, ty, allow_water, bypass) {
+        if !tile_allows_terrain_elevation(world, tx, ty, bypass) {
             return false;
         }
     }
@@ -373,7 +365,7 @@ pub(super) fn plan_terrain(
                 for vy in min_y..=max_y {
                     let uvx = vx as usize;
                     let uvy = vy as usize;
-                    if is_terrain_vertex_editable_inner(world, uvx, uvy, false, bypass) {
+                    if is_terrain_vertex_editable_inner(world, uvx, uvy, bypass) {
                         editable.push((uvx, uvy));
                     }
                 }

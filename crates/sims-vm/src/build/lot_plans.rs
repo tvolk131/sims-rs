@@ -113,7 +113,9 @@ impl Lot {
     }
 
     /// Plans a pond water edit on this lot as [`crate::plan_water_edit`]
-    /// does, with the placement bypass ([`Lot::placement_bypass`]).
+    /// does, with the placement bypass ([`Lot::placement_bypass`]). The
+    /// plan's [`WaterPlan::reference`] is the one a press on `start_tile`
+    /// records now.
     pub fn plan_water_edit(
         &self,
         start_tile: [i32; 2],
@@ -121,9 +123,30 @@ impl Lot {
         mode: WaterMode,
         prices: &ToolPrices,
     ) -> WaterPlan {
-        water::plan_water(
+        let reference = water::water_press_reference(&self.world, start_tile);
+        self.plan_water_drag(reference, start_tile, end_tile, mode, prices)
+    }
+
+    /// [`Lot::plan_water_edit`] for a drag whose press recorded `reference`
+    /// ([`WaterPlan::reference`] of the press's plan). In paint mode
+    /// (`+0x2c` clear) 1.91 records the corners of the tile under the
+    /// cursor on each move while no drag is held (`0x497388` →
+    /// `0x49751e..0x49758d`), so a drag starts with its press tile's.
+    /// While the drag is held it records nothing, and the validator
+    /// (`0x498310`) reads that copy on every move. Ground that changes
+    /// under a drag therefore refuses it rather than moving its level.
+    pub fn plan_water_drag(
+        &self,
+        reference: [u8; 4],
+        start_tile: [i32; 2],
+        end_tile: [i32; 2],
+        mode: WaterMode,
+        prices: &ToolPrices,
+    ) -> WaterPlan {
+        water::plan_water_with_reference(
             &self.world,
             [start_tile, end_tile],
+            reference,
             mode,
             prices,
             self.land_checks(),

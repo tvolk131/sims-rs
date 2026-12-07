@@ -798,50 +798,43 @@ fn the_pool_and_water_commits_recheck_the_whole_drag() {
 }
 
 /// The commits refuse a plan the walk accepts but would now make
-/// differently: a Water paint planned while a lock beside it pinned two of
-/// its basin vertices depresses them too once the lock is gone, so the
-/// stale plan, whose tiles and diffs all still match, does not commit and a
-/// fresh one does. A Pool removal from the free planner, which cannot see a
-/// ladder on a dry tile of the drag, is refused by the commit's fixture
-/// test. A Water plan committed against a world whose height array is
-/// short does not panic and changes nothing.
+/// differently: a Water paint planned on ground flat at height 3 records
+/// that level ([`WaterPlan::reference`]), so once the whole lot is raised
+/// to 4 the stale plan, whose `Arry 10` diffs all still match, does not
+/// commit (1.91's release reads the press's `+0x44`), and a fresh one
+/// does. A Pool removal from the free planner, which cannot see a ladder
+/// on a dry tile of the drag, is refused by the commit's fixture test. A
+/// Water paint committed against a world whose height array is short does
+/// not panic and changes nothing.
 #[test]
 fn the_pool_and_water_commits_refuse_a_walk_that_plans_differently() {
     let (program, catalog) = definitions();
     let interp = Interpreter::new(&program, &catalog, Stream::Global);
     let tools = ToolPrices::default();
     let mut world = build_world(20, 5000);
-    for h in world
-        .arrays
-        .get_mut(&HEIGHTS_ARRAY)
-        .unwrap()
-        .data
-        .iter_mut()
-    {
-        *h = 3;
-    }
-    lock(&mut world, [6, 5]);
-    let paint = |world: &World| plan_water_edit(world, [5, 5], [5, 5], WaterMode::Paint, &tools);
-    let pinned = paint(&world);
-    assert!(pinned.valid);
-    world.arrays.get_mut(&8).unwrap().data[cell_index(6, 5)] &= !FLAG_LOCKED;
-    let free = paint(&world);
-    assert!(free.valid);
-    assert_eq!(free.water_changes, pinned.water_changes);
-    assert_ne!(
-        free.height_changes, pinned.height_changes,
-        "the freed vertices are depressed too"
-    );
+    let level = |world: &mut World, h: u8| {
+        world.arrays.get_mut(&HEIGHTS_ARRAY).unwrap().data.fill(h);
+    };
+    level(&mut world, 3);
+    let paint = |world: &World| plan_water_edit(world, [5, 5], [6, 5], WaterMode::Paint, &tools);
+    let stale = paint(&world);
+    assert!(stale.valid);
+    assert_eq!(stale.reference, [3; 4]);
+    level(&mut world, 4);
+    let fresh = paint(&world);
+    assert!(fresh.valid);
+    assert_eq!(fresh.water_changes, stale.water_changes);
+    assert_eq!(fresh.reference, [4; 4]);
     assert!(
         interp
-            .build_commit_water(&mut world, &pinned)
+            .build_commit_water(&mut world, &stale)
             .unwrap()
             .is_none(),
         "the stale plan"
     );
     assert!(
         interp
-            .build_commit_water(&mut world, &free)
+            .build_commit_water(&mut world, &fresh)
             .unwrap()
             .is_some(),
         "the fresh plan"
@@ -885,8 +878,9 @@ fn the_pool_and_water_commits_refuse_a_walk_that_plans_differently() {
 /// replays with `placement_bypass()`, so a replay without the bypass is
 /// also the co-op case. Each edit below was made under the bypass over a
 /// locked tile and undoes and redoes without it; an edit made with no
-/// bypass undoes and redoes over a tile locked since, the heights of its
-/// pond's basin included. The port's own guards stay: a chair on a tile a dig's Redo makes pool still refuses
+/// bypass undoes and redoes over a tile locked since, and neither touches
+/// the heights, since Water edits only `Arry 10`. The port's own guards
+/// stay: a chair on a tile a dig's Redo makes pool still refuses
 /// it, as it did before this change.
 #[test]
 fn pool_and_water_undo_and_redo_read_no_lock_or_bypass() {
@@ -1048,29 +1042,19 @@ fn pool_and_water_undo_and_redo_read_no_lock_or_bypass() {
         .build_commit_water(&mut world, &paint)
         .unwrap()
         .expect("the paint commits");
-    let sunk = heights(&world);
-    assert_ne!(
-        terrain_vertex_height(&world, 11, 10),
-        Some(3),
-        "the basin sinks the vertex the pond shares with dry tile (11, 10)"
-    );
-    // The pond's own tile stays open, so only the basin's vertex test sees
-    // the lock on its dry neighbour (11, 10).
-    for tile in [[4, 4], [5, 4], [11, 10], [15, 15]] {
+    assert_eq!(heights(&world), flat, "Water edits no heights");
+    for tile in [[4, 4], [5, 4], [10, 10], [11, 10], [15, 15]] {
         lock(&mut world, tile);
     }
-    assert!(!terrain::is_terrain_vertex_editable_inner(
-        &world, 11, 10, true, false
-    ));
     put_on_tile(&mut world, 70, CHAIR, [15, 15]);
     assert!(
         interp(false)
             .build_undo_entry(&mut world, &mut painted)
             .unwrap(),
-        "the pond's Undo over a basin vertex locked since"
+        "the pond's Undo over a tile locked since"
     );
     assert!(!is_water_tile(&world, 10, 10));
-    assert_eq!(heights(&world), flat, "Undo raises the basin back");
+    assert_eq!(heights(&world), flat);
     assert!(
         interp(false)
             .build_undo_entry(&mut world, &mut dug)
@@ -1089,10 +1073,10 @@ fn pool_and_water_undo_and_redo_read_no_lock_or_bypass() {
         interp(false)
             .build_redo_entry(&mut world, &mut painted)
             .unwrap(),
-        "the pond's Redo over a basin vertex locked since"
+        "the pond's Redo over a tile locked since"
     );
     assert!(is_water_tile(&world, 10, 10));
-    assert_eq!(heights(&world), sunk, "Redo sinks the basin again");
+    assert_eq!(heights(&world), flat);
 }
 
 /// 1.91's Terrain Undo and Redo (`TerrainUndoable`, `0x492217`,
@@ -1154,7 +1138,7 @@ fn terrain_undo_and_redo_read_no_lock_or_bypass() {
     lock(&mut world, [11, 11]);
     lock(&mut world, [15, 15]);
     assert!(!terrain::is_terrain_vertex_editable_inner(
-        &world, 12, 12, false, false
+        &world, 12, 12, false
     ));
     assert!(
         interp(false)

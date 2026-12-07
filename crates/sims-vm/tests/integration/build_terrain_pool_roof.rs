@@ -27,6 +27,7 @@ mod wall_press;
 mod wall_refunds;
 mod wall_sale;
 mod wall_snap;
+mod water_flatness;
 
 const FULL: usize = 64;
 const WALL_CELL: usize = 14;
