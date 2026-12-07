@@ -687,7 +687,7 @@ impl ConstFoldProbe {
         &PackResolverConfig::default(),
     )
     .expect("expand probe");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     // Immutable `enabled: bool` literal folds directly to `stack.attr[0] := 1;` / `:= 0;`
     // (no `__arg_enabled` local spilled), so persistent toggle passes verify_object_safety!
     assert!(
@@ -918,9 +918,9 @@ impl ForwardOptionProbe {
     )
     .expect("helper must forward const bool arg to dialog inform: option");
     assert!(
-        fwd_expanded[0].air_source.contains("inform: true"),
+        fwd_expanded[0].air_source().contains("inform: true"),
         "{}",
-        fwd_expanded[0].air_source
+        fwd_expanded[0].air_source()
     );
 
     // Sol R2 P2-2: Renamed Sim binding (`run(actor)`) allows `param sim: i16 = 0` in `self.attr[sim]`.

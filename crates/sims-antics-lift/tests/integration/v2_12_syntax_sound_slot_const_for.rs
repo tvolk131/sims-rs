@@ -349,9 +349,9 @@ impl Object for MutBound {
     let expanded = expand_v2_source_to_objects("mut_bound.antics", mutated_local, &cfg())
         .expect("expand mut_bound");
     assert!(
-        expanded[0].air_source.contains("let __range_"),
+        expanded[0].air_source().contains("let __range_"),
         "mutated local upper bound must be snapshotted before counted loop:\n{}",
-        expanded[0].air_source
+        expanded[0].air_source()
     );
 
     let mutated_state = r#"struct MutStateBound {
@@ -384,9 +384,9 @@ impl Object for MutStateBound {
         expand_v2_source_to_objects("mut_state_bound.antics", mutated_state, &cfg())
             .expect("expand mut_state_bound");
     assert!(
-        expanded_state[0].air_source.contains("let __range_"),
+        expanded_state[0].air_source().contains("let __range_"),
         "field upper bound must be snapshotted before counted loop:\n{}",
-        expanded_state[0].air_source
+        expanded_state[0].air_source()
     );
 
     let mutated_cast = r#"struct MutCastBound {
@@ -417,9 +417,9 @@ impl Object for MutCastBound {
     let expanded_cast = expand_v2_source_to_objects("mut_cast_bound.antics", mutated_cast, &cfg())
         .expect("expand mut_cast_bound");
     assert!(
-        expanded_cast[0].air_source.contains("let __range_"),
+        expanded_cast[0].air_source().contains("let __range_"),
         "cast upper bound must be snapshotted before counted loop:\n{}",
-        expanded_cast[0].air_source
+        expanded_cast[0].air_source()
     );
 
     // Unmutated local upper bound avoids an unnecessary snapshot (stays compact like `repeat`).
@@ -450,9 +450,9 @@ impl Object for StableBound {
     let expanded_stable = expand_v2_source_to_objects("stable_bound.antics", unmutated, &cfg())
         .expect("expand stable_bound");
     assert!(
-        !expanded_stable[0].air_source.contains("let __range_"),
+        !expanded_stable[0].air_source().contains("let __range_"),
         "immutable local upper bound should not allocate an extra snapshot:\n{}",
-        expanded_stable[0].air_source
+        expanded_stable[0].air_source()
     );
 }
 

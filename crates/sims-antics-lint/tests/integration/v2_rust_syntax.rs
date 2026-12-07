@@ -16,7 +16,7 @@ fn build(src: &str) -> Built {
         .into_iter()
         .next()
         .expect("one object")
-        .air_source;
+        .air_source();
     let compiled = compile_v2_source("case.antics", src, &cfg)
         .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"));
     (
@@ -1007,7 +1007,7 @@ fn extern_merges_do_not_depend_on_import_order() {
             cfg.virtual_modules
                 .insert((*name).to_owned(), (*body).to_owned());
         }
-        v2::expand_v2_source_to_objects("case.antics", src, &cfg).map(|o| o[0].air_source.clone())
+        v2::expand_v2_source_to_objects("case.antics", src, &cfg).map(|o| o[0].air_source())
     };
     let a = "pub enum Mode { A = 10 }\npub extern mod bridge { #[id(4000)] fn act(mode: Mode) -> Result; }\n";
     let b = "pub enum Mode { B = 20 }\npub extern mod bridge { #[id(4000)] fn act(mode: Mode) -> Result; }\n";
@@ -1163,7 +1163,7 @@ fn extern_merge_round_2_regressions() {
                 .insert((*name).to_owned(), (*body).to_owned());
         }
         v2::expand_v2_source_to_objects("case.antics", src, &cfg)
-            .map(|o| o[0].air_source.clone())
+            .map(|o| o[0].air_source())
             .map_err(|e| e.to_string())
     };
     let object = "#[derive(Default)]\nstruct BridgeProbe {}\n\nimpl Object for BridgeProbe {\n    const NAME: &str = \"Bridge Probe\";\n    const GUID: u32 = 0x7F40_0A52;\n\n    fn init(&mut self) {\n        bridge::common(1)?;\n    }\n}\n";

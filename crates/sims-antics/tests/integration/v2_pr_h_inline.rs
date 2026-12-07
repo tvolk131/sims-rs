@@ -56,7 +56,7 @@ fn expand(src: &str) -> String {
         &PackResolverConfig::default(),
     )
     .unwrap_or_else(|e| panic!("{e}\n{src}"))[0]
-        .air_source;
+        .air_source();
     let start = air.find(&format!("tree {PROBE} ")).expect("probe tree");
     let tree = &air[start..];
     tree[..tree.find("\n}").expect("end of probe tree") + 2].to_owned()

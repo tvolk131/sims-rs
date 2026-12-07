@@ -150,7 +150,7 @@ fn pr_e_expression_match_and_coalescing_run_live() {
 
     let air = &sims_antics::v2::expand_v2_source_to_objects("match.antics", PR_E_MATCH_V2, &cfg)
         .expect("expand match probe")[0]
-        .air_source;
+        .air_source();
     // Operand scrutinees are tested in place; constant ones fold.
     assert!(!air.contains("__match"), "{air}");
     assert!(!air.contains("== 2 {"), "the DEFAULT match folds:\n{air}");
@@ -320,7 +320,7 @@ fn pr_e_zero_raw_gaps_run_live() {
 
     let air = &sims_antics::v2::expand_v2_source_to_objects("gaps.antics", PR_E_GAPS_V2, &cfg)
         .expect("expand gaps")[0]
-        .air_source;
+        .air_source();
     for needle in [
         "stack_obj := __v_p_0;\n        let __fdata_1 = stack.person[58];\n        stack_obj := __self_obj;",
         ":= stack.person[32];",
@@ -495,7 +495,7 @@ impl ArgProbe {
     );
     let air = &sims_antics::v2::expand_v2_source_to_objects("args.antics", src, &cfg)
         .expect("expand args")[0]
-        .air_source;
+        .air_source();
     assert!(
         !air.contains("__arg_x") || air.matches("__arg_x").count() <= 2,
         "{air}"

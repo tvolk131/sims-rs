@@ -104,7 +104,7 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn collect_raw_consts(&mut self, code: &str, span: Span) -> Result<String> {
         use crate::lexer::TokenKind;
         // Code that does not lex is reported by the `.air` compiler.
-        let Ok(tokens) = crate::lexer::tokenize(code) else {
+        let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
             return Ok(String::new());
         };
         // Discarded code (a dead branch) emits nothing, so it declares nothing in the tree.

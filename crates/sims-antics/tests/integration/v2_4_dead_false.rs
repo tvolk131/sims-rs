@@ -21,7 +21,7 @@ fn air(src: &str) -> String {
     )
     .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
     .remove(0)
-    .air_source
+    .air_source()
 }
 
 type Node = (u16, u8, u8, [u8; 8]);

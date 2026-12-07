@@ -23,7 +23,7 @@ fn lower_air(src: &str) -> String {
         .into_iter()
         .next()
         .expect("at least one object")
-        .air_source
+        .air_source()
 }
 
 fn compile_err(src: &str) -> String {
@@ -656,7 +656,7 @@ impl DistAliasProbe {
         &PackResolverConfig::default(),
     )
     .expect("dist_alias compiles");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(
         air.contains("__dist_out_obj"),
         "expected snapshot of borrowed stack_obj before cursor-moving target:\n{air}"
@@ -775,7 +775,7 @@ impl PlaySoundCondProbe {
         &PackResolverConfig::default(),
     )
     .expect("play_sound_cond compiles");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert_eq!(
         air.matches("stack_obj := __self_obj;").count(),
         4,
@@ -808,7 +808,7 @@ impl DiscardClosureCursorProbe {
         &PackResolverConfig::default(),
     )
     .expect("discard_closure compiles");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(
         air.contains("let __self_obj = stack_obj;") && air.contains("stack_obj := __self_obj;"),
         "expected cursor save and self switch after discarded play_events closure:\n{air}"
@@ -889,7 +889,7 @@ impl ShadowPreludeBhav {
         &PackResolverConfig::default(),
     )
     .expect("shadow_prelude compiles");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     let caller = &air[air.find("tree 4096").expect("caller tree")..];
     let div_pos = caller.find("/= temp[0]").expect("arg 0 division");
     let cmp_pos = caller.find("stack.attr[2] > 0").expect("arg 1 if");

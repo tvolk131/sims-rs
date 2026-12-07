@@ -39,7 +39,7 @@ fn tree_air(src: &str, id: u16) -> String {
     )
     .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
     .remove(0)
-    .air_source;
+    .air_source();
     let start = all
         .find(&format!("tree {id} "))
         .unwrap_or_else(|| panic!("no tree {id} in\n{all}"));

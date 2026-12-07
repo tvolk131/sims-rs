@@ -13,7 +13,7 @@ mod std_utils {
             .into_iter()
             .next()
             .expect("one object")
-            .air_source
+            .air_source()
     }
 
     fn iff(name: &str, src: &str) -> Vec<u8> {
@@ -656,7 +656,7 @@ mod pr_i4 {
             .into_iter()
             .next()
             .expect("one object")
-            .air_source
+            .air_source()
     }
 
     fn expect_err(name: &str, src: &str, needle: &str) {

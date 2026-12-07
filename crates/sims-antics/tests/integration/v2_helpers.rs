@@ -112,7 +112,7 @@ pub fn air_named(name: &str, src: &str) -> String {
         Ok(objects) => objects,
         Err(e) => panic!("{name} must expand: {e}\n{src}"),
     };
-    objects.into_iter().next().expect("one object").air_source
+    objects.into_iter().next().expect("one object").air_source()
 }
 
 /// The `.air` of the one object `src`, under the file name `name`, declares, once `src` is

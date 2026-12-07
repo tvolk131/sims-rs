@@ -32,6 +32,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 mod actions;
+mod air_module;
 mod air_text;
 mod ast_facts;
 pub(crate) mod builders;
@@ -61,6 +62,8 @@ mod stmt;
 mod tree;
 mod trees;
 
+pub use self::air_module::AirModule;
+use self::air_module::AirTrees;
 use self::air_text::*;
 use self::ast_facts::*;
 pub(crate) use self::ast_facts::{
@@ -100,8 +103,9 @@ pub struct ExpandedV2Object {
     pub slug: String,
     pub guid: u32,
     pub manifest: ObjectManifest,
-    /// Complete lowered `.air` (Antics IR) source text ready for `compile_air` / `sims-antics expand`.
-    pub air_source: String,
+    /// The lowered `.air` (Antics IR) module, typed: the `.air` backend reads it without
+    /// printing or parsing it as one text ([`AirModule::to_ast`]); [`Self::air_source`] prints it.
+    pub air: AirModule,
     /// Extra catalog variants (`variant "Name" { ... }`), each one more OBJD/OBJf/CTSS in the
     /// same IFF sharing the object's resources. Empty for single-variant objects.
     pub variants: Vec<VariantSpec>,
@@ -132,6 +136,13 @@ pub struct ExpandedV2Object {
     /// lower the same source test (a shared helper) where it is not quiet, which `lint`
     /// subtracts. Diagnostic-only, like [`Self::quiet_negations`].
     pub loud_negations: BTreeSet<(usize, usize, String)>,
+}
+
+impl ExpandedV2Object {
+    /// The lowered `.air` (Antics IR) as text, as `sims-antics expand` prints it.
+    pub fn air_source(&self) -> String {
+        self.air.text()
+    }
 }
 
 /// One extra catalog variant of an object: the primary OBJD with these words replaced.

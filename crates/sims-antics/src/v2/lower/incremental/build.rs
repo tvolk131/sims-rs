@@ -104,14 +104,14 @@ impl IncrementalV2Base {
                     message: e.message,
                 },
             )?;
-        let air_source = expanded.air_source.clone();
+        let air = expanded.air.clone();
         let self_attr_indices = expanded.self_attr_indices.clone();
         let quiet_negations = expanded.quiet_negations.clone();
         let context_needs = expanded.context_needs.clone();
         let (compiled, air_symbols, module_trees, base_sibling_calls) =
             crate::v2::compile_expanded_v2_object_with_symbols(expanded).map_err(|e| {
                 IncrementalBuildErr::Air {
-                    air_source: air_source.clone(),
+                    air_source: air.text(),
                     line: e.span.map(|s| s.line),
                     message: e.message,
                 }
@@ -132,7 +132,7 @@ impl IncrementalV2Base {
         };
         Ok(IncrementalBuilt {
             compiled,
-            air_source,
+            air,
             self_attr_indices,
             quiet_negations,
             context_needs,

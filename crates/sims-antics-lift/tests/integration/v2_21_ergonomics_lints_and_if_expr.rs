@@ -27,7 +27,7 @@ fn expand_air(src: &str) -> String {
     expand_v2_source_to_objects("v2_21.antics", src, &PackResolverConfig::default())
         .unwrap_or_else(|e| panic!("expected expand ok, got: {e}\n--- source ---\n{src}"))
         .remove(0)
-        .air_source
+        .air_source()
 }
 
 /// An object with `members` in it, after `prelude` (helpers, `use` lines).

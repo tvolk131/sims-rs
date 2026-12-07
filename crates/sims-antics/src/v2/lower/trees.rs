@@ -217,7 +217,7 @@ pub(super) struct ContextProbe {
 /// it is.
 pub(super) fn canonical_locals(air: &str) -> String {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize(air) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(air) else {
         return air.to_owned();
     };
     let mut rename: BTreeMap<String, String> = BTreeMap::new();

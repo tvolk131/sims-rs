@@ -1484,7 +1484,7 @@ pub(super) fn lower_object_with(
     for (owner_mod, fn_decl) in env.local_fns.values() {
         env.check_definite_init(&fn_decl.body, owner_mod, true)?;
     }
-    let mut trees_air = String::new();
+    let mut trees_air = AirTrees::default();
 
     // 8c. The Init tree's leading lines: functional score data words first (e.g.,
     // `my.prep_score := ...`), then every declared state's auto-initialization in declaration
@@ -1620,7 +1620,7 @@ pub(super) fn lower_object_with(
     let mut captured_hooks: Vec<incremental::CapturedHook> = Vec::new();
     for (h, blocks) in &hook_trees {
         let dialog_len_before = env.dialog_strings.borrow().entries.len();
-        emit_hook_tree(&mut trees_air, &env, &resolved.module_id, h, blocks)?;
+        trees_air.tree(|t| emit_hook_tree(t, &env, &resolved.module_id, h, blocks))?;
         if capture {
             captured_hooks.push(incremental::CapturedHook {
                 tree: h.clone(),
@@ -1636,15 +1636,17 @@ pub(super) fn lower_object_with(
         let guard_id = if let Some(guard) = &func.decl.guard {
             let gid = alloc_tree_id(func.decl.pinned_guard_id, None, guard.span)?;
             let label = format!("Can_{}", capitalize(&func.decl.kind));
-            emit_guard_tree(
-                &mut trees_air,
-                &env,
-                &func.owner_module,
-                gid,
-                &label,
-                guard,
-                Some(&func.decl.params),
-            )?;
+            trees_air.tree(|t| {
+                emit_guard_tree(
+                    t,
+                    &env,
+                    &func.owner_module,
+                    gid,
+                    &label,
+                    guard,
+                    Some(&func.decl.params),
+                )
+            })?;
             Some(gid)
         } else {
             None
@@ -1723,13 +1725,13 @@ pub(super) fn lower_object_with(
             header.push(format!("args: {header_args}"));
         }
         ctx.push_frame_floor(&mut header);
-        let _ = writeln!(
-            trees_air,
-            "tree {action_id} \"{action_label}\"{} {{",
+        let mut tree = format!(
+            "tree {action_id} \"{action_label}\"{} {{\n",
             air_header(&header)
         );
-        trees_air.push_str(&ctx.finish()?);
-        trees_air.push_str("}\n\n");
+        tree.push_str(&ctx.finish()?);
+        tree.push_str("}\n\n");
+        trees_air.push(tree);
 
         callback_specs.push(CallbackSpec {
             index: cb_index,
@@ -1896,15 +1898,9 @@ pub(super) fn lower_object_with(
         } else if let Some(guard) = &effective_guard {
             let gid = alloc_tree_id(inter.decl.pinned_guard_id, None, guard.span)?;
             let glabel = format!("Can_{base_ident}");
-            emit_guard_tree(
-                &mut trees_air,
-                &env,
-                &inter.owner_module,
-                gid,
-                &glabel,
-                guard,
-                None,
-            )?;
+            trees_air.tree(|t| {
+                emit_guard_tree(t, &env, &inter.owner_module, gid, &glabel, guard, None)
+            })?;
             if let Some((span, lock)) = guard_key {
                 method_guards.push((&inter.owner_module, span, lock, gid));
             }
@@ -1977,13 +1973,13 @@ pub(super) fn lower_object_with(
         }
         let mut header = Vec::new();
         ctx.push_frame_floor(&mut header);
-        let _ = writeln!(
-            trees_air,
-            "interaction {action_id} \"{base_ident}\"{} {{",
+        let mut tree = format!(
+            "interaction {action_id} \"{base_ident}\"{} {{\n",
             air_header(&header)
         );
-        trees_air.push_str(&ctx.finish()?);
-        trees_air.push_str("}\n\n");
+        tree.push_str(&ctx.finish()?);
+        tree.push_str("}\n\n");
+        trees_air.push(tree);
 
         let motives = resolve_advertises(&env, &inter.decl.advertises)?;
         interaction_specs.push(InteractionSpec {
@@ -2046,7 +2042,7 @@ pub(super) fn lower_object_with(
             env.saw_text_tree.set(false);
             *env.inherit_calls.borrow_mut() = InheritCallFacts::default();
             let dlg_before = env.dialog_strings.borrow().entries.len();
-            emit_standalone_tree(&mut trees_air, &env, t)?;
+            trees_air.tree(|air| emit_standalone_tree(air, &env, t))?;
             let dlg_after = env.dialog_strings.borrow().entries.len();
             let tree_inherit = std::mem::take(&mut *env.inherit_calls.borrow_mut());
             let facts = incremental::TreeEmitFacts {
@@ -2076,7 +2072,7 @@ pub(super) fn lower_object_with(
         *env.inherit_calls.borrow_mut() = total_inherit;
     } else {
         for t in &tree_members {
-            emit_standalone_tree(&mut trees_air, &env, t)?;
+            trees_air.tree(|air| emit_standalone_tree(air, &env, t))?;
         }
     }
     check_inherit_calls(&env.inherit_calls.borrow())?;
@@ -2267,15 +2263,16 @@ pub(super) fn lower_object_with(
         }
     }
 
-    // 8g. Assemble final `.air` output: header + BCON 4096 + STR# tables (including auto-interned 301) + trees.
-    let mut air = String::new();
+    // 8g. Assemble the final `.air` module: header comments + BCON 4096 + STR# tables
+    // (including auto-interned 301) + trees, as typed units (`AirModule`).
+    let mut preamble = String::new();
     let _ = writeln!(
-        air,
+        preamble,
         "// Generated .air (Antics IR) from .antics v2 object \"{}\" (GUID {guid:#010x})",
         escape_str(&env.name)
     );
     if !env.state_order.is_empty() {
-        air.push_str("// Attributes: ");
+        preamble.push_str("// Attributes: ");
         let mut by_index: Vec<(usize, &String)> = env
             .state_order
             .iter()
@@ -2284,21 +2281,24 @@ pub(super) fn lower_object_with(
         by_index.sort();
         for (i, (idx, sname)) in by_index.into_iter().enumerate() {
             if i > 0 {
-                air.push_str(", ");
+                preamble.push_str(", ");
             }
-            let _ = write!(air, "attr[{idx}] = {sname}");
+            let _ = write!(preamble, "attr[{idx}] = {sname}");
         }
-        air.push('\n');
+        preamble.push('\n');
     }
-    air.push('\n');
+    preamble.push('\n');
+    let mut air = AirModule::new(preamble);
 
     if !env.i16_param_order.is_empty() {
-        let _ = writeln!(air, "bcon 4096 \"{}Tuning\" {{", camel_label(&env.name));
-        for pname in &env.i16_param_order {
-            let val = env.i16_params[pname];
-            let _ = writeln!(air, "    {pname} = {val},");
-        }
-        air.push_str("}\n\n");
+        air.push_named_bcon(
+            4096,
+            format!("{}Tuning", camel_label(&env.name)),
+            env.i16_param_order
+                .iter()
+                .map(|pname| (pname.clone(), env.i16_params[pname]))
+                .collect(),
+        );
     }
     // Named private BCON tables: emitted in list form (entries are referenced numerically as
     // `bcon[(table << 7) | entry]`, so they never enter `.air`'s global BCON name namespace).
@@ -2307,13 +2307,10 @@ pub(super) fn lower_object_with(
         if !emitted_tables.insert(t.id) {
             continue;
         }
-        let vals: Vec<String> = t.values.iter().map(|(_, v)| v.to_string()).collect();
-        let _ = writeln!(
-            air,
-            "bcon {} \"{}\" = [{}];\n",
+        air.push_list_bcon(
             t.id,
-            escape_str(&t.label),
-            vals.join(", ")
+            t.label.clone(),
+            t.values.iter().map(|(_, v)| *v).collect(),
         );
     }
 
@@ -2388,41 +2385,29 @@ pub(super) fn lower_object_with(
                 .label
                 .clone()
                 .unwrap_or_else(|| format!("{}Strings_301", camel_label(&env.name)));
-            let _ = writeln!(air, "str 301 \"{}\" {{", escape_str(&lbl));
-            for (_, ename, text) in &dlg_table.entries {
-                let _ = writeln!(air, "    {ename} = \"{}\",", escape_str(text));
-            }
-            air.push_str("}\n\n");
+            air.push_str(301, lbl, false, named_entries(&dlg_table.entries));
             continue;
         }
         let lbl = st
             .label
             .clone()
             .unwrap_or_else(|| format!("{}Strings_{}", camel_label(&env.name), st.id));
-        let form = if st.mac_resource.is_some() {
-            " mac_resource"
-        } else {
-            ""
-        };
-        let _ = writeln!(air, "str {} \"{}\"{form} {{", st.id, escape_str(&lbl));
-        for (_, ename, text) in &st.entries {
-            let _ = writeln!(air, "    {ename} = \"{}\",", escape_str(text));
-        }
-        air.push_str("}\n\n");
+        air.push_str(
+            st.id,
+            lbl,
+            st.mac_resource.is_some(),
+            named_entries(&st.entries),
+        );
     }
     if !emitted_301 && !dlg_table.entries.is_empty() {
         let lbl = dlg_table
             .label
             .clone()
             .unwrap_or_else(|| format!("{}Dialogs", camel_label(&env.name)));
-        let _ = writeln!(air, "str 301 \"{}\" {{", escape_str(&lbl));
-        for (_, ename, text) in &dlg_table.entries {
-            let _ = writeln!(air, "    {ename} = \"{}\",", escape_str(text));
-        }
-        air.push_str("}\n\n");
+        air.push_str(301, lbl, false, named_entries(&dlg_table.entries));
     }
     drop(dlg_table);
-    air.push_str(&trees_air);
+    air.push_trees(trees_air);
 
     // 9. Build SpriteSpec + optional extra graphics + multi-tile TileSpecs.
     let (base_sprite, extra_graphics) = if !graphics.is_empty() {
@@ -2581,7 +2566,7 @@ pub(super) fn lower_object_with(
             slug,
             guid,
             manifest,
-            air_source: air,
+            air,
             variants,
             shared_sound_names,
             self_attr_indices: env.self_attr_indices.into_inner(),
@@ -2603,6 +2588,14 @@ pub(super) fn lower_object_with(
 }
 
 /// An interaction's `advertises` list as the table's motive entries.
+/// A `STR#` table's `(name, text)` entries.
+fn named_entries(entries: &[(Span, String, String)]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .map(|(_, name, text)| (name.clone(), text.clone()))
+        .collect()
+}
+
 fn resolve_advertises(env: &ObjectEnv<'_>, ads: &[AdvertiseDecl]) -> Result<Vec<MotiveAdSpec>> {
     ads.iter()
         .map(|ad| {

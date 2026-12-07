@@ -222,7 +222,7 @@ fn readability_loops_ranges_consts_fields_and_builtins_run_live() {
     let expanded =
         sims_antics::v2::expand_v2_source_to_objects("counting.antics", READABILITY_LIVE_V2, &cfg)
             .expect("expand counting frame");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     for needle in [
         // The four `for i` loops share one local (backend coalescing of one source name).
         "let __v_i_0 = 0;\n    while true {\n        my.attr[0] += __v_i_0;\n        if !__v_i_0 inc_lt 5 {",
@@ -402,7 +402,7 @@ fn readability_builtins_animate_frame_and_raw_lower_exactly() {
     let expanded =
         sims_antics::v2::expand_v2_source_to_objects("shape.antics", READABILITY_SHAPE_V2, &cfg)
             .expect("expand shape probe");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     for needle in [
         // Pinned private IDs are reserved before init/main take the lowest free ones.
         "tree 4097 \"Init\" {",
@@ -498,7 +498,7 @@ impl Shadow {
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects("shadow.antics", src, &cfg)
         .expect("expand shadow");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(air.contains("my.attr[0] := 3;"), "{air}");
     assert!(air.contains("(temps)"), "{air}");
     assert!(!air.contains("op 0x"), "{air}");

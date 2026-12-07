@@ -151,7 +151,7 @@ pub(crate) fn may_write_stack_obj(text: &str) -> bool {
 /// that does not lex may.
 pub(crate) fn names_stack_obj_as_target(text: &str) -> bool {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize(text) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(text) else {
         return true;
     };
     let kinds: Vec<&T> = tokens.iter().map(|t| &t.kind).collect();

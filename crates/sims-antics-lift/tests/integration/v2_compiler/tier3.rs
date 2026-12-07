@@ -218,7 +218,7 @@ impl TypedDevice {
 
     let expanded = sims_antics::v2::expand_v2_source_to_objects("typed_device.antics", src, &cfg)
         .expect("expand typed_device");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     // Verify single-bit constant flag ops emit compact 1-based SimAntics flag ops!
     assert!(
         air.contains("flag_clear 1") && air.contains("flag_set 8") && air.contains("flag_test 2"),
@@ -418,9 +418,9 @@ impl AutonomyGate {
     let expanded = sims_antics::v2::expand_v2_source_to_objects("autonomy_gate.antics", src, &cfg)
         .expect("expand");
     assert!(
-        expanded[0].air_source.contains("(args: 1)"),
+        expanded[0].air_source().contains("(args: 1)"),
         "guard(sim, is_autonomous) must emit (args: 1):\n{}",
-        expanded[0].air_source
+        expanded[0].air_source()
     );
 
     let obj = compile_v2_source("autonomy_gate.antics", src, &cfg).expect("compile");
@@ -647,7 +647,7 @@ impl MathLab {
 "#;
     let expanded =
         sims_antics::v2::expand_v2_source_to_objects("math_lab.antics", src, &cfg).expect("expand");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     // Verify compact in-place lowering for `let chain_let = (a * 24) / 5 + 1;` and `self.out_chain = (a * 24) / 5 + 1;`!
     assert!(
         air.contains("stack.attr[0] := __v_a_0;\n    stack.attr[0] *= 24;\n    stack.attr[0] /= 5;\n    stack.attr[0] += 1;"),

@@ -827,7 +827,7 @@ fn unparsed_raw_exhaustion_blocks_keep_the_loop_shape() {
     )
     .expect("expands")
     .remove(0)
-    .air_source;
+    .air_source();
     let body = tree(&air, "a");
     let ls = lines(body);
     let raw = index_of(&ls, |l| l == "refresh(target: K);", body);

@@ -101,9 +101,9 @@ impl CompactDefaultsProbe {
     );
     // play_sound(ding) defaults to stack_obj in interaction context.
     assert!(
-        obj_exp.air_source.contains("play_sound(1, stack_obj);"),
+        obj_exp.air_source().contains("play_sound(1, stack_obj);"),
         "{}",
-        obj_exp.air_source
+        obj_exp.air_source()
     );
 
     let compiled = compile_v2_source("compact.antics", src, &cfg).expect("compile compact");
@@ -263,7 +263,7 @@ impl DeclarativeLockProbe {
     let expanded = sims_antics::v2::expand_v2_source_to_objects("lock_probe.antics", src, &cfg)
         .expect("expand lock probe");
     // Verify redundant guard does not emit duplicate `stack.attr[0] != 0` checks inside `Can_LockRedundantGuard`.
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     let redundant_tree = air
         .split("tree ")
         .find(|s| s.contains("Can_LockRedundantGuard"))

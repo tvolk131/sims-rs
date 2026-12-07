@@ -141,7 +141,7 @@ fn range_edges_and_folded_loops_run_live() {
     let expanded =
         sims_antics::v2::expand_v2_source_to_objects("edges.antics", RANGE_EDGES_V2, &cfg)
             .expect("expand edge frame");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     // A literal range that runs counts bottom-tested, from its first value: the exclusive
     // start at the minimum needs no wrap below it.
     assert!(
@@ -208,7 +208,7 @@ impl StackCases {
     compile_v2_source("stack.antics", src, &cfg).expect("compile stack cases");
     let expanded = sims_antics::v2::expand_v2_source_to_objects("stack.antics", src, &cfg)
         .expect("expand stack cases");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     for tree in [
         // Nothing reads the save after the raw step (a raw block leaves `stack_obj` where it
         // put it), so it is dropped.
@@ -259,7 +259,7 @@ impl ShadowTwo {
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects("shadow2.antics", src, &cfg)
         .expect("expand shadow two");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(air.contains("my.attr[0] := 3;"), "{air}");
     assert!(!air.contains("animate("), "{air}");
     assert!(!air.contains("create_object("), "{air}");
@@ -281,7 +281,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
         sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
             .unwrap_or_else(|e| panic!("{name}: {e}"))
             .remove(0)
-            .air_source
+            .air_source()
     };
     let expect_err = |name: &str, src: &str, needle: &str| {
         let err = compile_v2_source(name, src, &cfg).expect_err(&format!("{name} must fail"));

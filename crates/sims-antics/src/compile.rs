@@ -130,30 +130,6 @@ pub(crate) fn compile_object_from_manifest(
     Ok(compile_object_from_manifest_options(manifest, antics_sources, true)?.0)
 }
 
-/// Compiles an object manifest and `.air` sources into identical `.iff` bytes and `behaviors`,
-/// skipping unused WAV PCM synthesis (`sounds_wav` is empty). Used by lifter and linter
-/// verification compiles that only inspect `.iff` bytes and `BHAV` chunks.
-pub(crate) fn compile_object_from_manifest_for_check(
-    manifest: ObjectManifest,
-    antics_sources: &[(&str, &str)],
-) -> Result<CompiledObject> {
-    Ok(compile_object_from_manifest_options(manifest, antics_sources, false)?.0)
-}
-
-/// Like [`compile_object_from_manifest_for_check`], also returning the `.air` [`ModuleSymbols`],
-/// module tree ID set, and sibling calls for incremental single-tree recompilation.
-pub(crate) fn compile_object_from_manifest_with_symbols(
-    manifest: ObjectManifest,
-    antics_sources: &[(&str, &str)],
-) -> Result<(
-    CompiledObject,
-    ModuleSymbols,
-    BTreeSet<u16>,
-    Vec<SiblingCall>,
-)> {
-    compile_object_from_manifest_options(manifest, antics_sources, false)
-}
-
 /// Thread-local cache of encoded procedural `(PALT, SPR2, DGRP)` chunks keyed by
 /// `(SpriteSpec, palt_id, spr2_id, dgrp_id, label)` so repeated trial compiles of the same object
 /// avoid re-rendering identical isometric sprites.
@@ -239,17 +215,53 @@ fn compile_object_from_manifest_options(
         let parsed = parse_module(src).map_err(|e| e.with_context(filename))?;
         combined_items.extend(parsed.items);
     }
-    let (lowered, symbols, module_trees, sibling_calls) =
-        lower_module_with_symbols(&crate::ast::Module {
+    let context = match antics_sources {
+        [(filename, _)] => filename.to_string(),
+        _ => manifest.name.clone(),
+    };
+    compile_object_from_module(
+        manifest,
+        &crate::ast::Module {
             items: combined_items,
-        })
-        .map_err(|e| {
-            if antics_sources.len() == 1 {
-                e.with_context(antics_sources[0].0)
-            } else {
-                e.with_context(&manifest.name)
-            }
-        })?;
+        },
+        &context,
+        synthesize_wavs,
+    )
+}
+
+/// Compiles a v2 object's typed `.air` module ([`crate::v2::lower::AirModule`], named `label`
+/// in diagnostics) with its manifest, as [`compile_object_from_manifest_options`] compiles
+/// the module's text: the `.air` backend reads the module without parsing it as one text.
+pub(crate) fn compile_object_from_air_module(
+    manifest: ObjectManifest,
+    label: &str,
+    air: &crate::v2::lower::AirModule,
+    synthesize_wavs: bool,
+) -> Result<(
+    CompiledObject,
+    ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<SiblingCall>,
+)> {
+    let module = air.to_ast().map_err(|e| e.with_context(label))?;
+    compile_object_from_module(manifest, &module, label, synthesize_wavs)
+}
+
+/// Compiles a parsed `.air` [`crate::ast::Module`] with its manifest; `context` names the
+/// module in lowering errors.
+fn compile_object_from_module(
+    manifest: ObjectManifest,
+    module: &crate::ast::Module,
+    context: &str,
+    synthesize_wavs: bool,
+) -> Result<(
+    CompiledObject,
+    ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<SiblingCall>,
+)> {
+    let (lowered, symbols, module_trees, sibling_calls) =
+        lower_module_with_symbols(module).map_err(|e| e.with_context(context))?;
     let behaviors = lowered.behaviors;
     let tree_ids_by_name = lowered.tree_ids_by_name;
     let mut constants = lowered.constants;

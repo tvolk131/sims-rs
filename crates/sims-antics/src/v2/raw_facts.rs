@@ -72,10 +72,10 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
     // declares, or code the `.air` compiler rejects later), the shape-only parse reads the
     // structure, with an undeclared name where an integer belongs read as 0. The one fact such
     // a value decides is a raw opcode, so an opcode spelled by a name counts as formatting text.
-    let strict = prelude.and_then(|_| crate::parser::parse_module(&wrapped).ok());
+    let strict = prelude.and_then(|_| crate::parser::parse_module_shared(&wrapped).ok());
     let exact = strict.is_some();
-    let parsed = strict.or_else(|| crate::parser::parse_module_lenient(&wrapped).ok());
-    match parsed.and_then(|m| m.items.into_iter().next()) {
+    let parsed = strict.or_else(|| crate::parser::parse_module_lenient_shared(&wrapped).ok());
+    match parsed.as_deref().and_then(|m| m.items.first()) {
         Some(Item::Tree(t)) => {
             let mut facts = RawFacts::default();
             scan(&t.body, 0, &mut Vec::new(), &mut facts);
@@ -94,7 +94,7 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
                 jumps_to_outer_label: false,
                 ..RawFacts::all()
             };
-            if let Ok(tokens) = crate::lexer::tokenize(code) {
+            if let Ok(tokens) = crate::lexer::tokenize_shared(code) {
                 use crate::lexer::TokenKind as T;
                 let has = |pred: &dyn Fn(&T) -> bool| tokens.iter().any(|t| pred(&t.kind));
                 facts.breaks_enclosing_loop =
@@ -124,8 +124,8 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
 fn opcode_by_name(prelude: &str, code: &str) -> bool {
     use crate::lexer::TokenKind as T;
     let (Ok(declared), Ok(tokens)) = (
-        crate::lexer::tokenize(&format!("{prelude}\n{code}")),
-        crate::lexer::tokenize(code),
+        crate::lexer::tokenize_shared(&format!("{prelude}\n{code}")),
+        crate::lexer::tokenize_shared(code),
     ) else {
         return true;
     };

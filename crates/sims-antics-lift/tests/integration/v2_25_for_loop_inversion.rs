@@ -122,7 +122,7 @@ fn each_literal_range_builds_the_hand_written_loop() {
         &PackResolverConfig::default(),
     )
     .expect("expand")[0]
-        .air_source
+        .air_source()
         .clone();
     assert!(air.contains("while __rep_0 < 3 {"), "{air}");
 }
