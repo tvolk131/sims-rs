@@ -1558,41 +1558,52 @@ impl Game {
             (fine[1] & !15) + 8,
             self.view.camera.level,
         ];
-        if let Some(preview) = self.coop_buy_preview.as_mut() {
-            if let Some(anchor) = self.buy_dragging {
-                let dx = point[0] - anchor[0];
-                let dy = point[1] - anchor[1];
-                if dx * dx + dy * dy > 36 {
-                    let quad = if dy < 0 {
-                        if dx < 0 { 6 } else { 4 }
-                    } else if dx < 0 {
-                        0
-                    } else {
-                        2
-                    };
-                    let desired =
-                        (quad - 2 * i16::from(self.view.camera.rotation & 3)).rem_euclid(8);
-                    let turned = preview.facing != desired;
-                    preview.facing = desired;
-                    self.buy_facing = Some(desired);
-                    // B1 (`0x485dd7`), as the local drag plays it.
-                    if turned {
-                        self.play_limited(
-                            super::tool_sounds::Tool::Move,
-                            super::tool_sounds::Limited::Rotate,
-                        );
-                        self.flush_hud_sounds();
-                    }
-                    return true;
+        if let Some(preview) = self.coop_buy_preview.as_mut()
+            && let Some(anchor) = self.buy_dragging
+        {
+            let dx = point[0] - anchor[0];
+            let dy = point[1] - anchor[1];
+            if dx * dx + dy * dy > 36 {
+                let quad = if dy < 0 {
+                    if dx < 0 { 6 } else { 4 }
+                } else if dx < 0 {
+                    0
+                } else {
+                    2
+                };
+                let desired = (quad - 2 * i16::from(self.view.camera.rotation & 3)).rem_euclid(8);
+                let turned = preview.facing != desired;
+                preview.facing = desired;
+                self.buy_facing = Some(desired);
+                // B1 (`0x485dd7`), as the local drag plays it.
+                if turned {
+                    self.play_limited(
+                        super::tool_sounds::Tool::Move,
+                        super::tool_sounds::Limited::Rotate,
+                    );
+                    self.flush_hud_sounds();
                 }
+                return true;
             }
+        }
+        self.place_coop_buy_preview(snapped)
+    }
+
+    /// Puts the co-op Buy marker on the tile `snapped` (a new catalog
+    /// object's marker, where none is up yet), turned as the peers will
+    /// place it there ([`Game::coop_buy_settled_facing`]): a wall-mounted
+    /// object turns away from the wall it reaches, as a local
+    /// [`Lot::buy_move`] turns it. Only a move to another tile turns it, so a
+    /// turn the player drags in on this tile stands. Whether a marker is up.
+    fn place_coop_buy_preview(&mut self, snapped: [i32; 3]) -> bool {
+        if let Some(preview) = self.coop_buy_preview {
             if preview.position != snapped {
-                preview.position = snapped;
-                let moved = *preview;
+                let moved = CoopBuyPreview {
+                    position: snapped,
+                    ..preview
+                };
                 let facing = self.coop_buy_settled_facing(&moved);
-                if let Some(preview) = self.coop_buy_preview.as_mut() {
-                    preview.facing = facing;
-                }
+                self.coop_buy_preview = Some(CoopBuyPreview { facing, ..moved });
             }
             return true;
         }
@@ -1621,57 +1632,84 @@ impl Game {
     /// since every peer refuses a placement whose facing drifts from the
     /// requested one.
     ///
-    /// It replays what each peer runs for the edit (a Buy or a pickup and
-    /// turn, then the move) on a copy of the shared world that is then
-    /// dropped, so the shared world, and the lockstep, see nothing of it.
-    /// Where the replay does not place the object, the facing is unchanged
-    /// (and the peers refuse the placement, as they would).
+    /// It replays what each peer runs for the edit (a Buy, or a pickup and
+    /// turn, then the move) on copies of the shared world that are then
+    /// dropped, so the shared world, and the lockstep, see nothing of it. A
+    /// turned facing is kept only when the replay puts the object on its own
+    /// tile, in no container (as the edit sends it), and a second replay
+    /// started at that facing places it unturned, as the peers will run it.
+    /// Otherwise the facing is unchanged (and the peers refuse a placement
+    /// that does not fit, as they would).
     fn coop_buy_settled_facing(&self, preview: &CoopBuyPreview) -> i16 {
         let requested = preview.facing.rem_euclid(8);
+        match self.replay_coop_placement(preview, requested) {
+            Some(settled)
+                if settled != requested
+                    && self.replay_coop_placement(preview, settled) == Some(settled) =>
+            {
+                settled
+            }
+            _ => preview.facing,
+        }
+    }
+
+    /// Replays the co-op edit placing `preview` with `facing` on a copy of
+    /// the shared world, as the peers run it: the object's facing once it is
+    /// placed, or `None` where it is not placed on its own tile, outside
+    /// any container.
+    fn replay_coop_placement(&self, preview: &CoopBuyPreview, facing: i16) -> Option<i16> {
         let [x, y, level] = preview.position;
-        // The peers' interpreter as far as placement goes: the host's view
-        // rotation (the lot's own in co-op) and no view centre.
+        // The peers' interpreter as far as placement goes: the host's camera
+        // rotation, as the session holds it, and no view centre.
         let mut interpreter = sims_vm::Interpreter::new(
             self.lot.program(),
             self.lot.catalog(),
             sims_vm::Stream::Global,
         );
-        interpreter.view_rotation = self.lot.view_rotation();
+        interpreter.view_rotation = self
+            .coop
+            .session()
+            .and_then(|s| s.players.get(&s.host_id))
+            .map_or(0, |host| host.camera_rotation.quarter_turns());
         interpreter.view_centre = None;
         let mut world = self.lot.world().clone();
-        let cursor = match preview.existing_object_id {
+        let mut cursor = match preview.existing_object_id {
             None => interpreter
-                .buy_start(&mut world, preview.guid, level, requested)
+                .buy_start(&mut world, preview.guid, level, facing)
                 .ok()
-                .flatten(),
-            Some(object_id) => interpreter
-                .buy_pick_up(&mut world, object_id)
-                .ok()
-                .flatten()
-                .and_then(|mut cursor| {
-                    interpreter
-                        .buy_rotate(&mut world, &mut cursor, requested)
-                        .ok()?;
-                    cursor.container = None;
-                    Some(cursor)
-                }),
+                .flatten()?,
+            Some(object_id) => {
+                let mut cursor = interpreter
+                    .buy_pick_up(&mut world, object_id)
+                    .ok()
+                    .flatten()?;
+                interpreter
+                    .buy_rotate(&mut world, &mut cursor, facing)
+                    .ok()?;
+                // The peers refuse a pickup that cannot turn to the facing.
+                let turned = world.objects.get(&cursor.held)?.data.get(1)?;
+                if turned.rem_euclid(8) != facing {
+                    return None;
+                }
+                cursor.container = None;
+                cursor
+            }
         };
-        let Some(mut cursor) = cursor else {
-            return preview.facing;
-        };
-
-        if !matches!(
+        let placed = matches!(
             interpreter.buy_move(&mut world, &mut cursor, [x, y], level),
             Ok(true)
-        ) || !cursor.valid
-        {
-            return preview.facing;
+        ) && cursor.valid
+            && cursor.container.is_none()
+            && cursor.position[..2] == sims_vm::snap_to_tile_centre([x, y])
+            && cursor.position[2] == level;
+        if !placed {
+            return None;
         }
         world
             .objects
             .get(&cursor.held)
             .and_then(|o| o.data.get(1).copied())
-            .map_or(preview.facing, |facing| facing.rem_euclid(8))
+            .map(|facing| facing.rem_euclid(8))
     }
 
     pub(super) fn commit_buy_coop(&mut self) -> Outcome {
@@ -1689,12 +1727,9 @@ impl Game {
             self.keep_sounds(sounds);
             return Outcome::redraw();
         }
-        // The placement as the peers will make it: a wall-mounted object
-        // turned away from the wall it is put against.
-        let preview = CoopBuyPreview {
-            facing: self.coop_buy_settled_facing(&preview),
-            ..preview
-        };
+        // Sent as the marker stands: turned as the peers will place it when
+        // it came onto this tile ([`Game::place_coop_buy_preview`]), or as
+        // the player then dragged it round.
         let edit = match preview.existing_object_id {
             Some(object_id) => BuyBuildEdit::MoveObject {
                 object_id,
@@ -2159,16 +2194,11 @@ mod tests {
             .collect()
     }
 
-    /// A new wall phone put against a wall in co-op Buy facing the wall
-    /// (west, the way the catalog arms it here) is sent turned away from
-    /// it, as a local Buy turns it: every peer takes the `BuyObject`, and
-    /// the lots stay the same bytes. Sent as it was, the peers would
-    /// refuse it (the facing would drift).
-    #[test]
-    fn a_new_wall_phone_is_sent_turned_away_from_the_wall() {
+    /// A host and a peer on one lot of the open pack, both in Buy Mode.
+    fn coop_pair(seed: u64) -> (sims_net::MemoryMesh, Game, Game) {
         let mut host = open_pack();
         let mut peer = open_pack();
-        let mesh = sims_net::MemoryMesh::new(8_611);
+        let mesh = sims_net::MemoryMesh::new(seed);
         let manifest = sims_net::ManifestDigest([0x62; 32]);
         let host_tx = mesh.add_node("mem://new-phone-host");
         let host_addr = sims_net::Transport::local_address(&host_tx).clone();
@@ -2203,7 +2233,22 @@ mod tests {
             pump(&mesh, &mut host, &mut peer);
         }
         assert_eq!(host.mode(), Mode::Buy);
+        (mesh, host, peer)
+    }
 
+    /// Whether `game` shows a co-op refusal.
+    fn refused(game: &Game) -> bool {
+        game.note.as_deref().is_some_and(|n| n.starts_with("Co-op"))
+    }
+
+    /// A new wall phone brought onto a wall in co-op Buy facing the wall
+    /// (west, the way the catalog arms it here) turns away from it, as a
+    /// local Buy turns it, and is sent so: every peer takes the
+    /// `BuyObject`, and the lots stay the same bytes. Sent as it was, the
+    /// peers would refuse it (the facing would drift).
+    #[test]
+    fn a_new_wall_phone_is_sent_turned_away_from_the_wall() {
+        let (mesh, mut host, mut peer) = coop_pair(8_611);
         let preview = CoopBuyPreview {
             guid: WALL_PHONE,
             existing_object_id: None,
@@ -2224,10 +2269,18 @@ mod tests {
         };
         assert_eq!(host.coop_buy_settled_facing(&turned), EAST);
 
+        // Armed facing west, the marker turns as it comes onto the wall.
+        host.buy_selected = Some(WALL_PHONE);
+        host.buy_facing = Some(WEST);
+        host.coop_buy_preview = None;
+        assert!(host.place_coop_buy_preview(WEST_WALL));
+        assert_eq!(
+            host.coop_buy_marker(),
+            Some((WALL_PHONE, None, WEST_WALL, EAST))
+        );
+
         let before = phones(&host);
         let funds = host.lot.world().budget.funds;
-        let refused = |game: &Game| game.note.as_deref().is_some_and(|n| n.starts_with("Co-op"));
-        host.coop_buy_preview = Some(preview);
         let _ = host.commit_buy_coop();
         assert!(!refused(&host), "sent: {:?}", host.note);
         for _ in 0..12 {
@@ -2244,6 +2297,38 @@ mod tests {
             assert_eq!(game.lot.world().budget.funds, funds - 95);
         }
         assert_eq!(host.lot.ticks(), peer.lot.ticks());
+        assert!(host.lot.world().encode() == peer.lot.world().encode());
+        assert_eq!(host.lot.coop_world_hash(), peer.lot.coop_world_hash());
+    }
+
+    /// A turn the player drags in on the tile stands: the marker turned
+    /// back to face the wall is sent facing the wall, not turned away again
+    /// on release. That placement does not fit, so every peer refuses it,
+    /// and both lots stay as they were, the same bytes.
+    #[test]
+    fn a_turn_dragged_in_on_the_wall_is_sent_as_dragged() {
+        let (mesh, mut host, mut peer) = coop_pair(8_612);
+        host.buy_selected = Some(WALL_PHONE);
+        host.buy_facing = Some(WEST);
+        host.coop_buy_preview = None;
+        assert!(host.place_coop_buy_preview(WEST_WALL));
+        assert_eq!(host.coop_buy_marker().map(|m| m.3), Some(EAST));
+        // What a drag towards the wall leaves: the marker facing it, on the
+        // same tile (a later hover on the tile keeps it).
+        host.coop_buy_preview.as_mut().unwrap().facing = WEST;
+        assert!(host.place_coop_buy_preview(WEST_WALL));
+        assert_eq!(host.coop_buy_marker().map(|m| m.3), Some(WEST));
+
+        let before = phones(&host);
+        let _ = host.commit_buy_coop();
+        assert_eq!(host.buy_facing, Some(WEST), "sent as dragged");
+        for _ in 0..12 {
+            pump(&mesh, &mut host, &mut peer);
+        }
+        assert!(refused(&host), "the peers refuse it: {:?}", host.note);
+        for game in [&host, &peer] {
+            assert_eq!(phones(game), before, "no phone placed");
+        }
         assert!(host.lot.world().encode() == peer.lot.world().encode());
         assert_eq!(host.lot.coop_world_hash(), peer.lot.coop_world_hash());
     }

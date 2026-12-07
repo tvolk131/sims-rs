@@ -836,7 +836,7 @@ fn selling_the_starter_door_right_after_buying_another_keeps_the_job() {
     assert!(game.lot().world().objects[&door].data[29] < 0, "sold");
     rested(&mut game, &[me]);
     assert_eq!(record(&game, second, me), NEW_HIRE, "the job survives");
-    assert_eq!(record(&game, second, other), Record::default());
+    assert!(!has_row(&game, second, other), "no job, no row");
     assert!(!offered(&mut game, me, phone, FIND_WORK), "still employed");
     assert!(offered(&mut game, me, phone, QUIT_WORK));
     assert!(offered(&mut game, me, second, GO_TO_WORK), "the new door");
@@ -854,6 +854,77 @@ fn selling_the_starter_door_right_after_buying_another_keeps_the_job() {
             day: days_played(&game),
         }
     );
+}
+
+/// Whether `door` keeps any row toward `sim` (a Sim with no job has none).
+fn has_row(game: &Game, door: u16, sim: u16) -> bool {
+    let key = i32::from(sim as i16);
+    game.lot().world().objects[&door]
+        .relationships
+        .iter()
+        .any(|r| r.present != 0 && r.target == key)
+}
+
+/// A door bought onto the lot takes, column by column, the highest of the
+/// records the doors on the lot keep (a shift count from one, a later day
+/// from another), never one from a door already sold, and makes no row for
+/// a Sim with no job.
+#[test]
+fn a_bought_door_takes_the_highest_record_of_the_doors_on_the_lot() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    let door = object_id(&game, DOOR);
+    let starter = Record {
+        tier: 2,
+        shifts: 5,
+        worked: 0,
+        day: 3,
+    };
+    set_record(&mut game, door, &[me], starter);
+
+    let second = buy_door(&mut game);
+    assert_eq!(record(&game, second, me), starter, "a copy of the one door");
+    assert!(!has_row(&game, second, other), "no job, no row");
+
+    let newer = Record {
+        tier: 1,
+        shifts: 7,
+        worked: 1,
+        day: 6,
+    };
+    set_record(&mut game, second, &[me], newer);
+    let third = buy_door(&mut game);
+    let highest = Record {
+        tier: 2,
+        shifts: 7,
+        worked: 1,
+        day: 6,
+    };
+    assert_eq!(record(&game, third, me), highest, "the highest of each");
+    assert!(!has_row(&game, third, other));
+
+    // The starter door, sold with a record above every other, is off the
+    // lot: the next door bought takes nothing from it.
+    set_record(
+        &mut game,
+        door,
+        &[me],
+        Record {
+            tier: 3,
+            shifts: 9,
+            worked: 1,
+            day: 9,
+        },
+    );
+    sell(&mut game, door);
+    assert!(game.lot().world().objects[&door].data[29] < 0, "sold");
+    let fourth = buy_door(&mut game);
+    assert_eq!(
+        record(&game, fourth, me),
+        highest,
+        "nothing from a sold door"
+    );
+    assert!(!has_row(&game, fourth, other));
 }
 
 /// A fresh lot with `menu` of the phone queued on the selected Sim and the
