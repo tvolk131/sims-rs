@@ -1,4 +1,4 @@
-//! The envelope's versions, its arrival family, and the game state it carries.
+//! The envelope's version and layout, its arrival family, and the game state it carries.
 
 use super::*;
 
@@ -24,11 +24,10 @@ fn the_arrival_clears_vacation_community_and_magic_town_lots() {
     assert!(!arrival_clears_lot(69, &zoned(&[70])));
 }
 
-/// A trip's baseline keeps its made types in the order made (envelope
-/// version 3 on); an envelope of an older version reads them in GUID
-/// order. Version 4 adds the arrival family after the payload.
+/// A trip's envelope reads back as written: the baseline's made types in
+/// the order made, and every field after the payload.
 #[test]
-fn a_trip_envelope_keeps_made_types_in_the_order_made() {
+fn a_trip_envelope_round_trips_its_current_version() {
     let made = |guid: u32, file: i32| {
         (
             guid,
@@ -111,15 +110,14 @@ fn a_trip_envelope_keeps_made_types_in_the_order_made() {
             had_hotel_key_before_trip: false,
         }],
         frozen_home_bytes: vec![],
-        version: TRAVEL_ENVELOPE_VERSION,
-        arrival: Some(ArrivalFamily::Solo),
+        arrival: ArrivalFamily::Solo,
         departure_tokens: vec![7, -3],
         departure_tail: Some(0x1001),
         departure_inputs: Some(ArrivalInputs {
             host_clock: Some(0x0123_4567),
             crt: CrtRng::from_state(0x89ab),
             skeleton_files: BTreeSet::from(["adult-skeleton".to_owned()]),
-            avatar: Some(AvatarCaches {
+            avatar: AvatarCaches {
                 skeletons: BTreeMap::from([("adult".to_owned(), Some("cat".to_owned()))]).into(),
                 suits: BTreeMap::from([("suit".to_owned(), None)]).into(),
                 suit_bones: BTreeMap::new().into(),
@@ -130,11 +128,11 @@ fn a_trip_envelope_keeps_made_types_in_the_order_made() {
                 .into(),
                 added_suits: vec!["added".to_owned()],
                 suit_scan: Some(vec![].into()),
-            }),
-            action_serial: Some(189),
+            },
+            action_serial: 189,
         }),
-        instance_types: Some(BTreeSet::from([0x0000_7001, 0x0000_7002])),
-        baseline_family_flags: Some(BTreeMap::from([(0, 8), (5, 0x15)])),
+        instance_types: BTreeSet::from([0x0000_7001, 0x0000_7002]),
+        baseline_family_flags: BTreeMap::from([(0, 8), (5, 0x15)]),
         origin_is_residential: false,
     };
     let keys = |record: &PersistedTravelRecord| {
@@ -147,13 +145,13 @@ fn a_trip_envelope_keeps_made_types_in_the_order_made() {
             .collect::<Vec<_>>()
     };
 
-    let mut bytes = encode_travel_envelope(&record).unwrap();
-    assert_eq!(bytes[4..8], 12u32.to_le_bytes());
+    let bytes = encode_travel_envelope(&record).unwrap();
+    assert_eq!(bytes[0..4], *b"TRVL");
+    assert_eq!(bytes[4..8], TRAVEL_ENVELOPE_VERSION.to_le_bytes());
     let now = decode_travel_envelope(&bytes).unwrap();
     assert_eq!(keys(&now), [0x0005_7000, 0x0005_1000]);
-    assert_eq!(now.version, 12);
     assert!(!now.origin_is_residential);
-    assert_eq!(now.arrival, Some(ArrivalFamily::Solo));
+    assert_eq!(now.arrival, ArrivalFamily::Solo);
     assert_eq!(now.departure_tokens, [7, -3]);
     assert_eq!(now.departure_tail, Some(0x1001));
     assert_eq!(now.departure_inputs, record.departure_inputs);
@@ -161,9 +159,12 @@ fn a_trip_envelope_keeps_made_types_in_the_order_made() {
     assert_eq!(
         now.departure_snapshots[0].outfit.as_ref(),
         Some(&traveler_outfit),
-        "version 12 envelope must preserve traveler attachment order, catalog, and initialized"
+        "the envelope must preserve traveler attachment order, catalog, and initialized"
     );
     assert_eq!(now.baseline_family_flags, record.baseline_family_flags);
+    // Written again, it is the same bytes.
+    assert_eq!(encode_travel_envelope(&now).unwrap(), bytes);
+
     // A trip resumed after a commit keeps no inputs, and so no avatar
     // state, but keeps the game's instance list types, traveler outfit
     // meta, baseline family flags, and origin_is_residential.
@@ -171,8 +172,9 @@ fn a_trip_envelope_keeps_made_types_in_the_order_made() {
         departure_inputs: None,
         ..record.clone()
     };
-    let none = decode_travel_envelope(&encode_travel_envelope(&without).unwrap()).unwrap();
-    assert_eq!((none.version, none.departure_inputs), (12, None));
+    let without_bytes = encode_travel_envelope(&without).unwrap();
+    let none = decode_travel_envelope(&without_bytes).unwrap();
+    assert_eq!(none.departure_inputs, None);
     assert!(!none.origin_is_residential);
     assert_eq!(none.instance_types, record.instance_types);
     assert_eq!(
@@ -180,242 +182,128 @@ fn a_trip_envelope_keeps_made_types_in_the_order_made() {
         Some(&traveler_outfit)
     );
     assert_eq!(none.baseline_family_flags, record.baseline_family_flags);
-    // Version 11 has no origin_is_residential tail; stripping it defaults to true.
-    let origin_len = postcard::to_allocvec(&record.origin_is_residential)
-        .unwrap()
-        .len();
-    bytes.truncate(bytes.len() - origin_len);
-    assert!(
-        decode_travel_envelope(&bytes).is_err(),
-        "a version 12 envelope without its origin_is_residential byte is corrupt"
-    );
-    bytes[4..8].copy_from_slice(&11u32.to_le_bytes());
-    let v11 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(v11.version, 11);
-    assert!(v11.origin_is_residential);
-    assert_eq!(v11.baseline_family_flags, record.baseline_family_flags);
-    // Baseline family flags are written in key order, each once; anything
-    // else is corrupt.
-    let flags_vec: Option<Vec<(i32, u32)>> = record
-        .baseline_family_flags
-        .as_ref()
-        .map(|m| m.iter().map(|(&id, &f)| (id, f)).collect());
-    let flags_len = postcard::to_allocvec(&flags_vec).unwrap().len();
-    for unsorted in [vec![(5i32, 0u32), (0, 8)], vec![(0, 8), (0, 0)]] {
-        let mut bad = bytes.clone();
-        bad.truncate(bad.len() - flags_len);
-        bad.extend(postcard::to_allocvec(&Some(unsorted)).unwrap());
-        assert!(decode_travel_envelope(&bad).is_err());
-    }
-
-    // Version 10 has no baseline family flags after the outfit metadata tail.
-    bytes.truncate(bytes.len() - flags_len);
-    assert!(
-        decode_travel_envelope(&bytes).is_err(),
-        "a version 11 envelope without its baseline family flags is corrupt"
-    );
-    bytes[4..8].copy_from_slice(&10u32.to_le_bytes());
-    let v10 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(v10.version, 10);
-    assert_eq!(v10.baseline_family_flags, None);
-    assert_eq!(v10.instance_types, record.instance_types);
-    assert_eq!(
-        v10.departure_snapshots[0].outfit.as_ref(),
-        Some(&traveler_outfit),
-        "version 10 envelope must preserve traveler attachment order, catalog, and initialized"
-    );
-    // A version 10 trip written again stays version 10.
-    assert_eq!(encode_travel_envelope(&v10).unwrap(), bytes);
-    let record = v10;
-
-    // Version 9 has no outfit/catalog metadata tail after instance list types.
-    let outfit_metas: Vec<Option<sims_sim::PersonOutfitMeta>> = record
-        .departure_snapshots
-        .iter()
-        .map(|snap| snap.outfit.as_ref().map(PersonOutfit::meta))
-        .collect();
-    let suit_catalogs = record
-        .departure_inputs
-        .as_ref()
-        .and_then(|inputs| inputs.avatar.as_ref().map(|a| &a.suit_catalogs));
-    let meta_len = postcard::to_allocvec(&(outfit_metas, suit_catalogs))
-        .unwrap()
-        .len();
-    bytes.truncate(bytes.len() - meta_len);
-    assert!(
-        decode_travel_envelope(&bytes).is_err(),
-        "a version 10 envelope without its outfit metadata tail is corrupt"
-    );
-    bytes[4..8].copy_from_slice(&9u32.to_le_bytes());
-    let v9 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(v9.version, 9);
-    assert_eq!(v9.baseline_family_flags, None);
-    assert_eq!(v9.instance_types, record.instance_types);
-    assert_eq!(
-        v9.departure_snapshots[0]
-            .outfit
-            .as_ref()
-            .unwrap()
-            .head
-            .as_ref()
-            .unwrap()
-            .order,
-        0
-    );
-    assert!(
-        v9.departure_inputs
-            .as_ref()
-            .unwrap()
-            .avatar
-            .as_ref()
-            .unwrap()
-            .suit_catalogs
-            .is_empty()
-    );
-    // A version 9 trip written again (a resume) stays version 9.
-    assert_eq!(encode_travel_envelope(&v9).unwrap(), bytes);
-    let record = v9;
-
-    // The types are written in key order, each once; anything else is
-    // corrupt.
-    let types_len = postcard::to_allocvec(&record.instance_types).unwrap().len();
-    for unsorted in [vec![0x7002u32, 0x7001], vec![0x7001, 0x7001]] {
-        let mut bad = bytes.clone();
-        bad.truncate(bad.len() - types_len);
-        bad.extend(postcard::to_allocvec(&Some(unsorted)).unwrap());
-        assert!(decode_travel_envelope(&bad).is_err());
-    }
-
-    // Version 8 has no instance list types after the avatar state.
-    bytes.truncate(bytes.len() - types_len);
-    assert!(
-        decode_travel_envelope(&bytes).is_err(),
-        "a version 9 envelope without its instance list types is corrupt"
-    );
-    bytes[4..8].copy_from_slice(&8u32.to_le_bytes());
-    let v8 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(v8.version, 8);
-    assert_eq!(
-        v8.instance_types, None,
-        "a version 8 trip has no instance list types"
-    );
-    assert_eq!(
-        v8.departure_inputs.as_ref().unwrap().action_serial,
-        Some(189)
-    );
-    // A version 8 trip written again (a resume) stays version 8.
-    assert_eq!(encode_travel_envelope(&v8).unwrap(), bytes);
-    let record = v8;
-
-    // Version 7 has no avatar state or serial after the inputs.
-    let avatar = record.departure_inputs.as_ref().and_then(|inputs| {
-        inputs
-            .avatar
-            .as_ref()
-            .map(|avatar| (avatar, inputs.action_serial))
-    });
-    let avatar_len = postcard::to_allocvec(&avatar).unwrap().len();
-    bytes.truncate(bytes.len() - avatar_len);
-    assert!(
-        decode_travel_envelope(&bytes).is_err(),
-        "a version 8 envelope without its avatar state is corrupt"
-    );
-    bytes[4..8].copy_from_slice(&7u32.to_le_bytes());
-    let v7 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(v7.version, 7);
-    let inputs = v7.departure_inputs.as_ref().unwrap();
-    assert_eq!(inputs.avatar, None, "a version 7 trip has no avatar state");
-    assert_eq!(inputs.action_serial, None, "nor the game's action serial");
-    assert_eq!(inputs.crt, CrtRng::from_state(0x89ab));
-    // A version 7 trip written again (a resume) stays version 7.
-    assert_eq!(encode_travel_envelope(&v7).unwrap(), bytes);
-    let record = v7;
-
-    // Version 6 has no inputs after the tail.
-    let inputs_len = postcard::to_allocvec(&record.departure_inputs)
-        .unwrap()
-        .len();
-    bytes.truncate(bytes.len() - inputs_len);
-    assert!(
-        decode_travel_envelope(&bytes).is_err(),
-        "a version 7 envelope without its inputs is corrupt"
-    );
-    bytes[4..8].copy_from_slice(&6u32.to_le_bytes());
-    let v6 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(v6.version, 6);
-    assert_eq!(v6.departure_tail, Some(0x1001));
-    assert_eq!(v6.departure_inputs, None, "a version 6 trip has no inputs");
-    // A version 6 trip written again (a resume) stays version 6.
-    assert_eq!(encode_travel_envelope(&v6).unwrap(), bytes);
-    let record = PersistedTravelRecord {
-        version: 6,
-        departure_inputs: None,
-        ..record
-    };
-    // A trip an API asked for has no tail.
-    let untailed = PersistedTravelRecord {
-        departure_tail: None,
-        ..record.clone()
-    };
-    let api = decode_travel_envelope(&encode_travel_envelope(&untailed).unwrap()).unwrap();
-    assert_eq!(api.departure_tail, None);
-
-    // Version 5 has no tail after the departure tokens (here a Some
-    // tag and a two-byte varint).
-    bytes.truncate(bytes.len() - 3);
-    assert!(
-        decode_travel_envelope(&bytes).is_err(),
-        "a version 6 envelope without its tail is corrupt"
-    );
-    bytes[4..8].copy_from_slice(&5u32.to_le_bytes());
-    let v5 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(v5.version, 5);
-    assert_eq!(v5.departure_tokens, [7, -3]);
-    assert_eq!(v5.departure_tail, None, "a version 5 trip has no tail");
-    let record = PersistedTravelRecord {
-        version: 5,
-        ..untailed
-    };
-    // A trip that wrote no tokens says so.
-    let none = decode_travel_envelope(
+    // A trip an API asked for has no tail; a trip that wrote no tokens
+    // says so.
+    let api = decode_travel_envelope(
         &encode_travel_envelope(&PersistedTravelRecord {
+            departure_tail: None,
             departure_tokens: Vec::new(),
             ..record.clone()
         })
         .unwrap(),
     )
     .unwrap();
-    assert!(none.departure_tokens.is_empty());
+    assert_eq!(api.departure_tail, None);
+    assert!(api.departure_tokens.is_empty());
 
-    // Version 4 has no departure tokens after the arrival family (here
-    // a length and two zig-zag varints).
-    bytes.truncate(bytes.len() - 3);
-    bytes[4..8].copy_from_slice(&4u32.to_le_bytes());
-    let v4 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(keys(&v4), [0x0005_7000, 0x0005_1000]);
-    assert_eq!(v4.version, 4);
-    assert_eq!(v4.arrival, Some(ArrivalFamily::Solo));
-    assert!(
-        v4.departure_tokens.is_empty(),
-        "a version 4 trip wrote no tokens"
+    // The tail's last items, as the encoder writes them, so they can be
+    // cut off and replaced.
+    let origin_len = postcard::to_allocvec(&record.origin_is_residential)
+        .unwrap()
+        .len();
+    let flags_vec: Vec<(i32, u32)> = record
+        .baseline_family_flags
+        .iter()
+        .map(|(&id, &f)| (id, f))
+        .collect();
+    let flags_len = postcard::to_allocvec(&Some(&flags_vec)).unwrap().len();
+    let outfit_metas: Vec<Option<sims_sim::PersonOutfitMeta>> = record
+        .departure_snapshots
+        .iter()
+        .map(|snap| snap.outfit.as_ref().map(PersonOutfit::meta))
+        .collect();
+    let inputs = record.departure_inputs.as_ref().unwrap();
+    let meta_len = postcard::to_allocvec(&(&outfit_metas, Some(&inputs.avatar.suit_catalogs)))
+        .unwrap()
+        .len();
+    let types_vec: Vec<u32> = record.instance_types.iter().copied().collect();
+    let types_len = postcard::to_allocvec(&Some(&types_vec)).unwrap().len();
+    let avatar_len = postcard::to_allocvec(&Some((&inputs.avatar, Some(inputs.action_serial))))
+        .unwrap()
+        .len();
+    let after_flags = origin_len;
+    let after_meta = after_flags + flags_len;
+    let after_types = after_meta + meta_len;
+    let after_avatar = after_types + types_len;
+    // `bytes` with the item ending `from_end` bytes before its end, of
+    // `len` bytes, replaced by `with`.
+    let splice = |from_end: usize, len: usize, with: Vec<u8>| {
+        let end = bytes.len() - from_end;
+        let mut out = bytes[..end - len].to_vec();
+        out.extend(with);
+        out.extend_from_slice(&bytes[end..]);
+        out
+    };
+    let err = |bytes: &[u8]| match decode_travel_envelope(bytes) {
+        Err(TravelError::SessionMismatch(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    // Every tail item is required: a cut-short envelope is corrupt, and so
+    // is one with bytes after the last.
+    for cut in [1, after_meta, after_avatar, bytes.len() - 9] {
+        assert!(
+            err(&bytes[..bytes.len() - cut]).starts_with("corrupt travel envelope"),
+            "cut {cut}"
+        );
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert_eq!(
+        err(&trailing),
+        "corrupt travel envelope: 1 trailing byte(s)"
     );
-    // A version 5 envelope without them is corrupt, not version 4.
-    let mut short = bytes.clone();
-    short[4..8].copy_from_slice(&5u32.to_le_bytes());
-    assert!(decode_travel_envelope(&short).is_err());
 
-    // Versions before 4 have no arrival family after the payload.
-    bytes.pop();
-    bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
-    let v3 = decode_travel_envelope(&bytes).unwrap();
-    assert_eq!(keys(&v3), [0x0005_7000, 0x0005_1000]);
-    assert_eq!(v3.arrival, None);
+    // The family flags and instance list types are written in key order,
+    // each once, and always present; anything else is corrupt.
+    for unsorted in [vec![(5i32, 0u32), (0, 8)], vec![(0, 8), (0, 0)]] {
+        let bad = splice(
+            after_flags,
+            flags_len,
+            postcard::to_allocvec(&Some(unsorted)).unwrap(),
+        );
+        assert!(err(&bad).contains("family flags out of order"));
+    }
+    let bad = splice(
+        after_flags,
+        flags_len,
+        postcard::to_allocvec(&None::<Vec<(i32, u32)>>).unwrap(),
+    );
+    assert!(err(&bad).contains("missing baseline family flags"));
+    for unsorted in [vec![0x7002u32, 0x7001], vec![0x7001, 0x7001]] {
+        let bad = splice(
+            after_types,
+            types_len,
+            postcard::to_allocvec(&Some(unsorted)).unwrap(),
+        );
+        assert!(err(&bad).contains("instance list types out of order"));
+    }
+    let bad = splice(
+        after_types,
+        types_len,
+        postcard::to_allocvec(&None::<Vec<u32>>).unwrap(),
+    );
+    assert!(err(&bad).contains("missing instance list types"));
+    // The avatar state and action serial come exactly with the inputs.
+    for avatar in [
+        postcard::to_allocvec(&None::<(AvatarCaches, Option<i32>)>).unwrap(),
+        postcard::to_allocvec(&Some((&inputs.avatar, None::<i32>))).unwrap(),
+    ] {
+        let bad = splice(after_avatar, avatar_len, avatar);
+        assert!(err(&bad).contains("avatar state does not match the arrival inputs"));
+    }
 
-    for old in [1u32, 2] {
-        bytes[4..8].copy_from_slice(&old.to_le_bytes());
-        let then = decode_travel_envelope(&bytes).unwrap();
-        assert_eq!(keys(&then), [0x0005_1000, 0x0005_7000]);
-        assert_eq!(then.version, old);
+    // Only the current version is read; the same bytes under any other
+    // version are refused.
+    for other in [0, 1, 2, 3, 11, TRAVEL_ENVELOPE_VERSION + 1, u32::MAX] {
+        let mut other_bytes = bytes.clone();
+        other_bytes[4..8].copy_from_slice(&other.to_le_bytes());
+        assert_eq!(
+            err(&other_bytes),
+            format!(
+                "unsupported travel envelope version {other} (expected {TRAVEL_ENVELOPE_VERSION})"
+            )
+        );
     }
 }
 
@@ -481,42 +369,9 @@ fn a_departure_asks_for_its_destinations_arrival() {
     );
 }
 
-/// A trip written before envelope version 4 recorded no arrival
-/// family; it is worked out from who traveled.
-#[test]
-fn a_trip_from_before_version_4_derives_its_arrival_family() {
-    use ArrivalFamily::{Family, Group, Solo};
-    use TravelDestination::{Downtown, MagicTown, OldTown, StudioTown, VacationIsland};
-    let household = [1, 2, 3];
-    let zoning = BTreeMap::from([(90, 1)]);
-    let derived = |destination, house, is_date, travelers: &[u32], household: &[u32]| {
-        ArrivalFamily::derived(destination, house, &zoning, is_date, travelers, household)
-    };
-    // Magic Town's community lots: from who traveled.
-    assert_eq!(derived(MagicTown, 93, true, &[1, 9], &household), Solo);
-    assert_eq!(derived(MagicTown, 93, false, &[2], &household), Solo);
-    assert_eq!(
-        derived(MagicTown, 93, false, &[3, 1, 2], &household),
-        Family
-    );
-    assert_eq!(derived(MagicTown, 93, false, &[1, 2], &household), Group);
-    assert_eq!(derived(MagicTown, 93, false, &[1], &[1]), Family);
-    // Magic Town's residential lots have no native arrival.
-    assert_eq!(derived(MagicTown, 90, false, &[2], &household), Group);
-    // The destination decides where the plan allows one party.
-    assert_eq!(derived(Downtown, 21, false, &[1], &[1]), Solo);
-    assert_eq!(derived(StudioTown, 81, false, &[1], &[1]), Solo);
-    assert_eq!(
-        derived(VacationIsland, 40, false, &[1, 2], &household),
-        Family
-    );
-    assert_eq!(derived(OldTown, 58, false, &[1], &household), Family);
-}
-
-/// The departure records the arrival family after the payload
-/// (version 4), and a resumed trip, whether written as version 4 or
-/// rewritten as version 3, holds the solo traveler's family 0 with
-/// global 9 at 0 (0x4f1c87..0x4f1cec).
+/// The departure records the arrival family after the payload, and a
+/// resumed trip holds the solo traveler's family 0 with global 9 at 0
+/// (0x4f1c87..0x4f1cec).
 #[test]
 fn a_resumed_solo_trip_keeps_its_arrival_family() {
     let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
@@ -574,18 +429,15 @@ fn a_resumed_solo_trip_keeps_its_arrival_family() {
     let envelope = snapshot.saved_lot.clone().unwrap();
     assert_eq!(envelope[4..8], TRAVEL_ENVELOPE_VERSION.to_le_bytes());
     let record = decode_travel_envelope(&envelope).unwrap();
-    assert_eq!(record.arrival, Some(ArrivalFamily::Solo));
-    drop(check("version 5"));
-
-    let older = as_version(&envelope, 3);
-    store
-        .save_lot_and_neighborhood_checked("UserData", 5, None, &older, &snapshot.neighborhood, &[])
-        .unwrap()
-        .unwrap();
-    assert_eq!(decode_travel_envelope(&older).unwrap().arrival, None);
-    let mut resumed = check("version 3");
-    // The return checks the destination's family against the same
-    // derived arrival, and the funds come home.
+    assert_eq!(record.arrival, ArrivalFamily::Solo);
+    drop(check("first resume"));
+    // The resume wrote the trip again with the same arrival family.
+    let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
+    let rewritten = decode_travel_envelope(snapshot.saved_lot.as_deref().unwrap()).unwrap();
+    assert_eq!(rewritten.arrival, ArrivalFamily::Solo);
+    let mut resumed = check("second resume");
+    // The return checks the destination's family against the recorded
+    // arrival, and the funds come home.
     let returned = return_from_destination(
         &root,
         &store,

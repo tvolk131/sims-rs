@@ -238,44 +238,6 @@ impl ArrivalFamily {
             TravelParty::HouseholdGroup { .. } => Self::Group,
         }
     }
-
-    /// The arrival family of a trip written before envelope version 4,
-    /// which did not record it. The destination decides where the travel
-    /// plan allowed one party only: Downtown and Studio Town take a single
-    /// traveler or a date ([`Self::Solo`]), Vacation Island and Old Town a
-    /// whole family ([`Self::Family`]), and Magic Town's residential lots
-    /// have no native arrival ([`Self::Group`]). On Magic Town's community
-    /// lots it is worked out from who traveled: [`Self::Solo`] for a date or
-    /// a lone traveler from a household of more than one, [`Self::Family`]
-    /// when every member of the household traveled, and [`Self::Group`]
-    /// otherwise. There a household of one that traveled alone could have
-    /// been either a single traveler or a whole family; it is taken as the
-    /// family, and the two differ only in whether global 9 names it.
-    pub(super) fn derived(
-        destination: TravelDestination,
-        house: u32,
-        zoning: &BTreeMap<i16, i32>,
-        is_date: bool,
-        travelers: &[u32],
-        household: &[u32],
-    ) -> Self {
-        if !has_native_arrival(destination, house, zoning) {
-            return Self::Group;
-        }
-        match destination {
-            TravelDestination::Downtown | TravelDestination::StudioTown => return Self::Solo,
-            TravelDestination::VacationIsland | TravelDestination::OldTown => return Self::Family,
-            TravelDestination::MagicTown => {}
-        }
-        let traveled = |guid: &u32| travelers.contains(guid);
-        if is_date || (travelers.len() == 1 && household.len() > 1) {
-            Self::Solo
-        } else if !household.is_empty() && household.iter().all(traveled) {
-            Self::Family
-        } else {
-            Self::Group
-        }
-    }
 }
 
 /// Vacation Island lodging mode (`40..=48`).

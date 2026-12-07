@@ -583,62 +583,6 @@ fn returning_before_the_date_arrives_keeps_the_companion_as_it_left() {
     assert!(stored_tokens(&after, mortimer_nid, COMPANION_TOKEN_KIND).is_empty());
 }
 
-/// A version 1 date's departure wrote no kind-1 token, so the marker
-/// has nothing to make the companion from: resuming it makes the
-/// companion on arrival, with the mutual date links, as that build did.
-#[test]
-fn a_tokenless_version_1_date_makes_its_companion_on_arrival() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
-        return;
-    };
-    let (store, _guard) = live_store(&root, "v1-date");
-    let nh = store.load_neighborhood("UserData").unwrap().unwrap();
-    let members = nh.family_in(5).unwrap().1.members.clone();
-    let (mortimer_guid, bella_guid) = (members[0], members[1]);
-    let mut goth =
-        crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
-    let mortimer_nid = goth.world.neighbors.first_of(mortimer_guid).unwrap().id;
-    depart_to_destination(
-        &root,
-        &store,
-        "UserData",
-        &mut goth,
-        &TravelRequest::downtown_date(21, mortimer_guid, bella_guid),
-    )
-    .unwrap();
-
-    let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
-    let mut stored = snapshot.neighborhood.clone();
-    for inv in stored.inventories.iter_mut().flatten() {
-        if inv.neighbor == mortimer_nid {
-            inv.items.retain(|t| t.kind != COMPANION_TOKEN_KIND);
-        }
-    }
-    let envelope = as_version(snapshot.saved_lot.as_deref().unwrap(), 1);
-    store
-        .save_lot_and_neighborhood_checked("UserData", 5, None, &envelope, &stored, &[])
-        .unwrap()
-        .unwrap();
-
-    let resumed =
-        resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
-    let world = &resumed.destination_lot.world;
-    let companion = resumed
-        .session
-        .travelers
-        .iter()
-        .find(|t| t.guid == bella_guid)
-        .unwrap()
-        .destination_object_id;
-    assert_ne!(companion, 0, "the companion was not made");
-    assert_eq!(person_with_guid(world, bella_guid), Some(companion));
-    let leader = person_with_guid(world, mortimer_guid).unwrap();
-    let date = |id: u16| world.objects[&id].person.as_ref().unwrap().data[PERSON_DATE];
-    assert_eq!(
-        (date(leader), date(companion)),
-        (companion as i16, leader as i16)
-    );
-}
 /// Routine 17 saves only a companion on the lot, so a date with an
 /// outsider records the leader alone, and the abort leaves the
 /// outsider's own kind-2 tokens.
@@ -671,56 +615,4 @@ fn a_date_abort_leaves_the_tokens_of_a_companion_routine_17_did_not_save() {
         [(3, 7)]
     );
     assert!(stored_tokens(&after, mortimer_nid, trip::SAVED_STATE_KIND).is_empty());
-}
-
-/// A version 1 date whose leader held the companion's token before the
-/// trip: the token was the leader's own, so the companion is made on
-/// arrival and the trip home leaves the token.
-#[test]
-fn a_version_1_date_keeps_the_leaders_own_token_through_resume_and_return() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
-        return;
-    };
-    let (store, _guard) = live_store(&root, "v1-own-token");
-    let (mut goth, mortimer_guid, outsider) = goth_and_outsider(&root, &store);
-    let mortimer_nid = goth.world.neighbors.first_of(mortimer_guid).unwrap().id;
-    depart_to_destination(
-        &root,
-        &store,
-        "UserData",
-        &mut goth,
-        &TravelRequest::downtown_date(21, mortimer_guid, outsider),
-    )
-    .unwrap();
-    let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
-    let envelope = as_version(snapshot.saved_lot.as_deref().unwrap(), 1);
-    store
-        .save_lot_and_neighborhood_checked(
-            "UserData",
-            5,
-            None,
-            &envelope,
-            &snapshot.neighborhood,
-            &[],
-        )
-        .unwrap()
-        .unwrap();
-    let token =
-        |world: &World| neighbor_token_count(world, mortimer_nid, COMPANION_TOKEN_KIND, outsider);
-
-    let mut resumed =
-        resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
-    let companion = resumed.session.travelers[1].destination_object_id;
-    assert_ne!(companion, 0, "a version 1 companion is made on arrival");
-    assert_eq!(token(&resumed.destination_lot.world), 1);
-    let returned = return_from_destination(
-        &root,
-        &store,
-        &resumed.session,
-        &mut resumed.destination_lot,
-        &[3],
-        Frames::default(),
-    )
-    .unwrap();
-    assert_eq!(token(&returned.home_lot.world), 1, "the return took it");
 }

@@ -31,9 +31,10 @@ fn a_trip_that_wrote_no_tokens_leaves_the_travelers_saved_state() {
     )
     .unwrap();
     let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
-    let record = decode_travel_envelope(snapshot.saved_lot.as_deref().unwrap()).unwrap();
-    assert_eq!(record.version, TRAVEL_ENVELOPE_VERSION);
-    assert_eq!(record.arrival, Some(ArrivalFamily::Group));
+    let envelope = snapshot.saved_lot.as_deref().unwrap();
+    assert_eq!(envelope[4..8], TRAVEL_ENVELOPE_VERSION.to_le_bytes());
+    let record = decode_travel_envelope(envelope).unwrap();
+    assert_eq!(record.arrival, ArrivalFamily::Group);
     assert!(
         record.departure_tokens.is_empty(),
         "a trip with no native arrival writes none"
@@ -646,8 +647,9 @@ fn a_trip_request_and_its_tail_survive_a_save_and_reload() {
     depart_from_request(&root, &store, "UserData", &mut again).unwrap();
     assert_eq!(again.world.trip_request, None);
     let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
-    let record = decode_travel_envelope(snapshot.saved_lot.as_deref().unwrap()).unwrap();
-    assert_eq!(record.version, TRAVEL_ENVELOPE_VERSION);
+    let envelope = snapshot.saved_lot.as_deref().unwrap();
+    assert_eq!(envelope[4..8], TRAVEL_ENVELOPE_VERSION.to_le_bytes());
+    let record = decode_travel_envelope(envelope).unwrap();
     assert_eq!(record.departure_tail, Some(leader_guid));
     let frozen = Saved::decode(&record.frozen_home_bytes).unwrap();
     assert_eq!(
