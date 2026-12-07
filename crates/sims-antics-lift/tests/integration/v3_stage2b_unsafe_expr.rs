@@ -168,10 +168,20 @@ fn verified_quarantine_keeps_initializer_binding_and_tail_in_scope() {
 
 #[test]
 fn behavioral_lift_checks_quarantined_tail_bytes() {
-    let src = source("temp[0] = 1; temp[0] == 1");
+    // The tail reads a register it did not store, so it is quarantined.
+    let src = source("temp[1] = 1; temp[0] == temp[1]");
     let lifted = lift_source(&src, true);
     assert_purity_quiet(&lifted);
     assert!(lifted.contains("unsafe {"), "{lifted}");
+    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+    // A tail reading only the register it stored names it (v3.1 Wave 4B).
+    let src = source("temp[0] = 1; temp[0] == 1");
+    let lifted = lift_source(&src, true);
+    assert_purity_quiet(&lifted);
+    assert!(
+        lifted.contains("#[temp(0)]\n        let value = 1;\n        value == 1"),
+        "{lifted}"
+    );
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
 

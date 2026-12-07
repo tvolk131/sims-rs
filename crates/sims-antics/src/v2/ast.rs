@@ -1073,6 +1073,9 @@ pub enum V2Stmt {
         init: V2Expr,
         /// `#[slot(N)] let ..`: the frame word (`local[N]`) the variable lives in.
         slot: Option<u8>,
+        /// `#[temp(N)] let ..`: the variable names `temp[N]` itself for the rest of its block
+        /// (`temp_bindings` rewrites it to the register before lowering).
+        temp: Option<u8>,
     },
     LetSome {
         span: Span,
@@ -1204,6 +1207,9 @@ pub enum V2Stmt {
         /// `#[param(N)] let [mut] name: i16;`: the name is the frame's argument word
         /// `param[N]` (holding what the caller passed); nothing is emitted.
         param: Option<u8>,
+        /// `#[temp(N)] let [mut] name: i16;`: the name is `temp[N]` itself for the rest of its
+        /// block, set by a later assignment; nothing is emitted.
+        temp: Option<u8>,
     },
 }
 

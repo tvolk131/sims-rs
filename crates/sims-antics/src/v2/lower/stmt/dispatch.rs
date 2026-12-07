@@ -13,6 +13,19 @@ impl<'a> TreeLowerer<'a> {
         match stmt {
             V2Stmt::Let {
                 span,
+                temp: Some(_),
+                ..
+            }
+            | V2Stmt::LetUninit {
+                span,
+                temp: Some(_),
+                ..
+            } => Err(Error::at(
+                *span,
+                "internal error: a '#[temp(N)] let' reached lowering before 'temp_bindings' rewrote it",
+            )),
+            V2Stmt::Let {
+                span,
                 tuple: Some(names),
                 init,
                 ..
@@ -127,6 +140,7 @@ impl<'a> TreeLowerer<'a> {
                 ty,
                 slot,
                 param: None,
+                temp: _,
             } => {
                 let resolved = self.env.resolve_value_type(
                     ty,

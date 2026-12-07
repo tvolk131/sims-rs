@@ -78,6 +78,9 @@ pub struct CursorParams {
     sim_trees: BTreeSet<String>,
     /// The file's inline helpers (`fn`, lowered in place) that may move the cursor.
     moving_fns: BTreeSet<String>,
+    /// The file declares or imports a callable named `random`, which `random(..)` may then
+    /// run instead of the draw ([`crate::v2::temp_bindings::UserDrawGuard`]).
+    user_draw: bool,
 }
 
 /// Notes `value` for `key`: a key noted twice with different slots has none.
@@ -185,6 +188,7 @@ impl CursorParams {
         }
         self.sim_trees.extend(other.sim_trees.iter().cloned());
         self.note_shadows(other.moving_fns.iter().map(String::as_str));
+        self.user_draw |= other.user_draw;
     }
 }
 
@@ -206,6 +210,7 @@ fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
         ..CursorParams::default()
     };
     top.note_fns(&file_fns(file));
+    top.user_draw = declares_draw(file);
     for item in &file.items {
         if let V2Item::ExternMod(e) = item {
             top.note_extern(e);
@@ -386,6 +391,26 @@ fn file_fns(file: &V2File) -> Vec<&crate::v2::ast::FnDecl> {
     out
 }
 
+/// Whether `file` declares a helper or tree named `random`, or imports one so named.
+fn declares_draw(file: &V2File) -> bool {
+    let named = |n: &str| n == "random";
+    file.uses
+        .iter()
+        .flat_map(|u| &u.items)
+        .any(|u| named(u.alias.as_deref().unwrap_or(&u.name)))
+        || file_fns(file).iter().any(|f| named(&f.name))
+        || file.items.iter().any(|item| {
+            let members = match item {
+                V2Item::Object(o) => &o.members,
+                V2Item::Template(t) => &t.members,
+                _ => return false,
+            };
+            members
+                .iter()
+                .any(|m| matches!(m, ObjectMember::Tree(t) if named(&t.ident)))
+        })
+}
+
 fn member_fns(members: &[ObjectMember]) -> impl Iterator<Item = &crate::v2::ast::FnDecl> {
     members.iter().filter_map(|m| match m {
         ObjectMember::Fn(f) => Some(f),
@@ -444,9 +469,12 @@ pub(crate) fn desugar_members(members: &mut [ObjectMember], params: &CursorParam
 }
 
 fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> Result<()> {
+    let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
     for m in members {
         match m {
             ObjectMember::Tree(t) => {
+                let indexed = t.frame.as_ref().and_then(|f| f.kind) == Some(4);
+                crate::v2::temp_bindings::refuse_skipped_stores(&t.body, indexed)?;
                 if let Some(i) = stack_obj_param(&t.params) {
                     let p = t.params.remove(i);
                     t.cursor_param = true;
@@ -460,6 +488,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
                             ty: Some(V2Type::Object),
                             init: V2Expr::Ident(p.span, CURSOR.to_owned()),
                             slot: None,
+                            temp: None,
                         },
                     );
                 }
@@ -494,6 +523,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
 
 /// An inline helper: its body, and the calls of its parameter defaults.
 fn desugar_fn(f: &mut crate::v2::ast::FnDecl, params: &CursorParams) -> Result<()> {
+    let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
     crate::v2::temp_args::refuse_named_temps(&f.name, f.span, "an inline helper")?;
     for d in f.params.iter().filter_map(|p| p.default.as_ref()) {
         crate::v2::temp_args::refuse_staged_in(d, "a parameter default")?;
@@ -821,6 +851,7 @@ fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
             ty: Some(V2Type::Object),
             init,
             slot: None,
+            temp: None,
         } => Some((*span, name.as_str(), init)),
         _ => None,
     }
@@ -937,6 +968,7 @@ fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &BTreeSet<String>) 
             ty: Some(V2Type::Object),
             init: V2Expr::Ident(span, CURSOR.to_owned()),
             slot: None,
+            temp: None,
         };
         match s {
             V2Stmt::LetSome { else_body, .. } => {
@@ -1424,6 +1456,7 @@ fn expand_cursor_walks(list: &mut Vec<V2Stmt>, moving_fns: &BTreeSet<String>) ->
                     ty: Some(V2Type::Object),
                     init: cursor(),
                     slot: None,
+                    temp: None,
                 },
             );
         }
@@ -1460,6 +1493,7 @@ fn desugar_block(
     moving_fns: &BTreeSet<String>,
     outer: &BTreeSet<String>,
 ) -> Result<()> {
+    crate::v2::temp_bindings::expand_temp_bindings(list)?;
     crate::v2::temp_args::expand_staged_temps(list)?;
     expand_cursor_targets(list, moving_fns, outer)?;
     expand_cursor_walks(list, moving_fns)?;
@@ -1612,6 +1646,7 @@ fn desugar_block(
                     ty: None,
                     init: V2Expr::Ident(sspan, CURSOR.to_owned()),
                     slot: None,
+                    temp: None,
                 },
             );
         }

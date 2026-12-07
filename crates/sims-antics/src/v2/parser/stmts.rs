@@ -539,6 +539,7 @@ impl Parser {
                 ty: None,
                 init,
                 slot: None,
+                temp: None,
             });
         }
         let is_mut = self.eat_ident("mut");
@@ -574,6 +575,7 @@ impl Parser {
                 ty: None,
                 init,
                 slot: None,
+                temp: None,
             });
         }
         let (name, _) = self.expect_binding_ident("variable name")?;
@@ -596,6 +598,7 @@ impl Parser {
                 ty,
                 slot: None,
                 param: None,
+                temp: None,
             });
         }
         self.expect(&TokenKind::Assign, "'='")?;
@@ -608,6 +611,7 @@ impl Parser {
             ty,
             init,
             slot: None,
+            temp: None,
         })
     }
 }

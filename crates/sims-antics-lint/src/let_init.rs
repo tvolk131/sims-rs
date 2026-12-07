@@ -114,6 +114,7 @@ impl FileLinter<'_> {
             ty,
             slot,
             param: None,
+            temp: None,
         } = &list[i]
         else {
             return;
@@ -164,7 +165,16 @@ impl FileLinter<'_> {
     /// knows builds the same bytes either way (so none allocates a scratch local ahead of a
     /// later slot), in code built as itself; else `MaybeIncorrect`.
     pub(super) fn separate_let_run(&mut self, list: &[V2Stmt], i: usize) {
-        if i > 0 && matches!(list[i - 1], V2Stmt::LetUninit { param: None, .. }) {
+        if i > 0
+            && matches!(
+                list[i - 1],
+                V2Stmt::LetUninit {
+                    param: None,
+                    temp: None,
+                    ..
+                }
+            )
+        {
             return;
         }
         let decls: Vec<(&Span, &String, &V2Type, bool)> = list[i..]
@@ -176,6 +186,7 @@ impl FileLinter<'_> {
                     ty,
                     slot,
                     param: None,
+                    temp: None,
                 } => Some((span, name, ty, slot.is_some())),
                 _ => None,
             })

@@ -409,6 +409,29 @@ impl FileLinter<'_> {
         })
     }
 
+    /// Whether lowering found the negated compare `!(inner)` at `span` quiet
+    /// ([`ExpandedV2Object::quiet_negations`], keyed by the text of the expression it
+    /// lowered): a `#[temp(k)]` binding's name there is its register `temp[k]`, as the desugar
+    /// hands it to lowering.
+    ///
+    /// [`ExpandedV2Object::quiet_negations`]: sims_antics::v2::lower::ExpandedV2Object
+    fn lowered_quiet(&self, span: Span, inner: &V2Expr) -> bool {
+        let mut bound: Vec<(String, u8)> = Vec::new();
+        walk_expr(inner, &mut |x| {
+            if let V2Expr::Ident(at, n) = x
+                && let Some(&k) = self.temp_places.get(&(at.line, at.column))
+                && !bound.iter().any(|(b, _)| b == n)
+            {
+                bound.push((n.clone(), k));
+            }
+        });
+        let lowered = sims_antics::v2::temp_bindings::as_registers(inner, &bound);
+        print_expr(&lowered).is_some_and(|text| {
+            self.quiet_negations
+                .contains(&(span.line, span.column, text))
+        })
+    }
+
     /// `negated_comparison`: an `if` / `while` testing `!(a op b)` whose both successors
     /// overwrite the last result before anything reads it, so the flipped compare's opposite
     /// result is never observed: each runs a plain store first ([`runs_a_quiet_node`]), or
@@ -458,6 +481,7 @@ impl FileLinter<'_> {
         };
         let sim = self.sim_body;
         let (states, consts, enums) = (&self.states, &self.consts, &self.enum_value_heads);
+        let temps = &self.temp_places;
         let quiet = |s: Option<&V2Stmt>| {
             s.is_some_and(|s| {
                 runs_a_quiet_node(
@@ -466,15 +490,11 @@ impl FileLinter<'_> {
                     &|f| states.contains_key(f),
                     &|n| consts.contains(n),
                     &|e| enums.contains(e),
+                    &|at| temps.contains_key(&(at.line, at.column)),
                 )
             })
         };
-        let lowered = || {
-            print_expr(inner).is_some_and(|text| {
-                self.quiet_negations
-                    .contains(&(span.line, span.column, text))
-            })
-        };
+        let lowered = || self.lowered_quiet(*span, inner);
         if !(quiet(on_true) && quiet(on_false) || lowered()) {
             return;
         }
@@ -547,10 +567,7 @@ impl FileLinter<'_> {
             let Some(flip) = flipped(*op) else {
                 continue;
             };
-            let quiet = print_expr(inner).is_some_and(|text| {
-                self.quiet_negations
-                    .contains(&(span.line, span.column, text))
-            });
+            let quiet = self.lowered_quiet(*span, inner);
             let (Some(op_s), Some(flip_s)) = (binop_str(*op), binop_str(flip)) else {
                 continue;
             };

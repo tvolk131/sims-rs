@@ -324,7 +324,8 @@ impl FablePolishRaw {
                 // Raw code reads the local's word by number: its pin stays.
                 "#[slot(0)] let slot_0: i16;",
                 &format!("slot_0 = {p};"),
-                &format!("temp[0] = {p};"),
+                // The register it stores is named for the compare (v3.1 Wave 4B).
+                &format!("#[temp(0)]\n        let value = {p};"),
             ],
         );
     }

@@ -192,6 +192,7 @@ impl<'a> TreeLowerer<'a> {
                 ty: V2Type::I16,
                 slot: None,
                 param: None,
+                temp: None,
             });
         }
         stmts.push(V2Stmt::While {

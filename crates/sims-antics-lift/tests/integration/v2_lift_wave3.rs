@@ -95,11 +95,11 @@ impl FableWave3Board {
         has(
             &lifted,
             &[
-                "temp[1] = self.sprite_flags[temp[3]];",
+                "let value_1 = unsafe { self.sprite_flags[temp[3]] };",
                 "self.sprite_flags[temp[2]] = 1;",
                 "temp[4] = sim.person[temp[5]];",
                 "sim.person[temp[6]] = 2;",
-                "temp[7] = stack_obj.person[temp[1]];",
+                "temp[7] = stack_obj.person[value_1];",
                 "temp[1] = stack_obj.sprite_flags[temp[0]];",
             ],
         );
@@ -140,7 +140,8 @@ impl FableWave3Desk {
                 "temp[0] = self.neighbor.age;",
                 "temp[1] = self.neighbor.field[3];",
                 "temp[2] = self.neighbor.person[10];",
-                "temp[3] = sim.fame;",
+                // Read by the next store, the register is named (v3.1 Wave 4B).
+                "#[temp(3)]\n        let value_3 = sim.fame;",
                 "sim.fame = slot_0;",
                 "advert.delta[2] = 5;",
                 "temp[4] = advert.personality[1];",

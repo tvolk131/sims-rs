@@ -1,0 +1,1075 @@
+//! Temp-bound variables (v3.1 Wave 4B): `#[temp(N)] let [mut] name [: i16] = init;` and
+//! `#[temp(N)] let [mut] name: i16;`.
+//!
+//! The variable is a name for the register `temp[N]` itself, not a word of its own: the
+//! `let` is the store `temp[N] = init;` (the uninitialized form stores nothing), and every
+//! later mention of the name, to the last statement of its block that names it, is
+//! `temp[N]`. So the form builds exactly the nodes the register spelling builds, and a tree
+//! keeps its temps where its callers and callees look for them while its source names what
+//! they hold (`let roll = random(4); match roll { .. }`).
+//!
+//! A temp is shared with every tree the frame calls, so the name only holds its value while
+//! nothing else writes the register. Between the `let` and the last mention (its live range),
+//! [`check_binding`] (run by the desugar, `expand_temp_bindings`) refuses:
+//!
+//! * a read of the name where the register may no longer hold it: after a call (any call but
+//!   the builtin draw `random(..)`, which writes only its destination; a file declaring or
+//!   importing its own `random` has no draw), a raw block, a write through a computed index
+//!   (`temp[i] = ..`) or a reference (`*p = ..`: an inline helper's `&mut` parameter may be a
+//!   caller's temp), a dynamic-sprite read by an index other than a register (staged in
+//!   `temp[0]`), a lock block, a loop step that may write the temps (an object walk, an
+//!   animation, a `#[temp(N)]` counter), or another `#[temp(N)]` `let`. A store to the name
+//!   (`name = v;`, or a call's `&mut name` destination the call always writes, last in its
+//!   statement) makes it hold a value again: a call that may read its destination first
+//!   (`inc_lt`, a helper or tree) reads the name, and one that writes it on one edge alone
+//!   (`Rel::..try_get`, `std::rel`'s `try_daily` and kin when true, `Anim::..step` when false)
+//!   stores it on that edge of the `if` / `while` it tests. An `if` / `match` joins its
+//!   branches, and a loop its passes, so a read is accepted only where every path to it holds
+//!   the value;
+//! * a read the statement's own calls may run before: a node's nested calls run before it
+//!   reads its operands, so the name is refused beside a call (`name + f()`), after the call
+//!   on the left of `&&` / `||` or in an `if` / `match` expression's test, and in a staged list
+//!   argument (`[a, name]`); a call's own arguments, and the left of `&&` / `||`, read first;
+//! * a read in a statement that stages a word over the register first (`temps(..)` with
+//!   another value at place `N`, or `.add_index(n)` for `temp[0]`). The name itself at its
+//!   own place in `temps(..)` stores nothing ([`super::temp_args`]), so the words staged on
+//!   branches before a pass-through call are named by their bindings;
+//! * `temp[N]` spelled out (it is the name), another `#[temp(N)]` binding (except as the
+//!   live range's last statement), a rebinding of the name, a closure or a diverging
+//!   `{ .. }` branch naming it, a raw block naming it, a raw jump label, and any `defer` (it
+//!   runs at its scope's end, on every path leaving it).
+//!
+//! A tree some entry may reach past a binding's store takes none (`refuse_skipped_stores`,
+//! run by the cursor desugar): one whose raw code branches to a node by number, and an
+//! indexed tree (`kind = 4`).
+//!
+//! A later `let` of the same name at the top level of the block ends the scope (its
+//! initializer still reads this binding), as shadowing does.
+
+use crate::error::{Error, Result, Span};
+use crate::v2::analysis::ast_walk::{stmt_blocks, stmt_exprs, subexprs, walk_expr, walk_stmts};
+use crate::v2::ast::{
+    CallArg, ForEachIter, V2AssignOp, V2BinOp, V2Expr, V2Stmt, V2Type, V2UnaryOp,
+};
+use crate::v2::temp_args;
+
+/// The builtin that writes only its destination (`crates/sims-vm/src/primitives/random.rs`).
+const DRAW: &str = "random";
+
+thread_local! {
+    /// The file being desugared declares or imports a callable named `random`, which then
+    /// is no draw: [`UserDrawGuard`].
+    static USER_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the file being desugared as one whose `random(..)` may be a callable of its own (a
+/// tree, helper or import of that name), which may write any temp: while it lives, `random`
+/// is a call like any other to the checks here and in [`super::temp_args`].
+pub(crate) struct UserDrawGuard(bool);
+
+impl UserDrawGuard {
+    pub(crate) fn set(user: bool) -> Self {
+        Self(USER_DRAW.with(|c| c.replace(user)))
+    }
+}
+
+impl Drop for UserDrawGuard {
+    fn drop(&mut self) {
+        USER_DRAW.with(|c| c.set(self.0));
+    }
+}
+
+/// Whether `callee` is the builtin draw `random`: spelled so, in a file that declares no
+/// callable of that name.
+pub(crate) fn is_draw(callee: &V2Expr) -> bool {
+    matches!(callee, V2Expr::Ident(_, n) if n == DRAW) && !USER_DRAW.with(std::cell::Cell::get)
+}
+
+/// The builtins that write a `&mut` destination without reading it, always
+/// (`analysis::definite_init`).
+const PURE_OUT: [&str; 4] = ["random", "distance_to", "direction_to", "direction_from"];
+
+/// `obj.sprite_flags[i]` with an index other than a register (`temp[k]`, or `name`, the
+/// binding's: another name may be a plain variable):
+/// the lowering stages the index into `temp[0]` before the node that reads the flag
+/// (`TreeLowerer::sprite_flag_cell`), a write the source does not spell.
+pub(crate) fn stages_sprite_index(e: &V2Expr, name: &str) -> bool {
+    matches!(e, V2Expr::Index { base, index, .. }
+        if matches!(base.as_ref(), V2Expr::Field { field, .. } if field == "sprite_flags")
+            && literal_temp(index.without_unsafe()).is_none_or(|k| k.is_none())
+            && !matches!(index.without_unsafe(), V2Expr::Ident(_, n) if n == name))
+}
+
+/// How a call writes a `&mut` destination it takes (`analysis::definite_init` reads the same
+/// builtins so).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dest {
+    /// Always, without reading it first: a pure-out builtin, a builder chain's output.
+    Out,
+    /// After it may read it: a helper, tree or builtin taking `&mut T` (`inc_lt`).
+    InOut,
+    /// Only when it returns true (`Rel::..try_get`, `std::rel`'s `try_daily` and kin).
+    OnTrue,
+    /// Only when it returns false (`Anim::..step`, on the event edge).
+    OnFalse,
+    /// Perhaps, on either edge (`Anim::..play`, an object creation).
+    Maybe,
+}
+
+/// The [`Dest`] of the call `e`.
+fn dest_kind(e: &V2Expr) -> Dest {
+    match e {
+        V2Expr::Call { callee, .. } => match callee.as_ref() {
+            V2Expr::Ident(_, f) if PURE_OUT.contains(&f.as_str()) => {
+                if f == DRAW && !is_draw(callee) {
+                    Dest::InOut
+                } else {
+                    Dest::Out
+                }
+            }
+            V2Expr::Ident(_, f)
+                if crate::v2::analysis::definite_init::REL_TRY_HELPERS.contains(&f.as_str()) =>
+            {
+                Dest::OnTrue
+            }
+            _ => Dest::InOut,
+        },
+        V2Expr::MethodCall {
+            receiver, method, ..
+        } => {
+            // A builder chain starts at a `Noun::new(..)`-style call of a path.
+            let mut root = receiver.as_ref();
+            while let V2Expr::MethodCall { receiver, .. } = root {
+                root = receiver;
+            }
+            let noun = match root {
+                V2Expr::Call { callee, .. } => match callee.as_ref() {
+                    V2Expr::Path(_, segs) if segs.len() == 2 => segs[0].as_str(),
+                    _ => return Dest::InOut,
+                },
+                _ => return Dest::InOut,
+            };
+            match (noun, method.as_str()) {
+                ("Rel", "try_get") => Dest::OnTrue,
+                ("Anim", "step") => Dest::OnFalse,
+                ("Anim", "play") | ("CreateObject", _) => Dest::Maybe,
+                _ => Dest::Out,
+            }
+        }
+        _ => Dest::InOut,
+    }
+}
+
+/// The edge of the test `e` on which a call has surely written `name` through its `&mut name`
+/// destination (`Some(true)`: when the test holds), with nothing run after it that may write
+/// the temps.
+fn written_edge(e: &V2Expr, name: &str) -> Option<bool> {
+    let e = e.without_unsafe();
+    match e {
+        V2Expr::Unary {
+            op: V2UnaryOp::Not,
+            inner,
+            ..
+        } => written_edge(inner, name).map(|b| !b),
+        V2Expr::Binary {
+            lhs,
+            op: op @ (V2BinOp::And | V2BinOp::Or),
+            rhs,
+            ..
+        } => {
+            // `a && b` holds when both ran and held, `a || b` fails when both ran and failed;
+            // `b` runs after `a`.
+            let both = *op == V2BinOp::Or;
+            let rhs_edge = written_edge(rhs, name);
+            if rhs_edge == Some(!both) {
+                return rhs_edge;
+            }
+            (written_edge(lhs, name) == Some(!both) && !calls_in(rhs, name)).then_some(!both)
+        }
+        V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. }
+            if args.iter().any(|a| {
+                matches!(a.value.without_unsafe(), V2Expr::MutRef { inner, .. }
+                    if matches!(inner.as_ref(), V2Expr::Ident(_, n) if n == name))
+            }) =>
+        {
+            match dest_kind(e) {
+                Dest::OnTrue => Some(true),
+                Dest::OnFalse => Some(false),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The register words a binding cannot be named: substituting them would rewrite the
+/// register spellings themselves.
+const RESERVED: [&str; 6] = ["temp", "temps", "local", "param", "stack_obj", "self"];
+
+/// A `#[temp(N)] let ..`.
+struct TempLet<'s> {
+    span: Span,
+    name: &'s str,
+    k: u8,
+    ty: Option<&'s V2Type>,
+    /// None for the uninitialized form.
+    init: Option<&'s V2Expr>,
+}
+
+fn temp_let(s: &V2Stmt) -> Option<TempLet<'_>> {
+    match s {
+        V2Stmt::Let {
+            span,
+            name,
+            tuple: None,
+            ty,
+            init,
+            temp: Some(k),
+            ..
+        } => Some(TempLet {
+            span: *span,
+            name,
+            k: *k,
+            ty: ty.as_ref(),
+            init: Some(init),
+        }),
+        V2Stmt::LetUninit {
+            span,
+            name,
+            ty,
+            temp: Some(k),
+            ..
+        } => Some(TempLet {
+            span: *span,
+            name,
+            k: *k,
+            ty: Some(ty),
+            init: None,
+        }),
+        _ => None,
+    }
+}
+
+/// The register a `#[temp(N)] let` or `#[temp(N)] for` counter names, if `s` is one.
+fn binds_temp(s: &V2Stmt) -> Option<u8> {
+    match s {
+        V2Stmt::Let { temp: Some(k), .. } | V2Stmt::LetUninit { temp: Some(k), .. } => Some(*k),
+        V2Stmt::ForEach { iter, .. } => counter_temp(iter),
+        _ => None,
+    }
+}
+
+/// The temp a range loop keeps its counter in (`#[temp(N)] for`), through `.take(n)`.
+fn counter_temp(iter: &ForEachIter) -> Option<u8> {
+    match iter {
+        ForEachIter::Range { temp, .. } => *temp,
+        ForEachIter::Take { inner, .. } => counter_temp(inner),
+        _ => None,
+    }
+}
+
+/// `temp[k]` at `at`.
+fn register(at: Span, k: u8) -> V2Expr {
+    V2Expr::Index {
+        span: at,
+        base: Box::new(V2Expr::Ident(at, "temp".to_owned())),
+        index: Box::new(V2Expr::Int(at, i64::from(k))),
+    }
+}
+
+/// `e` with each name of `bound` (a `#[temp(k)]` binding's, in its range) written as its
+/// register `temp[k]`: the expression the desugar hands to lowering, so a fact lowering keys
+/// by an expression's text matches the source's.
+#[must_use]
+pub fn as_registers(e: &V2Expr, bound: &[(String, u8)]) -> V2Expr {
+    bound.iter().fold(e.clone(), |out, (name, k)| {
+        crate::v2::specialize::subst_ident(&out, name, register(out.span(), *k))
+    })
+}
+
+/// The literal register `temp[k]` an expression spells, if it is one.
+fn literal_temp(e: &V2Expr) -> Option<Option<u8>> {
+    let V2Expr::Index { base, index, .. } = e else {
+        return None;
+    };
+    if !matches!(base.as_ref(), V2Expr::Ident(_, n) if n == "temp") {
+        return None;
+    }
+    Some(match index.without_unsafe() {
+        V2Expr::Int(_, i) => u8::try_from(*i).ok(),
+        _ => None,
+    })
+}
+
+/// Rewrites each `#[temp(N)] let` of `list` (not of the lists nested in it) to the register it
+/// names: the `let` to the store `temp[N] = init;` (the uninitialized form to nothing), and the
+/// name, to the end of its scope, to `temp[N]`. Refuses a binding its live range does not
+/// keep (the module docs).
+pub(crate) fn expand_temp_bindings(list: &mut Vec<V2Stmt>) -> Result<()> {
+    let mut i = 0;
+    while i < list.len() {
+        let Some(TempLet {
+            span,
+            name,
+            k,
+            init,
+            ..
+        }) = temp_let(&list[i])
+        else {
+            i += 1;
+            continue;
+        };
+        let name = name.to_owned();
+        let has_init = init.is_some();
+        let end = check_binding(list, i)?;
+        let pairs = [(name, register(span, k))];
+        crate::v2::specialize::subst_stmts(&mut list[i + 1..end], &pairs)?;
+        match std::mem::replace(&mut list[i], V2Stmt::Break { span, label: None }) {
+            V2Stmt::Let { init, .. } if has_init => {
+                list[i] = V2Stmt::Assign {
+                    span,
+                    target: register(span, k),
+                    op: V2AssignOp::Set,
+                    value: init,
+                    pad4: None,
+                };
+                i += 1;
+            }
+            _ => {
+                list.remove(i);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks the `#[temp(N)] let` at `list[i]` against its live range (the module docs), and
+/// returns the end (exclusive) of the statements its name must be rewritten in: through the
+/// last statement naming it.
+pub fn check_binding(list: &[V2Stmt], i: usize) -> Result<usize> {
+    let Some(TempLet {
+        span,
+        name,
+        k,
+        ty,
+        init,
+    }) = temp_let(&list[i])
+    else {
+        return Ok(i + 1);
+    };
+    if RESERVED.contains(&name) {
+        return Err(Error::at(
+            span,
+            format!("a '#[temp(N)]' binding cannot be named '{name}': the name is a register word"),
+        ));
+    }
+    if let Some(t) = ty
+        && *t != V2Type::I16
+    {
+        return Err(Error::at(
+            span,
+            format!(
+                "a '#[temp({k})]' binding is an i16 (temp[{k}] holds one word), not '{}'",
+                t.display_name()
+            ),
+        ));
+    }
+    // A top-level `let` of the same name ends the scope; its initializer still reads this one.
+    let shadow = list[i + 1..]
+        .iter()
+        .position(|s| matches!(s, V2Stmt::Let { .. } | V2Stmt::LetUninit { .. }) && s.binds(name))
+        .map(|p| i + 1 + p);
+    let scope_end = shadow.unwrap_or(list.len());
+    let last = list[i + 1..scope_end]
+        .iter()
+        .rposition(|s| mentions(s, name))
+        .map(|p| i + 1 + p);
+    let shadow_reads = shadow.filter(|&j| match &list[j] {
+        V2Stmt::Let { init, .. } => reads_expr(init, name),
+        _ => false,
+    });
+    let end = match (shadow_reads, last) {
+        (Some(j), _) => j + 1,
+        (None, Some(l)) => l + 1,
+        (None, None) => return Ok(i + 1),
+    };
+    let live = &list[i + 1..end];
+    // Past its last mention the name is dead, and a nested block may bind it again.
+    if let Some(at) = rebinding(&list[i + 1..end.min(scope_end)], name) {
+        return Err(Error::at(
+            at,
+            format!(
+                "'{name}' is bound again while its '#[temp({k})]' binding is still read after this: rename one"
+            ),
+        ));
+    }
+    if let Some(j) = shadow_reads
+        && let Some(at) = stmt_blocks(&list[j])
+            .into_iter()
+            .find_map(|b| rebinding(b, name))
+    {
+        return Err(Error::at(
+            at,
+            format!(
+                "'{name}' is bound again while its '#[temp({k})]' binding is still read after this: rename one"
+            ),
+        ));
+    }
+    for (n, s) in live.iter().enumerate() {
+        refuse_in_range(s, name, k, n + 1 == live.len())?;
+    }
+    let mut flow = Flow {
+        name,
+        k,
+        frames: Vec::new(),
+        dry: false,
+    };
+    flow.block(live, init.is_some())?;
+    Ok(end)
+}
+
+/// Refuses a `#[temp(N)]` binding of a tree some entry may reach past its store: a raw block
+/// branching to a node by number (`-> true: 2`) may jump over it, and every node of an
+/// indexed tree (`kind = 4`) is an entry.
+pub(crate) fn refuse_skipped_stores(body: &[V2Stmt], indexed: bool) -> Result<()> {
+    let mut binding = None;
+    let mut by_number = false;
+    walk_stmts(body, &mut |s| {
+        if binding.is_none()
+            && let Some(t) = temp_let(s)
+        {
+            binding = Some((t.span, t.k));
+        }
+        if let V2Stmt::RawAir { code, .. } = s {
+            by_number |= crate::v2::lower::raw_jumps_by_number(code);
+        }
+    });
+    let Some((at, k)) = binding else {
+        return Ok(());
+    };
+    if indexed {
+        return Err(Error::at(
+            at,
+            format!(
+                "a '#[temp({k})]' binding cannot sit in an indexed tree ('kind = 4'): a call may enter it at any node, past the binding's store"
+            ),
+        ));
+    }
+    if by_number {
+        return Err(Error::at(
+            at,
+            format!(
+                "a '#[temp({k})]' binding cannot sit in a tree whose raw code branches to a node by number: the branch may skip the binding's store"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `s` (nested statements and closures included) names `name`.
+fn mentions(s: &V2Stmt, name: &str) -> bool {
+    let mut found = false;
+    walk_stmts(std::slice::from_ref(s), &mut |st| {
+        for e in stmt_exprs(st) {
+            found |= reads_expr(e, name);
+        }
+        if let V2Stmt::RawAir { code, .. } = st {
+            found |= crate::v2::analysis::ast_walk::raw_names(code, name);
+        }
+    });
+    found
+}
+
+/// Whether `e` names `name` (not as a callee), closure and branch bodies included.
+fn reads_expr(e: &V2Expr, name: &str) -> bool {
+    match e {
+        V2Expr::Ident(_, n) => n == name,
+        V2Expr::Call { callee, args, .. } => {
+            !matches!(callee.as_ref(), V2Expr::Ident(..)) && reads_expr(callee, name)
+                || args.iter().any(|a| reads_expr(&a.value, name))
+        }
+        V2Expr::Closure { param, body, .. } => {
+            param != name && body.iter().any(|s| mentions(s, name))
+        }
+        V2Expr::Block { body, .. } => body.iter().any(|s| mentions(s, name)),
+        _ => subexprs(e).into_iter().any(|c| reads_expr(c, name)),
+    }
+}
+
+/// A statement of `list` (nested statements and closures included) that binds `name` again.
+fn rebinding(list: &[V2Stmt], name: &str) -> Option<Span> {
+    let mut at = None;
+    walk_stmts(list, &mut |s| {
+        if at.is_none() && s.binds(name) {
+            at = Some(crate::v2::specialize::stmt_span(s));
+        }
+        for e in stmt_exprs(s) {
+            walk_expr(e, &mut |x| {
+                if let V2Expr::Closure { span, param, .. } = x
+                    && param == name
+                {
+                    at = at.or(Some(*span));
+                }
+            });
+        }
+    });
+    at
+}
+
+/// Refuses what no statement of a live range may hold (the module docs): `last` is whether
+/// `s` is the range's last statement, which may bind the register again.
+fn refuse_in_range(s: &V2Stmt, name: &str, k: u8, last: bool) -> Result<()> {
+    let mut err: Option<Error> = None;
+    let mut first = true;
+    walk_stmts(std::slice::from_ref(s), &mut |st| {
+        if err.is_some() {
+            return;
+        }
+        let top = std::mem::take(&mut first);
+        if binds_temp(st) == Some(k) && !(top && last && matches!(st, V2Stmt::Let { .. })) {
+            err = Some(Error::at(
+                crate::v2::specialize::stmt_span(st),
+                format!(
+                    "temp[{k}] is bound again while '{name}' (its '#[temp({k})]' binding) is still read after this: end one range before the other starts"
+                ),
+            ));
+            return;
+        }
+        match st {
+            V2Stmt::RawAir { code, span } => {
+                if crate::v2::lower::raw_defines_label(code) {
+                    err = Some(Error::at(
+                        *span,
+                        format!(
+                            "a raw block defining a jump label cannot sit in the range of the '#[temp({k})]' binding '{name}'"
+                        ),
+                    ));
+                } else if crate::v2::analysis::ast_walk::raw_names(code, name) {
+                    err = Some(Error::at(
+                        *span,
+                        format!(
+                            "a raw block cannot name the '#[temp({k})]' binding '{name}': write 'temp[{k}]' there"
+                        ),
+                    ));
+                }
+            }
+            V2Stmt::Defer { span, .. } => {
+                err = Some(Error::at(
+                    *span,
+                    format!(
+                        "a 'defer' block cannot sit in the range of the '#[temp({k})]' binding '{name}': it runs at its scope's end, on every path leaving it, where it may write the register"
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        for e in stmt_exprs(st) {
+            if err.is_some() {
+                return;
+            }
+            walk_expr(e, &mut |x| {
+                if err.is_some() {
+                    return;
+                }
+                if literal_temp(x) == Some(Some(k)) {
+                    err = Some(Error::at(
+                        x.span(),
+                        format!(
+                            "'temp[{k}]' is '{name}' here (its '#[temp({k})]' binding): write the name"
+                        ),
+                    ));
+                } else if let V2Expr::Closure { span, .. } | V2Expr::Block { span, .. } = x
+                    && reads_expr(x, name)
+                {
+                    err = Some(Error::at(
+                        *span,
+                        format!(
+                            "a closure or diverging branch cannot name the '#[temp({k})]' binding '{name}'"
+                        ),
+                    ));
+                }
+            });
+        }
+    });
+    err.map_or(Ok(()), Err)
+}
+
+/// What evaluating a statement's own expressions does to the binding.
+///
+/// The order the reads take against the calls is the lowering's: a node's nested calls run
+/// before the node reads its operands (a call's arguments are read before it runs: an inline
+/// helper snapshots one unless its body keeps the cell), `a && b` / `a || b` run `a` first,
+/// and an `if` / `match` expression its test first; siblings run in no order the source
+/// fixes.
+#[derive(Default)]
+struct Effect {
+    /// The first read of the name.
+    read: Option<Span>,
+    /// The first read that may come after a call of the same statement.
+    late: Option<Span>,
+    /// The first write the register may see that does not store the name: a call other than
+    /// the draw, a write through a computed index, a closure or a diverging branch.
+    clobber: Option<Span>,
+    /// The name is a call's `&mut` destination the call always writes (last, so it holds a
+    /// value after), with nothing after it that may write the temps.
+    stored: bool,
+    /// A diverging branch (`{ ..; break; }`), which may leave any frame on any path.
+    leaves: bool,
+    /// Inside a part that may not run (the right of `&&` / `||`, an arm of an `if` / `match`
+    /// expression): a destination written there is not surely written.
+    maybe: u32,
+}
+
+/// Whether evaluating `e` may run a call that writes the temps (any call but the draw, a
+/// closure, a diverging branch), or a dynamic-sprite read staging its index in `temp[0]`.
+fn calls_in(e: &V2Expr, name: &str) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| {
+        found |= match x {
+            V2Expr::Call { callee, .. } => !is_draw(callee),
+            V2Expr::MethodCall { .. } | V2Expr::Closure { .. } | V2Expr::Block { .. } => true,
+            _ => stages_sprite_index(x, name),
+        };
+    });
+    found
+}
+
+impl Effect {
+    /// The effect of `exprs`, evaluated in no fixed order (a statement's own expressions).
+    fn of(exprs: &[&V2Expr], name: &str) -> Self {
+        let mut fx = Self::default();
+        fx.node(exprs, name, false);
+        fx
+    }
+
+    /// `children`, evaluated in no fixed order and then read by their node: a read is late
+    /// when another child calls (or `late`: a call ran before the node).
+    fn node(&mut self, children: &[&V2Expr], name: &str, late: bool) {
+        let calls: Vec<bool> = children.iter().map(|c| calls_in(c, name)).collect();
+        let n = calls.iter().filter(|c| **c).count();
+        for (c, own) in children.iter().zip(&calls) {
+            let stored = std::mem::take(&mut self.stored);
+            self.expr(c, name, late || n > usize::from(*own));
+            // A sibling's call may run after the store.
+            self.stored = stored || self.stored && n <= usize::from(*own);
+        }
+    }
+
+    /// `e`, a part of the expression that may not run.
+    fn maybe_expr(&mut self, e: &V2Expr, name: &str, late: bool) {
+        self.maybe += 1;
+        self.expr(e, name, late);
+        self.maybe -= 1;
+    }
+
+    fn expr(&mut self, e: &V2Expr, name: &str, late: bool) {
+        match e {
+            V2Expr::Ident(at, n) if n == name => {
+                self.read = self.read.or(Some(*at));
+                if late {
+                    self.late = self.late.or(Some(*at));
+                }
+            }
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::And | V2BinOp::Or,
+                rhs,
+                ..
+            } => {
+                self.expr(lhs, name, late);
+                self.maybe_expr(rhs, name, late || calls_in(lhs, name));
+                // The right runs after the left's store.
+                self.stored &= !calls_in(rhs, name);
+            }
+            V2Expr::If {
+                cond,
+                then_value,
+                else_value,
+                ..
+            } => {
+                self.expr(cond, name, late);
+                let after = late || calls_in(cond, name);
+                self.maybe_expr(then_value, name, after);
+                self.maybe_expr(else_value, name, after);
+                self.stored &= !calls_in(then_value, name) && !calls_in(else_value, name);
+            }
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee, name, late);
+                let after = late || calls_in(scrutinee, name);
+                for a in arms {
+                    self.maybe_expr(&a.value, name, after);
+                }
+                self.stored &= !arms.iter().any(|a| calls_in(&a.value, name));
+            }
+            V2Expr::Call {
+                span, callee, args, ..
+            } => {
+                if !is_draw(callee) {
+                    self.clobber = self.clobber.or(Some(*span));
+                }
+                let dest = dest_kind(e);
+                let callee =
+                    (!matches!(callee.as_ref(), V2Expr::Ident(..))).then_some(callee.as_ref());
+                self.args(callee, args, name, late, dest);
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                args,
+                ..
+            } => {
+                self.clobber = self.clobber.or(Some(*span));
+                self.args(Some(receiver), args, name, late, dest_kind(e));
+            }
+            V2Expr::Index { span, .. } if stages_sprite_index(e, name) => {
+                // The staged index is written before the node reads the flag.
+                self.clobber = self.clobber.or(Some(*span));
+                self.node(&subexprs(e), name, late);
+            }
+            V2Expr::MutRef { inner, span } => {
+                if literal_temp(inner) == Some(None) {
+                    self.clobber = self.clobber.or(Some(*span));
+                }
+                self.expr(inner, name, late);
+            }
+            V2Expr::Closure { span, .. } => {
+                self.clobber = self.clobber.or(Some(*span));
+            }
+            V2Expr::Block { span, .. } => {
+                self.clobber = self.clobber.or(Some(*span));
+                self.leaves = true;
+            }
+            _ => self.node(&subexprs(e), name, late),
+        }
+    }
+
+    /// A call's receiver or callee and arguments: a `&mut name` destination the call always
+    /// writes is a store ([`Dest`]: one it may read first is a read too, and one it writes on
+    /// one edge alone is the test's, [`written_edge`]), and a list (`[a, b]`, staged in the
+    /// temps before the call) reads late.
+    fn args(
+        &mut self,
+        head: Option<&V2Expr>,
+        args: &[CallArg],
+        name: &str,
+        late: bool,
+        dest: Dest,
+    ) {
+        let mut children: Vec<&V2Expr> = head.into_iter().collect();
+        let mut stores = false;
+        for a in args {
+            if let V2Expr::MutRef { inner, .. } = a.value.without_unsafe()
+                && matches!(inner.as_ref(), V2Expr::Ident(_, n) if n == name)
+            {
+                if dest == Dest::InOut {
+                    children.push(inner);
+                }
+                stores |= matches!(dest, Dest::Out | Dest::InOut) && self.maybe == 0;
+            } else if matches!(a.value, V2Expr::Array(..) | V2Expr::Tuple(..)) {
+                self.expr(&a.value, name, true);
+            } else {
+                children.push(&a.value);
+            }
+        }
+        self.node(&children, name, late);
+        // Written last, after its arguments' calls.
+        self.stored |= stores;
+    }
+}
+
+/// A loop or labelled block a `break` / `continue` in the live range may leave: whether every
+/// path leaving it so far still holds the value.
+struct Frame {
+    label: Option<String>,
+    is_loop: bool,
+    breaks: bool,
+    continues: bool,
+}
+
+/// What a loop runs each pass before its body.
+struct LoopHead<'e> {
+    /// The test or step, evaluated each pass.
+    exprs: &'e [&'e V2Expr],
+    /// The step itself may write the temps.
+    steps_write: bool,
+    /// The test's edge that surely wrote the name ([`written_edge`]): `Some(true)` holds it in
+    /// the body, `Some(false)` once the loop is done.
+    edge: Option<bool>,
+}
+
+/// The forward walk of a live range: whether the register still holds the binding's value
+/// (`true` where no path reaches: an exit leaves nothing to join).
+struct Flow<'n> {
+    name: &'n str,
+    k: u8,
+    frames: Vec<Frame>,
+    /// A loop's first pass, which only finds the state its head settles at: no refusals.
+    dry: bool,
+}
+
+impl Flow<'_> {
+    fn refuse(&self, at: Span, message: String) -> Result<()> {
+        if self.dry {
+            Ok(())
+        } else {
+            Err(Error::at(at, message))
+        }
+    }
+
+    fn block(&mut self, list: &[V2Stmt], mut holds: bool) -> Result<bool> {
+        for s in list {
+            holds = self.stmt(s, holds)?;
+        }
+        Ok(holds)
+    }
+
+    /// Checks the reads of the expressions evaluated at the head of a statement, and returns
+    /// whether the register holds the value after them.
+    fn head(&mut self, fx: &Effect, holds: bool) -> Result<bool> {
+        let (name, k) = (self.name, self.k);
+        if let Some(at) = fx.read
+            && !holds
+        {
+            self.refuse(
+                at,
+                format!(
+                    "'{name}' is read where temp[{k}] may no longer hold it (a call, raw block or another store since its last store may have written the register): store it again first, or write 'temp[{k}]' without the binding"
+                ),
+            )?;
+        }
+        if let Some(at) = fx.late {
+            self.refuse(
+                at,
+                format!(
+                    "'{name}' is read after a call of the same statement, which may write temp[{k}] first: read it into a statement of its own first"
+                ),
+            )?;
+        }
+        if fx.leaves {
+            // A diverging branch may leave any frame, through any path.
+            for f in &mut self.frames {
+                f.breaks = false;
+                f.continues = false;
+            }
+        }
+        Ok(fx.stored || holds && fx.clobber.is_none())
+    }
+
+    fn stmt(&mut self, s: &V2Stmt, holds: bool) -> Result<bool> {
+        let name = self.name;
+        // `temps(..)` and `.add_index(n)` write their words before the statement runs: a
+        // word other than the name itself at its place overwrites the register.
+        let holds = holds
+            && !temp_args::staged_words(s).iter().any(|(i, v)| {
+                *i == usize::from(self.k) && !matches!(v, V2Expr::Ident(_, n) if n == name)
+            });
+        match s {
+            V2Stmt::Let { init, temp, .. } => {
+                let fx = Effect::of(&[init], name);
+                let after = self.head(&fx, holds)?;
+                Ok(after && *temp != Some(self.k))
+            }
+            V2Stmt::LetUninit { .. } => Ok(holds),
+            V2Stmt::Assign {
+                target, op, value, ..
+            } => {
+                let sets_name =
+                    *op == V2AssignOp::Set && matches!(target, V2Expr::Ident(_, n) if n == name);
+                if sets_name {
+                    // `name = value;`: the store comes after the value, calls and all.
+                    self.head(&Effect::of(&[value], name), holds)?;
+                    return Ok(true);
+                }
+                let mut fx = Effect::of(&[target, value], name);
+                // Through a computed index, or a reference (an inline helper's `&mut`
+                // parameter may be a caller's temp).
+                if literal_temp(target) == Some(None) || matches!(target, V2Expr::Deref { .. }) {
+                    fx.clobber = fx.clobber.or(Some(target.span()));
+                }
+                self.head(&fx, holds)
+            }
+            V2Stmt::Expr { expr, .. } => {
+                let fx = Effect::of(&[expr], name);
+                self.head(&fx, holds)
+            }
+            V2Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    let fx = Effect::of(&[v], name);
+                    self.head(&fx, holds)?;
+                }
+                Ok(true)
+            }
+            V2Stmt::ReturnError { .. } => Ok(true),
+            V2Stmt::Break { label, .. } => {
+                if let Some(f) = self.frame(label.as_deref()) {
+                    f.breaks &= holds;
+                }
+                Ok(true)
+            }
+            V2Stmt::Continue { label, .. } => {
+                if let Some(f) = self.frame(label.as_deref()) {
+                    f.continues &= holds;
+                }
+                Ok(true)
+            }
+            V2Stmt::RawAir { .. } | V2Stmt::Defer { .. } => Ok(false),
+            V2Stmt::WithLock {
+                lock_expr, body, ..
+            } => {
+                let fx = Effect::of(&[lock_expr], name);
+                self.head(&fx, holds)?;
+                self.block(body, false)?;
+                Ok(false)
+            }
+            V2Stmt::Block { label, body, .. } => {
+                let label = (!label.is_empty()).then(|| label.clone());
+                self.frames.push(Frame {
+                    label,
+                    is_loop: false,
+                    breaks: true,
+                    continues: true,
+                });
+                let out = self.block(body, holds);
+                let f = self.frames.pop().expect("pushed");
+                Ok(out? && f.breaks)
+            }
+            V2Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let fx = Effect::of(&[cond], name);
+                let at = self.head(&fx, holds)?;
+                let edge = written_edge(cond, name);
+                let a = self.block(then_body, at || edge == Some(true))?;
+                let b = self.block(else_body, at || edge == Some(false))?;
+                Ok(a && b)
+            }
+            V2Stmt::IfLetSome {
+                init,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let fx = Effect::of(&[init], name);
+                let at = self.head(&fx, holds)?;
+                let a = self.block(then_body, at)?;
+                let b = self.block(else_body, at)?;
+                Ok(a && b)
+            }
+            V2Stmt::LetSome {
+                init, else_body, ..
+            } => {
+                let fx = Effect::of(&[init], name);
+                let at = self.head(&fx, holds)?;
+                self.block(else_body, at)?;
+                Ok(at)
+            }
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                let fx = Effect::of(&[scrutinee], name);
+                let at = self.head(&fx, holds)?;
+                let mut out = at;
+                for arm in arms {
+                    out &= self.block(&arm.body, at)?;
+                }
+                Ok(out)
+            }
+            V2Stmt::While {
+                cond, body, label, ..
+            } => {
+                let edge = written_edge(cond, name);
+                self.looped(
+                    holds,
+                    label,
+                    LoopHead {
+                        exprs: &[cond],
+                        steps_write: false,
+                        edge,
+                    },
+                    body,
+                    None,
+                )
+            }
+            V2Stmt::ForEach {
+                iter,
+                body,
+                else_body,
+                label,
+                ..
+            } => {
+                let steps_write = match iter {
+                    ForEachIter::Range { temp, .. } => *temp == Some(self.k),
+                    _ => true,
+                };
+                let exprs = iter.exprs();
+                let head = LoopHead {
+                    exprs: &exprs,
+                    steps_write,
+                    edge: None,
+                };
+                self.looped(holds, label, head, body, else_body.as_deref())
+            }
+        }
+    }
+
+    /// The innermost loop (`continue`, or an unlabelled `break`) or the frame carrying
+    /// `label`. `None` when the jump leaves the live range, which then imposes nothing.
+    fn frame(&mut self, label: Option<&str>) -> Option<&mut Frame> {
+        match label {
+            Some(l) => self
+                .frames
+                .iter_mut()
+                .rev()
+                .find(|f| f.label.as_deref() == Some(l)),
+            None => self.frames.iter_mut().rev().find(|f| f.is_loop),
+        }
+    }
+
+    /// A loop: its [`LoopHead`], then its body, until the state at the head settles.
+    fn looped(
+        &mut self,
+        entry: bool,
+        label: &Option<String>,
+        LoopHead {
+            exprs,
+            steps_write,
+            edge,
+        }: LoopHead<'_>,
+        body: &[V2Stmt],
+        else_body: Option<&[V2Stmt]>,
+    ) -> Result<bool> {
+        let fx = Effect::of(exprs, self.name);
+        let pass = |this: &mut Self, top: bool, dry: bool| -> Result<(bool, bool, Frame)> {
+            let dry = this.dry || dry;
+            let was = std::mem::replace(&mut this.dry, dry);
+            let res = (|| {
+                let head = this.head(&fx, top)? && !steps_write;
+                this.frames.push(Frame {
+                    label: label.clone(),
+                    is_loop: true,
+                    breaks: true,
+                    continues: true,
+                });
+                let out = this.block(body, head || edge == Some(true));
+                let f = this.frames.pop().expect("pushed");
+                Ok((head, out?, f))
+            })();
+            this.dry = was;
+            res
+        };
+        let (_, out, f) = pass(self, entry, true)?;
+        let top = entry && out && f.continues;
+        let (head, _, f) = pass(self, top, false)?;
+        let head = head || edge == Some(false);
+        let exhausted = match else_body {
+            Some(e) => self.block(e, head)?,
+            None => head,
+        };
+        Ok(exhausted && f.breaks)
+    }
+}

@@ -57,6 +57,7 @@ mod fixes;
 mod if_cleanups;
 mod layout;
 mod temp_args;
+mod temp_binding;
 pub use layout::LAYOUT_BUDGET;
 mod anim_loop;
 mod let_init;
@@ -124,7 +125,7 @@ pub use entry::{
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_cursor_targets,
     lint_v2_cursor_walks, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
-    lint_v2_sources, lint_v2_temp_args, pack_dir_of,
+    lint_v2_sources, lint_v2_temp_args, lint_v2_temp_bindings, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENGINE_ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -363,6 +364,7 @@ pub const CURSOR_HANDLE: &str = "cursor_handle";
 pub const CURSOR_WALK: &str = "cursor_walk";
 pub const CURSOR_TARGET: &str = "cursor_target";
 pub const TEMP_ARGS: &str = "temp_args";
+pub const TEMP_BINDING: &str = "temp_binding";
 
 /// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
 /// `stack_obj` cursor) outside `raw { }`. Advisory for hand-written code, with no fix; the
@@ -667,6 +669,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "the lift's runs of `temp[0] = v0; ..` right before a call taking its arguments in the temps (`f(temps)`, an argless tree or library call), written as the call's `temps(v0, ..)`; proposed by the lift alone",
     ),
     warn(
+        TEMP_BINDING,
+        "the lift's stores `temp[k] = v;` whose register later statements read, written as a `#[temp(k)] let` those reads name; proposed by the lift alone",
+    ),
+    warn(
         UNUSED_UNSAFE,
         "an `unsafe { }` block that names no raw register (or sits inside another one)",
     ),
@@ -799,6 +805,9 @@ struct FileLinter<'a> {
     /// The lift's staged-arguments mode (`LintMode::TempArgs`): the only one that proposes
     /// `temp_args`.
     temp_args: bool,
+    /// The lift's temp-binding mode (`LintMode::TempBindings`): the only one that proposes
+    /// `temp_binding`.
+    temp_bindings: bool,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
@@ -835,6 +844,9 @@ struct FileLinter<'a> {
     self_handles: BTreeSet<String>,
     /// The body being linted is one a Sim runs (`self` follows `stack_obj`).
     sim_body: bool,
+    /// Where the body being linted names a `#[temp(k)]` binding in its range, by line and
+    /// column, with `k`: each is `temp[k]` itself.
+    temp_places: BTreeMap<(usize, usize), u8>,
     /// The body being linted holds a `defer`.
     body_has_defer: bool,
     /// The `if` ending a void body, whose twin `return;` branches collapse to nothing

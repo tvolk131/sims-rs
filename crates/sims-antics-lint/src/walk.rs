@@ -39,6 +39,7 @@ impl FileLinter<'_> {
     pub(super) fn lint_body(&mut self, body: &[V2Stmt], cx: BodyCx) {
         self.body += 1;
         self.sim_body = cx.sim;
+        self.temp_places = temp_binding::temp_places(body);
         self.body_has_defer = false;
         self.raw_declared.clear();
         self.raw_edges = false;

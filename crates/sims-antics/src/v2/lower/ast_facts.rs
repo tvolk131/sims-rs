@@ -1595,6 +1595,38 @@ pub fn raw_defines_label(code: &str) -> bool {
     }
 }
 
+/// Whether raw `.air` code branches to a node by number (`-> true: 2`, a `Node` or `Raw`
+/// target), or cannot be read: a branch that may land anywhere in the tree.
+pub fn raw_jumps_by_number(code: &str) -> bool {
+    use crate::ast::{Branches, Stmt, Target};
+    fn by_number(b: &Branches) -> bool {
+        [&b.on_true, &b.on_false]
+            .iter()
+            .any(|t| matches!(t, Target::Node(_) | Target::Raw(_)))
+    }
+    fn walk(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::RawOp { branches, .. } => by_number(branches),
+            Stmt::Primitive {
+                branches: Some(b), ..
+            }
+            | Stmt::Call {
+                branches: Some(b), ..
+            } => by_number(b),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => walk(then_body) || walk(else_body),
+            Stmt::While { body, .. } | Stmt::Loop { body, .. } | Stmt::Block { body, .. } => {
+                walk(body)
+            }
+            _ => false,
+        })
+    }
+    super::raw::parse_raw_air_stmts(code).is_none_or(|stmts| walk(&stmts))
+}
+
 /// Whether a `SetToNext::...step(...)` builder chain steps `stack_obj`: it does when `.step()`
 /// takes no argument (implicit `stack_obj`) or takes `&mut stack_obj`.
 pub(super) fn set_to_next_builder_steps_stack_obj(chain: &BuilderChain<'_>) -> bool {
