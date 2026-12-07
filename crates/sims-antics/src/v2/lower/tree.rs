@@ -132,7 +132,7 @@ impl<'a> TreeLowerer<'a> {
             || self.inherited_entry_save)
             && self.frame_args == 0;
         let body = replace_outside_strings(self.em.text(), PIN_SLOT, "0");
-        let body_nodes = mir::parse_body(&body);
+        let body_nodes = mir::parse_body_shared(&body);
         let body_ref = match &body_nodes {
             Some(nodes) => mir::Body::Nodes(nodes),
             None => mir::Body::Text(&body),
@@ -1319,7 +1319,7 @@ impl<'a> TreeLowerer<'a> {
 /// and neither is a part of a qualified constant's name such as `name.tuning`, since a local has
 /// no fields, nor the tree a `call name` runs). A body that does not lex counts as naming it.
 fn names_token(body: &str, name: &str) -> bool {
-    let nodes = mir::parse_body(body);
+    let nodes = mir::parse_body_shared(body);
     let body = match &nodes {
         Some(nodes) => mir::Body::Nodes(nodes),
         None => mir::Body::Text(body),
@@ -1332,7 +1332,6 @@ fn names_token(body: &str, name: &str) -> bool {
     .unwrap_or(true)
 }
 
-/// [`names_token`] over one token stream.
 /// [`names_token`] over one instruction's or condition's tokens.
 fn names_token_in(tokens: &[crate::lexer::Token], name: &str) -> bool {
     use crate::lexer::TokenKind as T;

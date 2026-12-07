@@ -58,6 +58,40 @@ pub(crate) fn with_body_tokens<R>(
     Some(f(&[&tokens[..]]))
 }
 
+/// A body's MIR nodes ([`parse_body`]) and whether [`print_nodes`] prints them as the body
+/// is, or `None` outside the MIR.
+type BodyRead = Option<(Arc<Vec<Stmt>>, bool)>;
+
+/// [`parse_body`] of `body`, shared per spelling across the process: the lowering reads the
+/// same finished body several times (its frame facts, the passes, the built tree), and a
+/// `check-corpus` or lift run builds the same trees again. Shared nodes share their lines'
+/// typed forms too.
+fn read_body(body: &str) -> Arc<BodyRead> {
+    static MEMO: crate::text_memo::TextMemo<Arc<BodyRead>> =
+        crate::text_memo::TextMemo::new(256 << 20);
+    MEMO.get_or(
+        body,
+        || {
+            Arc::new(parse_body(body).map(|nodes| {
+                let mut printed = String::with_capacity(body.len());
+                print_nodes(&nodes, 1, &mut printed);
+                let canonical = printed == body;
+                (Arc::new(nodes), canonical)
+            }))
+        },
+        // The nodes hold each line once more, with a node and a line handle apiece.
+        |_| body.len() * 2 + 128,
+    )
+}
+
+/// [`parse_body`], shared per spelling ([`read_body`]).
+pub(crate) fn parse_body_shared(body: &str) -> Option<Arc<Vec<Stmt>>> {
+    read_body(body)
+        .as_ref()
+        .as_ref()
+        .map(|(nodes, _)| Arc::clone(nodes))
+}
+
 /// A tree body the backend passes finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Finished {
@@ -73,19 +107,12 @@ pub(crate) enum Finished {
 impl Finished {
     /// The body `text` is: MIR nodes when [`parse_body`] reads it.
     pub(crate) fn from_text(text: String) -> Self {
-        match parse_body(&text) {
-            Some(nodes) => {
-                let mut printed = String::with_capacity(text.len());
-                print_nodes(&nodes, 1, &mut printed);
-                if printed == text {
-                    Finished::Mir(Arc::new(nodes))
-                } else {
-                    Finished::Laid {
-                        nodes: Arc::new(nodes),
-                        text,
-                    }
-                }
-            }
+        match &*read_body(&text) {
+            Some((nodes, true)) => Finished::Mir(Arc::clone(nodes)),
+            Some((nodes, false)) => Finished::Laid {
+                nodes: Arc::clone(nodes),
+                text,
+            },
             None => Finished::Text(text),
         }
     }

@@ -7,7 +7,7 @@
   - **Typed MIR lines** (§2.1): `sims-antics/src/v2/mir/code.rs` (new). It holds `Code<F>`,
     `Inst` and `Cond`, plus the `Line` trait that the passes read through.
   - **Typed bodies** (§2.2, §2.3): `v2/mir/typed.rs` (new). It holds `Finished`, `Body`,
-    `body_ast` and `with_body_tokens`. `parser.rs` gains `LineParser`.
+    `body_ast`, `with_body_tokens` and the shared body parse (`parse_body_shared`). `parser.rs` gains `LineParser`.
   - **Typed trees** (§2.4): `v2/lower/air_tree.rs` (new). It holds `AirTree`, `TreeHead`
     and `HeaderField`. `air_module.rs` stores `AirUnit::Tree(AirTree)`.
   - **Producers:** `lower/trees.rs` (standalone, framed, guard and hook trees),
@@ -75,6 +75,14 @@ lines in text order with its own `LineParser`.
   lines). The nodes feed the reads; the text is what gets printed;
 - `Text(String)`: a body outside the MIR subset, such as a raw node graph (`@nN: .. ->
   ..`) or a line with a comment.
+
+`parse_body` of a finished body is memoized process-wide by spelling (`read_body`, a
+256 MiB `TextMemo` like 5B-1's), together with whether the nodes print as the body is. The
+lowering reads the same body several times: for its frame facts, `names_token`, the passes
+and the built tree. A `check-corpus` run builds each tree once for each of its four checks.
+Shared nodes also share their lines' `Code` handles, so a line's typed form is looked up
+once per process rather than once per read. Without this memo the wave was slower than
+5B-1 (§5.3).
 
 The pipeline (`finish_body`) applies its passes to nodes. Each node pass returns `None`
 exactly when its text form would have returned the body unchanged. `Finished::map_nodes`
@@ -232,10 +240,24 @@ Over the corpus check (56,492 finished trees):
 
 ### 5.3 `check-corpus --jobs 8` (release)
 
-BENCH_TABLE
+Each figure is the best of three interleaved runs of the before (`c449decd3`) and after
+binaries. The machine was under heavy load from other work (load average about 20–80), so
+single runs vary by up to 50 %; the best runs agree to within a few percent.
 
-Both before and after, on both corpora: 0 check failures. The warning counts are unchanged
-(8,395 and 7,264).
+| Corpus | Before real / user | After real / user | Change |
+|---|---|---|---|
+| `v78/strict4` (1,191 files) | 17.22 s / 118.6 s | 16.14 s / 111.8 s | −6 % / −6 % |
+| `v78/beh4` (1,191 files) | 21.52 s / 151.0 s | 20.42 s / 143.0 s | −5 % / −5 % |
+
+A first measurement, before the shared body parse (§2.2), was **slower** than 5B-1. Best of
+three gave strict4 20.87 s / 146.4 s and beh4 27.94 s / 196.2 s. A `sample` profile put the
+difference in `parse_body` (`strip_strings`, `names_local_slot` and the substring checks).
+`TreeLowerer::finish` and `names_token` each called it on text that 5B-1 had only lexed
+through the shared token memo. Memoizing the body parse removed that cost. It also made each
+line's typed form a field read instead of a memo lookup.
+
+Both before and after, on both corpora: 0 check failures, 0 unformatted files, 0 lint
+errors and 0 `--fix` changes. The warning counts are unchanged (8,395 and 7,264).
 
 ### 5.4 Gates
 
