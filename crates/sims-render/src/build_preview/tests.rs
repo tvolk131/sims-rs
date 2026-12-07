@@ -611,3 +611,82 @@ fn sol_r1_parity_pond_flatness_pool_edge_billing_height_cap_sloped_grass_and_roo
         );
     }
 }
+
+/// A two-storey house: a 5×4 ground floor whose west 3×4 carries an upper
+/// storey. From the ground floor, 1.91 draws the roof layer of floor 1
+/// only (`0x4ad41b..0x4ad44c`), so the upper storey's roof never floats
+/// over the open ground floor; from floor 2 it draws both.
+#[test]
+fn roof_preview_draws_the_roofs_of_the_floors_shown_only() {
+    let world = test_world(16);
+    let mut lot = Lot::from_world(&world).unwrap();
+    let mut ground = vec![0i16; lot::FULL * lot::FULL];
+    let mut upper = vec![0i16; lot::FULL * lot::FULL];
+    for x in 5..=9 {
+        for y in 5..=8 {
+            ground[Lot::cell(x, y)] = 1;
+            if x <= 7 {
+                upper[Lot::cell(x, y)] = 2;
+            }
+        }
+    }
+    lot.outdoor_rooms.insert(0);
+    lot.levels[0].rooms = Some(ground);
+    lot.levels[1].rooms = Some(upper);
+    let [l1, l2] = detect_roof_footprints(&lot);
+    assert_eq!((l1.len(), l2.len()), (8, 12));
+
+    let pattern = RoofPattern::solid("test_slate", [140, 110, 96]);
+    let draw = |camera: &Camera, cfg: &RoofPreviewConfig| {
+        let mut canvas = Canvas::new(320, 280, [115, 113, 115]);
+        let stats = draw_roof_preview(&lot, camera, &pattern, cfg, &mut canvas);
+        (stats, canvas)
+    };
+    for rotation in 0..4 {
+        let mut camera = camera_for(&lot, Zoom::Far, rotation);
+        camera.center_on([7 * 16 + 8, 7 * 16], [160, 210]);
+        let every = draw(&camera, &RoofPreviewConfig::default());
+        let floor = |top: i32| RoofPreviewConfig {
+            top_level: Some(top),
+            ..RoofPreviewConfig::default()
+        };
+        let only = |level: i32| RoofPreviewConfig {
+            level: Some(level),
+            ..RoofPreviewConfig::default()
+        };
+        // Floor 2 shows both roofs, as before.
+        let second = draw(&camera, &floor(2));
+        assert_eq!(second.0, every.0, "rotation {rotation}");
+        assert_eq!(second.1.color, every.1.color, "rotation {rotation}");
+        // Floor 1 shows the ground floor's roof alone.
+        let first = draw(&camera, &floor(1));
+        let ground_only = draw(&camera, &only(1));
+        assert_eq!(first.0.footprint_tiles, 8, "rotation {rotation}");
+        assert_eq!(first.0, ground_only.0, "rotation {rotation}");
+        assert_eq!(first.1.color, ground_only.1.color, "rotation {rotation}");
+        assert_eq!(first.1.depth, ground_only.1.depth, "rotation {rotation}");
+        // The upper roof's own pixels stay empty from floor 1.
+        let upper_only = draw(&camera, &only(2));
+        let floating = (0..first.1.depth.len())
+            .filter(|&i| {
+                upper_only.1.depth[i] < EMPTY_DEPTH && ground_only.1.depth[i] == EMPTY_DEPTH
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            floating.len() > 200,
+            "rotation {rotation}: {}",
+            floating.len()
+        );
+        assert!(
+            floating.iter().all(|&i| first.1.depth[i] == EMPTY_DEPTH),
+            "rotation {rotation}: the upper roof floats over floor 1"
+        );
+        // An explicit level or footprint is not capped by the floor shown.
+        let capped_level = RoofPreviewConfig {
+            level: Some(2),
+            top_level: Some(1),
+            ..RoofPreviewConfig::default()
+        };
+        assert_eq!(draw(&camera, &capped_level).0, upper_only.0);
+    }
+}
