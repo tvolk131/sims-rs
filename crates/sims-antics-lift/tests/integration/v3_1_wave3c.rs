@@ -196,3 +196,82 @@ fn an_in_place_store_reads_only_omitted_defaults() {
         "random(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of",
     );
 }
+
+/// A `defer` in a branch runs as the branch ends, not where it is registered: a branch whose
+/// `defer` moves the cursor is not looked into (review finding).
+#[test]
+fn a_branch_with_a_moving_defer_is_refused() {
+    let err = compile_err(&act(
+        "        let o: Object = self.id;\n        if self.glow == 1 {\n            defer {\n                stack_obj = 7;\n            }\n            o.attr[1] = 1;\n        }\n        o.attr[2] = 2;\n",
+    ));
+    assert!(err.contains("moves the cursor while it uses 'o'"), "{err}");
+}
+
+/// Raw code may `break` out of a loop where the analysis cannot follow it: a loop holding raw
+/// code is not looked into (review finding).
+#[test]
+fn a_loop_holding_raw_code_is_refused() {
+    let err = compile_err(&act(
+        "        let o: Object = self.id;\n        while self.glow < 3 {\n            o.attr[1] = 1;\n            if self.glow == 2 {\n                raw {\n                    stack_obj := 7;\n                    break;\n                }\n            }\n            return true;\n        }\n        o.attr[2] = 2;\n",
+    ));
+    assert!(err.contains("moves the cursor while it uses 'o'"), "{err}");
+}
+
+/// An inline helper's raw code is lowered into the caller's frame, where it may write the
+/// local that saves the cursor (review finding).
+#[test]
+fn a_raw_helper_between_a_save_and_its_restore_is_refused() {
+    let smash = "\n    fn smash() {\n        raw {\n            op 2 (0, 0, 8, 0, 0, 5, 25, 7);\n        }\n    }\n";
+    let err = compile_err(&act_with(
+        "        let o: Object = self.id;\n        stack_obj = 7;\n        smash();\n        o.attr[2] = 2;\n",
+        smash,
+    ));
+    assert!(
+        err.contains("the inline helper's raw code may write that local"),
+        "{err}"
+    );
+    // Outside the stretch it is fine.
+    compile_bytes(&act_with(
+        "        smash();\n        let o: Object = self.id;\n        stack_obj = 7;\n        o.attr[2] = 2;\n",
+        smash,
+    ));
+}
+
+/// A raw branch to a node by number may land anywhere in the tree, past a save or between a
+/// move and its restore (review finding): a handle that needs a save is refused there. One
+/// that needs none builds the bytes of its cursor spelling, whatever the branch reaches.
+#[test]
+fn a_saved_handle_in_a_tree_branching_by_number_is_refused() {
+    let jump =
+        "        raw {\n            expr(my.attr[0] := 1) -> true: 1, false: 1;\n        }\n";
+    let err = compile_err(&act(&format!(
+        "        let o: Object = self.id;\n        stack_obj = 7;\n        o.attr[1] = 1;\n{jump}"
+    )));
+    assert!(err.contains("branches to a node by number"), "{err}");
+    assert_same_bytes(
+        &act(&format!(
+            "        let o: Object = self.id;\n        o.attr[1] = 1;\n        stack_obj = 7;\n{jump}"
+        )),
+        &act(&format!(
+            "        stack_obj = self.id;\n        stack_obj.attr[1] = 1;\n        stack_obj = 7;\n{jump}"
+        )),
+    );
+}
+
+/// With `temps(..)` the callee's other parameters read the temps, so the cursor's argument is
+/// the one right before it (review finding).
+#[test]
+fn a_stack_obj_argument_before_staged_temps_with_value_parameters() {
+    let poke = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self, #[stack_obj] o: Object, value: i16) {\n        o.attr[1] = value;\n    }\n";
+    let poke_raw = "\n    #[bhav(id = 4301)]\n    fn poke(&mut self, value: i16) {\n        stack_obj.attr[1] = value;\n    }\n";
+    assert_same_bytes(
+        &act_with(
+            "        let o: Object = self.id;\n        self.poke(o, temps(5));\n",
+            poke,
+        ),
+        &act_with(
+            "        stack_obj = self.id;\n        self.poke(temps(5));\n",
+            poke_raw,
+        ),
+    );
+}

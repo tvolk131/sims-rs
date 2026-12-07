@@ -70,32 +70,38 @@ type CursorSlot = Option<(usize, usize)>;
 /// and a helper whose body may move it (or one named like a builtin it then shadows, `find_best_object`, `look_towards` or
 /// `notify_out_of_idle`) moves it
 /// whatever a call passes (`usize::MAX`).
+///
+/// It also names the file's inline helpers that hold raw code (directly or through a helper
+/// they call), which may write any local of the frame they are lowered into.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct MovingFns(BTreeMap<String, usize>);
+pub struct MovingFns {
+    least: BTreeMap<String, usize>,
+    raw: BTreeSet<String>,
+}
 
 impl MovingFns {
     /// Whether a call of `name` passing `args` arguments may move the cursor.
     #[must_use]
     pub fn moves(&self, name: &str, args: usize) -> bool {
-        self.0.get(name).is_some_and(|&least| args < least)
+        self.least.get(name).is_some_and(|&least| args < least)
     }
 
     /// Whether some call of `name` may move the cursor (it names such a helper, which a call of
     /// a builtin of its name then reaches).
     #[must_use]
     pub fn may_move(&self, name: &str) -> bool {
-        self.0.contains_key(name)
+        self.least.contains_key(name)
     }
 
     /// The helpers some call of which may move the cursor.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.least.keys().map(String::as_str)
     }
 
     /// Notes that a call of `name` passing fewer than `least` arguments may move the cursor;
     /// whether that raised what was known.
     fn note(&mut self, name: &str, least: usize) -> bool {
-        let at = self.0.entry(name.to_owned()).or_insert(0);
+        let at = self.least.entry(name.to_owned()).or_insert(0);
         let raised = least > *at;
         *at = (*at).max(least);
         raised
@@ -175,6 +181,15 @@ impl CursorParams {
                 };
                 if least > 0 {
                     raised |= self.moving_fns.note(&f.name, least);
+                }
+            }
+            for f in fns {
+                if !self.moving_fns.raw.contains(&f.name)
+                    && (raw_in(&f.body).is_some()
+                        || calls_raw_helper(&f.body, &self.moving_fns).is_some())
+                {
+                    self.moving_fns.raw.insert(f.name.clone());
+                    raised = true;
                 }
             }
             if !raised {
@@ -633,9 +648,18 @@ fn desugar_body(body: &mut Vec<V2Stmt>, params: &CursorParams) -> Result<()> {
 
 /// [`desugar_body`] of a tree entered with a Sim (`sim_caller`) or not.
 fn desugar_body_in(body: &mut Vec<V2Stmt>, params: &CursorParams, sim_caller: bool) -> Result<()> {
+    let mut by_number = None;
+    walk_stmts(body, &mut |s| {
+        if let V2Stmt::RawAir { code, span } = s
+            && crate::v2::lower::raw_jumps_by_number(code)
+        {
+            by_number = by_number.or(Some(*span));
+        }
+    });
     let mut names = Spills {
         taken: body_names(body),
         next: 0,
+        by_number,
     };
     desugar_block(body, &mut names, &params.moving_fns, &BTreeSet::new())?;
     if !params.is_empty() {
@@ -650,6 +674,9 @@ struct Spills {
     /// Every name the body binds, reads, or names in raw code.
     taken: BTreeSet<String>,
     next: usize,
+    /// A raw block of the body that branches to a node by number (or cannot be read): the
+    /// branch may skip a save, so no handle of the body takes one.
+    by_number: Option<Span>,
 }
 
 impl Spills {
@@ -1666,8 +1693,30 @@ fn allocate_handle(
                 ),
             ));
         }
-        // Raw code can write any frame local, the one that saves the cursor included.
+        // A branch by number may land anywhere, past a save or between a move and its
+        // restore. (A handle with no save builds the bytes of its cursor spelling, whatever
+        // the branch reaches.)
+        if !plan.saves.is_empty()
+            && let Some(at) = spills.by_number
+        {
+            return Err(Error::at(
+                at,
+                format!(
+                    "this raw block branches to a node by number, which may skip the compiler's save of the cursor for '{name}' or land between a move and its restore: branch to a label, or name the object with 'stack_obj'"
+                ),
+            ));
+        }
+        // Raw code can write any frame local, the one that saves the cursor included: a raw
+        // block, or an inline helper (lowered into this frame) that holds one.
         for (from, to) in plan.save_ranges() {
+            if let Some(at) = calls_raw_helper(&rest[from..to], moving_fns) {
+                return Err(Error::at(
+                    at,
+                    format!(
+                        "the compiler saves the cursor in a frame local before this call and restores it for '{name}', and the inline helper's raw code may write that local: move the call, or name the object with 'stack_obj'"
+                    ),
+                ));
+            }
             if let Some(at) = raw_in(&rest[from..to]) {
                 return Err(Error::at(
                     at,
@@ -1761,6 +1810,19 @@ impl Scope<'_> {
     /// block, or a loop whose head does not name the handle (a `while`, or a `for` over a range,
     /// neither cancelled on abort).
     fn region(&self, s: &V2Stmt) -> Option<Kind> {
+        // Raw code may jump out of any statement (`break`, `continue`, a label) where the
+        // analysis cannot follow it.
+        if raw_in(std::slice::from_ref(s)).is_some() {
+            return None;
+        }
+        // A `defer` runs as its list ends, not where it is registered.
+        let mut shell = s.clone();
+        if blocks_mut(&mut shell).into_iter().any(|b| {
+            b.iter()
+                .any(|d| matches!(d, V2Stmt::Defer { .. }) && self.effects(d).moves)
+        }) {
+            return None;
+        }
         let head = self.head(s);
         Some(match s {
             V2Stmt::If {
@@ -1992,6 +2054,34 @@ fn raw_in(list: &[V2Stmt]) -> Option<Span> {
     at
 }
 
+/// A call in `list` (nested statements included) of an inline helper that holds raw code
+/// ([`MovingFns`]).
+fn calls_raw_helper(list: &[V2Stmt], fns: &MovingFns) -> Option<Span> {
+    let mut at = None;
+    walk_stmts(list, &mut |s| {
+        for e in stmt_exprs(s) {
+            walk_expr(e, &mut |x| {
+                let name = match x {
+                    V2Expr::Call { callee, .. } => match callee.as_ref() {
+                        V2Expr::Ident(_, n) => Some(n),
+                        _ => None,
+                    },
+                    V2Expr::MethodCall {
+                        receiver, method, ..
+                    } if matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self") => {
+                        Some(method)
+                    }
+                    _ => None,
+                };
+                if name.is_some_and(|n| fns.raw.contains(n)) {
+                    at = at.or(Some(x.span()));
+                }
+            });
+        }
+    });
+    at
+}
+
 /// A raw block in `list` (nested statements included) naming `name`.
 fn raw_names(list: &[V2Stmt], name: &str) -> Option<Span> {
     let mut at = None;
@@ -2123,6 +2213,22 @@ impl Strip<'_> {
                     || crate::v2::temp_args::is_staged_temps(&a.value)
             });
             let given = args.len() - usize::from(staged);
+            // `temps(..)` is the call's only value argument besides the cursor's: the
+            // callee's other parameters read the temps. The cursor's comes right before it.
+            if staged && given > 0 {
+                let k = given - 1;
+                let arg = &args[k];
+                if !is_cursor(&arg.value) {
+                    return Err(Error::at(
+                        arg.span,
+                        format!(
+                            "a '#[stack_obj]' argument is the object the cursor holds: pass a handle ('let o: Object = ..;'), a '#[stack_obj]' parameter or 'stack_obj' ('{name}' takes it right before its 'temps(..)')"
+                        ),
+                    ));
+                }
+                args.remove(k);
+                return self.callee(e);
+            }
             if given < count {
                 return Err(Error::at(
                     span,
@@ -2144,6 +2250,11 @@ impl Strip<'_> {
             }
             args.remove(k);
         }
+        self.callee(e)
+    }
+
+    /// Strips the callee (or receiver) of call `e`.
+    fn callee(&self, e: &mut V2Expr) -> Result<()> {
         if let V2Expr::Call { callee, .. }
         | V2Expr::MethodCall {
             receiver: callee, ..
