@@ -90,9 +90,11 @@ a slider, and a test pins that.
 - `game/tests/ui_sounds.rs`: `help_balloon_triggers_click_once`
   replaces `help_balloon_triggers_are_silent`, which pinned the old,
   silent press.
-- The install-backed help-balloon tests under `tests/integration/goth/`
-  expected a press to whoosh only. With this record they expect the click
-  before it, and a click alone where a balloon is replaced in place.
+- The install-backed help-balloon tests in
+  `tests/integration/goth/control_panel.rs` still expect a press to
+  whoosh only. They need the click before it, and a click alone where a
+  balloon is replaced in place. That file belongs to another track, so
+  the update lands there.
 
 ## Residuals
 
