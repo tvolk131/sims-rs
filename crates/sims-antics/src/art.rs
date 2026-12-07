@@ -45,9 +45,12 @@ pub enum FurnitureShape {
     Mirror,
     /// A wall-hung casement window: a frame (trim) around glass (primary) split into four panes
     /// by muntins, with a sill below and a glint of sky (accent), on the wall behind its tile.
+    /// `.antics` v2 has no name for it yet, so `open-window` draws [`FurnitureShape::WallPhone`]
+    /// in a window's colors meanwhile.
     Window,
     /// A potted houseplant: a pot (primary) with a rim (trim) and a fern's fronds (accent)
-    /// spreading above it, standing on the floor.
+    /// spreading above it, standing on the floor. `.antics` v2 has no name for it yet, so
+    /// `open-houseplant` draws [`FurnitureShape::TrashCan`] in a fern's colors meanwhile.
     Houseplant,
 }
 

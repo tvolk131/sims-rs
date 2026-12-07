@@ -13,6 +13,9 @@
 // Mode sells a window with its wall, as it does a door; a window bought and hung on a plain wall
 // keeps that wall plain (the style a window gives its wall is a definition word `.antics` does
 // not set yet).
+//
+// Its sprite is a placeholder: the window shape (`FurnitureShape::Window`, a framed pane split by
+// muntins) has no `.antics` name yet, so it draws the wall phone's shape in a window's colors.
 
 use std::flags::ObjectFlags2;
 

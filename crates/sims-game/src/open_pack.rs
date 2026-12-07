@@ -1238,8 +1238,8 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
     // Shape masks: style 1 (standard wall), style 2 (fence/half), style 3 (a door's wall: the
     // starter house's doorways, a standard wall with a round-topped archway through its middle),
     // style 9 (diagonal cap) and style 22 (a window's wall: the starter house's windows, drawn as
-    // a standard wall, the window object drawing its panes over it, so a window sold in Buy Mode
-    // leaves its wall whole), both standing (`cut = false`) and cutaway (`cut = true`), across
+    // a standard wall with the window object drawn over it, so a window sold in Buy Mode leaves
+    // its wall whole), both standing (`cut = false`) and cutaway (`cut = true`), across
     // all 3 zooms.
     for style in [1u16, 2, 3, 9, WINDOW_WALL_STYLE] {
         for cut in [false, true] {

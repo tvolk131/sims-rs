@@ -559,3 +559,94 @@ fn a_sim_waters_a_wilted_fern_of_its_own_accord() {
     run_until(&mut game, 30, |g| attr(g, fern, FERN_OCCUPIED) == 0);
     assert_eq!(attr(&game, fern, FERN_OCCUPIED), 0, "the fern is free");
 }
+
+/// Queues `Water` on the fern for `sim` by hand, and runs until it starts;
+/// returns the order's id and a probe for `sim`'s current order.
+fn start_watering(game: &mut Game, sim: u16, fern: u16) -> (i32, impl Fn(&Game) -> i32 + use<>) {
+    assert!(offered(game, sim, fern, WATER), "a dry fern is offered");
+    let uid = game
+        .lot_mut()
+        .queue_interaction(sim, fern, WATER)
+        .expect("an order")
+        .expect("the queue takes it");
+    let active = move |g: &Game| {
+        g.lot().world().objects[&sim]
+            .person
+            .as_ref()
+            .unwrap()
+            .active
+            .uid
+    };
+    run_until(game, 300, |g| active(g) == uid);
+    assert_eq!(active(game), uid, "the watering starts");
+    (uid, active)
+}
+
+/// A fern turned to face the wall it stands against (as Buy Mode allows) is
+/// still watered: the Sim waters it from any free tile beside it.
+#[test]
+fn a_fern_facing_its_wall_is_watered_from_beside_it() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    content(&mut game, &[me, other]);
+    let [fern] = all_of(&game, FERN)[..] else {
+        panic!("one fern in the starter house");
+    };
+    // The starter fern stands in the living room's north-west corner; facing
+    // 0 its front is the tile north of it, beyond the wall.
+    assert_eq!(tile_of(&game, fern).0, [22, 24]);
+    assert_eq!(
+        wall(&game, [22, 24], false),
+        (true, 1),
+        "a wall north of it"
+    );
+    patch_world(&mut game, |world| {
+        world.objects.get_mut(&fern).unwrap().data[FACING] = 0;
+    });
+    set_moisture(&mut game, fern, 10);
+    let (uid, active) = start_watering(&mut game, me, fern);
+    run_until(&mut game, 1_000, |g| active(g) != uid);
+    assert_ne!(active(&game), uid, "the watering is over");
+    assert_eq!(attr(&game, fern, MOISTURE), 100, "watered to full");
+    assert_eq!(attr(&game, fern, TIMES_WATERED), 1);
+    assert_eq!(attr(&game, fern, FERN_OCCUPIED), 0, "the fern is free");
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+/// A watering called off after its first pour, while the Sim waits to pour
+/// again, keeps what it poured, pours no more, does not count, and lets go
+/// of the fern. (Left thirsty, the fern may then be watered again of a
+/// Sim's own accord, which is a new order.)
+#[test]
+fn a_watering_called_off_midway_keeps_its_first_pour() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    content(&mut game, &[me, other]);
+    let [fern] = all_of(&game, FERN)[..] else {
+        panic!("one fern in the starter house");
+    };
+    set_moisture(&mut game, fern, 10);
+    let (uid, active) = start_watering(&mut game, me, fern);
+    run_until(&mut game, 300, |g| attr(g, fern, MOISTURE) > 10);
+    let poured = attr(&game, fern, MOISTURE);
+    assert_eq!(poured, 35, "one pour");
+    // Midway through the moment between pours.
+    run_until(&mut game, 2, |_| false);
+    assert_eq!(attr(&game, fern, MOISTURE), poured);
+    assert_eq!(attr(&game, fern, FERN_OCCUPIED), 1, "the fern is held");
+    assert!(
+        game.lot_mut().cancel(me, uid).expect("the cancel").counts,
+        "the watering is called off"
+    );
+    let mut most = poured;
+    run_until(&mut game, 300, |g| {
+        most = most.max(attr(g, fern, MOISTURE));
+        active(g) != uid
+    });
+    assert_ne!(active(&game), uid, "the watering is over");
+    assert_eq!(most, poured, "no more pours");
+    assert_eq!(attr(&game, fern, MOISTURE), poured);
+    assert_eq!(attr(&game, fern, TIMES_WATERED), 0, "not watered to full");
+    assert_eq!(attr(&game, fern, FERN_OCCUPIED), 0, "the fern is free");
+    assert_eq!(data(&game, fern, ROOM_IMPACT), THIRSTY, "thirsty");
+}
