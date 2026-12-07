@@ -89,8 +89,12 @@ impl Model {
             return None;
         }
         let mut expanded = expanded.remove(0);
-        let (air, declared) = without_locals(&expanded.air_source);
-        expanded.air_source = air;
+        let mut declared = BTreeMap::new();
+        for tree in expanded.air.tree_texts_mut() {
+            let (air, tree_declared) = without_locals(tree);
+            *tree = air;
+            declared.extend(tree_declared);
+        }
         let compiled = compile_expanded_v2_object_for_check(expanded).ok()?;
         Some(
             declared

@@ -17,7 +17,7 @@ fn air(src: &str) -> String {
         .into_iter()
         .next()
         .expect("one object")
-        .air_source;
+        .air_source();
     let start = air.find("tree 4300").expect("tree 4300");
     air[start..].to_owned()
 }

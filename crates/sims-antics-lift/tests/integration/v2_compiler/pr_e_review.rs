@@ -65,7 +65,7 @@ impl PrEReview {
         &PackResolverConfig::default(),
     )
     .expect("expand review probe");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     let tree = |label: &str| {
         let start = air
             .find(&format!("\"{label}\""))
@@ -139,7 +139,7 @@ impl Tuned for PrETuned {}
         &PackResolverConfig::default(),
     )
     .expect("expand tuned probe");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(air.contains(":= 31;") && air.contains(":= 17;"), "{air}");
 
     // Trees whose bytes matter beyond `.air` semantics skip the backend pass: a raw block
@@ -188,7 +188,7 @@ impl PrELayout {
         &PackResolverConfig::default(),
     )
     .expect("expand layout probe");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     let tree = |label: &str| {
         let start = air
             .find(&format!("\"{label}\""))

@@ -1,6 +1,8 @@
 //! Deterministic lexer for the `.air` (Antics IR) low-level textual IR layer
 //! with 1-based line/column spans.
 
+use std::sync::Arc;
+
 use crate::error::{Error, Result, Span};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +49,23 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+}
+
+/// [`tokenize`], shared: one lexing per distinct text across the process
+/// ([`crate::text_memo`]). For the text the v2 lowering reads many times over (a `raw { .. }`
+/// block's code, a tree body its passes scan).
+pub(crate) fn tokenize_shared(source: &str) -> crate::text_memo::Shared<[Token]> {
+    static MEMO: crate::text_memo::TextMemo<crate::text_memo::Shared<[Token]>> =
+        crate::text_memo::TextMemo::new(256 << 20);
+    MEMO.get_or(
+        source,
+        || tokenize(source).map(Arc::from),
+        |tokens| {
+            tokens
+                .as_ref()
+                .map_or(0, |t| t.len() * size_of::<Token>() + source.len())
+        },
+    )
 }
 
 pub fn tokenize(source: &str) -> Result<Vec<Token>> {

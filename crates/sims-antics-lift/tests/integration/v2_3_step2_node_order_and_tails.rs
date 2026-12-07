@@ -514,7 +514,7 @@ fn rewrites_keep_calls_that_read_the_nodes_after_them() {
     )
     .expect("expands")
     .remove(0)
-    .air_source;
+    .air_source();
     let header = air.lines().find(|l| l.contains("\"t\"")).expect("tree t");
     assert!(header.contains("narrow_callees: [290]"), "{header}");
     compile_object(&narrow);
@@ -740,7 +740,7 @@ fn air_of_t(src: &str) -> Vec<String> {
     .into_iter()
     .next()
     .expect("one object")
-    .air_source;
+    .air_source();
     let at = air.find("\"t\"").expect("tree t");
     air[at..]
         .lines()

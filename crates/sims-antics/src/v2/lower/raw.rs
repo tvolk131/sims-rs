@@ -4,12 +4,24 @@
 use super::*;
 
 /// Parses a `raw { ... }` block's `.air` text the same way the lowering validates it.
-pub(super) fn parse_raw_air_stmts(code: &str) -> Option<Vec<crate::ast::Stmt>> {
+/// Parsed once per distinct block across the process ([`crate::parser::parse_module_shared`]).
+pub(super) fn parse_raw_air_stmts(code: &str) -> Option<RawAirStmts> {
     let wrapped = format!("tree 4096 \"__raw_check\" {{\n{code}\n}}\n");
-    let parsed = crate::parser::parse_module(&wrapped).ok()?;
-    match parsed.items.into_iter().next() {
-        Some(crate::ast::Item::Tree(t)) => Some(t.body),
-        _ => None,
+    let parsed = crate::parser::parse_module_shared(&wrapped).ok()?;
+    matches!(parsed.items.first(), Some(crate::ast::Item::Tree(_))).then_some(RawAirStmts(parsed))
+}
+
+/// The statements of a parsed `raw { ... }` block ([`parse_raw_air_stmts`]), shared.
+pub(super) struct RawAirStmts(std::sync::Arc<crate::ast::Module>);
+
+impl std::ops::Deref for RawAirStmts {
+    type Target = [crate::ast::Stmt];
+
+    fn deref(&self) -> &[crate::ast::Stmt] {
+        match self.0.items.first() {
+            Some(crate::ast::Item::Tree(t)) => &t.body,
+            _ => unreachable!("checked by parse_raw_air_stmts"),
+        }
     }
 }
 
@@ -186,7 +198,7 @@ pub(super) fn raw_reserved_declarations(code: &str) -> Vec<&'static str> {
         super::builders::ANIM_EVENT_SCRATCH,
     ];
     let mut found = Vec::new();
-    let Ok(tokens) = crate::lexer::tokenize(code) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
         return found;
     };
     for (i, pair) in tokens.windows(2).enumerate() {
@@ -201,7 +213,7 @@ pub(super) fn raw_reserved_declarations(code: &str) -> Vec<&'static str> {
         }
     }
     let wrapped = format!("tree 4096 \"__raw_names\" {{\n{code}\n}}\n");
-    if let Ok(module) = crate::parser::parse_module_lenient(&wrapped)
+    if let Ok(module) = crate::parser::parse_module_lenient_shared(&wrapped)
         && let Some(crate::ast::Item::Tree(tree)) = module.items.first()
     {
         let mut labels = BTreeSet::new();
@@ -345,7 +357,7 @@ pub(super) fn validate_raw_air_stmts(
 /// reports it).
 pub(super) fn raw_inline_callees(code: &str) -> Vec<u16> {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize(code) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
         return Vec::new();
     };
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
@@ -410,7 +422,7 @@ pub(super) fn raw_block_is_layout_free(code: &str) -> bool {
     if code.contains("/*") || code.contains('#') {
         return false;
     }
-    let Ok(tokens) = crate::lexer::tokenize(code) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
         return false;
     };
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);

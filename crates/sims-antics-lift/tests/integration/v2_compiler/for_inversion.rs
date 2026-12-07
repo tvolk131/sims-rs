@@ -147,7 +147,7 @@ fn literal_for_loops_count_bottom_tested_and_run_live() {
     let expanded =
         sims_antics::v2::expand_v2_source_to_objects("inverted.antics", FOR_INVERSION_V2, &cfg)
             .expect("expand inverted loops");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     for needle in [
         // The counter starts at the first value; the step is the test, last.
         "let __v_i_0 = 0;\n    while true {\n        my.attr[0] += __v_i_0;\n        if !__v_i_0 inc_lt 5 {\n            break;\n        }\n    }",
@@ -181,7 +181,7 @@ fn a_temp_counter_indexes_temp_scopes_directly() {
     for n in [0u8, 1] {
         let expanded = sims_antics::v2::expand_v2_source_to_objects("flags.antics", &src(n), &cfg)
             .unwrap_or_else(|e| panic!("#[temp({n})]: {e}"));
-        let air = &expanded[0].air_source;
+        let air = &expanded[0].air_source();
         assert!(air.contains(&format!("scope(27, {n}) := 1;")), "{air}");
         assert!(!air.contains("temp[0] := temp["), "{air}");
     }
@@ -247,7 +247,7 @@ fn edge_and_raw_continue_ranges_keep_their_old_form() {
     );
     let expanded = sims_antics::v2::expand_v2_source_to_objects("edges.antics", FOR_EDGES_V2, &cfg)
         .expect("expand edge loops");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(!air.contains("dec_gt 32765"), "{air}");
     assert!(air.contains("inc_lt 3 {"), "{air}");
     assert!(!air.contains("if !__v_i_0 inc_lt 3"), "{air}");
@@ -259,7 +259,7 @@ fn a_temp_counter_indexes_person_words_after_a_cursor_move() {
     let cfg = PackResolverConfig::default();
     let expanded = sims_antics::v2::expand_v2_source_to_objects("person.antics", src, &cfg)
         .unwrap_or_else(|e| panic!("{e}"));
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(air.contains("scope(30, 2) := 1;"), "{air}");
 }
 
@@ -271,7 +271,7 @@ fn a_numbered_raw_branch_keeps_the_head_tested_form() {
     let cfg = PackResolverConfig::default();
     let expanded = sims_antics::v2::expand_v2_source_to_objects("numbered.antics", src, &cfg)
         .unwrap_or_else(|e| panic!("{e}"));
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(air.contains("inc_lt 2 {"), "{air}");
     assert!(!air.contains("if !__v_i_0 inc_lt 2"), "{air}");
     // The same branch inside an event loop pins it too.
@@ -282,7 +282,7 @@ fn a_numbered_raw_branch_keeps_the_head_tested_form() {
         );
         let expanded = sims_antics::v2::expand_v2_source_to_objects("numbered.antics", &src, &cfg)
             .unwrap_or_else(|e| panic!("{e}"));
-        let air = &expanded[0].air_source;
+        let air = &expanded[0].air_source();
         assert!(air.contains("inc_lt 3 {"), "{air}");
         assert!(!air.contains("if !__v_i_0 inc_lt 3"), "{air}");
     }

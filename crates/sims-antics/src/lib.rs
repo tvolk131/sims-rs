@@ -33,6 +33,7 @@ pub mod parser;
 pub mod prim_schema;
 pub mod sim_pack;
 pub mod structure_lift;
+pub(crate) mod text_memo;
 pub mod v2;
 
 pub use compile::{

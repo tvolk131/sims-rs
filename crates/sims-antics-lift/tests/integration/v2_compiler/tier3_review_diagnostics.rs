@@ -546,9 +546,9 @@ impl OriginPinger {
     let pinger_exp =
         sims_antics::v2::expand_v2_source_to_objects("pinger.antics", pinger_src, &cfg).unwrap();
     assert!(
-        pinger_exp[0].air_source.contains("0x7f530012"),
+        pinger_exp[0].air_source().contains("0x7f530012"),
         "objects_of::<ReversedMulti>() must enumerate origin tile 0x7f530012, not first-listed slave:\n{}",
-        pinger_exp[0].air_source
+        pinger_exp[0].air_source()
     );
 
     // 3. P1-3: Side-effecting object data (`self.data[1]` facing) stages through scratch local!
@@ -570,9 +570,9 @@ impl SafeDataWrite {
     let facing_exp =
         sims_antics::v2::expand_v2_source_to_objects("facing.antics", facing_src, &cfg).unwrap();
     assert!(
-        !facing_exp[0].air_source.contains("stack.data[1] := 2;"),
+        !facing_exp[0].air_source().contains("stack.data[1] := 2;"),
         "self.data[1] compound arithmetic must stage in scratch local before writing facing:\n{}",
-        facing_exp[0].air_source
+        facing_exp[0].air_source()
     );
 
     // 4. P2-2: Module helper using `objects_of::<GuardedCounter>()` ignores caller-local `enum GuardedCounter`!

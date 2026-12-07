@@ -1315,7 +1315,7 @@ impl<'a> TreeLowerer<'a> {
 /// no fields, nor the tree a `call name` runs). A body that does not lex counts as naming it.
 fn names_token(body: &str, name: &str) -> bool {
     use crate::lexer::TokenKind as T;
-    crate::lexer::tokenize(body).map_or(true, |tokens| {
+    crate::lexer::tokenize_shared(body).map_or(true, |tokens| {
         let dot = |i: Option<usize>| {
             i.and_then(|i| tokens.get(i))
                 .is_some_and(|t| matches!(t.kind, T::Dot))

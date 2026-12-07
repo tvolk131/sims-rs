@@ -234,8 +234,8 @@ pub fn v2_enum_param_domains(path: &Path, pack_dir: Option<&Path>) -> Result<Vec
         return Err(Error::new("the v2 source lowered to more than one object"));
     };
     // Plain trees by label; interactions (which may share a label) take no arguments.
-    let air = crate::parser::parse_module(&expanded.air_source)?;
-    let compiled = crate::compile::compile_antics(&expanded.air_source)?;
+    let air = expanded.air.to_ast()?;
+    let compiled = crate::lower::lower_module(&air)?;
     let mut by_label: BTreeMap<&str, Vec<u16>> = BTreeMap::new();
     for item in &air.items {
         if let crate::ast::Item::Tree(t) = item

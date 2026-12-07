@@ -197,7 +197,7 @@ fn maxis_interop_extern_calls_bcon_tables_sparse_states_and_trees_lower_exactly(
     let expanded =
         sims_antics::v2::expand_v2_source_to_objects("lamp.antics", INTEROP_LAMP_V2, &cfg)
             .expect("expand interop lamp");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
 
     // Sparse state: `glow @ 9` keeps its exact slot, auto states fill 0..=7, attributes = 10,
     // and the uninitialized explicit slot is NOT zeroed by init.
@@ -377,7 +377,7 @@ impl SparseHoles {
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects("holes.antics", src, &cfg)
         .expect("expand holes");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     // Fields take slots in declaration order; `b` has no `Default` value, so init leaves it
     // untouched.
     assert!(
@@ -608,7 +608,7 @@ impl Rebind {
 "#;
     let expanded = sims_antics::v2::expand_v2_source_to_objects("rebind.antics", src, &cfg)
         .expect("expand rebind");
-    let air = &expanded[0].air_source;
+    let air = &expanded[0].air_source();
     assert!(air.contains("let __self_obj = stack_obj;"), "{air}");
     // Runtime BCON arguments are read (and may fault) before any temp is staged.
     let first_read = air.find("= bcon[").expect("runtime bcon snapshot");

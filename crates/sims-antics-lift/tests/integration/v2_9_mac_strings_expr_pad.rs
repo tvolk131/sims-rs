@@ -76,7 +76,7 @@ mod mac_strings {
         )
         .expect("expand")
         .remove(0)
-        .air_source;
+        .air_source();
         assert!(
             air.contains("str 300 \"Synth editor set\" mac_resource {"),
             "{air}"

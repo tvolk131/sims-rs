@@ -330,7 +330,8 @@ pub struct IncrementalV2Base {
 #[derive(Clone)]
 pub struct IncrementalBuilt {
     pub compiled: CompiledObject,
-    pub air_source: String,
+    /// The object's lowered `.air` module ([`super::AirModule::text`] prints it).
+    pub air: super::AirModule,
     pub self_attr_indices: BTreeSet<i64>,
     pub quiet_negations: BTreeSet<(usize, usize, String)>,
     pub context_needs: Vec<super::capabilities::ContextNeed>,

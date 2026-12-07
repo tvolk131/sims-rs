@@ -132,7 +132,7 @@ impl Base for DemoLamp {
     let air = expand_v2_source_to_objects("impl_object.antics", src, &cfg())
         .expect("expand")
         .remove(0)
-        .air_source;
+        .air_source();
     let init_at = air.find("tree 4096 \"Init\"").expect("Init tree");
     let run_at = air.find("tree 4097 \"Main\"").expect("Main tree");
     let init_air = &air[init_at..run_at];
@@ -439,7 +439,7 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     )
     .expect("expand discard_self")
     .remove(0)
-    .air_source;
+    .air_source();
     let go_at = discard_air.find("tree 4300").expect("tree 4300");
     assert!(!discard_air[go_at..].contains("let "), "{discard_air}");
 }
@@ -842,7 +842,7 @@ impl CursorRestored {
         expand_v2_source_to_objects("cursor_restored.antics", restored_self_call, &cfg())
             .expect("expand cursor_restored")
             .remove(0)
-            .air_source;
+            .air_source();
     let caller_at = expanded.find("tree 4301").expect("tree 4301");
     let caller_air = &expanded[caller_at..];
     assert!(
@@ -897,7 +897,7 @@ impl ExplicitCursorSelf {
         expand_v2_source_to_objects("explicit_cursor.antics", explicit_cursor_call, &cfg())
             .expect("expand explicit_cursor")
             .remove(0)
-            .air_source;
+            .air_source();
     let caller_at = expanded.find("tree 4301").expect("tree 4301");
     let discard_at = expanded.find("tree 4302").expect("tree 4302");
     let caller_air = &expanded[caller_at..discard_at];
@@ -950,7 +950,7 @@ impl CursorBeforeMove {
         expand_v2_source_to_objects("cursor_before_move.antics", before_move_call, &cfg())
             .expect("expand cursor_before_move")
             .remove(0)
-            .air_source;
+            .air_source();
     let caller_at = expanded.find("tree 4301").expect("tree 4301");
     let caller_air = &expanded[caller_at..];
     assert!(
@@ -995,7 +995,7 @@ impl CursorStackObj {
     let expanded = expand_v2_source_to_objects("cursor_stack.antics", stack_call, &cfg())
         .expect("expand cursor_stack")
         .remove(0)
-        .air_source;
+        .air_source();
     let caller_at = expanded.find("tree 4301").expect("tree 4301");
     let caller_air = &expanded[caller_at..];
     assert!(

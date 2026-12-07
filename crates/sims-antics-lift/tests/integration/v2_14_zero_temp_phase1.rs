@@ -35,7 +35,7 @@ fn air_of(name: &str, src: &str) -> String {
     expand_v2_source_to_objects(name, src, &cfg())
         .unwrap_or_else(|e| panic!("{name} must expand: {e}\n{src}"))
         .remove(0)
-        .air_source
+        .air_source()
 }
 
 /// Runs a compiled object's `BHAV` `tree_id` in `sims_vm` with initial `temps` and returns

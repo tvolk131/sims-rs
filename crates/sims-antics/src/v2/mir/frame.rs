@@ -173,7 +173,7 @@ pub(crate) const IDLE_SCRATCH: &str = "<idle scratch>";
 /// branch targets (`-> .. ;`) is not an operand and stays. `None` if the body does not lex.
 pub(crate) fn place_locals(body: &str, slots: &BTreeMap<String, usize>) -> Option<String> {
     use crate::lexer::TokenKind as T;
-    let tokens = crate::lexer::tokenize(body).ok()?;
+    let tokens = crate::lexer::tokenize_shared(body).ok()?;
     let mut line_starts = vec![0];
     line_starts.extend(body.match_indices('\n').map(|(i, _)| i + 1));
     // The lexer counts columns in bytes.
@@ -682,7 +682,7 @@ pub(crate) fn frame_words(body: &str, min_locals: usize) -> Option<usize> {
 /// otherwise it may be anything.
 pub(crate) fn may_read_global_34(body: &str, consts: &BTreeMap<String, String>) -> bool {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize(body) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(body) else {
         return true;
     };
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);

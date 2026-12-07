@@ -244,7 +244,7 @@ impl InitBase for R1Probe {
             .into_iter()
             .next()
             .unwrap()
-            .air_source;
+            .air_source();
     assert!(
         probe_air.contains("route_to(1)"),
         "route_b must lower to routing-only ordinal 1:\n{probe_air}"
@@ -508,7 +508,7 @@ impl Object for InitParts {
     .into_iter()
     .next()
     .unwrap()
-    .air_source;
+    .air_source();
     assert!(init_parts_air.contains("my.id"), "{init_parts_air}");
     compile_v2_source("init_parts.antics", init_parts_src, &empty_cfg)
         .expect("self.parts() in init must compile");

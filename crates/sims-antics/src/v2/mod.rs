@@ -49,10 +49,7 @@ pub use loader::{PackResolverConfig, ResolvedModule, resolve_v2_file, resolve_v2
 pub use lower::{ExpandedV2Object, VariantSpec, lower_resolved_module};
 pub use parser::parse_v2_file;
 
-use crate::compile::{
-    CompiledObject, CompiledPack, CompiledPackObject, compile_object_from_manifest,
-    compile_object_from_manifest_for_check, compile_object_from_manifest_with_symbols, package_far,
-};
+use crate::compile::{CompiledObject, CompiledPack, CompiledPackObject, package_far};
 use crate::error::{Error, Result};
 use crate::manifest::PackManifest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,7 +187,7 @@ pub fn expand_v2_to_air(file_path: &Path, pack_dir: Option<&Path>) -> Result<Str
     let expanded = lower_resolved_module(&resolved)?;
     Ok(expanded
         .into_iter()
-        .map(|o| o.air_source)
+        .map(|o| o.air_source())
         .collect::<Vec<_>>()
         .join("\n"))
 }
@@ -450,13 +447,37 @@ pub(crate) fn compile_expanded_v2_object_with_symbols(
     BTreeSet<u16>,
     Vec<crate::lower::SiblingCall>,
 )> {
+    compile_expanded_v2_object_options(expanded, false)
+}
+
+fn compile_expanded_v2_object_inner(
+    expanded: ExpandedV2Object,
+    synthesize_wavs: bool,
+) -> Result<CompiledObject> {
+    compile_expanded_v2_object_options(expanded, synthesize_wavs).map(|(compiled, ..)| compiled)
+}
+
+/// Compiles `expanded` through the `.air` backend from its typed module
+/// ([`crate::compile::compile_object_from_air_module`]), then adds its variants and gives
+/// shared sounds their names back.
+fn compile_expanded_v2_object_options(
+    expanded: ExpandedV2Object,
+    synthesize_wavs: bool,
+) -> Result<(
+    CompiledObject,
+    crate::lower::ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<crate::lower::SiblingCall>,
+)> {
     let air_label = format!("{}.air", expanded.slug);
     let objd_id = expanded.manifest.objd_id;
     let ctss_id = expanded.manifest.ctss_id;
     let (mut compiled, symbols, module_trees, sibling_calls) =
-        compile_object_from_manifest_with_symbols(
+        crate::compile::compile_object_from_air_module(
             expanded.manifest,
-            &[(&air_label, &expanded.air_source)],
+            &air_label,
+            &expanded.air,
+            synthesize_wavs,
         )?;
     if !expanded.variants.is_empty() {
         compiled.iff_bytes =
@@ -470,35 +491,6 @@ pub(crate) fn compile_expanded_v2_object_with_symbols(
         }
     }
     Ok((compiled, symbols, module_trees, sibling_calls))
-}
-
-fn compile_expanded_v2_object_inner(
-    expanded: ExpandedV2Object,
-    synthesize_wavs: bool,
-) -> Result<CompiledObject> {
-    let air_label = format!("{}.air", expanded.slug);
-    let objd_id = expanded.manifest.objd_id;
-    let ctss_id = expanded.manifest.ctss_id;
-    let mut compiled = if synthesize_wavs {
-        compile_object_from_manifest(expanded.manifest, &[(&air_label, &expanded.air_source)])?
-    } else {
-        compile_object_from_manifest_for_check(
-            expanded.manifest,
-            &[(&air_label, &expanded.air_source)],
-        )?
-    };
-    if !expanded.variants.is_empty() {
-        compiled.iff_bytes =
-            append_variants(&compiled.iff_bytes, objd_id, ctss_id, &expanded.variants)?;
-    }
-    if !expanded.shared_sound_names.is_empty() {
-        compiled.iff_bytes =
-            rename_shared_sounds(&compiled.iff_bytes, &expanded.shared_sound_names)?;
-        for (_, placeholder, _) in &expanded.shared_sound_names {
-            compiled.sounds_wav.remove(placeholder);
-        }
-    }
-    Ok(compiled)
 }
 
 /// Gives each listed FWAV chunk (`(id, placeholder, name)`) its shared sound name and label

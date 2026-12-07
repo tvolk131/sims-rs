@@ -118,7 +118,7 @@ fn pr_f_if_expressions_and_or_patterns_run_live() {
 
     let air = &sims_antics::v2::expand_v2_source_to_objects("sugar.antics", PR_F_SUGAR_V2, &cfg)
         .expect("expand sugar")[0]
-        .air_source;
+        .air_source();
     for needle in [
         // `let x = if ..` writes the binding; `||` / `&&` test in place, in order.
         "let __v_wide_",
@@ -344,7 +344,7 @@ fn pr_f_zero_raw_and_decompiler_gaps_run_live() {
 
     let air = &sims_antics::v2::expand_v2_source_to_objects("gaps_f.antics", PR_F_GAPS_V2, &cfg)
         .expect("expand gaps")[0]
-        .air_source;
+        .air_source();
     let tree = |label: &str| {
         let start = air
             .find(&format!("\"{label}\""))
@@ -576,7 +576,7 @@ fn pr_f_review_regressions_lower_soundly() {
         compile_v2_source(name, src, &cfg).unwrap_or_else(|e| panic!("{name} must compile: {e}"));
         let expanded = sims_antics::v2::expand_v2_source_to_objects(name, src, &cfg)
             .unwrap_or_else(|e| panic!("{name} must expand: {e}"));
-        let air = &expanded[0].air_source;
+        let air = &expanded[0].air_source();
         let start = air
             .find(&format!("tree {id} "))
             .unwrap_or_else(|| panic!("{name}: no tree {id} in:\n{air}"));

@@ -203,7 +203,7 @@ pub fn addr(e: &V2Expr) -> usize {
 /// The `.air` locals (`let NAME` / `local NAME`) a `raw` block declares.
 pub fn raw_locals(code: &str) -> Vec<String> {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize(code) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
         return Vec::new();
     };
     tokens
@@ -222,7 +222,7 @@ pub fn raw_parse(
     code: &str,
 ) -> std::result::Result<(), (crate::error::Error, usize)> {
     let wrapped = format!("tree 4096 \"__raw_check\" {{\n{prelude}{code}\n}}\n");
-    match crate::parser::parse_module(&wrapped) {
+    match crate::parser::parse_module_shared(&wrapped) {
         Ok(_) => Ok(()),
         Err(e) => Err((e, 2 + prelude.lines().count())),
     }
@@ -231,7 +231,7 @@ pub fn raw_parse(
 /// The constants a `raw` block declares itself, by full name (`K`, `T.e`).
 pub fn raw_own_consts(code: &str) -> BTreeSet<String> {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize(code) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
         return BTreeSet::new();
     };
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
@@ -252,7 +252,7 @@ pub fn raw_own_consts(code: &str) -> BTreeSet<String> {
 /// or declaration, is not in `known`, and the block does not declare itself.
 pub fn raw_guesses(code: &str, known: &BTreeSet<String>) -> String {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize(code) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
         return String::new();
     };
     let own = raw_own_consts(code);
@@ -287,11 +287,11 @@ pub fn raw_guesses(code: &str, known: &BTreeSet<String>) -> String {
 /// Whether a `raw` block's brackets balance (an unbalanced block may continue another).
 pub fn raw_balanced(code: &str) -> bool {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize(code) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
         return false;
     };
     let mut depth = 0i64;
-    for t in &tokens {
+    for t in tokens.iter() {
         match t.kind {
             K::LBrace | K::LParen | K::LBracket => depth += 1,
             K::RBrace | K::RParen | K::RBracket => depth -= 1,

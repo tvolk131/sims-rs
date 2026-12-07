@@ -536,7 +536,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         {
             let frames = BTreeMap::from([(
                 built.compiled.name.clone(),
-                parse_air_frames(&built.air_source),
+                parse_air_frames(&built.air.text()),
             )]);
             let self_attr_indices =
                 BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
@@ -560,7 +560,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             let frames = expanded.as_ref().map(|objects| {
                 objects
                     .iter()
-                    .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
+                    .map(|e| (e.name.clone(), parse_air_frames(&e.air_source())))
                     .collect()
             });
             let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded

@@ -283,7 +283,7 @@ fn names_as_target(
     operand: &dyn Fn(&[&crate::lexer::TokenKind], usize) -> Option<usize>,
 ) -> bool {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize(text) else {
+    let Ok(tokens) = crate::lexer::tokenize_shared(text) else {
         return true;
     };
     let kinds: Vec<&T> = tokens.iter().map(|t| &t.kind).collect();
