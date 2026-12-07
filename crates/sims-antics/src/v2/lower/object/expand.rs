@@ -1,7 +1,7 @@
 //! Expanding one object declaration: `lower_object_with`.
 
 use super::*;
-use crate::v2::ast::{AdvertiseDecl, CallbackSlotRef, TableGuard};
+use crate::v2::ast::{AdvertiseDecl, CallbackSlotRef, TableAction, TableGuard};
 
 /// The last callback-table entry `#[callback(N)]` names: the game's tables hold 31 entries
 /// (0..=30), and the definition fallback the engine reads without one holds 30.
@@ -1231,13 +1231,40 @@ pub(super) fn lower_object_with(
         Ok(id)
     };
 
-    let init_id = alloc_tree_id(init_pinned_id, Some(4096), obj.span)?;
-    let main_id = alloc_tree_id(main_pinned_id, Some(4097), obj.span)?;
+    // An asset overlay keeps the base definitions' entry points
+    // (`crate::v2::OverlayLoweringGuard`): it gets no generated `Init` tree that would write
+    // nothing but zero defaults (a new object's attributes start at zero), and no idle `Main`.
+    let overlay = crate::v2::overlay_lowering();
+    let generate_init = !overlay
+        || !init_blocks.is_empty()
+        || lifecycle_frames.contains_key("Init")
+        || functionals.iter().any(|f| f.decl.score.is_some())
+        || env
+            .states
+            .values()
+            .any(|s| !s.skip_zero_init && s.init.is_some());
+    let generate_main = !overlay || main_block.is_some() || lifecycle_frames.contains_key("Main");
+    let init_id = if generate_init {
+        alloc_tree_id(init_pinned_id, Some(4096), obj.span)?
+    } else {
+        0
+    };
+    let main_id = if generate_main {
+        alloc_tree_id(main_pinned_id, Some(4097), obj.span)?
+    } else {
+        0
+    };
     // Standalone `#[bhav] fn` IDs are allocated up front so bodies (and siblings) can `call` them.
     let mut tree_ids: BTreeMap<String, u16> = BTreeMap::new();
+    // The trees no other object may run by name: plain `#[bhav] fn`s that are not `pub`
+    // (an interaction's or a callback's tree is the engine's to run, so it needs no `pub`).
+    let mut private_trees: BTreeSet<u16> = BTreeSet::new();
     for t in &tree_members {
         let id = alloc_tree_id(t.decl.pinned_id, None, t.decl.span)?;
         tree_ids.insert(t.decl.ident.clone(), id);
+        if !t.decl.is_pub && t.decl.interactions.is_empty() && t.decl.callbacks.is_empty() {
+            private_trees.insert(id);
+        }
     }
     let load_id = if load_blocks.is_empty() {
         None
@@ -1598,7 +1625,9 @@ pub(super) fn lower_object_with(
             ctx.line("return true;".to_owned());
         }
         let label = frame.label.clone().unwrap_or_else(|| "Init".to_owned());
-        write_framed_tree(&mut trees_air, ctx, init_id, &label, &frame, 0, "Init")?;
+        if generate_init {
+            write_framed_tree(&mut trees_air, ctx, init_id, &label, &frame, 0, "Init")?;
+        }
     }
 
     // 8d. Main tree (`impl Object { fn run(...) }`).
@@ -1656,7 +1685,9 @@ pub(super) fn lower_object_with(
             ctx.line("}".to_owned());
         }
         let label = frame.label.clone().unwrap_or_else(|| "Main".to_owned());
-        write_framed_tree(&mut trees_air, ctx, main_id, &label, &frame, 0, "Main")?;
+        if generate_main {
+            write_framed_tree(&mut trees_air, ctx, main_id, &label, &frame, 0, "Main")?;
+        }
     }
 
     // 8d2. Optional OBJf lifecycle hooks: `load` (OBJf 2), `reset` (OBJf 3), `cleanup` (OBJf 4).
@@ -2190,41 +2221,72 @@ pub(super) fn lower_object_with(
     // 8i. `#[interaction(..)]` on a `#[bhav] fn`: interaction-table entries whose action is
     // the tree, after the interactions above, in source order or by their `index`.
     // (`index = N`, the attribute's span, the entry)
+    // `#[interaction(.., action = ..)]` on an `impl Name` block (v3.1) follow them: entries
+    // whose action is a library tree.
     type Entry = (Option<(Span, u16)>, Span, InteractionSpec);
     let mut table: Vec<Entry> = Vec::new();
-    for t in &tree_members {
-        for e in &t.decl.interactions {
-            let test = match &e.guard {
-                None => None,
-                Some(TableGuard::Id(_, id)) => Some(TreeRef::Id(*id)),
-                Some(TableGuard::Tree(gspan, name)) => {
-                    let Some(g) = env.trees.get(name) else {
-                        return Err(Error::at(
-                            *gspan,
-                            format!("'guard = Self::{name}' names no '#[bhav] fn' of this object"),
-                        ));
-                    };
-                    Some(TreeRef::Id(g.id))
-                }
-            };
-            table.push((
-                e.index,
-                e.span,
-                InteractionSpec {
-                    name: e.label.clone(),
-                    action: TreeRef::Id(env.trees[&t.decl.ident].id),
-                    test,
-                    flags: e.flags,
-                    flags2: e.flags2,
-                    autonomy: e.autonomy,
-                    attenuation_code: e.attenuation_code,
-                    attenuation: e.attenuation,
-                    joining_index: e.joining_index,
-                    menu_id: e.menu_id.map(|(_, m)| m),
-                    motives: resolve_advertises(&env, &e.advertises)?,
-                },
-            ));
-        }
+    let library_entries = obj.table_entries.iter().map(|e| {
+        let action = match &e.action {
+            Some(TableAction::Id(_, id)) => Ok(*id),
+            Some(TableAction::Path(aspan, module, name)) => env
+                .lookup_extern_mod(&resolved.module_id, module, true)
+                .and_then(|(_, _, decl)| {
+                    decl.fns
+                        .iter()
+                        .find(|f| &f.name == name)
+                        .map(|f| (decl, f.id))
+                })
+                .ok_or_else(|| {
+                    Error::at(
+                        *aspan,
+                        format!("'action = {module}::{name}' names no tree of an 'extern mod {module}' block"),
+                    )
+                })
+                // A semi-global tree is the linked library's: `extern "Other" mod` names
+                // another library's tree at that ID, as a qualified call would.
+                .and_then(|(decl, id)| env.check_extern_library(decl, *aspan).map(|()| id)),
+            None => Err(Error::at(e.span, "an entry on an 'impl' block names its action")),
+        };
+        action.map(|id| (e, TreeRef::Id(id)))
+    });
+    let hosted = tree_members.iter().flat_map(|t| {
+        t.decl
+            .interactions
+            .iter()
+            .map(|e| Ok((e, TreeRef::Id(env.trees[&t.decl.ident].id))))
+    });
+    for entry in hosted.chain(library_entries) {
+        let (e, action) = entry?;
+        let test = match &e.guard {
+            None => None,
+            Some(TableGuard::Id(_, id)) => Some(TreeRef::Id(*id)),
+            Some(TableGuard::Tree(gspan, name)) => {
+                let Some(g) = env.trees.get(name) else {
+                    return Err(Error::at(
+                        *gspan,
+                        format!("'guard = Self::{name}' names no '#[bhav] fn' of this object"),
+                    ));
+                };
+                Some(TreeRef::Id(g.id))
+            }
+        };
+        table.push((
+            e.index,
+            e.span,
+            InteractionSpec {
+                name: e.label.clone(),
+                action,
+                test,
+                flags: e.flags,
+                flags2: e.flags2,
+                autonomy: e.autonomy,
+                attenuation_code: e.attenuation_code,
+                attenuation: e.attenuation,
+                joining_index: e.joining_index,
+                menu_id: e.menu_id.map(|(_, m)| m),
+                motives: resolve_advertises(&env, &e.advertises)?,
+            },
+        ));
     }
     if let Some(&(Some(_), _, _)) = table.first() {
         let base = interaction_specs.len();
@@ -2282,6 +2344,11 @@ pub(super) fn lower_object_with(
                     .iter()
                     .map(|e| (e.span, e.label.as_str(), e.menu_id))
             }))
+            .chain(
+                obj.table_entries
+                    .iter()
+                    .map(|e| (e.span, e.label.as_str(), e.menu_id)),
+            )
             .collect();
         check_menu_ids(&named)?;
     }
@@ -2552,8 +2619,8 @@ pub(super) fn lower_object_with(
         interaction_group,
         data_58,
         semi_global: env.semi_global.clone(),
-        init: Some(TreeRef::Id(init_id)),
-        main: Some(TreeRef::Id(main_id)),
+        init: generate_init.then_some(TreeRef::Id(init_id)),
+        main: generate_main.then_some(TreeRef::Id(main_id)),
         scripts: Vec::new(),
         sprite: base_sprite,
         extra_graphics,
@@ -2643,6 +2710,7 @@ pub(super) fn lower_object_with(
             variants,
             shared_sound_names,
             self_attr_indices: env.self_attr_indices.into_inner(),
+            private_trees,
             context_needs,
             quiet_negations: negations
                 .iter()

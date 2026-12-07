@@ -210,7 +210,7 @@ impl BatchLampB {
             &opts,
             #[cfg(feature = "install-catalog")]
             None,
-            false,
+            LiftV2Mode::default(),
             "a.iff",
             &mut out,
         )
@@ -227,7 +227,7 @@ impl BatchLampB {
             &opts,
             #[cfg(feature = "install-catalog")]
             None,
-            false,
+            LiftV2Mode::default(),
             "bundle.far!nested/b.iff",
             &mut out,
         )

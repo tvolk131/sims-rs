@@ -298,6 +298,16 @@ pub(super) struct Model {
     /// Private BHAV IDs registered as `Callback::Main` (slot 1) in the original IFF, or
     /// `None` if an `OBJf` failed to parse (behavioral only).
     pub(super) main_trees: Option<BTreeSet<u16>>,
+    /// The original, when builds are checked overlaid on it
+    /// ([`DecompileV2Options::overlay`]).
+    pub(super) overlay_base: Option<Iff>,
+    /// Why an overlay lift ([`DecompileV2Options::overlay`]) checks plain builds instead:
+    /// the original cannot be an overlay base ([`crate::overlay::check_base`]).
+    pub(super) overlay_refused: Option<String>,
+    /// The US English attribute labels (`STR#` 256), by slot ([`fields::attribute_labels`]).
+    pub(super) attribute_labels: BTreeMap<i16, String>,
+    /// The private trees the lift writes `pub fn` ([`public::public_trees`]).
+    pub(super) public_trees: BTreeSet<u16>,
     /// Cached incremental compilation base for fast per-tree trial compiles.
     pub(super) inc_cache: std::cell::RefCell<Option<CachedCompileState>>,
 }
@@ -881,6 +891,13 @@ impl Model {
             BTreeSet::new()
         };
         let strings = strings_models(iff, &trees);
+        let public_trees = public::public_trees(
+            iff,
+            &trees,
+            (primary_init, primary_main),
+            &variants,
+            options,
+        );
         Ok(Self {
             name: objd_chunk.label.trim().to_owned(),
             guid: objd.guid,
@@ -930,6 +947,14 @@ impl Model {
             library_argless,
             library_private_callers: options.library_private_callers.clone(),
             main_trees,
+            attribute_labels: fields::attribute_labels(iff),
+            public_trees,
+            overlay_base: (options.overlay && crate::overlay::check_base(iff).is_ok())
+                .then(|| iff.clone()),
+            overlay_refused: options
+                .overlay
+                .then(|| crate::overlay::check_base(iff).err().map(|e| e.message))
+                .flatten(),
             inc_cache: std::cell::RefCell::new(None),
         })
     }
@@ -1021,7 +1046,7 @@ fn contexts_from_callers(trees: &mut [TreeModel], entries: &BTreeSet<u16>) {
 /// calls, from what this file and the library audit show, however complete the audit is:
 /// `None` when a `TTAB`, `OBJf`, `STR#` or the callback slots do not parse. Without
 /// `ttab_actions`, a TTAB's actions are left out (its guards are not).
-fn entry_tree_refs(
+pub(super) fn entry_tree_refs(
     iff: &Iff,
     trees: &[TreeModel],
     (init, main): (u16, u16),

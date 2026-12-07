@@ -154,7 +154,7 @@ fn behavioral_lift_writes_plain_trees() {
     );
     for want in [
         // Defaults and inferred header fields go.
-        "    #[bhav(id = 4300)]\n    fn shine(&mut self) -> bool {\n",
+        "    #[bhav(id = 4300)]\n    pub fn shine(&mut self) -> bool {\n",
         // The guard opening the `else` is its own `else if`.
         "        } else if self.attr_1 == 3 {\n            self.attr_0 = 4;\n        } else {\n            return false;\n        }\n",
         // The declaration moves onto its first assignment.
@@ -211,10 +211,10 @@ fn behavioral_headers_keep_revisions_and_wide_frames() {
         report.trees
     );
     for want in [
-        "    #[bhav(id = 4300, revision = 7)]\n    fn helper(&self) -> bool {\n        false\n    }\n",
+        "    #[bhav(id = 4300, revision = 7)]\n    pub fn helper(&self) -> bool {\n        false\n    }\n",
         "    #[bhav(id = 4301, locals = 13)]\n",
-        "    fn wide(&mut self, _p0: i16, p1: i16) {\n",
-        "    #[bhav(id = 4302)]\n    fn plain(&mut self) {\n",
+        "    pub fn wide(&mut self, _p0: i16, p1: i16) {\n",
+        "    #[bhav(id = 4302)]\n    pub fn plain(&mut self) {\n",
     ] {
         assert!(lifted.contains(want), "missing {want:?}:\n{lifted}");
     }

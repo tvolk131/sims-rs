@@ -286,6 +286,7 @@ pub const DROPPED_BOOL_CALL: &str = "dropped_bool_call";
 pub const UNBOUNDED_LOOP_WITHOUT_YIELD: &str = "unbounded_loop_without_yield";
 pub const STACK_OBJ_CLOBBER_AFTER_SELF: &str = "stack_obj_clobber_after_self";
 pub const UNUSED_DECL: &str = "unused_decl";
+pub const DEAD_CODE: &str = "dead_code";
 pub const UNCONDITIONAL_TRAP: &str = "unconditional_trap";
 pub const FRAME_HEADROOM: &str = "frame_headroom";
 /// `frame_headroom` reports a compiled tree with more nodes than this.
@@ -480,6 +481,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "`self` in a Sim-context body after `stack_obj` was reassigned",
     ),
     warn(UNUSED_DECL, "unused local, state, constant or BCON entry"),
+    warn(
+        DEAD_CODE,
+        "a private `#[bhav] fn` nothing in the file runs (no call, guard, variant or by-name run), with no interaction, functional or callback entry",
+    ),
     warn(
         UNINITIALIZED_LOCAL_READ,
         "a read of a `let x: T;` local before it is definitely initialized",

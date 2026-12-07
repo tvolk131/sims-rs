@@ -71,6 +71,19 @@ impl Model {
                 out.line(line);
             }
         }
+        if self.overlay_base.is_some() {
+            for line in OVERLAY_HEADER {
+                out.line(line);
+            }
+        }
+        if let Some(why) = &self.overlay_refused {
+            out.line(
+                "// Not checked inside the original's asset envelope (`--overlay`): the original",
+            );
+            out.line(format!(
+                "// cannot be an overlay base ({why}). The verdicts hold for a plain `build`."
+            ));
+        }
         if self.extra_objds > 0 {
             out.line(format!(
                 "// The file has {} additional OBJD chunks that v2 cannot write as catalog variants.",

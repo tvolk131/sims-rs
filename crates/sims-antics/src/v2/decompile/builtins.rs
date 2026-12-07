@@ -12,6 +12,13 @@ pub(super) const BEHAVIORAL_HEADER: [&str; 5] = [
     "// (docs/decisions/20261123-verifier-behavioral-mode.md). Not every tree is proven.",
 ];
 
+/// The header of a lift checked overlaid on the original ([`DecompileV2Options::overlay`]).
+pub(super) const OVERLAY_HEADER: [&str; 3] = [
+    "// Checked inside the original's asset envelope (`--overlay`): the verdicts hold for",
+    "// `sims-antics build <this.antics> --overlay <original.iff> --out <file.iff>`, which keeps",
+    "// the original's definitions, texts, slots, art and sounds (`sims_antics::overlay`).",
+];
+
 /// The checker's bounds for `lift`: the defaults, but at most 50,000 pairs of paths with
 /// different outputs (the default is 250,000). Running out leaves a tree unproven, so it
 /// falls back to a lower level, and never proves one. It stops a file of many large trees

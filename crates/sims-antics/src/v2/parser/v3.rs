@@ -55,6 +55,7 @@ pub(super) struct InteractionAttr {
     id: Option<(Span, u16)>,
     guard_id: Option<(Span, u16)>,
     index: Option<(Span, u16)>,
+    action: Option<TableAction>,
 }
 
 /// `guard = Self::name` or `guard = N`.
@@ -129,6 +130,8 @@ struct ImplBlock {
     target_span: Span,
     kind: ImplKind,
     members: Vec<Pending>,
+    /// The `#[interaction(.., action = ..)]` attributes on the block.
+    entries: Vec<TableEntryDecl>,
 }
 
 enum ImplKind {
@@ -154,8 +157,10 @@ fn is_hook_name(name: &str) -> bool {
 /// Which v3 block a member list belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
-    /// `impl Name` or `impl Trait for Name`.
+    /// `impl Name`.
     Impl,
+    /// `impl Trait for Name`.
+    TraitImpl,
     /// `trait Name: Object`: also takes lifecycle hooks.
     Trait,
 }
@@ -254,6 +259,7 @@ impl Parser {
             id: None,
             guard_id: None,
             index: None,
+            action: None,
         };
         while let Some((key, kspan)) = key_of(self)? {
             match key.as_str() {
@@ -300,6 +306,17 @@ impl Parser {
                 "id" => attr.id = Some((kspan, self.expect_u16("BHAV id")?)),
                 "guard_id" => attr.guard_id = Some((kspan, self.expect_u16("guard BHAV id")?)),
                 "index" => attr.index = Some((kspan, self.expect_u16("table index")?)),
+                "action" => {
+                    let aspan = self.span();
+                    attr.action = Some(if let TokenKind::Int(_) = self.peek().kind {
+                        TableAction::Id(aspan, self.expect_u16("action tree id")?)
+                    } else {
+                        let (module, _) = self.expect_ident("'module::name' or a tree id")?;
+                        self.expect(&TokenKind::ColonColon, "'::'")?;
+                        let (name, _) = self.expect_ident("library tree name")?;
+                        TableAction::Path(aspan, module, name)
+                    });
+                }
                 other => {
                     return Err(Error::at(
                         kspan,
@@ -412,6 +429,8 @@ impl Parser {
     /// `impl Name { .. }`, `impl Default for Name { .. }`, `impl Object for Name { .. }` or
     /// `impl Trait for Name { .. }`, after `impl`.
     pub(super) fn parse_impl_block(&mut self, span: Span) -> Result<()> {
+        // `#[interaction(.., action = ..)]` on the block: entries with a library action.
+        let attrs = std::mem::take(&mut self.method_attrs);
         let (first, fspan) = self.expect_ident("type or trait name after 'impl'")?;
         let (kind, target, target_span) = if self.eat_ident("for") {
             let (target, tspan) = self.expect_ident("struct name after 'for'")?;
@@ -439,12 +458,35 @@ impl Parser {
             }
             (ImplKind::Inherent, first, fspan)
         };
+        let mut entries = Vec::new();
+        for a in attrs {
+            let MethodAttr::Interaction(a) = a else {
+                return Err(Error::at(
+                    span,
+                    "an 'impl' block takes only '#[interaction(.., action = ..)]' (a callback entry goes on its tree's '#[bhav] fn')",
+                ));
+            };
+            if !matches!(kind, ImplKind::Inherent) {
+                return Err(Error::at(
+                    a.span,
+                    "an interaction with a library action goes on the object's inherent 'impl Name' block",
+                ));
+            }
+            if a.action.is_none() {
+                return Err(Error::at(
+                    a.span,
+                    "an '#[interaction]' on an 'impl' block names its action ('action = globals::name' or 'action = N'); an entry whose action is a tree of the object goes on that '#[bhav] fn'",
+                ));
+            }
+            entries.push(table_entry(a)?);
+        }
         let mut block = ImplBlock {
             span,
             target,
             target_span,
             kind,
             members: Vec::new(),
+            entries,
         };
         self.expect(&TokenKind::LBrace, "'{'")?;
         if let ImplKind::Object(name) = &mut block.kind {
@@ -462,7 +504,8 @@ impl Parser {
                     }
                     self.parse_object_const(kspan, &key, key_span, name, &mut block.members)?;
                     self.expect(&TokenKind::Semicolon, "';'")?;
-                } else if self.is_ident("fn") {
+                } else if self.is_ident("fn") || self.is_ident("pub") {
+                    // The hook parser refuses `pub`: the trait's methods are not.
                     hooks.push(self.parse_lifecycle_hook(&attrs, &mut seen_kinds)?);
                 } else {
                     return Err(Error::at(
@@ -479,7 +522,12 @@ impl Parser {
                     ))));
             }
         } else {
-            block.members = self.parse_v3_members(BlockKind::Impl)?;
+            let kind = if matches!(block.kind, ImplKind::Trait(..)) {
+                BlockKind::TraitImpl
+            } else {
+                BlockKind::Impl
+            };
+            block.members = self.parse_v3_members(kind)?;
         }
         self.v3.impls.push(block);
         Ok(())
@@ -799,10 +847,16 @@ impl Parser {
                     ],
                     "a '#[bhav] fn'",
                 )?;
-                if is_pub {
-                    return Err(Error::at(span, "a '#[bhav] fn' is not 'pub'"));
+                // `pub` marks a tree another object may run by name (`RunTreeByName`): a
+                // method of the struct's own `impl Name`, never a trait's.
+                if is_pub && block != BlockKind::Impl {
+                    return Err(Error::at(
+                        span,
+                        "only a method of an inherent 'impl Name' block is 'pub' (a trait's methods are not)",
+                    ));
                 }
                 let mut tree = self.parse_bhav_fn(kw_span, &attrs)?;
+                tree.is_pub = is_pub;
                 if let Some(ispan) = attrs.inherit {
                     if tree.sim_binding.is_some() {
                         return Err(Error::at(
@@ -813,6 +867,14 @@ impl Parser {
                     tree.inherit_context = true;
                 }
                 for a in interactions {
+                    if let Some(TableAction::Path(aspan, ..) | TableAction::Id(aspan, _)) =
+                        &a.action
+                    {
+                        return Err(Error::at(
+                            *aspan,
+                            "on a '#[bhav] fn' the tree is the entry's action: an entry whose action is a library tree goes on the 'impl Name' block",
+                        ));
+                    }
                     tree.interactions.push(table_entry(a)?);
                 }
                 for a in registrations {
@@ -863,6 +925,14 @@ impl Parser {
                         return Err(Error::at(
                             ispan,
                             "'index' is for the entries on a '#[bhav] fn' (a method's interactions keep their order)",
+                        ));
+                    }
+                    if let Some(TableAction::Path(aspan, ..) | TableAction::Id(aspan, _)) =
+                        &a.action
+                    {
+                        return Err(Error::at(
+                            *aspan,
+                            "an interaction method is the entry's action: an entry whose action is a library tree goes on the 'impl Name' block",
                         ));
                     }
                     let guard = match a.guard {
@@ -1309,10 +1379,12 @@ impl Parser {
             let mut from_template: Option<(String, Span)> = None;
             let mut blocks = Vec::new();
             let mut object_span: Option<Span> = None;
+            let mut table_entries = Vec::new();
             for slot in impls.iter_mut() {
                 let Some(b) = slot.take_if(|b| b.target == s.name) else {
                     continue;
                 };
+                table_entries.extend(b.entries);
                 match b.kind {
                     ImplKind::Object(n) => {
                         if object_span.replace(b.span).is_some() {
@@ -1365,6 +1437,7 @@ impl Parser {
                     from_template,
                     members,
                     type_name: Some(s.name),
+                    table_entries,
                 },
             ));
         }
@@ -1448,6 +1521,17 @@ fn table_entry(a: InteractionAttr) -> Result<TableEntryDecl> {
             ),
         ));
     }
+    if let Some(TableAction::Id(aspan, id)) = &a.action
+        && !(256..4096).contains(id)
+        && *id < 8192
+    {
+        return Err(Error::at(
+            *aspan,
+            format!(
+                "'action = {id}' is not a library tree (global 256..=4095, semi-global 8192..): an entry whose action is a tree of the object goes on that '#[bhav] fn'"
+            ),
+        ));
+    }
     Ok(TableEntryDecl {
         span: a.span,
         label: a.label,
@@ -1464,6 +1548,7 @@ fn table_entry(a: InteractionAttr) -> Result<TableEntryDecl> {
         menu_id: a.menu_id,
         advertises: a.advertises,
         index: a.index,
+        action: a.action,
     })
 }
 

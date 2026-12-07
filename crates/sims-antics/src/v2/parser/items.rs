@@ -45,6 +45,8 @@ impl Parser {
                 attrs.only(&["derive"], "a 'struct'")?;
             } else if self.is_ident("enum") {
                 attrs.only(&["bitflags"], "an 'enum'")?;
+            } else if self.is_ident("impl") {
+                attrs.only(&["interaction"], "an 'impl' block")?;
             } else {
                 attrs.only(&[], "a top-level item")?;
             }

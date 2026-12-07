@@ -707,7 +707,7 @@ impl FableEmpty {
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     assert!(
-        lifted.contains("revision = 0, empty)]\n    fn start_fire(&self) {}"),
+        lifted.contains("revision = 0, empty)]\n    pub fn start_fire(&self) {}"),
         "{lifted}"
     );
 }

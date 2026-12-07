@@ -403,6 +403,9 @@ pub struct TreeMemberDecl {
     /// The `#[functional(kind)]` / `#[callback(N)]` callback-table (OBJf) entries whose action
     /// is this tree (v3.1).
     pub callbacks: Vec<CallbackEntryDecl>,
+    /// `pub fn`: another object may run the tree by name (`RunTreeByName`). It changes no
+    /// byte; a pack build refuses a by-name run of another object's tree that is not `pub`.
+    pub is_pub: bool,
 }
 
 /// Explicit BHAV header fields for a standalone `#[bhav] fn` (`#[frame(...)]`).
@@ -574,6 +577,9 @@ pub struct ObjectDecl {
     /// The object's struct name (`struct Name { .. }`); `None` only for a declaration built
     /// without one, whose type name comes from its display name.
     pub type_name: Option<String>,
+    /// The `#[interaction(.., action = ..)]` attributes on its `impl Name` blocks (v3.1):
+    /// interaction-table entries whose action is a global or semi-global tree.
+    pub table_entries: Vec<TableEntryDecl>,
 }
 
 impl ObjectDecl {
@@ -961,6 +967,18 @@ pub struct TableEntryDecl {
     pub advertises: Vec<AdvertiseDecl>,
     /// `index = N`: the entry's place in the table (every entry has one, or none does).
     pub index: Option<(Span, u16)>,
+    /// `action = globals::name` or `action = N` (v3.1, on an `impl Name` block only): the
+    /// entry's action is that library tree, not a tree of the object.
+    pub action: Option<TableAction>,
+}
+
+/// The library action of a [`TableEntryDecl`] on an `impl Name` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableAction {
+    /// `action = module::name`: a tree an `extern mod module` block declares.
+    Path(Span, String, String),
+    /// `action = N`: a global (`256..=4095`) or semi-global (`8192..`) tree by number.
+    Id(Span, u16),
 }
 
 /// One `#[functional(kind[, guard = ..])]` or `#[callback(N[, guard = ..])]` on a `#[bhav] fn`

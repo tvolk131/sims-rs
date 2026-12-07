@@ -783,7 +783,7 @@ type StdModuleLoaded = (Vec<(Vec<String>, Span)>, LoadedModuleData);
 
 /// The [`StdModuleLoaded`] of each `std` module, keyed by its canonical key and the thread's
 /// modes.
-type StdModuleCache = std::sync::Mutex<BTreeMap<(String, (bool, bool)), StdModuleLoaded>>;
+type StdModuleCache = std::sync::Mutex<BTreeMap<(String, crate::v2::ThreadModes), StdModuleLoaded>>;
 
 /// Each `std` module as resolved under a thread's modes ([`crate::v2::thread_modes`]),
 /// process-wide: every build imports some, and their text never changes.

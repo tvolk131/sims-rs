@@ -8,6 +8,7 @@ pub(super) fn cmd_lift_v2_batch(
     jobs: Option<usize>,
     arity_opts: &ArityOptions,
     behavioral: bool,
+    overlay: bool,
 ) -> Result<(), CliError> {
     let manifest_text = if manifest_path == Path::new("-") {
         let mut buf = Vec::new();
@@ -29,6 +30,7 @@ pub(super) fn cmd_lift_v2_batch(
     let specs = parse_batch_manifest(&manifest_text)?;
     // Validate overrides and load shared install catalog before creating any output directories.
     let mut runtime = BatchLiftRuntime::new(arity_opts, behavioral, None)?;
+    runtime.overlay = overlay;
     let out_root = match out_dir {
         Some(dir) => {
             let canon = ensure_real_dir(dir, None)?;

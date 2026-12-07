@@ -164,17 +164,17 @@ impl Model {
                 .map(|n| TreeName::Known(n.as_bytes().to_vec()))
                 .collect();
         }
-        if i.opcode != RUN_TREE_BY_NAME
-            || u16::from_le_bytes([i.operands[0], i.operands[1]]) != TREE_NAMES_TABLE
-        {
-            // The VM refuses another table before it looks anything up.
+        if i.opcode != RUN_TREE_BY_NAME {
             return Vec::new();
         }
         if i.operands[4] == 0 {
             // Entry 0 names nothing, in either table.
             return Vec::new();
         }
-        let entry = match strings.get(&(*b"STR#", TREE_NAMES_TABLE)) {
+        // The name comes from whichever text table operand 0 names (`sims-vm`
+        // `primitives/named_tree.rs`), not only the tree names table.
+        let table = u16::from_le_bytes([i.operands[0], i.operands[1]]);
+        let entry = match strings.get(&(*b"STR#", table)) {
             // No table: the VM looks nothing up.
             None => Some(None),
             Some(Ok(texts)) => Some(

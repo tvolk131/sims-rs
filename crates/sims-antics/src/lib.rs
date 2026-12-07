@@ -27,6 +27,7 @@ pub mod lift;
 pub mod lower;
 pub mod manifest;
 pub mod node_order;
+pub mod overlay;
 pub mod parser;
 pub mod sim_pack;
 pub mod structure_lift;

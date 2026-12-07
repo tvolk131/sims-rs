@@ -233,6 +233,7 @@ pub(super) fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
     let mut verify_equiv = false;
     let mut v2 = false;
     let mut behavioral = false;
+    let mut overlay = false;
     let mut batch_manifest: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut jobs: Option<usize> = None;
@@ -324,6 +325,11 @@ pub(super) fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
                     }
                     "--behavioral" => {
                         behavioral = true;
+                        i += 1;
+                        continue;
+                    }
+                    "--overlay" => {
+                        overlay = true;
                         i += 1;
                         continue;
                     }
@@ -450,6 +456,9 @@ pub(super) fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
                 .into(),
         );
     }
+    if overlay && !v2 {
+        return Err("--overlay requires --v2".to_owned().into());
+    }
     if arity_opts.install.is_some() && (raw || arity_opts.no_catalog) {
         return Err("--install cannot be combined with --raw or --no-catalog"
             .to_owned()
@@ -462,6 +471,7 @@ pub(super) fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
             jobs,
             &arity_opts,
             behavioral,
+            overlay,
         );
     }
 
@@ -612,13 +622,31 @@ pub(super) fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
 
     if v2 {
         let resolved = resolve_arities()?;
+        // With `--install`, the private trees code elsewhere in the install runs.
+        #[cfg(feature = "install-catalog")]
+        let external_trees = match (&mut cached_catalog, &input_identity) {
+            (Some(catalog), Ok(identity)) if arity_opts.install.is_some() => {
+                let member = far_member
+                    .as_ref()
+                    .map(|(name, offset)| (name.as_str(), *offset));
+                let resource = catalog.resource_for(&input_path, identity, member);
+                catalog.external_trees(&resource)
+            }
+            _ => None,
+        };
+        #[cfg(not(feature = "install-catalog"))]
+        let external_trees = None;
         return lift_v2(
             &iff,
             resolved.as_ref(),
             &arity_opts,
             #[cfg(feature = "install-catalog")]
             cached_catalog.as_ref().map(|c| &c.index),
-            behavioral,
+            LiftV2Mode {
+                behavioral,
+                overlay,
+                external_trees,
+            },
             &source_label,
             &mut out,
         );

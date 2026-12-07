@@ -322,6 +322,7 @@ pub(super) fn run() -> Result<(), CliError> {
         "build" => {
             let mut pack_dir: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
+            let mut overlay: Option<String> = None;
             let mut i = 1usize;
             while i < args.len() {
                 let arg = args[i].as_os_str();
@@ -332,6 +333,15 @@ pub(super) fn run() -> Result<(), CliError> {
                                 .get(i + 1)
                                 .ok_or_else(|| "missing directory path after --out".to_owned())?;
                             out_dir = Some(PathBuf::from(val));
+                            i += 2;
+                            continue;
+                        }
+                        "--overlay" => {
+                            let val = args.get(i + 1).ok_or_else(|| {
+                                "missing <file.iff|archive.far!member.iff> after --overlay"
+                                    .to_owned()
+                            })?;
+                            overlay = Some(os_arg_to_str(val, "--overlay")?.to_owned());
                             i += 2;
                             continue;
                         }
@@ -355,6 +365,9 @@ pub(super) fn run() -> Result<(), CliError> {
             }
             let pack_dir = pack_dir.ok_or_else(|| "build requires <pack_dir>".to_owned())?;
             let out_dir = out_dir.ok_or_else(|| "build requires --out <dir>".to_owned())?;
+            if let Some(spec) = overlay {
+                return build_overlay(&pack_dir, &spec, &out_dir);
+            }
 
             let surfaces_stat = std::fs::symlink_metadata(pack_dir.join("surfaces.toml"));
             let house_stat = std::fs::symlink_metadata(pack_dir.join("starter-house.toml"));
@@ -456,4 +469,27 @@ pub(super) fn run() -> Result<(), CliError> {
             Err(format!("unknown subcommand '{other}'").into())
         }
     }
+}
+
+/// `build <file.antics> --overlay <base> --out <file.iff>`: the object built from the source
+/// inside the base IFF's asset envelope ([`sims_antics::overlay`]), the file `lift --v2
+/// --overlay` checks.
+fn build_overlay(source: &Path, spec: &str, out: &Path) -> Result<(), CliError> {
+    let (base, label) = read_override_iff(spec, None, "--overlay")?;
+    let overlaid = sims_antics::overlay::build_overlay(source, None, &base).map_err(|e| {
+        format!(
+            "{} (overlaid on {label}): {e}",
+            sanitize_path_display(source)
+        )
+    })?;
+    if !overlaid.replaced.is_empty() {
+        eprintln!(
+            "note: {} chunk(s) the source builds are kept from {label} instead ({})",
+            overlaid.replaced.len(),
+            overlaid.replaced.join(", ")
+        );
+    }
+    std::fs::write(out, &overlaid.iff_bytes)
+        .map_err(|e| format!("failed to write {}: {e}", sanitize_path_display(out)))?;
+    Ok(())
 }

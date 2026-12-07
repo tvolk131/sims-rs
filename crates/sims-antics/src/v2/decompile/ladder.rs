@@ -12,6 +12,10 @@ pub(super) fn decompile_iff_to_v2_report_inner(
     // The passes write lift-internal signature forms (`context = inherit`, a by-value
     // `sim: Sim`, ambient context access) until `explicit_contexts` gives the v3.0 spelling.
     let _lift_syntax = crate::v2::LiftSyntaxGuard::set(true);
+    // An overlay lift builds as `build --overlay` does (`Model::overlay_base`).
+    let _overlay = crate::v2::OverlayLoweringGuard::set(
+        options.overlay && crate::overlay::check_base(iff).is_ok(),
+    );
     let (report, retry) = lift(iff, options, &BTreeSet::new())?;
     // An inherit tree's calls into a tree of a fixed context build only raw. When such a
     // tree wrote a raw statement, lift the file again with it (and the inherit trees
@@ -513,6 +517,10 @@ pub(super) fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // The fields named from the attribute label table (the same bytes).
+    let text = model.name_fields(text, &recompiled.iff_bytes);
+    // The private trees other files run, `pub fn` (the same bytes).
+    let text = model.mark_public(text, &recompiled.iff_bytes);
     // The sounds no code names, in the object's `SOUNDS` list (the same bytes).
     let text = sounds::list_unnamed_sounds(text);
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted

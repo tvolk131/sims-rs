@@ -432,10 +432,18 @@ impl FileLinter<'_> {
                 self.cursor_handles(members);
             }
         }
+        // An object whose trees are all private predates `pub fn`: any of them may be an
+        // entry point (a test's, or another object's by name), so none is dead.
+        let visibility = members
+            .iter()
+            .any(|m| matches!(m, ObjectMember::Tree(t) if t.is_pub));
         for m in members {
             match m {
                 ObjectMember::Fn(f) => self.lint_fn(f),
                 ObjectMember::Tree(t) => {
+                    if !template && visibility {
+                        self.dead_tree(t);
+                    }
                     self.missing_sim_frame_args(t);
                     self.prefer_positional_param(t);
                     self.layout_pin = self.keep_layout_fix(t.span, t.frame.as_ref());

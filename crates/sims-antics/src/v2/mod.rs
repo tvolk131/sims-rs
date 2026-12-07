@@ -42,6 +42,7 @@ pub mod parser;
 mod raw_facts;
 mod slot_params;
 mod specialize;
+pub mod visibility;
 mod zero_temp;
 
 pub use decompile::{
@@ -237,6 +238,15 @@ pub fn compile_v2_source(
 /// Compiles one `.antics` v2 object file on disk through `.antics -> .air -> .iff`
 /// into a [`CompiledObject`].
 pub fn compile_v2_object_file(file_path: &Path, pack_dir: Option<&Path>) -> Result<CompiledObject> {
+    compile_v2_object_file_with_private(file_path, pack_dir).map(|(compiled, _)| compiled)
+}
+
+/// [`compile_v2_object_file`], with the IDs of its trees no other object may run by name
+/// ([`ExpandedV2Object::private_trees`]).
+pub(crate) fn compile_v2_object_file_with_private(
+    file_path: &Path,
+    pack_dir: Option<&Path>,
+) -> Result<(CompiledObject, BTreeSet<u16>)> {
     let resolved = resolve_v2_file(file_path, pack_dir)?;
     let mut expanded = lower_resolved_module(&resolved)?;
     if expanded.len() != 1 {
@@ -246,7 +256,9 @@ pub fn compile_v2_object_file(file_path: &Path, pack_dir: Option<&Path>) -> Resu
             expanded.len()
         )));
     }
-    compile_expanded_v2_object(expanded.remove(0))
+    let expanded = expanded.remove(0);
+    let private = expanded.private_trees.clone();
+    Ok((compile_expanded_v2_object(expanded)?, private))
 }
 
 thread_local! {
@@ -320,16 +332,57 @@ pub(crate) fn lift_syntax_allowed() -> bool {
     LIFT_SYNTAX.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static OVERLAY_LOWERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII scope in which this thread lowers objects for an asset overlay
+/// ([`crate::overlay`]): an object with no `init` hook (and nothing its generated init would
+/// write but zero defaults) and no `run` hook gets no generated `Init`/`Main` tree, and its
+/// definitions name none (0), because an overlay keeps the base definitions' entry points.
+/// `build --overlay` and `lift --v2 --overlay` open one; nothing else does.
+pub(crate) struct OverlayLoweringGuard {
+    previous: bool,
+}
+
+impl OverlayLoweringGuard {
+    pub(crate) fn set(overlay: bool) -> Self {
+        Self {
+            previous: OVERLAY_LOWERING.with(|a| a.replace(overlay)),
+        }
+    }
+}
+
+impl Drop for OverlayLoweringGuard {
+    fn drop(&mut self) {
+        OVERLAY_LOWERING.with(|a| a.set(self.previous));
+    }
+}
+
+/// Whether this thread lowers for an asset overlay ([`OverlayLoweringGuard`]).
+pub(crate) fn overlay_lowering() -> bool {
+    OVERLAY_LOWERING.with(std::cell::Cell::get)
+}
+
+/// The parse and lowering modes of a thread ([`thread_modes`]): `(lift syntax, ambient
+/// params, overlay lowering)`.
+pub(crate) type ThreadModes = (bool, bool, bool);
+
 /// The parse and lowering modes of this thread, which [`crate::deep_stack::run`] carries to the
-/// thread it runs on: `(lift syntax, ambient params)`.
-pub(crate) fn thread_modes() -> (bool, bool) {
-    (lift_syntax_allowed(), ambient_params_allowed())
+/// thread it runs on.
+pub(crate) fn thread_modes() -> ThreadModes {
+    (
+        lift_syntax_allowed(),
+        ambient_params_allowed(),
+        overlay_lowering(),
+    )
 }
 
 /// Sets this thread's parse and lowering modes ([`thread_modes`]).
-pub(crate) fn set_thread_modes((lift, ambient): (bool, bool)) {
+pub(crate) fn set_thread_modes((lift, ambient, overlay): ThreadModes) {
     LIFT_SYNTAX.with(|a| a.set(lift));
     AMBIENT_PARAMS.with(|a| a.set(ambient));
+    OVERLAY_LOWERING.with(|a| a.set(overlay));
 }
 
 thread_local! {
@@ -670,6 +723,7 @@ pub fn compile_v2_pack_dir(dir: &Path) -> Result<CompiledPack> {
     let mut seen_iff_lower = BTreeSet::new();
     let mut sounds_wav: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut seen_sound_lower: BTreeMap<String, String> = BTreeMap::new();
+    let mut private_trees: Vec<BTreeSet<u16>> = Vec::with_capacity(manifest.objects.len());
 
     for slug in &manifest.objects {
         let iff_name = format!("{}.iff", slug.replace('-', "_"));
@@ -683,8 +737,9 @@ pub fn compile_v2_pack_dir(dir: &Path) -> Result<CompiledPack> {
                 "v2 object '{slug}' not found (expected objects/{slug}.antics or objects/{slug}/object.antics)"
             ))
         })?;
-        let compiled = compile_v2_object_file(&v2_path, Some(&root_canon))
+        let (compiled, private) = compile_v2_object_file_with_private(&v2_path, Some(&root_canon))
             .map_err(|e| e.with_context(format!("object '{slug}'")))?;
+        private_trees.push(private);
 
         let mut guids: BTreeSet<u32> = iff_objd_guids(&compiled.iff_bytes)?.into_iter().collect();
         guids.insert(compiled.guid);
@@ -722,6 +777,18 @@ pub fn compile_v2_pack_dir(dir: &Path) -> Result<CompiledPack> {
             object: compiled,
         });
     }
+
+    visibility::check_pack_visibility(
+        &objects
+            .iter()
+            .zip(&private_trees)
+            .map(|(o, private)| visibility::PackObject {
+                slug: &o.slug,
+                iff_bytes: &o.object.iff_bytes,
+                private,
+            })
+            .collect::<Vec<_>>(),
+    )?;
 
     let far_members: Vec<(&str, &[u8])> = objects
         .iter()
