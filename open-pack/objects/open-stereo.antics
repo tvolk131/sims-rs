@@ -1,0 +1,310 @@
+// Open Cabinet Stereo (0x7F00_00A3) — music to dance to: dancing trains Body and lifts Fun, for a
+// little Energy and Hygiene, and while it plays the stereo livens up its room. A second Sim can
+// join a dance that is on, and two dancing together also share some Social.
+//
+// The stereo has two dance spots, each with its own lock: `occupied` for the Sim who starts a
+// dance, `partner_joined` for the one who joins it. A lock is taken before the Sim walks over, so
+// each spot also says when its Sim is dancing there (`dancer_present`, `partner_present`): a dance
+// can be joined once its starter is dancing, Social comes only while both are dancing, and a
+// partner dances the session it joined (`session`) and stops when that session ends.
+
+use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_stretch};
+use std::engine::RefreshMode;
+use std::math::{max, min};
+
+/// No step of a dance takes a dancer's Hygiene to this or below ([`fit_to_dance`]), and on its
+/// own a Sim takes up dancing only with Hygiene above `AUTONOMOUS_DANCE_HYGIENE_FLOOR`.
+const DANCE_HYGIENE_FLOOR = -80;
+const AUTONOMOUS_DANCE_HYGIENE_FLOOR = -30;
+
+/// Whether the Sim is fit for a step of a dance: fit for a stretch of a hobby
+/// ([`fit_for_hobby`]), and Hygiene still above `DANCE_HYGIENE_FLOOR`
+/// (`AUTONOMOUS_DANCE_HYGIENE_FLOOR` for a dance it chose itself) once the step's point of
+/// Hygiene is paid. The guards and the dance loops ask the same, before and after each step.
+fn fit_to_dance(sim: &mut Sim, is_autonomous: bool = false) -> bool {
+    let mut floor: i16 = DANCE_HYGIENE_FLOOR;
+    if is_autonomous {
+        floor = AUTONOMOUS_DANCE_HYGIENE_FLOOR;
+    }
+    fit_for_hobby(sim, is_autonomous) && sim.motive.hygiene - 1 > floor
+}
+
+struct OpenCabinetStereo {
+    occupied: bool,
+    partner_joined: bool,
+    /// Whether the music is on.
+    playing: bool,
+    /// The steps of the last dance started at the stereo.
+    steps: i16,
+    dances: i16,
+    /// Dances a partner joined.
+    dances_together: i16,
+    /// Whether the Sim holding `occupied` has reached the stereo and is dancing, and whether the
+    /// one holding `partner_joined` has and is. Each is cleared when its lock is taken, so it is
+    /// true only while its Sim is dancing there.
+    dancer_present: bool,
+    partner_present: bool,
+    /// The dance session at the stereo (counting up from 1, then round again), which a partner
+    /// dances and stops with when it ends.
+    session: i16,
+    /// The Sim who started the dance at the stereo.
+    dancer: i16,
+    /// The dance session a partner last joined.
+    partner_session: i16,
+}
+
+impl Default for OpenCabinetStereo {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            partner_joined: false,
+            playing: false,
+            steps: 0,
+            dances: 0,
+            dances_together: 0,
+            dancer_present: false,
+            partner_present: false,
+            session: 0,
+            dancer: 0,
+            partner_session: 0,
+        }
+    }
+}
+
+impl Object for OpenCabinetStereo {
+    const NAME: &str = "Open Cabinet Stereo";
+    const GUID: u32 = 0x7F00_00A3;
+    const PRICE: u16 = 350;
+    const CATEGORY: Category = Category::Electronics;
+    const DESCRIPTION: &str = "A clean-room teak record cabinet with twin speakers: put the music on to liven up the room, dance for Fun and Body, or dance along with a housemate (Social too).";
+    const SPRITE: Sprite = Sprite::procedural("box", #6E4A2E, #2A2A30, #C8A060);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 350;
+    }
+}
+
+impl OpenCabinetStereo {
+    /// The room impact (object data word 7) while the music plays: the room score counts it.
+    const PLAYING_ROOM_IMPACT: i16 = 4;
+    /// Ticks per step of a dance, and the most steps one dance lasts.
+    const STEP_TICKS: i16 = 12;
+    const MAX_STEPS: i16 = 24;
+    /// What a step gives: Body (a skill runs to 1000) and Fun, for a point of Hygiene (and the
+    /// hobby's point of Energy), and Social to each dancer while both spots are taken.
+    const BODY_STEP: i16 = 5;
+    const FUN_STEP: i16 = 3;
+    const HYGIENE_COST: i16 = 1;
+    const SOCIAL_STEP: i16 = 2;
+    /// On its own, a Sim starts a dance only with less Fun than this, and joins one only with
+    /// less Social than `MAX_AUTONOMOUS_SOCIAL`.
+    const MAX_AUTONOMOUS_FUN: i16 = 70;
+    const MAX_AUTONOMOUS_SOCIAL: i16 = 80;
+    /// The stereo's tallies stop here rather than wrap.
+    const MAX_TALLY: i16 = 30000;
+
+    const SWITCH: Sound = Sound::preset("ui_click", "open_stereo_switch");
+    const BEAT: Sound = Sound::preset("soft_thud", "open_stereo_beat");
+    const FINALE: Sound = Sound::preset("chime", "open_stereo_finale");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
+
+    /// Puts the music on: the room score counts the stereo while it plays, and the room keeps
+    /// its score until it is recounted.
+    fn start_music(&mut self) {
+        self.playing = true;
+        self.room_impact = PLAYING_ROOM_IMPACT;
+        play_sound(SWITCH);
+        self.refresh(RefreshMode::RecountRoom);
+    }
+
+    /// Stops the music, and the room is counted again without it.
+    fn stop_music(&mut self) {
+        self.playing = false;
+        self.room_impact = 0;
+        play_sound(SWITCH);
+        self.refresh(RefreshMode::RecountRoom);
+    }
+
+    #[interaction("Turn On", autonomy = 0, guard = Self::can_turn_on)]
+    fn turn_on(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        self.turn_on_here(sim);
+    }
+
+    /// Puts the music on, once the Sim stands at the stereo.
+    #[bhav(id = 4280)]
+    fn turn_on_here(&mut self, sim: &mut Sim) {
+        if !self.playing {
+            self.start_music();
+        }
+    }
+
+    fn can_turn_on(&self, sim: &Sim) -> bool {
+        !self.playing
+    }
+
+    #[interaction("Turn Off", autonomy = 0, guard = Self::can_turn_off)]
+    fn turn_off(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        self.turn_off_here(sim);
+    }
+
+    /// Stops the music, once the Sim stands at the stereo, unless a dance started meanwhile.
+    #[bhav(id = 4281)]
+    fn turn_off_here(&mut self, sim: &mut Sim) {
+        if self.playing && !self.occupied {
+            self.stop_music();
+        }
+    }
+
+    /// Music on, and no one dancing to it (or on the way to).
+    fn can_turn_off(&self, sim: &Sim) -> bool {
+        self.playing && !self.occupied
+    }
+
+    #[interaction("Dance", autonomy = 45, advertises = [fun +50 (min: 0)], lock = self.occupied, guard = Self::can_dance)]
+    fn dance(&mut self, sim: &mut Sim) {
+        self.dancer_present = false;
+        if !approach_near(sim) {
+            return false;
+        }
+        // The Sim's needs grew pressing on the way.
+        if !fit_to_dance(sim) {
+            return false;
+        }
+        self.dance_here(sim);
+    }
+
+    /// Puts the music on if it is off, then dances step after step until the dance runs its
+    /// course, the Sim is called away, or a need nears critical ([`fit_to_dance`], before and
+    /// after each step; a step in which a need slipped there counts for nothing). A step danced
+    /// while a partner dances along adds Social. A dance of at least one step counts, and one
+    /// danced to its end finishes on a flourish. The music plays on afterwards.
+    #[bhav(id = 4282)]
+    fn dance_here(&mut self, sim: &mut Sim) {
+        // The music goes on if it is off (and stays on if it is not: the same writes either way,
+        // which keeps the lock proof to one path).
+        if !self.playing {
+            play_sound(SWITCH);
+        }
+        self.playing = true;
+        self.room_impact = PLAYING_ROOM_IMPACT;
+        self.refresh(RefreshMode::RecountRoom);
+        play_sound(BEAT);
+        self.session = self.session % MAX_TALLY + 1;
+        self.dancer = sim.id;
+        // No partner has joined this dance yet (a marker left from an earlier dance with the same
+        // number, after the count wrapped, would otherwise count it as one danced together).
+        self.partner_session = 0;
+        self.dancer_present = true;
+        // The dance's steps, shown on the stereo as each one ends.
+        let mut steps: i16 = 0;
+        self.steps = steps;
+        while steps < MAX_STEPS cancel_on_abort {
+            if !fit_to_dance(sim) {
+                break;
+            }
+            sleep(STEP_TICKS);
+            if !fit_to_dance(sim) {
+                break;
+            }
+            steps += 1;
+            self.steps = steps;
+            self.step(sim);
+            if self.partner_joined && self.partner_present {
+                sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
+            }
+        }
+        self.dancer_present = false;
+        if steps > 0 {
+            self.dances = min(self.dances + 1, MAX_TALLY);
+            if self.partner_session == self.session {
+                self.dances_together = min(self.dances_together + 1, MAX_TALLY);
+            }
+        }
+        if steps >= MAX_STEPS {
+            play_sound(FINALE);
+        }
+    }
+
+    /// What one step gives and costs a dancer: Body, Fun, Energy and Hygiene.
+    fn step(&mut self, sim: &mut Sim) {
+        gain_skill(sim, Skill::Body, BODY_STEP);
+        hobby_stretch(sim, FUN_STEP);
+        sim.motive.hygiene = max(sim.motive.hygiene - HYGIENE_COST, -100);
+    }
+
+    /// Whether a dance is on: its starter holds the stereo and is dancing at it.
+    fn dance_on(&self) -> bool {
+        self.occupied && self.dancer_present
+    }
+
+    /// A Sim fit for a step (on its own, one whose needs are well met and that wants Fun).
+    fn can_dance(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        if !fit_to_dance(sim, is_autonomous) {
+            return false;
+        }
+        !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
+    }
+
+    #[interaction("Join Dance", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], lock = self.partner_joined, guard = Self::can_join_dance)]
+    fn join_dance(&mut self, sim: &mut Sim) {
+        self.partner_present = false;
+        // The dance the Sim sets off to join: it joins that one or none.
+        let session = self.session;
+        if !approach_near(sim) {
+            return false;
+        }
+        // The dance ended (even if another started since), or the Sim's needs grew pressing, on
+        // the way.
+        if !self.dance_on() || self.session != session || !fit_to_dance(sim) {
+            return false;
+        }
+        self.join_here(sim);
+    }
+
+    /// Dances along with the dance at the stereo: each step trains Body and adds Fun and Social,
+    /// until that dance ends (its starter stops, even if another dance starts at once), the
+    /// partner is called away, or a need nears critical ([`fit_to_dance`]).
+    #[bhav(id = 4283)]
+    fn join_here(&mut self, sim: &mut Sim) {
+        play_sound(BEAT);
+        let session = self.session;
+        self.partner_present = true;
+        self.partner_session = session;
+        for _ in 0..MAX_STEPS cancel_on_abort {
+            if !self.dance_on() || self.session != session || !fit_to_dance(sim) {
+                break;
+            }
+            sleep(STEP_TICKS);
+            if !self.dance_on() || self.session != session || !fit_to_dance(sim) {
+                break;
+            }
+            self.step(sim);
+            sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
+        }
+        self.partner_present = false;
+    }
+
+    /// A dance on at the stereo that the Sim did not start itself, and a Sim fit for a step (on
+    /// its own, one whose needs are well met and that wants company).
+    fn can_join_dance(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        if !self.dance_on() || sim.id == self.dancer || !fit_to_dance(sim, is_autonomous) {
+            return false;
+        }
+        !is_autonomous || sim.motive.social < MAX_AUTONOMOUS_SOCIAL
+    }
+}

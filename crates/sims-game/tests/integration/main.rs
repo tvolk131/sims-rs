@@ -29,6 +29,7 @@ mod open_pack_buy_placement;
 mod open_pack_hobbies;
 mod open_pack_repair;
 mod open_pack_routing;
+mod open_pack_skills;
 mod open_pack_socials;
 mod open_pack_work;
 mod options_and_dialogs;
