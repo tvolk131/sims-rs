@@ -4,6 +4,7 @@ use super::*;
 
 /// Fast byte-level scanner splitting a single-object file into `(preamble, object_header,
 /// members)` without lexing or parsing unchanged tree bodies.
+#[derive(Clone)]
 struct Scanner<'a> {
     src: &'a str,
     bytes: &'a [u8],
@@ -275,8 +276,9 @@ fn skip_item_attrs(sc: &mut Scanner<'_>) -> Option<bool> {
 /// Splits a single-object file: `struct Name { .. }`, its `impl Object for Name { .. }` (and
 /// any other trait impl) and, last, its inherent `impl Name { .. }`. The preamble is the text
 /// before the struct; the header runs from the struct to the inherent impl's `{` (so a trial
-/// that edits a field, a catalog const or a lifecycle hook builds in full), and the members are
-/// the inherent impl's.
+/// that edits a field, a catalog const, a trait header or a hook's attributes or signature
+/// builds in full), with the lifecycle hooks of its `impl Object for` block sliced out (a trial
+/// that edits only their bodies relowers them), and the members are the inherent impl's.
 pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
     let mut sc = Scanner::new(source);
     // Walk top-level items until the `struct`.
@@ -302,6 +304,8 @@ pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
         skip_item(&mut sc, kw)?;
     };
     // The trait impls, up to the inherent `impl Name {`.
+    let mut hooks: Option<Vec<SplitHook<'_>>> = None;
+    let mut object_impl_seen = false;
     loop {
         if !sc.skip_ws_and_comments() {
             return None;
@@ -324,8 +328,20 @@ pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
             || sc.read_ident() != Some(ty)
             || !sc.skip_ws_and_comments()
             || sc.peek() != Some(b'{')
-            || !sc.skip_balanced(b'{', b'}')
         {
+            return None;
+        }
+        if first == "Object" && !object_impl_seen {
+            object_impl_seen = true;
+            // Its lifecycle hooks, when the block scans as consts and hooks alone.
+            let mut probe = sc.clone();
+            if let Some(found) = scan_lifecycle_hooks(&mut probe, obj_start) {
+                hooks = Some(found);
+                sc = probe;
+                continue;
+            }
+        }
+        if !sc.skip_balanced(b'{', b'}') {
             return None;
         }
     }
@@ -488,6 +504,79 @@ pub(super) fn split_single_object(source: &str) -> Option<SplitObject<'_>> {
     Some(SplitObject {
         preamble: &source[..obj_start],
         object_header: &source[obj_start..body_open],
+        hooks,
         members,
     })
+}
+
+/// The lifecycle hooks of the `impl Object for Name { .. }` block whose `{` `sc` is at, each
+/// from its attributes through its body's `}` (with offsets into the header that starts at
+/// `header_start`), consuming the block; `None` when the block holds anything but associated
+/// consts and the five hooks.
+fn scan_lifecycle_hooks<'a>(
+    sc: &mut Scanner<'a>,
+    header_start: usize,
+) -> Option<Vec<SplitHook<'a>>> {
+    sc.bump(); // `{`
+    let mut hooks = Vec::new();
+    loop {
+        if !sc.skip_ws_and_comments() {
+            return None;
+        }
+        if sc.peek()? == b'}' {
+            sc.bump();
+            return Some(hooks);
+        }
+        let start = sc.pos;
+        let (start_line, start_col) = (sc.line, sc.col);
+        skip_item_attrs(sc)?;
+        match sc.read_ident()? {
+            "const" => skip_item(sc, "const")?,
+            "fn" => {
+                if !sc.skip_ws_and_comments() {
+                    return None;
+                }
+                let name = sc.read_ident()?;
+                if !matches!(name, "init" | "run" | "load" | "reset" | "cleanup") {
+                    return None;
+                }
+                // The signature, up to the body's `{`.
+                loop {
+                    if !sc.skip_ws_and_comments() {
+                        return None;
+                    }
+                    match sc.peek()? {
+                        b'{' => break,
+                        b'(' => {
+                            if !sc.skip_balanced(b'(', b')') {
+                                return None;
+                            }
+                        }
+                        b'[' => {
+                            if !sc.skip_balanced(b'[', b']') {
+                                return None;
+                            }
+                        }
+                        b';' | b'}' | b'"' => return None,
+                        _ => {
+                            sc.bump();
+                        }
+                    }
+                }
+                let sig_end = sc.pos - start;
+                if !sc.skip_balanced(b'{', b'}') {
+                    return None;
+                }
+                hooks.push(SplitHook {
+                    name,
+                    offset: start - header_start,
+                    slice: &sc.src[start..sc.pos],
+                    start_line,
+                    start_col,
+                    sig_end,
+                });
+            }
+            _ => return None,
+        }
+    }
 }

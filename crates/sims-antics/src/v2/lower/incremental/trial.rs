@@ -8,17 +8,51 @@ impl IncrementalV2Base {
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
     pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
+        let mut hooks_dirty = false;
+        match self.try_compile_inner(trial_text, bytes_only, &mut hooks_dirty) {
+            // A trial that relowers a hook parses and lowers its units in another order than
+            // the full build (the hooks come first, wherever the file puts them): a refusal
+            // goes through the full build, which reports the file's first error.
+            IncrementalOutcome::V2Err { .. } | IncrementalOutcome::AirErr { .. } if hooks_dirty => {
+                IncrementalOutcome::Fallback
+            }
+            outcome => outcome,
+        }
+    }
+
+    /// [`Self::try_compile`], setting `hooks_dirty` once it knows the trial relowers a
+    /// lifecycle hook.
+    fn try_compile_inner(
+        &self,
+        trial_text: &str,
+        bytes_only: bool,
+        hooks_dirty: &mut bool,
+    ) -> IncrementalOutcome {
+        if crate::v2::thread_modes() != self.modes {
+            return IncrementalOutcome::Fallback;
+        }
         let Some(split) = split_single_object(trial_text) else {
             return IncrementalOutcome::Fallback;
         };
-        if split.object_header != self.object_header || split.members.len() != self.members.len() {
+        if split.members.len() != self.members.len() {
             return IncrementalOutcome::Fallback;
         }
+        // The lifecycle hooks whose bodies alone changed; any other header change builds in
+        // full.
+        let Some(dirty_hooks) = self.dirty_hooks(&split) else {
+            return IncrementalOutcome::Fallback;
+        };
+        *hooks_dirty = !dirty_hooks.is_empty();
 
         // 1. Check preamble (`use std::...;` and module-level `extern mod` updates are handled
         // incrementally and memoized across trials; anything else falls back to full compile).
         let cached_preamble: Option<std::rc::Rc<CachedPreamble>> =
             if split.preamble != self.preamble {
+                // A changed preamble is checked against the base header's hooks: a trial that
+                // changes both builds in full.
+                if !dirty_hooks.is_empty() {
+                    return IncrementalOutcome::Fallback;
+                }
                 // A top-level `extern mod` fn's `#[stack_obj]` parameter changes its callers'
                 // arguments: a preamble that has one builds in full (however it is spaced).
                 if mentions_stack_obj(split.preamble) || mentions_stack_obj(&self.preamble) {
@@ -76,7 +110,7 @@ impl IncrementalV2Base {
                             trial_m.start_line,
                             trial_m.start_col,
                         ) {
-                            Ok(ms) if ms.len() == 1 => ms.into_iter().next().expect("len 1"),
+                            Ok(Some(ms)) if ms.len() == 1 => ms.into_iter().next().expect("len 1"),
                             Ok(_) => return IncrementalOutcome::Fallback,
                             Err(e) => {
                                 return IncrementalOutcome::V2Err {
@@ -112,7 +146,7 @@ impl IncrementalV2Base {
                         trial_m.start_line,
                         trial_m.start_col,
                     ) {
-                        Ok(ms) if ms.len() == 1 => ms.into_iter().next().expect("len 1"),
+                        Ok(Some(ms)) if ms.len() == 1 => ms.into_iter().next().expect("len 1"),
                         Ok(_) => return IncrementalOutcome::Fallback,
                         Err(e) => {
                             return IncrementalOutcome::V2Err {
@@ -185,7 +219,11 @@ impl IncrementalV2Base {
             }
         }
 
-        if dirty_trees.is_empty() && sig_changed_trees.is_empty() && extern_mod_updates.is_empty() {
+        if dirty_trees.is_empty()
+            && dirty_hooks.is_empty()
+            && sig_changed_trees.is_empty()
+            && extern_mod_updates.is_empty()
+        {
             return IncrementalOutcome::SameAsBase;
         }
         // When `bytes_only == false` (full recompile for `Model::compile`), if many trees have
@@ -339,14 +377,70 @@ impl IncrementalV2Base {
             parsed_decls.insert(tree_idx, decl);
         }
 
-        // 4. Parse, lower, and `.air`-compile ONLY `dirty_trees`.
-        let mut dirty_compiled: BTreeMap<usize, (BhavChunk, Vec<u8>, TreeEmitFacts)> =
-            BTreeMap::new();
         let mut dirty_sibling_calls: Vec<SiblingCall> = Vec::new();
         let mut any_frame_header_changed = false;
+
+        // 4a. Parse the dirty lifecycle hooks and, after the dirty trees are parsed and the
+        // contexts checked (as the full build checks them before lowering), lower and
+        // `.air`-compile them: the full build lowers them before the standalone trees, from the
+        // dialog strings it had before each.
+        let mut hook_compiled: BTreeMap<usize, (BhavChunk, Vec<u8>, TreeEmitFacts)> =
+            BTreeMap::new();
+        let mut dirty_hook_blocks: BTreeMap<&'static str, OwnedStmtBlock> = BTreeMap::new();
+        let mut parsed_hooks: Vec<(usize, OwnedStmtBlock)> = Vec::with_capacity(dirty_hooks.len());
+        for &(header_idx, hook_idx) in &dirty_hooks {
+            let Some(t) = split.hooks.as_ref().and_then(|hooks| hooks.get(header_idx)) else {
+                return IncrementalOutcome::Fallback;
+            };
+            let base_h = &self.captured.hooks[hook_idx];
+            let hook = match parse_v2_lifecycle_hook_at(t.slice, t.start_line, t.start_col) {
+                Ok(Some(h)) => h,
+                Ok(None) => return IncrementalOutcome::Fallback,
+                Err(e) => {
+                    return IncrementalOutcome::V2Err {
+                        line: e.span.map(|s| s.line),
+                        message: e.message,
+                    };
+                }
+            };
+            if hook.kind.bhav_label() != base_h.tree.tree_label {
+                return IncrementalOutcome::Fallback;
+            }
+            // Cursor handles read as the cursor (`crate::v2::cursor`), as in the full build.
+            let mut one = [ObjectMember::ImplObject(ImplObjectDecl {
+                span: hook.span,
+                hooks: vec![hook],
+            })];
+            if let Err(e) = crate::v2::cursor::desugar_members(&mut one, &cursor_params) {
+                return IncrementalOutcome::V2Err {
+                    line: e.span.map(|s| s.line),
+                    message: e.message,
+                };
+            }
+            let [ObjectMember::ImplObject(ImplObjectDecl { hooks, .. })] = one else {
+                unreachable!("one impl Object member");
+            };
+            let Some(hook) = hooks.into_iter().next() else {
+                unreachable!("one hook");
+            };
+            let block = OwnedStmtBlock {
+                owner_module: base_h.blocks[0].owner_module.clone(),
+                span: hook.span,
+                receiver: hook.receiver,
+                ctx: hook.ctx,
+                returns_bool: hook.returns_bool,
+                stmts: hook.body,
+            };
+            dirty_hook_blocks.insert(base_h.tree.hook_name, block.clone());
+            parsed_hooks.push((hook_idx, block));
+        }
+
+        // 4. Parse ONLY `dirty_trees`; they are lowered and `.air`-compiled below.
+        let mut dirty_compiled: BTreeMap<usize, (BhavChunk, Vec<u8>, TreeEmitFacts)> =
+            BTreeMap::new();
         // Each dirty tree as the trial declares it, by its base name.
         let mut dirty_owned: BTreeMap<String, OwnedTree> = BTreeMap::new();
-
+        let mut parsed_trees: Vec<(usize, OwnedTree)> = Vec::with_capacity(dirty_trees.len());
         for &tree_idx in &dirty_trees {
             let base_t = &self.trees[tree_idx];
             if base_t.facts.added_dialog_strings {
@@ -358,7 +452,7 @@ impl IncrementalV2Base {
                     let m = &split.members[base_t.member_idx];
                     let parsed =
                         match parse_v2_object_members_at(m.slice, m.start_line, m.start_col) {
-                            Ok(ms) if ms.len() == 1 => ms.into_iter().next().expect("len 1"),
+                            Ok(Some(ms)) if ms.len() == 1 => ms.into_iter().next().expect("len 1"),
                             Ok(_) => return IncrementalOutcome::Fallback,
                             Err(e) => {
                                 return IncrementalOutcome::V2Err {
@@ -392,6 +486,60 @@ impl IncrementalV2Base {
                 decl,
             };
             dirty_owned.insert(base_t.ident.clone(), owned.clone());
+            parsed_trees.push((tree_idx, owned));
+        }
+
+        // 4b. Check the object-wide context contracts, before lowering as in the full build. On
+        // refusal the full build reports the line, since an edit may have moved a clean unit's
+        // source span.
+        if self
+            .check_contexts(&env, &dirty_owned, &dirty_hook_blocks)
+            .is_err()
+        {
+            return IncrementalOutcome::Fallback;
+        }
+
+        // 4c. Lower the dirty hooks.
+        for (hook_idx, block) in parsed_hooks {
+            let base_h = &self.captured.hooks[hook_idx];
+            TreeEmitFacts::take(&env, 0);
+            let dialog_len_before = base_h.facts.dialog_len_before;
+            *env.dialog_strings.borrow_mut() =
+                self.captured.dialog_strings_final.prefix(dialog_len_before);
+            let mut hook_air = String::new();
+            if let Err(e) = emit_hook_tree(
+                &mut hook_air,
+                &env,
+                &resolved_ref.module_id,
+                &base_h.tree,
+                std::slice::from_ref(&block),
+            ) {
+                return IncrementalOutcome::V2Err {
+                    line: e.span.map(|s| s.line),
+                    message: e.message,
+                };
+            }
+            let facts = TreeEmitFacts::take(&env, dialog_len_before);
+            if facts.added_dialog_strings {
+                return IncrementalOutcome::Fallback;
+            }
+            let Some(base_bhav) = self.base_behaviors.get(&base_h.tree.id) else {
+                return IncrementalOutcome::Fallback;
+            };
+            let (bhav, encoded_bhav, calls) = match self.compile_tree_air(&hook_air, base_bhav) {
+                Ok(r) => r,
+                Err(outcome) => return outcome,
+            };
+            if (bhav.format, bhav.args) != (base_bhav.format, base_bhav.args) {
+                any_frame_header_changed = true;
+            }
+            dirty_sibling_calls.extend(calls);
+            hook_compiled.insert(hook_idx, (bhav, encoded_bhav, facts));
+        }
+
+        // 4d. Lower and `.air`-compile the dirty trees.
+        for (tree_idx, owned) in parsed_trees {
+            let base_t = &self.trees[tree_idx];
             // Reset per-tree side-effect collectors and restore the exact dialog-string prefix
             // present immediately before `base_t` during the base lowering pass so an earlier
             // tree cannot silently hit a string interned by a later tree.
@@ -425,59 +573,48 @@ impl IncrementalV2Base {
                 added_dialog_strings: false,
                 inherit_calls: std::mem::take(&mut *env.inherit_calls.borrow_mut()),
             };
-            let air_mod = match crate::parser::parse_module(&tree_air) {
-                Ok(m) => m,
-                Err(e) => {
-                    return IncrementalOutcome::AirErr {
-                        tree: Some(base_t.id),
-                        message: e.message,
-                    };
-                }
-            };
-            if air_mod.items.len() != 1 {
-                return IncrementalOutcome::Fallback;
-            }
-            let crate::ast::Item::Tree(tree_decl) = &air_mod.items[0] else {
-                return IncrementalOutcome::Fallback;
-            };
-            if tree_decl.id != base_t.id || tree_decl.label != base_t.bhav.label {
-                return IncrementalOutcome::Fallback;
-            }
-            let (bhav, calls) = match lower_single_tree_with_symbols(
-                tree_decl,
-                &self.air_symbols,
-                &self.module_trees,
-            ) {
+            let (bhav, encoded_bhav, calls) = match self.compile_tree_air(&tree_air, &base_t.bhav) {
                 Ok(r) => r,
-                Err(e) => {
-                    return IncrementalOutcome::AirErr {
-                        tree: Some(base_t.id),
-                        message: e.message,
-                    };
-                }
+                Err(outcome) => return outcome,
             };
             if (bhav.format, bhav.args) != (base_t.bhav.format, base_t.bhav.args) {
                 any_frame_header_changed = true;
             }
-            let Ok(encoded_bhav) = encode_bhav(&bhav) else {
-                return IncrementalOutcome::Fallback;
-            };
             dirty_sibling_calls.extend(calls);
             dirty_compiled.insert(tree_idx, (bhav, encoded_bhav, facts));
         }
 
-        // 4b. Check the object-wide context contracts. On refusal the full build
-        // reports the line, since an edit may have moved a clean unit's source span.
-        if self.check_contexts(&env, &dirty_owned).is_err() {
-            return IncrementalOutcome::Fallback;
-        }
-
-        // 5. Verify converged object-wide lowering flags still match `base`.
-        let mut any_global_34 = self.captured.pre_tree_saw_global_34;
-        let mut any_layout_staging = self.captured.pre_tree_saw_layout_staging;
-        let mut any_in_place = self.captured.pre_tree_saw_in_place;
-        let mut any_keep_layout = self.captured.pre_tree_saw_keep_layout;
-        let mut any_text_tree = self.captured.pre_tree_saw_text_tree;
+        // 5. Verify converged object-wide lowering flags still match `base`. The facts of the
+        // units before the standalone trees are the base's, or with dirty hooks, the units
+        // before the hooks, each hook (as the trial lowers a dirty one) and the units after,
+        // joined in lowering order.
+        let relowered_pre_tree = (!hook_compiled.is_empty()).then(|| {
+            let mut pre = self.captured.pre_hook_facts.clone();
+            for (hook_idx, h) in self.captured.hooks.iter().enumerate() {
+                pre.join(hook_compiled.get(&hook_idx).map_or(&h.facts, |(_, _, f)| f));
+            }
+            pre.join(&self.captured.post_hook_facts);
+            pre
+        });
+        let mut any_global_34 = relowered_pre_tree
+            .as_ref()
+            .map_or(self.captured.pre_tree_saw_global_34, |f| f.saw_global_34);
+        let mut any_layout_staging = relowered_pre_tree
+            .as_ref()
+            .map_or(self.captured.pre_tree_saw_layout_staging, |f| {
+                f.saw_layout_staging
+            });
+        let mut any_in_place = relowered_pre_tree
+            .as_ref()
+            .map_or(self.captured.pre_tree_saw_in_place, |f| f.saw_in_place);
+        let mut any_keep_layout = relowered_pre_tree
+            .as_ref()
+            .map_or(self.captured.pre_tree_saw_keep_layout, |f| {
+                f.saw_keep_layout
+            });
+        let mut any_text_tree = relowered_pre_tree
+            .as_ref()
+            .map_or(self.captured.pre_tree_saw_text_tree, |f| f.saw_text_tree);
         for (tree_idx, base_t) in self.trees.iter().enumerate() {
             let f = dirty_compiled
                 .get(&tree_idx)
@@ -491,13 +628,34 @@ impl IncrementalV2Base {
         let copy_staging_matches = if self.captured.copy_staging {
             // When `copy_staging == true`, the converged pass never stages in place, so its own
             // `saw_layout_staging` / `saw_in_place` flags are false. Stay on the incremental path
-            // only when pass 1 itself triggered `copy_staging = true` and untouched trees alone
-            // still witness that trigger (guaranteeing a full compile also converges with
+            // only when pass 1 itself triggered `copy_staging = true` and untouched units (the
+            // units before the trees, less any dirty hook, and the clean trees) alone still
+            // witness that trigger (guaranteeing a full compile also converges with
             // `copy_staging = true`).
             self.captured.pass1_staging.as_ref().is_some_and(|p1| {
-                let mut u_layout = p1.pre_tree_saw_layout_staging;
-                let mut u_in_place = p1.pre_tree_saw_in_place;
-                let mut u_keep = p1.pre_tree_saw_keep_layout;
+                if p1.per_hook.len() != self.captured.hooks.len() {
+                    return false;
+                }
+                let (mut u_layout, mut u_in_place, mut u_keep) = if hook_compiled.is_empty() {
+                    (
+                        p1.pre_tree_saw_layout_staging,
+                        p1.pre_tree_saw_in_place,
+                        p1.pre_tree_saw_keep_layout,
+                    )
+                } else {
+                    let clean_hooks = p1
+                        .per_hook
+                        .iter()
+                        .enumerate()
+                        .filter(|(hook_idx, _)| !hook_compiled.contains_key(hook_idx))
+                        .map(|(_, &f)| f);
+                    [p1.pre_hook, p1.post_hook]
+                        .into_iter()
+                        .chain(clean_hooks)
+                        .fold((false, false, false), |(l, i, k), (ls, ip, kl)| {
+                            (l | ls, i | ip, k | kl)
+                        })
+                };
                 for (tree_idx, &(ls, ip, kl)) in p1.per_tree.iter().enumerate() {
                     if !dirty_trees.contains(&tree_idx) {
                         u_layout |= ls;
@@ -520,7 +678,10 @@ impl IncrementalV2Base {
         }
 
         // 6. Verify cross-tree `context = inherit` call rules across all trees.
-        let mut combined_inherit = self.captured.pre_tree_inherit_calls.clone();
+        let mut combined_inherit = relowered_pre_tree.map_or_else(
+            || self.captured.pre_tree_inherit_calls.clone(),
+            |f| f.inherit_calls,
+        );
         for (tree_idx, base_t) in self.trees.iter().enumerate() {
             let f = dirty_compiled
                 .get(&tree_idx)
@@ -537,7 +698,7 @@ impl IncrementalV2Base {
         // 7. Verify `.air` sibling-frame checks (`check_sibling_frames`).
         if !dirty_sibling_calls.is_empty() || any_frame_header_changed {
             let mut merged_behaviors = self.base_behaviors.clone();
-            for (bhav, _, _) in dirty_compiled.values() {
+            for (bhav, _, _) in hook_compiled.values().chain(dirty_compiled.values()) {
                 merged_behaviors.insert(bhav.id, bhav.clone());
             }
             if let Err(e) = check_sibling_frames(&dirty_sibling_calls, &merged_behaviors) {
@@ -547,8 +708,11 @@ impl IncrementalV2Base {
                 };
             }
             if any_frame_header_changed {
-                let dirty_id_set: BTreeSet<u16> =
-                    dirty_compiled.values().map(|(b, _, _)| b.id).collect();
+                let dirty_id_set: BTreeSet<u16> = hook_compiled
+                    .values()
+                    .chain(dirty_compiled.values())
+                    .map(|(b, _, _)| b.id)
+                    .collect();
                 let affected_base_calls: Vec<SiblingCall> = self
                     .base_sibling_calls
                     .iter()
@@ -570,7 +734,9 @@ impl IncrementalV2Base {
         let all_same_bytes = dirty_compiled.iter().all(|(&tree_idx, (bhav, bytes, _))| {
             let base_t = &self.trees[tree_idx];
             bhav.label == base_t.bhav.label && *bytes == base_t.encoded_bhav
-        });
+        }) && hook_compiled
+            .iter()
+            .all(|(&hook_idx, (_, bytes, _))| self.hook_encoded[hook_idx].as_ref() == Some(bytes));
         if all_same_bytes {
             return IncrementalOutcome::SameAsBase;
         }
@@ -581,8 +747,11 @@ impl IncrementalV2Base {
         // 9. Splice dirty BHAV chunks into cached chunk list and re-encode IFF (zero sprites/WAVs).
         let mut behaviors = self.base_behaviors.clone();
         let mut chunks = self.base_chunks.clone();
-        let mut dirty_ids = Vec::with_capacity(dirty_compiled.len());
-        for (bhav, bytes, _) in dirty_compiled.into_values() {
+        let mut dirty_ids = Vec::with_capacity(hook_compiled.len() + dirty_compiled.len());
+        for (bhav, bytes, _) in hook_compiled
+            .into_values()
+            .chain(dirty_compiled.into_values())
+        {
             let id = bhav.id;
             let Some(&chunk_idx) = self.bhav_chunk_index.get(&id) else {
                 return IncrementalOutcome::Fallback;
@@ -691,14 +860,91 @@ pub(super) fn slice_mentions_ident(slice: &str, ident: &str) -> bool {
 }
 
 impl IncrementalV2Base {
+    /// The trial header's lifecycle hooks whose bodies alone differ from the base's, as
+    /// `(index in split.hooks, index in captured.hooks)`; `None` when the header changed
+    /// otherwise (a struct field, a catalog const, a trait header, a hook's attributes or
+    /// signature) or a changed hook is one a trial does not relower.
+    fn dirty_hooks(&self, split: &SplitObject<'_>) -> Option<Vec<(usize, usize)>> {
+        if split.object_header == self.object_header {
+            return Some(Vec::new());
+        }
+        let (Some(base), Some(trial)) = (&self.header_hooks, &split.hooks) else {
+            return None;
+        };
+        if base.len() != trial.len() {
+            return None;
+        }
+        let (base_header, trial_header) = (self.object_header.as_str(), split.object_header);
+        let (mut base_at, mut trial_at) = (0, 0);
+        let mut dirty = Vec::new();
+        for (header_idx, (b, t)) in base.iter().zip(trial).enumerate() {
+            if b.name != t.name
+                || base_header.get(base_at..b.offset)? != trial_header.get(trial_at..t.offset)?
+                || b.slice[..b.sig_end] != t.slice[..t.sig_end]
+            {
+                return None;
+            }
+            base_at = b.offset + b.slice.len();
+            trial_at = t.offset + t.slice.len();
+            if b.slice == t.slice {
+                continue;
+            }
+            // A `dead_nodes` footer is read into the hook's frame.
+            if b.slice.contains("dead_nodes") || t.slice.contains("dead_nodes") {
+                return None;
+            }
+            let hook_idx = self
+                .captured
+                .hooks
+                .iter()
+                .position(|h| h.tree.hook_name == b.name)?;
+            self.hook_encoded[hook_idx].as_ref()?;
+            dirty.push((header_idx, hook_idx));
+        }
+        (base_header.get(base_at..)? == trial_header.get(trial_at..)?).then_some(dirty)
+    }
+
+    /// Assembles the `.air` text of one relowered tree that replaces `base_bhav` (the same id
+    /// and label) against the base's module symbols: its BHAV, encoded bytes and sibling calls.
+    fn compile_tree_air(
+        &self,
+        air: &str,
+        base_bhav: &BhavChunk,
+    ) -> std::result::Result<(BhavChunk, Vec<u8>, Vec<SiblingCall>), IncrementalOutcome> {
+        let air_mod = crate::parser::parse_module(air).map_err(|e| IncrementalOutcome::AirErr {
+            tree: Some(base_bhav.id),
+            message: e.message,
+        })?;
+        let [crate::ast::Item::Tree(tree_decl)] = air_mod.items.as_slice() else {
+            return Err(IncrementalOutcome::Fallback);
+        };
+        if tree_decl.id != base_bhav.id || tree_decl.label != base_bhav.label {
+            return Err(IncrementalOutcome::Fallback);
+        }
+        let (bhav, calls) =
+            lower_single_tree_with_symbols(tree_decl, &self.air_symbols, &self.module_trees)
+                .map_err(|e| IncrementalOutcome::AirErr {
+                    tree: Some(base_bhav.id),
+                    message: e.message,
+                })?;
+        let encoded = encode_bhav(&bhav).map_err(|_| IncrementalOutcome::Fallback)?;
+        Ok((bhav, encoded, calls))
+    }
+
     /// [`super::capabilities::check_object`] over the base object's units, each tree of
     /// `dirty` (keyed by its base name) in place of the base's declaration.
     fn check_contexts(
         &self,
         env: &ObjectEnv<'_>,
         dirty: &BTreeMap<String, OwnedTree>,
+        dirty_hooks: &BTreeMap<&'static str, OwnedStmtBlock>,
     ) -> Result<()> {
         let units = &self.captured.units;
+        let hooks: Vec<(&'static str, &OwnedStmtBlock)> = units
+            .hooks
+            .iter()
+            .map(|(name, b)| (*name, dirty_hooks.get(name).unwrap_or(b)))
+            .collect();
         let trees = units
             .trees
             .iter()
@@ -708,9 +954,12 @@ impl IncrementalV2Base {
         let handler = |run: &ContextSig, guard: Option<&GuardDecl>| {
             explicit(run) || guard.is_some_and(|g| explicit(&g.ctx))
         };
-        // A typed extern contributes needs but has no body of its own to check.
-        if !trees.clone().any(|t| explicit(&t.decl.ctx))
-            && !units.hooks.iter().any(|(_, b)| explicit(&b.ctx))
+        // A typed extern contributes needs but has no body of its own to check. Only the
+        // lift's syntax skips a unit without explicit contexts (`check_unit`): v3.0 checks
+        // every unit.
+        if crate::v2::lift_syntax_allowed()
+            && !trees.clone().any(|t| explicit(&t.decl.ctx))
+            && !hooks.iter().any(|(_, b)| explicit(&b.ctx))
             && !units
                 .interactions
                 .iter()
@@ -723,8 +972,6 @@ impl IncrementalV2Base {
             return Ok(());
         }
         let trees: Vec<OwnedTree> = trees.cloned().collect();
-        let hooks: Vec<(&'static str, &OwnedStmtBlock)> =
-            units.hooks.iter().map(|(name, b)| (*name, b)).collect();
         super::capabilities::check_object(
             env,
             &trees,

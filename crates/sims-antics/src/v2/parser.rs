@@ -85,11 +85,15 @@ pub(crate) fn world_global(name: &str) -> Option<u8> {
 
 /// Parses one or more object members from a source slice starting at `(start_line, start_col)`,
 /// preserving exact file-relative spans for diagnostics and lowering errors.
+///
+/// `Ok(None)` when a block `const` in the slice takes its type from a name the slice does
+/// not declare: whether that is a `const` item of the file, and of which type, is known only
+/// to a whole-file parse, so the parse (success or error) may not be the file's.
 pub(crate) fn parse_v2_object_members_at(
     source: &str,
     start_line: usize,
     start_col: usize,
-) -> Result<Vec<ObjectMember>> {
+) -> Result<Option<Vec<ObjectMember>>> {
     crate::deep_stack::run(|| {
         let mut inner = crate::v2::lexer::tokenize_at(source, start_line, start_col)?;
         let eof = inner.pop().unwrap_or(Token {
@@ -107,39 +111,85 @@ pub(crate) fn parse_v2_object_members_at(
             span: eof.span,
         });
         tokens.push(eof);
-        let mut parser = Parser {
-            tokens,
-            pos: 0,
-            depth: 0,
-            bound_vars: std::collections::BTreeSet::new(),
-            block_consts: Vec::new(),
-            item_consts: BTreeMap::new(),
-            tails: Vec::new(),
-            arm_tails: Vec::new(),
-            std_module: false,
-            erase_unsafe_exprs: true,
-            unsafe_depth: 0,
-            syntax: None,
-            block_boundary: None,
-            bare_unsafe_at: None,
-            dead_nodes_depth: None,
-            dead_nodes: None,
-            method_attrs: Vec::new(),
-            v3: v3::V3Items::default(),
-        };
-        let members = parser.parse_impl_members()?;
-        if !matches!(parser.peek_at(0).kind, TokenKind::Eof) {
-            return Err(Error::at(
-                parser.span(),
-                "unexpected token after object member",
-            ));
+        let mut parser = slice_parser(tokens);
+        let members = (|| {
+            let members = parser.parse_impl_members()?;
+            if !matches!(parser.peek_at(0).kind, TokenKind::Eof) {
+                return Err(Error::at(
+                    parser.span(),
+                    "unexpected token after object member",
+                ));
+            }
+            // A leftover tail is refused as the whole-file parser refuses it.
+            if let Some(&span) = parser.tails.first() {
+                return Err(Error::at(span, MISSING_SEMICOLON));
+            }
+            Ok(members)
+        })();
+        if parser.item_const_read {
+            return Ok(None);
         }
-        // A leftover tail is refused as the whole-file parser refuses it.
-        if let Some(&span) = parser.tails.first() {
-            return Err(Error::at(span, MISSING_SEMICOLON));
-        }
-        Ok(members)
+        members.map(Some)
     })
+}
+
+/// Parses one lifecycle hook of an `impl Object for` block (its attributes through its body)
+/// from a source slice starting at `(start_line, start_col)`, as the whole-file parser parses
+/// it there, with exact file-relative spans; `Ok(None)` as for
+/// [`parse_v2_object_members_at`].
+pub(crate) fn parse_v2_lifecycle_hook_at(
+    source: &str,
+    start_line: usize,
+    start_col: usize,
+) -> Result<Option<crate::v2::ast::LifecycleBlock>> {
+    crate::deep_stack::run(|| {
+        let tokens = crate::v2::lexer::tokenize_at(source, start_line, start_col)?;
+        let mut parser = slice_parser(tokens);
+        let hook = (|| {
+            let attrs = parser.parse_item_attrs()?;
+            let hook =
+                parser.parse_lifecycle_hook(&attrs, &mut std::collections::BTreeSet::new())?;
+            if !matches!(parser.peek_at(0).kind, TokenKind::Eof) {
+                return Err(Error::at(
+                    parser.span(),
+                    "unexpected token after lifecycle hook",
+                ));
+            }
+            if let Some(&span) = parser.tails.first() {
+                return Err(Error::at(span, MISSING_SEMICOLON));
+            }
+            Ok(hook)
+        })();
+        if parser.item_const_read {
+            return Ok(None);
+        }
+        hook.map(Some)
+    })
+}
+
+/// A parser over the tokens of a source slice outside any item.
+fn slice_parser(tokens: Vec<Token>) -> Parser {
+    Parser {
+        tokens,
+        pos: 0,
+        depth: 0,
+        bound_vars: std::collections::BTreeSet::new(),
+        block_consts: Vec::new(),
+        item_consts: BTreeMap::new(),
+        item_const_read: false,
+        tails: Vec::new(),
+        arm_tails: Vec::new(),
+        std_module: false,
+        erase_unsafe_exprs: true,
+        unsafe_depth: 0,
+        syntax: None,
+        block_boundary: None,
+        bare_unsafe_at: None,
+        dead_nodes_depth: None,
+        dead_nodes: None,
+        method_attrs: Vec::new(),
+        v3: v3::V3Items::default(),
+    }
 }
 
 /// Parses a `.antics` v2 source file into a [`V2File`] AST.
@@ -232,6 +282,7 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         bound_vars: std::collections::BTreeSet::new(),
         block_consts: Vec::new(),
         item_consts: BTreeMap::new(),
+        item_const_read: false,
         tails: Vec::new(),
         arm_tails: Vec::new(),
         std_module,
@@ -261,6 +312,9 @@ struct Parser {
     block_consts: Vec<(String, Option<&'static str>)>,
     /// The `const` items (file and object members) parsed so far, with their type.
     item_consts: BTreeMap<String, &'static str>,
+    /// Whether a block `const` looked a name up in `item_consts`: a slice parser, which
+    /// starts with none, then cannot tell what the whole-file parser decides there.
+    item_const_read: bool,
     /// Expression statements written without `;` before a `}`: only a value-returning
     /// function body's last one is allowed (a tail expression, `return` of it).
     tails: Vec<Span>,

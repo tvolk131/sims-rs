@@ -10,6 +10,7 @@ mod antics_test_cli;
 #[cfg(feature = "vm-replay")]
 mod antics_test_runner;
 mod behavioral_equiv;
+mod check_corpus_cli;
 #[cfg(feature = "install-catalog")]
 mod cli_lift;
 mod common;

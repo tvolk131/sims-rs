@@ -218,7 +218,8 @@ impl IncrementalV2Base {
         let mut member_extern_mod_names = BTreeMap::new();
         for (member_idx, m) in split.members.iter().enumerate() {
             if matches!(m.kind, SplitMemberKind::ExternMod) {
-                let parsed = parse_v2_object_members_at(m.slice, m.start_line, m.start_col).ok()?;
+                let parsed =
+                    parse_v2_object_members_at(m.slice, m.start_line, m.start_col).ok()??;
                 if parsed.len() != 1 {
                     return None;
                 }
@@ -228,6 +229,33 @@ impl IncrementalV2Base {
                 member_extern_mod_names.insert(member_idx, ext.name);
             }
         }
+        // A hook a trial may relower: the object's one block for its tree (no template's),
+        // written into the IFF, with no `dead_nodes` footer and no dialog string of its own.
+        let hook_encoded = captured
+            .hooks
+            .iter()
+            .map(|h| {
+                let relowerable = h.tree.write
+                    && h.blocks.len() == 1
+                    && h.blocks[0].owner_module == resolved.module_id
+                    && !h.facts.added_dialog_strings
+                    && bhav_chunk_index.contains_key(&h.tree.id);
+                relowerable
+                    .then(|| encode_bhav(compiled.behaviors.get(&h.tree.id)?).ok())
+                    .flatten()
+            })
+            .collect();
+        let header_hooks = split.hooks.map(|hooks| {
+            hooks
+                .into_iter()
+                .map(|h| OwnedSplitHook {
+                    name: h.name.to_owned(),
+                    offset: h.offset,
+                    slice: h.slice.to_owned(),
+                    sig_end: h.sig_end,
+                })
+                .collect()
+        });
         let members = split
             .members
             .into_iter()
@@ -239,12 +267,15 @@ impl IncrementalV2Base {
         Some(Self {
             source_name: source_name.to_owned(),
             base_text: base_text.to_owned(),
+            modes: crate::v2::thread_modes(),
             cursor_params: crate::v2::cursor::params_in_source(
                 base_text,
                 &resolved.imported_moving_fns,
             ),
             preamble: split.preamble.to_owned(),
             object_header: split.object_header.to_owned(),
+            header_hooks,
+            hook_encoded,
             members,
             resolved,
             captured,

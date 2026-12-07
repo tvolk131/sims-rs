@@ -7,9 +7,10 @@
 //! [`IncrementalV2Base`] caches the converged object-level lowering environment (`ObjectEnv`
 //! inputs, per-tree `.air` / `BhavChunk` / encoded BHAV bytes, per-tree object-wide lowering
 //! facts, `.air` `ModuleSymbols`, and pre-encoded non-BHAV IFF chunks) from one full compile.
-//! Subsequent trials parse, lower, and assemble **only** the modified tree(s) plus any trees
-//! affected by a signature, `extern mod`, or `use std::...` change, falling back transparently to
-//! a full compile whenever any object-wide lowering flag or structural invariant changes.
+//! Subsequent trials parse, lower, and assemble **only** the modified tree(s) (standalone trees,
+//! and lifecycle hooks of `impl Object for` whose bodies alone changed) plus any trees affected
+//! by a signature, `extern mod`, or `use std::...` change, falling back transparently to a full
+//! compile whenever any object-wide lowering flag or structural invariant changes.
 
 use super::*;
 use crate::compile::CompiledObject;
@@ -18,9 +19,11 @@ use crate::ir::{BhavChunk, IFF_CONVERTED_FLAG};
 use crate::lower::{
     ModuleSymbols, SiblingCall, check_sibling_frames, lower_single_tree_with_symbols,
 };
-use crate::v2::ast::{ExternModDecl, ObjectMember, TreeMemberDecl};
+use crate::v2::ast::{ExternModDecl, ImplObjectDecl, ObjectMember, TreeMemberDecl};
 use crate::v2::loader::{PackResolverConfig, ResolvedModule, resolve_v2_source};
-use crate::v2::parser::{parse_v2_for_lowering, parse_v2_object_members_at};
+use crate::v2::parser::{
+    parse_v2_for_lowering, parse_v2_lifecycle_hook_at, parse_v2_object_members_at,
+};
 use sims_formats::iff::{ChunkData, Iff};
 
 mod build;
@@ -48,15 +51,69 @@ pub(super) struct TreeEmitFacts {
     pub(super) inherit_calls: InheritCallFacts,
 }
 
+impl TreeEmitFacts {
+    /// Takes the facts `env` collected since they were last taken, leaving it collecting
+    /// afresh, for a unit lowered from a dialog-string table of `dialog_len_before` entries.
+    pub(super) fn take(env: &ObjectEnv<'_>, dialog_len_before: usize) -> Self {
+        Self {
+            saw_global_34: env.saw_global_34.replace(false),
+            saw_layout_staging: env.saw_layout_staging.replace(false),
+            saw_in_place: env.saw_in_place.replace(false),
+            saw_keep_layout: env.saw_keep_layout.replace(false),
+            saw_text_tree: env.saw_text_tree.replace(false),
+            dialog_len_before,
+            added_dialog_strings: env.dialog_strings.borrow().entries.len() != dialog_len_before,
+            inherit_calls: std::mem::take(&mut *env.inherit_calls.borrow_mut()),
+        }
+    }
+
+    /// Adds the facts of a unit lowered after these (the flags any unit saw, the call facts
+    /// merged in lowering order).
+    pub(super) fn join(&mut self, later: &Self) {
+        self.saw_global_34 |= later.saw_global_34;
+        self.saw_layout_staging |= later.saw_layout_staging;
+        self.saw_in_place |= later.saw_in_place;
+        self.saw_keep_layout |= later.saw_keep_layout;
+        self.saw_text_tree |= later.saw_text_tree;
+        merge_inherit_facts(&mut self.inherit_calls, &later.inherit_calls);
+    }
+
+    /// The staging flags: `(saw_layout_staging, saw_in_place, saw_keep_layout)`.
+    pub(super) fn staging(&self) -> (bool, bool, bool) {
+        (
+            self.saw_layout_staging,
+            self.saw_in_place,
+            self.saw_keep_layout,
+        )
+    }
+
+    /// Sets `env`'s collected facts to these.
+    pub(super) fn restore(&self, env: &ObjectEnv<'_>) {
+        env.saw_global_34.set(self.saw_global_34);
+        env.saw_layout_staging.set(self.saw_layout_staging);
+        env.saw_in_place.set(self.saw_in_place);
+        env.saw_keep_layout.set(self.saw_keep_layout);
+        env.saw_text_tree.set(self.saw_text_tree);
+        *env.inherit_calls.borrow_mut() = self.inherit_calls.clone();
+    }
+}
+
 /// Pass-1 (`copy_staging = false`) staging flags captured when pass 1 itself triggered
 /// `copy_staging = true`. Allows incremental trials on `copy_staging = true` objects whenever
-/// untouched trees alone still witness `copy_staging = true` on pass 1.
+/// untouched units (trees and lifecycle hooks) alone still witness `copy_staging = true` on
+/// pass 1.
 #[derive(Clone, Debug)]
 pub(super) struct Pass1StagingFacts {
     pub(super) pre_tree_saw_layout_staging: bool,
     pub(super) pre_tree_saw_in_place: bool,
     pub(super) pre_tree_saw_keep_layout: bool,
     pub(super) per_tree: Vec<(bool, bool, bool)>,
+    /// The flags of the units lowered before the lifecycle hooks, of each hook (in
+    /// [`CapturedObjectLower::hooks`] order) and of the units after them: together the
+    /// `pre_tree_*` flags.
+    pub(super) pre_hook: (bool, bool, bool),
+    pub(super) per_hook: Vec<(bool, bool, bool)>,
+    pub(super) post_hook: (bool, bool, bool),
 }
 
 /// Snapshot of the converged object lowering state captured on the final pass of
@@ -105,6 +162,23 @@ pub(super) struct CapturedObjectLower {
     pub(super) variant_tree_idents: BTreeSet<String>,
     /// Standalone trees in exact declaration order: `(id, ident, owner_module, facts)`.
     pub(super) standalone_trees: Vec<(u16, String, String, TreeEmitFacts)>,
+    /// The facts of the units lowered before the lifecycle hook trees.
+    pub(super) pre_hook_facts: TreeEmitFacts,
+    /// The lifecycle hook trees in lowering order (`Init`, `Main`, `Load`, `Reset`,
+    /// `Cleanup`), with their own facts.
+    pub(super) hooks: Vec<CapturedHook>,
+    /// The facts of the units lowered after the hooks and before the standalone trees (the
+    /// `pre_tree_*` facts join these three in order).
+    pub(super) post_hook_facts: TreeEmitFacts,
+}
+
+/// One lifecycle hook tree of the base, as `lower_object_with` lowered it.
+pub(super) struct CapturedHook {
+    pub(super) tree: HookTree,
+    /// The blocks it was lowered over (one per `impl Object for` hook; none for an idle
+    /// `Main`).
+    pub(super) blocks: Vec<OwnedStmtBlock>,
+    pub(super) facts: TreeEmitFacts,
 }
 
 /// The base object's capability-check units ([`super::capabilities::check_object`]): a trial
@@ -161,7 +235,32 @@ struct SplitMember<'a> {
 struct SplitObject<'a> {
     preamble: &'a str,
     object_header: &'a str,
+    /// The lifecycle hooks of the header's `impl Object for` block in source order; `None`
+    /// when the block did not scan as consts and hooks (any header change then builds in
+    /// full).
+    hooks: Option<Vec<SplitHook<'a>>>,
     members: Vec<SplitMember<'a>>,
+}
+
+/// One lifecycle hook `fn` in the object header: its attributes through its body's `}`.
+struct SplitHook<'a> {
+    /// `init`, `run`, `load`, `reset` or `cleanup`.
+    name: &'a str,
+    /// Byte offset of `slice` in the object header.
+    offset: usize,
+    slice: &'a str,
+    start_line: usize,
+    start_col: usize,
+    /// Byte offset in `slice` of the body's `{`: the attributes and signature precede it.
+    sig_end: usize,
+}
+
+/// A base [`SplitHook`], kept for comparing trial headers.
+struct OwnedSplitHook {
+    name: String,
+    offset: usize,
+    slice: String,
+    sig_end: usize,
 }
 
 struct OwnedSplitMember {
@@ -193,11 +292,19 @@ struct CachedPreamble {
 pub(crate) struct IncrementalV2Base {
     source_name: String,
     base_text: String,
+    /// The thread's parse and lowering modes the base was built under: a trial under others
+    /// falls back.
+    modes: crate::v2::ThreadModes,
     /// The base's `#[stack_obj]` signatures and inline helpers that may move the cursor (a
     /// trial that changes either falls back), for desugaring a reparsed tree's cursor handles.
     cursor_params: crate::v2::cursor::CursorParams,
     preamble: String,
     object_header: String,
+    /// The header's lifecycle hooks ([`SplitObject::hooks`]).
+    header_hooks: Option<Vec<OwnedSplitHook>>,
+    /// The encoded BHAV of each captured hook tree a trial may relower (by index in
+    /// `captured.hooks`; `None` for one it never relowers).
+    hook_encoded: Vec<Option<Vec<u8>>>,
     members: Vec<OwnedSplitMember>,
     resolved: ResolvedModule,
     captured: CapturedObjectLower,

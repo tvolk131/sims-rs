@@ -51,6 +51,9 @@ pub(super) fn print_usage() {
          sims-antics build <file.antics> --overlay <file.iff|archive.far!member.iff> --out <file.iff>   (the object inside the base file's asset envelope:\n              its private trees, constant tables, interaction and callback tables and semi-global link from the source, everything else from the base)\n  \
          sims-antics fmt [--check] [--stdout] <file.antics|dir...>   (canonical .antics v2 layout; --check exits 1 if any file would change)\n  \
          sims-antics lint [--fix [--dry-run] [--cursor-handles]] [--deny-warnings] [--allow-raw-registers] [--json] <file.antics|dir...>   (.antics v2 lints; --fix applies verified machine-applicable fixes and formats modified files; --dry-run exits 1 if any file would change; --cursor-handles then writes the cursor's reads with handles (`let o: Object`, `#[stack_obj]` parameters) where the files build the same bytes; exits 1 on an error, or on any remaining finding with --deny-warnings; a raw register, frame word or index named outside `unsafe {{ }}` / `raw {{ }}` is an error, and --allow-raw-registers makes it a warning)\n  \
+         sims-antics check-corpus [--jobs N] [--deny-warnings|--allow-warnings] <dir|file.antics...>   (check, fmt --check, lint and lint --fix --dry-run on each .antics file alone,
+              in parallel in one process; lint warnings are counted, and fail the run with --deny-warnings; exits 1 when any file fails a check)
+  \
          sims-antics test <file.test.toml|dir...>   (live sims-vm unit tests, needs the vm-replay feature; exits 1 on any failure)\n\
          lift arities: inside an install, global and semi-global callee arities come from its catalog;\n  \
          --globals/--semiglobal replace one range; --no-catalog disables catalog lookup (private arities\n  \

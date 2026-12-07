@@ -39,6 +39,170 @@ pub(super) fn emit_standalone_tree(
     Ok(())
 }
 
+/// One lifecycle hook tree as `lower_object_with` emits it: `Init`, `Main`, or an OBJf hook
+/// (`Load`, `Reset`, `Cleanup`).
+#[derive(Clone)]
+pub(super) struct HookTree {
+    /// The hook's source name: `init`, `run`, `load`, `reset` or `cleanup`.
+    pub(super) hook_name: &'static str,
+    /// The tree's default label and diagnostic name: `Init`, `Main`, `Load`, `Reset`, `Cleanup`.
+    pub(super) tree_label: &'static str,
+    pub(super) id: u16,
+    pub(super) frame: TreeFrame,
+    /// The lines the tree starts with (`Init`'s functional scores and state initializers).
+    pub(super) prefix: Vec<String>,
+    /// Whether the tree is written (an asset overlay lowers but leaves out a default `Init` or
+    /// `Main`).
+    pub(super) write: bool,
+}
+
+/// Lowers lifecycle hook tree `h` over `blocks` (a template's blocks, then the object's; at
+/// most one for `run`) and writes it into `trees_air` when `h.write`. With no `run` block,
+/// `Main` idles.
+pub(super) fn emit_hook_tree(
+    trees_air: &mut String,
+    env: &ObjectEnv<'_>,
+    module_id: &str,
+    h: &HookTree,
+    blocks: &[OwnedStmtBlock],
+) -> Result<()> {
+    let hook_name = h.hook_name;
+    let frame = &h.frame;
+    let mut ctx = TreeLowerer::new(env, TreeContext::ObjectSelf, module_id, false);
+    if hook_name == "run" {
+        ctx.tree_display = Some("lifecycle hook 'run'".to_owned());
+        ctx.set_lifecycle_frame(frame);
+        let main_block = blocks.last();
+        ctx.explicit_stack_obj = main_block.is_some_and(|b| {
+            ExplicitStackOps::default().in_stmts(&b.stmts, env, &b.owner_module, true)
+        });
+        ctx.reassigns_stack_obj = main_block.is_some_and(|b| {
+            ExplicitStackOps::for_tree().in_stmts(&b.stmts, env, &b.owner_module, true)
+        });
+        if let Some(blk) = main_block {
+            if blk.returns_bool
+                && !frame.empty
+                && !frame.no_trailing_return
+                && !stmts_always_return(&blk.stmts, env, &blk.owner_module, true)
+            {
+                return Err(Error::at(
+                    blk.span,
+                    "lifecycle hook 'run' declares '-> bool' and must return a boolean value on all control-flow paths",
+                ));
+            }
+            ctx.return_mode = if blk.returns_bool {
+                TreeReturnMode::Bool
+            } else {
+                TreeReturnMode::Void
+            };
+            ctx.set_self_receiver(blk.receiver, "lifecycle hook 'run'");
+            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
+            ctx.with_owner_module(&blk.owner_module, |c| {
+                c.push_scope(ScopeFrame::block());
+                let r = c.lower_stmts(&blk.stmts);
+                let p = if stmts_always_return(&blk.stmts, env, &blk.owner_module, true) {
+                    c.pop_scope_discard_cleanups();
+                    Ok(())
+                } else {
+                    c.pop_scope_and_run_cleanups()
+                };
+                r.and(p)
+            })?;
+            if !stmts_always_return(&blk.stmts, env, &blk.owner_module, true) {
+                ctx.emit_all_cleanups()?;
+                ctx.line("return true;".to_owned());
+            }
+        } else {
+            // An object with no `run` idles: `loop { sleep(1); }`. A Main that returns is
+            // an error (0x3e9) in the original engine, so the default never returns.
+            ctx.line("while true {".to_owned());
+            ctx.em.indent();
+            ctx.line("idle(1);".to_owned());
+            ctx.em.dedent();
+            ctx.line("}".to_owned());
+        }
+    } else {
+        ctx.tree_display = Some(format!("lifecycle hook '{hook_name}'"));
+        ctx.set_lifecycle_frame(frame);
+        let mut stack_ops = ExplicitStackOps::default();
+        ctx.explicit_stack_obj = blocks
+            .iter()
+            .any(|b| stack_ops.in_stmts(&b.stmts, env, &b.owner_module, true));
+        let mut stack_ops = ExplicitStackOps::for_tree();
+        ctx.reassigns_stack_obj = blocks
+            .iter()
+            .any(|b| stack_ops.in_stmts(&b.stmts, env, &b.owner_module, true));
+        for line in &h.prefix {
+            ctx.line(line.clone());
+        }
+        // Template + object hooks, each in its own lexical/cleanup scope.
+        let hook_returns_bool = blocks.iter().any(|b| b.returns_bool);
+        if hook_returns_bool
+            && let Some(last) = blocks.last()
+            && !last.returns_bool
+        {
+            return Err(Error::at(
+                last.span,
+                format!(
+                    "lifecycle hook '{hook_name}' inherits '-> bool' from a template; declare '-> bool' on the derived hook and return a boolean value on all control-flow paths"
+                ),
+            ));
+        }
+        let hook_always_returns = blocks
+            .iter()
+            .any(|b| stmts_always_return(&b.stmts, env, &b.owner_module, true));
+        for (idx, blk) in blocks.iter().enumerate() {
+            let is_last = idx + 1 == blocks.len();
+            if hook_returns_bool
+                && is_last
+                && !frame.empty
+                && !frame.no_trailing_return
+                && !hook_always_returns
+            {
+                return Err(Error::at(
+                    blk.span,
+                    format!(
+                        "lifecycle hook '{hook_name}' declares '-> bool' and must return a boolean value on all control-flow paths"
+                    ),
+                ));
+            }
+            ctx.return_mode = if hook_returns_bool {
+                TreeReturnMode::Bool
+            } else {
+                TreeReturnMode::Void
+            };
+            ctx.set_self_receiver(blk.receiver, format!("lifecycle hook '{hook_name}'"));
+            env.check_definite_init(&blk.stmts, &blk.owner_module, true)?;
+            ctx.with_owner_module(&blk.owner_module, |c| {
+                c.push_scope(ScopeFrame::block());
+                let r = c.lower_stmts(&blk.stmts);
+                let p = if stmts_always_return(&blk.stmts, env, &blk.owner_module, true) {
+                    c.pop_scope_discard_cleanups();
+                    Ok(())
+                } else {
+                    c.pop_scope_and_run_cleanups()
+                };
+                r.and(p)
+            })?;
+        }
+        if !blocks
+            .last()
+            .is_some_and(|b| stmts_always_return(&b.stmts, env, &b.owner_module, true))
+        {
+            ctx.emit_all_cleanups()?;
+            ctx.line("return true;".to_owned());
+        }
+    }
+    if h.write {
+        let label = frame
+            .label
+            .clone()
+            .unwrap_or_else(|| h.tree_label.to_owned());
+        write_framed_tree(trees_air, ctx, h.id, &label, frame, 0, h.tree_label)?;
+    }
+    Ok(())
+}
+
 /// One lowering pass of a standalone tree, before the backend passes: its body text and where
 /// each of the tree's own statements starts in it.
 #[derive(Default)]
