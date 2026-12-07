@@ -90,8 +90,7 @@ mod unused;
 mod walk;
 
 use air_frames::{
-    expand_for_lint, local_culprits, local_tokens, parse_air_frames, raw_index_words,
-    verified_frames,
+    air_frames, expand_for_lint, local_culprits, local_tokens, raw_index_words, verified_frames,
 };
 use air_text::{
     air_code_only, air_literal, air_members, air_name_uses, air_words, blank_air_comments,
@@ -913,7 +912,7 @@ struct FileLinter<'a> {
     /// statement (a label, or a node by number).
     raw_edges: bool,
     /// The body's `raw` blocks (span, code), in order, checked together when it ends.
-    raw_blocks: Vec<(Span, String)>,
+    raw_blocks: Vec<(Span, sims_antics::v2::ast::RawCode)>,
     /// Addresses of the expressions the statement being linted writes (an assignment's
     /// target, a `&mut` operand, a builtin's out argument).
     written: BTreeSet<usize>,

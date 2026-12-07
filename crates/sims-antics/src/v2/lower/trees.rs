@@ -665,10 +665,7 @@ pub(super) fn write_framed_tree(
         header.push(HeaderField::NoTrailingReturn);
     }
     trees_air.push(AirTree {
-        head: TreeHead {
-            escape_label: true,
-            ..TreeHead::tree(id, label, header)
-        },
+        head: TreeHead::tree(id, label, header),
         body,
     });
     Ok(())

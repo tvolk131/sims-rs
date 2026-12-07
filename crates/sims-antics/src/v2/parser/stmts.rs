@@ -268,7 +268,7 @@ impl Parser {
     pub(super) fn parse_stmt(&mut self) -> Result<V2Stmt> {
         let span = self.span();
         if let TokenKind::RawBlock(code) = &self.peek().kind {
-            let code = code.clone();
+            let code = crate::v2::ast::RawCode::from(code.as_str());
             self.bump();
             return Ok(V2Stmt::RawAir { span, code });
         }

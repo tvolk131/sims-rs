@@ -473,8 +473,8 @@ pub fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
 
 /// Whether `raw { }` code names the identifier `name`, read from its `.air` tokens (so strings
 /// and comments do not count). Code that does not lex is assumed to.
-fn raw_names(code: &str, name: &str) -> bool {
-    crate::lexer::tokenize_shared(code).map_or(true, |tokens| {
+fn raw_names(code: &crate::v2::ast::RawCode, name: &str) -> bool {
+    code.tokens().map_or(true, |tokens| {
         tokens
             .iter()
             .any(|t| matches!(&t.kind, crate::lexer::TokenKind::Ident(n) if n == name))

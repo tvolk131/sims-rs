@@ -103,7 +103,7 @@ pub(crate) fn assign_frame_slots_nodes(
 /// only where those do not give the parse.
 fn body_local_usage(body: Body<'_>) -> Option<crate::lower::AirLocalUsage> {
     let text = match body {
-        Body::Nodes(nodes) => match body_ast(nodes, Layout::Printed, 2) {
+        Body::Nodes(nodes) => match body_ast(nodes, 2) {
             Some((stmts, _)) => return Some(crate::lower::air_local_usage(&stmts)),
             None => {
                 let mut text = String::new();

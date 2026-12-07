@@ -58,61 +58,45 @@ pub(crate) fn with_body_tokens<R>(
     Some(f(&[&tokens[..]]))
 }
 
-/// A body's MIR nodes ([`parse_body`]) and whether [`print_nodes`] prints them as the body
-/// is, or `None` outside the MIR.
-type BodyRead = Option<(Arc<Vec<Stmt>>, bool)>;
-
 /// [`parse_body`] of `body`, shared per spelling across the process: the lowering reads the
 /// same finished body several times (its frame facts, the passes, the built tree), and a
 /// `check-corpus` or lift run builds the same trees again. Shared nodes share their lines'
 /// typed forms too.
-fn read_body(body: &str) -> Arc<BodyRead> {
-    static MEMO: crate::text_memo::TextMemo<Arc<BodyRead>> =
+pub(crate) fn parse_body_shared(body: &str) -> Option<Arc<Vec<Stmt>>> {
+    static MEMO: crate::text_memo::TextMemo<Option<Arc<Vec<Stmt>>>> =
         crate::text_memo::TextMemo::new(256 << 20);
     MEMO.get_or(
         body,
-        || {
-            Arc::new(parse_body(body).map(|nodes| {
-                let mut printed = String::with_capacity(body.len());
-                print_nodes(&nodes, 1, &mut printed);
-                let canonical = printed == body;
-                (Arc::new(nodes), canonical)
-            }))
-        },
+        || parse_body(body).map(Arc::new),
         // The nodes hold each line once more, with a node and a line handle apiece.
         |_| body.len() * 2 + 128,
     )
 }
 
-/// [`parse_body`], shared per spelling ([`read_body`]).
-pub(crate) fn parse_body_shared(body: &str) -> Option<Arc<Vec<Stmt>>> {
-    read_body(body)
-        .as_ref()
-        .as_ref()
-        .map(|(nodes, _)| Arc::clone(nodes))
-}
-
 /// A tree body the backend passes finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Finished {
-    /// MIR nodes, whose text is [`print_nodes`] at depth 1 (printed only on demand).
+    /// MIR nodes, whose text is [`print_nodes`] at depth 1 (printed only on demand). A body the
+    /// lowering wrote with a layout of its own (a raw block's lines, each at the depth of the
+    /// block) is these nodes too: its text is printed canonically.
     Mir(Arc<Vec<Stmt>>),
-    /// MIR nodes laid out as `text` writes them: [`parse_body`] reads `nodes` from `text`,
-    /// whose indentation or blank lines differ from the printed form (a raw block's own).
-    Laid { nodes: Arc<Vec<Stmt>>, text: String },
     /// A body outside the MIR subset ([`parse_body`] rejects it): a raw node graph.
     Text(String),
 }
 
 impl Finished {
-    /// The body `text` is: MIR nodes when [`parse_body`] reads it.
+    /// The body `text` is: MIR nodes when [`parse_body`] reads it. A body holding whitespace
+    /// the `.air` lexer refuses (anything but a space, a tab and line breaks) stays text for
+    /// `.air` to refuse: [`parse_body`] trims any whitespace, and the nodes print without it.
     pub(crate) fn from_text(text: String) -> Self {
-        match &*read_body(&text) {
-            Some((nodes, true)) => Finished::Mir(Arc::clone(nodes)),
-            Some((nodes, false)) => Finished::Laid {
-                nodes: Arc::clone(nodes),
-                text,
-            },
+        let air_whitespace_only = !text
+            .chars()
+            .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t' | '\r' | '\n'));
+        match air_whitespace_only
+            .then(|| parse_body_shared(&text))
+            .flatten()
+        {
+            Some(nodes) => Finished::Mir(nodes),
             None => Finished::Text(text),
         }
     }
@@ -125,7 +109,7 @@ impl Finished {
     /// The body's MIR nodes, unless it is outside the MIR subset.
     pub(crate) fn nodes(&self) -> Option<&[Stmt]> {
         match self {
-            Finished::Mir(nodes) | Finished::Laid { nodes, .. } => Some(nodes),
+            Finished::Mir(nodes) => Some(nodes),
             Finished::Text(_) => None,
         }
     }
@@ -138,7 +122,7 @@ impl Finished {
                 print_nodes(nodes, 1, &mut out);
                 Cow::Owned(out)
             }
-            Finished::Laid { text, .. } | Finished::Text(text) => Cow::Borrowed(text),
+            Finished::Text(text) => Cow::Borrowed(text),
         }
     }
 
@@ -146,7 +130,7 @@ impl Finished {
     /// over them is one over the text), or its text outside the MIR subset.
     pub(crate) fn body(&self) -> Body<'_> {
         match self {
-            Finished::Mir(nodes) | Finished::Laid { nodes, .. } => Body::Nodes(nodes),
+            Finished::Mir(nodes) => Body::Nodes(nodes),
             Finished::Text(text) => Body::Text(text),
         }
     }
@@ -180,7 +164,7 @@ impl Finished {
         }
         match self {
             Finished::Mir(nodes) => len(nodes, 1),
-            Finished::Laid { text, .. } | Finished::Text(text) => text.len(),
+            Finished::Text(text) => text.len(),
         }
     }
 
@@ -198,7 +182,7 @@ impl Finished {
     pub(crate) fn write_text(&self, out: &mut String) {
         match self {
             Finished::Mir(nodes) => print_nodes(nodes, 1, out),
-            Finished::Laid { text, .. } | Finished::Text(text) => out.push_str(text),
+            Finished::Text(text) => out.push_str(text),
         }
     }
 
@@ -206,7 +190,7 @@ impl Finished {
     pub(crate) fn last_line_is(&self, line: &str) -> bool {
         match self {
             Finished::Mir(nodes) => matches!(nodes.last(), Some(Stmt::Inst(l)) if l.trim() == line),
-            Finished::Laid { text, .. } | Finished::Text(text) => text
+            Finished::Text(text) => text
                 .lines()
                 .rev()
                 .find(|l| !l.trim().is_empty())
@@ -219,9 +203,7 @@ impl Finished {
     pub(crate) fn has_line_starting(&self, prefix: &str) -> bool {
         match self {
             Finished::Mir(nodes) => any_inst(nodes, &mut |l| l.trim_start().starts_with(prefix)),
-            Finished::Laid { text, .. } | Finished::Text(text) => {
-                text.lines().any(|l| l.trim_start().starts_with(prefix))
-            }
+            Finished::Text(text) => text.lines().any(|l| l.trim_start().starts_with(prefix)),
         }
     }
 
@@ -229,8 +211,7 @@ impl Finished {
     /// the lines it takes; `None` where [`body_ast`] gives none.
     pub(crate) fn ast(&self, first_line: usize) -> Option<(Vec<ast::Stmt>, usize)> {
         match self {
-            Finished::Mir(nodes) => body_ast(nodes, Layout::Printed, first_line),
-            Finished::Laid { nodes, text } => body_ast(nodes, Layout::Text(text), first_line),
+            Finished::Mir(nodes) => body_ast(nodes, first_line),
             Finished::Text(_) => None,
         }
     }
@@ -316,38 +297,17 @@ pub(crate) fn line_tokens(nodes: &[Stmt]) -> Option<Vec<&[crate::lexer::Token]>>
     Some(out)
 }
 
-/// Where a body's lines sit in its tree's text.
-pub(crate) enum Layout<'a> {
-    /// As [`print_nodes`] writes them at depth 1: 4 spaces a level, no blank lines.
-    Printed,
-    /// As `text` (which [`parse_body`] read the nodes from) writes them.
-    Text(&'a str),
-}
-
-/// The statements `nodes` parse to as a tree body laid out per `layout` whose first line is
-/// line `first_line` of the text, and the lines the body takes. See the module docs.
-pub(crate) fn body_ast(
-    nodes: &[Stmt],
-    layout: Layout<'_>,
-    first_line: usize,
-) -> Option<(Vec<ast::Stmt>, usize)> {
+/// The statements `nodes` parse to as a tree body printed by [`print_nodes`] at depth 1 whose
+/// first line is line `first_line` of the text, and the lines the body takes. See the module
+/// docs.
+pub(crate) fn body_ast(nodes: &[Stmt], first_line: usize) -> Option<(Vec<ast::Stmt>, usize)> {
     let reader = Reader::for_body(nodes)?;
-    let lines = match layout {
-        Layout::Printed => Lines::Printed { next: first_line },
-        Layout::Text(text) => {
-            if !(text.is_empty() || text.ends_with('\n')) || text.contains('\r') {
-                return None;
-            }
-            Lines::Text {
-                lines: text.lines(),
-                next: first_line,
-            }
-        }
+    let mut builder = Builder {
+        next: first_line,
+        reader,
     };
-    let mut builder = Builder { lines, reader };
     let body = builder.block(nodes, 1, 1)?;
-    let end = builder.lines.finish()?;
-    Some((body, end - first_line))
+    Some((body, builder.next - first_line))
 }
 
 /// How each line's statements are read: shared, or in text order with the tree's constants.
@@ -401,72 +361,20 @@ fn cond_stands_alone(cond: &Cond) -> bool {
     !(stripped.contains("//") || stripped.contains("/*") || stripped.contains(['{', '}', '\n']))
 }
 
-/// The body's lines, in order: each gives its number, its indentation (in bytes) and, for a
-/// text layout, the line trimmed (checked against what the node prints).
-enum Lines<'a> {
-    Printed {
-        next: usize,
-    },
-    Text {
-        lines: std::str::Lines<'a>,
-        next: usize,
-    },
-}
-
-/// Spaces and tabs: the only indentation and blank-line space this reads (`.air` reads any other
-/// whitespace as the lexer does, which this does not model).
-fn is_blank(c: char) -> bool {
-    c == ' ' || c == '\t'
-}
-
-impl<'a> Lines<'a> {
-    fn next(&mut self, depth: usize) -> Option<(usize, usize, Option<&'a str>)> {
-        match self {
-            Lines::Printed { next } => {
-                let at = *next;
-                *next += 1;
-                Some((at, 4 * depth, None))
-            }
-            Lines::Text { lines, next } => loop {
-                let line = lines.next()?;
-                let at = *next;
-                *next += 1;
-                let trimmed = line.trim_matches(is_blank);
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if trimmed != line.trim() {
-                    return None;
-                }
-                let indent = line.len() - line.trim_start_matches(is_blank).len();
-                return Some((at, indent, Some(trimmed)));
-            },
-        }
-    }
-
-    /// The line after the body, once only blank lines are left.
-    fn finish(self) -> Option<usize> {
-        match self {
-            Lines::Printed { next } => Some(next),
-            Lines::Text { lines, mut next } => {
-                for line in lines {
-                    if !line.chars().all(is_blank) {
-                        return None;
-                    }
-                    next += 1;
-                }
-                Some(next)
-            }
-        }
-    }
-}
-
-struct Builder<'a> {
-    lines: Lines<'a>,
+struct Builder {
+    /// The number of the next line [`print_nodes`] writes.
+    next: usize,
     reader: Reader,
 }
 
-impl Builder<'_> {
+impl Builder {
+    /// The number and indentation (in bytes) of the next line, printed at `depth`.
+    fn next_line(&mut self, depth: usize) -> (usize, usize) {
+        let at = self.next;
+        self.next += 1;
+        (at, 4 * depth)
+    }
+
     /// The statements of block `nodes`, printed at `depth` and parsed with the parser at nesting
     /// depth `level` inside the block.
     fn block(&mut self, nodes: &[Stmt], depth: usize, level: usize) -> Option<Vec<ast::Stmt>> {
@@ -489,8 +397,8 @@ impl Builder<'_> {
             }
             match n {
                 Stmt::Inst(l) => {
-                    let (line, indent, text) = self.lines.next(depth)?;
-                    if l.contains('\n') || text.is_some_and(|t| t != l.text()) {
+                    let (line, indent) = self.next_line(depth);
+                    if l.contains('\n') {
                         return None;
                     }
                     // A block inside the line would nest from this level in place but from 0
@@ -512,18 +420,9 @@ impl Builder<'_> {
                 Stmt::If { arms, else_body } => {
                     let mut built = Vec::with_capacity(arms.len());
                     for (k, (cond, body)) in arms.iter().enumerate() {
-                        let (line, indent, text) = self.lines.next(depth)?;
-                        let (kw, at) = if k == 0 {
-                            ("if ", 0)
-                        } else {
-                            ("} else if ", 7)
-                        };
-                        if text.is_some_and(|t| {
-                            t.strip_prefix(kw).and_then(|r| r.strip_suffix(" {"))
-                                != Some(cond.text())
-                        }) {
-                            return None;
-                        }
+                        let (line, indent) = self.next_line(depth);
+                        // `if COND {` / `} else if COND {`: the keyword's column, past the `}`.
+                        let at = if k == 0 { 0 } else { 7 };
                         let mut c = self.reader.cond(cond)?;
                         relocate_cond(&mut c, line, indent + at + 3);
                         if level + k >= MAX_NESTING_DEPTH {
@@ -534,7 +433,8 @@ impl Builder<'_> {
                     }
                     let mut tail = match else_body {
                         Some(body) => {
-                            self.line(depth, "} else {")?;
+                            // `} else {`.
+                            self.next_line(depth);
                             let k = arms.len() - 1;
                             if level + k >= MAX_NESTING_DEPTH {
                                 return None;
@@ -543,7 +443,8 @@ impl Builder<'_> {
                         }
                         None => Vec::new(),
                     };
-                    self.line(depth, "}")?;
+                    // `}`.
+                    self.next_line(depth);
                     for (span, cond, then_body) in built.into_iter().rev() {
                         tail = vec![ast::Stmt::If {
                             span,
@@ -555,25 +456,11 @@ impl Builder<'_> {
                     out.extend(tail);
                 }
                 Stmt::While { label, cond, body } => {
-                    let (line, indent, text) = self.lines.next(depth)?;
-                    let keyword_at = match (label, text) {
-                        (Some(label), _) if !is_ident(label) => return None,
-                        (label, None) => label.as_ref().map_or(0, |l| l.len() + 3),
-                        (label, Some(t)) => {
-                            let rest = match label {
-                                Some(label) => t
-                                    .strip_prefix('\'')
-                                    .and_then(|r| r.strip_prefix(label.as_str()))
-                                    .and_then(|r| r.strip_prefix(':'))?
-                                    .trim_start_matches(is_blank),
-                                None => t,
-                            };
-                            let head = rest.strip_prefix("while ")?.strip_suffix(" {")?;
-                            if head != cond.as_deref().unwrap_or("true") {
-                                return None;
-                            }
-                            t.len() - rest.len()
-                        }
+                    let (line, indent) = self.next_line(depth);
+                    // `'label: while COND {`: the keyword's column, past the label.
+                    let keyword_at = match label {
+                        Some(label) if !is_ident(label) => return None,
+                        label => label.as_ref().map_or(0, |l| l.len() + 3),
                     };
                     let span = Span::new(line, indent + keyword_at + 1);
                     let cond = match cond {
@@ -588,7 +475,8 @@ impl Builder<'_> {
                         return None;
                     }
                     let body = self.block(body, depth + 1, level + 1)?;
-                    self.line(depth, "}")?;
+                    // `}`.
+                    self.next_line(depth);
                     let label = label.clone();
                     out.push(match cond {
                         Some(cond) => ast::Stmt::While {
@@ -601,23 +489,13 @@ impl Builder<'_> {
                     });
                 }
                 Stmt::Block { label, body } => {
-                    let (line, indent, text) = self.lines.next(depth)?;
-                    if !is_ident(label)
-                        || text.is_some_and(|t| {
-                            t.strip_prefix('\'')
-                                .and_then(|r| r.strip_prefix(label.as_str()))
-                                .and_then(|r| r.strip_prefix(':'))
-                                .map(|r| r.trim_start_matches(is_blank))
-                                != Some("{")
-                        })
-                    {
-                        return None;
-                    }
-                    if level >= MAX_NESTING_DEPTH {
+                    let (line, indent) = self.next_line(depth);
+                    if !is_ident(label) || level >= MAX_NESTING_DEPTH {
                         return None;
                     }
                     let body = self.block(body, depth + 1, level + 1)?;
-                    self.line(depth, "}")?;
+                    // `}`.
+                    self.next_line(depth);
                     out.push(ast::Stmt::Block {
                         span: Span::new(line, indent + 1),
                         label: label.clone(),
@@ -627,12 +505,6 @@ impl Builder<'_> {
             }
         }
         Some(out)
-    }
-
-    /// A structural line (`}`, `} else {`) of no statement of its own.
-    fn line(&mut self, depth: usize, expect: &str) -> Option<()> {
-        let (_, _, text) = self.lines.next(depth)?;
-        text.is_none_or(|t| t == expect).then_some(())
     }
 }
 

@@ -3,37 +3,15 @@
 
 use super::*;
 
-/// Parses a `raw { ... }` block's `.air` text the same way the lowering validates it.
-/// Parsed once per distinct block across the process ([`crate::parser::parse_module_shared`]).
-pub(super) fn parse_raw_air_stmts(code: &str) -> Option<RawAirStmts> {
-    let wrapped = format!("tree 4096 \"__raw_check\" {{\n{code}\n}}\n");
-    let parsed = crate::parser::parse_module_shared(&wrapped).ok()?;
-    matches!(parsed.items.first(), Some(crate::ast::Item::Tree(_))).then_some(RawAirStmts(parsed))
-}
-
-/// The statements of a parsed `raw { ... }` block ([`parse_raw_air_stmts`]), shared.
-pub(super) struct RawAirStmts(std::sync::Arc<crate::ast::Module>);
-
-impl std::ops::Deref for RawAirStmts {
-    type Target = [crate::ast::Stmt];
-
-    fn deref(&self) -> &[crate::ast::Stmt] {
-        match self.0.items.first() {
-            Some(crate::ast::Item::Tree(t)) => &t.body,
-            _ => unreachable!("checked by parse_raw_air_stmts"),
-        }
-    }
-}
-
 /// Whether a `raw { ... }` block may overwrite the frame's `stack_obj` (or names `__self_obj`
 /// itself), which forces the `__self_obj` save in a Sim-on-object tree. Text that does not parse
 /// is assumed to clobber.
-pub(super) fn raw_air_may_clobber_stack_obj(code: &str) -> bool {
+pub(super) fn raw_air_may_clobber_stack_obj(code: &crate::v2::ast::RawCode) -> bool {
     if code.contains("__self_obj") {
         return true;
     }
-    match parse_raw_air_stmts(code) {
-        Some(stmts) => crate::prim_schema::stmts_write_stack_obj(&stmts),
+    match code.stmts() {
+        Some(stmts) => crate::prim_schema::stmts_write_stack_obj(stmts),
         None => true,
     }
 }
@@ -177,10 +155,10 @@ impl RawFrameWrites {
 
 /// The frame words a `raw { }` block may write (`RawFrameWrites`); text that does not parse
 /// may write any.
-pub fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
+pub fn raw_air_frame_writes(code: &crate::v2::ast::RawCode) -> RawFrameWrites {
     let mut writes = RawFrameWrites::default();
-    match parse_raw_air_stmts(code) {
-        Some(stmts) => writes.stmts(&stmts),
+    match code.stmts() {
+        Some(stmts) => writes.stmts(stmts),
         None => writes.any = true,
     }
     writes
@@ -190,7 +168,7 @@ pub fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
 /// and `.ignore_events()`'s `__anim_events`) that a raw block declares as a local, a constant
 /// or a label. A raw block may read them, and may declare them in a tree whose lowering does
 /// not declare them itself (`TreeLowerer::finish` checks that).
-pub(super) fn raw_reserved_declarations(code: &str) -> Vec<&'static str> {
+pub(super) fn raw_reserved_declarations(code: &crate::v2::ast::RawCode) -> Vec<&'static str> {
     use crate::lexer::TokenKind as T;
     const RESERVED: [&str; 3] = [
         mir::SELF_OBJ,
@@ -198,7 +176,7 @@ pub(super) fn raw_reserved_declarations(code: &str) -> Vec<&'static str> {
         super::builders::ANIM_EVENT_SCRATCH,
     ];
     let mut found = Vec::new();
-    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+    let Ok(tokens) = code.tokens() else {
         return found;
     };
     for (i, pair) in tokens.windows(2).enumerate() {
@@ -212,12 +190,9 @@ pub(super) fn raw_reserved_declarations(code: &str) -> Vec<&'static str> {
             found.push(*reserved);
         }
     }
-    let wrapped = format!("tree 4096 \"__raw_names\" {{\n{code}\n}}\n");
-    if let Ok(module) = crate::parser::parse_module_lenient_shared(&wrapped)
-        && let Some(crate::ast::Item::Tree(tree)) = module.items.first()
-    {
+    if let Some(stmts) = code.lenient_stmts() {
         let mut labels = BTreeSet::new();
-        collect_raw_air_labels(&tree.body, &mut labels);
+        collect_raw_air_labels(stmts, &mut labels);
         found.extend(RESERVED.iter().filter(|n| labels.contains(**n)));
     }
     found
@@ -355,9 +330,9 @@ pub(super) fn validate_raw_air_stmts(
 /// than `(temps)`, `subroutine(N, ..)` other than `subroutine(N, temps)`, and `op N (..)` for an
 /// opcode of 256 and up. Empty when the block does not tokenize (the `.air` compiler then
 /// reports it).
-pub(super) fn raw_inline_callees(code: &str) -> Vec<u16> {
+pub(super) fn raw_inline_callees(code: &crate::v2::ast::RawCode) -> Vec<u16> {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+    let Ok(tokens) = code.tokens() else {
         return Vec::new();
     };
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
@@ -392,7 +367,7 @@ pub(super) fn raw_inline_callees(code: &str) -> Vec<u16> {
     ids
 }
 
-pub(super) fn raw_block_is_layout_free(code: &str) -> bool {
+pub(super) fn raw_block_is_layout_free(code: &crate::v2::ast::RawCode) -> bool {
     use crate::lexer::TokenKind as T;
     const WORDS: &[&str] = &[
         "if",
@@ -422,7 +397,7 @@ pub(super) fn raw_block_is_layout_free(code: &str) -> bool {
     if code.contains("/*") || code.contains('#') {
         return false;
     }
-    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+    let Ok(tokens) = code.tokens() else {
         return false;
     };
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);

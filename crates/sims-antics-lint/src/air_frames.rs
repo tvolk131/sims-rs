@@ -1,4 +1,4 @@
-//! `.air` frames: index words, local culprits, frame parsing and verified frames.
+//! `.air` frames: index words, local culprits, typed frames and verified frames.
 
 use super::*;
 
@@ -92,124 +92,32 @@ pub(super) fn local_culprits(frame: &AirFrame) -> Option<String> {
     (!shown.is_empty()).then(|| shown.join(", "))
 }
 
-/// The frames of a lowered `.air` file's trees. Named locals take slots in declaration
-/// order after the highest explicit `local[N]` (`.air` lowering's rule). Other forms can
-/// reserve slots too (numeric primitive locals), so the caller keeps a frame only when
-/// the compiled tree has exactly as many locals ([`verified_frames`]).
-pub(super) fn parse_air_frames(air: &str) -> Vec<AirFrame> {
-    fn header(line: &str) -> Option<(u16, String, Option<usize>)> {
-        let mut parts = line.splitn(3, ' ');
-        let word = parts.next()?;
-        let id = parts.next()?.parse().ok()?;
-        let rest = parts.next()?;
-        if !word.bytes().all(|b| b.is_ascii_lowercase()) || !rest.trim_end().ends_with('{') {
-            return None;
-        }
-        let label = rest.strip_prefix('"')?;
-        // The label's closing quote: a `\"` inside it is part of the label.
-        let bytes = label.as_bytes();
-        let mut end = 0;
-        while end < bytes.len() && bytes[end] != b'"' {
-            end += if bytes[end] == b'\\' { 2 } else { 1 };
-        }
-        if end >= bytes.len() {
-            return None;
-        }
-        let args = label
-            .get(end + 1..)?
-            .split_once("args:")
-            .and_then(|(_, r)| {
-                let r = r.trim_start();
-                r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())]
-                    .parse()
-                    .ok()
-            });
-        // The label as the source wrote it: `\x` is `x`.
-        let mut decoded = String::new();
-        let mut chars = label.get(..end)?.chars();
-        while let Some(c) = chars.next() {
-            decoded.push(if c == '\\' { chars.next()? } else { c });
-        }
-        Some((id, decoded, args))
-    }
-    fn frame(id: u16, label: String, args: Option<usize>, body: &str) -> Option<AirFrame> {
-        let code = strip_air_comments(body);
-        let mut lets = Vec::new();
-        let mut explicit: Option<usize> = None;
-        let mut prev: Option<&str> = None;
-        let bytes = code.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            let c = bytes[i];
-            if c == b'"' {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-                prev = None;
-                continue;
-            }
-            if c.is_ascii_alphabetic() || c == b'_' {
-                let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                let word = &code[start..i];
-                if word == "local" && code[i..].trim_start().starts_with('[') {
-                    let rest = &code[i..].trim_start()[1..];
-                    let inner = rest.split(']').next().unwrap_or("").trim();
-                    match parse_air_int(inner).map(usize::try_from) {
-                        // A frame holds at most 255 locals; anything else is the
-                        // compiler's to reject.
-                        Some(Ok(n)) if n < 256 => explicit = Some(explicit.map_or(n, |m| m.max(n))),
-                        _ => return None,
-                    }
-                    prev = None;
-                    continue;
-                }
-                if matches!(prev, Some("let" | "local")) {
-                    lets.push(word.to_owned());
-                    prev = None;
-                } else {
-                    prev = Some(word);
-                }
-                continue;
-            }
-            if !c.is_ascii_whitespace() {
-                prev = None;
-            }
-            i += 1;
-        }
-        let raw_slots = explicit.map_or(0, |m| m + 1);
-        let slots = (0..raw_slots)
-            .map(|n| format!("local[{n}]"))
-            .chain(lets)
-            .collect();
-        Some(AirFrame {
-            id,
-            label,
-            slots,
-            raw_slots,
-            args,
+/// The frames of a lowered object's trees. Named locals take slots in declaration order
+/// after the highest explicit `local[N]` (`.air` lowering's rule). Other forms can reserve
+/// slots too (numeric primitive locals), so the caller keeps a frame only when the compiled
+/// tree has exactly as many locals ([`verified_frames`]). Empty when the module does not
+/// build its trees.
+pub(super) fn air_frames(air: &sims_antics::v2::lower::AirModule) -> Vec<AirFrame> {
+    let Ok(trees) = air.tree_frames() else {
+        return Vec::new();
+    };
+    trees
+        .into_iter()
+        .filter_map(|tree| {
+            let raw_slots = tree.explicit.last().map_or(0, |m| m + 1);
+            // A frame holds at most 255 locals; anything else is the compiler's to reject.
+            (raw_slots <= 256).then(|| AirFrame {
+                id: tree.id,
+                label: tree.label,
+                slots: (0..raw_slots)
+                    .map(|n| format!("local[{n}]"))
+                    .chain(tree.lets)
+                    .collect(),
+                raw_slots,
+                args: tree.args.map(usize::from),
+            })
         })
-    }
-    let mut out = Vec::new();
-    let mut current: Option<(u16, String, Option<usize>, String)> = None;
-    for line in air.lines() {
-        if let Some((_, _, _, body)) = &mut current {
-            if line == "}" {
-                let (id, label, args, body) = current.take().expect("open tree");
-                out.extend(frame(id, label, args, &body));
-            } else {
-                body.push_str(line);
-                body.push('\n');
-            }
-        } else if let Some((id, label, args)) = header(line) {
-            current = Some((id, label, args, String::new()));
-        }
-    }
-    out
+        .collect()
 }
 
 /// Keeps the frames whose slot count is the compiled tree's local count, so a slot

@@ -4,8 +4,8 @@
 //! [`AirTree::decl`] builds the [`TreeDecl`] the tree's text parses to from these, spans
 //! included, without the text: the header from its fields and the body from its MIR
 //! instructions' typed forms ([`mir::body_ast`]). Where it cannot (a body outside the MIR
-//! subset, a label or a field value `.air` would read otherwise), the caller parses the text,
-//! so a diagnostic is the text's own.
+//! subset, a field value `.air` refuses), the caller parses the text, so a diagnostic is the
+//! text's own.
 
 use std::fmt::Write as _;
 
@@ -88,9 +88,9 @@ impl std::fmt::Display for HeaderField {
 pub(crate) struct TreeHead {
     pub(crate) interaction: bool,
     pub(crate) id: u16,
+    /// The label, which the text spells escaped ([`escape_str`], which `.air` reads back as
+    /// it is).
     pub(crate) label: String,
-    /// The text spells the label escaped ([`escape_str`]); otherwise as it is.
-    pub(crate) escape_label: bool,
     pub(crate) fields: Vec<HeaderField>,
 }
 
@@ -101,7 +101,6 @@ impl TreeHead {
             interaction: false,
             id,
             label: label.into(),
-            escape_label: false,
             fields,
         }
     }
@@ -113,13 +112,7 @@ impl TreeHead {
         } else {
             "tree"
         };
-        let _ = write!(out, "{keyword} {} \"", self.id);
-        if self.escape_label {
-            out.push_str(&escape_str(&self.label));
-        } else {
-            out.push_str(&self.label);
-        }
-        out.push('"');
+        let _ = write!(out, "{keyword} {} \"{}\"", self.id, escape_str(&self.label));
         if !self.fields.is_empty() {
             out.push_str(" (");
             for (i, field) in self.fields.iter().enumerate() {
@@ -133,13 +126,9 @@ impl TreeHead {
         out.push_str(" {\n");
     }
 
-    /// The label and header the line parses to, or `None` where `.air` might read it otherwise
-    /// (a label with a character the text escapes or should, a value out of its field's range,
-    /// a field `.air` refuses twice).
+    /// The header the line parses to, or `None` where `.air` refuses it (a value out of its
+    /// field's range, a field `.air` refuses twice).
     fn decl_header(&self) -> Option<TreeHeader> {
-        if escape_str(&self.label) != self.label {
-            return None;
-        }
         let mut header = TreeHeader::default();
         let (mut dead_false, mut loop_draws, mut dead_nodes) = (false, false, false);
         for field in &self.fields {

@@ -38,6 +38,7 @@ pub mod lower;
 mod mir;
 mod opt;
 pub mod parser;
+mod raw_code;
 mod raw_facts;
 pub mod specialize;
 pub mod temp_args;

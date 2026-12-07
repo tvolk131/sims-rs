@@ -139,17 +139,6 @@ pub(crate) fn parse_module_shared(source: &str) -> crate::text_memo::Shared<Modu
     )
 }
 
-/// [`parse_module_lenient`], shared like [`parse_module_shared`].
-pub(crate) fn parse_module_lenient_shared(source: &str) -> crate::text_memo::Shared<Module> {
-    static MEMO: crate::text_memo::TextMemo<crate::text_memo::Shared<Module>> =
-        crate::text_memo::TextMemo::new(256 << 20);
-    MEMO.get_or(
-        source,
-        || parse_module_lenient(source).map(std::sync::Arc::new),
-        |_| source.len() * 8,
-    )
-}
-
 fn parse_module_with(source: &str, lenient: bool) -> Result<Module> {
     crate::deep_stack::run(|| parse_module_on_stack(source, lenient))
 }

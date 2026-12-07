@@ -1781,24 +1781,20 @@ impl<'a> TreeLowerer<'a> {
                     || !self.inline_call_stack.is_empty()
                     || self.enclosing_cancel_flag().is_some()
                 {
-                    let wrapped = format!("tree 4096 \"__raw_check\" {{\n{prelude}{code}\n}}\n");
-                    let parsed = crate::parser::parse_module(&wrapped).map_err(|e| {
+                    let parsed = code.parse_after(&prelude).map_err(|e| {
                         Error::at(
                             *span,
                             format!("invalid .air syntax in raw block: {}", e.message),
                         )
                     })?;
-                    let stmts = match parsed.items.first() {
-                        Some(crate::ast::Item::Tree(t)) => &t.body,
-                        _ => unreachable!("synthetic wrapper always has one tree"),
-                    };
+                    let stmts = crate::v2::raw_code::tree_body(&parsed)
+                        .expect("synthetic wrapper always has one tree");
                     let mut defined_labels = BTreeSet::new();
                     collect_raw_air_labels(stmts, &mut defined_labels);
                     validate_raw_air_stmts(stmts, false, &defined_labels, *span)?;
                 } else if self.checking_discarded > 0 {
                     // Discarded code is never parsed by the `.air` compiler, so check it here.
-                    let wrapped = format!("tree 4096 \"__raw_check\" {{\n{prelude}{code}\n}}\n");
-                    crate::parser::parse_module(&wrapped).map_err(|e| {
+                    code.parse_after(&prelude).map_err(|e| {
                         Error::at(
                             *span,
                             format!("invalid .air syntax in raw block: {}", e.message),

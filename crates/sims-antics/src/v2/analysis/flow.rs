@@ -201,9 +201,9 @@ pub fn addr(e: &V2Expr) -> usize {
 }
 
 /// The `.air` locals (`let NAME` / `local NAME`) a `raw` block declares.
-pub fn raw_locals(code: &str) -> Vec<String> {
+pub fn raw_locals(code: &crate::v2::ast::RawCode) -> Vec<String> {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+    let Ok(tokens) = code.tokens() else {
         return Vec::new();
     };
     tokens
@@ -219,19 +219,18 @@ pub fn raw_locals(code: &str) -> Vec<String> {
 /// the error and the wrapped text's line holding the code's first line.
 pub fn raw_parse(
     prelude: &str,
-    code: &str,
+    code: &crate::v2::ast::RawCode,
 ) -> std::result::Result<(), (crate::error::Error, usize)> {
-    let wrapped = format!("tree 4096 \"__raw_check\" {{\n{prelude}{code}\n}}\n");
-    match crate::parser::parse_module_shared(&wrapped) {
+    match code.parse_after(prelude) {
         Ok(_) => Ok(()),
         Err(e) => Err((e, 2 + prelude.lines().count())),
     }
 }
 
 /// The constants a `raw` block declares itself, by full name (`K`, `T.e`).
-pub fn raw_own_consts(code: &str) -> BTreeSet<String> {
+pub fn raw_own_consts(code: &crate::v2::ast::RawCode) -> BTreeSet<String> {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+    let Ok(tokens) = code.tokens() else {
         return BTreeSet::new();
     };
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
@@ -250,9 +249,9 @@ pub fn raw_own_consts(code: &str) -> BTreeSet<String> {
 /// `const NAME = GUESS;` for each name a `raw` block's code uses that another module may
 /// declare: a word (`NAME`) or table entry (`T.e`) that is no keyword, call, label, field
 /// or declaration, is not in `known`, and the block does not declare itself.
-pub fn raw_guesses(code: &str, known: &BTreeSet<String>) -> String {
+pub fn raw_guesses(code: &crate::v2::ast::RawCode, known: &BTreeSet<String>) -> String {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+    let Ok(tokens) = code.tokens() else {
         return String::new();
     };
     let own = raw_own_consts(code);
@@ -285,9 +284,9 @@ pub fn raw_guesses(code: &str, known: &BTreeSet<String>) -> String {
 }
 
 /// Whether a `raw` block's brackets balance (an unbalanced block may continue another).
-pub fn raw_balanced(code: &str) -> bool {
+pub fn raw_balanced(code: &crate::v2::ast::RawCode) -> bool {
     use crate::lexer::TokenKind as K;
-    let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+    let Ok(tokens) = code.tokens() else {
         return false;
     };
     let mut depth = 0i64;
