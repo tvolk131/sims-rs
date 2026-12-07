@@ -309,16 +309,15 @@ impl Model {
                             v2_string_literal(&t.label)
                         ));
                     }
-                    write_frame_allow(out, &t.original);
+                    write_frame_allow(out, &t.original, t.frame_locals());
                     fn_sig_line = out.lines.len();
                     sig_line = Some(fn_sig_line);
                     out.line(format!("fn {}(&self) {{", kind.keyword()));
                 }
                 Some(kind) => {
                     // The hook keeps the tree's own header, as a plain tree does.
-                    let b = &t.original;
                     out.line(lifecycle_header(t, kind, plan));
-                    write_frame_allow(out, b);
+                    write_frame_allow(out, &t.original, t.frame_locals());
                     fn_sig_line = out.lines.len();
                     sig_line = Some(fn_sig_line);
                     out.line(format!("fn {}(&self) {{", kind.keyword()));
@@ -371,12 +370,12 @@ impl Model {
                     out.line(format!(
                         "#[bhav(id = {}{label}, args = {}, locals = {}, format = {:#06x}, revision = {}{kind}{context})]",
                         t.id,
-                        b.args,
+                        t.frame_args(),
                         plan.locals(t),
                         b.format,
                         b.revision,
                     ));
-                    write_frame_allow(out, b);
+                    write_frame_allow(out, &t.original, t.frame_locals());
                     fn_sig_line = out.lines.len();
                     sig_line = (!inherits).then_some(fn_sig_line);
                     out.line(format!("fn {}({}) {{", t.ident, params.join(", ")));
@@ -413,7 +412,7 @@ impl Model {
                                 wave2_trees.insert(t.id);
                             }
                             if let Some(index) = local
-                                && index < t.original.locals
+                                && index < t.frame_locals()
                             {
                                 builtin_locals = builtin_locals.max(index + 1);
                             }
@@ -422,7 +421,7 @@ impl Model {
                                 if let OperandRef::Direct(o) = op
                                     && o.scope == 25
                                     && let Ok(index) = u16::try_from(o.index)
-                                    && index < t.original.locals
+                                    && index < t.frame_locals()
                                 {
                                     named_locals = named_locals.max(index + 1);
                                 }
@@ -447,7 +446,7 @@ impl Model {
                                 if let OperandRef::Direct(o) = op
                                     && o.scope == 25
                                     && let Ok(index) = u16::try_from(o.index)
-                                    && index < t.original.locals
+                                    && index < t.frame_locals()
                                 {
                                     named_locals = named_locals.max(index + 1);
                                 }

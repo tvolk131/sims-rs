@@ -84,6 +84,10 @@ pub(super) struct TreeModel {
     pub(super) lifecycle: Option<Lifecycle>,
     /// Why the tree cannot be written at all (unsupported header).
     pub(super) omitted: Option<String>,
+    /// The tree is written with the frame the VM builds for it rather than its header bytes
+    /// ([`Self::frame_args`], [`Self::frame_locals`]): a behavioral lift of a format-`0x8001`
+    /// tree whose header declares more than four arguments or locals.
+    pub(super) frame_clamped: bool,
 }
 
 impl TreeModel {
@@ -91,6 +95,27 @@ impl TreeModel {
     /// ([`Self::caller_sim`]) when they agree, else the one its operands prefer.
     pub(super) fn own_sim(&self) -> bool {
         self.caller_sim.unwrap_or(self.sim_ctx)
+    }
+
+    /// The argument count the tree's header is written with. For a [`Self::frame_clamped`]
+    /// tree it is the frame the VM builds (`Behavior::frame_dimensions`): a format-`0x8001`
+    /// frame holds at most four arguments whatever its header byte says.
+    pub(super) fn frame_args(&self) -> u8 {
+        if self.frame_clamped {
+            self.original.args.min(4)
+        } else {
+            self.original.args
+        }
+    }
+
+    /// The local count the tree's header is written with, as [`Self::frame_args`]: a
+    /// format-`0x8001` frame holds the low byte of the count, at most four.
+    pub(super) fn frame_locals(&self) -> u16 {
+        if self.frame_clamped {
+            u16::from((self.original.locals as u8).min(4))
+        } else {
+            self.original.locals
+        }
     }
 }
 
@@ -336,6 +361,7 @@ impl Model {
             i16::try_from(effective).map_or(MAX_STATE_SLOT, |a| (a - 1).min(MAX_STATE_SLOT))
         });
         let primary_name = primary_object_name(&objd_chunk.label);
+        let primary_callbacks = definition_callbacks(iff, objd_chunk);
         let mut variants: Vec<VariantModel> = Vec::new();
         for c in objds[1..].iter().filter(|_| objd.master_id == 0) {
             let data = iff.data(c);
@@ -343,6 +369,17 @@ impl Model {
             let Some(v) = variant_words(objd_data, data) else {
                 continue;
             };
+            // The compiler writes a variant's callback table as the primary's with its own
+            // init and main ([`variant_callbacks_match`]): one whose table holds another entry
+            // where the build fills a slot stays an OBJD v2 does not write, whose tables an
+            // overlay build keeps from the original.
+            let callbacks_match = primary_callbacks
+                .as_deref()
+                .zip(definition_callbacks(iff, c))
+                .is_some_and(|(p, own)| variant_callbacks_match(p, &own, v[5], v[0]));
+            if !callbacks_match {
+                continue;
+            }
             let guid = u32::from(v[1]) | (u32::from(v[2]) << 16);
             // What the v2 compiler requires of a variant: its own name and GUID, and a
             // name whose chunk labels (`{name} Functions`) fit.
@@ -497,6 +534,7 @@ impl Model {
                 caller_sim: None,
                 lifecycle: lifecycle.get(&c.id).copied(),
                 omitted: None,
+                frame_clamped: false,
                 original,
                 original_without_unused,
                 original_callees,
@@ -509,10 +547,17 @@ impl Model {
                 trees.push(tree);
                 continue;
             }
-            // v2 refuses a 0x8000/0x8001 frame with more than four arguments, which is the
-            // VM's own limit for those formats; such a header can only come from a damaged
-            // or hand-patched chunk.
-            if tree.original.format != 0x8002 && tree.original.args > 4 {
+            // v2 refuses a 0x8000/0x8001 frame with more than four arguments or locals,
+            // which is the VM's own limit for those formats; such a header can only come
+            // from a damaged or hand-patched chunk. The VM builds a 0x8001 frame with at most
+            // four of each whatever the bytes say (`Behavior::frame_dimensions`), so a
+            // behavioral lift, which compares no frame storage, writes the tree with that
+            // frame ([`TreeModel::frame_clamped`]); its check still runs against the
+            // original's own header. A strict lift cannot rebuild the bytes.
+            tree.frame_clamped = behavioral
+                && tree.original.format == 0x8001
+                && (tree.original.args > 4 || tree.original.locals > 4);
+            if tree.original.format != 0x8002 && tree.frame_args() > 4 {
                 tree.omitted = Some(format!(
                     "BHAV format {:#06x} with {} arguments has no v2 spelling",
                     tree.original.format, tree.original.args

@@ -89,6 +89,7 @@ mod v3_1_wave3b;
 mod v3_1_wave3c;
 mod v3_1_wave4a;
 mod v3_1_wave4b;
+mod v3_1_wave5d0;
 mod v3_stage2_allocators_and_quarantine;
 mod v3_stage2b_cursor_handles;
 mod v3_stage2b_extern_contexts;

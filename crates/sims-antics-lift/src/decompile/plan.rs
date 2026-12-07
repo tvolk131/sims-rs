@@ -332,11 +332,15 @@ impl Plan {
         };
         // Create New Object Instance writes an argless tree's first local, if it has one,
         // so the checker refuses a frame that gains its first local there.
-        if t.original.args == 0 && t.original.locals == 0 {
+        if t.frame_args() == 0 && t.frame_locals() == 0 {
             return false;
         }
-        let declared = self.locals.get(&id).copied().unwrap_or(t.original.locals);
-        let limit = t.original.locals.max(sims_antics_lint::FRAME_LOCAL_WARN);
+        let declared = self.locals.get(&id).copied().unwrap_or(t.frame_locals());
+        let limit = if t.frame_clamped {
+            t.frame_locals()
+        } else {
+            t.original.locals.max(sims_antics_lint::FRAME_LOCAL_WARN)
+        };
         if needed <= declared || needed > limit {
             return false;
         }
@@ -353,7 +357,7 @@ impl Plan {
 
     /// The locals tree `t`'s header declares.
     pub(super) fn locals(&self, t: &TreeModel) -> u16 {
-        self.locals.get(&t.id).copied().unwrap_or(t.original.locals)
+        self.locals.get(&t.id).copied().unwrap_or(t.frame_locals())
     }
 
     /// The next step for tree `id`, which a round's `.air` build failed on with `message`.

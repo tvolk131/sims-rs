@@ -122,7 +122,7 @@ pub(super) fn lifecycle_header(t: &TreeModel, kind: Lifecycle, plan: &Plan) -> S
     format!(
         "#[bhav(id = {}{label}, args = {}, locals = {}, format = {:#06x}, revision = {}{frame_kind})]",
         t.id,
-        b.args,
+        t.frame_args(),
         plan.locals(t),
         b.format,
         b.revision,
@@ -172,11 +172,12 @@ pub(super) fn dedent(lines: &[&str]) -> Vec<String> {
 }
 
 /// Allows `frame_headroom` on a tree whose original already has more nodes or locals than
-/// the lint asks for: a faithful lift keeps the original's size. Written between the
-/// tree's attribute and its header line, which the lint reports.
-pub(super) fn write_frame_allow(out: &mut Out, original: &BhavChunk) {
+/// the lint asks for: a faithful lift keeps the original's size. `locals` is the count the
+/// header is written with ([`TreeModel::frame_locals`]). Written between the tree's attribute
+/// and its header line, which the lint reports.
+pub(super) fn write_frame_allow(out: &mut Out, original: &BhavChunk, locals: u16) {
     if original.instructions.len() > sims_antics_lint::FRAME_NODE_WARN
-        || original.locals > sims_antics_lint::FRAME_LOCAL_WARN
+        || locals > sims_antics_lint::FRAME_LOCAL_WARN
     {
         out.line(SIZE_ALLOW);
     }
