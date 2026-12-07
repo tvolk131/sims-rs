@@ -7,10 +7,10 @@ use super::*;
 pub(crate) enum Stmt {
     /// One simple instruction: a single `;`-terminated `.air` statement, typed by
     /// [`classify`] as an [`InstKind`].
-    Inst(String),
+    Inst(Inst),
     If {
         /// `(condition, body)` for the `if` and each `else if`.
-        arms: Vec<(String, Vec<Stmt>)>,
+        arms: Vec<(Cond, Vec<Stmt>)>,
         else_body: Option<Vec<Stmt>>,
     },
     /// `while cond { }`, or `while true { }` (no condition node) when `cond` is `None`;
@@ -18,7 +18,7 @@ pub(crate) enum Stmt {
     /// inside may name.
     While {
         label: Option<String>,
-        cond: Option<String>,
+        cond: Option<Cond>,
         body: Vec<Stmt>,
     },
     /// `'label: { .. }`: a block (no node of its own) that `break 'label;` inside leaves.

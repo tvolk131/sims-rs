@@ -167,6 +167,84 @@ fn parse_module_on_stack(source: &str, lenient: bool) -> Result<Module> {
     parser.parse_module()
 }
 
+/// Statements and conditions read one MIR line at a time, exactly as the tree parser reads them
+/// in place: a line holds whole statements (or one condition) and no braces, so only a tree's
+/// named constants (declared by earlier lines, in text order) and the names it declares as locals
+/// (which a constant name never resolves to) carry over from the lines around it.
+///
+/// A tree with no `const` token anywhere has no constants, and then a line parses the same alone
+/// as in place: the v2 MIR shares those parses across trees (`v2::mir::Inst`).
+pub(crate) struct LineParser {
+    consts: std::collections::BTreeMap<String, ConstValue>,
+    tree_locals: std::collections::BTreeSet<String>,
+}
+
+impl LineParser {
+    /// A parser for the lines of one tree whose locals (`let x` / `local x` anywhere in its body)
+    /// are `tree_locals`.
+    pub(crate) fn new(tree_locals: std::collections::BTreeSet<String>) -> Self {
+        Self {
+            consts: std::collections::BTreeMap::new(),
+            tree_locals,
+        }
+    }
+
+    fn with<T>(&mut self, tokens: &[Token], f: impl FnOnce(&mut Parser) -> Result<T>) -> Result<T> {
+        let mut tokens = tokens.to_vec();
+        if !tokens.last().is_some_and(|t| t.kind == TokenKind::Eof) {
+            let span = tokens.last().map_or(Span::new(1, 1), |t| t.span);
+            tokens.push(Token {
+                kind: TokenKind::Eof,
+                span,
+            });
+        }
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+            consts: std::mem::take(&mut self.consts),
+            tree_locals: std::mem::take(&mut self.tree_locals),
+            lenient: false,
+        };
+        let out = f(&mut parser);
+        self.consts = parser.consts;
+        self.tree_locals = parser.tree_locals;
+        out
+    }
+
+    /// The statements of one line's tokens, as the statements of a block read them: a
+    /// `const NAME = value;` declares a constant for the lines after it and gives no statement.
+    pub(crate) fn stmts(&mut self, tokens: &[Token]) -> Result<Vec<Stmt>> {
+        self.with(tokens, |p| {
+            let mut stmts = Vec::new();
+            while p.peek().kind != TokenKind::Eof {
+                if matches!(&p.peek().kind, TokenKind::Ident(kw) if kw == "const")
+                    && matches!(p.peek_at(1).kind, TokenKind::Ident(_))
+                {
+                    p.parse_const_decl()?;
+                    continue;
+                }
+                stmts.push(p.parse_stmt()?);
+            }
+            Ok(stmts)
+        })
+    }
+
+    /// One condition (an `if` or `while` test) filling `tokens`.
+    pub(crate) fn cond(&mut self, tokens: &[Token]) -> Result<Condition> {
+        self.with(tokens, |p| {
+            let cond = p.parse_condition()?;
+            match &p.peek().kind {
+                TokenKind::Eof => Ok(cond),
+                other => Err(Error::at(
+                    p.span(),
+                    format!("expected '{{', found {other:?}"),
+                )),
+            }
+        })
+    }
+}
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,

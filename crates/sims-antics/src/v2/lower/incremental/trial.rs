@@ -506,7 +506,7 @@ impl IncrementalV2Base {
             let dialog_len_before = base_h.facts.dialog_len_before;
             *env.dialog_strings.borrow_mut() =
                 self.captured.dialog_strings_final.prefix(dialog_len_before);
-            let mut hook_air = String::new();
+            let mut hook_air = AirTrees::default();
             if let Err(e) = emit_hook_tree(
                 &mut hook_air,
                 &env,
@@ -526,7 +526,7 @@ impl IncrementalV2Base {
             let Some(base_bhav) = self.base_behaviors.get(&base_h.tree.id) else {
                 return IncrementalOutcome::Fallback;
             };
-            let (bhav, encoded_bhav, calls) = match self.compile_tree_air(&hook_air, base_bhav) {
+            let (bhav, encoded_bhav, calls) = match self.compile_tree_air(hook_air, base_bhav) {
                 Ok(r) => r,
                 Err(outcome) => return outcome,
             };
@@ -553,7 +553,7 @@ impl IncrementalV2Base {
                 .captured
                 .dialog_strings_final
                 .prefix(base_t.facts.dialog_len_before);
-            let mut tree_air = String::new();
+            let mut tree_air = AirTrees::default();
             if let Err(e) = emit_standalone_tree(&mut tree_air, &env, &owned) {
                 return IncrementalOutcome::V2Err {
                     line: e.span.map(|s| s.line),
@@ -573,7 +573,7 @@ impl IncrementalV2Base {
                 added_dialog_strings: false,
                 inherit_calls: std::mem::take(&mut *env.inherit_calls.borrow_mut()),
             };
-            let (bhav, encoded_bhav, calls) = match self.compile_tree_air(&tree_air, &base_t.bhav) {
+            let (bhav, encoded_bhav, calls) = match self.compile_tree_air(tree_air, &base_t.bhav) {
                 Ok(r) => r,
                 Err(outcome) => return outcome,
             };
@@ -904,19 +904,34 @@ impl IncrementalV2Base {
         (base_header.get(base_at..)? == trial_header.get(trial_at..)?).then_some(dirty)
     }
 
-    /// Assembles the `.air` text of one relowered tree that replaces `base_bhav` (the same id
-    /// and label) against the base's module symbols: its BHAV, encoded bytes and sibling calls.
+    /// Assembles one relowered tree that replaces `base_bhav` (the same id and label) against
+    /// the base's module symbols: its BHAV, encoded bytes and sibling calls. The tree is built
+    /// from its header and MIR body ([`AirTree::decl`]), or parsed from its `.air` text where
+    /// only that gives it (so an error is the text's own).
     fn compile_tree_air(
         &self,
-        air: &str,
+        air: AirTrees,
         base_bhav: &BhavChunk,
     ) -> std::result::Result<(BhavChunk, Vec<u8>, Vec<SiblingCall>), IncrementalOutcome> {
-        let air_mod = crate::parser::parse_module(air).map_err(|e| IncrementalOutcome::AirErr {
-            tree: Some(base_bhav.id),
-            message: e.message,
-        })?;
-        let [crate::ast::Item::Tree(tree_decl)] = air_mod.items.as_slice() else {
-            return Err(IncrementalOutcome::Fallback);
+        let typed = match air.into_single() {
+            Some(tree) => crate::deep_stack::run(|| tree.decl(1).map(|(decl, _)| decl).ok_or(tree)),
+            None => return Err(IncrementalOutcome::Fallback),
+        };
+        let parsed;
+        let tree_decl = match &typed {
+            Ok(decl) => decl,
+            Err(tree) => {
+                parsed = crate::parser::parse_module(&tree.text()).map_err(|e| {
+                    IncrementalOutcome::AirErr {
+                        tree: Some(base_bhav.id),
+                        message: e.message,
+                    }
+                })?;
+                let [crate::ast::Item::Tree(tree_decl)] = parsed.items.as_slice() else {
+                    return Err(IncrementalOutcome::Fallback);
+                };
+                tree_decl
+            }
         };
         if tree_decl.id != base_bhav.id || tree_decl.label != base_bhav.label {
             return Err(IncrementalOutcome::Fallback);

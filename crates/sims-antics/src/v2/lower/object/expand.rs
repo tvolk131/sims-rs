@@ -1620,7 +1620,7 @@ pub(super) fn lower_object_with(
     let mut captured_hooks: Vec<incremental::CapturedHook> = Vec::new();
     for (h, blocks) in &hook_trees {
         let dialog_len_before = env.dialog_strings.borrow().entries.len();
-        trees_air.tree(|t| emit_hook_tree(t, &env, &resolved.module_id, h, blocks))?;
+        emit_hook_tree(&mut trees_air, &env, &resolved.module_id, h, blocks)?;
         if capture {
             captured_hooks.push(incremental::CapturedHook {
                 tree: h.clone(),
@@ -1636,17 +1636,15 @@ pub(super) fn lower_object_with(
         let guard_id = if let Some(guard) = &func.decl.guard {
             let gid = alloc_tree_id(func.decl.pinned_guard_id, None, guard.span)?;
             let label = format!("Can_{}", capitalize(&func.decl.kind));
-            trees_air.tree(|t| {
-                emit_guard_tree(
-                    t,
-                    &env,
-                    &func.owner_module,
-                    gid,
-                    &label,
-                    guard,
-                    Some(&func.decl.params),
-                )
-            })?;
+            emit_guard_tree(
+                &mut trees_air,
+                &env,
+                &func.owner_module,
+                gid,
+                &label,
+                guard,
+                Some(&func.decl.params),
+            )?;
             Some(gid)
         } else {
             None
@@ -1722,16 +1720,13 @@ pub(super) fn lower_object_with(
         let header_args = func.decl.params.len().max(ctx.param_words_used.get());
         let mut header = Vec::new();
         if header_args > 0 {
-            header.push(format!("args: {header_args}"));
+            header.push(HeaderField::Args(header_args));
         }
         ctx.push_frame_floor(&mut header);
-        let mut tree = format!(
-            "tree {action_id} \"{action_label}\"{} {{\n",
-            air_header(&header)
-        );
-        tree.push_str(&ctx.finish()?);
-        tree.push_str("}\n\n");
-        trees_air.push(tree);
+        trees_air.push(AirTree {
+            head: TreeHead::tree(action_id, action_label.clone(), header),
+            body: ctx.finish()?,
+        });
 
         callback_specs.push(CallbackSpec {
             index: cb_index,
@@ -1898,9 +1893,15 @@ pub(super) fn lower_object_with(
         } else if let Some(guard) = &effective_guard {
             let gid = alloc_tree_id(inter.decl.pinned_guard_id, None, guard.span)?;
             let glabel = format!("Can_{base_ident}");
-            trees_air.tree(|t| {
-                emit_guard_tree(t, &env, &inter.owner_module, gid, &glabel, guard, None)
-            })?;
+            emit_guard_tree(
+                &mut trees_air,
+                &env,
+                &inter.owner_module,
+                gid,
+                &glabel,
+                guard,
+                None,
+            )?;
             if let Some((span, lock)) = guard_key {
                 method_guards.push((&inter.owner_module, span, lock, gid));
             }
@@ -1973,13 +1974,13 @@ pub(super) fn lower_object_with(
         }
         let mut header = Vec::new();
         ctx.push_frame_floor(&mut header);
-        let mut tree = format!(
-            "interaction {action_id} \"{base_ident}\"{} {{\n",
-            air_header(&header)
-        );
-        tree.push_str(&ctx.finish()?);
-        tree.push_str("}\n\n");
-        trees_air.push(tree);
+        trees_air.push(AirTree {
+            head: TreeHead {
+                interaction: true,
+                ..TreeHead::tree(action_id, base_ident.clone(), header)
+            },
+            body: ctx.finish()?,
+        });
 
         let motives = resolve_advertises(&env, &inter.decl.advertises)?;
         interaction_specs.push(InteractionSpec {
@@ -2042,7 +2043,7 @@ pub(super) fn lower_object_with(
             env.saw_text_tree.set(false);
             *env.inherit_calls.borrow_mut() = InheritCallFacts::default();
             let dlg_before = env.dialog_strings.borrow().entries.len();
-            trees_air.tree(|air| emit_standalone_tree(air, &env, t))?;
+            emit_standalone_tree(&mut trees_air, &env, t)?;
             let dlg_after = env.dialog_strings.borrow().entries.len();
             let tree_inherit = std::mem::take(&mut *env.inherit_calls.borrow_mut());
             let facts = incremental::TreeEmitFacts {
@@ -2072,7 +2073,7 @@ pub(super) fn lower_object_with(
         *env.inherit_calls.borrow_mut() = total_inherit;
     } else {
         for t in &tree_members {
-            trees_air.tree(|air| emit_standalone_tree(air, &env, t))?;
+            emit_standalone_tree(&mut trees_air, &env, t)?;
         }
     }
     check_inherit_calls(&env.inherit_calls.borrow())?;

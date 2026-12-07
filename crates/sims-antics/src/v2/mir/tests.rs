@@ -133,7 +133,7 @@ fn pipeline_applies_frame_facts() {
     // Layout kept: only the unread entry save goes; undeclared raw constants are prepended.
     let body = "    let __self_obj = stack_obj;\n    my.attr[0] := K;\n    return true;\n";
     assert_eq!(
-        finish_body(body.to_owned(), &facts),
+        finish_body(body.to_owned(), &facts).text(),
         "    const K = 3;\n    my.attr[0] := K;\n    return true;\n"
     );
     // Text that may read any frame word only through a `$Me` name: with no named local to move,
@@ -145,13 +145,13 @@ fn pipeline_applies_frame_facts() {
         ..facts
     };
     assert_eq!(
-        finish_body(body.to_owned(), &facts),
+        finish_body(body.to_owned(), &facts).text(),
         "    my.attr[0] := K;\n    return true;\n"
     );
     // A named local after the save would move down a word that text may read: the save stays.
     let moving =
         "    let __self_obj = stack_obj;\n    let x = 1;\n    my.attr[0] := x;\n    return true;\n";
-    assert_eq!(finish_body(moving.to_owned(), &facts), moving);
+    assert_eq!(finish_body(moving.to_owned(), &facts).text(), moving);
     // Text that may read the save's own word by number (`$Local:0`) keeps the save.
     let mut word_0 = BTreeSet::new();
     word_0.insert(0);
@@ -160,14 +160,14 @@ fn pipeline_applies_frame_facts() {
         text_reads_besides_me: TableLocals::Known(word_0),
         ..facts
     };
-    assert_eq!(finish_body(body.to_owned(), &facts), body);
+    assert_eq!(finish_body(body.to_owned(), &facts).text(), body);
     // Text unbounded besides any `$Me` (or a frame whose layout is observable) keeps it too.
     let facts = FrameFacts {
         text_reads: TableLocals::Unknown,
         text_reads_besides_me: TableLocals::Unknown,
         ..facts
     };
-    assert_eq!(finish_body(body.to_owned(), &facts), body);
+    assert_eq!(finish_body(body.to_owned(), &facts).text(), body);
 }
 
 /// Renaming a variable leaves a label of the same spelling alone, as `idents` skips it.
@@ -188,13 +188,13 @@ fn rename_skips_labels() {
 fn a_padded_comparison_reads_no_last_result() {
     let cond = |c: &str| {
         next_ignores_last_result(&[Stmt::If {
-            arms: vec![(c.to_owned(), Vec::new())],
+            arms: vec![(Cond::new(c), Vec::new())],
             else_body: None,
         }])
     };
     let while_ = |c: &str| {
         next_ignores_last_result(&[Stmt::While {
-            cond: Some(c.to_owned()),
+            cond: Some(Cond::new(c)),
             body: Vec::new(),
             label: None,
         }])
@@ -236,4 +236,69 @@ fn expression_syntax_is_not_a_callee() {
     assert!(may_write_stack_obj("expr(stack_obj := 3)"));
     assert!(!may_write_temp("expr(temp[1] > 2) pad(4: 0xff)", 1));
     assert!(may_write_temp("expr(temp[1] := 2)", 1));
+}
+
+/// The frame reads over MIR nodes (each instruction and condition on its own typed tokens) give
+/// what the same reads over the body's text give.
+#[test]
+fn typed_frame_reads_are_the_text_reads() {
+    let bodies = [
+        "    let __self_obj = stack_obj;\n    let __a_1 = 0;\n    __a_1 := my.attr[0];\n    \
+         my.attr[1] := __a_1;\n    let __b_2 = my.attr[2];\n    my.attr[3] := __b_2;\n    \
+         stack_obj := __self_obj;\n    return true;\n",
+        "    let __self_obj = stack_obj;\n    let __v_x_0;\n    temp[0] := __v_x_0;\n    \
+         call 300(temps);\n    return true;\n",
+        "    let __self_obj = stack_obj;\n    my.attr[0] := stack.attr[1];\n    \
+         stack_obj := __self_obj;\n    my.attr[2] := 1;\n    return true;\n",
+        "    const G = 34;\n    const H = 7;\n    let x = global[H];\n    if x == 1 {\n        \
+         my.attr[0] := global[G];\n    } else if x != 2 {\n        x := scope(6, 2);\n    } \
+         else {\n        x := scope(5, H);\n    }\n    'l: while x != 9 {\n        x += 1;\n        \
+         'b: {\n            break 'b;\n        }\n    }\n    return true;\n",
+        "    let x = 1;\n    let y = x;\n    while true {\n        y := global[3];\n        \
+         break;\n    }\n    my.attr[0] := \"text\";\n    return true;\n",
+        "    let x = global[K];\n    let K = 2;\n    return true;\n",
+        "    let o = stack_obj;\n    \
+         push_interaction(menu: 0, object: 0, priority: 2, flags: 3, icon: o);\n    return true;\n",
+        "",
+    ];
+    let mut consts = BTreeMap::new();
+    consts.insert("K".to_owned(), "34".to_owned());
+    for body in bodies {
+        let nodes = parse_body(body).unwrap_or_else(|| panic!("a MIR body: {body}"));
+        assert_eq!(print_body(&nodes), body, "the bodies are canonical");
+        let (n, t) = (Body::Nodes(&nodes), Body::Text(body));
+        assert_eq!(count_frame_locals(n), count_frame_locals(t), "{body}");
+        for min in [0, 1, 9] {
+            assert_eq!(frame_words(n, min), frame_words(t, min), "{body}");
+        }
+        for consts in [&BTreeMap::new(), &consts] {
+            assert_eq!(
+                may_read_global_34(n, consts),
+                may_read_global_34(t, consts),
+                "{body}"
+            );
+        }
+        let mut slots = BTreeMap::new();
+        for (i, name) in ["__a_1", "__b_2", "__v_x_0", "o", "x", "y", "K"]
+            .iter()
+            .enumerate()
+        {
+            slots.insert((*name).to_owned(), i + 1);
+        }
+        assert_eq!(
+            place_locals_nodes(&nodes, &slots).map(|n| print_body(&n)),
+            place_locals(body, &slots),
+            "{body}"
+        );
+        for ranges in [DrawRanges::NotGlobal, DrawRanges::Literal] {
+            for unmoved in [true, false] {
+                let unmoved = move |_: Body<'_>, _: Body<'_>| unmoved;
+                assert_eq!(
+                    drop_unread_entry_save_nodes(&nodes, &unmoved, ranges).map(|n| print_body(&n)),
+                    drop_unread_entry_save(body, &unmoved, ranges),
+                    "{body}"
+                );
+            }
+        }
+    }
 }

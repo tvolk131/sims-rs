@@ -187,7 +187,7 @@ pub(crate) fn parse_body(body: &str) -> Option<Vec<Stmt>> {
 /// How a nested block ended.
 pub(crate) enum BlockEnd {
     Close,
-    ElseIf(String),
+    ElseIf(Cond),
     Else,
 }
 
@@ -277,7 +277,7 @@ pub(crate) fn parse_block(
         if !s.ends_with(';') || s.matches(';').count() != 1 || s.contains('{') || s.contains('}') {
             return None;
         }
-        nodes.push(Stmt::Inst(line.to_owned()));
+        nodes.push(Stmt::Inst(Inst::new(line)));
     }
     Some((nodes, None))
 }
@@ -294,12 +294,12 @@ fn labelled<'a>(stripped: &'a str, line: &'a str) -> Option<(String, &'a str, &'
 }
 
 /// `kw COND {` → `COND` (taken from the original line), checking the stripped form.
-pub(crate) fn header(stripped: &str, line: &str, kw: &str) -> Option<String> {
+pub(crate) fn header(stripped: &str, line: &str, kw: &str) -> Option<Cond> {
     let rest = stripped.strip_prefix(kw)?.strip_suffix(" {")?;
     if rest.contains(';') || rest.contains('{') || rest.contains('}') {
         return None;
     }
-    Some(line[kw.len()..line.len() - 2].to_owned())
+    Some(Cond::new(&line[kw.len()..line.len() - 2]))
 }
 
 pub(crate) fn print_nodes(nodes: &[Stmt], depth: usize, out: &mut String) {

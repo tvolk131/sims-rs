@@ -116,7 +116,8 @@ pub(crate) fn may_read_stack_obj(text: &str) -> bool {
 
 /// Whether a statement or condition may write the stack object. Subroutine calls cannot (the
 /// callee's frame has its own copy).
-pub(crate) fn may_write_stack_obj(text: &str) -> bool {
+pub(crate) fn may_write_stack_obj(line: &(impl Line + ?Sized)) -> bool {
+    let text = line.spelling();
     if matches!(
         classify(text),
         InstKind::Assign {
@@ -137,7 +138,12 @@ pub(crate) fn may_write_stack_obj(text: &str) -> bool {
         return true;
     }
     let stripped = strip_strings(text);
-    names_stack_obj_as_target(&stripped)
+    // A typed line's tokens are the stripped text's, string contents aside, which no scan reads.
+    let names_target = match line.typed_tokens() {
+        Some(tokens) => names_stack_obj_as_target_in(tokens),
+        None => names_stack_obj_as_target(&stripped),
+    };
+    names_target
         || stripped.contains("dest: stack_obj")
         || callees(&stripped).any(|c| {
             !matches!(c, "call" | "subroutine" | "scope") && !STACK_OBJ_KEEPING_PRIMS.contains(&c)
@@ -150,10 +156,12 @@ pub(crate) fn may_write_stack_obj(text: &str) -> bool {
 /// `scope (10, 0) += 1`, `stack_obj sqrt 9`, the writing condition `stack_obj inc_lt 9`). Text
 /// that does not lex may.
 pub(crate) fn names_stack_obj_as_target(text: &str) -> bool {
+    crate::lexer::tokenize_shared(text).map_or(true, |tokens| names_stack_obj_as_target_in(&tokens))
+}
+
+/// [`names_stack_obj_as_target`] over a line's tokens (an end marker or none).
+pub(crate) fn names_stack_obj_as_target_in(tokens: &[crate::lexer::Token]) -> bool {
     use crate::lexer::TokenKind as T;
-    let Ok(tokens) = crate::lexer::tokenize_shared(text) else {
-        return true;
-    };
     let kinds: Vec<&T> = tokens.iter().map(|t| &t.kind).collect();
     // The end of an operand, or a reading operator (a comparison, `flag_test`).
     let ends_operand = |k: Option<&&T>| {
@@ -288,7 +296,7 @@ pub(crate) fn body_may_leave_stack_obj_moved(
                     exits.push(target(label.clone(), true));
                     loop {
                         let tested =
-                            head.map(|m| m || cond.as_deref().is_some_and(may_write_stack_obj));
+                            head.map(|m| m || cond.as_ref().is_some_and(may_write_stack_obj));
                         let back = flow(body, tested, restore, exits);
                         let inner = exits.last().expect("pushed above");
                         let next = join(join(head, back), inner.cont);
@@ -328,7 +336,7 @@ pub(crate) fn writes_stack_obj_anywhere(nodes: &[Stmt]) -> bool {
                 || else_body.as_deref().is_some_and(writes_stack_obj_anywhere)
         }
         Stmt::While { cond, body, .. } => {
-            cond.as_deref().is_some_and(may_write_stack_obj) || writes_stack_obj_anywhere(body)
+            cond.as_ref().is_some_and(may_write_stack_obj) || writes_stack_obj_anywhere(body)
         }
         Stmt::Block { body, .. } => writes_stack_obj_anywhere(body),
     })

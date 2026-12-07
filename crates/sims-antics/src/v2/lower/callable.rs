@@ -695,7 +695,7 @@ impl<'a> TreeLowerer<'a> {
             || (self.env.text_trees && mir::reads_a_word(&self.env.text_reads))
     }
 
-    /// Records an option binding's copy of its temp for [`crate::v2::mir::alias_option_temps`],
+    /// Records an option binding's copy of its temp for [`crate::v2::mir::alias_option_temps_nodes`],
     /// which drops the copy and so, like an in-place staging, changes the tree's nodes and
     /// frame words: only where those are not observable ([`Self::copy_staging`]). `finish`
     /// treats an applied alias as a staging, so the object is lowered again without it where

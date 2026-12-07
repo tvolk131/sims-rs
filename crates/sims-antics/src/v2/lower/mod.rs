@@ -34,6 +34,7 @@ use std::rc::Rc;
 mod actions;
 mod air_module;
 mod air_text;
+mod air_tree;
 mod ast_facts;
 pub(crate) mod builders;
 mod builtins;
@@ -65,6 +66,7 @@ mod trees;
 pub use self::air_module::AirModule;
 use self::air_module::AirTrees;
 use self::air_text::*;
+use self::air_tree::{AirTree, HeaderField, TreeHead};
 use self::ast_facts::*;
 pub(crate) use self::ast_facts::{
     node_moves_cursor_implicitly, pure_const_bool_lit, raw_moves_cursor, stmts_diverge_with,
@@ -1276,7 +1278,7 @@ struct TreeLowerer<'a> {
     narrow_callees: BTreeSet<u16>,
     /// The locals an option binding copies its call's temp into (`if let Some(v) = f()`,
     /// `let Some(v) = f() else { .. };`), which the backend may read in place
-    /// ([`mir::alias_option_temps`]).
+    /// ([`mir::alias_option_temps_nodes`]).
     option_aliases: BTreeSet<String>,
     /// Every option binding's copy outside a `#[temp]` loop of a tree not entered at a numbered
     /// node, whether or not copy staging is on: a fixed frame (`locals = N`) the copies do not
