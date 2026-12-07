@@ -137,7 +137,7 @@ impl FileLinter<'_> {
         &self,
         list: &[V2Stmt],
         name: &str,
-        moving_fns: &BTreeSet<String>,
+        moving_fns: &cursor::MovingFns,
         out: &mut Vec<(Span, Vec<TextEdit>, String)>,
     ) {
         for (i, s) in list.iter().enumerate() {
@@ -156,7 +156,7 @@ impl FileLinter<'_> {
         list: &[V2Stmt],
         i: usize,
         name: &str,
-        moving_fns: &BTreeSet<String>,
+        moving_fns: &cursor::MovingFns,
     ) -> Option<(Span, Vec<TextEdit>, String)> {
         let V2Stmt::Assign {
             span: zspan,

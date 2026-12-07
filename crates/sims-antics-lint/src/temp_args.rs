@@ -83,7 +83,7 @@ impl FileLinter<'_> {
     fn staged_in(
         &self,
         list: &[V2Stmt],
-        moving: Option<&BTreeSet<String>>,
+        moving: Option<&cursor::MovingFns>,
         out: &mut Vec<(Span, Vec<TextEdit>, String)>,
     ) {
         for (i, s) in list.iter().enumerate() {
@@ -102,7 +102,7 @@ impl FileLinter<'_> {
         &self,
         list: &[V2Stmt],
         i: usize,
-        moving: Option<&BTreeSet<String>>,
+        moving: Option<&cursor::MovingFns>,
     ) -> Option<(Span, Vec<TextEdit>, String)> {
         let call = staged_call(&list[i])?;
         let slot = call_slot(call)?;

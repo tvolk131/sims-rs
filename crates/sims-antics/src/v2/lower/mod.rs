@@ -1381,7 +1381,9 @@ const PIN_SLOT: &str = "@pin@";
 /// control-flow join or on a loop back edge, so use the same storage rules throughout the tree.
 #[derive(Default)]
 struct ExplicitStackOps {
-    visited: BTreeSet<(String, String, bool)>,
+    /// The helper calls scanned: module, name, local, and the argument count (which says
+    /// which defaults run).
+    visited: BTreeSet<(String, String, bool, usize)>,
     /// Also count a `stack_obj = x;` statement (in a helper body).
     assignments: bool,
     /// Also count a raw block that may write the cursor.
