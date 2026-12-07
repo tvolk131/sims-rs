@@ -971,8 +971,10 @@ impl Lot {
     /// today's budget category, and pushes it onto the redo stack. Returns
     /// `Ok(false)` when nothing can be undone (clearing the undo stack if the
     /// top record could not be applied, matching `0x4932fa` → `0x493376`).
+    /// Refused while a co-op session is attached, as [`Lot::undo`] is.
     pub fn buy_undo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_history_during_coop("Buy undo")?;
         self.refuse_during_emergency("Buy undo")?;
         if self.buy_undo.is_empty() {
             return Ok(false);
@@ -1069,8 +1071,10 @@ impl Lot {
     /// transfers the refused record to Undo while preserving remaining Redo
     /// entries (`0x48be72` → `0x493353`); on a VM fault (`Err`), clears the
     /// redo stack and deletes detached redo instances (`0x4933a9` → `0x48c20e`).
+    /// Refused while a co-op session is attached, as [`Lot::redo`] is.
     pub fn buy_redo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_history_during_coop("Buy redo")?;
         self.refuse_during_emergency("Buy redo")?;
         if self.buy_redo.is_empty() {
             return Ok(false);

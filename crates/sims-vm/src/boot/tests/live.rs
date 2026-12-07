@@ -149,6 +149,65 @@ fn the_lot_build_tools_take_the_masked_bypass() {
     assert!(lot.build_commit_floor(&floor).unwrap());
 }
 
+/// A co-op lot replays no local history: `undo`, `redo`, `buy_undo` and
+/// `buy_redo` refuse while a session is attached and leave the world and
+/// every history stack as they were; detached again, the same entry undoes
+/// and redoes as it does offline.
+#[test]
+fn history_replay_is_refused_while_coop_is_attached() {
+    use crate::{BuildPrices, FloorDragMode};
+    let mut lot = lot(
+        crate::test_support::build_world(20, 5000),
+        true,
+        Frames::default(),
+    );
+    let mut prices = BuildPrices::default();
+    prices.floors.insert(1, 10);
+    let floor = lot.plan_floor_edit([7, 7], [7, 7], 1, 1, FloorDragMode::Lay, &prices, None);
+    assert!(lot.build_commit_floor(&floor).unwrap());
+    let stacks = |lot: &Lot| {
+        (
+            lot.build_undo.len(),
+            lot.build_redo.len(),
+            lot.undo_order.clone(),
+            lot.redo_order.clone(),
+            lot.buy_undo.len(),
+            lot.buy_redo.len(),
+        )
+    };
+    let attach = |lot: &mut Lot| {
+        lot.coop = Some(crate::coop::CoopVmContext::new(
+            sims_net::SessionState::new("Host", None, sims_net::SessionConfig::default()),
+        ));
+    };
+    let refused = |lot: &mut Lot| {
+        let before = (lot.world.hash(), stacks(lot));
+        for result in [lot.undo(), lot.redo(), lot.buy_undo(), lot.buy_redo()] {
+            assert!(
+                matches!(result, Err(OrderError::Refused(_))),
+                "history replay must be refused under co-op: {result:?}"
+            );
+        }
+        assert_eq!((lot.world.hash(), stacks(lot)), before);
+    };
+
+    let committed = lot.world.hash();
+    attach(&mut lot);
+    assert!(lot.can_undo(), "the stack itself is kept");
+    refused(&mut lot);
+    lot.coop = None;
+    assert!(lot.undo().unwrap(), "offline Undo replays the same entry");
+    let undone = lot.world.hash();
+    assert_ne!(undone, committed);
+
+    attach(&mut lot);
+    assert!(lot.can_redo());
+    refused(&mut lot);
+    lot.coop = None;
+    assert!(lot.redo().unwrap(), "offline Redo replays the same entry");
+    assert_eq!(lot.world.hash(), committed);
+}
+
 /// The live panel's write of a person's sign (`0x51cd44`) goes into
 /// person data 70 only where it is 0, and only for a person.
 #[test]

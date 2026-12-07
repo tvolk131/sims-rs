@@ -8,6 +8,7 @@ use super::*;
 use std::ffi::OsString;
 use winit::dpi::PhysicalSize;
 
+mod cursor;
 mod hotkeys;
 mod pacing_and_cli;
 mod pointer_drag;
@@ -54,6 +55,7 @@ fn test_app(session: Session) -> App {
         last_screen,
         last_lot_generation,
         last_pointer_layer: None,
+        shown_cursor: ShellCursor::Default,
         window: None,
         surface: Rc::new(RefCell::new(None)),
         surface_size: Rc::new(Cell::new(None)),

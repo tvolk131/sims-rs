@@ -42,6 +42,10 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.tick(event_loop);
+        // After the batch's events and the tick's switches, so a click
+        // that closes the Family Bin or a modal that opens over it puts
+        // the arrow back without waiting for a pointer move.
+        let _ = self.sync_cursor_icon();
         let now = Instant::now();
         match self.next_deadline(now) {
             Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),

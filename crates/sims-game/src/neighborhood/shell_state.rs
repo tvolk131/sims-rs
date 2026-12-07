@@ -37,6 +37,24 @@ impl NeighborhoodShell {
         }
     }
 
+    /// The pointer shape to show: the hand while the pointer is on a
+    /// Family Bin member's button (`0x542cbc`) with no modal over the
+    /// screen, else the arrow. A modal keeps the bin's last hover but
+    /// takes the pointer, and [`Self::leave`] forgets the pointer, so
+    /// both give the arrow. The host sets its window cursor only when
+    /// this changes.
+    pub fn cursor(&self) -> ShellCursor {
+        if matches!(self.screen, ActiveScreen::FamilyBin)
+            && self.pointer.is_some()
+            && self.pointer_layer().modals == 0
+            && self.family_bin.wants_hand_cursor()
+        {
+            ShellCursor::Hand
+        } else {
+            ShellCursor::Default
+        }
+    }
+
     /// Hovers again at the pointer the shell last saw, if it is still on
     /// the window ([`Self::leave`] forgets it): after a switch, so that
     /// the control under a still pointer lights at once rather than on
