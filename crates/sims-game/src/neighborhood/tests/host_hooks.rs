@@ -270,3 +270,109 @@ fn a_modal_over_a_held_bar_press_takes_its_release() {
         "the Downtown lot hovers again"
     );
 }
+
+/// Whether the shell queued the lots' rollover sound since the last call.
+fn rolled_over(shell: &mut NeighborhoodShell) -> bool {
+    format!("{:?}", shell.take_audio_inputs())
+        .contains(crate::neighborhood::ui_sounds::NHOOD_ROLLOVER)
+}
+
+/// A modal that opens while a bar holds a press takes the press at once.
+/// When the modal closes before the release, the release over the button
+/// acts on nothing. A map switch drops the regular bar's press too, so
+/// the lots hover on the way back.
+#[test]
+fn a_modal_or_a_map_switch_takes_the_bars_press() {
+    let Some((mut shell, _dir)) = shell() else {
+        return;
+    };
+    shell.resize([800, 600]);
+    let home = shell.kind;
+    let lot = find(&mut shell, |s| s.hovered_lot_id().is_some()).expect("a lot");
+    let button = grid()
+        .find(|&point| {
+            let _ = shell.hover(point);
+            let _ = shell.press(point);
+            let held = shell.chrome.pressed().is_some();
+            let _ = shell.release_outside();
+            held
+        })
+        .expect("an enabled bar button");
+
+    let _ = shell.hover(button);
+    let _ = shell.press(button);
+    shell.open_credits_modal();
+    assert_eq!(shell.chrome.pressed(), None, "the Credits take the press");
+    shell.close_credits_modal();
+    let mode = shell.nbhd_state.mode.clone();
+    let out = shell.release(button);
+    assert_eq!(shell.screen(), ScreenKind::Neighborhood);
+    assert!(
+        !shell.modal_open() && !out.quit,
+        "the release acts on nothing"
+    );
+    assert_eq!(shell.nbhd_state.mode, mode);
+
+    let _ = shell.hover(button);
+    let _ = shell.press(button);
+    shell
+        .switch_kind(NeighborhoodKind::Downtown)
+        .expect("Downtown");
+    assert_eq!(shell.chrome.pressed(), None, "the switch takes the press");
+    let _ = shell.release_outside();
+    shell.switch_kind(home).expect("the home map");
+    let _ = shell.hover(lot);
+    assert!(
+        shell.hovered_lot_id().is_some(),
+        "back home, the lot hovers"
+    );
+}
+
+/// A press the bar takes over no button (blank bar, with no move before
+/// it) drops the lot hover with its card and roof fade. A held press
+/// keeps the rollover sound quiet until a move after the release.
+#[test]
+fn a_bar_press_drops_the_lots_card_fade_and_rollover() {
+    let Some((mut shell, _dir)) = shell() else {
+        return;
+    };
+    shell.resize([800, 600]);
+    shell.clock_us = 5_000_000;
+    let lot = find(&mut shell, |s| s.hovered_lot_id().is_some()).expect("a lot");
+    let blank = grid()
+        .filter(|p| p[1] < sims_ui::neighborhood::BAR_HEIGHT)
+        .find(|&point| {
+            let _ = shell.hover(point);
+            shell.chrome.hovered().is_none()
+        })
+        .expect("a blank point on the bar");
+    let button = grid()
+        .find(|&point| {
+            let _ = shell.hover(point);
+            let _ = shell.press(point);
+            let held = shell.chrome.pressed().is_some();
+            let _ = shell.release_outside();
+            held
+        })
+        .expect("an enabled bar button");
+
+    for (at, held) in [(blank, false), (button, true)] {
+        let _ = shell.hover(lot);
+        let id = shell.hovered_lot_id().expect("the lot hovers");
+        shell.hover_card_shown_for = Some(id);
+        assert_eq!(shell.hover_fade.hovered(), Some(id), "its roof fades");
+        let _ = shell.take_audio_inputs();
+        let _ = shell.press(at);
+        assert_eq!(shell.chrome.pressed().is_some(), held);
+        assert_eq!(shell.hovered_lot_id(), None, "{at:?}");
+        assert_eq!(shell.hover_card_shown_for, None, "the card closes");
+        assert_eq!(shell.hover_fade.hovered(), None, "the roof fades back");
+        if held {
+            let _ = shell.hover(lot);
+            assert!(!rolled_over(&mut shell), "no rollover in the drag");
+        }
+        let _ = shell.release_outside();
+        let _ = shell.hover(lot);
+        assert!(rolled_over(&mut shell), "the first move after rolls over");
+    }
+}

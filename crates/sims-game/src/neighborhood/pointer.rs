@@ -137,7 +137,7 @@ impl NeighborhoodShell {
     }
 
     /// Whether a modal over the map takes the pointer.
-    fn modal_open(&self) -> bool {
+    pub(super) fn modal_open(&self) -> bool {
         self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
@@ -438,6 +438,7 @@ impl NeighborhoodShell {
                         // (`0x551e49`, `0x5e4506`).
                         TravelPress::Activated(cmd) => {
                             self.pressed_lot_id = None;
+                            self.drop_lot_hover();
                             let outcome = self.handle_travel_command(cmd);
                             // A press that left the map (the family bin) drops
                             // the capture: its release lands elsewhere.
@@ -480,10 +481,9 @@ impl NeighborhoodShell {
                     &self.nbhd_state,
                     &self.chrome_art,
                 ) {
+                    // The pointer is over the bar, on a button or not.
                     self.pressed_lot_id = None;
-                    if self.chrome.pressed().is_some() {
-                        self.drop_lot_hover();
-                    }
+                    self.drop_lot_hover();
                     if let Some(name) =
                         ui_sounds::bar_press(self.chrome.hovered(), &self.nbhd_state)
                     {

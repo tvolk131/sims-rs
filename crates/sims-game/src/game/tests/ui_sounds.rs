@@ -403,14 +403,74 @@ fn help_balloon_triggers_click_once() {
         .map(centre)
         .collect();
     assert_eq!(areas.len(), 8, "the eight needs");
-    for at in areas {
+    for &at in &areas {
         let mut game = open(State::Mode(Mode::Live, true));
         game.press(at);
+        assert_eq!(heard(&mut game), names(&[CLICK, WHOOSH]), "{at:?}");
         game.release(at);
         game.render();
-        let played = heard(&mut game);
-        assert_eq!(played, names(&[CLICK, WHOOSH]), "{at:?}");
+        assert!(heard(&mut game).is_empty(), "{at:?}: the release");
     }
+    // A trigger laid out before the strip collapsed (`F10`) is gone: its
+    // press plays nothing.
+    let mut game = open(State::Mode(Mode::Live, true));
+    assert!(game.toggle_panel());
+    let _ = heard(&mut game);
+    game.press(areas[0]);
+    game.release(areas[0]);
+    assert!(heard(&mut game).is_empty(), "a stale trigger");
+}
+
+/// An inventory item is a `cWinGift` button: its press clicks and
+/// selects. One laid out before the strip collapsed, or before another
+/// panel opened, is gone: its press neither clicks nor selects.
+#[test]
+fn an_inventory_item_clicks_and_a_stale_one_is_silent() {
+    use sims_ui::household::InventoryEntry;
+    let gift = |game: &mut Game| {
+        let item = Item {
+            rect: sims_ui::frame::Rect::new(380, 200, 20, 20),
+            kind: Kind::InventoryItem {
+                entry: InventoryEntry {
+                    kind: 0,
+                    guid: 7,
+                    count: 1,
+                    name: String::new(),
+                },
+                selected: false,
+            },
+            command: Some(Command::SelectInventoryItem(Some(7))),
+        };
+        game.hud.items_mut().insert(0, item);
+        [390, 210]
+    };
+    let mut game = open(State::Mode(Mode::Live, true));
+    press_command(&mut game, &Command::OpenPanel(Panel::Gifts));
+    game.render();
+    let at = gift(&mut game);
+    let _ = heard(&mut game);
+    game.press(at);
+    assert_eq!(heard(&mut game), names(&[CLICK]));
+    assert_eq!(game.hud.controls.inventory_selected, Some(7));
+    game.release(at);
+
+    let at = gift(&mut game);
+    assert!(game.toggle_panel());
+    let _ = heard(&mut game);
+    game.press(at);
+    game.release(at);
+    assert!(heard(&mut game).is_empty(), "collapsed");
+    assert_eq!(game.hud.controls.inventory_selected, Some(7));
+
+    assert!(game.toggle_panel());
+    game.render();
+    game.hud.controls.apply(&Command::OpenPanel(Panel::Needs));
+    let at = gift(&mut game);
+    let _ = heard(&mut game);
+    game.press(at);
+    game.release(at);
+    assert!(heard(&mut game).is_empty(), "another panel");
+    assert_eq!(game.hud.controls.inventory_selected, Some(7));
 }
 
 /// X1: a mode button laid out enabled whose mode has since been locked

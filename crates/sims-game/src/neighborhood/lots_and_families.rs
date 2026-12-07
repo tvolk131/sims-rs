@@ -127,6 +127,7 @@ impl NeighborhoodShell {
         self.move_in_family_id = None;
         self.travel_state.active_filter = None;
         self.travel_state.mode = TravelBarMode::Browse;
+        self.chrome.clear_pointer();
         self.travel_chrome.clear_pointer();
         self.sync_travel_state();
         self.audio_queue

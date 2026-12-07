@@ -520,7 +520,7 @@ impl NeighborhoodShell {
     }
 
     pub(super) fn open_dialog(&mut self, kind: ShellDialogKind, message: Message) {
-        self.clear_hover_state();
+        self.release_bar_pointer();
         let state = DialogState::for_message(&message);
         let layout = dialog::layout(self.size, &message, &self.dialog_art);
         self.dialog = Some(ShellDialog {

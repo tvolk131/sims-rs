@@ -61,6 +61,12 @@ impl Hud {
         &self.items
     }
 
+    /// The laid-out panel, for tests that place an item the fixture lacks.
+    #[cfg(test)]
+    pub(crate) fn items_mut(&mut self) -> &mut Vec<Item> {
+        &mut self.items
+    }
+
     /// The first name of people of type `guid`, from their file.
     pub fn name(&self, guid: u32) -> Option<&str> {
         self.faces.name(guid)
@@ -958,6 +964,15 @@ impl Hud {
                 }
                 help_snapshot = Some(snapshot);
                 command
+            }
+            // An inventory item laid out before the strip collapsed (`F10`),
+            // the mode changed or another panel opened is no longer there:
+            // its press neither clicks nor selects.
+            Command::SelectInventoryItem(_)
+                if !self.controls.takes_help_press()
+                    || self.controls.panel != Some(UiPanel::Gifts) =>
+            {
+                return None;
             }
             // A mode button laid out before its mode was locked (a lot
             // opened for editing, or a visit, since the last redraw) acts

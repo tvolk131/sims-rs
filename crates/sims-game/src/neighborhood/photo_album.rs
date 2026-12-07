@@ -94,7 +94,7 @@ impl NeighborhoodShell {
         // `PhotoAlbumDialog::reset_view`), on the album's current photo.
         self.album_dialog.reset_view();
         let (snapshot, has_image) = self.build_album_snapshot(&nh_id, family_id, None)?;
-        self.clear_hover_state();
+        self.release_bar_pointer();
         if let ActiveScreen::Lot(session) = &mut self.screen {
             session.game.close_camera_strip();
         }
