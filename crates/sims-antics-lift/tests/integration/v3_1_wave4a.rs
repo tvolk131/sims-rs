@@ -20,8 +20,9 @@ fn object_with(head: &str, items: &str) -> String {
     )
 }
 
-/// The trees the calls reach: `turn(a, b)` (4401) and the argless `tick()` (4402).
-const CALLEES: &str = "    #[bhav(id = 4401)]\n    fn turn(&mut self, a: i16, b: i16) {\n        self.level = a + b;\n    }\n\n    #[bhav(id = 4402)]\n    fn tick(&mut self) -> bool {\n        self.level += 1;\n        self.level > 3\n    }\n\n";
+/// The trees the calls reach: `turn(a, b)` (4401), the argless `tick()` (4402) and
+/// `gauge()` (4403), and the inline helper `peek()`.
+const CALLEES: &str = "    #[bhav(id = 4401)]\n    fn turn(&mut self, a: i16, b: i16) {\n        self.level = a + b;\n    }\n\n    #[bhav(id = 4402)]\n    fn tick(&mut self) -> bool {\n        self.level += 1;\n        self.level > 3\n    }\n\n    #[bhav(id = 4403)]\n    #[ret(temp = 3)]\n    fn gauge(&mut self) -> i16 {\n        self.level\n    }\n\n    fn peek(&self) -> i16 {\n        self.level\n    }\n\n";
 
 /// `act` (tree 4400, `-> bool`) holding `body`, beside [`CALLEES`].
 fn act(body: &str) -> String {
@@ -276,6 +277,134 @@ fn temp_args_leaves_runs_it_cannot_write() {
         // A call that takes no temps: positional arguments, a builtin.
         "        temp[0] = 1;\n        self.turn(1, 2);\n        true\n",
         "        temp[0] = 1;\n        notify_out_of_idle();\n        true\n",
+    ] {
+        let src = act(raw);
+        let diags = sims_antics_lint::lint_v2_temp_args(&src, "synth.antics").expect("lints");
+        assert!(
+            proposals(&src, &diags, sims_antics_lint::TEMP_ARGS).is_empty(),
+            "{raw}\n{diags:?}"
+        );
+    }
+}
+
+// ---- review regressions ----
+
+#[test]
+fn temps_takes_an_assignment_with_an_operator() {
+    assert_same_bytes(
+        &act("        self.level += self.gauge(temps(2));\n        true\n"),
+        &act("        temp[0] = 2;\n        self.level += self.gauge();\n        true\n"),
+    );
+}
+
+#[test]
+fn a_later_value_calls_only_a_draw() {
+    // The first value may call anything: no word is staged yet.
+    assert_same_bytes(
+        &act("        self.turn(temps(self.peek(), 1));\n        true\n"),
+        &act(
+            "        temp[0] = self.peek();\n        temp[1] = 1;\n        self.turn(temps);\n        true\n",
+        ),
+    );
+    for body in [
+        "        self.turn(temps(1, self.peek()));\n        true\n",
+        "        self.turn(temps(1, self.gauge()));\n        true\n",
+        "        self.turn(temps(1, 2 + self.peek()));\n        true\n",
+    ] {
+        let err = compile_err(&act(body));
+        assert!(
+            err.contains("a call in a value after the first"),
+            "{body}: {err}"
+        );
+    }
+}
+
+#[test]
+fn temps_is_a_reserved_name() {
+    for (head, items) in [
+        ("fn temps() -> i16 {\n    1\n}\n\n", String::new()),
+        (
+            "",
+            "    fn temps(&self) -> i16 {\n        1\n    }\n\n".to_owned(),
+        ),
+    ] {
+        let src = object_with(
+            head,
+            &format!(
+                "{items}{CALLEES}    #[bhav(id = 4400)]\n    fn act(&mut self) -> bool {{\n        self.tick(temps(1))\n    }}\n"
+            ),
+        );
+        let err = compile_err(&src);
+        assert!(err.contains("cannot be named 'temps'"), "{err}");
+    }
+}
+
+#[test]
+fn temps_is_refused_where_no_statement_stages_it() {
+    // In a closure body, an expression guard and a parameter default.
+    let err = compile_err(&act(
+        "        if lot.objects().any(|o| o.attr[0] == self.gauge(temps(1))) {\n            self.level = 1;\n        }\n        true\n",
+    ));
+    assert!(err.contains("write it as the last argument"), "{err}");
+    let guard = object_with(
+        "",
+        &format!(
+            "{CALLEES}    #[interaction(\"Synth turn\", guard = Self::can_synth_turn)]\n    fn synth_turn(&mut self, sim: &mut Sim) {{}}\n\n    fn can_synth_turn(&self, sim: &mut Sim) -> bool {{\n        self.tick(temps(1))\n    }}\n"
+        ),
+    );
+    let err = compile_err(&guard);
+    assert!(err.contains("an expression guard has none"), "{err}");
+    let default = object_with(
+        "fn nudge(v: bool = globals::chime(temps(1))) -> bool {\n    v\n}\n\nextern mod globals {\n    #[id(256)]\n    fn chime() -> bool;\n}\n\n",
+        &format!(
+            "{CALLEES}    #[bhav(id = 4400)]\n    fn act(&mut self) -> bool {{\n        nudge()\n    }}\n"
+        ),
+    );
+    let err = compile_err(&default);
+    assert!(err.contains("a parameter default has none"), "{err}");
+}
+
+#[test]
+fn a_misplaced_form_is_named_as_written() {
+    let err = compile_err(&act("        play_sound(temps(1));\n        true\n"));
+    assert!(
+        err.contains("temps(..)") && !err.contains("temps!"),
+        "{err}"
+    );
+}
+
+#[test]
+fn add_index_is_the_store_before_its_statement() {
+    let head = "use std::flags::HeadlineFlags;\n\n";
+    let wrap = |body: &str| {
+        object_with(
+            head,
+            &format!(
+                "{CALLEES}    #[bhav(id = 4400)]\n    fn act(&mut self) -> bool {{\n{body}    }}\n"
+            ),
+        )
+    };
+    assert_same_bytes(
+        &wrap("        Headline::new(2, 0).add_index(self.level + 2).run();\n        true\n"),
+        &wrap(
+            "        temp[0] = self.level + 2;\n        Headline::new(2, 0).options(4096).run();\n        true\n",
+        ),
+    );
+    let err = compile_err(&wrap(
+        "        Headline::new(2, 0).add_index(self.gauge(temps(1))).run();\n        true\n",
+    ));
+    assert!(err.contains("'.add_index(n)' value cannot stage"), "{err}");
+}
+
+#[test]
+fn temp_args_keeps_the_run_on_its_own_lines_right_before_the_call() {
+    for raw in [
+        // A blank line before the call.
+        "        temp[0] = 1;\n\n        self.turn(temps);\n        true\n",
+        // A store split over lines.
+        "        temp[0]\n            = 1;\n        self.turn(temps);\n        true\n",
+        // A later value calling a helper.
+        "        temp[0] = 1;\n        temp[1] = self.peek();\n        self.turn(temps);\n        true\n",
     ] {
         let src = act(raw);
         let diags = sims_antics_lint::lint_v2_temp_args(&src, "synth.antics").expect("lints");

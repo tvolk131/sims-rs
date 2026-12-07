@@ -268,6 +268,10 @@ fn desugar_file_on_stack(
 ) -> Result<BTreeSet<String>> {
     let FileParams { scopes, shared } = file_params(file, imported);
     let moving = shared.moving_fns.clone();
+    for u in file.uses.iter().flat_map(|u| &u.items) {
+        let bound = u.alias.as_deref().unwrap_or(&u.name);
+        crate::v2::temp_args::refuse_named_temps(bound, u.span, "an import")?;
+    }
     for (index, item) in file.items.iter_mut().enumerate() {
         let params = scopes.get(&index).unwrap_or(&shared);
         match item {
@@ -490,6 +494,10 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
 
 /// An inline helper: its body, and the calls of its parameter defaults.
 fn desugar_fn(f: &mut crate::v2::ast::FnDecl, params: &CursorParams) -> Result<()> {
+    crate::v2::temp_args::refuse_named_temps(&f.name, f.span, "an inline helper")?;
+    for d in f.params.iter().filter_map(|p| p.default.as_ref()) {
+        crate::v2::temp_args::refuse_staged_in(d, "a parameter default")?;
+    }
     desugar_body(&mut f.body, params)?;
     if !params.is_empty() {
         let strip = Strip {
@@ -508,7 +516,11 @@ fn desugar_guard(
     guard: Option<&mut crate::v2::ast::GuardDecl>,
     params: &CursorParams,
 ) -> Result<()> {
-    match guard.map(|g| &mut g.kind) {
+    let kind = guard.map(|g| &mut g.kind);
+    if let Some(crate::v2::ast::GuardBody::Expr(e)) = &kind {
+        crate::v2::temp_args::refuse_staged_in(e, "an expression guard")?;
+    }
+    match kind {
         Some(crate::v2::ast::GuardBody::Block(b)) => desugar_body_in(b, params, true),
         Some(crate::v2::ast::GuardBody::Expr(e)) if !params.is_empty() => Strip {
             params,

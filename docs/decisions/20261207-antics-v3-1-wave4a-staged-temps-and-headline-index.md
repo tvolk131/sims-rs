@@ -7,8 +7,8 @@
   - **Staged arguments** (§2): `sims-antics/src/v2/temp_args.rs` (new), `v2/cursor.rs` (the
     desugar hook), `v2/lower/{callable,expr}.rs`; `sims-antics-lint/src/temp_args.rs` (new)
     and its wiring (`entry.rs`, `lib.rs`, `linter.rs`).
-  - **Headline index** (§3): `sims-antics/src/v2/lower/builders/effects.rs`;
-    `sims-antics-lift/src/zero_temp/builtin_args.rs`.
+  - **Headline index** (§3): `sims-antics/src/v2/temp_args.rs` (the statement desugar),
+    `v2/lower/builders/effects.rs`; `sims-antics-lift/src/zero_temp/builtin_args.rs`.
   - **Lift** (§4): `sims-antics-lift/src/decompile/{polish,ladder}.rs`.
 - **Tests:**
   - `sims-antics-lift/tests/integration/v3_1_wave4a.rs` (new), and a unit test in
@@ -24,7 +24,7 @@
   - `open-pack/`, `sims-game`, `sims-vm` (read for reference only), `docs/roadmap.md`, the
     root `Cargo.toml`, and CI.
   - Post-call result reads and the stores that do not end right before their call, which
-    are Wave 4B (§6).
+    are Wave 4B (§7).
 
 ## 1. Profile: where `temp[N]` stays raw
 
@@ -80,13 +80,14 @@ if !self.g(sim, temps(me.id)) { .. }
   pass-through too, which is the same bytes.
 - **Desugar** (`temp_args::expand_staged_temps`, the first step of the cursor desugar's
   `desugar_block`, so it runs in every mode). The form leaves the pass-through under a
-  name no source can spell (`temps!`). The lowering takes that name as the pass-through
-  whatever the file binds, so a local, parameter or `const` named `temps` does not change
-  what `temps(..)` means. A plain `temps` keeps its v2.8 rule.
+  name no source can spell (`temps(..)`, so a message that names it names the form). The
+  lowering takes that name as the pass-through whatever the file binds, so a local,
+  parameter or `const` named `temps` does not change what `temps(..)` means. A plain
+  `temps` keeps its v2.8 rule.
 - **Where.** On the root call of the whole expression of:
   - an expression statement;
   - a `let` (not a tuple);
-  - an assignment's value;
+  - an assignment's value (`=` or any compound operator, such as `+=`);
   - an `if`'s whole condition;
   - a `return`'s value;
   - and each of these under `!` or `?`.
@@ -95,8 +96,14 @@ if !self.g(sim, temps(me.id)) { .. }
   - type arguments on `temps`;
   - a value that reads a temp: the words are written in order, so it would read an earlier
     value, not the caller's word;
+  - a value after the first that calls anything but `random(..)`: a tree, inline helper or
+    builtin it calls may read the words already written. In the corpus, 6 of the 1,659
+    forms call something in a later value, and each of those calls is `random(..)`;
   - a `temps(..)` inside a value;
-  - `temps(..)` anywhere else (`while` conditions, operands);
+  - `temps(..)` anywhere else: `while` conditions, operands, closure bodies, an expression
+    guard (a guard written as one `return`), and a parameter default;
+  - an inline helper or an import named `temps`, which a bare call `temps(..)` would
+    otherwise reach;
   - `temps(..)` beside other arguments, once the call's Sim or context arguments are
     stripped;
   - `temps(..)` on an inline helper or builtin. The pass-through name reaches expression
@@ -115,10 +122,11 @@ builtins' `args: [..]` arrays are a builder modifier, not a call argument.
 applies when:
 
 - the stores are in order from `temp[0]` and end right before the call's statement;
-- each store stands alone on its own line, the lines are consecutive, and there is no
-  comment;
+- each store stands alone on one line (`temp[N] =` and its value included), the lines are
+  consecutive with no blank line before the call, and there is no comment;
 - no value reads a temp, names another raw register (`local[`, `param[`, `stack_obj`,
-  `.person[`, `.data[`), or may move the cursor.
+  `.person[`, `.data[`), or may move the cursor;
+- no value after the first calls anything but `random(..)`, which the form refuses.
 
 A run not starting at `temp[0]` folds its in-order suffix, and the lower stores stay.
 
@@ -141,11 +149,19 @@ Headline::new(2, 0).duration(100).options(HeadlineFlags::AlwaysVisible | Headlin
 Headline::new(2, 0).duration(100).options(HeadlineFlags::AlwaysVisible).add_index(self.attr_3).run();
 ```
 
-- **Lowering.** The modifier sets 0x1000 in the options word and stages `n` in `temp[0]`
-  with `stage_builtin_temp_pairs`, as `RunTreeByName::..args([..])` and `Inventory`'s
-  modifiers do.
-- **Refused:** a second `.add_index`, `.add_index` beside an `.options(..)` that already
-  sets the bit, and a call without exactly one argument.
+- **Desugar.** Like `temps(..)`, the form is a statement desugar
+  (`temp_args::expand_staged_temps`). At the statement sites of §2, the statement holding the
+  Headline is `temp[0] = n;` and then the statement with the step left as the bit alone
+  (under a name no source can spell). The lowering sets 0x1000 in the options word. So
+  `.add_index(n)` builds exactly the bytes of the explicit store, whatever `n` is. The
+  review's first version staged `n` within the primitive's own lowering, which evaluated it
+  into a different set of nodes.
+- **Refused:**
+  - a second `.add_index`;
+  - `.add_index` beside an `.options(..)` that already sets the bit;
+  - a call without exactly one argument;
+  - a Headline anywhere other than a statement site;
+  - a `temps(..)` inside `n`.
 - **Lift** (zero-temp pass 1A, `builtin_temp_arg_rewrites`). `temp[0] = n;`, the last
   store right before a Headline whose options set the bit, becomes `.add_index(n)`. The bit
   is taken out of the options, as a literal or as the `HeadlineFlags::AddTemp0` element of
@@ -196,7 +212,29 @@ that took the pass-through.
 - 0 check failures, 0 unformatted files, 0 lint errors, 0 `lint --fix` diffs;
 - the warnings equal v76's (behavioral 7,264 in 793 files; strict 8,395 in 889).
 
-## 6. Consequences and Wave 4B
+## 6. Review
+
+One Sol review round (`gpt-6.2-sol`, high). Each fix below has a regression test in
+`v3_1_wave4a.rs`.
+
+| Finding | Fix |
+|---|---|
+| A later value can call a tree, helper or builtin that reads the words already staged | Refuse any call in a value after the first, except `random(..)`. The lift rule mirrors this |
+| A helper named `temps` is hidden by the form; `temps(..)` in a closure body is not checked | Reserve the name for inline helpers and imports. The stray check now enters closure bodies |
+| `+=` is not a site; an expression guard does not take the form | Assignments with any operator are sites. An expression guard gives a clear error |
+| A parameter default does not take the form; a leaked marker reads `temps!` | A default gives a clear error. The marker is spelled `temps(..)` |
+| The lift rule takes a store split over lines, or a blank line before the call | It requires both on one line, with no blank line |
+| `.add_index(n)` does not build the bytes of the explicit store | `.add_index(n)` is now a statement desugar (§3) |
+
+Two findings are noted and left:
+
+- The Headline lift matches the text of `.options(..)`. A spacing the formatter never writes,
+  such as `.options (4096)` or extra parentheses, would not fold. Lifted text never has
+  these, and the fold is byte-checked.
+- A `#[stack_obj]` argument is stripped by position before the pass-through check. This is
+  a pre-existing limitation of the cursor desugar, and this wave does not change it.
+
+## 7. Consequences and Wave 4B
 
 - The stores before an untyped call, the largest remaining source of `unsafe { temp[N] = ..; }`
   in lifted code, are now written in safe syntax.

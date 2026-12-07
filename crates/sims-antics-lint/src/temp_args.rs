@@ -5,15 +5,19 @@
 //! (`sims_antics::v2::temp_args` rewrites it back before lowering), so each rewrite builds the
 //! same nodes; the proposal is kept where the object builds the same bytes.
 //!
-//! A run whose statements do not each stand alone on consecutive lines, a value that spans
-//! lines, holds a comment, reads a temp or names another raw register (it stays quarantined),
-//! or may move the cursor, and a call whose site the form does not take are left alone.
+//! A run whose statements do not each stand alone on consecutive lines right before the call,
+//! a value that spans lines, holds a comment, reads a temp or names another raw register (it
+//! stays quarantined), or may move the cursor, a value after the first that calls anything but
+//! `random(..)` (the form refuses it), and a call whose site the form does not take are left
+//! alone.
 
 use super::cursor_walk::member_bodies;
 use super::*;
 use sims_antics::v2::cursor;
 use sims_antics::v2::lexer::TokenKind as K;
-use sims_antics::v2::temp_args::{MAX_STAGED, TEMPS, is_staged_temps, reads_temp, staged_call};
+use sims_antics::v2::temp_args::{
+    MAX_STAGED, TEMPS, call_other_than_draw, is_staged_temps, reads_temp, staged_call,
+};
 
 /// The words a value naming one of them would keep quarantined.
 const RAW_WORDS: [&str; 7] = [
@@ -116,6 +120,7 @@ impl FileLinter<'_> {
             if usize::try_from(t).ok()? != k
                 || reads_temp(value)
                 || walk_finds(value, is_staged_temps)
+                || (k > 0 && call_other_than_draw(value).is_some())
                 || moving.is_none_or(|m| cursor::moves_cursor_expr(value, m))
             {
                 return None;
@@ -133,7 +138,8 @@ impl FileLinter<'_> {
         }
         let stmt_at = self.offset(fields::stmt_span(&list[i]))?;
         let run_end = lines.last()?.1;
-        if stmt_at < run_end || !self.source[run_end..stmt_at].trim().is_empty() {
+        let gap = self.source.get(run_end..stmt_at)?;
+        if gap.contains('\n') || !gap.trim().is_empty() {
             return None;
         }
         let staged = format!("{TEMPS}({})", values.join(", "));
@@ -195,6 +201,9 @@ impl FileLinter<'_> {
             return None;
         }
         let from = self.offset(t[z + 5].span)?;
+        if self.source.get(z_off..from)?.contains('\n') {
+            return None;
+        }
         let semi_off = self.offset(t[semi].span)?;
         let v = self.source.get(from..semi_off)?.trim();
         if v.is_empty() || v.contains('\n') || v.contains("//") || v.contains("/*") {

@@ -200,7 +200,7 @@ impl<'a> TreeLowerer<'a> {
         let mut backdrop_arg: Option<&CallArg> = None;
         let mut on_stack_obj = false;
         let mut local_arg: Option<&CallArg> = None;
-        let mut add_index_arg: Option<&CallArg> = None;
+        let mut add_index_at: Option<Span> = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
             reject_type_args(targs, mspan, &format!("Headline::{m}()"))?;
             match m {
@@ -241,11 +241,16 @@ impl<'a> TreeLowerer<'a> {
                     };
                     set_once(&mut local_arg, a, mspan, "Headline", "local")?;
                 }
-                "add_index" => {
-                    let [a] = expect_arity(args, 1, mspan, "Headline::add_index(n)")? else {
-                        unreachable!()
-                    };
-                    set_once(&mut add_index_arg, a, mspan, "Headline", "add_index")?;
+                // `.add_index(n)` at a statement the desugar stages it at (`temp[0] = n;`
+                // before the statement) is left as the bit alone.
+                crate::v2::temp_args::ADD_INDEX_STAGED => {
+                    set_once(&mut add_index_at, mspan, mspan, "Headline", "add_index")?;
+                }
+                crate::v2::temp_args::ADD_INDEX => {
+                    return Err(Error::at(
+                        mspan,
+                        "'Headline::add_index(n)' stages 'n' in 'temp[0]' before its statement: write the Headline, with one argument to '.add_index(n)', as an expression statement, a 'let', an assignment's value, an 'if's whole condition or a 'return's value",
+                    ));
                 }
                 other => {
                     return Err(Error::at(
@@ -286,11 +291,12 @@ impl<'a> TreeLowerer<'a> {
         }
         // `.add_index(n)` adds `n` to the icon index at run time: the options word's
         // `HeadlineFlags::AddTemp0` bit (`sims-vm` `primitives/headline.rs`: 0x1000) adds
-        // `temp[0]`, which the primitive reads as it runs, so `n` is staged there first.
-        if let Some(a) = add_index_arg {
+        // `temp[0]`, which the primitive reads as it runs, so the desugar stages `n` there
+        // before the statement (`sims_antics::v2::temp_args`).
+        if let Some(at) = add_index_at {
             if options & HEADLINE_ADD_TEMP0 != 0 {
                 return Err(Error::at(
-                    a.span,
+                    at,
                     "Headline: the index is added twice (by '.options()' bit 'HeadlineFlags::AddTemp0' and '.add_index()')",
                 ));
             }
@@ -306,9 +312,6 @@ impl<'a> TreeLowerer<'a> {
         if let Some(a) = local_arg {
             let loc = self.builtin_local_arg(&a.value, "Headline::local()")?;
             parts.push(format!("local: {loc}"));
-        }
-        if let Some(a) = add_index_arg {
-            self.stage_builtin_temp_pairs("Headline::add_index", &[(0, &a.value, a.span)])?;
         }
         Ok(format!("set_headline({})", parts.join(", ")))
     }
