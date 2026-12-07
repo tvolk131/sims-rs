@@ -135,26 +135,86 @@ pub(super) fn update_save_inputs_in_txn(
     Ok(())
 }
 
-/// `id`'s character files as of `txn`, by file name.
+/// `id`'s character files as of `txn`, by file name. Their blobs inflate
+/// and verify on every core.
 pub(super) fn character_files_in(
     txn: &redb::ReadTransaction,
     id: &str,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    let table = match txn.open_table(NEIGHBORHOOD_CHARACTERS) {
+    let refs = match txn.open_table(NEIGHBORHOOD_CHARACTER_REFS) {
         Ok(table) => table,
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(BTreeMap::new()),
         Err(error) => return Err(store(error)),
     };
-    let mut files = BTreeMap::new();
-    for entry in table.range((id, "")..).map_err(store)? {
+    let mut names = Vec::new();
+    for entry in refs.range((id, "")..).map_err(store)? {
         let (key, value) = entry.map_err(store)?;
         let (nh_key, name) = key.value();
         if nh_key != id {
             break;
         }
-        files.insert(name.to_owned(), value.value().to_vec());
+        names.push((name.to_owned(), value.value()));
     }
-    Ok(files)
+    if names.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
+    let mut framed: BTreeMap<BlobHash, Vec<u8>> = BTreeMap::new();
+    for (_, hash) in &names {
+        if !framed.contains_key(hash) {
+            let value = blobs.get(hash).map_err(store)?.ok_or_else(|| {
+                Error::Snapshot(format!("{id}: a character file's blob is missing"))
+            })?;
+            blobs::check_blob_header(hash, value.value())?;
+            framed.insert(*hash, value.value().to_vec());
+        }
+    }
+    let framed: Vec<(BlobHash, Vec<u8>)> = framed.into_iter().collect();
+    let inflated: BTreeMap<BlobHash, Vec<u8>> =
+        parallel_map(&framed, |(hash, framed)| blobs::decode_blob(hash, framed))
+            .into_iter()
+            .zip(&framed)
+            .map(|(bytes, (hash, _))| bytes.map(|bytes| (*hash, bytes)))
+            .collect::<Result<_>>()?;
+    Ok(names
+        .into_iter()
+        .map(|(name, hash)| (name, inflated[&hash].clone()))
+        .collect())
+}
+
+/// The base house file of `(id, house)` as of `txn`, if any.
+pub(super) fn base_house_in(
+    txn: &redb::ReadTransaction,
+    id: &str,
+    house: u32,
+) -> Result<Option<Vec<u8>>> {
+    let refs = match txn.open_table(NEIGHBORHOOD_HOUSE_REFS) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(store(error)),
+    };
+    let Some(hash) = refs.get((id, house)).map_err(store)?.map(|v| v.value()) else {
+        return Ok(None);
+    };
+    let blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
+    load_blob(&blobs, &hash).map(Some)
+}
+
+/// The saved lot of `(id, house)` as of `txn`, if any.
+pub(super) fn saved_lot_in(
+    txn: &redb::ReadTransaction,
+    id: &str,
+    house: u32,
+) -> Result<Option<Vec<u8>>> {
+    match txn.open_table(NEIGHBORHOOD_LOTS) {
+        Ok(table) => table
+            .get((id, house))
+            .map_err(store)?
+            .map(|value| decode_lot(id, house, value.value()))
+            .transpose(),
+        Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+        Err(error) => Err(store(error)),
+    }
 }
 
 /// `id`'s save inputs as of `txn`; none if there are none.

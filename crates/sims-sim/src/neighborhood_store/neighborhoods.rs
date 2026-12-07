@@ -34,23 +34,8 @@ impl NeighborhoodStore {
 
         let character_files = character_files_in(&txn, id)?;
 
-        let saved_lot = match txn.open_table(NEIGHBORHOOD_LOTS) {
-            Ok(table) => table
-                .get((id, house))
-                .map_err(store)?
-                .map(|value| value.value().to_vec()),
-            Err(redb::TableError::TableDoesNotExist(_)) => None,
-            Err(error) => return Err(store(error)),
-        };
-
-        let base_house = match txn.open_table(NEIGHBORHOOD_HOUSES) {
-            Ok(table) => table
-                .get((id, house))
-                .map_err(store)?
-                .map(|value| value.value().to_vec()),
-            Err(redb::TableError::TableDoesNotExist(_)) => None,
-            Err(error) => return Err(store(error)),
-        };
+        let saved_lot = saved_lot_in(&txn, id, house)?;
+        let base_house = base_house_in(&txn, id, house)?;
 
         Ok(Some(LotSnapshot {
             neighborhood,
@@ -173,18 +158,29 @@ impl NeighborhoodStore {
     /// neighborhood revision if it already exists so open lot sessions cannot
     /// overwrite the updated neighborhood state.
     pub fn save_character_file(&self, id: &str, filename: &str, bytes: &[u8]) -> Result<()> {
+        let blob = PreparedBlob::new(bytes)?;
         let txn = self.db.begin_write().map_err(store)?;
+        let mut released = BTreeSet::new();
         {
-            let mut table = txn.open_table(NEIGHBORHOOD_CHARACTERS).map_err(store)?;
-            table.insert((id, filename), bytes).map_err(store)?;
+            let mut char_refs = txn.open_table(NEIGHBORHOOD_CHARACTER_REFS).map_err(store)?;
+            let mut blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
+            set_character_in_txn(
+                &mut char_refs,
+                &mut blobs,
+                id,
+                filename,
+                &blob,
+                &mut released,
+            )?;
         }
+        release_blobs_in_txn(&txn, released)?;
         bump_neighborhood_revision(&txn, self.store_id, id)?;
         txn.commit().map_err(store)
     }
 
     /// Atomically verifies `(expected_instance_id, expected_revision)` against
     /// `NEIGHBORHOODS[id]` inside a single REDB write transaction, inserts
-    /// every `(filename, bytes)` pair into `NEIGHBORHOOD_CHARACTERS`, advances
+    /// every `(filename, bytes)` pair as a character file, advances
     /// `(instance_id, revision)` strictly past the committed version (rotating
     /// `instance_id` on `u64::MAX` rollover), and writes `state` into
     /// `NEIGHBORHOODS`.
@@ -267,6 +263,9 @@ impl NeighborhoodStore {
             }
             files.push((filename, bytes));
         }
+        let names: Vec<&str> = files.iter().map(|&(name, _)| name).collect();
+        let contents: Vec<&[u8]> = files.iter().map(|&(_, bytes)| bytes).collect();
+        let prepared = PreparedBlob::all(&contents)?;
 
         let txn = self.db.begin_write().map_err(store)?;
         let committed_version;
@@ -297,11 +296,24 @@ impl NeighborhoodStore {
             }
             purge_removed_family_albums_in_txn(&txn, id, &current, &committed)?;
             let encoded = committed.encode();
-            if !files.is_empty() {
-                let mut char_table = txn.open_table(NEIGHBORHOOD_CHARACTERS).map_err(store)?;
-                for (filename, bytes) in files {
-                    char_table.insert((id, filename), bytes).map_err(store)?;
+            if !prepared.is_empty() {
+                let mut released = BTreeSet::new();
+                {
+                    let mut char_refs =
+                        txn.open_table(NEIGHBORHOOD_CHARACTER_REFS).map_err(store)?;
+                    let mut blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
+                    for (filename, blob) in names.iter().zip(&prepared) {
+                        set_character_in_txn(
+                            &mut char_refs,
+                            &mut blobs,
+                            id,
+                            filename,
+                            blob,
+                            &mut released,
+                        )?;
+                    }
                 }
+                release_blobs_in_txn(&txn, released)?;
             }
             nh_table.insert(id, encoded.as_slice()).map_err(store)?;
         }

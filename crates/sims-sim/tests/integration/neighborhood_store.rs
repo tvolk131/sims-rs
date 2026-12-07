@@ -7,13 +7,14 @@ use sims_sim::characters::Character;
 use sims_sim::neighbors::{Inventory, Item, Neighbor, PERSON_WORDS, Row};
 use sims_sim::{
     DEFAULT_ARCH_VALUE_MULTIPLIER, FAMILY_FLAG_BIT_3, FAMILY_FLAG_HAS_CATEGORY_1,
-    FAMILY_FLAG_HAS_CATEGORY_9, FAMILY_FLAG_NEW_MOVE_IN, MagicHistory, NEIGHBORHOOD_FORMAT,
-    NeighborhoodStore, StoredNeighborhood, TypeAttributes, World, family_net_worth,
-    lot_total_value,
+    FAMILY_FLAG_HAS_CATEGORY_9, FAMILY_FLAG_NEW_MOVE_IN, MAX_STORED_FILE_BYTES, MagicHistory,
+    NEIGHBORHOOD_FORMAT, NeighborhoodStore, StoredNeighborhood, TypeAttributes, World,
+    family_net_worth, lot_total_value,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+mod blobs;
 mod formats;
 mod revisions;
 mod thumbnails;

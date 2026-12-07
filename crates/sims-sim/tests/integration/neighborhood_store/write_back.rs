@@ -386,12 +386,12 @@ fn write_back_world_upgrades_v7_family_and_merges_magic_controller_attributes() 
 fn list_houses_propagates_non_missing_table_redb_errors() {
     let db = TempDb::new("bad-houses-schema");
     {
-        // Create `neighborhood_houses` with an incompatible key type (&str instead of (&str, u32)).
+        // Create `neighborhood_house_refs` with an incompatible key type (&str instead of (&str, u32)).
         let raw = redb::Database::create(&db.0).unwrap();
         let write = raw.begin_write().unwrap();
         {
             const WRONG: redb::TableDefinition<&str, &[u8]> =
-                redb::TableDefinition::new("neighborhood_houses");
+                redb::TableDefinition::new("neighborhood_house_refs");
             let mut table = write.open_table(WRONG).unwrap();
             table.insert("wrong", b"schema".as_slice()).unwrap();
         }
