@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod rig;
+mod social;
 
 /// Temporary staging directory holding a compiled standalone `open-pack/`
 /// install tree for the lifetime of a standalone [`crate::Game`], cleaned up
@@ -610,6 +611,8 @@ fn read_listed_file(path: &Path, listed: &std::fs::Metadata) -> Option<Vec<u8>> 
 const BODY_STRINGS_TABLE: u16 = 200;
 /// The definition's body-strings word (OBJD word 19), as a byte offset.
 const OBJD_BODY_STRINGS: usize = 19 * 2;
+/// The definition's interaction-table word (OBJD word 7), as a byte offset.
+const OBJD_TREE_TABLE: usize = 7 * 2;
 /// The starter Sim's `Init` and `Main` trees.
 const SIM_INIT_TREE: u16 = 4096;
 const SIM_MAIN_TREE: u16 = 4097;
@@ -619,6 +622,10 @@ const SIM_MAIN_TREE: u16 = 4097;
 /// ([`rig::RIG_SKELETON`]), and its `Init` tree sets the data words a route
 /// and a placement test read (levels: floor; flags: may route; placement:
 /// floor and terrain).
+///
+/// Its definition also names the Sim's own interaction table
+/// ([`social::sim_table_chunks`]): the socials other Sims choose on it, and
+/// the menu-33 entry a player's cancel queues to stop a walk at once.
 fn walking_character_iff(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let iff = sims_formats::iff::Iff::parse(bytes.to_vec())
         .map_err(|e| format!("reading a starter Sim: {e}"))?;
@@ -660,6 +667,9 @@ tree 4097 "Main" (args: 1) {
             data.get_mut(OBJD_BODY_STRINGS..OBJD_BODY_STRINGS + 2)
                 .ok_or("a starter Sim's definition is too short")?
                 .copy_from_slice(&BODY_STRINGS_TABLE.to_le_bytes());
+            data.get_mut(OBJD_TREE_TABLE..OBJD_TREE_TABLE + 2)
+                .ok_or("a starter Sim's definition is too short")?
+                .copy_from_slice(&social::SIM_TABLE.to_le_bytes());
         }
         if &chunk.tag == b"BHAV" && chunk.id == SIM_INIT_TREE {
             data = encode_bhav(init).map_err(|e| e.to_string())?;
@@ -689,6 +699,7 @@ tree 4097 "Main" (args: 1) {
         label: body.label.clone(),
         data: encode_string_table(&body).map_err(|e| e.to_string())?,
     });
+    chunks.extend(social::sim_table_chunks()?);
     encode_iff_with_rsmp(&chunks).map_err(|e| e.to_string())
 }
 

@@ -26,6 +26,7 @@ mod neighborhood_sounds;
 mod non_modal_dialogs;
 mod open_pack_autonomy;
 mod open_pack_routing;
+mod open_pack_socials;
 mod options_and_dialogs;
 mod perf_part4;
 mod phone_go_downtown;

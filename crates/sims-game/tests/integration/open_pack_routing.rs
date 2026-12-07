@@ -340,8 +340,10 @@ fn a_starving_sim_still_walks_to_food() {
     }
 }
 
-/// A call the player cancels while the Sim walks to the phone is not made:
-/// the Sim gets there, finds its action called off, and asks nothing.
+/// A call the player cancels while the Sim walks to the phone is not made,
+/// and the walk stops at once: the cancel queues the Sim's own menu-33
+/// entry, which outranks the cancelled action and so cuts its route short
+/// where the Sim stands. The Sim never reaches the phone, and asks nothing.
 #[test]
 fn a_phone_call_cancelled_on_the_way_is_not_made() {
     let mut game = open_pack_game();
@@ -366,7 +368,22 @@ fn a_phone_call_cancelled_on_the_way_is_not_made() {
         "the Sim is still on its way"
     );
     let uid = active(&game).uid;
+    let cancelled_at = position(&game, sim);
     assert!(game.lot_mut().cancel(sim, uid).expect("the cancel").counts);
+    let stopped = run_until(&mut game, 60, |g| active(g).uid != uid);
+    assert!(
+        stopped < 30,
+        "the cancelled walk ends at once, not after {stopped} ticks"
+    );
+    let stood = position(&game, sim);
+    assert!(
+        tiles_apart(stood, at) >= 1.6,
+        "the Sim stopped on its way, at {stood:?}, not at the phone at {at:?}"
+    );
+    assert!(
+        tiles_apart(stood, cancelled_at) < 1.5,
+        "the Sim went on from {cancelled_at:?} to {stood:?} after the cancel"
+    );
     for tick in 0..600 {
         let ran = game.run(1);
         assert!(
@@ -376,6 +393,84 @@ fn a_phone_call_cancelled_on_the_way_is_not_made() {
         assert_eq!(ran, 1, "tick {tick}: the lot stopped: {:?}", game.stopped());
     }
     assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+/// A starving Sim's walk to food holds off idle interrupts (person data
+/// word 71), the cancel's stop entry included, so a cancel does not stop
+/// that walk; but the snack still sees the cancel on arrival and is not
+/// had; the stop entry is dropped without running at the Sim's next
+/// interruptible moment, and the Sim still gets fed.
+#[test]
+fn a_starving_sims_cancelled_snack_walk_ends_without_the_snack() {
+    /// Person data word 71: idle interrupts held off.
+    const NO_IDLE_INTERRUPT: usize = 71;
+    /// The starter Sim's stop entry's tree (the cancel queues it).
+    const STOP_TREE: u16 = 4098;
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let fridge = object_id(&game, FRIDGE);
+    let at = position(&game, fridge);
+    patch_world(&mut game, |world| {
+        world
+            .objects
+            .get_mut(&sim)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .motives[HUNGER] = -100.0;
+    });
+    let person = |g: &Game| {
+        g.lot().world().objects[&sim]
+            .person
+            .as_ref()
+            .unwrap()
+            .clone()
+    };
+    assert!(order(&mut game, fridge, "Have Snack"));
+    run_until(&mut game, 100, |g| person(g).active.target == fridge as i16);
+    run_until(&mut game, 5, |_| false);
+    let uid = person(&game).active.uid;
+    assert_eq!(person(&game).active.target, fridge as i16);
+    assert!(
+        tiles_apart(position(&game, sim), at) >= 1.6,
+        "the Sim is still on its way"
+    );
+    assert_ne!(
+        person(&game).data[NO_IDLE_INTERRUPT],
+        0,
+        "the starving Sim's walk holds off interrupts"
+    );
+    assert!(game.lot_mut().cancel(sim, uid).expect("the cancel").counts);
+    assert!(
+        person(&game).queue.iter().any(|a| a.action == STOP_TREE),
+        "the cancel queued the stop entry"
+    );
+    let ran = run_until(&mut game, 600, |g| person(g).active.uid != uid);
+    assert_ne!(person(&game).active.uid, uid, "the snack ends");
+    assert!(
+        motive(&game, sim, HUNGER) < -95.0,
+        "the cancelled snack was had anyway within {ran} ticks: {}",
+        motive(&game, sim, HUNGER)
+    );
+    // The starving Sim's next walk holds interrupts off again, so the
+    // stop entry waits for the Sim's next interruptible moment; it is
+    // dropped there without running, and the Sim goes on to eat.
+    let drained = run_until(&mut game, 2_000, |g| {
+        person(g).queue.iter().all(|a| a.action != STOP_TREE)
+    });
+    assert!(
+        person(&game).queue.iter().all(|a| a.action != STOP_TREE),
+        "the stop entry is still queued after {drained} ticks"
+    );
+    let fed = run_until(&mut game, 3_000, |g| {
+        assert_ne!(person(g).active.action, STOP_TREE, "the stop entry runs");
+        motive(g, sim, HUNGER) > -90.0
+    });
+    assert!(
+        motive(&game, sim, HUNGER) > -90.0,
+        "the Sim is still starving {fed} ticks after the stop entry drained"
+    );
 }
 
 /// With the counter top taken by a plate nobody cleared, the next meal goes
