@@ -74,45 +74,26 @@ pub(crate) fn pin_in_place_nodes(nodes: &[Stmt], ranges: DrawRanges) -> Option<V
 /// operand, a numeric local argument or another pinned local names is shared. Locals a `raw`
 /// block declares under its own name keep `.air`'s placement (after every explicit slot), as do
 /// all unpinned locals of a tree with raw `op` bytes, whose operands no scan can read. A body
-/// `.air` cannot parse is left alone: compiling it reports the error.
-pub(crate) fn assign_frame_slots(
-    body: &str,
-    pinned: &BTreeMap<String, usize>,
-    raw_declared: &BTreeSet<String>,
-    packed: bool,
-) -> String {
-    let Some((_, slots)) = plan_frame_slots(Body::Text(body), pinned, raw_declared, packed) else {
-        return body.to_owned();
-    };
-    place_locals(body, &slots).unwrap_or_else(|| body.to_owned())
-}
-
-/// [`assign_frame_slots`] on MIR nodes: `None` where it leaves the body as it is.
+/// `.air` cannot parse is left alone (`None`, as where nothing moves): compiling it reports the
+/// error.
 pub(crate) fn assign_frame_slots_nodes(
     nodes: &[Stmt],
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
     packed: bool,
 ) -> Option<Vec<Stmt>> {
-    let (_, slots) = plan_frame_slots(Body::Nodes(nodes), pinned, raw_declared, packed)?;
+    let (_, slots) = plan_frame_slots(nodes, pinned, raw_declared, packed)?;
     place_locals_nodes(nodes, &slots)
 }
 
 /// The `.air` compiler's local-slot scan of a tree body, or `None` if `.air` cannot parse it.
-/// MIR nodes are read from their instructions' typed forms ([`body_ast`]), and from their text
-/// only where those do not give the parse.
-fn body_local_usage(body: Body<'_>) -> Option<crate::lower::AirLocalUsage> {
-    let text = match body {
-        Body::Nodes(nodes) => match body_ast(nodes, 2) {
-            Some((stmts, _)) => return Some(crate::lower::air_local_usage(&stmts)),
-            None => {
-                let mut text = String::new();
-                print_nodes(nodes, 1, &mut text);
-                std::borrow::Cow::Owned(text)
-            }
-        },
-        Body::Text(text) => std::borrow::Cow::Borrowed(text),
-    };
+/// MIR nodes are read from their typed forms ([`body_ast`]), and from their text only where
+/// those do not give the parse.
+fn body_local_usage(nodes: &[Stmt]) -> Option<crate::lower::AirLocalUsage> {
+    if let Some((stmts, _)) = body_ast(nodes, 2) {
+        return Some(crate::lower::air_local_usage(&stmts));
+    }
+    let text = print_body(nodes);
     let wrapped = format!("tree 4096 \"__slots\" {{\n{text}\n}}\n");
     crate::parser::parse_module(&wrapped)
         .ok()
@@ -122,11 +103,11 @@ fn body_local_usage(body: Body<'_>) -> Option<crate::lower::AirLocalUsage> {
         })
 }
 
-/// The words [`assign_frame_slots`] gives the locals it places, with the body's local usage.
+/// The words [`assign_frame_slots_nodes`] gives the locals it places, with the body's local usage.
 /// A `packed` tree places only its `#[slot(N)]` locals: the rest stay named `let`s, which the
 /// `.air` live-range allocator packs around the pinned words.
 fn plan_frame_slots(
-    body: Body<'_>,
+    body: &[Stmt],
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
     packed: bool,
@@ -165,7 +146,7 @@ fn plan_frame_slots(
 /// `param[0]` there around an `idle`: when the tree uses both (the same scan `.air`'s allocation
 /// makes). `None` if `.air` cannot parse the body.
 pub(crate) fn frame_occupancy(
-    body: Body<'_>,
+    body: &[Stmt],
     pinned: &BTreeMap<String, usize>,
     raw_declared: &BTreeSet<String>,
     has_slots: bool,
@@ -174,13 +155,7 @@ pub(crate) fn frame_occupancy(
 ) -> Option<BTreeMap<usize, String>> {
     let (usage, slots) = if has_slots {
         let (_, slots) = plan_frame_slots(body, pinned, raw_declared, packed)?;
-        let usage = match body {
-            Body::Nodes(nodes) => {
-                body_local_usage(Body::Nodes(&place_locals_nodes(nodes, &slots)?))
-            }
-            Body::Text(text) => body_local_usage(Body::Text(&place_locals(text, &slots)?)),
-        };
-        (usage?, slots)
+        (body_local_usage(&place_locals_nodes(body, &slots)?)?, slots)
     } else {
         (body_local_usage(body)?, BTreeMap::new())
     };
@@ -211,19 +186,13 @@ pub(crate) fn frame_occupancy(
 /// its `param[0]` save around an `idle` (not a name any local can have).
 pub(crate) const IDLE_SCRATCH: &str = "<idle scratch>";
 
-/// `body` with each local of `slots` written as `local[K]`, found by the `.air` lexer: `let x;`
+/// `nodes` with each local of `slots` written as `local[K]`, found by the `.air` lexer: `let x;`
 /// (or `local x;`) goes, `let x = v;` becomes `local[K] := v;`, and every other operand `x`
 /// becomes `local[K]`. A name after `.` (a field), before `:` (a label or an argument key), a
 /// called name (`call x(`, `x(`, `subroutine(x)`), a name after `const`, or among a node's
-/// branch targets (`-> .. ;`) is not an operand and stays. `None` if the body does not lex.
-pub(crate) fn place_locals(body: &str, slots: &BTreeMap<String, usize>) -> Option<String> {
-    let tokens = crate::lexer::tokenize_shared(body).ok()?;
-    Some(place_locals_in(body, &tokens, slots))
-}
-
-/// [`place_locals`] on MIR nodes, each instruction and condition placed on its own tokens (no
-/// pattern it matches spans two lines): an instruction left blank (a declaration) goes. `None`
-/// if a line does not lex.
+/// branch targets (`-> .. ;`) is not an operand and stays. Each instruction and condition is placed on its own tokens (no pattern
+/// it matches spans two lines), and each raw region on its own: an instruction left blank (a
+/// declaration) goes, as does a region line. `None` if a line does not lex.
 pub(crate) fn place_locals_nodes(
     nodes: &[Stmt],
     slots: &BTreeMap<String, usize>,
@@ -289,12 +258,24 @@ pub(crate) fn place_locals_nodes(
                 label: label.clone(),
                 body: place_locals_nodes(body, slots)?,
             },
+            Stmt::Raw(region) => {
+                let tokens = region.tokens()?;
+                if !tokens.iter().any(|t| matches!(&t.kind, crate::lexer::TokenKind::Ident(n) if slots.contains_key(n))) {
+                    n.clone()
+                } else {
+                    let placed = place_locals_in(region.text(), tokens, slots);
+                    if placed.trim().is_empty() {
+                        continue;
+                    }
+                    Stmt::Raw(RawRegion::new(placed.lines().map(str::trim)))
+                }
+            }
         });
     }
     Some(out)
 }
 
-/// [`place_locals`] on `body` lexed as `tokens`.
+/// [`place_locals_nodes`] on one line or region `body`, lexed as `tokens`.
 fn place_locals_in(
     body: &str,
     tokens: &[crate::lexer::Token],
@@ -424,6 +405,8 @@ pub(crate) fn check_pins(nodes: &[Stmt], copied: &mut BTreeSet<String>, ok: &mut
                 check_pins(body, copied, ok);
             }
             Stmt::Block { body, .. } => check_pins(body, copied, ok),
+            // A region may name `local[0]` in any way.
+            Stmt::Raw(_) => *ok = false,
         }
     }
 }
@@ -561,6 +544,8 @@ pub(crate) fn flow_defined(
                 // Falling off the end (vacuously `true` when nothing does) or a `break`.
                 *defined = meet(Some(*defined), exits).unwrap_or(true);
             }
+            // A region's reads and jumps are not modelled.
+            Stmt::Raw(_) => return false,
         }
     }
     true
@@ -747,7 +732,7 @@ pub(crate) const MAX_FRAME_LOCALS: usize = 255;
 /// declaration grouping ([`FrameFacts::fixed_frame`]); the `.air` compiler still rejects a tree
 /// whose locals outgrow its frame, so a slot it misses (a raw primitive's numeric local operand)
 /// is caught there.
-pub(crate) fn count_frame_locals(body: Body<'_>) -> usize {
+pub(crate) fn count_frame_locals(body: &[Stmt]) -> usize {
     use crate::lexer::TokenKind as T;
     // `.air` rejects a body that does not lex anyway.
     with_body_tokens(body, |lines| {
@@ -796,7 +781,7 @@ pub(crate) fn count_frame_locals(body: Body<'_>) -> usize {
 /// explicit local and the floor, and the `idle` scratch word after them when the tree uses
 /// both `idle` and `param[0]`. `None` when `.air` cannot parse the body, or raw `op` bytes may
 /// name locals no scan reads.
-pub(crate) fn frame_words(body: Body<'_>, min_locals: usize) -> Option<usize> {
+pub(crate) fn frame_words(body: &[Stmt], min_locals: usize) -> Option<usize> {
     let usage = body_local_usage(body)?;
     if usage.has_raw_ops {
         return None;
@@ -815,7 +800,7 @@ pub(crate) fn frame_words(body: Body<'_>, min_locals: usize) -> Option<usize> {
 /// tree declares at its top) or a `const NAME = N;` in the body. It is the number it names when
 /// every declaration of the name gives the same number and no `let` / `local` reuses the name;
 /// otherwise it may be anything.
-pub(crate) fn may_read_global_34(body: Body<'_>, consts: &BTreeMap<String, String>) -> bool {
+pub(crate) fn may_read_global_34(body: &[Stmt], consts: &BTreeMap<String, String>) -> bool {
     use crate::lexer::TokenKind as T;
     with_body_tokens(body, |lines| {
         let known = const_numbers(lines, consts);
@@ -952,7 +937,7 @@ pub(crate) fn drop_pins(nodes: &mut Vec<Stmt>) {
     });
     for n in nodes.iter_mut() {
         match n {
-            Stmt::Inst(_) => {}
+            Stmt::Inst(_) | Stmt::Raw(_) => {}
             Stmt::If { arms, else_body } => {
                 for (_, body) in arms.iter_mut() {
                     drop_pins(body);
@@ -1039,6 +1024,13 @@ pub(crate) fn rewrite(nodes: &mut Vec<Stmt>, rename: &BTreeMap<String, String>) 
             Stmt::Block { label, mut body } => {
                 rewrite(&mut body, rename);
                 out.push(Stmt::Block { label, body });
+            }
+            Stmt::Raw(region) => {
+                let renamed: Vec<String> =
+                    region.lines().map(|l| rename_idents(l, rename)).collect();
+                out.push(Stmt::Raw(RawRegion::new(
+                    renamed.iter().map(String::as_str),
+                )));
             }
         }
     }

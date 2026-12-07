@@ -6,7 +6,7 @@ use super::*;
 impl<'a> TreeLowerer<'a> {
     /// Emits one typed `stack_obj` operation.
     pub(super) fn stack_op(&mut self, op: mir::StackObjOp<'_>) {
-        self.line(op.text());
+        self.inst(op.text());
     }
 
     /// `let NAME = VALUE;`, typed as a [`mir::StackObjOp::Save`] when `VALUE` is the stack
@@ -15,7 +15,7 @@ impl<'a> TreeLowerer<'a> {
         if value == "stack_obj" {
             self.stack_op(mir::StackObjOp::Save(name));
         } else {
-            self.line(format!("let {name} = {value};"));
+            self.inst(format!("let {name} = {value};"));
         }
     }
 
@@ -24,7 +24,7 @@ impl<'a> TreeLowerer<'a> {
         if lhs == "stack_obj" && op == ":=" {
             self.stack_op(mir::StackObjOp::Set(rhs));
         } else {
-            self.line(format!("{lhs} {op} {rhs};"));
+            self.inst(format!("{lhs} {op} {rhs};"));
         }
     }
 
@@ -145,7 +145,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             None
         };
-        self.line(format!("{prim};"));
+        self.inst(format!("{prim};"));
         if let Some(saved) = saved {
             self.emit_restore_stack_obj(Some(&saved));
         }

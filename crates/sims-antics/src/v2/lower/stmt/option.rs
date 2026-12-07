@@ -27,14 +27,12 @@ impl<'a> TreeLowerer<'a> {
             // If we're still inside an outer loop inside the inline fn (Wait: the inline fn's
             // own wrapper loop is at `fn_scope_depth`!), breaking out of an inner loop needs to
             // propagate upward until we exit the wrapper loop.
-            self.line(format!("if {ret_flag} != 0 {{"));
-            self.em.indent();
+            self.open_if(format!("{ret_flag} != 0"));
             if let Some(saved) = restore_stack {
                 self.emit_loop_stack_restore(saved);
             }
-            self.line("break;".to_owned());
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.inst("break;");
+            self.close();
         }
         Ok(())
     }
@@ -186,16 +184,14 @@ impl<'a> TreeLowerer<'a> {
         saved: Option<&str>,
         else_body: &[V2Stmt],
     ) -> Result<()> {
-        self.line(format!("if !{call} {{"));
-        self.em.indent();
+        self.open_if(format!("!{call}"));
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
         self.push_scope(ScopeFrame::block());
         let r = self.lower_stmts(else_body);
         let p = self.pop_scope_and_run_cleanups();
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.close();
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
@@ -242,18 +238,15 @@ impl<'a> TreeLowerer<'a> {
         let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
         if let Some(s) = &saved {
             let ok = self.fresh("opt_ok");
-            self.line(format!("let {ok} = 0;"));
-            self.line(format!("if {call} {{"));
-            self.em.indent();
+            self.inst(format!("let {ok} = 0;"));
+            self.open_if(&call);
             self.emit_store(&ok, ":=", "1");
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
             self.stack_op(mir::StackObjOp::Set(s));
-            self.line(format!("if {ok} != 0 {{"));
+            self.open_if(format!("{ok} != 0"));
         } else {
-            self.line(format!("if {call} {{"));
+            self.open_if(&call);
         }
-        self.em.indent();
         self.push_scope(ScopeFrame::block());
         for (name, ty, temp) in bindings {
             self.bind_option_temp(name, ty, temp);
@@ -264,24 +257,21 @@ impl<'a> TreeLowerer<'a> {
         let p1 = self.pop_scope_and_run_cleanups();
         let after_then_stack_self = self.stack_obj_may_be_self;
         let after_then_cursor_moved = self.cursor_moved_here;
-        self.em.dedent();
         if else_body.is_empty() {
             self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
             self.cursor_moved_here = before_cursor_moved || after_then_cursor_moved;
-            self.line("}".to_owned());
+            self.close();
             return r1.and(p1);
         }
         self.stack_obj_may_be_self = before_stack_self;
         self.cursor_moved_here = before_cursor_moved;
-        self.line("} else {".to_owned());
-        self.em.indent();
+        self.open_else();
         self.push_scope(ScopeFrame::block());
         let r2 = self.lower_stmts(else_body);
         let p2 = self.pop_scope_and_run_cleanups();
         let after_else_stack_self = self.stack_obj_may_be_self;
         let after_else_cursor_moved = self.cursor_moved_here;
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.close();
         self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
         self.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
         r1.and(p1).and(r2).and(p2)
@@ -333,7 +323,7 @@ impl<'a> TreeLowerer<'a> {
                 change_icon,
             )?;
             let air_name = self.fresh(&format!("v_{name}"));
-            self.line(format!("let {air_name} = temp[0];"));
+            self.inst(format!("let {air_name} = temp[0];"));
             self.emit_stack_restore(&saved_stack_obj);
             self.bind_var(
                 name.to_owned(),
@@ -380,14 +370,12 @@ impl<'a> TreeLowerer<'a> {
             let (prim_air, inferred_ty) = self.format_create_object_builder(&chain)?;
             let final_ty = self.some_binding_type("let", span, name, ty_ann, inferred_ty)?;
             let saved_stack_obj = self.save_stack_obj_for_move();
-            self.line(format!("if !{prim_air} {{"));
-            self.em.indent();
+            self.open_if(format!("!{prim_air}"));
             self.emit_restore_stack_obj(saved_stack_obj.as_deref());
             self.push_scope(ScopeFrame::block());
             let r = self.lower_stmts(else_body);
             let p = self.pop_scope_and_run_cleanups();
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
             r.and(p)?;
 
             let air_name = self.fresh(&format!("v_{name}"));
@@ -496,40 +484,36 @@ impl<'a> TreeLowerer<'a> {
                 .get(&plan.kind_name)
                 .map_or(FunctionalGuardSummary::Complex, |s| s.guard);
             let allow_fallback = !matches!(guard_summary, FunctionalGuardSummary::Complex);
-            self.line(format!("let {found_var} = 0;"));
+            self.inst(format!("let {found_var} = 0;"));
             let saved_stack_obj = self.save_stack_obj_for_move();
-            self.line(format!("if {} {{", plan.prim_air));
-            self.em.indent();
+            self.open_if(plan.prim_air);
             self.stack_op(mir::StackObjOp::Save(&raw_var));
-            self.line(format!("let {cand_var} = 0;"));
+            self.inst(format!("let {cand_var} = 0;"));
             let best_var = if allow_fallback && score_field.is_some() {
                 let b = self.fresh("fbo_best");
-                self.line(format!("let {b} = 0;"));
+                self.inst(format!("let {b} = 0;"));
                 Some(b)
             } else {
                 None
             };
-            self.line(format!(
-                "while set_to_next(guid, {:#010x}, dest: {cand_var}) {{",
-                schema.lead_guid
-            ));
-            self.em.indent();
-            self.line(format!("if {cand_var} == {raw_var} {{"));
-            self.em.indent();
+            self.open_while(
+                None,
+                format!(
+                    "set_to_next(guid, {:#010x}, dest: {cand_var})",
+                    schema.lead_guid
+                ),
+            );
+            self.open_if(format!("{cand_var} == {raw_var}"));
             self.emit_store(&found_var, ":=", &cand_var);
-            self.line("break;".to_owned());
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.inst("break;");
+            self.close();
             if allow_fallback {
                 self.stack_op(mir::StackObjOp::Set(&cand_var));
-                self.line("if stack.in_use == 0 {".to_owned());
-                self.em.indent();
-                self.line("if !stack.data[8] flag_test 10 {".to_owned());
-                self.em.indent();
+                self.open_if("stack.in_use == 0");
+                self.open_if("!stack.data[8] flag_test 10");
                 let mut extra_blocks = 0usize;
                 if (plan.flags & 4) != 0 {
-                    self.line("if stack.room == my.room {".to_owned());
-                    self.em.indent();
+                    self.open_if("stack.room == my.room");
                     extra_blocks += 1;
                 }
                 if let FunctionalGuardSummary::AttrBool {
@@ -542,44 +526,31 @@ impl<'a> TreeLowerer<'a> {
                     } else {
                         format!("stack.attr[{attr_index}] == 0")
                     };
-                    self.line(format!("if {cond} {{"));
-                    self.em.indent();
+                    self.open_if(&cond);
                     extra_blocks += 1;
                 }
                 if let (Some(sf), Some(bvar)) = (score_field.as_deref(), &best_var) {
-                    self.line(format!("if {sf} != 0 {{"));
-                    self.em.indent();
-                    self.line(format!("if {found_var} == 0 {{"));
-                    self.em.indent();
+                    self.open_if(format!("{sf} != 0"));
+                    self.open_if(format!("{found_var} == 0"));
                     self.emit_store(&found_var, ":=", &cand_var);
                     self.emit_store(bvar, ":=", sf);
-                    self.em.dedent();
-                    self.line(format!("}} else if {sf} > {bvar} {{"));
-                    self.em.indent();
+                    self.else_if(format!("{sf} > {bvar}"));
                     self.emit_store(&found_var, ":=", &cand_var);
                     self.emit_store(bvar, ":=", sf);
-                    self.em.dedent();
-                    self.line("}".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
+                    self.close();
                 } else {
-                    self.line(format!("if {found_var} == 0 {{"));
-                    self.em.indent();
+                    self.open_if(format!("{found_var} == 0"));
                     self.emit_store(&found_var, ":=", &cand_var);
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                 }
                 for _ in 0..extra_blocks {
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                 }
-                self.em.dedent();
-                self.line("}".to_owned());
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
+                self.close();
             }
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
 
             // Multi-tile object support: if the VM's winner was a non-lead tile of T, accept it too.
             for &tile_guid in &schema.tile_guids {
@@ -587,35 +558,27 @@ impl<'a> TreeLowerer<'a> {
                     continue;
                 }
                 let tchk = self.fresh("fbo_tile");
-                self.line(format!("if {found_var} != {raw_var} {{"));
-                self.em.indent();
-                self.line(format!("let {tchk} = 0;"));
-                self.line(format!(
-                    "while set_to_next(guid, {tile_guid:#010x}, dest: {tchk}) {{"
-                ));
-                self.em.indent();
-                self.line(format!("if {tchk} == {raw_var} {{"));
-                self.em.indent();
+                self.open_if(format!("{found_var} != {raw_var}"));
+                self.inst(format!("let {tchk} = 0;"));
+                self.open_while(
+                    None,
+                    format!("set_to_next(guid, {tile_guid:#010x}, dest: {tchk})"),
+                );
+                self.open_if(format!("{tchk} == {raw_var}"));
                 self.emit_store(&found_var, ":=", &raw_var);
-                self.line("break;".to_owned());
-                self.em.dedent();
-                self.line("}".to_owned());
-                self.em.dedent();
-                self.line("}".to_owned());
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.inst("break;");
+                self.close();
+                self.close();
+                self.close();
             }
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
 
-            self.line(format!("if {found_var} == 0 {{"));
-            self.em.indent();
+            self.open_if(format!("{found_var} == 0"));
             self.emit_restore_stack_obj(saved_stack_obj.as_deref());
             self.push_scope(ScopeFrame::block());
             let r = self.lower_stmts(else_body);
             let p = self.pop_scope_and_run_cleanups();
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
             r.and(p)?;
 
             self.emit_restore_stack_obj(saved_stack_obj.as_deref());
@@ -666,14 +629,12 @@ impl<'a> TreeLowerer<'a> {
         };
 
         let saved_stack_obj = self.save_stack_obj_for_move();
-        self.line(format!("if !{prim_air} {{"));
-        self.em.indent();
+        self.open_if(format!("!{prim_air}"));
         self.emit_restore_stack_obj(saved_stack_obj.as_deref());
         self.push_scope(ScopeFrame::block());
         let r = self.lower_stmts(else_body);
         let p = self.pop_scope_and_run_cleanups();
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.close();
         r.and(p)?;
 
         let air_name = self.fresh(&format!("v_{name}"));

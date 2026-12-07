@@ -923,32 +923,29 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         body: &[V2Stmt],
         declarations: &mut Vec<String>,
-    ) -> Result<String> {
-        let old_indent = self.em.set_depth(0);
+    ) -> Result<Vec<Event>> {
         let start = self.em.mark();
         let result = self.lower_block(body);
         let arm = self.em.split_off(start);
-        self.em.set_depth(old_indent);
         result?;
-        let mut code = String::new();
-        for line in arm.lines() {
-            let trimmed = line.trim_start();
-            if let Some(decl) = trimmed.strip_prefix("let ") {
+        Ok(arm
+            .into_iter()
+            .filter_map(|event| {
+                let Event::Inst(inst) = &event else {
+                    return Some(event);
+                };
+                let Some(decl) = inst.text().strip_prefix("let ") else {
+                    return Some(event);
+                };
                 let (name, init) = decl
                     .strip_suffix(';')
                     .unwrap_or(decl)
                     .split_once(" = ")
                     .map_or((decl.trim_end_matches(';'), None), |(n, v)| (n, Some(v)));
                 declarations.push(format!("let {name};"));
-                if let Some(init) = init {
-                    let indent = &line[..line.len() - trimmed.len()];
-                    writeln!(code, "{indent}{name} := {init};").unwrap();
-                }
-            } else {
-                writeln!(code, "{line}").unwrap();
-            }
-        }
-        Ok(code)
+                init.map(|init| Event::Inst(Inst::new(format!("{name} := {init};"))))
+            })
+            .collect())
     }
 
     pub(super) fn try_lower_inline_branch(
@@ -1000,9 +997,9 @@ impl<'a> TreeLowerer<'a> {
         // The arms are captured before the condition's helper is lowered: a raw cursor write
         // in the helper must already count for them.
         self.note_loop_raw_cursor(Some(cond), &[]);
-        let prefix = self.em.take_text();
+        let prefix = self.em.take();
         let mut trial = self.clone();
-        self.em.set_text(prefix);
+        self.em.set(prefix);
         let strings = self.env.dialog_strings.borrow().clone();
         let mut declarations = Vec::new();
         let before_stack_self = trial.stack_obj_may_be_self;
@@ -1049,10 +1046,10 @@ impl<'a> TreeLowerer<'a> {
             return Ok(false);
         }
         for decl in declarations {
-            trial.line(decl);
+            trial.inst(decl);
         }
-        self.em.append(trial.em.text());
-        trial.em.set_text(self.em.take_text());
+        self.em.append(trial.em.take());
+        trial.em.set(self.em.take());
         *self = trial;
         Ok(true)
     }
@@ -1401,7 +1398,7 @@ impl<'a> TreeLowerer<'a> {
                         return Ok(text);
                     }
                     let cond = c.fresh("cond");
-                    c.line(format!("let {cond} = 0;"));
+                    c.inst(format!("let {cond} = 0;"));
                     c.emit_bool_into_local(tail, &cond)?;
                     Ok(format!("{cond} != 0"))
                 });
@@ -1434,12 +1431,12 @@ impl<'a> TreeLowerer<'a> {
             InlineCallMode::Into(dest) => {
                 // Keep later source-local names stable when the result slot is elided.
                 self.next_id += 1;
-                self.line(format!("let {dest};"));
+                self.inst(format!("let {dest};"));
                 Some((*dest).to_owned())
             }
             InlineCallMode::Materialize if ret_kind != FnReturnKind::Void => {
                 let rv = self.fresh(&format!("ret_{}", fn_decl.name));
-                self.line(format!("let {rv} = 0;"));
+                self.inst(format!("let {rv} = 0;"));
                 Some(rv)
             }
             _ => None,
@@ -1447,7 +1444,7 @@ impl<'a> TreeLowerer<'a> {
         let ret_flag = if !branch && has_returns {
             let flag = self.fresh("fn_ret");
             if stmts_return_through_loop(&fn_decl.body) {
-                self.line(format!("let {flag} = 0;"));
+                self.inst(format!("let {flag} = 0;"));
                 Some(flag)
             } else {
                 None
@@ -1497,8 +1494,7 @@ impl<'a> TreeLowerer<'a> {
 
         let res = self.with_owner_module(fn_mod, |c| {
             if needs_wrapper {
-                c.line("while true {".to_owned());
-                c.em.indent();
+                c.open_while(None, "true");
             }
             c.push_scope(ScopeFrame {
                 is_fn_root: true,
@@ -1512,9 +1508,8 @@ impl<'a> TreeLowerer<'a> {
             c.next_ignores_last_result = prev_next;
             let p = c.pop_scope_and_run_cleanups();
             if needs_wrapper {
-                c.line("break;".to_owned());
-                c.em.dedent();
-                c.line("}".to_owned());
+                c.inst("break;");
+                c.close();
             }
             r.and(p)
         });

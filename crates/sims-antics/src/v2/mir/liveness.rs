@@ -166,6 +166,20 @@ impl Liveness<'_> {
                 targets.pop();
                 live
             }
+            // A region defines nothing the analysis may rely on and may read every name it
+            // mentions, whichever way it leaves.
+            Stmt::Raw(region) => {
+                let uses = self.mentions(region.text());
+                let mut live_in = out.clone();
+                for t in targets.iter() {
+                    live_in.extend(t.brk.iter().cloned());
+                    live_in.extend(t.cont.iter().cloned());
+                }
+                live_in.extend(uses.iter().cloned());
+                let around: Set = out.union(&live_in).cloned().collect();
+                self.record(&uses, &around);
+                live_in
+            }
             Stmt::While { label, cond, body } => {
                 let (m, kill) = match cond.as_deref() {
                     Some(c) => self.cond_effect(c),

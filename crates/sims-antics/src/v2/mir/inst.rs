@@ -273,8 +273,8 @@ pub(crate) fn plain_store(line: &str) -> Option<(&str, &str, bool)> {
 // ---------------------------------------------------------------------------
 
 /// Whether a tree body runs a primitive that formats text (see [`formats_text`]).
-pub(crate) fn body_formats_text(body: &str) -> bool {
-    body.lines().any(formats_text)
+pub(crate) fn events_format_text(events: &[Event]) -> bool {
+    events.iter().any(|e| e.line().lines().any(formats_text))
 }
 
 /// Whether `text` runs a primitive that formats text (Dialog, Action String), which reads frame
@@ -303,5 +303,6 @@ pub(crate) fn nodes_format_text(nodes: &[Stmt]) -> bool {
             cond.as_deref().is_some_and(formats_text) || nodes_format_text(body)
         }
         Stmt::Block { body, .. } => nodes_format_text(body),
+        Stmt::Raw(region) => region.lines().any(formats_text),
     })
 }

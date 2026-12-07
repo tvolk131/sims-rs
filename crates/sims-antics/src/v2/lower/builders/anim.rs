@@ -424,8 +424,7 @@ impl<'a> TreeLowerer<'a> {
         let (prim, local) = self.format_anim_builder(chain, out_arg)?;
         let before_loop_stack_self = self.stack_obj_may_be_self;
         let before_loop_cursor_moved = self.cursor_moved_here;
-        self.line(format!("while !{prim} {{"));
-        self.em.indent();
+        self.open_while(None, format!("!{prim}"));
         self.push_scope(ScopeFrame {
             cleanups: Vec::new(),
             is_loop_body: true,
@@ -465,8 +464,7 @@ impl<'a> TreeLowerer<'a> {
         let cont_stack_self = jump_frame.continue_stack_obj_may_be_self;
         let cont_cursor_moved = jump_frame.continue_cursor_moved_here;
         let pop_res = self.pop_scope_and_run_cleanups();
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.close();
         res.and(pop_res)?;
         // An animation may complete with zero events (skipping the handler), exit via `break`,
         // or re-enter on a later event via fallthrough or `continue`. Join both backedge and exit

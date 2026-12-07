@@ -62,7 +62,10 @@ pub(crate) struct FrameFacts<'a> {
 /// report.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct FinishKey {
-    out: String,
+    /// A hash of `out`, computed before the memo is locked: keys compare on it first, so a
+    /// lookup under the lock compares two bodies' nodes only where it matches.
+    digest: u64,
+    out: Finished,
     flags: [bool; 8],
     text_reads: Option<BTreeSet<i16>>,
     text_reads_besides_me: Option<BTreeSet<i16>>,
@@ -75,13 +78,20 @@ struct FinishKey {
 }
 
 impl FinishKey {
-    fn of(out: &str, facts: &FrameFacts<'_>) -> Self {
+    fn of(out: &Finished, facts: &FrameFacts<'_>) -> Self {
         let known = |t: &TableLocals| match t {
             TableLocals::Known(words) => Some(words.clone()),
             TableLocals::Unknown => None,
         };
+        let digest = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            out.hash(&mut hasher);
+            hasher.finish()
+        };
         Self {
-            out: out.to_owned(),
+            digest,
+            out: out.clone(),
             flags: [
                 facts.main_rules,
                 facts.fixed_frame,
@@ -104,11 +114,11 @@ impl FinishKey {
     }
 
     /// The bytes the entry holds, roughly, for the memo's bound.
-    fn weight(&self, body_len: usize) -> usize {
+    fn weight(&self, out_len: usize, body_len: usize) -> usize {
         let map = |m: &BTreeMap<String, String>| -> usize {
             m.iter().map(|(k, v)| k.len() + v.len()).sum()
         };
-        self.out.len() + body_len + map(&self.raw_consts) + map(&self.local_origins) + 256
+        out_len + body_len + map(&self.raw_consts) + map(&self.local_origins) + 256
     }
 }
 
@@ -125,7 +135,7 @@ const FINISH_MEMO_BYTES: usize = 128 << 20;
 
 /// Runs the backend passes over one lowered tree body ([`finish_body_uncached`]), or gives
 /// back what they gave for the same body and facts before.
-pub(crate) fn finish_body(out: String, facts: &FrameFacts<'_>) -> Finished {
+pub(crate) fn finish_body(out: Finished, facts: &FrameFacts<'_>) -> Finished {
     let key = FinishKey::of(&out, facts);
     let lock = || {
         FINISH_MEMO
@@ -139,10 +149,11 @@ pub(crate) fn finish_body(out: String, facts: &FrameFacts<'_>) -> Finished {
         return body.clone();
     }
     let was = facts.aliased.replace(false);
+    let out_len = out.text_len();
     let body = finish_body_uncached(out, facts);
     let aliased = facts.aliased.get();
     facts.aliased.set(was || aliased);
-    let weight = key.weight(body.text_len());
+    let weight = key.weight(out_len, body.text_len());
     let mut memo = lock();
     if memo.1 + weight > FINISH_MEMO_BYTES {
         memo.0.clear();
@@ -153,47 +164,39 @@ pub(crate) fn finish_body(out: String, facts: &FrameFacts<'_>) -> Finished {
     body
 }
 
-/// Runs the backend passes over one lowered tree body: on its MIR nodes, and on its text where
-/// it is outside the MIR subset (see [`Finished`]).
-fn finish_body_uncached(out: String, facts: &FrameFacts<'_>) -> Finished {
-    let body = finish_frame(Finished::from_text(out), facts);
+/// Runs the backend passes over one lowered tree body's MIR nodes: the flow passes where every
+/// node is in the modelled subset ([`Finished::nodes`]), and the token- and line-wise ones on
+/// any body (raw regions included).
+fn finish_body_uncached(out: Finished, facts: &FrameFacts<'_>) -> Finished {
+    let body = finish_frame(out, facts);
     // The raw blocks' constants, which no pass before this one reads.
-    let mut consts = String::new();
-    for (name, value) in facts.raw_consts {
-        if !facts.raw_declared.contains(name) {
-            consts.push_str(&format!("    const {name} = {value};\n"));
-        }
-    }
+    let consts: Vec<Stmt> = facts
+        .raw_consts
+        .iter()
+        .filter(|(name, _)| !facts.raw_declared.contains(*name))
+        .map(|(name, value)| Stmt::Inst(Inst::new(format!("const {name} = {value};"))))
+        .collect();
     let body = if consts.is_empty() {
         body
     } else {
-        Finished::from_text(consts + &body.text())
+        Finished::from_nodes(
+            consts
+                .into_iter()
+                .chain(body.stmts().iter().cloned())
+                .collect(),
+        )
     };
     if !facts.has_slots {
         return body;
     }
-    match &body {
-        Finished::Mir(nodes) => {
-            match assign_frame_slots_nodes(
-                nodes,
-                facts.pinned_locals,
-                facts.raw_declared,
-                facts.packed,
-            ) {
-                Some(nodes) => Finished::from_nodes(nodes),
-                None => body,
-            }
-        }
-        // A body outside the MIR is placed on its text.
-        Finished::Text(text) => {
-            let placed =
-                assign_frame_slots(text, facts.pinned_locals, facts.raw_declared, facts.packed);
-            if placed == *text {
-                body
-            } else {
-                Finished::from_text(placed)
-            }
-        }
+    match assign_frame_slots_nodes(
+        body.stmts(),
+        facts.pinned_locals,
+        facts.raw_declared,
+        facts.packed,
+    ) {
+        Some(nodes) => Finished::from_nodes(nodes),
+        None => body,
     }
 }
 
@@ -201,12 +204,12 @@ fn finish_body_uncached(out: String, facts: &FrameFacts<'_>) -> Finished {
 fn finish_frame(out: Finished, facts: &FrameFacts<'_>) -> Finished {
     let text_reads = &facts.text_reads;
     let reads_text = reads_a_word(text_reads);
-    let unmoved = |before: Body<'_>, after: Body<'_>| text_words_unmoved(before, after, facts);
+    let unmoved = |before: &[Stmt], after: &[Stmt]| text_words_unmoved(before, after, facts);
     // A tree that may read global 34 keeps main's rules: the entry save and the pin's copies are
     // Expressions, whose scratch-pointer writes that read depends on, so the tree neither
     // keeps nor drops one where main would not. So does every tree of its object, since a call
     // carries the scratch pointer between trees, and a tree that pins (`FrameFacts::main_rules`).
-    let main_rules = facts.main_rules || may_read_global_34(out.body(), facts.raw_consts);
+    let main_rules = facts.main_rules || may_read_global_34(out.stmts(), facts.raw_consts);
     let ranges = DrawRanges::for_tree(main_rules);
     if facts.keep_layout {
         if facts.has_self_obj_local
@@ -249,7 +252,7 @@ fn finish_frame(out: Finished, facts: &FrameFacts<'_>) -> Finished {
         // take one more) coalesces as main does.
         let grouped = optimize(!facts.fixed_frame);
         let out =
-            if !facts.fixed_frame && count_frame_locals(grouped.body()) + 1 >= MAX_FRAME_LOCALS {
+            if !facts.fixed_frame && count_frame_locals(grouped.stmts()) + 1 >= MAX_FRAME_LOCALS {
                 optimize(false)
             } else {
                 grouped
@@ -278,21 +281,13 @@ fn finish_frame(out: Finished, facts: &FrameFacts<'_>) -> Finished {
     }
 }
 
-/// [`drop_unread_entry_save`] on a finished body: on its nodes, or on its text outside the
-/// MIR.
+/// [`drop_unread_entry_save_nodes`] on a finished body.
 fn drop_entry_save(
     body: &Finished,
-    unmoved: &dyn Fn(Body<'_>, Body<'_>) -> bool,
+    unmoved: &dyn Fn(&[Stmt], &[Stmt]) -> bool,
     ranges: DrawRanges,
 ) -> Option<Finished> {
-    match body {
-        Finished::Mir(nodes) => {
-            drop_unread_entry_save_nodes(nodes, unmoved, ranges).map(Finished::from_nodes)
-        }
-        Finished::Text(text) => {
-            drop_unread_entry_save(text, unmoved, ranges).map(Finished::from_text)
-        }
-    }
+    drop_unread_entry_save_nodes(body.stmts(), unmoved, ranges).map(Finished::from_nodes)
 }
 
 /// Whether dropping the entry save from `before` (giving `after`) leaves every frame word the
@@ -305,14 +300,14 @@ fn drop_entry_save(
 /// then too, except the save's own: the save goes when no other occupant moves. (A name naming
 /// that word would show the entry object's number with the save and the token itself or an
 /// earlier frame's leftovers without it: an accepted gap, as no source local lives there.)
-fn text_words_unmoved(before: Body<'_>, after: Body<'_>, facts: &FrameFacts<'_>) -> bool {
+fn text_words_unmoved(before: &[Stmt], after: &[Stmt], facts: &FrameFacts<'_>) -> bool {
     let (words, names_any_word) = match (&facts.text_reads, &facts.text_reads_besides_me) {
         (TableLocals::Known(words), _) if words.is_empty() => return true,
         (TableLocals::Known(words), _) => (words, false),
         (TableLocals::Unknown, TableLocals::Known(words)) => (words, true),
         (TableLocals::Unknown, TableLocals::Unknown) => return false,
     };
-    let occupancy = |body: Body<'_>| {
+    let occupancy = |body: &[Stmt]| {
         frame_occupancy(
             body,
             facts.pinned_locals,

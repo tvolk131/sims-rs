@@ -110,7 +110,7 @@ impl<'a> TreeLowerer<'a> {
                 let Some(prim) = self.format_builder_prim_inner(&chain)? else {
                     return Ok(false);
                 };
-                self.line(format!("{prim};"));
+                self.inst(format!("{prim};"));
                 Ok(true)
             }
         }
@@ -257,16 +257,12 @@ impl<'a> TreeLowerer<'a> {
                     return Ok(None);
                 };
                 let dst = self.fresh("prim");
-                self.line(format!("let {dst};"));
-                self.line(format!("if {prim} {{"));
-                self.em.indent();
+                self.inst(format!("let {dst};"));
+                self.open_if(&prim);
                 self.emit_store(&dst, ":=", "1");
-                self.em.dedent();
-                self.line("} else {".to_owned());
-                self.em.indent();
+                self.open_else();
                 self.emit_store(&dst, ":=", "0");
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
                 Ok(Some((dst, ValueType::Bool)))
             }
         }

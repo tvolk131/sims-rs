@@ -149,7 +149,7 @@ impl<'a> TreeLowerer<'a> {
                     *span,
                 )?;
                 let air_name = self.local_air_name(name, *slot, *span)?;
-                self.line(format!("let {air_name};"));
+                self.inst(format!("let {air_name};"));
                 self.bind_var(
                     name.clone(),
                     Binding::Local {
@@ -585,7 +585,7 @@ impl<'a> TreeLowerer<'a> {
                 label,
             } => {
                 let jump = self.loop_label(*span, label.as_deref(), body)?;
-                let lp = air_label_prefix(jump.as_ref());
+                let lp = air_loop_label(jump.as_ref());
                 self.note_loop_raw_cursor(Some(cond), body);
                 if *cancel_on_abort && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
                     return Err(Error::at(
@@ -611,7 +611,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 let cancel_flag = if *cancel_on_abort {
                     let f = self.fresh("abort");
-                    self.line(format!("let {f} = 0;"));
+                    self.inst(format!("let {f} = 0;"));
                     Some(f)
                 } else {
                     None
@@ -651,8 +651,7 @@ impl<'a> TreeLowerer<'a> {
                     } else {
                         self.expr_starts_with_infallible_test(cond)
                     };
-                    self.line(format!("{lp}while {simple_cond} {{"));
-                    self.em.indent();
+                    self.open_while(lp.as_deref(), &simple_cond);
                     self.push_scope(ScopeFrame {
                         cleanups: Vec::new(),
                         is_loop_body: true,
@@ -676,12 +675,10 @@ impl<'a> TreeLowerer<'a> {
                         after_loop,
                     );
                     if let Some(flag) = &cancel_flag {
-                        self.line("if my.person.priority == 0 {".to_owned());
-                        self.em.indent();
+                        self.open_if("my.person.priority == 0");
                         self.emit_store(flag, ":=", "1");
-                        self.line("break;".to_owned());
-                        self.em.dedent();
-                        self.line("}".to_owned());
+                        self.inst("break;");
+                        self.close();
                     }
                     self.next_ignores_last_result = continue_ignores;
                     let res = self.lower_stmts(body);
@@ -696,15 +693,13 @@ impl<'a> TreeLowerer<'a> {
                         false,
                     );
                     let pop_res = self.pop_scope_and_run_cleanups();
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                     res.and(pop_res)?;
                     jumps
                 } else {
                     // The test lowers through a `while true` and its exit: not noted quiet.
                     self.note_negation(cond, false, false);
-                    self.line(format!("{lp}while true {{"));
-                    self.em.indent();
+                    self.open_while(lp.as_deref(), "true");
                     self.push_scope(ScopeFrame {
                         cleanups: Vec::new(),
                         is_loop_body: true,
@@ -720,12 +715,10 @@ impl<'a> TreeLowerer<'a> {
                         ..ScopeFrame::block()
                     });
                     if let Some(flag) = &cancel_flag {
-                        self.line("if my.person.priority == 0 {".to_owned());
-                        self.em.indent();
+                        self.open_if("my.person.priority == 0");
                         self.emit_store(flag, ":=", "1");
-                        self.line("break;".to_owned());
-                        self.em.dedent();
-                        self.line("}".to_owned());
+                        self.inst("break;");
+                        self.close();
                     }
                     // The condition is tested at the top of every pass. One that lowers to a
                     // single `.air` condition (a call, `!f()`) needs no local to hold it. The
@@ -735,14 +728,14 @@ impl<'a> TreeLowerer<'a> {
                     let cond_res = match self.try_lower_simple_air_cond(cond) {
                         Ok(Some(test)) => {
                             continue_ignores = self.expr_starts_with_infallible_test(cond);
-                            self.line(format!("if {} {{", swap_exits(&test)));
+                            self.open_if(swap_exits(&test));
                             Ok(())
                         }
                         Ok(None) => {
                             let cond_loc = self.fresh("wcond");
-                            self.line(format!("let {cond_loc} = 0;"));
+                            self.inst(format!("let {cond_loc} = 0;"));
                             let r = self.emit_bool_into_local(cond, &cond_loc);
-                            self.line(format!("if {cond_loc} == 0 {{"));
+                            self.open_if(format!("{cond_loc} == 0"));
                             r
                         }
                         Err(e) => Err(e),
@@ -755,10 +748,8 @@ impl<'a> TreeLowerer<'a> {
                     if let Some(frame) = self.cleanup_scopes.last_mut() {
                         frame.continue_ignores_last_result = continue_ignores;
                     }
-                    self.em.indent();
-                    self.line("break;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.inst("break;");
+                    self.close();
                     self.next_ignores_last_result = continue_ignores;
                     let body_res = cond_res.and_then(|()| self.lower_stmts(body));
                     self.next_ignores_last_result = after_loop;
@@ -772,8 +763,7 @@ impl<'a> TreeLowerer<'a> {
                         cond_exit_cursor_moved,
                     );
                     let pop_res = self.pop_scope_and_run_cleanups();
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                     body_res.and(pop_res)?;
                     jumps
                 };
@@ -811,7 +801,7 @@ impl<'a> TreeLowerer<'a> {
                             this.try_lower_simple_air_cond(cond).and_then(|opt| {
                                 if opt.is_none() {
                                     let tmp = this.fresh("wcond_recheck");
-                                    this.line(format!("let {tmp} = 0;"));
+                                    this.inst(format!("let {tmp} = 0;"));
                                     this.emit_bool_into_local(cond, &tmp)
                                 } else {
                                     Ok(())
@@ -837,11 +827,9 @@ impl<'a> TreeLowerer<'a> {
                 if let Some(inner_flag) = &cancel_flag
                     && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
                 {
-                    self.line(format!("if {inner_flag} != 0 {{"));
-                    self.em.indent();
+                    self.open_if(format!("{inner_flag} != 0"));
                     self.emit_store(&outer_flag, ":=", "1");
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                 }
                 self.emit_inline_fn_return_propagation(None)?;
                 self.emit_cancel_propagation(None)?;
@@ -878,7 +866,7 @@ impl<'a> TreeLowerer<'a> {
                     );
                 }
                 let jump = self.loop_label(*span, label.as_deref(), body)?;
-                let lp = air_label_prefix(jump.as_ref());
+                let lp = air_loop_label(jump.as_ref());
                 // Whether the cursor may rest off the entry object when the loop starts (a raw
                 // move in its own body only matters from the second iteration on).
                 let moved_before = self.cursor_may_be_moved();
@@ -1002,7 +990,7 @@ impl<'a> TreeLowerer<'a> {
                         if own_lead_guid == Some(guid) {
                             iter_may_alias_self = true;
                         }
-                        self.line(init_line);
+                        self.inst(init_line);
                         (format!("guid, {guid:#010x}"), ValueType::ObjectId)
                     }
                     ForEachIter::LotSims | ForEachIter::LotObjects => {
@@ -1011,7 +999,7 @@ impl<'a> TreeLowerer<'a> {
                         } else {
                             "all"
                         };
-                        self.line(init_line);
+                        self.inst(init_line);
                         (mode.to_owned(), ValueType::ObjectId)
                     }
                     ForEachIter::ObjectsOf { span, object_type } => {
@@ -1035,14 +1023,14 @@ impl<'a> TreeLowerer<'a> {
                         if key == self.env.self_object_key {
                             iter_may_alias_self = true;
                         }
-                        self.line(format!("let {iter_var} = 0;"));
+                        self.inst(format!("let {iter_var} = 0;"));
                         (format!("guid, {guid:#010x}"), ValueType::ObjectRef(key))
                     }
                     ForEachIter::SelfParts => {
                         let root_expr = match self.tree_ctx {
                             TreeContext::ObjectSelf => {
                                 let root_loc = self.fresh("parts_root");
-                                self.line(format!("let {root_loc} = my.id;"));
+                                self.inst(format!("let {root_loc} = my.id;"));
                                 root_loc
                             }
                             TreeContext::SimOnObject { .. } => {
@@ -1065,19 +1053,16 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let step = format!("set_to_next({step}, dest: {iter_var})");
                 if else_body.is_some() {
-                    self.line(format!("{lp}while true {{"));
+                    self.open_while(lp.as_deref(), "true");
                 } else {
-                    self.line(format!("{lp}while {step} {{"));
+                    self.open_while(lp.as_deref(), &step);
                 }
-                self.em.indent();
                 if let Some(root_expr) = &parts_root_opt
                     && else_body.is_none()
                 {
-                    self.line(format!("if {iter_var} == {root_expr} {{"));
-                    self.em.indent();
-                    self.line("break;".to_owned());
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.open_if(format!("{iter_var} == {root_expr}"));
+                    self.inst("break;");
+                    self.close();
                 }
                 let after_loop = self.next_ignores_last_result;
                 let continue_ignores = !matches!(iter, ForEachIter::SelfParts);
@@ -1104,11 +1089,9 @@ impl<'a> TreeLowerer<'a> {
                 if else_body.is_some() {
                     // A successful iteration goes back to the test. Falling through the test
                     // (or wrapping to the root part) reaches the single exhaustion block.
-                    self.line(format!("if {step} {{"));
-                    self.em.indent();
+                    self.open_if(&step);
                     if let Some(root_expr) = &parts_root_opt {
-                        self.line(format!("if !{iter_var} == {root_expr} {{"));
-                        self.em.indent();
+                        self.open_if(format!("!{iter_var} == {root_expr}"));
                     }
                 }
                 if iter_may_alias_self {
@@ -1226,13 +1209,11 @@ impl<'a> TreeLowerer<'a> {
                     restore_on_exhaustion && else_diverges && (stack_cursor || break_moved);
                 let restore_on_exhaustion = restore_on_exhaustion && (stack_cursor || pass_moved);
                 if let Some(else_body) = else_body {
-                    self.line("continue;".to_owned());
+                    self.inst("continue;");
                     if parts_root_opt.is_some() {
-                        self.em.dedent();
-                        self.line("}".to_owned());
+                        self.close();
                     }
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                     if restore_on_exhaustion {
                         self.emit_loop_stack_restore(loop_saved.as_deref());
                     }
@@ -1249,7 +1230,7 @@ impl<'a> TreeLowerer<'a> {
                     let res = self.lower_stmts(else_body);
                     let pop_res = self.pop_scope_and_run_cleanups();
                     res.and(pop_res)?;
-                    self.line("break;".to_owned());
+                    self.inst("break;");
                     let else_falls = !else_diverges && !self.stmts_always_leave(else_body);
                     self.stack_obj_may_be_self =
                         (else_falls && self.stack_obj_may_be_self) || break_stack_self;
@@ -1259,8 +1240,7 @@ impl<'a> TreeLowerer<'a> {
                     self.stack_obj_may_be_self = exit_stack_self;
                     self.cursor_moved_here = exit_cursor_moved;
                 }
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
                 if else_body.is_none()
                     || (restore_on_exhaustion && else_diverges)
                     || restore_after_break
@@ -1317,8 +1297,7 @@ impl<'a> TreeLowerer<'a> {
                     let before_stack_self = self.stack_obj_may_be_self;
                     let before_cursor_moved = self.cursor_moved_here;
                     let bang = if negated { "!" } else { "" };
-                    self.line(format!("if {bang}{prim} {{"));
-                    self.em.indent();
+                    self.open_if(format!("{bang}{prim}"));
                     self.emit_stack_restore(&saved_stack_obj);
                     self.push_scope(ScopeFrame::block());
                     let r1 = self.lower_stmts(then_body);
@@ -1326,10 +1305,8 @@ impl<'a> TreeLowerer<'a> {
                     let then_falls = !self.stmts_always_leave(then_body);
                     let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
                     let after_then_cursor_moved = then_falls && self.cursor_moved_here;
-                    self.em.dedent();
                     let mark = self.em.mark();
-                    self.line("} else {".to_owned());
-                    self.em.indent();
+                    self.open_else();
                     let restore_at = self.em.mark();
                     self.emit_stack_restore(&saved_stack_obj);
                     let restored = self.em.mark() != restore_at;
@@ -1341,11 +1318,10 @@ impl<'a> TreeLowerer<'a> {
                     let else_falls = !self.stmts_always_leave(else_body);
                     let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
                     let after_else_cursor_moved = else_falls && self.cursor_moved_here;
-                    self.em.dedent();
                     if else_body.is_empty() && !restored {
                         self.em.truncate(mark);
                     }
-                    self.line("}".to_owned());
+                    self.close();
                     self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
                     self.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
                     return r1.and(p1).and(r2).and(p2);
@@ -1378,40 +1354,36 @@ impl<'a> TreeLowerer<'a> {
                     simple
                 } else {
                     let c = self.fresh("cond");
-                    self.line(format!("let {c} = 0;"));
+                    self.inst(format!("let {c} = 0;"));
                     self.emit_bool_into_local(cond, &c)?;
                     format!("{c} != 0")
                 };
 
                 let before_stack_self = self.stack_obj_may_be_self;
                 let before_cursor_moved = self.cursor_moved_here;
-                self.line(format!("if {cond_text} {{"));
-                self.em.indent();
+                self.open_if(&cond_text);
                 self.push_scope(ScopeFrame::block());
                 let r1 = self.lower_stmts(then_body);
                 let p1 = self.pop_scope_and_run_cleanups();
                 let then_falls = !self.stmts_always_leave(then_body);
                 let after_then_stack_self = then_falls && self.stack_obj_may_be_self;
                 let after_then_cursor_moved = then_falls && self.cursor_moved_here;
-                self.em.dedent();
                 if else_body.is_empty() {
                     self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
                     self.cursor_moved_here = before_cursor_moved || after_then_cursor_moved;
-                    self.line("}".to_owned());
+                    self.close();
                     r1.and(p1)
                 } else {
                     self.stack_obj_may_be_self = before_stack_self;
                     self.cursor_moved_here = before_cursor_moved;
-                    self.line("} else {".to_owned());
-                    self.em.indent();
+                    self.open_else();
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
                     let else_falls = !self.stmts_always_leave(else_body);
                     let after_else_stack_self = else_falls && self.stack_obj_may_be_self;
                     let after_else_cursor_moved = else_falls && self.cursor_moved_here;
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                     self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
                     self.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
                     r1.and(p1).and(r2).and(p2)
@@ -1445,8 +1417,7 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let air = jump.as_ref().and_then(|j| j.air.clone());
                 if let Some(air) = &air {
-                    self.line(format!("'{air}: {{"));
-                    self.em.indent();
+                    self.open_block(air);
                 }
                 self.push_scope(ScopeFrame {
                     owner_defer_id: self.current_defer_id,
@@ -1463,19 +1434,18 @@ impl<'a> TreeLowerer<'a> {
                 self.stack_obj_may_be_self |= break_stack_self;
                 self.cursor_moved_here |= break_cursor_moved;
                 if air.is_some() {
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                 }
                 res.and(pop_res)
             }
             V2Stmt::Break { span, label: None } => {
                 self.emit_loop_cleanups(*span, false)?;
-                self.line("break;".to_owned());
+                self.inst("break;");
                 Ok(())
             }
             V2Stmt::Continue { span, label: None } => {
                 self.emit_loop_cleanups(*span, true)?;
-                self.line("continue;".to_owned());
+                self.inst("continue;");
                 Ok(())
             }
             V2Stmt::Return {
@@ -1528,11 +1498,9 @@ impl<'a> TreeLowerer<'a> {
                                 &mut |c, edge| {
                                     c.emit_all_cleanups()?;
                                     let arm = if edge { &arms.on_true } else { &arms.on_false };
-                                    for line in arm.lines() {
-                                        c.line(line.to_owned());
-                                    }
+                                    c.em.append(arm.iter().cloned());
                                     if break_after {
-                                        c.line("break;".to_owned());
+                                        c.inst("break;");
                                     }
                                     Ok(())
                                 },
@@ -1591,7 +1559,7 @@ impl<'a> TreeLowerer<'a> {
                     if let Some(ret_flag) = active_fn.ret_flag {
                         self.emit_store(&ret_flag, ":=", "1");
                     }
-                    self.line("break;".to_owned());
+                    self.inst("break;");
                     return Ok(());
                 }
                 if self.in_defer() {
@@ -1622,7 +1590,7 @@ impl<'a> TreeLowerer<'a> {
                             ));
                         }
                         self.emit_all_cleanups()?;
-                        self.line("return true;".to_owned());
+                        self.inst("return true;");
                         Ok(())
                     }
                     Some(expr) => {
@@ -1663,7 +1631,7 @@ impl<'a> TreeLowerer<'a> {
                             // clobber values read by the return expression), then run LIFO cleanups!
                             if let Some(const_b) = self.try_eval_const_bool(expr) {
                                 self.emit_all_cleanups()?;
-                                self.line(if const_b {
+                                self.inst(if const_b {
                                     "return true;".to_owned()
                                 } else {
                                     "return false;".to_owned()
@@ -1671,18 +1639,14 @@ impl<'a> TreeLowerer<'a> {
                                 Ok(())
                             } else {
                                 let ret_loc = self.fresh("ret");
-                                self.line(format!("let {ret_loc} = 0;"));
+                                self.inst(format!("let {ret_loc} = 0;"));
                                 self.emit_bool_into_local(expr, &ret_loc)?;
                                 self.emit_all_cleanups()?;
-                                self.line(format!("if {ret_loc} != 0 {{"));
-                                self.em.indent();
-                                self.line("return true;".to_owned());
-                                self.em.dedent();
-                                self.line("} else {".to_owned());
-                                self.em.indent();
-                                self.line("return false;".to_owned());
-                                self.em.dedent();
-                                self.line("}".to_owned());
+                                self.open_if(format!("{ret_loc} != 0"));
+                                self.inst("return true;");
+                                self.open_else();
+                                self.inst("return false;");
+                                self.close();
                                 Ok(())
                             }
                         }
@@ -1699,7 +1663,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 // Exits the whole BHAV (even from an inlined helper), so every active cleanup runs.
                 self.emit_cleanups_down_to(0)?;
-                self.line("return error;".to_owned());
+                self.inst("return error;");
                 Ok(())
             }
             V2Stmt::Expr { span: _, expr } => self.lower_expr_stmt(expr),
@@ -1801,17 +1765,14 @@ impl<'a> TreeLowerer<'a> {
                         )
                     })?;
                 }
+                // The block's lines: MIR events where each is a MIR line, else one raw region.
+                let reads_alone = code.tokens().is_ok_and(mir::tokens_read_alone);
                 if layout_free {
-                    for line in layout_free_raw_lines(code) {
-                        self.line(line);
-                    }
+                    let lines = layout_free_raw_lines(code);
+                    self.em
+                        .raw_lines(lines.iter().map(String::as_str), reads_alone);
                 } else {
-                    for raw_line in code.lines() {
-                        let trimmed = raw_line.trim();
-                        if !trimmed.is_empty() {
-                            self.line(trimmed.to_owned());
-                        }
-                    }
+                    self.em.raw_lines(code.lines(), reads_alone);
                 }
                 Ok(())
             }

@@ -212,7 +212,7 @@ pub(crate) fn names_stack_obj_as_target_in(tokens: &[crate::lexer::Token]) -> bo
 /// `return` leaves the tree. A field read through another
 /// object moves the stack object and restores it right after, so it leaves nothing displaced.
 /// A subroutine runs in its own frame with its own stack object, so a call writes none here.
-/// Code that does not parse may.
+/// Code outside the modelled subset ([`nodes_modelled`]) may.
 ///
 /// Precision matters both ways: a missing restore leaves the exhaustion block on the wrong
 /// object, and a needless one replaces the iterator's false result, which the block may read.
@@ -221,7 +221,7 @@ pub(crate) fn names_stack_obj_as_target_in(tokens: &[crate::lexer::Token]) -> bo
 /// `stack_obj` moved: after a `for ... else` whose `else` diverges, only those reach the code
 /// after the loop.
 pub(crate) fn body_may_leave_stack_obj_moved(
-    body: &str,
+    body: &[Event],
     restore: &str,
     own_label: Option<&str>,
 ) -> (bool, bool) {
@@ -288,6 +288,15 @@ pub(crate) fn body_may_leave_stack_obj_moved(
                     let own = exits.pop().expect("pushed above");
                     st = join(falls, own.brk);
                 }
+                // A region may move the stack object and leave by any jump.
+                Stmt::Raw(_) => {
+                    let moved = st.map(|_| true);
+                    for exit in exits.iter_mut() {
+                        exit.brk = join(exit.brk, moved);
+                        exit.cont = join(exit.cont, moved);
+                    }
+                    st = moved;
+                }
                 Stmt::While { label, cond, body } => {
                     // Iterate to the fixed point: the head joins the entry state with every
                     // path back to it (the body's end and its `continue`s). The states only
@@ -314,7 +323,7 @@ pub(crate) fn body_may_leave_stack_obj_moved(
         }
         st
     }
-    let Some(nodes) = parse_body(body) else {
+    let Some(nodes) = assemble(body).filter(|nodes| nodes_modelled(nodes)) else {
         return (true, true);
     };
     // The body's own loop (`own_label` names it, as its header outside `body` does): its
@@ -339,6 +348,7 @@ pub(crate) fn writes_stack_obj_anywhere(nodes: &[Stmt]) -> bool {
             cond.as_ref().is_some_and(may_write_stack_obj) || writes_stack_obj_anywhere(body)
         }
         Stmt::Block { body, .. } => writes_stack_obj_anywhere(body),
+        Stmt::Raw(_) => true,
     })
 }
 

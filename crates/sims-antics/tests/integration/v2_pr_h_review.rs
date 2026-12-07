@@ -1262,3 +1262,79 @@ fn raw_blocks_refuse_whitespace_air_refuses() {
         assert!(try_compile(&src(gap)).is_err(), "{gap:?} must be refused");
     }
 }
+
+/// A synthetic object whose trees are `members`, each a `#[bhav]` method.
+fn lamp(members: &str) -> String {
+    format!(
+        "#[derive(Default)]\nstruct TestLamp {{ level: i16 }}\nimpl Object for TestLamp {{\n    \
+         const NAME: &str = \"TestLamp\";\n    const GUID: u32 = 0x00100001;\n}}\n\
+         impl TestLamp {{\n{members}\n}}\n"
+    )
+}
+
+/// Raw blocks are joined by line breaks, so `.air` reads a body's tokens across them: a block
+/// may leave a comment, an operand or a label open into the next. Split that way, a body
+/// compiles to what the same `.air` on one block compiles to, and is refused where that is.
+#[test]
+fn raw_blocks_read_across_their_boundaries() {
+    let tree_with = |id: u16, params: &str, body: &str| {
+        format!("    #[bhav(id = {id})]\n    fn t{id}(&mut self{params}) {{\n{body}\n    }}\n")
+    };
+    let tree = |id: u16, body: &str| tree_with(id, "", body);
+    // A comment-only block between an `if` and an `else:` label: the parser still reads the
+    // `else` as the `if`'s, and refuses the label.
+    let src = lamp(&tree(
+        4096,
+        "        if self.level == 1 { self.level = 2; }\n        raw { /* spacer */ }\n        \
+         raw { else: temp[1] := 2; }",
+    ));
+    let err = try_compile(&src).expect_err("an `else:` after an `if` is refused");
+    assert!(err.contains("expected '{'"), "{err}");
+    // Each pair: a split body, and the same `.air` in one block.
+    let slot = |raw: &str| {
+        lamp(&tree(
+            4096,
+            &format!("        #[slot(5)]\n        let x = 7;\n{raw}\n        self.level = x;"),
+        ))
+    };
+    let global = |raw: &str| {
+        lamp(&format!(
+            "{}{}",
+            tree_with(4096, ", world: &mut World", raw),
+            tree(
+                4097,
+                "        let mut value = 0;\n        value += if self.level == 0 { 1 } else { 2 };\n        \
+                 self.level = value;",
+            )
+        ))
+    };
+    let pairs = [
+        // A block comment over two lines of one block: `#[slot]` placement still reads it.
+        (
+            slot("        raw {\n            /* comment;\n            */ temp[0] := 1;\n        }"),
+            slot("        raw {\n            /* comment; */ temp[0] := 1;\n        }"),
+        ),
+        // A `global[34]` read split over two blocks still marks the object's trees.
+        (
+            global("        raw { temp[0] := global }\n        raw { [34]; }"),
+            global("        raw { temp[0] := global[34]; }"),
+        ),
+        // A label split over two blocks is still a label, not the slot's local.
+        (
+            slot("        raw { __slot5_x_0 }\n        raw { : temp[0] := 1; }"),
+            slot("        raw { __slot5_x_0: temp[0] := 1; }"),
+        ),
+    ];
+    for (split, joined) in pairs {
+        let joined_bytes = try_compile(&joined).unwrap_or_else(|e| panic!("{e}\n{joined}"));
+        let split_bytes = try_compile(&split).unwrap_or_else(|e| panic!("{e}\n{split}"));
+        assert!(split_bytes == joined_bytes, "{split}");
+    }
+    // The joined slot body does place `x` at word 5.
+    assert!(
+        crate::v2_helpers::air(&slot(
+            "        raw {\n            /* comment; */ temp[0] := 1;\n        }"
+        ))
+        .contains("local[5]")
+    );
+}

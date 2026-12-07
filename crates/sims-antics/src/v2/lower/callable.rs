@@ -807,7 +807,7 @@ impl<'a> TreeLowerer<'a> {
         }
         if !in_place || moves.iter().all(|(_, src)| bare_temp(src).is_none()) {
             for (dst, src) in moves {
-                self.line(format!("temp[{dst}] := {src};"));
+                self.inst(format!("temp[{dst}] := {src};"));
             }
             return;
         }
@@ -830,7 +830,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                 }
             }
-            self.line(format!("temp[{dst}] := {src};"));
+            self.inst(format!("temp[{dst}] := {src};"));
         }
     }
 
@@ -880,15 +880,13 @@ impl<'a> TreeLowerer<'a> {
         if self.in_defer() {
             return Err(Error::at(span, "'?' cannot exit out of a 'defer' block"));
         }
-        self.line(format!("if !{call} {{"));
-        self.em.indent();
+        self.open_if(format!("!{call}"));
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
         self.emit_cleanups_down_to(0)?;
-        self.line("return error;".to_owned());
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.inst("return error;");
+        self.close();
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
@@ -942,8 +940,8 @@ impl<'a> TreeLowerer<'a> {
                 // Both exits continue: the result (if any) is ignored.
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
-                self.line(format!("if {call} {{"));
-                self.line("}".to_owned());
+                self.open_if(&call);
+                self.close();
                 if let Some(s) = &saved {
                     self.stack_op(mir::StackObjOp::Set(s));
                 }
@@ -991,8 +989,8 @@ impl<'a> TreeLowerer<'a> {
                 let (ty, temp) = (ty.clone(), *temp);
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
-                self.line(format!("if {call} {{"));
-                self.line("}".to_owned());
+                self.open_if(&call);
+                self.close();
                 if let Some(s) = &saved {
                     self.stack_op(mir::StackObjOp::Set(s));
                 }
@@ -1020,12 +1018,10 @@ impl<'a> TreeLowerer<'a> {
                 let call = self.prepare_callable_call(sig, args, span)?;
                 let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
                 let tmp = self.fresh("call");
-                self.line(format!("let {tmp} = 0;"));
-                self.line(format!("if {call} {{"));
-                self.em.indent();
+                self.inst(format!("let {tmp} = 0;"));
+                self.open_if(&call);
                 self.emit_store(&tmp, ":=", "1");
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
                 if let Some(s) = &saved {
                     self.stack_op(mir::StackObjOp::Set(s));
                 }
@@ -1059,7 +1055,7 @@ impl<'a> TreeLowerer<'a> {
             return format!("temp[{temp}]");
         }
         let tmp = self.fresh("xret");
-        self.line(format!("let {tmp} = temp[{temp}];"));
+        self.inst(format!("let {tmp} = temp[{temp}];"));
         self.record_option_alias(&tmp);
         tmp
     }
@@ -1195,7 +1191,7 @@ impl<'a> TreeLowerer<'a> {
         if matches!(value, Some(V2Expr::Ident(_, name)) if name == "None" && self.lookup_var(name).is_none())
         {
             self.emit_all_cleanups()?;
-            self.line("return false;".to_owned());
+            self.inst("return false;");
             return Ok(());
         }
         let values = match value {
@@ -1278,7 +1274,7 @@ impl<'a> TreeLowerer<'a> {
                 self.emit_store(dest, ":=", &local);
             }
         }
-        self.line("return true;".to_owned());
+        self.inst("return true;");
         Ok(())
     }
 
@@ -1314,7 +1310,7 @@ impl<'a> TreeLowerer<'a> {
                 || (matches!(raw_expr, V2Expr::Bool(_, false)) && expected_ty != ValueType::Bool))
         {
             self.emit_all_cleanups()?;
-            self.line("return false;".to_owned());
+            self.inst("return false;");
             return Ok(());
         }
         let inner_expr = match raw_expr {
@@ -1351,7 +1347,7 @@ impl<'a> TreeLowerer<'a> {
                 if !types_compatible_for_assign(&expected_ty, &val_ty) {
                     return Err(type_err(self, &val_ty));
                 }
-                self.line("return true;".to_owned());
+                self.inst("return true;");
                 return Ok(());
             }
             if !self.copy_staging()
@@ -1369,7 +1365,7 @@ impl<'a> TreeLowerer<'a> {
                     return Err(type_err(self, &val_ty));
                 }
                 self.staged_in_place = true;
-                self.line("return true;".to_owned());
+                self.inst("return true;");
                 return Ok(());
             }
             if !self.copy_staging()
@@ -1386,7 +1382,7 @@ impl<'a> TreeLowerer<'a> {
                     return Err(type_err(self, &val_ty));
                 }
                 self.staged_in_place = true;
-                self.line("return true;".to_owned());
+                self.inst("return true;");
                 return Ok(());
             }
         }
@@ -1408,7 +1404,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             self.emit_store(&dest, ":=", &val_air);
         }
-        self.line("return true;".to_owned());
+        self.inst("return true;");
         Ok(())
     }
 }

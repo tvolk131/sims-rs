@@ -4,37 +4,20 @@
 use super::*;
 
 /// Drops the Sim-tree entry save `let __self_obj = stack_obj;` when nothing else names
-/// `__self_obj`. This works line by line, so it also applies to trees the full pass leaves alone
-/// (`raw` blocks): a raw block that reads the save names it.
+/// `__self_obj`. This works on the body's printed lines, so it also applies to trees the full
+/// pass leaves alone (raw regions): a raw block that reads the save names it. The save is the
+/// first node when it goes: the result is the nodes after it, or `None` where the save stays.
 ///
 /// The save is the lowering's own bookkeeping, not part of the program: an unread save is one the
 /// lowering never needed, so it goes even before a node that observes the last result (which
 /// then sees the frame's entry state, as the source says).
 ///
 /// Deleting the local moves the frame words of the named locals after it. Text the tree formats
-/// reads frame words by number (`$Local:N`), so `text_unmoved(body, trimmed)` must hold: the
+/// reads frame words by number (`$Local:N`), so `text_unmoved(nodes, trimmed)` must hold: the
 /// words that text may read keep their locals.
-pub(crate) fn drop_unread_entry_save(
-    body: &str,
-    text_unmoved: &dyn Fn(Body<'_>, Body<'_>) -> bool,
-    ranges: DrawRanges,
-) -> Option<String> {
-    let save_at = unread_entry_save_line(body, ranges)?;
-    let mut out = String::with_capacity(body.len());
-    for (i, l) in body.lines().enumerate() {
-        if i != save_at {
-            out.push_str(l);
-            out.push('\n');
-        }
-    }
-    text_unmoved(Body::Text(body), Body::Text(&out)).then_some(out)
-}
-
-/// [`drop_unread_entry_save`] on MIR nodes printed as they are ([`print_nodes`]), whose first
-/// line is the save when it goes: the nodes after it, or `None` where the save stays.
 pub(crate) fn drop_unread_entry_save_nodes(
     nodes: &[Stmt],
-    text_unmoved: &dyn Fn(Body<'_>, Body<'_>) -> bool,
+    text_unmoved: &dyn Fn(&[Stmt], &[Stmt]) -> bool,
     ranges: DrawRanges,
 ) -> Option<Vec<Stmt>> {
     if !matches!(nodes.first(), Some(Stmt::Inst(l)) if l.trim() == SAVE) {
@@ -46,14 +29,26 @@ pub(crate) fn drop_unread_entry_save_nodes(
         return None;
     }
     let rest = &nodes[1..];
-    text_unmoved(Body::Nodes(nodes), Body::Nodes(rest)).then(|| rest.to_vec())
+    text_unmoved(nodes, rest).then(|| rest.to_vec())
+}
+
+/// [`drop_unread_entry_save_nodes`] over the body of `.air` text `body` ([`Finished::from_text`]),
+/// printed.
+#[cfg(test)]
+pub(crate) fn drop_unread_entry_save(
+    body: &str,
+    text_unmoved: &dyn Fn(&[Stmt], &[Stmt]) -> bool,
+    ranges: DrawRanges,
+) -> Option<String> {
+    let body = Finished::from_text(body);
+    drop_unread_entry_save_nodes(body.stmts(), text_unmoved, ranges).map(|n| print_body(&n))
 }
 
 /// The entry save `.air` spells.
 const SAVE: &str = "let __self_obj = stack_obj;";
 
 /// The line of `body` holding an entry save nothing reads, which may go but for the frame
-/// words text reads ([`drop_unread_entry_save`]).
+/// words text reads ([`drop_unread_entry_save_nodes`]).
 fn unread_entry_save_line(body: &str, ranges: DrawRanges) -> Option<usize> {
     // Deleting the node would shift numeric branch targets (`-> true: 3`), and deleting the
     // local would move the frame words of the named locals after it, which a raw op or a
@@ -209,12 +204,14 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                     return false;
                 }
             }
+            // A region may name the save in any way, and move the stack object.
+            Stmt::Raw(_) => return false,
         }
     }
     true
 }
 
-/// Drops an entry save nothing else names (see `drop_unread_entry_save`), when no named local
+/// Drops an entry save nothing else names (see [`drop_unread_entry_save_nodes`]), when no named local
 /// that moves down a frame word is read before it is written. `text_reads` says the tree's text
 /// may read a frame word (`FrameFacts::text_reads`): then a body that formats text keeps the
 /// save here, and the pipeline decides once the frame is final.

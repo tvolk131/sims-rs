@@ -126,19 +126,6 @@ pub fn parse_module_lenient(source: &str) -> Result<Module> {
     parse_module_with(source, true)
 }
 
-/// [`parse_module`], shared: one parse per distinct text across the process
-/// ([`crate::text_memo`]). For the `.air` the v2 lowering reads many times over (a
-/// `raw { .. }` block's code, wrapped in a tree).
-pub(crate) fn parse_module_shared(source: &str) -> crate::text_memo::Shared<Module> {
-    static MEMO: crate::text_memo::TextMemo<crate::text_memo::Shared<Module>> =
-        crate::text_memo::TextMemo::new(256 << 20);
-    MEMO.get_or(
-        source,
-        || parse_module(source).map(std::sync::Arc::new),
-        |_| source.len() * 8,
-    )
-}
-
 fn parse_module_with(source: &str, lenient: bool) -> Result<Module> {
     crate::deep_stack::run(|| parse_module_on_stack(source, lenient))
 }
@@ -178,7 +165,12 @@ impl LineParser {
         }
     }
 
-    fn with<T>(&mut self, tokens: &[Token], f: impl FnOnce(&mut Parser) -> Result<T>) -> Result<T> {
+    fn with<T>(
+        &mut self,
+        tokens: &[Token],
+        depth: usize,
+        f: impl FnOnce(&mut Parser) -> Result<T>,
+    ) -> Result<T> {
         let mut tokens = tokens.to_vec();
         if !tokens.last().is_some_and(|t| t.kind == TokenKind::Eof) {
             let span = tokens.last().map_or(Span::new(1, 1), |t| t.span);
@@ -190,7 +182,7 @@ impl LineParser {
         let mut parser = Parser {
             tokens,
             pos: 0,
-            depth: 0,
+            depth,
             consts: std::mem::take(&mut self.consts),
             tree_locals: std::mem::take(&mut self.tree_locals),
             lenient: false,
@@ -204,7 +196,13 @@ impl LineParser {
     /// The statements of one line's tokens, as the statements of a block read them: a
     /// `const NAME = value;` declares a constant for the lines after it and gives no statement.
     pub(crate) fn stmts(&mut self, tokens: &[Token]) -> Result<Vec<Stmt>> {
-        self.with(tokens, |p| {
+        self.stmts_at(tokens, 0)
+    }
+
+    /// [`Self::stmts`] for lines inside `depth` nested blocks, which count towards the
+    /// nesting limit as they do in place.
+    pub(crate) fn stmts_at(&mut self, tokens: &[Token], depth: usize) -> Result<Vec<Stmt>> {
+        self.with(tokens, depth, |p| {
             let mut stmts = Vec::new();
             while p.peek().kind != TokenKind::Eof {
                 if matches!(&p.peek().kind, TokenKind::Ident(kw) if kw == "const")
@@ -221,7 +219,7 @@ impl LineParser {
 
     /// One condition (an `if` or `while` test) filling `tokens`.
     pub(crate) fn cond(&mut self, tokens: &[Token]) -> Result<Condition> {
-        self.with(tokens, |p| {
+        self.with(tokens, 0, |p| {
             let cond = p.parse_condition()?;
             match &p.peek().kind {
                 TokenKind::Eof => Ok(cond),

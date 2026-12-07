@@ -1,6 +1,6 @@
-//! `.air` body text <-> MIR: parsing a lowered tree body into `Stmt`s (`None` outside the modelled
-//! subset), printing it back, and text-level helpers (string blanking, statement splitting,
-//! positional branch targets).
+//! `.air` text helpers for the MIR: printing nodes, the modelled subset's line checks, reading
+//! a body's text as nodes (for the line-wise analyses that split raw statements apart), string
+//! blanking, statement splitting and positional branch targets.
 
 use super::*;
 
@@ -170,120 +170,42 @@ pub(crate) fn strip_strings(line: &str) -> String {
     out
 }
 
+/// The MIR nodes of a lowered tree body's text: each line trimmed (blank lines skipped) must be
+/// a MIR line ([`raw_line_event`]) in the modelled subset ([`line_modelled`]), and the lines must
+/// nest. `None` otherwise.
 pub(crate) fn parse_body(body: &str) -> Option<Vec<Stmt>> {
-    let lines: Vec<&str> = body
+    let events: Vec<Event> = body
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .collect();
-    let mut pos = 0;
-    let (nodes, end) = parse_block(&lines, &mut pos)?;
-    if end.is_some() || pos != lines.len() {
-        return None;
-    }
-    Some(nodes)
+        .map(|l| line_modelled(l).then(|| raw_line_event(l)).flatten())
+        .collect::<Option<_>>()?;
+    assemble(&events)
 }
 
-/// How a nested block ended.
-pub(crate) enum BlockEnd {
-    Close,
-    ElseIf(Cond),
-    Else,
+/// Whether a line is in the modelled subset as far as its characters go: with its string
+/// literals' contents removed it holds no `//`, `/*`, `*/`, `->` or `#`, and [`names_local_slot`]
+/// does not hold for it.
+pub(crate) fn line_modelled(line: &str) -> bool {
+    let s = strip_strings(line);
+    !(s.contains("//")
+        || s.contains("/*")
+        || s.contains("*/")
+        || s.contains("->")
+        || s.contains('#')
+        || names_local_slot(&s))
 }
 
-/// Parses statements until a closing line; returns them with the closing kind (`None` at EOF).
-pub(crate) fn parse_block(
-    lines: &[&str],
-    pos: &mut usize,
-) -> Option<(Vec<Stmt>, Option<BlockEnd>)> {
-    let mut nodes = Vec::new();
-    while *pos < lines.len() {
-        let line = lines[*pos];
-        let s = strip_strings(line);
-        *pos += 1;
-        if s.contains("//")
-            || s.contains("/*")
-            || s.contains("*/")
-            || s.contains("->")
-            || s.contains('#')
-            || names_local_slot(&s)
-        {
-            return None;
-        }
-        if s == "}" {
-            return Some((nodes, Some(BlockEnd::Close)));
-        }
-        if s == "} else {" {
-            return Some((nodes, Some(BlockEnd::Else)));
-        }
-        if let Some(cond) = header(&s, line, "} else if ") {
-            return Some((nodes, Some(BlockEnd::ElseIf(cond))));
-        }
-        if let Some(cond) = header(&s, line, "if ") {
-            let mut arms = Vec::new();
-            let mut else_body = None;
-            let mut cond = cond;
-            loop {
-                let (body, end) = parse_block(lines, pos)?;
-                arms.push((cond, body));
-                match end? {
-                    BlockEnd::Close => break,
-                    BlockEnd::ElseIf(c) => cond = c,
-                    BlockEnd::Else => {
-                        let (body, end) = parse_block(lines, pos)?;
-                        if !matches!(end?, BlockEnd::Close) {
-                            return None;
-                        }
-                        else_body = Some(body);
-                        break;
-                    }
-                }
-            }
-            nodes.push(Stmt::If { arms, else_body });
-            continue;
-        }
-        // `'label: while .. {` / `'label: { .. }`.
-        let (label, s, line) = match labelled(&s, line) {
-            Some((label, s_rest, line_rest)) => (Some(label), s_rest, line_rest),
-            None => (None, s.as_str(), line),
-        };
-        if let Some(label) = &label
-            && s == "{"
-        {
-            let (body, end) = parse_block(lines, pos)?;
-            if !matches!(end?, BlockEnd::Close) {
-                return None;
-            }
-            nodes.push(Stmt::Block {
-                label: label.clone(),
-                body,
-            });
-            continue;
-        }
-        if let Some(cond) = header(s, line, "while ") {
-            let (body, end) = parse_block(lines, pos)?;
-            if !matches!(end?, BlockEnd::Close) {
-                return None;
-            }
-            // `while true` is `.air`'s condition-free loop.
-            let cond = (cond != "true").then_some(cond);
-            nodes.push(Stmt::While { label, cond, body });
-            continue;
-        }
-        if label.is_some() {
-            return None;
-        }
-        // One simple statement: exactly one `;`, at the end, and no braces.
-        if !s.ends_with(';') || s.matches(';').count() != 1 || s.contains('{') || s.contains('}') {
-            return None;
-        }
-        nodes.push(Stmt::Inst(Inst::new(line)));
-    }
-    Some((nodes, None))
+/// Whether `text` holds no whitespace but `.air`'s (a space, a tab, line breaks). A body line
+/// holding any other is outside the modelled subset: it keeps it for `.air` to refuse.
+pub(crate) fn air_whitespace_only(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t' | '\r' | '\n'))
 }
 
 /// `'label: REST` → the label's name and `REST` in the stripped and the original line.
-fn labelled<'a>(stripped: &'a str, line: &'a str) -> Option<(String, &'a str, &'a str)> {
+pub(crate) fn labelled<'a>(stripped: &'a str, line: &'a str) -> Option<(String, &'a str, &'a str)> {
     let after = stripped.strip_prefix('\'')?;
     let (name, rest) = after.split_once(':')?;
     if !is_ident(name) || rest.starts_with(':') {
@@ -352,6 +274,13 @@ pub(crate) fn print_nodes(nodes: &[Stmt], depth: usize, out: &mut String) {
                 print_nodes(body, depth + 1, out);
                 pad(out, depth);
                 out.push_str("}\n");
+            }
+            Stmt::Raw(region) => {
+                for line in region.lines() {
+                    pad(out, depth);
+                    out.push_str(line);
+                    out.push('\n');
+                }
             }
         }
     }

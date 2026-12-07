@@ -109,16 +109,14 @@ pub(super) fn emit_hook_tree(
             })?;
             if !stmts_always_return(&blk.stmts, env, &blk.owner_module, true) {
                 ctx.emit_all_cleanups()?;
-                ctx.line("return true;".to_owned());
+                ctx.inst("return true;");
             }
         } else {
             // An object with no `run` idles: `loop { sleep(1); }`. A Main that returns is
             // an error (0x3e9) in the original engine, so the default never returns.
-            ctx.line("while true {".to_owned());
-            ctx.em.indent();
-            ctx.line("idle(1);".to_owned());
-            ctx.em.dedent();
-            ctx.line("}".to_owned());
+            ctx.open_while(None, "true");
+            ctx.inst("idle(1);");
+            ctx.close();
         }
     } else {
         ctx.tree_display = Some(format!("lifecycle hook '{hook_name}'"));
@@ -132,7 +130,7 @@ pub(super) fn emit_hook_tree(
             .iter()
             .any(|b| stack_ops.in_stmts(&b.stmts, env, &b.owner_module, true));
         for line in &h.prefix {
-            ctx.line(line.clone());
+            ctx.inst(line.clone());
         }
         // Template + object hooks, each in its own lexical/cleanup scope.
         let hook_returns_bool = blocks.iter().any(|b| b.returns_bool);
@@ -189,7 +187,7 @@ pub(super) fn emit_hook_tree(
             .is_some_and(|b| stmts_always_return(&b.stmts, env, &b.owner_module, true))
         {
             ctx.emit_all_cleanups()?;
-            ctx.line("return true;".to_owned());
+            ctx.inst("return true;");
         }
     }
     if h.write {
@@ -202,11 +200,11 @@ pub(super) fn emit_hook_tree(
     Ok(())
 }
 
-/// One lowering pass of a standalone tree, before the backend passes: its body text and where
-/// each of the tree's own statements starts in it.
+/// One lowering pass of a standalone tree, before the backend passes: the events it wrote and
+/// the event each of the tree's own statements starts at.
 #[derive(Default)]
 pub(super) struct ContextProbe {
-    text: String,
+    events: Vec<mir::Event>,
     marks: Vec<(usize, Span)>,
 }
 
@@ -247,9 +245,7 @@ fn declaration_order_names<'a>(
 /// instructions' tokens (no declaration pattern spans a line), others on their texts.
 fn same_up_to_locals(a: &AirTree, b: &AirTree) -> bool {
     let canonical_nodes = |tree: &AirTree| -> Option<String> {
-        let mir::Finished::Mir(nodes) = &tree.body else {
-            return None;
-        };
+        let nodes = tree.body.nodes()?;
         let rename = declaration_order_names(mir::line_tokens(nodes)?);
         let mut head = String::new();
         tree.head.write_line(&mut head);
@@ -281,7 +277,8 @@ fn differing_statement(a: &ContextProbe, b: &ContextProbe) -> Option<Span> {
         ),
     ]);
     let canonical = |text: &str| canonical_locals(&mir::rename_idents(text, &entry));
-    let (ca, cb) = (canonical(&a.text), canonical(&b.text));
+    let (ta, tb) = (mir::events_text(&a.events), mir::events_text(&b.events));
+    let (ca, cb) = (canonical(&ta), canonical(&tb));
     let line = ca
         .lines()
         .zip(cb.lines())
@@ -290,13 +287,21 @@ fn differing_statement(a: &ContextProbe, b: &ContextProbe) -> Option<Span> {
             (ca.lines().count() != cb.lines().count())
                 .then(|| ca.lines().count().min(cb.lines().count()))
         })?;
-    // The pass whose text still has that line locates it.
-    let probe = if a.text.lines().count() > line { a } else { b };
-    let offset: usize = probe.text.lines().take(line).map(|l| l.len() + 1).sum();
+    // The pass whose text still has that line locates it: the event that prints it.
+    let probe = if ta.lines().count() > line { a } else { b };
+    let mut at = probe.events.len();
+    let mut seen = 0;
+    for (idx, event) in probe.events.iter().enumerate() {
+        seen += event.line().lines().count().max(1);
+        if seen > line {
+            at = idx;
+            break;
+        }
+    }
     probe
         .marks
         .iter()
-        .filter(|(mark, _)| *mark <= offset)
+        .filter(|(mark, _)| *mark <= at)
         .max_by_key(|(mark, _)| *mark)
         .map(|(_, span)| *span)
 }
@@ -455,7 +460,7 @@ pub(super) fn lower_standalone_tree(
                     continue;
                 }
                 let local = ctx.fresh(&format!("p_{}", p.name));
-                ctx.line(format!("let {local} = temp[{n}];"));
+                ctx.inst(format!("let {local} = temp[{n}];"));
                 ctx.record_option_alias(&local);
                 ctx.bind_var(
                     p.name.clone(),
@@ -485,12 +490,12 @@ pub(super) fn lower_standalone_tree(
     let mut frame = frame;
     if !frame.empty && !stmts_always_return(&d.body, env, &t.owner_module, true) {
         ctx.emit_all_cleanups()?;
-        ctx.line("return true;".to_owned());
+        ctx.inst("return true;");
     } else {
         frame.no_trailing_return = false;
     }
     if let Some(probe) = probe {
-        probe.text = ctx.em.text().to_owned();
+        probe.events = ctx.em.events().to_vec();
         probe.marks = std::mem::take(&mut ctx.stmt_marks);
     }
     let mut air = AirTrees::default();
@@ -633,7 +638,7 @@ pub(super) fn write_framed_tree(
     };
     if let (Some((espan, slot)), Some(locals)) = (event_local, frame.locals) {
         // `.air` grows the frame to fit the named locals (after an explicit `local[0]` pin).
-        let used = mir::count_frame_locals(body.body());
+        let used = mir::count_frame_locals(body.stmts());
         if used > usize::from(locals) || usize::from(slot) < used {
             return Err(Error::at(
                 espan,
@@ -734,7 +739,7 @@ pub(super) fn emit_guard_tree(
             ctx.lower_stmts(stmts)?;
             if !stmts_always_return(stmts, env, owner_module, true) {
                 ctx.emit_all_cleanups()?;
-                ctx.line("return true;".to_owned());
+                ctx.inst("return true;");
             }
         }
     }

@@ -43,7 +43,7 @@ impl<'a> TreeLowerer<'a> {
             value_return: None,
             tuple_return: None,
             return_mode: TreeReturnMode::Flexible,
-            em: mir::Emitter::new(1),
+            em: mir::Emitter::new(),
             raw_blocks: 0,
             next_id: 0,
             var_scopes: vec![root_vars],
@@ -113,7 +113,7 @@ impl<'a> TreeLowerer<'a> {
         // `#[bhav(keep_layout)]` keeps the backend pass off as a `raw` block that ends the body
         // and keeps its layout would: lowering itself is unchanged.
         self.keep_layout |= self.pinned_layout;
-        let formats_text = self.raw_formats_text || mir::body_formats_text(self.em.text());
+        let formats_text = self.raw_formats_text || mir::events_format_text(self.em.events());
         if formats_text {
             self.env.saw_text_tree.set(true);
         }
@@ -131,13 +131,16 @@ impl<'a> TreeLowerer<'a> {
         let bottom_frame = (matches!(self.tree_ctx, TreeContext::ObjectSelf)
             || self.inherited_entry_save)
             && self.frame_args == 0;
-        let body = replace_outside_strings(self.em.text(), PIN_SLOT, "0");
-        let body_nodes = mir::parse_body_shared(&body);
-        let body_ref = match &body_nodes {
-            Some(nodes) => mir::Body::Nodes(nodes),
-            None => mir::Body::Text(&body),
+        let unpinned = unpin_events(self.em.events());
+        let assembled = mir::assemble(&unpinned).filter(|nodes| mir::nodes_stand_alone(nodes));
+        let body_stmts = match &assembled {
+            Some(nodes) => std::borrow::Cow::Borrowed(nodes.as_slice()),
+            None => std::borrow::Cow::Owned(mir::Finished::from_events(&unpinned).stmts().to_vec()),
         };
-        let body_reads_global_34 = mir::may_read_global_34(body_ref, &self.raw_consts);
+        let body_nodes = assembled
+            .as_deref()
+            .filter(|nodes| mir::nodes_modelled(nodes));
+        let body_reads_global_34 = mir::may_read_global_34(&body_stmts, &self.raw_consts);
         if body_reads_global_34 {
             self.env.saw_global_34.set(true);
         }
@@ -145,7 +148,7 @@ impl<'a> TreeLowerer<'a> {
         // as well: dropping a store, or the local it initializes, shifts which local lives in
         // word 0, and that read sees what Create Object wrote there.
         let bottom_reads_unwritten = bottom_frame
-            && !body_nodes.as_deref().is_some_and(|nodes| {
+            && !body_nodes.is_some_and(|nodes| {
                 mir::locals_defined_before_reads(nodes, mir::DrawRanges::Literal)
             });
         let main_rules = self.env.reads_global_34
@@ -202,28 +205,36 @@ impl<'a> TreeLowerer<'a> {
             option_aliases: &self.option_aliases,
             aliased: &aliased,
         };
-        let body = self.em.into_text();
-        let mut out = if self.used_saved_stack_obj {
-            let save = mir::StackObjOp::Save(mir::SAVED_STACK_OBJ).text();
-            format!("    {save}\n{body}")
-        } else {
-            body
-        };
         // The body reads the entry object when an `.air` token names it (a comment does not). A
         // source constant of that name, which a raw block reads as a constant, is not the entry
         // object, and neither is a raw block's own local or label of that name. The inherit
         // check's Sim lowering emits no entry save of its own (`track_stack_obj`), only this one.
         let declares_self_obj = self.has_self_obj_local && !self.inherited_entry_save;
-        if self.inherited_entry_save
+        let saves_self_obj = self.inherited_entry_save
             && !self.raw_consts.contains_key(mir::SELF_OBJ)
             && !self
                 .raw_reserved
                 .iter()
                 .any(|(name, _)| *name == mir::SELF_OBJ)
-            && names_token(&out, mir::SELF_OBJ)
-        {
-            let save = mir::StackObjOp::Save(mir::SELF_OBJ).text();
-            out = format!("    {save}\n{out}");
+            && names_token(self.em.events(), mir::SELF_OBJ);
+        // The body as written, but with the pin read as word 0 where the tree has one: a tree
+        // with a pinned `push_interaction` has no raw block (that is an error), so nothing else
+        // names an explicit local: the pin takes slot 0, and `.air` allocates the named locals
+        // after it.
+        let pinned = self.pin_span.is_some();
+        let (written, assembled) = match unpinned {
+            std::borrow::Cow::Owned(unpinned) if pinned => (unpinned, assembled),
+            std::borrow::Cow::Owned(_) => (self.em.take(), None),
+            std::borrow::Cow::Borrowed(_) => (self.em.take(), assembled),
+        };
+        let mut before = Vec::new();
+        if saves_self_obj {
+            before.push(mir::Inst::new(mir::StackObjOp::Save(mir::SELF_OBJ).text()));
+        }
+        if self.used_saved_stack_obj {
+            before.push(mir::Inst::new(
+                mir::StackObjOp::Save(mir::SAVED_STACK_OBJ).text(),
+            ));
         }
         // A raw block that reads a source constant named like the scratch word would read the
         // word instead (`.air` locals win over constants).
@@ -263,16 +274,29 @@ impl<'a> TreeLowerer<'a> {
                 ));
             }
         }
-        if self.pin_span.is_some() {
-            // A tree with a pinned `push_interaction` has no raw block (that is an error), so
-            // nothing else names an explicit local: the pin takes slot 0, and `.air` allocates
-            // the named locals after it.
-            out = replace_outside_strings(&out, PIN_SLOT, "0");
-        }
         // The events `.ignore_events()` drops go to a word after every other local.
-        if self.event_scratch {
-            out.push_str(&format!("    let {};\n", builders::ANIM_EVENT_SCRATCH));
-        }
+        let after = self
+            .event_scratch
+            .then(|| mir::Inst::new(format!("let {};", builders::ANIM_EVENT_SCRATCH)));
+        let out = match assembled {
+            Some(nodes) => mir::Finished::from_nodes(
+                before
+                    .into_iter()
+                    .map(mir::Stmt::Inst)
+                    .chain(nodes)
+                    .chain(after.map(mir::Stmt::Inst))
+                    .collect(),
+            ),
+            None => {
+                let events: Vec<mir::Event> = before
+                    .into_iter()
+                    .map(mir::Event::Inst)
+                    .chain(written)
+                    .chain(after.map(mir::Event::Inst))
+                    .collect();
+                mir::Finished::from_events(&events)
+            }
+        };
         let mut finished = mir::finish_body(out.clone(), &facts);
         // A fixed frame (`locals = N`) too small for the option copies would fail to build:
         // where the copies' reads allow it (`mir::alias_option_temps`), every binding reads its
@@ -283,7 +307,7 @@ impl<'a> TreeLowerer<'a> {
         // tree's own text may name a frame word (a copy may fill the word it shows), with a
         // kept layout, a wide inline call (it reads the nodes after it), or main's rules (the
         // copy is an Expression, whose scratch-pointer write global 34 reads).
-        let words = |body: &mir::Finished| mir::frame_words(body.body(), facts.min_locals);
+        let words = |body: &mir::Finished| mir::frame_words(body.stmts(), facts.min_locals);
         if let Some(n) = self.frame_locals
             && !self.fit_aliases.is_empty()
             && !self.keep_layout
@@ -382,8 +406,39 @@ impl<'a> TreeLowerer<'a> {
         name
     }
 
-    pub(super) fn line(&mut self, text: String) {
-        self.em.line(&text);
+    /// Writes one simple instruction.
+    pub(super) fn inst(&mut self, text: impl AsRef<str>) {
+        self.em.inst(text.as_ref());
+    }
+
+    /// Opens `if COND {`.
+    pub(super) fn open_if(&mut self, cond: impl AsRef<str>) {
+        self.em.open_if(cond.as_ref());
+    }
+
+    /// Closes the open arm and opens `} else if COND {`.
+    pub(super) fn else_if(&mut self, cond: impl AsRef<str>) {
+        self.em.else_if(cond.as_ref());
+    }
+
+    /// Closes the open arm and opens `} else {`.
+    pub(super) fn open_else(&mut self) {
+        self.em.open_else();
+    }
+
+    /// Closes the open block.
+    pub(super) fn close(&mut self) {
+        self.em.close();
+    }
+
+    /// Opens `'label: while COND {` (`while true {` for the condition `true`).
+    pub(super) fn open_while(&mut self, label: Option<&str>, cond: impl AsRef<str>) {
+        self.em.open_while(label, cond.as_ref());
+    }
+
+    /// Opens the labelled block `'label: {`.
+    pub(super) fn open_block(&mut self, label: impl AsRef<str>) {
+        self.em.open_block(label.as_ref());
     }
 
     pub(super) fn with_owner_module<T>(
@@ -1315,23 +1370,64 @@ impl<'a> TreeLowerer<'a> {
     }
 }
 
-/// Whether an `.air` identifier token of `body` is `name` (comments and strings are not tokens,
-/// and neither is a part of a qualified constant's name such as `name.tuning`, since a local has
-/// no fields, nor the tree a `call name` runs). A body that does not lex counts as naming it.
-fn names_token(body: &str, name: &str) -> bool {
+/// `events` with the pinned slot's placeholder ([`PIN_SLOT`]) read as word 0.
+fn unpin_events(events: &[mir::Event]) -> std::borrow::Cow<'_, [mir::Event]> {
+    let unpin = |text: &str| replace_outside_strings(text, PIN_SLOT, "0");
+    let names_pin = |event: &mir::Event| match event {
+        mir::Event::Inst(l) => l.text().contains(PIN_SLOT),
+        mir::Event::If(c) | mir::Event::ElseIf(c) | mir::Event::While { cond: Some(c), .. } => {
+            c.text().contains(PIN_SLOT)
+        }
+        mir::Event::Raw(region) => region.text().contains(PIN_SLOT),
+        _ => false,
+    };
+    if !events.iter().any(names_pin) {
+        return std::borrow::Cow::Borrowed(events);
+    }
+    events
+        .iter()
+        .map(|event| match event {
+            mir::Event::Inst(l) if l.text().contains(PIN_SLOT) => {
+                mir::Event::Inst(mir::Inst::new(unpin(l.text())))
+            }
+            mir::Event::If(c) if c.text().contains(PIN_SLOT) => {
+                mir::Event::If(mir::Cond::new(unpin(c.text())))
+            }
+            mir::Event::ElseIf(c) if c.text().contains(PIN_SLOT) => {
+                mir::Event::ElseIf(mir::Cond::new(unpin(c.text())))
+            }
+            mir::Event::While {
+                label,
+                cond: Some(c),
+            } if c.text().contains(PIN_SLOT) => mir::Event::While {
+                label: label.clone(),
+                cond: Some(mir::Cond::new(unpin(c.text()))),
+            },
+            mir::Event::Raw(region) if region.text().contains(PIN_SLOT) => {
+                let text = unpin(region.text());
+                mir::Event::Raw(mir::RawRegion::new(text.lines()))
+            }
+            other => other.clone(),
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+/// Whether an `.air` identifier token of the body lowering wrote as `events` is `name`
+/// (comments and strings are not tokens, and neither is a part of a qualified constant's name
+/// such as `name.tuning`, since a local has no fields, nor the tree a `call name` runs). A body
+/// that does not lex counts as naming it.
+fn names_token(events: &[mir::Event], name: &str) -> bool {
     // The MIR keeps `if`, `else`, `while` and a `while true` loop's `true` in its structure,
     // not in any line's tokens: those names scan the text.
     if matches!(name, "if" | "else" | "while" | "true") {
-        return crate::lexer::tokenize_shared(body).map_or(true, |t| names_token_in(&t, name));
+        return crate::lexer::tokenize(&mir::events_text(events))
+            .map_or(true, |t| names_token_in(&t, name));
     }
-    let nodes = mir::parse_body_shared(body);
-    let body = match &nodes {
-        Some(nodes) => mir::Body::Nodes(nodes),
-        None => mir::Body::Text(body),
-    };
-    // A token scan over each instruction and condition alone is one over the text: no pattern
-    // below spans a line break.
-    mir::with_body_tokens(body, |lines| {
+    // A token scan over each instruction, condition and region alone is one over the text: no
+    // pattern below spans a line break.
+    let body = mir::Finished::from_events(events);
+    mir::with_body_tokens(body.stmts(), |lines| {
         lines.iter().any(|tokens| names_token_in(tokens, name))
     })
     .unwrap_or(true)
@@ -1755,6 +1851,13 @@ fn frame_local_word(air_name: &str) -> Option<u16> {
 #[cfg(test)]
 mod names_token_tests {
     use super::{names_token, names_token_in};
+    use crate::v2::mir::Emitter;
+
+    fn events(body: &str) -> Vec<crate::v2::mir::Event> {
+        let mut em = Emitter::new();
+        em.raw_lines(body.lines(), true);
+        em.into_events()
+    }
 
     /// A body's instructions name a token as the body's whole text does, MIR or not.
     #[test]
@@ -1774,13 +1877,13 @@ mod names_token_tests {
                 "x", "y", "tuning", "call", "n0", "if", "else", "while", "true",
             ] {
                 assert_eq!(
-                    names_token(body, name),
+                    names_token(&events(body), name),
                     names_token_in(&tokens, name),
                     "{name} in {body}"
                 );
             }
         }
         // A body that does not lex counts as naming it.
-        assert!(names_token("    y := \"open;\n", "x"));
+        assert!(names_token(&events("    y := \"open;\n"), "x"));
     }
 }

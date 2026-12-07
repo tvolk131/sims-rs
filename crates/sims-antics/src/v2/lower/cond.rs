@@ -70,8 +70,8 @@ fn negated_cmp(op: V2BinOp) -> V2BinOp {
 /// whose operands are infallible (`sims-vm` `memory.rs`: literals, `temp[0..8]`, `stack_obj`,
 /// `my.id`, `my.data[0..72]` but word 25, whose read wakes the object, or a frame local). A
 /// flag test needs a literal flag in `0..=16`: another traps (`expression.rs`, error 0x0d).
-fn air_leaf_ignores_last_result(setup: &str, cond: &str) -> bool {
-    if !setup.trim().is_empty() {
+fn air_leaf_ignores_last_result(setup: &[Event], cond: &str) -> bool {
+    if !setup.is_empty() {
         return false;
     }
     let mut bare = cond.strip_prefix('!').unwrap_or(cond).trim();

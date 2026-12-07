@@ -153,7 +153,7 @@ impl<'a> TreeLowerer<'a> {
             let args_text = self.em.split_off(args_at);
             let staged = self.fresh("rf_obj");
             self.emit_let(&staged, "stack_obj");
-            self.em.append(&args_text);
+            self.em.append(args_text);
             staged_target = staged;
             cursor_saved = true;
             if args.iter().any(|a| self.arg_moves_cursor(&a.value)) {
@@ -165,7 +165,7 @@ impl<'a> TreeLowerer<'a> {
             }
         }
         for (i, (val, _, _)) in staged_args.iter().enumerate() {
-            self.line(format!("temp[{i}] := {val};"));
+            self.inst(format!("temp[{i}] := {val};"));
         }
         let saved_stack_obj = if cursor_saved {
             self.stack_op(mir::StackObjOp::Set(&staged_target));
@@ -207,17 +207,13 @@ impl<'a> TreeLowerer<'a> {
             ..
         } = self.prepare_run_functional(receiver, args, span, change_icon)?;
         if let Some(dst) = result_local {
-            self.line(format!("if {prim} {{"));
-            self.em.indent();
+            self.open_if(&prim);
             self.emit_store(dst, ":=", "1");
-            self.em.dedent();
-            self.line("} else {".to_owned());
-            self.em.indent();
+            self.open_else();
             self.emit_store(dst, ":=", "0");
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
         } else {
-            self.line(format!("{prim};"));
+            self.inst(format!("{prim};"));
         }
         self.emit_stack_restore(&saved_stack_obj);
         Ok(())
@@ -312,14 +308,12 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
 
-        self.line(format!("if !{prim} {{"));
-        self.em.indent();
+        self.open_if(format!("!{prim}"));
         self.emit_stack_restore(&saved_stack_obj);
         self.push_scope(ScopeFrame::block());
         let r = self.lower_stmts(else_body);
         let p = self.pop_scope_and_run_cleanups();
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.close();
         r.and(p)?;
         Ok((final_ty, saved_stack_obj))
     }

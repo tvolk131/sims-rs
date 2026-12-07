@@ -23,11 +23,9 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 // Short-circuit `lhs && rhs`: evaluate rhs ONLY when lhs is true!
                 self.emit_bool_into_local(lhs, dst_local)?;
-                self.line(format!("if {dst_local} != 0 {{"));
-                self.em.indent();
+                self.open_if(format!("{dst_local} != 0"));
                 self.emit_bool_into_local(rhs, dst_local)?;
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
                 Ok(())
             }
             V2Expr::Binary {
@@ -38,11 +36,9 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 // Short-circuit `lhs || rhs`: evaluate rhs ONLY when lhs is false!
                 self.emit_bool_into_local(lhs, dst_local)?;
-                self.line(format!("if {dst_local} == 0 {{"));
-                self.em.indent();
+                self.open_if(format!("{dst_local} == 0"));
                 self.emit_bool_into_local(rhs, dst_local)?;
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
                 Ok(())
             }
             V2Expr::Unary {
@@ -51,26 +47,18 @@ impl<'a> TreeLowerer<'a> {
                 ..
             } => {
                 if let Some(neg) = self.try_lower_negated_simple_air_cond(inner)? {
-                    self.line(format!("if {neg} {{"));
-                    self.em.indent();
+                    self.open_if(&neg);
                     self.emit_store(dst_local, ":=", "1");
-                    self.em.dedent();
-                    self.line("} else {".to_owned());
-                    self.em.indent();
+                    self.open_else();
                     self.emit_store(dst_local, ":=", "0");
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                 } else {
                     self.emit_bool_into_local(inner, dst_local)?;
-                    self.line(format!("if {dst_local} == 0 {{"));
-                    self.em.indent();
+                    self.open_if(format!("{dst_local} == 0"));
                     self.emit_store(dst_local, ":=", "1");
-                    self.em.dedent();
-                    self.line("} else {".to_owned());
-                    self.em.indent();
+                    self.open_else();
                     self.emit_store(dst_local, ":=", "0");
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                 }
                 Ok(())
             }
@@ -108,15 +96,11 @@ impl<'a> TreeLowerer<'a> {
                     || self.is_stack_obj_receiver_expr(receiver)) =>
             {
                 if let Some(simple) = self.try_lower_simple_air_cond(expr)? {
-                    self.line(format!("if {simple} {{"));
-                    self.em.indent();
+                    self.open_if(&simple);
                     self.emit_store(dst_local, ":=", "1");
-                    self.em.dedent();
-                    self.line("} else {".to_owned());
-                    self.em.indent();
+                    self.open_else();
                     self.emit_store(dst_local, ":=", "0");
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                     return Ok(());
                 }
                 if let Some((fn_mod, fn_decl, is_local)) =
@@ -164,15 +148,11 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 if let Some(simple) = self.try_lower_simple_air_cond(expr)? {
-                    self.line(format!("if {simple} {{"));
-                    self.em.indent();
+                    self.open_if(&simple);
                     self.emit_store(dst_local, ":=", "1");
-                    self.em.dedent();
-                    self.line("} else {".to_owned());
-                    self.em.indent();
+                    self.open_else();
                     self.emit_store(dst_local, ":=", "0");
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    self.close();
                     return Ok(());
                 }
                 if let V2Expr::Ident(_, fname) = callee.as_ref()
@@ -206,15 +186,11 @@ impl<'a> TreeLowerer<'a> {
                 let simple = self
                     .try_lower_simple_air_cond(expr)?
                     .ok_or_else(|| Error::at(expr.span(), "expected boolean expression"))?;
-                self.line(format!("if {simple} {{"));
-                self.em.indent();
+                self.open_if(&simple);
                 self.emit_store(dst_local, ":=", "1");
-                self.em.dedent();
-                self.line("} else {".to_owned());
-                self.em.indent();
+                self.open_else();
                 self.emit_store(dst_local, ":=", "0");
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
                 Ok(())
             }
         }
@@ -318,7 +294,7 @@ impl<'a> TreeLowerer<'a> {
             Some(d) => d.to_owned(),
             None => {
                 let d = self.fresh("ifv");
-                self.line(format!("let {d};"));
+                self.inst(format!("let {d};"));
                 d
             }
         };
@@ -345,21 +321,17 @@ impl<'a> TreeLowerer<'a> {
                 simple
             } else {
                 let c = self.fresh("cond");
-                self.line(format!("let {c} = 0;"));
+                self.inst(format!("let {c} = 0;"));
                 self.emit_bool_into_local(cond, &c)?;
                 format!("{c} != 0")
             };
-            self.line(format!("if {cond_text} {{"));
-            self.em.indent();
+            self.open_if(&cond_text);
             let r1 = self.lower_match_arm(then_b, Some(&mut result));
-            self.em.dedent();
             r1?;
-            self.line("} else {".to_owned());
-            self.em.indent();
+            self.open_else();
             let r2 = self.lower_match_arm(else_b, Some(&mut result));
-            self.em.dedent();
             r2?;
-            self.line("}".to_owned());
+            self.close();
         }
         Ok((dest, result.ty))
     }
@@ -417,9 +389,9 @@ impl<'a> TreeLowerer<'a> {
                 ) = then_body
             {
                 let marks_len = self.stmt_marks.len();
-                let prefix = self.em.take_text();
+                let prefix = self.em.take();
                 let mut trial = self.clone();
-                self.em.set_text(prefix);
+                self.em.set(prefix);
                 let dialog_strings = self.env.dialog_strings.borrow().clone();
                 let inherit_calls = self.env.inherit_calls.borrow().clone();
                 let restore_env = |this: &Self| {
@@ -452,14 +424,12 @@ impl<'a> TreeLowerer<'a> {
                         restore_env(self);
                         return Ok(false);
                     }
-                    trial.line(format!("if {text} {{"));
-                    trial.em.indent();
+                    trial.open_if(&text);
                     if let Err(e) = trial.lower_branch(then_body, None) {
                         restore_env(self);
                         return Err(e);
                     }
-                    trial.em.dedent();
-                    trial.line("}".to_owned());
+                    trial.close();
                 }
                 self.commit_trial(trial, marks_len);
                 self.note_negations_loud(cond);
@@ -468,9 +438,9 @@ impl<'a> TreeLowerer<'a> {
             return Ok(false);
         }
         let marks_len = self.stmt_marks.len();
-        let prefix = self.em.take_text();
+        let prefix = self.em.take();
         let mut trial = self.clone();
-        self.em.set_text(prefix);
+        self.em.set(prefix);
         let dialog_strings = self.env.dialog_strings.borrow().clone();
         let inherit_calls = self.env.inherit_calls.borrow().clone();
         let restore_env = |this: &Self| {
@@ -478,8 +448,7 @@ impl<'a> TreeLowerer<'a> {
             *this.env.inherit_calls.borrow_mut() = inherit_calls;
         };
         if looped {
-            trial.line("while true {".to_owned());
-            trial.em.indent();
+            trial.open_while(None, "true");
         }
         // Whether each leaf's setup and test overwrite the last result first (`negated_comparison`).
         let mut leaf_ignores = Vec::with_capacity(leaves.len());
@@ -505,8 +474,7 @@ impl<'a> TreeLowerer<'a> {
             } else {
                 text
             };
-            trial.line(format!("if {text} {{"));
-            trial.em.indent();
+            trial.open_if(&text);
         }
         self.commit_trial(trial, marks_len);
         self.note_chain_negations(op, &leaves, &leaf_ignores, &then_body, &else_body, &result);
@@ -521,11 +489,10 @@ impl<'a> TreeLowerer<'a> {
         let after_inner_stack_self = self.stack_obj_may_be_self;
         let after_inner_cursor_moved = self.cursor_moved_here;
         if looped {
-            self.line("break;".to_owned());
+            self.inst("break;");
         }
         for _ in &leaves {
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.close();
         }
         if looped {
             self.stack_obj_may_be_self = before_stack_self;
@@ -535,9 +502,8 @@ impl<'a> TreeLowerer<'a> {
             let after_outer_cursor_moved = self.cursor_moved_here;
             self.stack_obj_may_be_self = after_inner_stack_self || after_outer_stack_self;
             self.cursor_moved_here = after_inner_cursor_moved || after_outer_cursor_moved;
-            self.line("break;".to_owned());
-            self.em.dedent();
-            self.line("}".to_owned());
+            self.inst("break;");
+            self.close();
         } else {
             self.stack_obj_may_be_self = before_stack_self || after_inner_stack_self;
             self.cursor_moved_here = before_cursor_moved || after_inner_cursor_moved;
@@ -552,8 +518,8 @@ impl<'a> TreeLowerer<'a> {
         for (mark, _) in &mut trial.stmt_marks[marks_len..] {
             *mark += prefix_len;
         }
-        self.em.append(trial.em.text());
-        trial.em.set_text(self.em.take_text());
+        self.em.append(trial.em.take());
+        trial.em.set(self.em.take());
         *self = trial;
     }
 }

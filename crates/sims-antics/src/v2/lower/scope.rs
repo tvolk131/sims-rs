@@ -273,7 +273,7 @@ impl<'a> TreeLowerer<'a> {
             self.cleanup_scopes[target].break_stack_obj_may_be_self |= self.stack_obj_may_be_self;
             self.cleanup_scopes[target].break_cursor_moved_here |= self.cursor_moved_here;
         }
-        self.line(format!("{what} '{air};"));
+        self.inst(format!("{what} '{air};"));
         Ok(())
     }
 
@@ -282,35 +282,31 @@ impl<'a> TreeLowerer<'a> {
     /// sits in an inner loop.
     pub(super) fn emit_continue_step(&mut self, step: &ContinueStep, brk_label: Option<&str>) {
         match step {
-            ContinueStep::Counter(counter) => self.line(format!("{counter} += 1;")),
+            ContinueStep::Counter(counter) => self.inst(format!("{counter} += 1;")),
             ContinueStep::Bottom { var, op, bound } => {
                 let operand = match var.strip_prefix("temp[").and_then(|r| r.strip_suffix(']')) {
                     Some(n) => format!("scope(8, {n})"),
                     None => var.clone(),
                 };
-                self.line(format!("if !{operand} {op} {bound} {{"));
-                self.em.indent();
+                self.open_if(format!("!{operand} {op} {bound}"));
                 match brk_label {
-                    Some(l) => self.line(format!("break '{l};")),
-                    None => self.line("break;".to_owned()),
+                    Some(l) => self.inst(format!("break '{l};")),
+                    None => self.inst("break;"),
                 }
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
             }
             ContinueStep::Range { var, last, step } => {
-                self.line(format!("if {var} == {last} {{"));
-                self.em.indent();
+                self.open_if(format!("{var} == {last}"));
                 match brk_label {
-                    Some(l) => self.line(format!("break '{l};")),
-                    None => self.line("break;".to_owned()),
+                    Some(l) => self.inst(format!("break '{l};")),
+                    None => self.inst("break;"),
                 }
-                self.em.dedent();
-                self.line("}".to_owned());
+                self.close();
                 // A `#[temp(N)]` counter steps as `scope(8, N)`: the same operand, in a spelling
                 // only raw code could also write (see `check_temp_counter_untouched`).
                 match var.strip_prefix("temp[").and_then(|r| r.strip_suffix(']')) {
-                    Some(n) => self.line(format!("scope(8, {n}) {step} 1;")),
-                    None => self.line(format!("{var} {step} 1;")),
+                    Some(n) => self.inst(format!("scope(8, {n}) {step} 1;")),
+                    None => self.inst(format!("{var} {step} 1;")),
                 }
             }
         }
@@ -331,15 +327,13 @@ impl<'a> TreeLowerer<'a> {
         let target_while = self
             .nearest_air_while_idx()
             .expect("enclosing cancel_flag implies an enclosing air while loop");
-        self.line(format!("if {flag} != 0 {{"));
-        self.em.indent();
+        self.open_if(format!("{flag} != 0"));
         self.emit_cleanups_down_to(target_while)?;
         if let Some(saved) = restore_stack {
             self.emit_loop_stack_restore(saved);
         }
-        self.line("break;".to_owned());
-        self.em.dedent();
-        self.line("}".to_owned());
+        self.inst("break;");
+        self.close();
         Ok(())
     }
 
@@ -408,10 +402,7 @@ pub(super) fn stmts_jump_to_label(stmts: &[V2Stmt], label: &str) -> bool {
     })
 }
 
-/// The `'air: ` prefix of a labelled loop's `while` line, empty when nothing names the label.
-pub(super) fn air_label_prefix(jump: Option<&JumpLabel>) -> String {
-    match jump.and_then(|j| j.air.as_deref()) {
-        Some(air) => format!("'{air}: "),
-        None => String::new(),
-    }
+/// The `.air` label of a labelled loop's `while` header, `None` when nothing names the label.
+pub(super) fn air_loop_label(jump: Option<&JumpLabel>) -> Option<String> {
+    jump.and_then(|j| j.air.clone())
 }
