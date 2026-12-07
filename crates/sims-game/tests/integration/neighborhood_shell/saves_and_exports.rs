@@ -327,3 +327,61 @@ fn family_bin_export_button_writes_an_importable_fam_and_says_where() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+/// A saved lot of a format this build does not read refuses lot entry with
+/// its own words, and names the `--saves` file and how to start fresh.
+#[test]
+fn a_lot_saved_in_another_format_names_the_save_file_on_entry() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping the save file hint test");
+        return;
+    };
+    let install = PathBuf::from(root);
+    let tmp_dir = crate::common::TempDir::new("save-file-hint");
+    let saves_path = tmp_dir.join("saves.redb");
+    let mut shell = NeighborhoodShell::open(
+        install,
+        saves_path.clone(),
+        1,
+        true,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("open neighborhood shell");
+    let occupied_lot = shell
+        .map()
+        .lots
+        .iter()
+        .find(|l| matches!(l.status, LotStatus::Occupied { .. }))
+        .expect("occupied residential lot")
+        .id as u32;
+
+    // A saved lot whose header names an older layout.
+    let mut stale = Vec::new();
+    stale.extend_from_slice(&(sims_vm::boot::save::FORMAT - 1).to_le_bytes());
+    stale.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+    stale.extend_from_slice(&[0; 16]);
+    let id = shell.neighborhood_id().to_owned();
+    let state = shell.stored_neighborhood().clone();
+    shell
+        .store()
+        .save_lot_and_neighborhood(&id, occupied_lot, &stale, &state)
+        .expect("write the stale lot");
+
+    let err = shell
+        .enter_lot(occupied_lot)
+        .expect_err("the stale lot refuses entry");
+    let expected = format!(
+        "save format {} with world format {}, expected {}",
+        sims_vm::boot::save::FORMAT - 1,
+        sims_sim::SNAPSHOT_FORMAT,
+        sims_vm::boot::save::FORMAT,
+    );
+    assert!(err.contains(&expected), "the store's words stay: {err}");
+    assert!(
+        err.contains(&format!("(save file: {}", saves_path.display())),
+        "names the save file: {err}"
+    );
+    assert!(err.contains("--saves <new file>"), "says how: {err}");
+    assert_eq!(shell.screen(), ScreenKind::Neighborhood);
+}

@@ -1115,7 +1115,16 @@ impl NeighborhoodShell {
 
     /// Resumes an interrupted active travel trip for `home_house` directly into
     /// its destination lot via [`vm_travel::resume_active_trip_with_cache`].
+    ///
+    /// When a record in the save file is of a format this build does not
+    /// read, the error names the file and how to start fresh with
+    /// `--saves`.
     pub fn resume_active_trip(&mut self, home_house: u32) -> Result<TravelSession, String> {
+        self.resume_active_trip_unhinted(home_house)
+            .map_err(|err| save_file_hint::with_save_file_hint(err, &self.saves_path))
+    }
+
+    fn resume_active_trip_unhinted(&mut self, home_house: u32) -> Result<TravelSession, String> {
         self.start_load_audio();
         self.present_loading_step(
             LoadingKind::Lot,

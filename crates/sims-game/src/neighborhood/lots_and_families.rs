@@ -270,7 +270,16 @@ impl NeighborhoodShell {
     /// automatically resuming an active travel trip if crash-recovery detects a
     /// persisted `TRVL` envelope on `house`, and driving [`LoadingScreen`] audio
     /// cues across the transition.
+    ///
+    /// When a record in the save file is of a format this build does not
+    /// read, the error names the file and how to start fresh with
+    /// `--saves`.
     pub fn enter_lot(&mut self, house: u32) -> Result<(), String> {
+        self.enter_lot_unhinted(house)
+            .map_err(|err| save_file_hint::with_save_file_hint(err, &self.saves_path))
+    }
+
+    fn enter_lot_unhinted(&mut self, house: u32) -> Result<(), String> {
         // Crash recovery: if `house` has an active persisted travel trip,
         // resume it into the destination lot instead of treating the `TRVL`
         // envelope as a raw `Saved` lot.

@@ -4,7 +4,7 @@
 //! (`Lot::placement_bypass`). Pool removal refuses only a pool fixture
 //! (master build type 7, `0x4900c4..0x4900cc`).
 
-use super::ui_sounds::{build_at, later, raisable};
+use super::ui_sounds::{build_at, heard, later, names, raisable};
 use super::wall_sale::on_the_lot;
 use super::*;
 
@@ -522,13 +522,142 @@ fn the_pool_tool_refuses_a_removal_around_a_pool_fixture() {
     let (from, to) = (v.map(|n| n * 16 + 8), next.map(|n| n * 16 + 8));
     let release = point_on(&game, to);
     let funds = game.lot.world().budget.funds;
-    // The removal's check refuses without a sound (`0x48fe8b`); its plan
-    // stays refused as the drag moves, and the release removes nothing.
-    assert_eq!(
-        press_and_move(&mut game, from, to),
-        [Drag::Planned(false); 2]
-    );
+    // The removal's check refuses at the press, without a sound
+    // (`0x48fe8b`, `0x48f17f..0x48f190`): no drag, and the release removes
+    // nothing.
+    assert_eq!(press_and_move(&mut game, from, to), [Drag::Refused; 2]);
+    assert_eq!(heard(&mut game), Vec::<String>::new());
     let _ = game.release_build(release);
     assert_eq!(pooled(&game, v), [true; 2], "the pool stays");
     assert_eq!(game.lot.world().budget.funds, funds);
+}
+
+/// Whether tiles `v` and `v + [1, 0]` are dug by `edit` (Pool or Water).
+fn dug_pair(game: &Game, edit: Edit, v: [i32; 2]) -> [bool; 2] {
+    [v, [v[0] + 1, v[1]]].map(|t| edit.dug(game, t).expect("a land tool"))
+}
+
+/// Digs tiles `v` and `v + [1, 0]` with `edit` (Pool or Water) through the
+/// lot, `v` being the middle of three tiles in a row that the tool could
+/// dig together (so `v - [1, 0]` is open, clear land); `v`.
+#[track_caller]
+fn dig_two(game: &mut Game, edit: Edit) -> [i32; 2] {
+    let prices = game.hud.tool_prices(&game.assets);
+    let size = i32::from(game.lot.world().size);
+    let row = |game: &Game, from: [i32; 2], to: [i32; 2]| match edit {
+        Edit::Pool => {
+            let plan = game.lot.plan_pool_edit(from, to, PoolMode::Dig, &prices);
+            plan.valid && plan.affordable
+        }
+        Edit::Water => {
+            let plan = game
+                .lot
+                .plan_water_edit(from, to, WaterMode::Paint, &prices);
+            plan.valid && plan.affordable
+        }
+        Edit::Wall | Edit::Floor => unreachable!("not a land tool"),
+    };
+    let v = (4..size - 4)
+        .flat_map(|x| (4..size - 4).map(move |y| [x, y]))
+        .find(|&v| row(game, [v[0] - 1, v[1]], [v[0] + 1, v[1]]))
+        .expect("three tiles in a row the tool can dig");
+    let next = [v[0] + 1, v[1]];
+    let dug = match edit {
+        Edit::Pool => {
+            let plan = game.lot.plan_pool_edit(v, next, PoolMode::Dig, &prices);
+            game.lot.build_commit_pool(&plan)
+        }
+        _ => {
+            let plan = game.lot.plan_water_edit(v, next, WaterMode::Paint, &prices);
+            game.lot.build_commit_water(&plan)
+        }
+    };
+    assert!(dug.expect("the dig"), "{edit:?}: the dig");
+    assert_eq!(dug_pair(game, edit, v), [true; 2]);
+    v
+}
+
+/// 1.91's Pool and Water presses run the tool's validator on the press's
+/// tile and start no drag when it refuses (`0x48f15b..0x48f190`,
+/// `0x4978d4..0x497909`). A removal is refused in silence (`0x48fe8b`,
+/// `0x498127`); a dig or paint, over a tile already dug too, with the
+/// limited `UI_error` (`0x48fa7b`, `0x498310`). A press the check accepts
+/// starts the drag, whether or not its own tile changes.
+///
+/// - A removal pressed on clear dry land beside the dug tiles is accepted
+///   and plans the removal as it moves onto them.
+/// - With dug tile `v` locked, the removal and the dig pressed on `v` are
+///   refused at the press, and the release changes nothing. A dig pressed
+///   on the other dug tile, which is open, drags in silence.
+/// - With `move_objects` on, the removal pressed on `v` drags, and its
+///   release removes both tiles; Undo digs them again and Redo removes
+///   them.
+#[test]
+fn a_pool_or_water_press_its_check_refuses_starts_no_drag() {
+    use crate::hud::ERROR;
+    for edit in [Edit::Pool, Edit::Water] {
+        let mut game = open_pack_drawn();
+        let v = dig_two(&mut game, edit);
+        let (beside, next) = ([v[0] - 1, v[1]], [v[0] + 1, v[1]]);
+        let _ = edit.select(&mut game, v);
+        let fine = |t: [i32; 2]| t.map(|n| n * 16 + 8);
+        let press = |game: &mut Game, ctrl: bool, from: [i32; 2], to: [i32; 2]| {
+            later(game, 1_000);
+            game.set_ctrl(ctrl);
+            let drag = press_and_move(game, fine(from), fine(to));
+            (drag, heard(game))
+        };
+        let silent = Vec::<String>::new();
+
+        // The removal on dry land beside the pool is accepted.
+        assert_eq!(
+            press(&mut game, true, beside, next),
+            ([Drag::Planned(false), Drag::Planned(true)], silent.clone()),
+            "{edit:?}: a removal beside"
+        );
+        game.build_drag = None;
+
+        // The locked dug tile refuses both presses.
+        lock(&mut game, v);
+        let funds = game.lot.world().budget.funds;
+        let release = point_on(&game, fine(next));
+        assert_eq!(
+            press(&mut game, true, v, next),
+            ([Drag::Refused; 2], silent.clone()),
+            "{edit:?}: the removal is refused in silence"
+        );
+        let _ = game.release_build(release);
+        assert_eq!(dug_pair(&game, edit, v), [true; 2], "{edit:?}");
+        assert_eq!(game.lot.world().budget.funds, funds, "{edit:?}");
+        assert_eq!(
+            press(&mut game, false, v, v),
+            ([Drag::Refused; 2], names(&[ERROR])),
+            "{edit:?}: the dig over a locked dug tile is refused"
+        );
+        assert_eq!(
+            press(&mut game, false, next, next),
+            ([Drag::Planned(false); 2], silent.clone()),
+            "{edit:?}: the dig over an open dug tile drags in silence"
+        );
+        game.build_drag = None;
+
+        // The bypass: the removal drags and commits, and undoes.
+        game.lot.set_move_objects(true);
+        assert_eq!(
+            press(&mut game, true, v, next),
+            ([Drag::Planned(true); 2], silent.clone()),
+            "{edit:?}: the bypassed removal"
+        );
+        let _ = game.release_build(release);
+        assert_eq!(dug_pair(&game, edit, v), [false; 2], "{edit:?}: removed");
+        if edit == Edit::Pool {
+            assert!(game.lot.world().budget.funds > funds, "refunded");
+        }
+        game.set_ctrl(false);
+        assert!(game.undo_buy(), "{edit:?}: Undo");
+        assert_eq!(dug_pair(&game, edit, v), [true; 2], "{edit:?}: undone");
+        assert_eq!(game.lot.world().budget.funds, funds, "{edit:?}");
+        assert!(game.redo_buy(), "{edit:?}: Redo");
+        assert_eq!(dug_pair(&game, edit, v), [false; 2], "{edit:?}: redone");
+    }
 }

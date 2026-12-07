@@ -869,6 +869,7 @@ mod opening;
 mod photo_album;
 mod pointer;
 mod rezone_and_import;
+mod save_file_hint;
 mod shell_state;
 mod thumbnail_resample;
 mod travel_shell;

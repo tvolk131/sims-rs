@@ -93,7 +93,7 @@ fn open(state: State) -> Game {
 
 /// The interface sounds `game` played since the last call, but for the
 /// speed moves (`0x53b7ea`, `speed_sounds.rs`).
-fn heard(game: &mut Game) -> Vec<String> {
+pub(super) fn heard(game: &mut Game) -> Vec<String> {
     game.take_sounds()
         .into_iter()
         .filter_map(|sound| match sound {
@@ -107,7 +107,7 @@ fn heard(game: &mut Game) -> Vec<String> {
         .collect()
 }
 
-fn names(sounds: &[&str]) -> Vec<String> {
+pub(super) fn names(sounds: &[&str]) -> Vec<String> {
     sounds.iter().map(|&s| s.to_owned()).collect()
 }
 

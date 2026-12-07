@@ -297,11 +297,47 @@ pub fn plan_water_edit(
 /// edit leaves as they are (`0x4981dc`, `0x4983e0`).
 pub(super) fn plan_water(
     world: &World,
-    [start_tile, end_tile]: [[i32; 2]; 2],
+    rect: [[i32; 2]; 2],
     mode: WaterMode,
     prices: &ToolPrices,
     checks: LandChecks<'_>,
 ) -> WaterPlan {
+    water_drag(world, rect, mode, prices, checks).unwrap_or(WaterPlan {
+        mode,
+        water_changes: Vec::new(),
+        height_changes: Vec::new(),
+        grass_changes: Vec::new(),
+        created_water_array: false,
+        net_cost: 0,
+        valid: false,
+        affordable: true,
+    })
+}
+
+/// Whether the Water validator refuses the drag `rect` outright (paint
+/// `0x498310`, remove `0x498127`), as against a drag it accepts that
+/// changes no tile, which [`plan_water`] also calls invalid. The press runs
+/// this check on its own tile and starts no drag when it refuses
+/// (`0x4978d4..0x4978f3`, `0x4978f8..0x497909`). Funds are not part of
+/// it: a paint's cost is the plan's `affordable`.
+pub(super) fn water_drag_refused(
+    world: &World,
+    rect: [[i32; 2]; 2],
+    mode: WaterMode,
+    checks: LandChecks<'_>,
+) -> bool {
+    water_drag(world, rect, mode, &ToolPrices::default(), checks).is_none()
+}
+
+/// [`plan_water`]'s walk: `None` when the validator refuses the drag, and
+/// a plan that is not `valid` when it accepts a drag that changes nothing.
+fn water_drag(
+    world: &World,
+    [start_tile, end_tile]: [[i32; 2]; 2],
+    mode: WaterMode,
+    prices: &ToolPrices,
+    checks: LandChecks<'_>,
+) -> Option<WaterPlan> {
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = WaterPlan {
         mode,
@@ -314,7 +350,7 @@ pub(super) fn plan_water(
         affordable: true,
     };
     if active < 4 {
-        return empty;
+        return None;
     }
     let max_valid = active as i32 - 2;
     let min_x = start_tile[0].min(end_tile[0]);
@@ -328,13 +364,13 @@ pub(super) fn plan_water(
         || min_x > max_x
         || min_y > max_y
     {
-        return empty;
+        return None;
     }
 
     let created_water_array = !world.arrays.contains_key(&WATER_ARRAY);
     let orig_water: Vec<u8> = match world.arrays.get(&WATER_ARRAY) {
         Some(a) if a.stride == 1 && a.data.len() == FULL_SIZE * FULL_SIZE => a.data.clone(),
-        Some(_) => return empty,
+        Some(_) => return None,
         None => vec![0xff; FULL_SIZE * FULL_SIZE],
     };
     let mut water_buf = orig_water.clone();
@@ -347,7 +383,7 @@ pub(super) fn plan_water(
             let idx = cell_index(ux, uy);
             let is_wet = orig_water[idx] < 16;
             if !land_tile_open(world, ux, uy, checks.bypass) {
-                return empty;
+                return None;
             }
             match mode {
                 WaterMode::Paint => {
@@ -355,14 +391,14 @@ pub(super) fn plan_water(
                         continue;
                     }
                     if !tile_supports_water_paint(world, ux, uy, checks) {
-                        return empty;
+                        return None;
                     }
                     water_buf[idx] = 0;
                     changed_tiles.push((ux, uy));
                 }
                 WaterMode::Remove => {
                     if !tile_supports_water_remove(world, ux, uy, checks) {
-                        return empty;
+                        return None;
                     }
                     if !is_wet {
                         continue;
@@ -375,7 +411,7 @@ pub(super) fn plan_water(
     }
 
     if changed_tiles.is_empty() {
-        return empty;
+        return Some(empty);
     }
 
     recompute_water_pool_masks_around(&mut water_buf, active, &changed_tiles);
@@ -465,7 +501,7 @@ pub(super) fn plan_water(
         WaterMode::Remove => 0,
     };
     let affordable = net_cost <= 0 || net_cost <= available_funds(world);
-    WaterPlan {
+    Some(WaterPlan {
         mode,
         water_changes,
         height_changes,
@@ -474,5 +510,5 @@ pub(super) fn plan_water(
         net_cost,
         valid: true,
         affordable,
-    }
+    })
 }
