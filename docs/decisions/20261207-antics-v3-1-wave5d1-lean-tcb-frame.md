@@ -223,7 +223,8 @@ manifest, before (origin/main 805357914) and after:
 | Raw statements in idiomatic trees | 1,329 | 1,303 | 1,327 |
 | Raw trees | 4 | 4 | 4 |
 
-All 1,191 objects lift with no failures and no counterexamples. The after run changes 13
+The after column was measured twice, before and after the review fix of §7 item 2, with
+the same totals. All 1,191 objects lift with no failures and no counterexamples. The after run changes 13
 objects, removing 26 raw statements. The largest gains are the pet socials (6 each), the
 awnings (2 each), the NPC socials and a studio-lot controller (2 each), and four fences or
 arches (1 each). One tabloid tree moves from equivalent to identical. The 95 inconclusive
