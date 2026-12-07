@@ -4,8 +4,11 @@ use super::*;
 
 /// Current [`StoredNeighborhood`] schema version. Only this version is read;
 /// a record of any other version is refused, never migrated. Bump it in the
-/// commit that changes the record's fields or what they mean.
-pub const NEIGHBORHOOD_FORMAT: u32 = 6;
+/// commit that changes the record's fields or what they mean, or the layout
+/// of the tables stored beside it: format 7 keeps character and base house
+/// files as shared deflated blobs and saved lots deflated, so a store an
+/// older build wrote is refused rather than read without its files.
+pub const NEIGHBORHOOD_FORMAT: u32 = 7;
 
 /// Default `"architecture value multiplier"` from `Global.far` `FCNS #4`
 /// (`0x6e4a88`, `0x3f333333`).

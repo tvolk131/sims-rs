@@ -46,6 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod blobs;
 mod identity;
 mod lots;
 mod neighborhoods;
@@ -56,11 +57,17 @@ mod thumbnail;
 mod thumbnails;
 mod txn;
 
+pub use blobs::MAX_STORED_FILE_BYTES;
+use blobs::{
+    BlobHash, PreparedBlob, decode_lot, encode_lot, load_blob, parallel_map, put_blob,
+    release_blobs_in_txn, remove_neighborhood_files_in_txn, set_character_in_txn,
+};
 pub(crate) use identity::neighborhood_iff_path;
 pub use identity::read_family_surnames;
 use identity::{
     advance_version, bind_store_file_identity, bump_neighborhood_revision, mint_instance_id,
 };
+pub use open::COMPACT_ON_OPEN_MIN_FILE_BYTES;
 pub use record::{
     DEFAULT_ARCH_VALUE_MULTIPLIER, DEFAULT_LAYOUT_HISTORY_FILL, DEFAULT_NEW_FAMILY_START_HOUR,
     ExportSnapshot, FAMILY_FLAG_BIT_3, FAMILY_FLAG_HAS_CATEGORY_1, FAMILY_FLAG_HAS_CATEGORY_9,
@@ -74,8 +81,9 @@ pub use thumbnail::{
 };
 use thumbnail::{decode_lot_thumbnail, encode_lot_thumbnail};
 use txn::{
-    SaveInputsChange, character_files_in, purge_lot_thumbnails_in_txn,
-    purge_removed_family_albums_in_txn, read_expected, save_inputs_in, update_save_inputs_in_txn,
+    SaveInputsChange, base_house_in, character_files_in, purge_lot_thumbnails_in_txn,
+    purge_removed_family_albums_in_txn, read_expected, save_inputs_in, saved_lot_in,
+    update_save_inputs_in_txn,
 };
 
 /// Key inside [`NEIGHBORHOOD_META`] holding this REDB store's persistent
@@ -120,16 +128,25 @@ pub enum CheckedCommitError {
 pub(crate) const NEIGHBORHOODS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("neighborhoods");
 
-/// Raw immutable `Characters/*.iff` bytes keyed by `(neighborhood_id, filename)`.
-const NEIGHBORHOOD_CHARACTERS: TableDefinition<(&str, &str), &[u8]> =
-    TableDefinition::new("neighborhood_characters");
+/// The [`NEIGHBORHOOD_BLOBS`] hash of each `Characters/*.iff` file (a
+/// directory entry, ending in `/`, names the empty blob), keyed by
+/// `(neighborhood_id, filename)`.
+const NEIGHBORHOOD_CHARACTER_REFS: TableDefinition<(&str, &str), BlobHash> =
+    TableDefinition::new("neighborhood_character_refs");
 
-/// Raw base `Houses/HouseXX.iff` bytes keyed by `(neighborhood_id, house_number)`.
-const NEIGHBORHOOD_HOUSES: TableDefinition<(&str, u32), &[u8]> =
-    TableDefinition::new("neighborhood_houses");
+/// The [`NEIGHBORHOOD_BLOBS`] hash of each base `Houses/HouseXX.iff` file,
+/// keyed by `(neighborhood_id, house_number)`.
+const NEIGHBORHOOD_HOUSE_REFS: TableDefinition<(&str, u32), BlobHash> =
+    TableDefinition::new("neighborhood_house_refs");
 
-/// Latest saved lot bytes (`sims_vm::boot::save::Saved::encode`) keyed by
-/// `(neighborhood_id, house_number)`.
+/// Character and base house files shared by every neighborhood, keyed by
+/// the SHA-256 of their uncompressed bytes and stored as deflated frames
+/// ([`blobs`]). Each one is named by at least one reference above.
+const NEIGHBORHOOD_BLOBS: TableDefinition<BlobHash, &[u8]> =
+    TableDefinition::new("neighborhood_blobs");
+
+/// Latest saved lot bytes (`sims_vm::boot::save::Saved::encode`) as deflated
+/// frames ([`blobs::encode_lot`]), keyed by `(neighborhood_id, house_number)`.
 const NEIGHBORHOOD_LOTS: TableDefinition<(&str, u32), &[u8]> =
     TableDefinition::new("neighborhood_lots");
 

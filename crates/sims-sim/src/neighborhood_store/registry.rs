@@ -72,6 +72,45 @@ impl NeighborhoodStore {
             houses: houses.len(),
         };
 
+        // Hash every file on all cores, then frame (the slow part) only the
+        // distinct files the store does not already hold, so importing a
+        // second neighborhood that ships the same files writes almost
+        // nothing new. A blob dropped between this read and the write
+        // transaction is framed in the transaction instead.
+        let contents: Vec<&[u8]> = characters
+            .values()
+            .chain(houses.values())
+            .map(Vec::as_slice)
+            .collect();
+        let hashes = parallel_map(&contents, |bytes| blobs::blob_hash(bytes));
+        let mut distinct: BTreeMap<BlobHash, &[u8]> = BTreeMap::new();
+        for (hash, bytes) in hashes.iter().zip(&contents) {
+            distinct.entry(*hash).or_insert(bytes);
+        }
+        let mut missing: Vec<(BlobHash, &[u8])> = Vec::new();
+        {
+            let txn = self.db.begin_read().map_err(store)?;
+            match txn.open_table(NEIGHBORHOOD_BLOBS) {
+                Ok(blobs) => {
+                    for (hash, bytes) in &distinct {
+                        if blobs.get(hash).map_err(store)?.is_none() {
+                            missing.push((*hash, bytes));
+                        }
+                    }
+                }
+                Err(redb::TableError::TableDoesNotExist(_)) => {
+                    missing.extend(distinct.iter().map(|(hash, bytes)| (*hash, *bytes)));
+                }
+                Err(error) => return Err(store(error)),
+            }
+        }
+        let mut framed: BTreeMap<BlobHash, Vec<u8>> = parallel_map(&missing, |&(hash, bytes)| {
+            blobs::encode_blob(bytes).map(|framed| (hash, framed))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let (character_hashes, house_hashes) = hashes.split_at(characters.len());
+
         let txn = self.db.begin_write().map_err(store)?;
         {
             let mut nh_table = txn.open_table(NEIGHBORHOODS).map_err(store)?;
@@ -83,32 +122,12 @@ impl NeighborhoodStore {
             stored.instance_id = mint_instance_id(&txn, self.store_id, prev_instance, id)?;
             stored.revision = 0;
             let encoded = stored.encode();
-            let mut char_table = txn.open_table(NEIGHBORHOOD_CHARACTERS).map_err(store)?;
-            let mut house_table = txn.open_table(NEIGHBORHOOD_HOUSES).map_err(store)?;
             let mut lot_table = txn.open_table(NEIGHBORHOOD_LOTS).map_err(store)?;
             let mut meta_table = txn.open_table(NEIGHBORHOOD_META).map_err(store)?;
 
             // Remove any prior records for this neighborhood ID cleanly.
-            let mut old_chars = Vec::new();
-            for item in char_table.range((id, "")..).map_err(store)? {
-                let (k, _) = item.map_err(store)?;
-                let (nh_key, name) = k.value();
-                if nh_key != id {
-                    break;
-                }
-                old_chars.push(name.to_owned());
-            }
-            for name in old_chars {
-                char_table.remove((id, name.as_str())).map_err(store)?;
-            }
-            let old_houses: Vec<u32> = house_table
-                .range((id, 0u32)..=(id, u32::MAX))
-                .map_err(store)?
-                .filter_map(|item| item.ok().map(|(k, _)| k.value().1))
-                .collect();
-            for number in old_houses {
-                house_table.remove((id, number)).map_err(store)?;
-            }
+            let mut released = BTreeSet::new();
+            remove_neighborhood_files_in_txn(&txn, id, &mut released)?;
             let old_lots: Vec<u32> = lot_table
                 .range((id, 0u32)..=(id, u32::MAX))
                 .map_err(store)?
@@ -126,16 +145,29 @@ impl NeighborhoodStore {
                 .map_err(store)?
                 .insert(id, save_inputs.as_slice())
                 .map_err(store)?;
-            for (name, bytes) in &characters {
-                char_table
-                    .insert((id, name.as_str()), bytes.as_slice())
-                    .map_err(store)?;
+            {
+                // In key order: the B-tree then fills its pages in turn
+                // rather than splitting them, which keeps the file small.
+                let mut blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
+                for (hash, bytes) in &distinct {
+                    if blobs.get(hash).map_err(store)?.is_none() {
+                        let value = match framed.remove(hash) {
+                            Some(value) => value,
+                            None => blobs::encode_blob(bytes)?,
+                        };
+                        blobs.insert(hash, value.as_slice()).map_err(store)?;
+                    }
+                }
+                let mut char_refs = txn.open_table(NEIGHBORHOOD_CHARACTER_REFS).map_err(store)?;
+                for (name, hash) in characters.keys().zip(character_hashes) {
+                    char_refs.insert((id, name.as_str()), hash).map_err(store)?;
+                }
+                let mut house_refs = txn.open_table(NEIGHBORHOOD_HOUSE_REFS).map_err(store)?;
+                for (&number, hash) in houses.keys().zip(house_hashes) {
+                    house_refs.insert((id, number), hash).map_err(store)?;
+                }
             }
-            for (&number, bytes) in &houses {
-                house_table
-                    .insert((id, number), bytes.as_slice())
-                    .map_err(store)?;
-            }
+            release_blobs_in_txn(&txn, released)?;
             if meta_table.get(ACTIVE_KEY).map_err(store)?.is_none() {
                 meta_table
                     .insert(ACTIVE_KEY, id.as_bytes())
@@ -203,28 +235,9 @@ impl NeighborhoodStore {
             let mut nh_table = txn.open_table(NEIGHBORHOODS).map_err(store)?;
             existed = nh_table.remove(id).map_err(store)?.is_some();
             if existed {
-                let mut char_table = txn.open_table(NEIGHBORHOOD_CHARACTERS).map_err(store)?;
-                let mut chars = Vec::new();
-                for item in char_table.range((id, "")..).map_err(store)? {
-                    let (k, _) = item.map_err(store)?;
-                    let (nh_key, name) = k.value();
-                    if nh_key != id {
-                        break;
-                    }
-                    chars.push(name.to_owned());
-                }
-                for name in chars {
-                    char_table.remove((id, name.as_str())).map_err(store)?;
-                }
-                let mut house_table = txn.open_table(NEIGHBORHOOD_HOUSES).map_err(store)?;
-                let houses: Vec<u32> = house_table
-                    .range((id, 0u32)..=(id, u32::MAX))
-                    .map_err(store)?
-                    .filter_map(|item| item.ok().map(|(k, _)| k.value().1))
-                    .collect();
-                for number in houses {
-                    house_table.remove((id, number)).map_err(store)?;
-                }
+                let mut released = BTreeSet::new();
+                remove_neighborhood_files_in_txn(&txn, id, &mut released)?;
+                release_blobs_in_txn(&txn, released)?;
                 let mut lot_table = txn.open_table(NEIGHBORHOOD_LOTS).map_err(store)?;
                 let lots: Vec<u32> = lot_table
                     .range((id, 0u32)..=(id, u32::MAX))

@@ -2,13 +2,42 @@
 
 use super::*;
 
+/// A store file smaller than this is never compacted on open, so a fresh
+/// or small store opens without the extra pass (16 MiB).
+pub const COMPACT_ON_OPEN_MIN_FILE_BYTES: u64 = 16 << 20;
+
+/// Bytes of the pages `db` has allocated: what compaction can shrink its
+/// file to, near enough.
+fn allocated_bytes(db: &Database) -> Result<u64> {
+    let txn = db.begin_write().map_err(store)?;
+    let stats = txn.stats().map_err(store)?;
+    txn.abort().map_err(store)?;
+    Ok(stats.allocated_pages() * stats.page_size() as u64)
+}
+
+/// Compacts `db` when its file at `path` is at least
+/// [`COMPACT_ON_OPEN_MIN_FILE_BYTES`] and over twice the bytes its pages
+/// hold. REDB reuses freed pages but never returns them to the file system
+/// otherwise, so a store that once held more (deleted neighborhoods,
+/// replaced lots, pruned autosaves) would keep its largest size.
+fn compact_if_bloated(db: &mut Database, path: &Path) -> Result<bool> {
+    let file_len = std::fs::metadata(path).map_err(store)?.len();
+    if file_len < COMPACT_ON_OPEN_MIN_FILE_BYTES
+        || file_len <= allocated_bytes(db)?.saturating_mul(2)
+    {
+        return Ok(false);
+    }
+    db.compact().map_err(store)
+}
+
 impl NeighborhoodStore {
     /// Opens an existing REDB neighborhood store or creates a new one,
     /// ensuring a persistent 128-bit store identity bound to both the database
     /// metadata and the underlying file identity (canonical path and Unix
     /// device/inode) so copied database files never share a store identity.
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Database::create(path).map_err(store)?;
+        let mut db = Database::create(path).map_err(store)?;
+        compact_if_bloated(&mut db, path)?;
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let existing = {
             let txn = db.begin_read().map_err(store)?;
@@ -52,6 +81,17 @@ impl NeighborhoodStore {
             db: Arc::new(db),
             store_id,
         })
+    }
+
+    /// Compacts the store file, returning its freed pages to the file
+    /// system; `true` if it shrank. Fails while another handle shares the
+    /// database (a clone of this store, or an autosave or album handle made
+    /// from it), since compaction needs every transaction closed.
+    pub fn compact(&mut self) -> Result<bool> {
+        let db = Arc::get_mut(&mut self.db).ok_or_else(|| {
+            Error::Store("cannot compact while other handles share the store".into())
+        })?;
+        db.compact().map_err(store)
     }
 
     /// Persistent 128-bit identity of this REDB store file.

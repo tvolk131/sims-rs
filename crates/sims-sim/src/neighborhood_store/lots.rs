@@ -8,7 +8,7 @@ impl NeighborhoodStore {
     pub fn list_houses(&self, id: &str) -> Result<Vec<u32>> {
         let txn = self.db.begin_read().map_err(store)?;
         let mut houses = std::collections::BTreeSet::new();
-        match txn.open_table(NEIGHBORHOOD_HOUSES) {
+        match txn.open_table(NEIGHBORHOOD_HOUSE_REFS) {
             Ok(table) => {
                 for entry in table.range((id, 0u32)..=(id, u32::MAX)).map_err(store)? {
                     let (key, _) = entry.map_err(store)?;
@@ -34,26 +34,25 @@ impl NeighborhoodStore {
     /// Loads the imported base `HouseXX.iff` bytes for `(id, house)`, if any.
     pub fn load_base_house(&self, id: &str, house: u32) -> Result<Option<Vec<u8>>> {
         let txn = self.db.begin_read().map_err(store)?;
-        let table = match txn.open_table(NEIGHBORHOOD_HOUSES) {
-            Ok(table) => table,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-            Err(error) => return Err(store(error)),
-        };
-        Ok(table
-            .get((id, house))
-            .map_err(store)?
-            .map(|value| value.value().to_vec()))
+        base_house_in(&txn, id, house)
     }
 
     /// Stores base `HouseXX.iff` bytes for `(id, house)`, bumping `id`'s
     /// neighborhood revision if it already exists so open lot sessions cannot
     /// overwrite the replaced base house on Save & Leave.
     pub fn save_base_house(&self, id: &str, house: u32, bytes: &[u8]) -> Result<()> {
+        let blob = PreparedBlob::new(bytes)?;
         let txn = self.db.begin_write().map_err(store)?;
+        let mut released = BTreeSet::new();
         {
-            let mut table = txn.open_table(NEIGHBORHOOD_HOUSES).map_err(store)?;
-            table.insert((id, house), bytes).map_err(store)?;
+            let mut blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
+            put_blob(&mut blobs, &blob.hash, &blob.framed)?;
+            let mut house_refs = txn.open_table(NEIGHBORHOOD_HOUSE_REFS).map_err(store)?;
+            if let Some(old) = house_refs.insert((id, house), &blob.hash).map_err(store)? {
+                released.insert(old.value());
+            }
         }
+        release_blobs_in_txn(&txn, released)?;
         bump_neighborhood_revision(&txn, self.store_id, id)?;
         txn.commit().map_err(store)
     }
@@ -115,15 +114,7 @@ impl NeighborhoodStore {
     /// Loads the latest saved lot bytes for `(id, house)`, if any.
     pub fn load_saved_lot(&self, id: &str, house: u32) -> Result<Option<Vec<u8>>> {
         let txn = self.db.begin_read().map_err(store)?;
-        let table = match txn.open_table(NEIGHBORHOOD_LOTS) {
-            Ok(table) => table,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-            Err(error) => return Err(store(error)),
-        };
-        Ok(table
-            .get((id, house))
-            .map_err(store)?
-            .map(|value| value.value().to_vec()))
+        saved_lot_in(&txn, id, house)
     }
 
     /// Atomically persists both a saved lot blob and the updated neighborhood
@@ -270,6 +261,13 @@ impl NeighborhoodStore {
                 )));
             }
         }
+        let framed_lots: Vec<(u32, Vec<u8>)> = parallel_map(lots, |&(house, bytes)| {
+            encode_lot(bytes).map(|framed| (house, framed))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let contents: Vec<&[u8]> = character_files.iter().map(|(_, b)| b.as_slice()).collect();
+        let prepared = PreparedBlob::all(&contents)?;
         let txn = self.db.begin_write().map_err(store)?;
         let committed_version;
         {
@@ -326,20 +324,37 @@ impl NeighborhoodStore {
             }
             let encoded = committed.encode();
             let mut lot_table = txn.open_table(NEIGHBORHOOD_LOTS).map_err(store)?;
-            for &(house, lot_bytes) in lots {
-                lot_table.insert((id, house), lot_bytes).map_err(store)?;
+            for (house, framed) in &framed_lots {
+                lot_table
+                    .insert((id, *house), framed.as_slice())
+                    .map_err(store)?;
             }
             nh_table.insert(id, encoded.as_slice()).map_err(store)?;
             if !remove_character_files.is_empty() || !character_files.is_empty() {
-                let mut char_table = txn.open_table(NEIGHBORHOOD_CHARACTERS).map_err(store)?;
-                for rel_path in remove_character_files {
-                    char_table.remove((id, rel_path.as_str())).map_err(store)?;
+                let mut released = BTreeSet::new();
+                {
+                    let mut char_refs =
+                        txn.open_table(NEIGHBORHOOD_CHARACTER_REFS).map_err(store)?;
+                    let mut blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
+                    for rel_path in remove_character_files {
+                        if let Some(old) =
+                            char_refs.remove((id, rel_path.as_str())).map_err(store)?
+                        {
+                            released.insert(old.value());
+                        }
+                    }
+                    for ((filename, _), blob) in character_files.iter().zip(&prepared) {
+                        set_character_in_txn(
+                            &mut char_refs,
+                            &mut blobs,
+                            id,
+                            filename,
+                            blob,
+                            &mut released,
+                        )?;
+                    }
                 }
-                for (filename, bytes) in character_files {
-                    char_table
-                        .insert((id, filename.as_str()), bytes.as_slice())
-                        .map_err(store)?;
-                }
+                release_blobs_in_txn(&txn, released)?;
             }
             if let Some(lot_id) = remove_thumbnail {
                 let mut thumb_table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;

@@ -43,7 +43,7 @@ fn lot_total_value_and_net_worth_match_sims_exe_191_formula() {
 
 #[test]
 fn stored_neighborhood_decode_rejects_short_corrupt_and_other_versions() {
-    assert_eq!(NEIGHBORHOOD_FORMAT, 6);
+    assert_eq!(NEIGHBORHOOD_FORMAT, 7);
 
     // Truncated header (< 4 bytes).
     let short = StoredNeighborhood::decode("bad", &[1, 2]).unwrap_err();
@@ -73,7 +73,7 @@ fn stored_neighborhood_decode_rejects_short_corrupt_and_other_versions() {
     truncated.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
     let refused = StoredNeighborhood::decode("UserData", &truncated).unwrap_err();
     assert!(
-        refused.to_string().contains("corrupt format 6"),
+        refused.to_string().contains("corrupt format 7"),
         "{refused}"
     );
 
@@ -104,7 +104,7 @@ fn made_types_keep_the_order_made() {
     let keys = |n: &StoredNeighborhood| n.made_characters.made.keys().copied().collect::<Vec<_>>();
 
     let bytes = neighborhood.encode();
-    assert_eq!(bytes[..4], 6u32.to_le_bytes());
+    assert_eq!(bytes[..4], 7u32.to_le_bytes());
     let back = StoredNeighborhood::decode("UserData", &bytes).unwrap();
     assert_eq!(keys(&back), [0x0005_7000, 0x0005_1000]);
 }
