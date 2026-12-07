@@ -28,6 +28,9 @@ pub enum SoundPreset {
     Sizzle,
     ShowerSpray,
     WrenchClank,
+    /// A bar of music for a stereo: a plucked melody over a bass line and a soft beat
+    /// ([`synthesize_stereo_music`]).
+    StereoMusic,
 }
 
 /// Custom parametric tone/noise synthesizer specification.
@@ -49,6 +52,7 @@ pub struct SynthSpec {
 #[must_use]
 pub fn synthesize_preset(preset: SoundPreset) -> Vec<u8> {
     let spec = match preset {
+        SoundPreset::StereoMusic => return synthesize_stereo_music(),
         SoundPreset::UiClick => SynthSpec {
             sample_rate: SAMPLE_RATE,
             duration_ms: 45,
@@ -173,6 +177,89 @@ pub fn synthesize_preset(preset: SoundPreset) -> Vec<u8> {
     synthesize_wav(&spec).expect("built-in audio preset satisfies all bounds")
 }
 
+/// One note of [`STEREO_MELODY`] or [`STEREO_BASS`]: its start and length in sixteenths of a
+/// bar, and its pitch in Hz.
+type Note = (u32, u32, f64);
+
+/// The stereo's bar: 120 beats a minute, four to the bar, in sixteenths of 125 ms.
+const STEREO_SIXTEENTH_MS: u32 = 125;
+/// A rising and falling C major figure (C5 E5 G5 C6 G5 E5 D5 G4 ...), plucked.
+const STEREO_MELODY: [Note; 10] = [
+    (0, 2, 523.25),
+    (2, 2, 659.25),
+    (4, 2, 783.99),
+    (6, 2, 1046.50),
+    (8, 1, 783.99),
+    (9, 1, 659.25),
+    (10, 2, 587.33),
+    (12, 1, 392.00),
+    (13, 1, 493.88),
+    (14, 2, 523.25),
+];
+/// The bass under it: C2 for half the bar, then G2, then back to C2 for the last beat.
+const STEREO_BASS: [Note; 3] = [(0, 8, 65.41), (8, 4, 98.00), (12, 4, 65.41)];
+
+/// Synthesizes [`SoundPreset::StereoMusic`]: one bar (two seconds, to the whole sample) of a plucked melody with its
+/// octave, a round bass and a soft noise beat on each quarter, mixed and normalized to 0.6 of
+/// full scale. Deterministic like every preset ([`libm`] and a fixed xorshift32 seed), and the
+/// bar ends on silence so a stereo that plays it again and again does not click between bars.
+#[must_use]
+pub fn synthesize_stereo_music() -> Vec<u8> {
+    let rate = f64::from(SAMPLE_RATE);
+    let sixteenth = (SAMPLE_RATE * STEREO_SIXTEENTH_MS / 1000) as usize;
+    let len = sixteenth * 16;
+    let mut mix = vec![0.0f64; len];
+
+    // A plucked tone: a sine and its octave, a fast attack and an exponential decay, faded out
+    // over its last tenth so it ends at zero.
+    let mut add_note = |(start, steps, hz): Note, level: f64, decay: f64, octave: f64| {
+        let begin = start as usize * sixteenth;
+        let count = steps as usize * sixteenth;
+        let attack = (rate * 0.004) as usize;
+        for i in 0..count {
+            let t = i as f64 / rate;
+            let phase = TAU * hz * t;
+            let tone = libm::sin(phase) + octave * libm::sin(phase * 2.0);
+            let env_attack = (i as f64 / attack as f64).min(1.0);
+            let frac = i as f64 / count as f64;
+            let tail = if frac > 0.9 { (1.0 - frac) * 10.0 } else { 1.0 };
+            mix[begin + i] += tone * level * env_attack * libm::exp(-decay * t) * tail;
+        }
+    };
+    for note in STEREO_MELODY {
+        add_note(note, 0.55, 5.5, 0.35);
+    }
+    for note in STEREO_BASS {
+        add_note(note, 0.65, 1.2, 0.15);
+    }
+
+    // The beat: a short burst of smoothed noise on every quarter, the downbeat louder.
+    let mut rng = 0x5EED_B0A7u32;
+    let mut lp = 0.0f64;
+    let hit = (rate * 0.06) as usize;
+    for beat in 0..4 {
+        let begin = beat * 4 * sixteenth;
+        let level = if beat == 0 { 0.35 } else { 0.22 };
+        for i in 0..hit {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            let white = (f64::from(rng) / f64::from(u32::MAX)) * 2.0 - 1.0;
+            lp = lp * 0.55 + white * 0.45;
+            let env = libm::exp(-60.0 * (i as f64 / rate));
+            mix[begin + i] += lp * level * env;
+        }
+    }
+
+    let peak = mix.iter().fold(0.0f64, |peak, s| peak.max(s.abs()));
+    let gain = if peak > 0.0 { 0.6 / peak } else { 0.0 };
+    let samples: Vec<i16> = mix
+        .iter()
+        .map(|s| ((s * gain).clamp(-1.0, 1.0) * f64::from(i16::MAX)) as i16)
+        .collect();
+    encode_pcm16_wav(SAMPLE_RATE, &samples).expect("the stereo's bar fits a WAV")
+}
+
 /// Synthesizes PCM 16-bit mono RIFF/WAVE bytes from a [`SynthSpec`], validating
 /// sample rate, duration, finiteness, and maximum sample budget before allocating.
 pub fn synthesize_wav(spec: &SynthSpec) -> Result<Vec<u8>> {
@@ -288,4 +375,66 @@ pub fn encode_pcm16_wav(sample_rate: u32, samples: &[i16]) -> Result<Vec<u8>> {
         out.extend_from_slice(&s.to_le_bytes());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 16-bit samples of a synthesized WAV.
+    fn samples(wav: &[u8]) -> Vec<i16> {
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[36..40], b"data");
+        wav[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b))
+            .collect()
+    }
+
+    #[test]
+    fn the_stereo_music_is_a_two_second_bar_that_ends_on_silence() {
+        let wav = synthesize_preset(SoundPreset::StereoMusic);
+        assert_eq!(wav, synthesize_stereo_music(), "the preset is the bar");
+        assert_eq!(wav, synthesize_stereo_music(), "and deterministic");
+        let pcm = samples(&wav);
+        // Sixteen whole sixteenths of 2,756 samples: two seconds, less four samples.
+        assert_eq!(pcm.len(), 16 * 2_756, "two seconds");
+        let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        assert_eq!(
+            peak,
+            (0.6 * f64::from(i16::MAX)) as u16,
+            "normalized to 0.6"
+        );
+        assert!(
+            pcm.last().unwrap().unsigned_abs() < 64,
+            "it ends on silence"
+        );
+        // Every beat of the bar sounds: no quarter is silent.
+        let quarter = pcm.len() / 4;
+        for (beat, part) in pcm.chunks(quarter).enumerate() {
+            let loud = part.iter().map(|s| s.unsigned_abs()).max().unwrap();
+            assert!(loud > 4_000, "beat {beat} sounds ({loud})");
+        }
+    }
+
+    #[test]
+    fn the_stereo_music_is_longer_and_richer_than_a_one_note_preset() {
+        let music = samples(&synthesize_preset(SoundPreset::StereoMusic));
+        let thud = samples(&synthesize_preset(SoundPreset::SoftThud));
+        assert!(music.len() > thud.len() * 4);
+        // A melody changes pitch: count the sign changes in each eighth of the bar, which
+        // follow the pitch of the loudest note sounding.
+        let eighth = music.len() / 8;
+        let crossings: Vec<usize> = music
+            .chunks(eighth)
+            .map(|part| part.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count())
+            .collect();
+        let (low, high) = (
+            crossings.iter().min().unwrap(),
+            crossings.iter().max().unwrap(),
+        );
+        assert!(high > low, "the pitch moves through the bar: {crossings:?}");
+    }
 }

@@ -69,26 +69,32 @@ wall_pattern = 32
 wall_style = 1
 enclose_walls = false
 
-# Traversable doorways connecting every room and the front porch
+# Traversable doorways connecting every room and the front porch. Each keeps its wall (in a
+# door's style) and holds an open archway, so the four rooms stay rooms of their own, indoors,
+# and a Sim walks between them through the archway (`open-archway.antics`).
 [[doorway]]
 x = 30
 y = 27
 side = "west"
+object = "open-archway"
 
 [[doorway]]
 x = 25
 y = 24
 side = "north"
+object = "open-archway"
 
 [[doorway]]
 x = 29
 y = 21
 side = "west"
+object = "open-archway"
 
 [[doorway]]
 x = 26
 y = 31
 side = "north"
+object = "open-archway"
 
 # Starter Cottage Furniture Placements (all household essentials)
 [[placement]]
@@ -206,10 +212,10 @@ direction = 6
 
 [[placement]]
 object = "open-front-door"
-x = 26
+x = 25
 y = 31
 level = 1
-direction = 0
+direction = 4
 
 [[placement]]
 object = "open-bench"

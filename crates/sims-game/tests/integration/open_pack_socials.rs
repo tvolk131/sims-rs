@@ -213,7 +213,27 @@ fn a_chat_walks_over_and_grows_social_and_the_relationship_both_ways() {
     let mut game = open_pack_game();
     let (me, other) = pair(&game);
     set_motives(&mut game, &[me, other], &[(SOCIAL, -50.0), (FUN, 0.0)]);
-    social(&mut game, me, other, CHAT);
+    let uid = game
+        .lot_mut()
+        .queue_interaction(me, other, CHAT)
+        .expect("an order")
+        .expect("the queue takes it");
+    run_until(&mut game, 200, |g| active(g, me).uid == uid);
+    assert_eq!(active(&game, me).uid, uid, "the social starts");
+    // The Sims stood together for it: the first stretch pays with them side
+    // by side. (The other Sim is free to go about its day in between; it may
+    // be off to make the bed in the next room by the time the talk ends.)
+    run_until(&mut game, 1_500, |g| {
+        relationship(g.lot().world(), me, other, DAILY) > 0
+    });
+    let at = |game: &Game, id: u16| {
+        let p = game.lot().world().objects[&id].position;
+        [p[0], p[1]]
+    };
+    let apart = tiles_apart(at(&game, me), at(&game, other));
+    assert!(apart < 3.0, "the Sims talked {apart} tiles apart");
+    run_until(&mut game, 1_500, |g| active(g, me).uid != uid);
+    assert_ne!(active(&game, me).uid, uid, "the social ends");
     for sim in [me, other] {
         assert!(
             motive(&game, sim, SOCIAL) > -40.0,
@@ -236,13 +256,6 @@ fn a_chat_walks_over_and_grows_social_and_the_relationship_both_ways() {
             "the lifetime one grows slower"
         );
     }
-    // The Sims stood together for it.
-    let at = |id: u16| {
-        let p = game.lot().world().objects[&id].position;
-        [p[0], p[1]]
-    };
-    let apart = tiles_apart(at(me), at(other));
-    assert!(apart < 3.0, "the Sims talked {apart} tiles apart");
 }
 
 #[test]

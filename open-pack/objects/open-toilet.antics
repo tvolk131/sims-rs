@@ -124,7 +124,10 @@ impl PlumbingFixture for OpenPorcelainToilet {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Unclog Toilet", autonomy = 50, advertises = [room +45 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_unclog_toilet)]
+    /// Unclogging and repairing also advertise Bladder: the toilet is the house's one, so a Sim
+    /// that needs it sees to it (with the starter house's rooms indoors, a Sim standing in a
+    /// well-kept room thinks little of the Room a clog takes from the bathroom).
+    #[interaction("Unclog Toilet", autonomy = 50, advertises = [room +45 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_unclog_toilet)]
     fn unclog_toilet(&mut self, sim: &mut Sim) {
         if !approach(sim) {
             return false;
@@ -148,7 +151,7 @@ impl PlumbingFixture for OpenPorcelainToilet {
         self.clogged && !self.broken
     }
 
-    #[interaction("Repair Toilet", autonomy = 40, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_toilet)]
+    #[interaction("Repair Toilet", autonomy = 40, advertises = [room +35 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_toilet)]
     fn repair_toilet(&mut self, sim: &mut Sim) {
         if !approach(sim) {
             return false;

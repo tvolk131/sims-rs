@@ -1,0 +1,98 @@
+// Open Archway (master 0x7F00_00B0, lead 0x7F00_00B1, far tile 0x7F00_00B2) — the opening a
+// starter-house doorway leaves in a wall. The wall stays (so the rooms on either side stay rooms
+// of their own, and an indoor room stays indoors), and the archway is the way through it: a door
+// in the engine's sense (object type 8, each tile with the door function, callback 15), with one
+// tile on each side of the wall. A Sim routing to something in the other room picks the archway,
+// walks up to the tile on its own side, stands on it a moment and steps through onto the tile on
+// the far side. The wall's look (the opening drawn in it) is the game's: a doorway's wall keeps
+// style 3, which the open pack's wall art cuts an arch into.
+//
+// The starter house puts one in each `[[doorway]]` (`starter-house.toml`). It is not sold: it has
+// no catalog category.
+
+struct OpenArchway {}
+
+impl Default for OpenArchway {
+    fn default() -> Self {
+        Self {}
+    }
+}
+
+impl Object for OpenArchway {
+    const NAME: &str = "Open Archway";
+    const GUID: u32 = 0x7F00_00B0;
+    const PRICE: u16 = 0;
+    const OBJECT_TYPE: u16 = 8;
+    const DESCRIPTION: &str = "A clean-room doorway through a starter-house wall, with a threshold mat on either side.";
+    const SPRITE: Sprite = Sprite::procedural("meal_plate", #7A5A3A, #7A5A3A, #5E4430);
+    const MASTER_ID: u16 = 1;
+    const TILES: &[Tile] = &[
+        Tile {
+            name: "Open Archway (Near Side)",
+            guid: 0x7F00_00B1,
+            objd_id: 129,
+            offset: [0, 0],
+            lead: true,
+            interaction_group: -1,
+            dgrp_id: 101,
+            shape: "meal_plate",
+        },
+        Tile {
+            name: "Open Archway (Far Side)",
+            guid: 0x7F00_00B2,
+            objd_id: 130,
+            offset: [0, 1],
+            lead: false,
+            interaction_group: -1,
+            dgrp_id: 102,
+            shape: "meal_plate",
+        },
+    ];
+
+    fn init(&mut self) {
+        // A solid object a Sim may stand on: nothing else is put on a doorway's tiles, and a Sim
+        // steps onto the far tile as it comes through.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.flags.set(ObjectFlags::Passable);
+    }
+}
+
+impl OpenArchway {
+    /// The tile on the Sim's own side, where it steps up to the wall. Slot flag 0x800 lets Snap
+    /// put the Sim on a tile whatever its room.
+    const ON_THIS_TILE: Slot = Slot::routing([0.0, 0.0, 0.0]).flags(0x800);
+
+    /// How long the Sim stands on the threshold.
+    const THRESHOLD_TICKS: i16 = 2;
+
+    /// The other tile's place, seen from each tile (a slot's offset is in sixteenths of a tile,
+    /// turned with the archway): the far tile is one tile behind the lead tile, south of it at
+    /// facing 0, and in the room across the wall, which flag 0x800 lets Snap step into.
+    const ACROSS_FROM_LEAD: Slot = Slot::routing([0.0, 16.0, 0.0]).flags(0x800);
+    const ACROSS_FROM_FAR: Slot = Slot::routing([0.0, -16.0, 0.0]).flags(0x800);
+
+    /// The door function: run on the Sim's thread with the tile on the Sim's side as the stack
+    /// object, while its route waits to reach the other room. The Sim walks up to this tile and
+    /// steps onto the other one; false (no way up to the archway, or no room on the far side)
+    /// marks the archway failed for this route, which then tries another way or gives up.
+    #[bhav(id = 4300)]
+    #[callback(15)]
+    fn pass_through(&mut self, sim: &mut Sim) -> bool {
+        // A plain walk, not `approach_near`: that ends by letting a held-off need interrupt
+        // again, and the route through here may be a starving Sim's walk to food, which holds
+        // it off until it gets there.
+        if !GoToRelative::anywhere_near().facing(RelFacing::FaceTarget).run() {
+            return false;
+        }
+        // Onto the threshold first, a moment there, then across.
+        if snap(ON_THIS_TILE) {
+            sleep(THRESHOLD_TICKS);
+        }
+        if self.sub_index == 0 {
+            snap(ACROSS_FROM_LEAD)
+        } else {
+            snap(ACROSS_FROM_FAR)
+        }
+    }
+}
