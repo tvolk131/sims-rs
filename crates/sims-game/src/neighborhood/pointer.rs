@@ -136,6 +136,28 @@ impl NeighborhoodShell {
         }
     }
 
+    /// Whether a modal over the map takes the pointer.
+    fn modal_open(&self) -> bool {
+        self.save_manager.is_open()
+            || self.album_dialog.is_open()
+            || self.travel_dialog_state.is_some()
+            || self.coop_lobby.is_open()
+            || self.import_picker.is_open()
+            || self.credits.is_some()
+            || self.dialog.is_some()
+    }
+
+    /// A modal that opened while a bar held a press takes that press's
+    /// release, so the bars let it go here. Otherwise the press would keep
+    /// every lot from hovering once the modal closed (#807).
+    fn let_bars_go_under_modal(&mut self) {
+        if self.modal_open() {
+            self.chrome.clear_pointer();
+            self.travel_chrome.clear_pointer();
+            self.pressed_lot_id = None;
+        }
+    }
+
     pub fn leave(&mut self) -> bool {
         self.pointer = None;
         if let Some(credits) = &mut self.credits {
@@ -146,14 +168,7 @@ impl NeighborhoodShell {
         let _ = self.save_manager.clear_hover();
         let _ = self.album_dialog.clear_hover();
         let _ = self.coop_lobby.clear_hover();
-        if self.save_manager.is_open()
-            || self.album_dialog.is_open()
-            || self.travel_dialog_state.is_some()
-            || self.coop_lobby.is_open()
-            || self.import_picker.is_open()
-            || self.credits.is_some()
-            || self.dialog.is_some()
-        {
+        if self.modal_open() {
             return true;
         }
         if let ActiveScreen::Lot(session) = &mut self.screen {
@@ -580,6 +595,7 @@ impl NeighborhoodShell {
 
     pub fn release(&mut self, point: [i32; 2]) -> ShellOutcome {
         self.pointer = Some(point);
+        self.let_bars_go_under_modal();
         let frame_size = self.frame_size_u32();
         if self.save_manager.is_open() {
             let cmd = self.save_manager_snapshot.as_ref().and_then(|snap| {
@@ -753,6 +769,7 @@ impl NeighborhoodShell {
     }
 
     pub fn release_outside(&mut self) -> ShellOutcome {
+        self.let_bars_go_under_modal();
         if let Some(credits) = &mut self.credits {
             credits.release(None);
         }

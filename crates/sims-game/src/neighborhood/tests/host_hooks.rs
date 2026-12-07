@@ -215,3 +215,58 @@ fn a_held_travel_bar_press_drops_the_hovered_lot() {
     let _ = shell.hover(lot);
     assert!(shell.hovered_lot_id().is_some(), "released, the lot hovers");
 }
+
+/// A modal that opens while a bar holds a press takes the release, and
+/// the bar lets the press go with it: once the modal closes, the lots
+/// hover again. The same holds for the travel bar and a release outside
+/// the window.
+#[test]
+fn a_modal_over_a_held_bar_press_takes_its_release() {
+    let Some((mut shell, _dir)) = shell() else {
+        return;
+    };
+    shell.resize([800, 600]);
+    let lot = find(&mut shell, |s| s.hovered_lot_id().is_some()).expect("a lot");
+    let button = grid()
+        .find(|&point| {
+            let _ = shell.hover(point);
+            let _ = shell.press(point);
+            let held = shell.chrome.pressed().is_some();
+            let _ = shell.release_outside();
+            held
+        })
+        .expect("an enabled bar button");
+    let _ = shell.hover(button);
+    let _ = shell.press(button);
+    shell.open_credits_modal();
+    let _ = shell.release(lot);
+    assert_eq!(shell.chrome.pressed(), None, "the modal took the release");
+    shell.close_credits_modal();
+    let _ = shell.hover(lot);
+    assert!(shell.hovered_lot_id().is_some(), "the lot hovers again");
+
+    shell
+        .switch_kind(NeighborhoodKind::Downtown)
+        .expect("Downtown");
+    let lot = find(&mut shell, |s| s.hovered_lot_id().is_some()).expect("a Downtown lot");
+    let button = grid()
+        .find(|&point| {
+            let _ = shell.hover(point);
+            let _ = shell.press(point);
+            let held = shell.travel_chrome.pressed().is_some();
+            let _ = shell.release_outside();
+            held
+        })
+        .expect("an enabled travel bar button");
+    let _ = shell.hover(button);
+    let _ = shell.press(button);
+    shell.open_credits_modal();
+    let _ = shell.release_outside();
+    assert_eq!(shell.travel_chrome.pressed(), None);
+    shell.close_credits_modal();
+    let _ = shell.hover(lot);
+    assert!(
+        shell.hovered_lot_id().is_some(),
+        "the Downtown lot hovers again"
+    );
+}

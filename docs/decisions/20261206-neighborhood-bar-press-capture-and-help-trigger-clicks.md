@@ -29,6 +29,12 @@ that was hovered before it. That happens when the host sends a press with
 no move first. The release changes nothing else, and the next move hovers
 lots again.
 
+A modal that opens while a bar holds a press (the Credits, a shell
+dialog, the Save Manager) takes that press's release. `release` and
+`release_outside` now let both bars' presses go whenever a modal is open.
+Without that, a capture left over from before the modal would keep every
+lot from hovering once it closed.
+
 ## 2. The help triggers and the inventory items click
 
 Every help balloon trigger and every inventory item derives from
@@ -83,6 +89,7 @@ a slider, and a test pins that.
 - `neighborhood/tests/host_hooks.rs`:
   - `a_held_bar_press_hovers_no_lot_until_released`
   - `a_held_travel_bar_press_drops_the_hovered_lot`
+  - `a_modal_over_a_held_bar_press_takes_its_release`
   - Both need `SIMS_INSTALL`, and both fail without the change.
 - `hud/tests.rs`:
   `help_triggers_and_inventory_items_click_and_the_sliders_are_silent`
