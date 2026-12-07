@@ -140,3 +140,78 @@ fn a_switch_changes_the_pointer_layer_and_rehover_hovers_again() {
     shell.close_family_bin();
     assert_eq!(shell.pointer_layer(), home);
 }
+
+/// A bar press holds the pointer's moves until it is released, as the
+/// travel bar's does (`0x5da9e3`): a drag from a bar button onto a lot
+/// hovers no lot, and does not light the one the press began over. After
+/// the release, a move onto a lot hovers it again.
+#[test]
+fn a_held_bar_press_hovers_no_lot_until_released() {
+    let Some((mut shell, _dir)) = shell() else {
+        return;
+    };
+    shell.resize([800, 600]);
+    let lot = find(&mut shell, |s| s.hovered_lot_id().is_some()).expect("a lot");
+    let button = grid()
+        .find(|&point| {
+            let _ = shell.hover(point);
+            let _ = shell.press(point);
+            let held = shell.chrome.pressed().is_some();
+            let _ = shell.release_outside();
+            held
+        })
+        .expect("an enabled bar button");
+
+    let _ = shell.hover(button);
+    let _ = shell.press(button);
+    let _ = shell.hover(lot);
+    assert_eq!(shell.hovered_lot_id(), None, "no lot hovers in the drag");
+    assert!(shell.chrome.pressed().is_some(), "the bar still holds it");
+    let _ = shell.release(lot);
+    assert_eq!(
+        shell.screen(),
+        ScreenKind::Neighborhood,
+        "the release opens nothing"
+    );
+    assert_eq!(shell.chrome.pressed(), None);
+    let _ = shell.hover(lot);
+    assert!(shell.hovered_lot_id().is_some(), "released, the lot hovers");
+
+    // A press on the bar with no move before it (the host sent none)
+    // drops the lot the pointer was last over.
+    let _ = shell.press(button);
+    assert_eq!(shell.hovered_lot_id(), None);
+    let _ = shell.release_outside();
+}
+
+/// The travel bar's held press drops a lot hovered before it too.
+#[test]
+fn a_held_travel_bar_press_drops_the_hovered_lot() {
+    let Some((mut shell, _dir)) = shell() else {
+        return;
+    };
+    shell.resize([800, 600]);
+    shell
+        .switch_kind(NeighborhoodKind::Downtown)
+        .expect("Downtown");
+    let lot = find(&mut shell, |s| s.hovered_lot_id().is_some()).expect("a Downtown lot");
+    let button = grid()
+        .find(|&point| {
+            let _ = shell.hover(point);
+            let _ = shell.press(point);
+            let held = shell.travel_chrome.pressed().is_some();
+            let _ = shell.release_outside();
+            held
+        })
+        .expect("an enabled travel bar button");
+    let _ = shell.hover(lot);
+    assert!(shell.hovered_lot_id().is_some());
+    let _ = shell.press(button);
+    assert!(shell.travel_chrome.pressed().is_some());
+    assert_eq!(shell.hovered_lot_id(), None);
+    let _ = shell.hover(lot);
+    assert_eq!(shell.hovered_lot_id(), None, "no lot hovers in the drag");
+    let _ = shell.release_outside();
+    let _ = shell.hover(lot);
+    assert!(shell.hovered_lot_id().is_some(), "released, the lot hovers");
+}

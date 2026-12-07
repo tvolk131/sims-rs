@@ -72,9 +72,14 @@ impl NeighborhoodShell {
                         &self.nbhd_state,
                         &self.chrome_art,
                     );
+                    // A held bar press keeps the pointer's moves too, as
+                    // the travel bar's does: no lot hovers until it is
+                    // released (#807).
                     (
                         btn != prev_btn,
-                        btn.is_some() || point[1] < sims_ui::neighborhood::BAR_HEIGHT,
+                        btn.is_some()
+                            || self.chrome.pressed().is_some()
+                            || point[1] < sims_ui::neighborhood::BAR_HEIGHT,
                     )
                 };
                 let next_lot = if over_bar {
@@ -114,6 +119,20 @@ impl NeighborhoodShell {
                 true
             }
             ActiveScreen::Lot(_) => unreachable!(),
+        }
+    }
+
+    /// Forgets the hovered lot, its card and its highlight, as a move
+    /// onto the bar does. A press the bar takes holds the pointer's moves
+    /// (`0x5da9e3`), so a lot hovered before it (a press with no move
+    /// first) does not stay lit through the drag.
+    fn drop_lot_hover(&mut self) {
+        let prev_lot = self.hovered_lot_id.take();
+        if prev_lot.is_some() {
+            self.hovered_lot_since_us = None;
+            self.hover_card_shown_for = None;
+            self.nbhd_state.hovered_lot = None;
+            self.update_hover_fade(prev_lot, None);
         }
     }
 
@@ -397,6 +416,7 @@ impl NeighborhoodShell {
                         TravelPress::Missed => {}
                         TravelPress::Held => {
                             self.pressed_lot_id = None;
+                            self.drop_lot_hover();
                             return ShellOutcome::redraw();
                         }
                         // Magic Town's Bulldoze and Move In act on mouse-down
@@ -446,6 +466,9 @@ impl NeighborhoodShell {
                     &self.chrome_art,
                 ) {
                     self.pressed_lot_id = None;
+                    if self.chrome.pressed().is_some() {
+                        self.drop_lot_hover();
+                    }
                     if let Some(name) =
                         ui_sounds::bar_press(self.chrome.hovered(), &self.nbhd_state)
                     {
