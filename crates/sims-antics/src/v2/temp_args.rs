@@ -1,0 +1,349 @@
+//! Words staged in the temps before a statement (v3.1 Wave 4A): a call's arguments,
+//! `temps(v0, .., vn-1)`, and a Headline's index, `Headline::..add_index(n)`.
+//!
+//! A call whose callee takes its arguments in the temps (`call ID(temps)`: the temps
+//! pass-through `f(temps)`, or an argless tree or library call) reads `temp[0]..` as its
+//! caller left them. `temps(v0, .., vn-1)` as the last argument of such a call names the words
+//! it passes: the statement holding the call (an expression statement, `let`, an assignment's
+//! value, an `if`'s whole condition or a `return`'s value, under `!` and `?`) is
+//! `temp[0] = v0; .. temp[n-1] = vn-1;` and then the statement with the pass-through `temps`
+//! in its place, so the form builds exactly the nodes that spelling builds.
+//!
+//! The words are written in order, each before the next value is evaluated, so no value reads
+//! a temp (it would read the word an earlier value wrote, not the caller's), and no value
+//! after the first calls anything but `random(..)` (a tree, helper or builtin may read the
+//! words already staged). A call takes one to eight words, and `temps(..)` anywhere else is
+//! refused, as is a helper, tree or import named `temps` (which the form would hide).
+//!
+//! In the same way, the statement holding `Headline::..add_index(n)` is `temp[0] = n;` and
+//! then the statement with the Headline's `HeadlineFlags::AddTemp0` bit set (the primitive
+//! adds `temp[0]` to its icon index).
+
+use crate::error::{Error, Result, Span};
+use crate::v2::analysis::ast_walk::{stmt_blocks, stmt_exprs, walk_expr};
+use crate::v2::ast::{CallArg, V2AssignOp, V2Expr, V2Stmt, V2UnaryOp};
+
+/// The form's name: `temps(v0, .., vn-1)`.
+pub const TEMPS: &str = "temps";
+
+/// What `temps(..)` leaves in the call: the pass-through `temps`, under a name no source can
+/// spell, so a binding or `const` named `temps` does not take it (and a message that names it
+/// names the form).
+pub(crate) const STAGED: &str = "temps(..)";
+
+/// The Headline step that adds a staged word to the icon index.
+pub const ADD_INDEX: &str = "add_index";
+
+/// What `.add_index(n)` leaves in the chain once `n` is staged: the bit alone, under a name no
+/// source can spell.
+pub(crate) const ADD_INDEX_STAGED: &str = "add_index(..)";
+
+/// The most words a call takes in the temps.
+pub const MAX_STAGED: usize = 8;
+
+/// The builtin a value after the first may call: a draw writes its destination and reads no
+/// temp.
+const DRAW: &str = "random";
+
+/// The expression of `s` a call staging its arguments may sit at: an expression statement's,
+/// a `let`'s (not a tuple's), an assignment's value, an `if`'s whole condition or a `return`'s
+/// value.
+fn site(s: &V2Stmt) -> Option<&V2Expr> {
+    match s {
+        V2Stmt::Expr { expr: e, .. }
+        | V2Stmt::If { cond: e, .. }
+        | V2Stmt::Return { value: Some(e), .. }
+        | V2Stmt::Let {
+            init: e,
+            tuple: None,
+            ..
+        }
+        | V2Stmt::Assign { value: e, .. } => Some(e),
+        _ => None,
+    }
+}
+
+/// [`site`], mutably.
+fn site_mut(s: &mut V2Stmt) -> Option<&mut V2Expr> {
+    match s {
+        V2Stmt::Expr { expr: e, .. }
+        | V2Stmt::If { cond: e, .. }
+        | V2Stmt::Return { value: Some(e), .. }
+        | V2Stmt::Let {
+            init: e,
+            tuple: None,
+            ..
+        }
+        | V2Stmt::Assign { value: e, .. } => Some(e),
+        _ => None,
+    }
+}
+
+/// `e` under `!` and `?`.
+fn under(mut e: &V2Expr) -> &V2Expr {
+    while let V2Expr::Unary {
+        op: V2UnaryOp::Not,
+        inner,
+        ..
+    }
+    | V2Expr::Try { inner, .. } = e
+    {
+        e = inner;
+    }
+    e
+}
+
+/// [`under`], mutably.
+fn under_mut(mut e: &mut V2Expr) -> &mut V2Expr {
+    loop {
+        match e {
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            }
+            | V2Expr::Try { inner, .. } => e = inner,
+            other => return other,
+        }
+    }
+}
+
+/// The call of the site of `s` (under `!` and `?`) whose last argument may stage the call's
+/// arguments.
+#[must_use]
+pub fn staged_call(s: &V2Stmt) -> Option<&V2Expr> {
+    let e = under(site(s)?);
+    matches!(e, V2Expr::Call { .. } | V2Expr::MethodCall { .. }).then_some(e)
+}
+
+/// [`staged_call`], mutably: the call's arguments.
+fn staged_args_mut(s: &mut V2Stmt) -> Option<&mut Vec<CallArg>> {
+    match under_mut(site_mut(s)?) {
+        V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. } => Some(args),
+        _ => None,
+    }
+}
+
+/// Whether `e` is a `temps(..)` form.
+#[must_use]
+pub fn is_staged_temps(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Call { callee, .. } if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == TEMPS))
+}
+
+/// Whether `e` reads a temp (`temp[N]`, or the word `temp` at all).
+#[must_use]
+pub fn reads_temp(e: &V2Expr) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| {
+        found |= matches!(x, V2Expr::Ident(_, n) if n == "temp");
+    });
+    found
+}
+
+/// The first call in `e` other than a draw (`random(..)`), which may read the temps.
+#[must_use]
+pub fn call_other_than_draw(e: &V2Expr) -> Option<Span> {
+    let mut at = None;
+    walk_expr(e, &mut |x| {
+        let call = match x {
+            V2Expr::Call { callee, .. } => {
+                !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == DRAW)
+            }
+            V2Expr::MethodCall { .. } | V2Expr::Closure { .. } => true,
+            _ => false,
+        };
+        if call && at.is_none() {
+            at = Some(x.span());
+        }
+    });
+    at
+}
+
+/// The first `temps(..)` form in `e`, closure bodies included.
+#[must_use]
+pub fn staged_form_in(e: &V2Expr) -> Option<Span> {
+    let mut at = None;
+    walk_expr(e, &mut |x| {
+        if at.is_some() {
+            return;
+        }
+        if is_staged_temps(x) {
+            at = Some(x.span());
+        } else if let V2Expr::Closure { body, .. } = x {
+            at = staged_form_in_stmts(body);
+        }
+    });
+    at
+}
+
+/// The first `temps(..)` form in `list`, nested statements and closure bodies included.
+fn staged_form_in_stmts(list: &[V2Stmt]) -> Option<Span> {
+    list.iter().find_map(|s| {
+        stmt_exprs(s)
+            .into_iter()
+            .find_map(staged_form_in)
+            .or_else(|| stmt_blocks(s).into_iter().find_map(staged_form_in_stmts))
+    })
+}
+
+/// Refuses a `temps(..)` form in `e`, which no statement stages: `what` says where it is.
+pub(crate) fn refuse_staged_in(e: &V2Expr, what: &str) -> Result<()> {
+    match staged_form_in(e) {
+        Some(at) => Err(Error::at(
+            at,
+            format!(
+                "'temps(..)' stages a call's arguments before its statement, and {what} has none: write the stores ('temp[0] = ..;') or a block"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuses an item named `temps` that a call `temps(..)` would reach: `what` says what it is.
+pub(crate) fn refuse_named_temps(name: &str, at: Span, what: &str) -> Result<()> {
+    if name == TEMPS {
+        return Err(Error::at(
+            at,
+            format!(
+                "{what} cannot be named 'temps': 'temps(..)' stages a call's arguments in the temps"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Rewrites each statement of `list` (not of the lists nested in it) whose call stages its
+/// arguments with `temps(v0, .., vn-1)` to `temp[0] = v0; ..` and the statement with the
+/// pass-through `temps`, and each whose Headline adds `.add_index(n)` to `temp[0] = n;` and
+/// the statement with the bit alone. Refuses a `temps(..)` anywhere else.
+pub(crate) fn expand_staged_temps(list: &mut Vec<V2Stmt>) -> Result<()> {
+    let mut out: Vec<V2Stmt> = Vec::with_capacity(list.len());
+    for mut s in std::mem::take(list) {
+        let mut staged: Vec<V2Stmt> = Vec::new();
+        if let Some(args) = staged_args_mut(&mut s)
+            && let Some(last) = args.last_mut()
+            && is_staged_temps(&last.value)
+        {
+            let V2Expr::Call {
+                span,
+                type_args,
+                args: values,
+                ..
+            } = &mut last.value
+            else {
+                unreachable!("is_staged_temps matched a call");
+            };
+            let span = *span;
+            if !type_args.is_empty() {
+                return Err(Error::at(span, "'temps(..)' takes no type arguments"));
+            }
+            if values.is_empty() || values.len() > MAX_STAGED {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'temps(..)' stages one to {MAX_STAGED} argument words in 'temp[0]'..'temp[7]', not {}",
+                        values.len()
+                    ),
+                ));
+            }
+            for (i, v) in std::mem::take(values).into_iter().enumerate() {
+                if reads_temp(&v.value) {
+                    return Err(Error::at(
+                        v.span,
+                        "'temps(..)' writes its words in order, each before the next value is read, so a value cannot read a temp: copy it to a local first",
+                    ));
+                }
+                if let Some(at) = staged_form_in(&v.value) {
+                    return Err(Error::at(
+                        at,
+                        "a 'temps(..)' value cannot stage another call's arguments: call it first ('let x = ..;')",
+                    ));
+                }
+                if i > 0
+                    && let Some(at) = call_other_than_draw(&v.value)
+                {
+                    return Err(Error::at(
+                        at,
+                        "'temps(..)' writes its words in order, and a call in a value after the first may read the words already written: copy the value to a local first ('let x = ..;')",
+                    ));
+                }
+                staged.push(temp_store(i, v.span, v.value));
+            }
+            last.value = V2Expr::Ident(span, STAGED.to_owned());
+        }
+        if let Some(e) = site_mut(&mut s)
+            && let Some((at, n)) = take_add_index(under_mut(e))?
+        {
+            if let Some(at) = staged_form_in(&n) {
+                return Err(Error::at(
+                    at,
+                    "an '.add_index(n)' value cannot stage a call's arguments: call it first ('let x = ..;')",
+                ));
+            }
+            staged.push(temp_store(0, at, n));
+        }
+        let mut stray = None;
+        for e in stmt_exprs(&s) {
+            stray = stray.or_else(|| staged_form_in(e));
+        }
+        if let Some(at) = stray {
+            return Err(Error::at(
+                at,
+                "'temps(..)' stages a call's arguments in the temps: write it as the last argument of the call of an expression statement, 'let', an assignment's value, an 'if's whole condition or a 'return's value",
+            ));
+        }
+        out.extend(staged);
+        out.push(s);
+    }
+    *list = out;
+    Ok(())
+}
+
+/// `temp[i] = value;`.
+fn temp_store(i: usize, at: Span, value: V2Expr) -> V2Stmt {
+    V2Stmt::Assign {
+        span: at,
+        target: V2Expr::Index {
+            span: at,
+            base: Box::new(V2Expr::Ident(at, "temp".to_owned())),
+            index: Box::new(V2Expr::Int(at, i as i64)),
+        },
+        op: V2AssignOp::Set,
+        value,
+        pad4: None,
+    }
+}
+
+/// Takes `n` out of the `.add_index(n)` step of the Headline chain `e`, leaving the bit alone
+/// ([`ADD_INDEX_STAGED`]): the step's span and `n`. A step with another arity is left for the
+/// lowering's error, and a second step refused.
+fn take_add_index(e: &mut V2Expr) -> Result<Option<(Span, V2Expr)>> {
+    if crate::v2::lower::extract_builder_chain(e).is_none_or(|c| c.noun != "Headline") {
+        return Ok(None);
+    }
+    let mut taken: Option<(Span, V2Expr)> = None;
+    let mut cur = e;
+    while let V2Expr::MethodCall {
+        span,
+        receiver,
+        method,
+        args,
+        type_args,
+    } = cur
+    {
+        if method == ADD_INDEX && args.len() == 1 && type_args.is_empty() {
+            if taken.is_some() {
+                return Err(Error::at(
+                    *span,
+                    "Headline: the index is added twice (two '.add_index()' steps)",
+                ));
+            }
+            let n = args.pop().expect("one argument").value;
+            *method = ADD_INDEX_STAGED.to_owned();
+            // The steps run outermost last: the first one written is the innermost.
+            taken = Some((*span, n));
+        }
+        cur = receiver;
+    }
+    Ok(taken)
+}

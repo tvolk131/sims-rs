@@ -725,6 +725,12 @@ impl<'a> TreeLowerer<'a> {
                         "unknown identifier 'error' (the error exit is 'panic!();')",
                     ));
                 }
+                if name == crate::v2::temp_args::STAGED {
+                    return Err(Error::at(
+                        *span,
+                        "'temps(..)' stages the arguments of a call to a tree or library fn that takes them in the temps: write it as that call's last argument",
+                    ));
+                }
                 Err(Error::at(*span, format!("unknown identifier '{name}'")))
             }
             V2Expr::Deref { span, inner } => {

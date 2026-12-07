@@ -300,7 +300,8 @@ impl FableKettle {
         } else {
             "args = 4, locals = 0,"
         };
-        has(heat, &["boil(temps)", header]);
+        // v3.1 Wave 4A: the store right before the call is its `temps(..)`.
+        has(heat, &["boil(temps(5))", header]);
         lacks(heat, &["call 4300(temps)", "raw", "temp[0], temp[1]"]);
     }
 }

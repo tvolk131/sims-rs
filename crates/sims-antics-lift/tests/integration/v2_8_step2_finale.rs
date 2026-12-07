@@ -88,7 +88,9 @@ impl V28FinaleTemps {
 "#;
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
-        assert_eq!(caller.matches("add(temps)").count(), 2, "{caller}");
+        // v3.1 Wave 4A: the stores right before the first call are its `temps(..)`.
+        assert_eq!(caller.matches("add(temps").count(), 2, "{caller}");
+        assert!(caller.contains("self.add(temps(3, 4))?;"), "{caller}");
         assert!(!caller.contains("call 4300"), "{caller}");
         assert!(!caller.contains("add(temp[0]"), "{caller}");
     }

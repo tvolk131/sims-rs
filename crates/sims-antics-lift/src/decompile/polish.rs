@@ -312,6 +312,29 @@ impl Model {
         )
     }
 
+    /// Writes each run of temp stores right before a call taking its arguments in the temps
+    /// (`temp[0] = a; temp[1] = b;` and then `self.f(temps);`) as the call's `temps(a, b)`
+    /// (`temp_args`), kept where the object still builds `recompiled`'s bytes (both modes;
+    /// after the cursor targets, whose `.on(o)` may close the call's statement).
+    pub(super) fn temp_args(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("temp[") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_temp_args(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::TEMP_ARGS)
+                    .collect()
+            },
+            1,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// Wraps raw register accesses in `unsafe { }` blocks or expressions where the object
     /// still builds `recompiled`'s bytes (both modes). Earlier passes see the unwrapped source.
     pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {

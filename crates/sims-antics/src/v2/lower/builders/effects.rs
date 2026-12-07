@@ -200,6 +200,7 @@ impl<'a> TreeLowerer<'a> {
         let mut backdrop_arg: Option<&CallArg> = None;
         let mut on_stack_obj = false;
         let mut local_arg: Option<&CallArg> = None;
+        let mut add_index_at: Option<Span> = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
             reject_type_args(targs, mspan, &format!("Headline::{m}()"))?;
             match m {
@@ -240,11 +241,22 @@ impl<'a> TreeLowerer<'a> {
                     };
                     set_once(&mut local_arg, a, mspan, "Headline", "local")?;
                 }
+                // `.add_index(n)` at a statement the desugar stages it at (`temp[0] = n;`
+                // before the statement) is left as the bit alone.
+                crate::v2::temp_args::ADD_INDEX_STAGED => {
+                    set_once(&mut add_index_at, mspan, mspan, "Headline", "add_index")?;
+                }
+                crate::v2::temp_args::ADD_INDEX => {
+                    return Err(Error::at(
+                        mspan,
+                        "'Headline::add_index(n)' stages 'n' in 'temp[0]' before its statement: write the Headline, with one argument to '.add_index(n)', as an expression statement, a 'let', an assignment's value, an 'if's whole condition or a 'return's value",
+                    ));
+                }
                 other => {
                     return Err(Error::at(
                         mspan,
                         format!(
-                            "unknown Headline modifier '.{other}()' (expected '.duration()', '.options()', '.backdrop()', '.on_stack_obj()', or '.local()')"
+                            "unknown Headline modifier '.{other}()' (expected '.duration()', '.options()', '.backdrop()', '.add_index()', '.on_stack_obj()', or '.local()')"
                         ),
                     ));
                 }
@@ -276,6 +288,19 @@ impl<'a> TreeLowerer<'a> {
                 ));
             }
             options |= self.eval_builtin_int(&a.value, "Headline backdrop", 0, 255)?;
+        }
+        // `.add_index(n)` adds `n` to the icon index at run time: the options word's
+        // `HeadlineFlags::AddTemp0` bit (`sims-vm` `primitives/headline.rs`: 0x1000) adds
+        // `temp[0]`, which the primitive reads as it runs, so the desugar stages `n` there
+        // before the statement (`sims_antics::v2::temp_args`).
+        if let Some(at) = add_index_at {
+            if options & HEADLINE_ADD_TEMP0 != 0 {
+                return Err(Error::at(
+                    at,
+                    "Headline: the index is added twice (by '.options()' bit 'HeadlineFlags::AddTemp0' and '.add_index()')",
+                ));
+            }
+            options |= HEADLINE_ADD_TEMP0;
         }
         let mut parts = vec![
             format!("kind: {kind}"),
@@ -572,3 +597,6 @@ impl<'a> TreeLowerer<'a> {
         ))
     }
 }
+
+/// The Headline options word's `HeadlineFlags::AddTemp0` bit: the icon index plus `temp[0]`.
+const HEADLINE_ADD_TEMP0: i64 = 0x1000;

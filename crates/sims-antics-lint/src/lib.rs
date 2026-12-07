@@ -56,6 +56,7 @@ mod file_scope;
 mod fixes;
 mod if_cleanups;
 mod layout;
+mod temp_args;
 pub use layout::LAYOUT_BUDGET;
 mod anim_loop;
 mod let_init;
@@ -123,7 +124,7 @@ pub use entry::{
 pub use entry::{
     lint_v2_behavioral_idioms, lint_v2_cursor_handles, lint_v2_cursor_targets,
     lint_v2_cursor_walks, lint_v2_explicit_contexts, lint_v2_paths, lint_v2_quarantine,
-    lint_v2_sources, pack_dir_of,
+    lint_v2_sources, lint_v2_temp_args, pack_dir_of,
 };
 use fields::{
     DEFINITION_WORDS, ENGINE_ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
@@ -361,6 +362,7 @@ pub const QUARANTINE_RAW_REGISTERS: &str = "quarantine_raw_registers";
 pub const CURSOR_HANDLE: &str = "cursor_handle";
 pub const CURSOR_WALK: &str = "cursor_walk";
 pub const CURSOR_TARGET: &str = "cursor_target";
+pub const TEMP_ARGS: &str = "temp_args";
 
 /// The purity lints: each names a raw VM register the typed surface covers (`temp[N]`, the
 /// `stack_obj` cursor) outside `raw { }`. Advisory for hand-written code, with no fix; the
@@ -661,6 +663,10 @@ pub const LINT_RULES: &[LintRule] = &[
         "the lift's moves of the cursor (`stack_obj = o;`) right before a primitive acting on the cursor's object, written as that primitive's `.on(o)`; proposed by the lift alone",
     ),
     warn(
+        TEMP_ARGS,
+        "the lift's runs of `temp[0] = v0; ..` right before a call taking its arguments in the temps (`f(temps)`, an argless tree or library call), written as the call's `temps(v0, ..)`; proposed by the lift alone",
+    ),
+    warn(
         UNUSED_UNSAFE,
         "an `unsafe { }` block that names no raw register (or sits inside another one)",
     ),
@@ -790,6 +796,9 @@ struct FileLinter<'a> {
     /// The lift's cursor-target mode (`LintMode::CursorTargets`): the only one that proposes
     /// `cursor_target`.
     cursor_targets: bool,
+    /// The lift's staged-arguments mode (`LintMode::TempArgs`): the only one that proposes
+    /// `temp_args`.
+    temp_args: bool,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
