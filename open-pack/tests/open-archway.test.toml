@@ -1,7 +1,8 @@
 # Live sims-vm unit tests for the Open Archway: its door function (`pass_through`, callback 15),
 # which a route runs on the Sim's thread to cross a starter-house wall. The runner's Sim has no
-# route to the archway, so the walk up to it is tested as a clean refusal: the door function
-# returns false (the route then tries another way) and moves nothing. The sims-game integration
+# route to the archway, so the walk up to it is tested as a refusal: the door function returns
+# false (the route then tries another way) and plays no sound; the case checks only those two,
+# not where the Sim ends up. The sims-game integration
 # test `open_pack_routing` covers the crossing itself on the starter house: each archway's two
 # tiles stand in the rooms on either side of its wall, and a Sim walks through every room and out
 # onto the porch.

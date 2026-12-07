@@ -245,9 +245,10 @@ fn open_pack_interior_pick_clickability() {
     // The furniture (1 to 20) and the doorways' archway tiles (21 to 28),
     // all but one archway tile (27) that no view draws off its footprint.
     let expected: BTreeSet<_> = (1..=26).chain([28]).collect();
-    // Two archway tiles, each a flat mat against a doorway's wall, have
-    // off-footprint pixels that a one-frame-height shift does not put back
-    // on their tile.
+    // Two archway tiles (21 and 28, each a flat mat against a doorway's
+    // wall) have off-footprint pixels that a one-frame-height shift does
+    // not put back on their tile. This set is as observed, not derived:
+    // why these two and not the others is not worked out.
     let witnessed: BTreeSet<_> = expected
         .iter()
         .copied()

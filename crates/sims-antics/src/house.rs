@@ -748,7 +748,15 @@ impl StarterHouseManifest {
                         )));
                     }
                 };
-                let object = opt_str(t, "object");
+                let object = match t.get("object") {
+                    None => None,
+                    Some(TomlValue::String(slug)) => Some(slug.clone()),
+                    Some(_) => {
+                        return Err(Error::new(format!(
+                            "[[doorway]] ({x}, {y}).object must be an object's name"
+                        )));
+                    }
+                };
                 if object.is_some()
                     && match side {
                         DoorwaySide::West => x == 0,
@@ -1028,6 +1036,30 @@ pub fn build_starter_house_iff(
     for dw in &manifest.doorways {
         match (dw.placement(), dw.side) {
             (Some(placement), side) => {
+                // A doorway's object is a two-tile door: its lead tile, and
+                // one more one tile on (south at facing 0), which stand on
+                // either side of the wall once placed.
+                let info = catalog.get(&placement.object_slug).ok_or_else(|| {
+                    Error::new(format!(
+                        "starter-house.toml references unknown object '{}'",
+                        placement.object_slug
+                    ))
+                })?;
+                let two_tile_door = match info.tiles.as_slice() {
+                    [lead, far] | [far, lead] if lead.is_lead && !far.is_lead => {
+                        let [dx, dy, dz] =
+                            std::array::from_fn(|n| far.group[n].wrapping_sub(lead.group[n]));
+                        [dx, dy, dz] == [0, 1, 0]
+                    }
+                    _ => false,
+                };
+                if !two_tile_door {
+                    return Err(Error::new(format!(
+                        "[[doorway]] ({}, {}) object '{}' is not a two-tile door (a lead tile \
+                         and one more one tile on)",
+                        dw.x, dw.y, placement.object_slug
+                    )));
+                }
                 set_style(&mut ground_walls, dw.x, dw.y, side)?;
                 door_placements.push(placement);
             }
@@ -1948,19 +1980,37 @@ mod tests {
             group,
             is_lead,
         };
-        BTreeMap::from([(
-            "door".to_owned(),
-            PlacedObjectInfo {
-                slug: "door".to_owned(),
-                name: "Door".to_owned(),
-                price: 0,
-                is_multipart: true,
-                tiles: vec![
+        let object = |slug: &str, tiles| {
+            (
+                slug.to_owned(),
+                PlacedObjectInfo {
+                    slug: slug.to_owned(),
+                    name: slug.to_owned(),
+                    price: 0,
+                    is_multipart: true,
+                    tiles,
+                },
+            )
+        };
+        BTreeMap::from([
+            object(
+                "door",
+                vec![
                     tile("Near", 0x7F00_1001, [0, 0, 0], true),
                     tile("Far", 0x7F00_1002, [0, 1, 0], false),
                 ],
-            },
-        )])
+            ),
+            // One tile: nothing to stand across the wall.
+            object("stool", vec![tile("Stool", 0x7F00_1003, [0, 0, 0], true)]),
+            // Two tiles side by side: the second would stand along the wall.
+            object(
+                "bench",
+                vec![
+                    tile("Left", 0x7F00_1004, [0, 0, 0], true),
+                    tile("Right", 0x7F00_1005, [1, 0, 0], false),
+                ],
+            ),
+        ])
     }
 
     fn surfaces() -> CompiledSurfaces {
@@ -2067,5 +2117,30 @@ mod tests {
         .expect("a valid manifest");
         let error = walls(&unknown).expect_err("no such object");
         assert!(error.message.contains("unknown object 'gate'"), "{error:?}");
+    }
+
+    #[test]
+    fn a_doorway_object_is_named_and_is_a_two_tile_door() {
+        let unnamed = StarterHouseManifest::parse(&house(
+            "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = 7\n",
+        ))
+        .expect_err("an object that is not a name");
+        assert!(
+            unnamed.message.contains("object must be an object's name"),
+            "{unnamed:?}"
+        );
+        for slug in ["stool", "bench"] {
+            let manifest = StarterHouseManifest::parse(&house(&format!(
+                "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = \"{slug}\"\n"
+            )))
+            .expect("a valid manifest");
+            let error = walls(&manifest).expect_err("not a door");
+            assert!(
+                error
+                    .message
+                    .contains(&format!("object '{slug}' is not a two-tile door")),
+                "{error:?}"
+            );
+        }
     }
 }

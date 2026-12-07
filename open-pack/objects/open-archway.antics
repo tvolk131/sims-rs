@@ -55,6 +55,16 @@ impl Object for OpenArchway {
         self.allowed_heights = Height::Floor;
         self.placement = Placement::Floor | Placement::Terrain;
         self.flags.set(ObjectFlags::Passable);
+        // Build Mode takes it out with its wall, as it does a door: each tile may be deleted (the
+        // sale flag), and stands against the wall's side, the lead tile with the wall behind it
+        // and the far tile with it in front, which is how the wall tool finds the door on a
+        // segment it demolishes or draws over.
+        self.buy_flags = BuyFlags::CanSell;
+        if self.sub_index == 0 {
+            self.wall_placement = WallPlacement::NeedsWallBehind;
+        } else {
+            self.wall_placement = WallPlacement::NeedsWallFront;
+        }
     }
 }
 
@@ -65,6 +75,11 @@ impl OpenArchway {
 
     /// How long the Sim stands on the threshold.
     const THRESHOLD_TICKS: i16 = 2;
+
+    /// How many times the Sim tries to step across a far tile someone stands on, and how long it
+    /// waits between tries (60 ticks in all).
+    const CROSS_TRIES: i16 = 20;
+    const CROSS_WAIT_TICKS: i16 = 3;
 
     /// The other tile's place, seen from each tile (a slot's offset is in sixteenths of a tile,
     /// turned with the archway): the far tile is one tile behind the lead tile, south of it at
@@ -85,10 +100,25 @@ impl OpenArchway {
         if !GoToRelative::anywhere_near().facing(RelFacing::FaceTarget).run() {
             return false;
         }
-        // Onto the threshold first, a moment there, then across.
+        // Onto the threshold first, a moment there, then across. Someone standing on the far tile
+        // holds the Sim on its threshold until they step off it, for a while: a Sim still in the
+        // way then fails the archway, and the route tries another way or gives up.
         if snap(ON_THIS_TILE) {
             sleep(THRESHOLD_TICKS);
         }
+        let mut tries = 1;
+        while !self.step_across() {
+            if tries >= CROSS_TRIES {
+                return false;
+            }
+            tries += 1;
+            sleep(CROSS_WAIT_TICKS);
+        }
+        true
+    }
+
+    /// Snaps the Sim from this tile onto the other one: true if it is there now.
+    fn step_across(&mut self) -> bool {
         if self.sub_index == 0 {
             snap(ACROSS_FROM_LEAD)
         } else {

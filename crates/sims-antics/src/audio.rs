@@ -233,10 +233,13 @@ pub fn synthesize_stereo_music() -> Vec<u8> {
         add_note(note, 0.65, 1.2, 0.15);
     }
 
-    // The beat: a short burst of smoothed noise on every quarter, the downbeat louder.
+    // The beat: a short burst of smoothed noise on every quarter, the downbeat louder. Each
+    // burst rises over 2 ms, so the bar starts (and comes round again) on silence, with no
+    // click where it ends and starts over.
     let mut rng = 0x5EED_B0A7u32;
     let mut lp = 0.0f64;
     let hit = (rate * 0.06) as usize;
+    let rise = (rate * 0.002) as usize;
     for beat in 0..4 {
         let begin = beat * 4 * sixteenth;
         let level = if beat == 0 { 0.35 } else { 0.22 };
@@ -246,7 +249,7 @@ pub fn synthesize_stereo_music() -> Vec<u8> {
             rng ^= rng << 5;
             let white = (f64::from(rng) / f64::from(u32::MAX)) * 2.0 - 1.0;
             lp = lp * 0.55 + white * 0.45;
-            let env = libm::exp(-60.0 * (i as f64 / rate));
+            let env = (i as f64 / rise as f64).min(1.0) * libm::exp(-60.0 * (i as f64 / rate));
             mix[begin + i] += lp * level * env;
         }
     }
@@ -407,10 +410,20 @@ mod tests {
             (0.6 * f64::from(i16::MAX)) as u16,
             "normalized to 0.6"
         );
+        // It starts and ends on silence, and each beat's burst rises into its first samples,
+        // so played again from the top there is no click at the seam.
+        let (first, last) = (pcm[0], *pcm.last().unwrap());
+        assert!(last.unsigned_abs() < 64, "it ends on silence ({last})");
+        assert!(first.unsigned_abs() < 64, "it starts on silence ({first})");
         assert!(
-            pcm.last().unwrap().unsigned_abs() < 64,
-            "it ends on silence"
+            (i32::from(last) - i32::from(first)).abs() < 64,
+            "the seam is smooth ({last} to {first})"
         );
+        for beat in 0..4 {
+            let at = beat * pcm.len() / 4;
+            let step = (i32::from(pcm[at + 1]) - i32::from(pcm[at])).abs();
+            assert!(step < 1_000, "beat {beat} rises in ({step})");
+        }
         // Every beat of the bar sounds: no quarter is silent.
         let quarter = pcm.len() / 4;
         for (beat, part) in pcm.chunks(quarter).enumerate() {
