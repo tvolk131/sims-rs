@@ -974,6 +974,16 @@ impl Hud {
             {
                 return None;
             }
+            // An Options help label laid out before the strip collapsed
+            // (`F10`), the mode changed or another tab opened is no longer
+            // there: its press neither clicks nor opens a balloon.
+            Command::OptionsHelp(help)
+                if self.controls.mode != Mode::Options
+                    || !self.controls.expanded
+                    || self.controls.options.tab != Some(options_help_tab(help)) =>
+            {
+                return None;
+            }
             // A mode button laid out before its mode was locked (a lot
             // opened for editing, or a visit, since the last redraw) acts
             // as the disabled button it now is: it plays `UI_error`
@@ -1284,5 +1294,30 @@ pub(super) fn button_sound(item: &Item) -> Option<ButtonSound> {
             Some(ButtonSound::Click)
         }
         _ => None,
+    }
+}
+
+/// The Options tab whose subpanel lays out `help`'s label: the Graphics
+/// labels at `0x514578` and `0x514867`, the Sound rows at `0x515067`, and
+/// the Play labels and Reset Tutorial at `0x5155c3` and `0x515b88`.
+fn options_help_tab(help: sims_ui::command::OptionsHelp) -> sims_ui::command::OptionsTab {
+    use sims_ui::command::{OptionsHelp as H, OptionsTab};
+    match help {
+        H::AntiAlias
+        | H::Shadows
+        | H::Lighting
+        | H::InterfaceEffects
+        | H::TerrainDetail
+        | H::CharacterDetail => OptionsTab::Graphics,
+        H::Fx | H::Music | H::Vox => OptionsTab::Sound,
+        H::AutoCentering
+        | H::FreeWill
+        | H::EdgeScrolling
+        | H::SimInBackground
+        | H::ResetTutorial
+        | H::QuickTips
+        | H::AutoSnapshot
+        | H::LivePip
+        | H::ExportHtml => OptionsTab::Play,
     }
 }

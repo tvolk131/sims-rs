@@ -476,6 +476,55 @@ fn options_help_labels_click_and_then_open_or_close_the_balloon() {
     assert!(pressed >= 10, "{pressed} labels");
 }
 
+/// An Options help label laid out before the strip collapsed (`F10`),
+/// before another tab opened or before the mode changed is gone: its
+/// press neither clicks nor opens a balloon.
+#[test]
+fn a_stale_options_help_label_is_silent() {
+    let label = |game: &Game| {
+        centre(
+            game.panel()
+                .iter()
+                .find(|i| matches!(i.command, Some(Command::OptionsHelp(_))))
+                .expect("a help label"),
+        )
+    };
+    let stale = |game: &mut Game, at: [i32; 2], why: &str| {
+        let _ = heard(game);
+        game.press(at);
+        game.release(at);
+        assert!(heard(game).is_empty(), "{why}");
+        assert!(game.hud.controls.options.help.is_none(), "{why}");
+    };
+
+    let mut game = open(State::Tab(OptionsTab::Graphics));
+    let at = label(&game);
+    assert!(game.toggle_panel());
+    stale(&mut game, at, "collapsed");
+
+    let mut game = open(State::Tab(OptionsTab::Graphics));
+    let at = label(&game);
+    press_command(&mut game, &Command::OpenOptionsTab(OptionsTab::Sound));
+    assert_eq!(game.hud.controls.options.tab, Some(OptionsTab::Sound));
+    stale(&mut game, at, "another tab");
+
+    let mut game = open(State::Tab(OptionsTab::Graphics));
+    let at = label(&game);
+    game.set_mode(Mode::Live);
+    stale(&mut game, at, "another mode");
+
+    // Drawn again on its own tab, the label clicks once more.
+    let mut game = open(State::Tab(OptionsTab::Graphics));
+    let at = label(&game);
+    assert!(game.toggle_panel());
+    game.render();
+    assert!(game.toggle_panel());
+    game.render();
+    let _ = heard(&mut game);
+    game.press(at);
+    assert_eq!(heard(&mut game), names(&[CLICK, WHOOSH]), "redrawn");
+}
+
 /// An inventory item is a `cWinGift` button: its press clicks and
 /// selects. One laid out before the strip collapsed, or before another
 /// panel opened, is gone: its press neither clicks nor selects.

@@ -1308,4 +1308,171 @@ fn build_undo_and_redo_never_test_the_funds() {
         "Wall Redo with no money"
     );
     assert_eq!(world.budget.funds, -wall.net_cost);
+
+    // Wall: a demolition's Undo takes its refund back.
+    let mut world = build_world(20, 5000);
+    interp
+        .build_commit_wall(&mut world, &wall)
+        .unwrap()
+        .expect("the wall commits");
+    let demolition = walls::plan(
+        &world,
+        Definitions {
+            catalog: None,
+            program: None,
+        },
+        [[4, 8], [4, 10]],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Demolish,
+        &prices,
+        0,
+        false,
+    );
+    assert!(
+        demolition.valid && demolition.net_cost < 0,
+        "a demolition refunds"
+    );
+    let mut demolished = interp
+        .build_commit_wall(&mut world, &demolition)
+        .unwrap()
+        .expect("the demolition commits");
+    broke(&mut world);
+    assert!(
+        interp
+            .build_undo_entry(&mut world, &mut demolished)
+            .unwrap(),
+        "Wall demolition Undo with no money"
+    );
+    assert_eq!(world.budget.funds, demolition.net_cost);
+
+    // Wallpaper: a face's Redo charges its cost.
+    let mut world = papered_world();
+    let paper = wallpaper::plan_wallpaper_edit(
+        &world,
+        &[PAPERED_FACE],
+        1,
+        5,
+        WallpaperDragMode::Apply,
+        &prices,
+    );
+    assert!(paper.valid && paper.net_cost > 0);
+    let mut papered = interp
+        .build_commit_wallpaper(&mut world, &paper)
+        .unwrap()
+        .expect("the wallpaper commits");
+    assert!(interp.build_undo_entry(&mut world, &mut papered).unwrap());
+    broke(&mut world);
+    assert!(
+        interp.build_redo_entry(&mut world, &mut papered).unwrap(),
+        "Wallpaper Redo with no money"
+    );
+    assert_eq!(world.budget.funds, -paper.net_cost);
+}
+
+/// The west wall face of tile `[6, 6]`, which [`papered_world`] builds.
+const PAPERED_FACE: WallFace = WallFace {
+    tile: [6, 6],
+    bit: WALL_WEST,
+    side: 0,
+};
+
+/// A lot with a west wall on tile `[6, 6]`, styled 1, to paper.
+fn papered_world() -> World {
+    let mut world = build_world(20, 5000);
+    let walls = world.arrays.get_mut(&WALLS[0]).unwrap();
+    let mut wall = ExpandedWall::get(&walls.data, 20, 6, 6);
+    wall.segments |= WALL_WEST;
+    wall.styles[0] = Some(1);
+    wall.put(&mut walls.data, 20, 6, 6).unwrap();
+    world
+}
+
+/// A replay that faults part way, after it has written its cells (here
+/// the spend, with the lot's globals cut short), leaves the world as it
+/// was: Undo and Redo stage it whole, as a refusal does.
+#[test]
+fn a_replay_that_faults_part_way_leaves_the_world_as_it_was() {
+    let program = empty_program();
+    let catalog = empty_catalog();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let prices = prices();
+    let cut = |world: &mut World| world.globals.truncate(14);
+    let unchanged = |interp: &Interpreter<'_>,
+                     mut world: World,
+                     entry: &mut BuildHistory,
+                     undo: bool,
+                     what: &str| {
+        cut(&mut world);
+        let before = world.clone();
+        let kept = entry.clone();
+        let replay = if undo {
+            interp.build_undo_entry(&mut world, entry)
+        } else {
+            interp.build_redo_entry(&mut world, entry)
+        };
+        assert!(replay.is_err(), "{what}: the spend faults");
+        assert!(world.arrays == before.arrays, "{what}: the cells");
+        assert_eq!(world.budget.funds, before.budget.funds, "{what}");
+        assert_eq!(*entry, kept, "{what}: the entry");
+    };
+
+    let mut world = build_world(20, 5000);
+    let floor = floors::plan_floor(
+        &world,
+        [[4, 4], [4, 4]],
+        1,
+        1,
+        FloorDragMode::Lay,
+        &prices,
+        None,
+        false,
+    );
+    let mut laid = interp
+        .build_commit_floor(&mut world, &floor)
+        .unwrap()
+        .expect("the floor commits");
+    unchanged(&interp, world.clone(), &mut laid, true, "Floor Undo");
+    assert!(interp.build_undo_entry(&mut world, &mut laid).unwrap());
+    unchanged(&interp, world, &mut laid, false, "Floor Redo");
+
+    let mut world = build_world(20, 5000);
+    let wall = walls::plan(
+        &world,
+        Definitions {
+            catalog: None,
+            program: None,
+        },
+        [[4, 8], [4, 10]],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+        0,
+        false,
+    );
+    let mut built = interp
+        .build_commit_wall(&mut world, &wall)
+        .unwrap()
+        .expect("the wall commits");
+    unchanged(&interp, world.clone(), &mut built, true, "Wall Undo");
+    assert!(interp.build_undo_entry(&mut world, &mut built).unwrap());
+    unchanged(&interp, world, &mut built, false, "Wall Redo");
+
+    let mut world = papered_world();
+    let paper = wallpaper::plan_wallpaper_edit(
+        &world,
+        &[PAPERED_FACE],
+        1,
+        5,
+        WallpaperDragMode::Apply,
+        &prices,
+    );
+    let mut papered = interp
+        .build_commit_wallpaper(&mut world, &paper)
+        .unwrap()
+        .expect("the wallpaper commits");
+    unchanged(&interp, world.clone(), &mut papered, true, "Wallpaper Undo");
+    assert!(interp.build_undo_entry(&mut world, &mut papered).unwrap());
+    unchanged(&interp, world, &mut papered, false, "Wallpaper Redo");
 }

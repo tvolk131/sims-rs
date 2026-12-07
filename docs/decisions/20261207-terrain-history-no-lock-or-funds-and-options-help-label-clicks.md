@@ -36,8 +36,8 @@ sent. There is no validator. The lock bit and the placement bypass
 (`0x6e4ad4`) are never read.
 
 **Before.** The port's Terrain history re-checked every vertex the entry
-moves through `terrain_changes_allowed` with the interpreter's bypass,
-which a `Lot` masks under co-op. As a result:
+moves through `terrain_changes_allowed` with the interpreter's bypass. As
+a result:
 
 - a raise made under the bypass beside a locked tile did not undo or
   redo once the bypass was off;
@@ -95,6 +95,19 @@ below zero, as `spend` already allows. The other refusals are unchanged:
 - the guards;
 - a build-over portal that cannot go back.
 
+**Staged whole.** With the funds test gone, a replay that writes and then
+stops part way is easier to reach. Examples:
+
+- a Wall Undo whose first build-over portal goes back and whose next one
+  refuses;
+- a fault in the spend after the cells are written.
+
+`Lot` already throws its copy of the world away on a refusal or a fault.
+Now `build_undo_entry` and `build_redo_entry` do the same for every kind
+(`staged_replay`), so direct callers get it too. Before, only Terrain,
+Pool and Water staged their own replay. The entry is changed only when
+the replay goes through.
+
 ## 3. The Options help labels click
 
 **1.91.** The setting names that open the Options panel's help balloon
@@ -127,7 +140,26 @@ already a button in the port and already clicked.
 
 **Now.** `button_sound` clicks for `Command::OptionsHelp`, as it does for
 `Command::Help`. `Hud::press` plays the click before the command, so the
-order is click then whoosh, or the click alone for a swap.
+order is click then whoosh, or the click alone for a swap. A balloon
+reopened while it is still fading out gets the click alone too: the
+fade turns round and no whoosh plays (`balloon_whoosh`, unchanged).
+
+**Stale labels.** A label laid out before one of these changes is no
+longer on screen:
+
+- the strip collapsed (`F10`);
+- the mode changed;
+- another tab opened.
+
+`Hud::press` drops such a press before its click, as it already did for
+the live help triggers and the inventory items. It neither clicks nor
+opens a balloon. A label counts only while all three hold:
+
+- the mode is Options;
+- the strip is expanded;
+- the label's own tab is open.
+
+Each label's tab comes from the subpanel that builds it.
 
 ## Tests
 
@@ -142,10 +174,20 @@ order is click then whoosh, or the click alone for a swap.
   It fails before the change, at the first Undo with the bypass off.
 - `sims-vm` `build::tests::build_undo_and_redo_never_test_the_funds`:
   - With no money, these go through: a Terrain Redo, a Pool removal's
-    Undo, a Water Redo, a Floor Redo and a Wall Redo.
+    Undo, a Water Redo, a Floor Redo, a Wall Redo, a Wall demolition's
+    Undo and a Wallpaper Redo.
   - Each leaves the funds at exactly the cost below zero.
 
-  It fails before the change, at the Terrain Redo.
+  It fails before the change, at the Terrain Redo. With only the Wall
+  Undo's own portal-price test put back, it fails at the demolition's
+  Undo.
+- `sims-vm` `build::tests::a_replay_that_faults_part_way_leaves_the_world_as_it_was`:
+  - Floor, Wall and Wallpaper Undo and Redo fault in the spend, with the
+    lot's globals cut short.
+  - Each leaves the world's arrays, the funds and the entry as they
+    were.
+
+  It fails without `staged_replay`, at the Floor Undo.
 - `sims-game` `game::tests::ui_sounds::options_help_labels_click_and_then_open_or_close_the_balloon`:
   - Every help label on the Graphics, Sound and Play tabs clicks and then
     whooshes when it opens its balloon.
@@ -154,11 +196,18 @@ order is click then whoosh, or the click alone for a swap.
   - The release plays nothing.
   - A second label pressed while a balloon is open only clicks, and its
     balloon is the one shown.
+- `sims-game` `game::tests::ui_sounds::a_stale_options_help_label_is_silent`:
+  - A Graphics label pressed after one of these is silent and opens no
+    balloon: the strip collapsed, the Sound tab opened, or Live Mode set.
+  - Drawn again on its own tab, the label clicks and whooshes once more.
+
+  It fails without the guard, at the collapsed strip.
 - `sims-game` `hud::tests::help_triggers_and_inventory_items_click_and_the_sliders_are_silent`
   adds two cases: an Options help label clicks, and a text item with no
   command plays nothing.
 
-Both `sims-game` tests fail without the `button_sound` change.
+The first and last `sims-game` tests fail without the `button_sound`
+change.
 
 ## Residuals
 
@@ -172,6 +221,10 @@ Both `sims-game` tests fail without the `button_sound` change.
   cells its entry changed, with its diff match and guards. It keeps them
   for the same reason as Pool and Water (#856): they stop history from
   overwriting edits made since.
+
+- **The Options panel's other controls take a stale press.** Its tabs,
+  checkboxes, radios and actions have no stale check yet in `Hud::press`.
+  This was so before this change, and this change does not touch it.
 
 ## What would reopen this
 

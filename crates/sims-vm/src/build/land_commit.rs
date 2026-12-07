@@ -3,8 +3,9 @@
 use super::*;
 
 impl Interpreter<'_> {
-    /// The Pool and Water checks this interpreter's commits and Undo/Redo
-    /// run with: its placement bypass and its definitions.
+    /// The Pool and Water checks this interpreter's commits and planners
+    /// run with: its placement bypass and its definitions. Undo and Redo
+    /// lift the lock instead ([`Self::history_land_checks`]).
     pub(super) fn land_checks(&self) -> LandChecks<'_> {
         LandChecks {
             bypass: self.move_objects,
@@ -23,9 +24,9 @@ impl Interpreter<'_> {
     /// heights and its grass with the entry's copy (`0x4920f5`) and run
     /// none either. None of them reads the lock bit or the placement
     /// bypass (`0x6e4ad4`). So an edit made under the bypass still undoes
-    /// and redoes once the bypass is off or co-op masks it, and a tile
-    /// locked since does not hold the entry on the stack. Terrain's
-    /// vertices ([`terrain_changes_allowed`]) and Water's basin vertices
+    /// and redoes once the bypass is off, and a tile locked since does not
+    /// hold the entry on the stack. Terrain's vertices
+    /// ([`terrain_changes_allowed`]) and Water's basin vertices
     /// ([`water_changes_allowed`]) lift the lock too. The object, person,
     /// wall, floor, ground and mask guards stay: they are the port's, as
     /// [`pool_restore_open`] says.
