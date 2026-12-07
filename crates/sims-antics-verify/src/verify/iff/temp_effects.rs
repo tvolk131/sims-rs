@@ -57,7 +57,7 @@ pub(super) fn compute_def_locals(bhav: &BhavChunk, runs: &[bool]) -> Vec<u32> {
                 }
                 _ => 0,
             };
-            let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+            let always_true = never_branches_false(ins);
             let mut prop = |target: u8, out: u32| {
                 let t = usize::from(target);
                 if t < n && runs[t] {
@@ -342,7 +342,7 @@ pub(super) fn compute_temp_effects_in_range(
                     let ins = &bhav.instructions[pc];
                     let ops = &ins.operands;
                     let out_true = target_live(ins.on_true, &node_in);
-                    let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+                    let always_true = never_branches_false(ins);
                     let out_false = if always_true {
                         0u8
                     } else {

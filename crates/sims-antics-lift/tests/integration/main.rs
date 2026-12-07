@@ -84,6 +84,7 @@ mod v2_pr_i4_and_std_utils;
 mod v3_1_wave1;
 mod v3_1_wave2b;
 mod v3_1_wave2c;
+mod v3_1_wave3a;
 mod v3_stage2_allocators_and_quarantine;
 mod v3_stage2b_cursor_handles;
 mod v3_stage2b_extern_contexts;

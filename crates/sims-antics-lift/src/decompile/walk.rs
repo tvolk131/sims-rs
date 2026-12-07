@@ -47,65 +47,6 @@ pub(super) fn direct_local(r: &OperandRef) -> Option<i16> {
     }
 }
 
-/// Whether a body may assign `stack_obj` (`verify.rs` lists the primitives that write it).
-pub(super) fn assigns_stack_obj(body: &[Stmt]) -> bool {
-    fn prim_moves(p: &PrimitiveCall) -> bool {
-        match unpadded(p) {
-            // Searches and creations select what they find or make.
-            PrimitiveCall::FindBestInteraction
-            | PrimitiveCall::FindBestObject { .. }
-            | PrimitiveCall::MakeNewCharacter { .. }
-            | PrimitiveCall::CreateObject { .. } => true,
-            PrimitiveCall::ExprRaw { lhs, operator, .. } => {
-                is_operand(lhs, 10, 0)
-                    && (assign_op_of(*operator).is_some()
-                        || matches!(
-                            compare_op_of(*operator),
-                            Some(CompareOp::IncLt | CompareOp::DecGt)
-                        ))
-            }
-            PrimitiveCall::Random { dst, .. } | PrimitiveCall::GetDirectionTo { dst, .. } => {
-                is_operand(dst, 10, 0)
-            }
-            PrimitiveCall::Relationship { value, .. } => is_operand(value, 10, 0),
-            // Without bit 7 the step writes `stack_obj`, whatever `dest` says.
-            PrimitiveCall::SetToNext { mode, dest, .. } => {
-                mode & 0x80 == 0 || dest.as_ref().is_some_and(|d| is_operand(d, 10, 0))
-            }
-            _ => false,
-        }
-    }
-    // An unparsed node of an opcode that can write `stack_obj` (expression, random,
-    // direction, searches, new character, relationship, set-to-next, create) may.
-    fn raw_moves(opcode: u16) -> bool {
-        matches!(opcode, 2 | 8 | 12 | 14 | 19 | 26 | 31 | 42)
-    }
-    fn cond_moves(c: &Condition) -> bool {
-        match c {
-            Condition::Primitive { prim, .. } => prim_moves(prim),
-            Condition::RawOp { opcode, .. } => raw_moves(*opcode),
-            Condition::Compare {
-                lhs,
-                op: CompareOp::IncLt | CompareOp::DecGt,
-                ..
-            } => is_operand(lhs, 10, 0),
-            Condition::Not(inner) => cond_moves(inner),
-            _ => false,
-        }
-    }
-    let mut found = false;
-    walk_stmts(body, &mut |s| {
-        found |= match s {
-            Stmt::Assign { lhs, .. } => is_operand(lhs, 10, 0),
-            Stmt::Primitive { prim, .. } => prim_moves(prim),
-            Stmt::RawOp { opcode, .. } | Stmt::InlineRawOp { opcode, .. } => raw_moves(*opcode),
-            Stmt::If { cond, .. } | Stmt::While { cond, .. } => cond_moves(cond),
-            _ => false,
-        };
-    });
-    found
-}
-
 pub(super) fn is_operand(r: &OperandRef, scope: u8, index: i16) -> bool {
     matches!(r, OperandRef::Direct(o) if o.scope == scope && o.index == index)
 }

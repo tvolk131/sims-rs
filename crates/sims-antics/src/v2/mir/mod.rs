@@ -19,7 +19,7 @@
 //! or `#`, or when [`names_local_slot`] holds for it. That function is the definition; it is a
 //! conservative token scan that errs towards rejecting. Roughly, it rejects any `op` token that
 //! is not a `.field` or an `op:` argument name (so even `let op = 1;`), except the operand-free
-//! spelling `op N (0, 0, 0, 0, 0, 0, 0, 0)` of the opcodes in `OPERAND_FREE_OPS`. It also rejects
+//! spelling `op N (0, 0, 0, 0, 0, 0, 0, 0)` of an operand-free opcode (`prim_schema`). It also rejects
 //! a `scope(N, ...)` unless its first argument parses as an integer other than 25 (the locals
 //! scope); that parse is the function's own (a decimal parse, then a base-16 parse after a
 //! `0x` prefix), which is not the `.air` lexer's.

@@ -586,7 +586,7 @@ impl<'a> TreeBuilder<'a> {
                     ) = (body.first(), &body_target)
                     && *index >= before
                     && is_random_call(prim)
-                    && self.nodes[*index].opcode == RANDOM_NUMBER
+                    && self.nodes[*index].opcode == crate::prim_schema::op::RANDOM_NUMBER
                 {
                     self.nodes[*index].on_false = next_target.clone();
                 }
@@ -736,9 +736,6 @@ impl<'a> TreeBuilder<'a> {
         }
     }
 }
-
-/// The Random Number primitive's opcode.
-const RANDOM_NUMBER: u16 = 8;
 
 /// Whether `prim` is a Random Number call (padded or not).
 fn is_random_call(prim: &PrimitiveCall) -> bool {

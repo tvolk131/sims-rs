@@ -23,6 +23,6 @@ pub(crate) use canon::operand_pad_for;
 pub use canon::{apply_operand_pad, canonicalize_primitive_operands};
 pub use frames::{FrameUse, primitive_frame_uses};
 pub use primitives::is_always_true_instruction;
-pub(crate) use primitives::never_branches_false;
+pub use primitives::never_branches_false;
 pub(crate) use rename::pack_locals;
 pub use text::{TableLocals, TextLocals, string_locals};

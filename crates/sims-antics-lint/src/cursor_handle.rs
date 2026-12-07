@@ -11,7 +11,12 @@
 //!   the reads its stretch still spells `stack_obj`;
 //! - a move that names nothing (a `SetToNext` step, a spawn, the start of a moving loop's
 //!   body) is named by a handle of the cursor, `let obj: Object = stack_obj;`, where that
-//!   takes at least two reads.
+//!   takes at least two reads;
+//! - a guard on a builtin that leaves what it finds or makes in the cursor
+//!   (`find_best_object(..)`, `CreateObject::..spawn_into_stack()`) is folded into the
+//!   `Some(obj: Object)` pattern its reads then name: `if !P { return ..; }` before them
+//!   becomes `let Some(obj: Object) = P else { return ..; };`, and `if P { .. }` around them
+//!   `if let Some(obj: Object) = P { .. }` (a spawn written `.spawn()`), from one read on.
 //!
 //! A tree entered with an object it reads before moving the cursor takes it as a
 //! `#[stack_obj] obj: Object` parameter, where its in-file callers pass a handle (or each
@@ -32,6 +37,10 @@ enum Holder {
     Assigned { span: Span, at: usize },
     /// A handle the source binds.
     Named(String),
+    /// A guard on a cursor builtin at `span` that the stretch's reads may fold into a
+    /// `Some(obj: Object)` pattern: the stretch after `if !P { .. }` (`let_else`), or the
+    /// start of `if P { .. }`'s block.
+    Guarded { span: Span, let_else: bool },
 }
 
 /// A call of a tree in a body: the callee, the call's span, and where a `#[stack_obj]`
@@ -293,7 +302,8 @@ impl FileLinter<'_> {
     fn binds_other(&self, body: &[V2Stmt], name: &str) -> bool {
         let mut found = false;
         walk_stmts(body, &mut |s| {
-            found |= handle_let_name(s).is_none() && s.binds(name);
+            found |=
+                handle_let_name(s).is_none() && option_handle_name(s).is_none() && s.binds(name);
         });
         found
     }
@@ -311,8 +321,35 @@ impl FileLinter<'_> {
             let s = list.get(i);
             if let Some(s) = s {
                 let moves = self.moves(s, w.moving_fns);
-                for b in cursor::stmt_lists(s) {
-                    self.walk_list(w, b, moves.then_some(Holder::Unnamed), false);
+                match s {
+                    // The block runs with the object the builtin found or made.
+                    V2Stmt::If {
+                        span,
+                        cond,
+                        then_body,
+                        else_body,
+                    } if cursor_producer(cond) => {
+                        let guarded = Holder::Guarded {
+                            span: *span,
+                            let_else: false,
+                        };
+                        self.walk_list(w, then_body, Some(guarded), false);
+                        self.walk_list(w, else_body, Some(Holder::Unnamed), false);
+                    }
+                    V2Stmt::IfLetSome {
+                        name,
+                        then_body,
+                        else_body,
+                        ..
+                    } if option_handle_name(s).is_some() => {
+                        self.walk_list(w, then_body, Some(Holder::Named(name.clone())), false);
+                        self.walk_list(w, else_body, Some(Holder::Unnamed), false);
+                    }
+                    _ => {
+                        for b in cursor::stmt_lists(s) {
+                            self.walk_list(w, b, moves.then_some(Holder::Unnamed), false);
+                        }
+                    }
                 }
                 if !moves {
                     if let Some(n) = cursor_handle_let(s) {
@@ -354,6 +391,14 @@ impl FileLinter<'_> {
     fn holder_after(&self, s: &V2Stmt) -> Holder {
         if let Some(n) = handle_let_name(s) {
             return Holder::Named(n.to_owned());
+        }
+        if let V2Stmt::If { span, .. } = s
+            && let_else_guard(s)
+        {
+            return Holder::Guarded {
+                span: *span,
+                let_else: true,
+            };
         }
         let V2Stmt::Assign {
             span,
@@ -453,13 +498,13 @@ impl FileLinter<'_> {
         // A handle of the cursor nested in it would read the name it is given.
         let mut nested_handle = false;
         walk_stmts(stretch, &mut |s| {
-            nested_handle |= handle_let_name(s).is_some()
+            nested_handle |= handle_let_name(s).is_some() || option_handle_name(s).is_some()
         });
         if nested_handle {
             return;
         }
         let covered = match &holder {
-            Holder::Unnamed => !reads.is_empty(),
+            Holder::Unnamed | Holder::Guarded { .. } => !reads.is_empty(),
             Holder::Assigned { .. } | Holder::Named(_) => true,
         };
         let pass = match &holder {
@@ -516,6 +561,34 @@ impl FileLinter<'_> {
                     w.proposals.push((at, renames));
                 }
             }
+            Holder::Guarded { span, let_else } => {
+                if reads.is_empty() {
+                    return;
+                }
+                let renames = self.renames(&reads, w.name);
+                if renames.len() != reads.len() {
+                    return;
+                }
+                if let Some(mut edits) = self.guard_fold(span, let_else, w.name) {
+                    edits.extend(renames);
+                    w.proposals.push((reads[0], edits));
+                    return;
+                }
+                // A guard the fold cannot rewrite names its stretch as an unnamed one does.
+                if reads.len() < 2 {
+                    return;
+                }
+                let Some((at, indent)) = first.and_then(|j| self.line_insert(&list[j])) else {
+                    return;
+                };
+                let mut edits = vec![TextEdit {
+                    start: at,
+                    end: at,
+                    replacement: format!("{indent}let {}: Object = {CURSOR};\n", w.name),
+                }];
+                edits.extend(renames);
+                w.proposals.push((reads[0], edits));
+            }
             Holder::Unnamed => {
                 let insert = first.and_then(|j| self.line_insert(&list[j]));
                 if entry {
@@ -564,6 +637,104 @@ impl FileLinter<'_> {
         }];
         edits.extend(renames);
         w.proposals.push((entry.reads[0], edits));
+    }
+
+    /// The edits folding the guard `if` at `span` into a `Some(name: Object)` pattern:
+    /// `if !P {` .. `}` to `let Some(name: Object) = P else {` .. `};` (`let_else`, a statement
+    /// of its own), or `if P {` to `if let Some(name: Object) = P {`; a spawn's
+    /// `.spawn_into_stack()` written `.spawn()`. `None` where the text is not that plain form.
+    fn guard_fold(&self, span: Span, let_else: bool, name: &str) -> Option<Vec<TextEdit>> {
+        let toks = self.tokens;
+        let at_if = self.token_at(span)?;
+        if !matches!(&toks[at_if].kind, K::Ident(n) if n == "if") {
+            return None;
+        }
+        let cond = at_if + if let_else { 2 } else { 1 };
+        if let_else
+            && (toks.get(at_if + 1)?.kind != K::Bang
+                || !matches!(
+                    toks.get(at_if.checked_sub(1)?)?.kind,
+                    K::Semicolon | K::LBrace | K::RBrace
+                ))
+        {
+            return None;
+        }
+        // The `{` opening the block: the first at depth 0 after the condition's start.
+        let mut depth = 0usize;
+        let mut open = None;
+        let mut spawn = None;
+        let mut nested_spawn = false;
+        for (i, t) in toks.iter().enumerate().skip(cond) {
+            match &t.kind {
+                K::LParen | K::LBracket => depth += 1,
+                K::RParen | K::RBracket => depth = depth.checked_sub(1)?,
+                K::LBrace if depth == 0 => {
+                    open = Some(i);
+                    break;
+                }
+                K::Ident(n) if n == "spawn_into_stack" => {
+                    if depth == 0 {
+                        spawn = Some(i);
+                    } else {
+                        nested_spawn = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A parenthesized chain (`!(CreateObject::..spawn_into_stack())`) is not rewritten.
+        if nested_spawn {
+            return None;
+        }
+        let open = open?;
+        let pattern = format!("let Some({name}: Object) = ");
+        let mut edits = Vec::new();
+        if let_else {
+            edits.push(TextEdit {
+                start: self.offset(toks[at_if].span)?,
+                end: self.offset(toks[cond].span)?,
+                replacement: pattern,
+            });
+        } else {
+            let at = self.offset(toks[cond].span)?;
+            edits.push(TextEdit {
+                start: at,
+                end: at,
+                replacement: pattern,
+            });
+        }
+        if let Some(i) = spawn {
+            let at = self.offset(toks[i].span)?;
+            edits.push(TextEdit {
+                start: at,
+                end: at + "spawn_into_stack".len(),
+                replacement: "spawn".to_owned(),
+            });
+        }
+        if let_else {
+            let at = self.offset(toks[open].span)?;
+            edits.push(TextEdit {
+                start: at,
+                end: at,
+                replacement: "else ".to_owned(),
+            });
+            let mut depth = 0usize;
+            let close = (open..toks.len()).find(|&i| {
+                match toks[i].kind {
+                    K::LBrace => depth += 1,
+                    K::RBrace => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })?;
+            let at = self.offset(toks[close].span)? + 1;
+            edits.push(TextEdit {
+                start: at,
+                end: at,
+                replacement: ";".to_owned(),
+            });
+        }
+        Some(edits)
     }
 
     /// Each read of `reads` spelled `name` (fewer where one's text is not `stack_obj`).
@@ -731,6 +902,12 @@ fn handle_let_name(s: &V2Stmt) -> Option<&str> {
             ty: Some(V2Type::Object),
             slot: None,
             ..
+        }
+        | V2Stmt::LetSome {
+            name,
+            tuple: None,
+            ty: Some(V2Type::Object),
+            ..
         } => Some(name),
         _ => None,
     }
@@ -760,4 +937,58 @@ fn cursor_reads(e: &V2Expr, out: &mut Vec<Span>) {
         }
         _ => {}
     });
+}
+
+/// `let Some(name: Object) = ..` or `if let Some(name: Object) = ..`: a handle a pattern binds.
+fn option_handle_name(s: &V2Stmt) -> Option<&str> {
+    match s {
+        V2Stmt::LetSome {
+            name,
+            tuple: None,
+            ty: Some(V2Type::Object),
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            name,
+            tuple: None,
+            ty: Some(V2Type::Object),
+            ..
+        } => Some(name),
+        _ => None,
+    }
+}
+
+/// Whether `e` is a builtin a `Some(o: Object)` pattern takes, which leaves what it finds or
+/// makes in the cursor: `find_best_object(..)` (untyped), `CreateObject::..spawn_into_stack()`.
+fn cursor_producer(e: &V2Expr) -> bool {
+    if let Some(chain) = sims_antics::v2::lower::extract_builder_chain(e) {
+        return chain.noun == "CreateObject"
+            && chain.terminal == "spawn_into_stack"
+            && chain.terminal_args.is_empty()
+            && chain.terminal_type_args.is_empty();
+    }
+    matches!(e, V2Expr::Call { callee, type_args, .. }
+        if type_args.is_empty()
+            && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "find_best_object"))
+}
+
+/// `if !P { .. }` (no `else`), `P` a cursor builtin, whose block ends in a jump out: a guard
+/// a `let Some(o: Object) = P else { .. };` stands for.
+fn let_else_guard(s: &V2Stmt) -> bool {
+    matches!(s, V2Stmt::If {
+        cond: V2Expr::Unary { op: V2UnaryOp::Not, inner, .. },
+        then_body,
+        else_body,
+        ..
+    } if else_body.is_empty()
+        && cursor_producer(inner)
+        && matches!(
+            then_body.last(),
+            Some(
+                V2Stmt::Return { .. }
+                    | V2Stmt::ReturnError { .. }
+                    | V2Stmt::Break { .. }
+                    | V2Stmt::Continue { .. }
+            )
+        ))
 }

@@ -9,13 +9,12 @@
 //! callback's tree is the engine's to run, so it needs no `pub`.
 
 use crate::error::{Error, Result};
+use crate::prim_schema::op::RUN_TREE_BY_NAME;
 use sims_formats::behavior::Behavior;
 use sims_formats::iff::Iff;
 use sims_formats::strings::StringTable;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Run Tree By Name's opcode.
-pub(crate) const RUN_TREE_BY_NAME: u16 = 0x1C;
 /// Private tree IDs.
 const PRIVATE_TREES: std::ops::RangeInclusive<u16> = 0x1000..=0x1FFF;
 

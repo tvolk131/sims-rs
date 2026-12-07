@@ -406,6 +406,17 @@ pub(super) fn stmts_unconditionally_diverge(
     owner_module: &str,
     allow_local: bool,
 ) -> bool {
+    stmts_diverge_with(stmts, &|scrutinee, arms| {
+        match_is_exhaustive(scrutinee, arms, env, owner_module, allow_local)
+    })
+}
+
+/// [`stmts_unconditionally_diverge`] where `exhaustive` tells whether a `match` covers every
+/// value of its scrutinee.
+pub(crate) fn stmts_diverge_with(
+    stmts: &[V2Stmt],
+    exhaustive: &dyn Fn(&V2Expr, &[MatchArm]) -> bool,
+) -> bool {
     match stmts.last() {
         Some(
             V2Stmt::Return { .. }
@@ -426,21 +437,17 @@ pub(super) fn stmts_unconditionally_diverge(
             },
         ) => {
             !else_body.is_empty()
-                && stmts_unconditionally_diverge(then_body, env, owner_module, allow_local)
-                && stmts_unconditionally_diverge(else_body, env, owner_module, allow_local)
+                && stmts_diverge_with(then_body, exhaustive)
+                && stmts_diverge_with(else_body, exhaustive)
         }
         Some(V2Stmt::Match {
             scrutinee, arms, ..
         }) => {
             !arms.is_empty()
-                && match_is_exhaustive(scrutinee, arms, env, owner_module, allow_local)
-                && arms
-                    .iter()
-                    .all(|a| stmts_unconditionally_diverge(&a.body, env, owner_module, allow_local))
+                && exhaustive(scrutinee, arms)
+                && arms.iter().all(|a| stmts_diverge_with(&a.body, exhaustive))
         }
-        Some(V2Stmt::WithLock { body, .. }) => {
-            stmts_unconditionally_diverge(body, env, owner_module, allow_local)
-        }
+        Some(V2Stmt::WithLock { body, .. }) => stmts_diverge_with(body, exhaustive),
         // A `cancel_on_abort` loop leaves (with a `break`) when the interaction is cancelled.
         Some(V2Stmt::While {
             cond: V2Expr::Bool(_, true),

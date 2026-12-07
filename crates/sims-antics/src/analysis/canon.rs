@@ -7,6 +7,9 @@ use super::*;
 /// explicit stack-object destination).
 pub fn canonicalize_primitive_operands(opcode: u16, ops: [u8; 8]) -> [u8; 8] {
     match opcode {
+        // Find Best Interaction, Grab, Drop, Gosub Found Action and Notify Idle
+        // (`notify.rs:24`) ignore their operands.
+        _ if crate::prim_schema::prim(opcode).is_some_and(|p| p.operand_free) => [0; 8],
         // Sleep: word 0 (param_index) only (`sleep.rs:29`).
         0 => [ops[0], ops[1], 0, 0, 0, 0, 0, 0],
         // GenericCall: word 0 (routine) only.
@@ -14,8 +17,6 @@ pub fn canonicalize_primitive_operands(opcode: u16, ops: [u8; 8]) -> [u8; 8] {
         // Expression: words 0 and 1 (indices), bytes 5..8 (operator, scopes); byte 4 is
         // never read (`expression.rs:26-27`).
         2 => [ops[0], ops[1], ops[2], ops[3], 0, ops[5], ops[6], ops[7]],
-        // FindBestInteraction / Grab / Drop / GosubFoundAction: operands ignored.
-        3 | 4 | 5 | 30 => [0; 8],
         // ChangeSuit: index, scope, bit 0 of flags (`change_suit.rs:49-50`).
         6 => [ops[0], ops[1], ops[2] & 1, 0, 0, 0, 0, 0],
         // Refresh: word 0 (target) + word 1 (mode) (`refresh.rs:25`).
@@ -221,8 +222,6 @@ pub fn canonicalize_primitive_operands(opcode: u16, ops: [u8; 8]) -> [u8; 8] {
             let flag = u8::from(i16::from_le_bytes([ops[0], ops[1]]) != 0);
             [flag, 0, 0, 0, 0, 0, 0, 0]
         }
-        // NotifyIdle: operands ignored (`notify.rs:24`).
-        49 => [0; 8],
         // ActionString: word 0 (table) + byte 4 (index) (`action_string.rs:126-127`).
         50 => [ops[0], ops[1], 0, 0, ops[4], 0, 0, 0],
         // ManageInventory: all 8 bytes used (`inventory.rs:98-121`).

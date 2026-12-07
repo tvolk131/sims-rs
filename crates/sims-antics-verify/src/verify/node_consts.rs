@@ -32,11 +32,6 @@ pub(super) fn reachable_nodes(instructions: &[Instruction]) -> Vec<bool> {
     visited
 }
 
-/// Returns true iff `opcode` is implemented in `sims-vm/src/primitives.rs` (0..=37, 41..=51).
-pub(super) fn is_known_primitive(opcode: u16) -> bool {
-    matches!(opcode, 0..=37 | 41..=51)
-}
-
 /// Returns true iff `scope` is a valid SimAntics memory scope implemented in `sims-vm/src/memory.rs`.
 pub(super) fn is_valid_memory_scope(scope: u8) -> bool {
     matches!(scope, 0 | 1 | 3 | 4 | 6..=38)

@@ -62,7 +62,7 @@ use super::rename::local_operands;
 use super::replay::{self, Witness};
 use super::{
     EquivResult, FrameUse, TraceStep, canonicalize_primitive_operands,
-    collect_inline_call_arg_bytes, is_always_true_instruction, primitive_frame_uses, word_i16,
+    collect_inline_call_arg_bytes, never_branches_false, primitive_frame_uses, word_i16,
 };
 use sims_antics::ir::BhavChunk;
 use sims_antics::lower::{TARGET_ERROR, TARGET_FALSE, TARGET_TRUE};

@@ -249,9 +249,6 @@ pub(super) fn objd_attributes(iff: &Iff) -> Option<u16> {
 /// Entries an operand can address in one BCON table (7 bits of entry index).
 pub(super) const BCON_ADDRESSABLE: usize = 128;
 
-/// Play Sound Event.
-pub(super) const PLAY_SOUND: u16 = 23;
-
 /// The sound event each FWAV chunk names, as the VM reads it: the bytes up to the first
 /// zero as Latin-1, the last chunk of an ID winning (`sims-vm/src/program.rs`).
 pub(super) fn fwav_sounds(iff: &Iff) -> BTreeMap<u16, String> {

@@ -18,8 +18,8 @@ use super::live::{
 use super::text::TextLocals;
 use super::{
     EquivMethod, EquivOptions, EquivResult, LiveContext, LiveOptions, bhav_param_limit,
-    check_bhav_equivalent_combined, context_mismatch, is_always_true_instruction,
-    reads_no_call_operands, word_i16,
+    check_bhav_equivalent_combined, context_mismatch, never_branches_false, reads_no_call_operands,
+    word_i16,
 };
 use sims_antics::arity_catalog::vm_kept_bhavs;
 use sims_antics::error::{Error, Result};

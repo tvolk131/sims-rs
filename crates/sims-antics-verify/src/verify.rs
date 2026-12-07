@@ -72,7 +72,7 @@ use lock_state::{
 use lockstep::{collect_inline_call_arg_bytes, lockstep_traced};
 use node_consts::{
     compute_node_const_sets, compute_private_helper_param_consts, is_known_generic_call,
-    is_known_primitive, is_read_only_scope, is_valid_memory_scope, reachable_nodes,
+    is_read_only_scope, is_valid_memory_scope, reachable_nodes,
 };
 use primitives::primitive_may_trap_in_lock_prover;
 use safety::bhav_local_limit;
@@ -80,7 +80,10 @@ pub(crate) use safety::{bhav_param_limit, call_operands, is_argless_call, reads_
 pub use safety::{verify_iff_safety, verify_object_safety, verify_pack_safety};
 pub use sims_antics::analysis::canon::canonicalize_primitive_operands;
 pub use sims_antics::analysis::frames::{FrameUse, primitive_frame_uses};
-pub use sims_antics::analysis::primitives::{is_always_true_instruction, word_i16};
+pub use sims_antics::analysis::primitives::{
+    is_always_true_instruction, never_branches_false, word_i16,
+};
+use sims_antics::prim_schema::is_known_primitive;
 use static_check::verify_bhav_static;
 
 /// Category of safety violation reported by [`verify_object_safety`] / [`verify_pack_safety`].
