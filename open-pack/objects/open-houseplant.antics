@@ -1,0 +1,149 @@
+// Open Potted Fern (0x7F00_00C2) — a houseplant that brightens its room while it is healthy and
+// dries out a little at a time. A thirsty fern adds nothing to its room, a wilted one drags it
+// down, and a Sim waters it back to health: by hand, or of its own accord once the fern is
+// thirsty. Each state shows its own graphic and room impact (data word 7), which the room score
+// adds up.
+
+use crate::common::helpers::approach;
+use std::engine::RefreshMode;
+use std::math::min;
+
+struct OpenPottedFern {
+    occupied: bool,
+    moisture: i16,
+    times_watered: i16,
+}
+
+impl Default for OpenPottedFern {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            moisture: Self::MAX_MOISTURE,
+            times_watered: 0,
+        }
+    }
+}
+
+impl Object for OpenPottedFern {
+    const NAME: &str = "Open Potted Fern";
+    const GUID: u32 = 0x7F00_00C2;
+    const PRICE: u16 = 75;
+    const CATEGORY: Category = Category::Decorative;
+    const DESCRIPTION: &str = "A clean-room fern in a terracotta pot: it brightens a room while it thrives, and droops if nobody waters it.";
+    const GRAPHICS: &[Sprite] = &[
+        Sprite::procedural("trash_can", #B8643E, #4E9A48, #8C4A2C),
+        Sprite::procedural("trash_can", #B8643E, #A4A848, #8C4A2C),
+        Sprite::procedural("trash_can", #B8643E, #8A6E3A, #8C4A2C),
+    ];
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 75;
+        self.show_health();
+    }
+
+    /// The fern dries out a point at a time, and shows it once it turns thirsty or wilts.
+    fn run(&mut self) {
+        loop {
+            sleep(DRY_TICKS);
+            if self.moisture > 0 {
+                self.moisture -= 1;
+            }
+            if self.room_impact != self.health_room_impact() {
+                self.show_health();
+            }
+        }
+    }
+}
+
+impl OpenPottedFern {
+    /// A freshly watered fern's moisture.
+    const MAX_MOISTURE: i16 = 100;
+    /// Below this it is thirsty, and below the next it has wilted.
+    const THIRSTY_BELOW: i16 = 50;
+    const WILTED_BELOW: i16 = 20;
+    /// How long the fern takes to lose a point of moisture.
+    const DRY_TICKS: i16 = 300;
+    /// The room impact (object data word 7) of each state: the room score counts it.
+    const HEALTHY_ROOM_IMPACT: i16 = 3;
+    const THIRSTY_ROOM_IMPACT: i16 = 0;
+    const WILTED_ROOM_IMPACT: i16 = -2;
+    /// The graphic of each state.
+    const HEALTHY_GRAPHIC: i16 = 0;
+    const THIRSTY_GRAPHIC: i16 = 1;
+    const WILTED_GRAPHIC: i16 = 2;
+    /// A watering: pours of this much moisture a moment apart, until the fern is full; one more
+    /// than an empty fern needs, so a point it dries meanwhile is made up.
+    const POURS: i16 = 5;
+    const POUR_STEP: i16 = 25;
+    const POUR_TICKS: i16 = 4;
+    /// The fern's tally stops here rather than wrap.
+    const MAX_TALLY: i16 = 30000;
+
+    const POUR: Sound = Sound::preset("shower_spray", "open_fern_water");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.60, 0.0]);
+
+    /// The room impact the fern's moisture calls for.
+    fn health_room_impact(&self) -> i16 {
+        if self.moisture < WILTED_BELOW {
+            return WILTED_ROOM_IMPACT;
+        }
+        if self.moisture < THIRSTY_BELOW {
+            return THIRSTY_ROOM_IMPACT;
+        }
+        HEALTHY_ROOM_IMPACT
+    }
+
+    /// Shows the fern's state (its graphic and room impact) and has the room recounted (a room
+    /// keeps its score until then).
+    fn show_health(&mut self) {
+        if self.moisture < WILTED_BELOW {
+            set_graphic(WILTED_GRAPHIC);
+        } else if self.moisture < THIRSTY_BELOW {
+            set_graphic(THIRSTY_GRAPHIC);
+        } else {
+            set_graphic(HEALTHY_GRAPHIC);
+        }
+        self.room_impact = self.health_room_impact();
+        self.refresh(RefreshMode::RecountRoom);
+    }
+
+    #[interaction("Water", autonomy = 50, advertises = [room +80 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_water)]
+    fn water(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.water_here(sim);
+    }
+
+    /// A thirsty or wilted fern is offered for watering, by hand or of a Sim's own accord.
+    fn can_water(&self, sim: &Sim) -> bool {
+        self.moisture < THIRSTY_BELOW
+    }
+
+    /// Waters the fern a pour at a time, each brightening it as it comes back; a watering called
+    /// off keeps what it poured. Only a fern watered to full counts.
+    #[bhav(id = 4200)]
+    fn water_here(&mut self, sim: &mut Sim) {
+        play_sound(POUR);
+        for _ in 0..POURS cancel_on_abort {
+            if self.moisture >= MAX_MOISTURE {
+                break;
+            }
+            sleep(POUR_TICKS);
+            self.moisture = min(self.moisture + POUR_STEP, MAX_MOISTURE);
+            self.show_health();
+        }
+        if self.moisture >= MAX_MOISTURE && self.times_watered < MAX_TALLY {
+            self.times_watered += 1;
+        }
+    }
+}

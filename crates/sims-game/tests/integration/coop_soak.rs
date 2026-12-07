@@ -567,19 +567,22 @@ impl Soak {
         }
     }
 
-    /// Orders `side`'s Sim to do something on an object picked at random.
+    /// Orders `side`'s Sim to do something on an object picked at random
+    /// from those whose menu offers something now (many objects have none:
+    /// a door's tiles, the open pack's windows, a fern that needs no water).
     fn order_random(&mut self, side: Side) {
         let targets: Vec<u16> = self.host.lot().world().objects.keys().copied().collect();
-        for _ in 0..4 {
-            let target = targets[self.rng.below(targets.len() as u64) as usize];
-            let entries = self.menu(side, target);
-            if entries.is_empty() {
-                continue;
-            }
-            let entry = entries[self.rng.below(entries.len() as u64) as usize].clone();
-            self.submit_entry(side, &entry);
+        let offering: Vec<(u16, Vec<sims_vm::orders::MenuEntry>)> = targets
+            .into_iter()
+            .map(|target| (target, self.menu(side, target)))
+            .filter(|(_, entries)| !entries.is_empty())
+            .collect();
+        if offering.is_empty() {
             return;
         }
+        let (_, entries) = &offering[self.rng.below(offering.len() as u64) as usize];
+        let entry = entries[self.rng.below(entries.len() as u64) as usize].clone();
+        self.submit_entry(side, &entry);
     }
 
     /// The uids of the actions `side`'s Sim is doing and has queued.

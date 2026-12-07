@@ -7,7 +7,7 @@ fn open_pack_compiles_from_disk_and_all_chunks_and_sprites_validate_without_clip
     let pack = compiled_open_pack();
     assert_eq!(pack.name, "Open Starter Pack");
     assert_eq!(pack.archive_name, "open-pack.far");
-    assert_eq!(pack.objects.len(), 25);
+    assert_eq!(pack.objects.len(), 27);
 
     // Determinism check: compiling twice yields bit-identical FAR and WAV bytes.
     let pack2 = compile_pack_dir(&open_pack_dir()).expect("second compile failed");
@@ -22,7 +22,7 @@ fn open_pack_compiles_from_disk_and_all_chunks_and_sprites_validate_without_clip
         pack.far_bytes.len() as u64,
     )
     .unwrap();
-    assert_eq!(dir.len(), 25);
+    assert_eq!(dir.len(), 27);
 
     for (member, entry) in pack.objects.iter().zip(&dir) {
         assert_eq!(entry.name, member.iff_name);
@@ -79,7 +79,13 @@ fn open_pack_compiles_from_disk_and_all_chunks_and_sprites_validate_without_clip
 
         let slot_chunk = iff.get(b"SLOT", 128).expect("missing SLOT #128");
         let slots = Slots::parse(iff.data(slot_chunk)).unwrap();
-        assert!(!slots.entries.is_empty());
+        // A window has no interactions, and so nowhere a Sim stands to use it.
+        assert_eq!(
+            slots.entries.is_empty(),
+            member.slug == "open-window",
+            "SLOT entries for {}",
+            member.slug
+        );
 
         // Validate EVERY emitted PALT + SPR2 + DGRP across all 12 views (4 rotations * 3 zooms),
         // AND verify ZERO border-pixel clipping on every rendered sprite (including tall Fridge/Shower)!
@@ -148,7 +154,7 @@ fn cli_check_validates_on_disk_open_pack() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Open Starter Pack"));
-    assert!(stdout.contains("25 objects"));
+    assert!(stdout.contains("27 objects"));
 }
 
 #[test]
@@ -158,7 +164,7 @@ fn every_open_pack_object_has_a_behavioral_spec() {
         &std::fs::read_to_string(pack.join("pack.toml")).unwrap(),
     )
     .expect("pack.toml parses");
-    assert_eq!(manifest.objects.len(), 25, "{:?}", manifest.objects);
+    assert_eq!(manifest.objects.len(), 27, "{:?}", manifest.objects);
     let tests = pack.join("tests");
     for object in &manifest.objects {
         let source = pack.join("objects").join(format!("{object}.antics"));

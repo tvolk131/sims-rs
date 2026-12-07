@@ -242,17 +242,18 @@ fn open_pack_interior_pick_clickability() {
     // art.rs writes a top-relative Y to the bottom-relative DGRP field.
     // A pixel put back down by the frame height can land on its own tile
     // again at the same depth. Expect a witness for each excluded id.
-    // The furniture (1 to 20) and the doorways' archway tiles (21 to 28),
-    // all but one archway tile (27) that no view draws off its footprint.
-    let expected: BTreeSet<_> = (1..=26).chain([28]).collect();
-    // Two archway tiles (21 and 28, each a flat mat against a doorway's
+    // The furniture (1 to 21), the doorways' archway tiles (22 to 29), all
+    // but one archway tile (28) that no view draws off its footprint, and
+    // the windows (30 to 34), which hang on the wall behind their tiles.
+    let expected: BTreeSet<_> = (1..=27).chain(29..=34).collect();
+    // Two archway tiles (22 and 29, each a flat mat against a doorway's
     // wall) have off-footprint pixels that a one-frame-height shift does
     // not put back on their tile. This set is as observed, not derived:
     // why these two and not the others is not worked out.
     let witnessed: BTreeSet<_> = expected
         .iter()
         .copied()
-        .filter(|id| ![21, 28].contains(id))
+        .filter(|id| ![22, 29].contains(id))
         .collect();
     let excluded = views
         .iter()

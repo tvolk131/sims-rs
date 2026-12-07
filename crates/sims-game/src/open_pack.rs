@@ -12,7 +12,7 @@ use sims_antics::encode::{
     encode_bhav, encode_iff_with_rsmp, encode_legacy_spr, encode_objd, encode_objf, encode_palt,
     encode_spr2, encode_string_table, encode_ttab,
 };
-use sims_antics::house::{DOORWAY_WALL_STYLE, StarterSimSpec};
+use sims_antics::house::{DOORWAY_WALL_STYLE, StarterSimSpec, WINDOW_WALL_STYLE};
 use sims_antics::ir::{
     IFF_CONVERTED_FLAG, LegacySprChunk, LegacySprFrame, ObjdSpec, ObjfChunk, PaltChunk, Spr2Chunk,
     Spr2Frame, Spr2Pixel, StringEntry, StringFormat, StringTableChunk, TtabChunk,
@@ -86,11 +86,13 @@ pub(crate) struct StagedOpenPack {
 /// staging directory) so multiple standalone packs sharing one `--saves` file
 /// can never collide or overwrite one another.
 ///
-/// The key's version is v5 since the starter house's doorways keep their walls
-/// and hold archways (its four rooms are rooms of their own, indoors, and the
-/// front door stands on the porch): a lot saved from an earlier pack loads a
-/// different world, so it is not carried over (it keeps its own slot, which
-/// the upgraded pack never reads or overwrites). v4 began when the pack's
+/// The key's version is v6 since the starter house has windows on its outside
+/// walls (in a window's wall style) and a houseplant in its living room: a lot
+/// saved from an earlier pack loads a different world, so it is not carried
+/// over (it keeps its own slot, which the upgraded pack never reads or
+/// overwrites). v5 began when the starter house's doorways kept their walls
+/// and held archways (its four rooms rooms of their own, indoors, and the
+/// front door on the porch), v4 when the pack's
 /// objects set their Buy Mode words (placement, rotation, buy flags; the
 /// starter phone hangs facing west), v3 when the pack's Sims walked to what
 /// they use.
@@ -99,17 +101,17 @@ pub fn open_pack_save_slot(pack_dir: &Path, pack_name: &str, lot_number: i32) ->
     let path_bytes = canonical.as_os_str().as_encoded_bytes();
     let name_bytes = pack_name.trim().as_bytes();
     let mut payload = Vec::with_capacity(
-        b"sims-rs:open-pack-slot:v5\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
+        b"sims-rs:open-pack-slot:v6\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
     );
-    payload.extend_from_slice(b"sims-rs:open-pack-slot:v5\0");
+    payload.extend_from_slice(b"sims-rs:open-pack-slot:v6\0");
     payload.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(path_bytes);
     payload.extend_from_slice(&(name_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(&lot_number.to_le_bytes());
     let digest = sha256_bytes(&payload);
-    let mut hex = String::with_capacity("open-pack:v5:".len() + 64);
-    hex.push_str("open-pack:v5:");
+    let mut hex = String::with_capacity("open-pack:v6:".len() + 64);
+    hex.push_str("open-pack:v6:");
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{byte:02x}");
@@ -1234,10 +1236,12 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
     }];
 
     // Shape masks: style 1 (standard wall), style 2 (fence/half), style 3 (a door's wall: the
-    // starter house's doorways, a standard wall with a round-topped archway through its middle)
-    // and style 9 (diagonal cap), both standing (`cut = false`) and cutaway (`cut = true`),
-    // across all 3 zooms.
-    for style in [1u16, 2, 3, 9] {
+    // starter house's doorways, a standard wall with a round-topped archway through its middle),
+    // style 9 (diagonal cap) and style 22 (a window's wall: the starter house's windows, drawn as
+    // a standard wall, the window object drawing its panes over it, so a window sold in Buy Mode
+    // leaves its wall whole), both standing (`cut = false`) and cutaway (`cut = true`), across
+    // all 3 zooms.
+    for style in [1u16, 2, 3, 9, WINDOW_WALL_STYLE] {
         for cut in [false, true] {
             for (zoom_idx, (w, h)) in [(16u16, 48u16), (32, 96), (64, 192)]
                 .into_iter()

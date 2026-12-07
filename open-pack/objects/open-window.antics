@@ -1,0 +1,73 @@
+// Open Casement Window (master 0x7F00_00C0, tile 0x7F00_00C1) — a window on a wall, letting daylight into the room in
+// front of it. In the engine's terms it is a window: object type 8, a light source
+// (`flags2` `LightSource`) with the window flag (`flags2` `Window`, which the door/window tools'
+// window pick takes). The room count adds a window's light (`self.light`, data word 51) to the
+// room's window light, which counts in full by day, by half at dawn and dusk and not at night;
+// the room's light then counts in its score. Unlike a lamp it is never one of the room's lights,
+// and it has no switch. Like the game's windows it is a group of one tile (the engine makes a
+// type-8 object only through a multi-tile group's factory): the catalog master, and its pane on
+// the wall.
+//
+// It hangs with a wall behind it, on the side of the room it lights. The starter house's windows
+// (`[[window]]` in `starter-house.toml`) stand against walls in a window's wall style, so Build
+// Mode sells a window with its wall, as it does a door; a window bought and hung on a plain wall
+// keeps that wall plain (the style a window gives its wall is a definition word `.antics` does
+// not set yet).
+
+use std::flags::ObjectFlags2;
+
+struct OpenCasementWindow {}
+
+impl Default for OpenCasementWindow {
+    fn default() -> Self {
+        Self {}
+    }
+}
+
+impl Object for OpenCasementWindow {
+    const NAME: &str = "Open Casement Window";
+    const GUID: u32 = 0x7F00_00C0;
+    const PRICE: u16 = 160;
+    const OBJECT_TYPE: u16 = 8;
+    const CATEGORY: Category = Category::Lighting;
+    const DESCRIPTION: &str = "A clean-room casement window in a white frame: daylight through its panes brightens the room, and so its score.";
+    const SPRITE: Sprite = Sprite::procedural("wall_phone", #A8CCE4, #F4F8FA, #F0EEE8);
+    const MASTER_ID: u16 = 1;
+    const TILES: &[Tile] = &[
+        Tile {
+            name: "Open Casement Window (Pane)",
+            guid: 0x7F00_00C1,
+            objd_id: 129,
+            offset: [0, 0],
+            lead: true,
+            interaction_group: -1,
+            dgrp_id: 101,
+            shape: "wall_phone",
+        }
+    ];
+
+    fn init(&mut self) {
+        // Buy Mode: it hangs at the floor level, on a floor or on bare ground, with a wall (not a
+        // fence) behind it; it turns a quarter at a time (Buy Mode turns it to face away from the
+        // wall it is put against), and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.wall_placement = WallPlacement::NeedsWallBehind;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 160;
+        // A window and a light source: the room count adds its light to the room's window light,
+        // which the daylight scales.
+        self.flags2.set(ObjectFlags2::LightSource);
+        self.flags2.set(ObjectFlags2::Window);
+        self.light = DAYLIGHT;
+    }
+}
+
+impl OpenCasementWindow {
+    /// The light (object data word 51) the window lets in: the room count adds it to the room's
+    /// window light, times the daylight.
+    const DAYLIGHT: i16 = 40;
+}

@@ -1,9 +1,9 @@
-//! End-to-end 25-object clean-room standalone `open-pack/` verification &
+//! End-to-end 27-object clean-room standalone `open-pack/` verification &
 //! 8-motive household `sims-vm` simulation test suite.
 //!
-//! 1. Compiles the complete standalone `open-pack/` (25 objects, `.far`, WAV bank,
+//! 1. Compiles the complete standalone `open-pack/` (27 objects, `.far`, WAV bank,
 //!    4 `.flr` floors, 4 `.wll` walls, `House01.iff`, `Neighborhood.iff`).
-//! 2. Runs `verify_pack_safety` across ALL 25 objects asserting **100% pass, 0 violations**.
+//! 2. Runs `verify_pack_safety` across ALL 27 objects asserting **100% pass, 0 violations**.
 //! 3. Validates every compiled `.iff`, `.flr`, `.wll`, `.far`, `House01.iff`, and
 //!    `Neighborhood.iff` through `sims_formats`.
 //! 4. Boots an authentic `sims-vm` household world and exercises ALL 8 motives
@@ -321,14 +321,14 @@ fn standalone_open_pack_builds_verifies_safety_and_validates_all_formats() {
     let standalone =
         compile_standalone_pack_dir(&open_pack_dir()).expect("compile_standalone_pack_dir failed");
 
-    // 1. Complete 25-object pack + procedural surfaces + starter house + 2-Sim household.
-    assert_eq!(standalone.pack.objects.len(), 25);
+    // 1. Complete 27-object pack + procedural surfaces + starter house + 2-Sim household.
+    assert_eq!(standalone.pack.objects.len(), 27);
     assert_eq!(standalone.floors.len(), 4);
     assert_eq!(standalone.walls.len(), 4);
     assert_eq!(standalone.starter_sims.len(), 2);
     assert!(standalone.placements.len() >= 18);
 
-    // 2. Formal safety prover: 100% pass, 0 violations across all 25 objects!
+    // 2. Formal safety prover: 100% pass, 0 violations across all 27 objects!
     let report = verify_pack_safety(&standalone.pack).expect("verify_pack_safety failed");
     assert!(
         report.is_ok(),
@@ -357,7 +357,7 @@ fn standalone_open_pack_builds_verifies_safety_and_validates_all_formats() {
         standalone.pack.far_bytes.len() as u64,
     )
     .expect("FAR directory parse failed");
-    assert_eq!(far_entries.len(), 25);
+    assert_eq!(far_entries.len(), 27);
     for entry in &standalone.pack.objects {
         let iff = Iff::parse(entry.object.iff_bytes.clone()).unwrap();
         let dgrp_chunk = iff.all(b"DGRP").next().expect("missing DGRP");
@@ -453,15 +453,20 @@ fn standalone_open_pack_builds_verifies_safety_and_validates_all_formats() {
     );
 
     // Multi-tile double bed has 2 tile instances (lead 0x7F00_0010 + slave 0x7F00_0011 with parent).
-    // Each doorway with an archway adds its two tiles.
+    // Each doorway with an archway adds its two tiles, and each window its pane.
     let archway_tiles = 2 * standalone
         .house_manifest
         .doorways
         .iter()
         .filter(|doorway| doorway.object.is_some())
         .count();
-    let expected_instances =
-        standalone.placements.len() + 1 + archway_tiles + standalone.starter_sims.len();
+    let window_panes = standalone.house_manifest.windows.len();
+    assert_eq!(window_panes, 5);
+    let expected_instances = standalone.placements.len()
+        + 1
+        + archway_tiles
+        + window_panes
+        + standalone.starter_sims.len();
     assert_eq!(parsed_house.objects.instances.len(), expected_instances);
     let bed_lead = parsed_house
         .objects
@@ -1296,7 +1301,7 @@ fn cli_verify_build_and_equiv_subcommands_work_end_to_end() {
     let bin = env!("CARGO_BIN_EXE_sims-antics");
     let pack = open_pack_dir();
 
-    // 1. `sims-antics verify <pack_dir>` succeeds with 25 objects and 0 violations.
+    // 1. `sims-antics verify <pack_dir>` succeeds with 27 objects and 0 violations.
     let verify_out = Command::new(bin)
         .arg("verify")
         .arg(&pack)
@@ -1314,7 +1319,7 @@ fn cli_verify_build_and_equiv_subcommands_work_end_to_end() {
         "stdout: {verify_stdout}"
     );
     assert!(
-        verify_stdout.contains("25 objects"),
+        verify_stdout.contains("27 objects"),
         "stdout: {verify_stdout}"
     );
     assert!(
