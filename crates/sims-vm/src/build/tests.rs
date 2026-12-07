@@ -878,3 +878,219 @@ fn the_pool_and_water_commits_refuse_a_walk_that_plans_differently() {
     assert!(!matches!(result, Ok(Some(_))), "{result:?}");
     assert_eq!(short.arrays, before.arrays, "nothing changed");
 }
+
+/// Pool and Water Undo/Redo test no lock, whatever the interpreter's
+/// bypass: 1.91's (`0x48f2a7`, `0x48f36c`, `0x497a4b`, `0x497ae2`) copy
+/// the saved array back and read neither the lock nor `0x6e4ad4`. A `Lot`
+/// replays with `placement_bypass()`, so a replay without the bypass is
+/// also the co-op case. Each edit below was made under the bypass over a
+/// locked tile and undoes and redoes without it; an edit made with no
+/// bypass undoes and redoes over a tile locked since, the heights of its
+/// pond's basin included. The port's own guards stay: a chair on a tile a dig's Redo makes pool still refuses
+/// it, as it did before this change.
+#[test]
+fn pool_and_water_undo_and_redo_read_no_lock_or_bypass() {
+    let (program, catalog) = definitions();
+    let tools = ToolPrices::default();
+    let interp = |bypass| {
+        let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+        interp.move_objects = bypass;
+        interp
+    };
+    let [x, y] = LOCKED.map(|v| v as i32);
+    let pool_bytes = |world: &World| world.arrays[&POOL_ARRAY].data.clone();
+    let water_bytes = |world: &World| world.arrays[&WATER_ARRAY].data.clone();
+
+    for replay in [false, true] {
+        // 1. A Pool dig and then its removal, each made under the bypass
+        //    over the locked tile.
+        let mut world = locked_world();
+        let dry = pool_bytes(&world);
+        let dig = pools_roofs::plan_pool(
+            &world,
+            [[x, y], [x + 1, y]],
+            PoolMode::Dig,
+            &tools,
+            interp(true).land_checks(),
+        );
+        assert!(dig.valid);
+        let mut dug = interp(true)
+            .build_commit_pool(&mut world, &dig)
+            .unwrap()
+            .expect("the dig commits under the bypass");
+        let wet = pool_bytes(&world);
+        assert!(is_pool_tile(&world, LOCKED[0], LOCKED[1]));
+        assert!(
+            interp(replay)
+                .build_undo_entry(&mut world, &mut dug)
+                .unwrap(),
+            "Pool dig Undo, replay bypass {replay}"
+        );
+        assert_eq!(pool_bytes(&world), dry);
+        assert!(
+            interp(replay)
+                .build_redo_entry(&mut world, &mut dug)
+                .unwrap(),
+            "Pool dig Redo, replay bypass {replay}"
+        );
+        assert_eq!(pool_bytes(&world), wet);
+        let removal = pools_roofs::plan_pool(
+            &world,
+            [[x, y], [x + 1, y]],
+            PoolMode::Demolish,
+            &tools,
+            interp(true).land_checks(),
+        );
+        assert!(removal.valid);
+        let mut removed = interp(true)
+            .build_commit_pool(&mut world, &removal)
+            .unwrap()
+            .expect("the removal commits under the bypass");
+        assert_eq!(pool_bytes(&world), dry);
+        assert!(
+            interp(replay)
+                .build_undo_entry(&mut world, &mut removed)
+                .unwrap(),
+            "Pool removal Undo, replay bypass {replay}"
+        );
+        assert_eq!(pool_bytes(&world), wet);
+        assert!(
+            interp(replay)
+                .build_redo_entry(&mut world, &mut removed)
+                .unwrap(),
+            "Pool removal Redo, replay bypass {replay}"
+        );
+        assert_eq!(pool_bytes(&world), dry);
+
+        // 2. A Water paint and then its removal, each made under the
+        //    bypass over the locked tile.
+        let mut world = locked_world();
+        let dry = water_bytes(&world);
+        let paint = water::plan_water(
+            &world,
+            [[x, y], [x + 1, y]],
+            WaterMode::Paint,
+            &tools,
+            interp(true).land_checks(),
+        );
+        assert!(paint.valid);
+        let mut painted = interp(true)
+            .build_commit_water(&mut world, &paint)
+            .unwrap()
+            .expect("the paint commits under the bypass");
+        let wet = water_bytes(&world);
+        assert!(is_water_tile(&world, LOCKED[0], LOCKED[1]));
+        assert!(
+            interp(replay)
+                .build_undo_entry(&mut world, &mut painted)
+                .unwrap(),
+            "Water paint Undo, replay bypass {replay}"
+        );
+        assert_eq!(water_bytes(&world), dry);
+        assert!(
+            interp(replay)
+                .build_redo_entry(&mut world, &mut painted)
+                .unwrap(),
+            "Water paint Redo, replay bypass {replay}"
+        );
+        assert_eq!(water_bytes(&world), wet);
+        let removal = water::plan_water(
+            &world,
+            [[x, y], [x + 1, y]],
+            WaterMode::Remove,
+            &tools,
+            interp(true).land_checks(),
+        );
+        assert!(removal.valid);
+        let mut removed = interp(true)
+            .build_commit_water(&mut world, &removal)
+            .unwrap()
+            .expect("the water removal commits under the bypass");
+        assert!(!is_water_tile(&world, LOCKED[0], LOCKED[1]));
+        assert!(
+            interp(replay)
+                .build_undo_entry(&mut world, &mut removed)
+                .unwrap(),
+            "Water removal Undo, replay bypass {replay}"
+        );
+        assert_eq!(water_bytes(&world), wet);
+        assert!(
+            interp(replay)
+                .build_redo_entry(&mut world, &mut removed)
+                .unwrap(),
+            "Water removal Redo, replay bypass {replay}"
+        );
+        assert!(!is_water_tile(&world, LOCKED[0], LOCKED[1]));
+    }
+
+    // 3. Edits made with no bypass on open tiles, the tiles locked
+    //    afterwards; another object and lock elsewhere on the lot change
+    //    nothing either.
+    let mut world = build_world(20, 5000);
+    for h in world
+        .arrays
+        .get_mut(&HEIGHTS_ARRAY)
+        .unwrap()
+        .data
+        .iter_mut()
+    {
+        *h = 3;
+    }
+    let dig = plan_pool_edit(&world, [4, 4], [5, 4], PoolMode::Dig, &tools);
+    let mut dug = interp(false)
+        .build_commit_pool(&mut world, &dig)
+        .unwrap()
+        .expect("the dig commits");
+    let heights = |world: &World| world.arrays[&HEIGHTS_ARRAY].data.clone();
+    let flat = heights(&world);
+    let paint = plan_water_edit(&world, [10, 10], [10, 10], WaterMode::Paint, &tools);
+    let mut painted = interp(false)
+        .build_commit_water(&mut world, &paint)
+        .unwrap()
+        .expect("the paint commits");
+    let sunk = heights(&world);
+    assert_ne!(
+        terrain_vertex_height(&world, 11, 10),
+        Some(3),
+        "the basin sinks the vertex the pond shares with dry tile (11, 10)"
+    );
+    // The pond's own tile stays open, so only the basin's vertex test sees
+    // the lock on its dry neighbour (11, 10).
+    for tile in [[4, 4], [5, 4], [11, 10], [15, 15]] {
+        lock(&mut world, tile);
+    }
+    assert!(!terrain::is_terrain_vertex_editable_inner(
+        &world, 11, 10, true, false
+    ));
+    put_on_tile(&mut world, 70, CHAIR, [15, 15]);
+    assert!(
+        interp(false)
+            .build_undo_entry(&mut world, &mut painted)
+            .unwrap(),
+        "the pond's Undo over a basin vertex locked since"
+    );
+    assert!(!is_water_tile(&world, 10, 10));
+    assert_eq!(heights(&world), flat, "Undo raises the basin back");
+    assert!(
+        interp(false)
+            .build_undo_entry(&mut world, &mut dug)
+            .unwrap()
+    );
+    assert!(!is_pool_tile(&world, 4, 4));
+
+    // 4. The port's object guard on a dig's Redo stays.
+    put_on_tile(&mut world, 71, CHAIR, [4, 4]);
+    assert!(
+        !interp(true).build_redo_entry(&mut world, &mut dug).unwrap(),
+        "a chair on the tile the Redo makes pool"
+    );
+    assert!(!is_pool_tile(&world, 4, 4));
+    assert!(
+        interp(false)
+            .build_redo_entry(&mut world, &mut painted)
+            .unwrap(),
+        "the pond's Redo over a basin vertex locked since"
+    );
+    assert!(is_water_tile(&world, 10, 10));
+    assert_eq!(heights(&world), sunk, "Redo sinks the basin again");
+}

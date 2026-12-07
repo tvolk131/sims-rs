@@ -1,4 +1,4 @@
-//! Build Mode Undo and Redo for walls, floors and wallpaper.
+//! Build Mode Undo and Redo.
 
 use super::*;
 
@@ -263,7 +263,8 @@ impl Interpreter<'_> {
                     water_changes,
                     height_changes,
                     false,
-                    self.land_checks(),
+                    self.history_land_checks(),
+                    true,
                 ) {
                     return Ok(false);
                 }
@@ -301,8 +302,12 @@ impl Interpreter<'_> {
                     pool_changes,
                     *created_pool_array,
                     false,
-                ) || !pool_changes_allowed(world, pool_changes, false, self.land_checks())
-                {
+                ) || !pool_changes_allowed(
+                    world,
+                    pool_changes,
+                    false,
+                    self.history_land_checks(),
+                ) {
                     return Ok(false);
                 }
                 let mut staged = world.clone();
@@ -495,7 +500,8 @@ impl Interpreter<'_> {
                         water_changes,
                         height_changes,
                         true,
-                        self.land_checks(),
+                        self.history_land_checks(),
+                        true,
                     )
                 {
                     return Ok(false);
@@ -534,7 +540,7 @@ impl Interpreter<'_> {
                     pool_changes,
                     *created_pool_array,
                     true,
-                ) || !pool_changes_allowed(world, pool_changes, true, self.land_checks())
+                ) || !pool_changes_allowed(world, pool_changes, true, self.history_land_checks())
                 {
                     return Ok(false);
                 }

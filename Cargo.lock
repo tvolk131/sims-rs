@@ -3684,6 +3684,7 @@ dependencies = [
  "core-graphics",
  "cpal",
  "flate2",
+ "redb",
  "sha2 0.10.9",
  "sims-antics",
  "sims-audio",

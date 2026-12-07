@@ -81,10 +81,12 @@ pub(super) fn tile_supports_pool_dig(
 /// What the Undo of a Pool removal asks of a tile it makes pool again.
 /// Removal leaves the objects that are not pool fixtures on the pool
 /// ([`pool_removal_refuses`]), so its Undo puts the pool back under them;
-/// 1.91's Undo restores the saved array with no validator at all
-/// (`0x48f304`). The port keeps the dig's ground checks
+/// 1.91's Undo (`0x48f2a7`) copies the saved array back (`0x48f2eb`)
+/// with no validator at all. The port keeps the dig's ground checks
 /// ([`pool_ground_open`]) and refuses a person standing on the tile (it
 /// would put a Sim in the water) or a pool fixture placed there since.
+/// History passes `checks` with the lock lifted
+/// ([`Interpreter::history_land_checks`]).
 pub(super) fn pool_restore_open(world: &World, x: usize, y: usize, checks: LandChecks<'_>) -> bool {
     pool_ground_open(world, x, y, checks)
         && !pool_removal_refuses(world, x, y, false, checks)

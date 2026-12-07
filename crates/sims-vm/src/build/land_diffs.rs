@@ -125,12 +125,22 @@ pub(super) fn terrain_changes_allowed(
     true
 }
 
+/// Whether the Water tiles that `water_changes` turns wet or dry, and the
+/// basin vertices that `height_changes` moves, accept the change.
+///
+/// The tile tests take `checks`, whose lock History lifts
+/// ([`Interpreter::history_land_checks`]). The vertex test is the port's
+/// basin rule, since 1.91's Water edits no heights. A commit runs it with
+/// the lock whatever the bypass, as the planner does, so a new basin never
+/// moves a vertex beside a locked tile. History (`history`) lifts that lock
+/// too: Undo and Redo only put back heights the entry itself moved.
 pub(super) fn water_changes_allowed(
     world: &World,
     water_changes: &[(usize, u8, u8)],
     height_changes: &[(usize, [u8; 4], [u8; 4])],
     forward: bool,
     checks: LandChecks<'_>,
+    history: bool,
 ) -> bool {
     for &(idx, before, after) in water_changes {
         let (src, dst) = if forward {
@@ -149,7 +159,7 @@ pub(super) fn water_changes_allowed(
     }
     if !height_changes.is_empty() {
         for (vx, vy) in touched_height_vertices(height_changes) {
-            if !is_terrain_vertex_editable_inner(world, vx, vy, true, false) {
+            if !is_terrain_vertex_editable_inner(world, vx, vy, true, history) {
                 return false;
             }
         }
