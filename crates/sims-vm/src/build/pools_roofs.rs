@@ -169,6 +169,12 @@ pub(super) fn tile_supports_pool_demolish(
 
 /// Plans swimming pool drag digging or Ctrl demolition (`Arry 9`, flat-ground
 /// & no-wall/no-floor/no-object guards, exact `$75` pricing and 80% `$60` refund).
+///
+/// This planner has no object definitions, so a removal refuses any object
+/// on a pool tile and does not see a pool fixture on a dry tile of the
+/// drag. The commit ([`Interpreter::build_commit_pool`]) re-checks the
+/// whole drag with the definitions and refuses such a plan.
+/// [`Lot::plan_pool_edit`] plans as the commit checks.
 pub fn plan_pool_edit(
     world: &World,
     start_tile: [i32; 2],
@@ -229,9 +235,14 @@ pub(super) fn pool_drag_refused(
 /// flatness, a removal's swimmer and fixture tests), and the walk makes
 /// the same `Arry 9` changes. The commit runs this so that a plan made
 /// earlier cannot commit over a tile of its drag it leaves as it is (a dry
-/// tile of a removal, an existing pool tile of a dig) that has since locked,
-/// lost the bypass, or taken a fixture or object, nor over changes that
-/// another edit has made stale.
+/// tile of a removal, an existing pool tile of a dig) whose lock now
+/// refuses it without the bypass, or a removal over a tile that has since
+/// taken a pool fixture, nor over changes another edit has made stale.
+///
+/// `checks` are the committing interpreter's, with definitions, so a plan
+/// from the free [`plan_pool_edit`], which has none and so does not see a
+/// pool fixture on a dry tile of a removal, is refused here when there is
+/// one.
 pub(super) fn pool_drag_still_plans(
     world: &World,
     plan: &PoolPlan,

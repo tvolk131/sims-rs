@@ -796,3 +796,85 @@ fn the_pool_and_water_commits_recheck_the_whole_drag() {
     );
     assert!(is_water_tile(&world, 4, 4));
 }
+
+/// The commits refuse a plan the walk accepts but would now make
+/// differently: a Water paint planned while a lock beside it pinned two of
+/// its basin vertices depresses them too once the lock is gone, so the
+/// stale plan, whose tiles and diffs all still match, does not commit and a
+/// fresh one does. A Pool removal from the free planner, which cannot see a
+/// ladder on a dry tile of the drag, is refused by the commit's fixture
+/// test. A Water plan committed against a world whose height array is
+/// short does not panic and changes nothing.
+#[test]
+fn the_pool_and_water_commits_refuse_a_walk_that_plans_differently() {
+    let (program, catalog) = definitions();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let tools = ToolPrices::default();
+    let mut world = build_world(20, 5000);
+    for h in world
+        .arrays
+        .get_mut(&HEIGHTS_ARRAY)
+        .unwrap()
+        .data
+        .iter_mut()
+    {
+        *h = 3;
+    }
+    lock(&mut world, [6, 5]);
+    let paint = |world: &World| plan_water_edit(world, [5, 5], [5, 5], WaterMode::Paint, &tools);
+    let pinned = paint(&world);
+    assert!(pinned.valid);
+    world.arrays.get_mut(&8).unwrap().data[cell_index(6, 5)] &= !FLAG_LOCKED;
+    let free = paint(&world);
+    assert!(free.valid);
+    assert_eq!(free.water_changes, pinned.water_changes);
+    assert_ne!(
+        free.height_changes, pinned.height_changes,
+        "the freed vertices are depressed too"
+    );
+    assert!(
+        interp
+            .build_commit_water(&mut world, &pinned)
+            .unwrap()
+            .is_none(),
+        "the stale plan"
+    );
+    assert!(
+        interp
+            .build_commit_water(&mut world, &free)
+            .unwrap()
+            .is_some(),
+        "the fresh plan"
+    );
+
+    let mut world = build_world(20, 5000);
+    let pool = &mut world.arrays.get_mut(&POOL_ARRAY).unwrap().data;
+    pool[cell_index(4, 4)] = 0x08;
+    pool[cell_index(5, 4)] = 0x02;
+    put_on_tile(&mut world, 60, FIXTURE, [6, 4]);
+    let plan = plan_pool_edit(&world, [4, 4], [6, 4], PoolMode::Demolish, &tools);
+    assert!(plan.valid, "the free planner does not see the ladder");
+    assert!(
+        interp
+            .build_commit_pool(&mut world, &plan)
+            .unwrap()
+            .is_none(),
+        "the commit does"
+    );
+    assert!(is_pool_tile(&world, 4, 4));
+
+    let world = build_world(20, 5000);
+    let plan = plan_water_edit(&world, [5, 5], [5, 5], WaterMode::Paint, &tools);
+    assert!(plan.valid);
+    let mut short = world.clone();
+    short
+        .arrays
+        .get_mut(&HEIGHTS_ARRAY)
+        .unwrap()
+        .data
+        .truncate(16);
+    let before = short.clone();
+    let result = interp.build_commit_water(&mut short, &plan);
+    assert!(!matches!(result, Ok(Some(_))), "{result:?}");
+    assert_eq!(short.arrays, before.arrays, "nothing changed");
+}

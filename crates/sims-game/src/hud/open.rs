@@ -330,6 +330,7 @@ impl Hud {
                 ..BuildState::default()
             },
             build_layout: BuildLayout::default(),
+            build_card_drawn: false,
             families: std::collections::BTreeMap::new(),
             sounds: Vec::new(),
         }
@@ -421,6 +422,7 @@ impl Hud {
         self.dispose_slide.reset();
         self.build_state.reset();
         self.build_layout = BuildLayout::default();
+        self.build_card_drawn = false;
         // A restored or newly entered lot gets a new live panel, so its
         // need histories and bars start empty.
         self.clear_needs_trend();

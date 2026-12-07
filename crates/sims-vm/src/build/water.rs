@@ -335,9 +335,10 @@ pub(super) fn water_drag_refused(
 /// `plan.drag` again (the tile gate, and on removal the object test on
 /// dry tiles too), and the walk makes the same `Arry 10`, height and grass
 /// changes. The commit runs this so that a plan made earlier cannot commit
-/// over a tile of its drag it leaves as it is that has since locked, lost
-/// the bypass, or taken an object, nor over changes another edit has made
-/// stale.
+/// over a tile of its drag it leaves as it is whose lock now refuses it
+/// without the bypass, or a removal over a tile that has since taken an
+/// object, nor over changes another edit has made stale (a basin vertex
+/// pinned at planning and free now, say).
 pub(super) fn water_drag_still_plans(
     world: &World,
     plan: &WaterPlan,
@@ -453,7 +454,14 @@ fn water_drag(
     // vertices).
     let mut height_changes = Vec::new();
     let mut grass_changes = Vec::new();
-    if let Some(orig_heights) = world.arrays.get(&HEIGHTS_ARRAY).filter(|a| a.stride == 4) {
+    // The walk reads every cell of both arrays, so one shorter than the
+    // full grid counts as absent rather than panicking (a commit re-walks a
+    // plan against whatever world it is given).
+    if let Some(orig_heights) = world
+        .arrays
+        .get(&HEIGHTS_ARRAY)
+        .filter(|a| a.stride == 4 && a.data.len() >= FULL_SIZE * FULL_SIZE * 4)
+    {
         let mut heights_buf = orig_heights.data.clone();
         let mut candidate_vertices = BTreeSet::new();
         for &(tx, ty) in &changed_tiles {
@@ -507,7 +515,11 @@ fn water_drag(
                 disturbed.push(idx);
             }
         }
-        if let Some(orig_grass) = world.arrays.get(&GRASS_ARRAY).filter(|a| a.stride == 1) {
+        if let Some(orig_grass) = world
+            .arrays
+            .get(&GRASS_ARRAY)
+            .filter(|a| a.stride == 1 && a.data.len() >= FULL_SIZE * FULL_SIZE)
+        {
             for idx in disturbed {
                 let cur = orig_grass.data[idx] as i8;
                 if cur > TERRAIN_DIRT_GRASS {

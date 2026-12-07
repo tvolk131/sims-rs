@@ -468,6 +468,10 @@ pub struct Hud {
     pub build_state: BuildState,
     /// The Build Mode strip widgets and popup card as last laid out.
     pub(super) build_layout: BuildLayout,
+    /// Whether the last frame drawn showed the Build catalog's popup card
+    /// (an entry's or a Roof control's), so the next frame that shows one
+    /// whooshes only if this is false.
+    pub(super) build_card_drawn: bool,
     /// Neighborhood families (`FAMI` / `FAMs`) cached for ordinary VM dialog
     /// `$Family` (`0x44c034`) and `$FamilyAssets:N` (`0x44bf66`) formatting.
     pub(super) families: std::collections::BTreeMap<i32, dialog::FamilyInfo>,
