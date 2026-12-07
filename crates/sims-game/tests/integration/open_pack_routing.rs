@@ -340,8 +340,10 @@ fn a_starving_sim_still_walks_to_food() {
     }
 }
 
-/// A call the player cancels while the Sim walks to the phone is not made:
-/// the Sim gets there, finds its action called off, and asks nothing.
+/// A call the player cancels while the Sim walks to the phone is not made,
+/// and the walk stops at once: the cancel queues the Sim's own menu-33
+/// entry, which outranks the cancelled action and so cuts its route short
+/// where the Sim stands. The Sim never reaches the phone, and asks nothing.
 #[test]
 fn a_phone_call_cancelled_on_the_way_is_not_made() {
     let mut game = open_pack_game();
@@ -366,7 +368,22 @@ fn a_phone_call_cancelled_on_the_way_is_not_made() {
         "the Sim is still on its way"
     );
     let uid = active(&game).uid;
+    let cancelled_at = position(&game, sim);
     assert!(game.lot_mut().cancel(sim, uid).expect("the cancel").counts);
+    let stopped = run_until(&mut game, 60, |g| active(g).uid != uid);
+    assert!(
+        stopped < 30,
+        "the cancelled walk ends at once, not after {stopped} ticks"
+    );
+    let stood = position(&game, sim);
+    assert!(
+        tiles_apart(stood, at) >= 1.6,
+        "the Sim stopped on its way, at {stood:?}, not at the phone at {at:?}"
+    );
+    assert!(
+        tiles_apart(stood, cancelled_at) < 1.5,
+        "the Sim went on from {cancelled_at:?} to {stood:?} after the cancel"
+    );
     for tick in 0..600 {
         let ran = game.run(1);
         assert!(
