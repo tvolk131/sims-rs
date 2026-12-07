@@ -210,13 +210,11 @@ fn a_cursor_move_quarantined_with_a_handles_last_use_builds_the_same() {
     let plain = "        stack_obj = obj.attr[0];\n        if stack_obj.attr[2] >= 40 {\n            let obj: Object = slot_0;\n            obj.attr[9] = 3;\n        }\n        stack_obj = slot_0;\n";
     let wrapped = "        unsafe {\n            stack_obj = obj.attr[0];\n            if stack_obj.attr[2] >= 40 {\n                let obj: Object = slot_0;\n                obj.attr[9] = 3;\n            }\n            stack_obj = slot_0;\n        }\n";
     same(&tree(wrapped), &tree(plain));
-    // A block that declares a name keeps its scope, so it is one statement: one that moves
-    // the cursor while it reads the handle (the lift's quarantine keeps such a run out).
+    // A block that declares a name keeps its scope, so it is one statement that moves the
+    // cursor and reads the handle: cursor allocation (v3.1 Wave 3C) looks into it.
     let scoped = "        unsafe {\n            stack_obj = obj.attr[0];\n            let other: Object = slot_0;\n            other.attr[9] = 3;\n        }\n";
-    expect_err(
-        &tree(scoped),
-        "this statement moves the cursor while it uses 'obj'",
-    );
+    let scoped_cursor = "        unsafe {\n            stack_obj = stack_obj.attr[0];\n            stack_obj = slot_0;\n            stack_obj.attr[9] = 3;\n        }\n";
+    same(&tree(scoped), &tree(scoped_cursor));
 }
 
 // --- the retired forms ---------------------------------------------------------------------------

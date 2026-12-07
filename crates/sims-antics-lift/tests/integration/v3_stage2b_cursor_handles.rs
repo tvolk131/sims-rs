@@ -191,8 +191,10 @@ fn handles_are_immutable_and_not_rebound() {
             "        let o: Object = self.id;\n        let o = 3;\n        self.glow = o;\n        true\n",
             "cannot be bound again",
         ),
+        // A loop whose head reads the handle and whose body moves the cursor: allocation
+        // does not restore inside a loop's head.
         (
-            "        let o: Object = self.id;\n        stack_obj = o.attr[1];\n        o.attr[2] = 1;\n        true\n",
+            "        let o: Object = self.id;\n        while o.attr[1] > 0 {\n            stack_obj = 3;\n        }\n        true\n",
             "moves the cursor while it uses 'o'",
         ),
         (
@@ -370,12 +372,14 @@ fn interleaved_handles_each_get_their_object() {
     );
     assert_same_bytes(&handles, &cursor);
     // A handle of an enclosing block, used in a nested one between an inner handle's
-    // binding and its use.
+    // binding and its use (v3.1 Wave 3C: the outer handle's save goes before the `if`).
     let handles = act(
         "        let a: Object = self.id;\n        if self.glow == 1 {\n            let b: Object = 7;\n            a.attr[1] = 1;\n            b.attr[2] = 2;\n        }\n        true\n",
     );
-    let err = compile_err(&handles);
-    assert!(err.contains("moves the cursor while it uses 'a'"), "{err}");
+    let cursor = act(
+        "        stack_obj = self.id;\n        let sa = stack_obj;\n        if self.glow == 1 {\n            stack_obj = 7;\n            let sb = stack_obj;\n            stack_obj = sa;\n            stack_obj.attr[1] = 1;\n            stack_obj = sb;\n            stack_obj.attr[2] = 2;\n        }\n        true\n",
+    );
+    assert_same_bytes(&handles, &cursor);
 }
 
 /// The local that saves the cursor never takes a name the body uses.

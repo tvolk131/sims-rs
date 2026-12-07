@@ -37,6 +37,8 @@
 //!
 //! The modules:
 //! - [`body`]: the node tree and block walkers;
+//! - [`cursor`]: cursor allocation, the saves and restores that keep each cursor handle's object
+//!   in the cursor (on a typed IR of its own, which the cursor desugar builds);
 //! - [`text`]: `.air` body text <-> MIR (`parse_body`, `print_nodes`);
 //! - [`inst`]: the typed instruction view and operand facts;
 //! - [`effects`]: `stack_obj` and last-result effects;
@@ -53,6 +55,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod body;
+pub(crate) mod cursor;
 mod effects;
 mod emit;
 mod entry_save;

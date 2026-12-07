@@ -73,7 +73,7 @@ struct Entry {
 /// One walk of a body.
 struct Walk<'a> {
     name: &'a str,
-    moving_fns: &'a BTreeSet<String>,
+    moving_fns: &'a cursor::MovingFns,
     trees: &'a BTreeSet<String>,
     proposals: Vec<(Span, Vec<TextEdit>)>,
     calls: Vec<CallSite>,
@@ -376,7 +376,7 @@ impl FileLinter<'_> {
     }
 
     /// Whether `s` may move the cursor, a handle it binds to another object included.
-    fn moves(&self, s: &V2Stmt, moving_fns: &BTreeSet<String>) -> bool {
+    fn moves(&self, s: &V2Stmt, moving_fns: &cursor::MovingFns) -> bool {
         if cursor::moves_cursor(s, moving_fns) {
             return true;
         }

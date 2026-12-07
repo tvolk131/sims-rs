@@ -1216,6 +1216,8 @@ pub(super) fn expr_may_clobber_stack_obj(
                     ) || fdecl
                         .params
                         .iter()
+                        // Only an omitted parameter's default runs (#565).
+                        .skip(args.len())
                         .filter_map(|p| p.default.as_ref())
                         .any(|def_expr| {
                             expr_may_clobber_stack_obj(
@@ -1286,6 +1288,8 @@ pub(super) fn expr_may_clobber_stack_obj(
                     || fdecl
                         .params
                         .iter()
+                        // Only an omitted parameter's default runs (#565).
+                        .skip(args.len())
                         .filter_map(|p| p.default.as_ref())
                         .any(|def_expr| {
                             expr_may_clobber_stack_obj(
@@ -1532,7 +1536,7 @@ impl ExplicitStackOps {
     pub(super) fn in_call(
         &mut self,
         name: &str,
-        _args: &[CallArg],
+        args: &[CallArg],
         env: &ObjectEnv<'_>,
         owner: &str,
         local: bool,
@@ -1541,11 +1545,15 @@ impl ExplicitStackOps {
             return false; // A separate BHAV frame has its own stack object.
         }
         if let Some((module, decl, is_local)) = env.lookup_fn(owner, name, local) {
-            self.visited.insert((module.clone(), decl.name, is_local))
+            // Arguments bind positionally, so only the defaults of the parameters after the
+            // last argument run (#565): a call that supplies one never evaluates its default.
+            self.visited
+                .insert((module.clone(), decl.name, is_local, args.len()))
                 && (self.in_stmts(&decl.body, env, &module, is_local)
                     || decl
                         .params
                         .iter()
+                        .skip(args.len())
                         .filter_map(|p| p.default.as_ref())
                         .any(|expr| self.in_expr(expr, env, &module, is_local)))
         } else {

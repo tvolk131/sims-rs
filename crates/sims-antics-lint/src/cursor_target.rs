@@ -48,7 +48,7 @@ impl FileLinter<'_> {
     fn targets_in(
         &self,
         list: &[V2Stmt],
-        moving_fns: &BTreeSet<String>,
+        moving_fns: &cursor::MovingFns,
         handles: &BTreeSet<String>,
         out: &mut Vec<(Span, Vec<TextEdit>, String)>,
     ) {
@@ -68,7 +68,7 @@ impl FileLinter<'_> {
         &self,
         list: &[V2Stmt],
         i: usize,
-        moving_fns: &BTreeSet<String>,
+        moving_fns: &cursor::MovingFns,
         handles: &BTreeSet<String>,
     ) -> Option<(Span, Vec<TextEdit>, String)> {
         let V2Stmt::Assign {
