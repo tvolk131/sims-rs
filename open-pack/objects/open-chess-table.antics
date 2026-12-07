@@ -1,0 +1,193 @@
+// Open Chess Table (0x7F00_00A1) — a game of chess a move at a time, which trains Logic and lifts
+// Fun for a little Energy. A second Sim can take the other side while a game is on, and two
+// playing together also share some Social.
+//
+// The table has two seats, each with its own lock: `occupied` for the Sim who starts a game,
+// `challenger_seated` for the one who joins it. A lock is taken before the Sim walks over, so
+// each seat also says when its Sim is at the board (`host_seated`, `challenger_present`): a game
+// can be joined once its starter is playing, Social comes only while both are at the board, and
+// a challenger plays the game it joined (`game`) and gets up when that game ends.
+
+use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_stretch};
+use std::math::min;
+
+struct OpenChessTable {
+    occupied: bool,
+    challenger_seated: bool,
+    /// The moves of the last game started at the table.
+    moves: i16,
+    games_played: i16,
+    /// Games in which a challenger sat across.
+    games_with_challenger: i16,
+    /// Whether the Sim holding `occupied` has reached the table and is playing, and whether the
+    /// one holding `challenger_seated` has and is. Each is cleared when its seat is taken, so it
+    /// is true only while its Sim is at the board.
+    host_seated: bool,
+    challenger_present: bool,
+    /// The game on the table (counting up from 1, then round again), which a challenger plays
+    /// and gets up from when it ends.
+    game: i16,
+    /// The Sim who started the game on the table.
+    host: i16,
+}
+
+impl Default for OpenChessTable {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            challenger_seated: false,
+            moves: 0,
+            games_played: 0,
+            games_with_challenger: 0,
+            host_seated: false,
+            challenger_present: false,
+            game: 0,
+            host: 0,
+        }
+    }
+}
+
+impl Object for OpenChessTable {
+    const NAME: &str = "Open Chess Table";
+    const GUID: u32 = 0x7F00_00A1;
+    const PRICE: u16 = 450;
+    const CATEGORY: Category = Category::Misc;
+    const DESCRIPTION: &str = "A clean-room walnut games table with an inlaid board: play for Fun and Logic, or sit across from a housemate for a friendly match (Social too).";
+    const SPRITE: Sprite = Sprite::procedural("table", #D8C8A4, #2E2620, #5A3A24);
+}
+
+impl OpenChessTable {
+    /// Ticks per move, and the most moves one game lasts.
+    const MOVE_TICKS: i16 = 10;
+    const MAX_MOVES: i16 = 30;
+    /// What a move gives: Logic (a skill runs to 1000) and Fun, and Social to each player while
+    /// both seats are taken.
+    const LOGIC_STEP: i16 = 6;
+    const FUN_STEP: i16 = 3;
+    const SOCIAL_STEP: i16 = 2;
+    /// On its own, a Sim starts a game only with less Fun than this, and joins one only with
+    /// less Social than `MAX_AUTONOMOUS_SOCIAL`.
+    const MAX_AUTONOMOUS_FUN: i16 = 70;
+    const MAX_AUTONOMOUS_SOCIAL: i16 = 80;
+    /// The table's tallies stop here rather than wrap.
+    const MAX_TALLY: i16 = 30000;
+
+    const CLICK: Sound = Sound::preset("ui_click", "open_chess_move");
+    const CHECKMATE: Sound = Sound::preset("chime", "open_chess_mate");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
+
+    #[interaction("Play Chess", autonomy = 40, advertises = [fun +45 (min: 0)], lock = self.occupied, guard = Self::can_play_chess)]
+    fn play_chess(&mut self, sim: &mut Sim) {
+        self.host_seated = false;
+        if !approach_near(sim) {
+            return false;
+        }
+        // The Sim's needs grew pressing on the way.
+        if !fit_for_hobby(sim) {
+            return false;
+        }
+        self.play_here(sim);
+    }
+
+    /// Plays move after move until the game runs its course, the Sim is called away, or a need
+    /// nears critical ([`fit_for_hobby`], before and after each move; a move in which a need
+    /// slipped there counts for nothing). A move made while a challenger sits across adds
+    /// Social. A game of at least one move counts, and one played to its end chimes.
+    #[bhav(id = 4260)]
+    fn play_here(&mut self, sim: &mut Sim) {
+        play_sound(CLICK);
+        self.game = self.game % MAX_TALLY + 1;
+        self.host = sim.id;
+        self.host_seated = true;
+        // The game's moves, shown on the table as each one is made.
+        let mut moves: i16 = 0;
+        let mut challenged = false;
+        self.moves = moves;
+        for _ in 0..MAX_MOVES cancel_on_abort {
+            if !fit_for_hobby(sim) {
+                break;
+            }
+            sleep(MOVE_TICKS);
+            if !fit_for_hobby(sim) {
+                break;
+            }
+            moves += 1;
+            self.moves = moves;
+            gain_skill(sim, Skill::Logic, LOGIC_STEP);
+            hobby_stretch(sim, FUN_STEP);
+            if self.challenger_seated && self.challenger_present {
+                challenged = true;
+                sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
+            }
+        }
+        self.host_seated = false;
+        if moves > 0 {
+            self.games_played = min(self.games_played + 1, MAX_TALLY);
+            if challenged {
+                self.games_with_challenger = min(self.games_with_challenger + 1, MAX_TALLY);
+            }
+        }
+        if moves >= MAX_MOVES {
+            play_sound(CHECKMATE);
+        }
+    }
+
+    /// Whether a game is on: its starter holds the table and is playing at it.
+    fn game_on(&self) -> bool {
+        self.occupied && self.host_seated
+    }
+
+    /// A Sim fit for a move (on its own, one whose needs are well met and that wants Fun).
+    fn can_play_chess(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        if !fit_for_hobby(sim, is_autonomous) {
+            return false;
+        }
+        !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
+    }
+
+    #[interaction("Join Chess", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], lock = self.challenger_seated, guard = Self::can_join_chess)]
+    fn join_chess(&mut self, sim: &mut Sim) {
+        self.challenger_present = false;
+        if !approach_near(sim) {
+            return false;
+        }
+        // The game ended, or the Sim's needs grew pressing, on the way.
+        if !self.game_on() || !fit_for_hobby(sim) {
+            return false;
+        }
+        self.challenge_here(sim);
+    }
+
+    /// Plays the other side of the game on the table: each move trains Logic and adds Fun and
+    /// Social, until that game ends (its starter gets up, even if another game starts at once),
+    /// the challenger is called away, or a need nears critical ([`fit_for_hobby`]).
+    #[bhav(id = 4261)]
+    fn challenge_here(&mut self, sim: &mut Sim) {
+        play_sound(CLICK);
+        let game = self.game;
+        self.challenger_present = true;
+        for _ in 0..MAX_MOVES cancel_on_abort {
+            if !self.game_on() || self.game != game || !fit_for_hobby(sim) {
+                break;
+            }
+            sleep(MOVE_TICKS);
+            if !self.game_on() || self.game != game || !fit_for_hobby(sim) {
+                break;
+            }
+            gain_skill(sim, Skill::Logic, LOGIC_STEP);
+            hobby_stretch(sim, FUN_STEP);
+            sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
+        }
+        self.challenger_present = false;
+    }
+
+    /// A game on at the table that the Sim did not start itself, and a Sim fit for a move (on its
+    /// own, one whose needs are well met and that wants company).
+    fn can_join_chess(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        if !self.game_on() || sim.id == self.host || !fit_for_hobby(sim, is_autonomous) {
+            return false;
+        }
+        !is_autonomous || sim.motive.social < MAX_AUTONOMOUS_SOCIAL
+    }
+}

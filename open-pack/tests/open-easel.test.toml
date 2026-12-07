@@ -1,0 +1,213 @@
+# Live sims-vm unit tests for the Open Studio Easel (`sims-antics test`): Paint is offered on a
+# canvas still to finish to a Sim clear of critical Hunger, Bladder and Energy (on its own, only
+# to one whose needs are well met and that wants Fun); each stretch trains Creativity, adds Fun,
+# costs a point of Energy and advances the canvas by more the more creative the painter; progress
+# survives a sitting cut short; the Sim who finishes the canvas sets its quality; and Sell
+# Painting pays $40 and $20 a quality tier into the budget, blanks the canvas and says the price.
+#
+# The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
+# the entries run once the Sim has arrived are tested as trees, as the Sim.
+
+[subject]
+antics = "../objects/open-easel.antics"
+pack = ".."
+
+[sim]
+motives = { fun = 0 }
+
+[[test]]
+name = "Paint is offered on a blank canvas"
+guard = "Paint"
+params = [0]
+expect = { result = true }
+
+[[test]]
+name = "Paint is offered on a canvas partly painted"
+guard = "Paint"
+params = [0]
+given = { attrs = { progress = 120 } }
+expect = { result = true }
+
+[[test]]
+name = "a finished canvas is not painted"
+guard = "Paint"
+params = [0]
+given = { attrs = { progress = 200, finished = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Paint is refused while someone holds the easel"
+guard = "Paint"
+params = [0]
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Paint is offered to a Sim whose needs are low but not critical"
+guard = "Paint"
+params = [0]
+given = { sim = { motives = { hunger = -79, bladder = -79, energy = -78 } } }
+expect = { result = true }
+
+[[test]]
+name = "Paint is refused to a Sim near critical Hunger"
+guard = "Paint"
+params = [0]
+given = { sim = { motives = { hunger = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Paint is refused to a Sim near critical Bladder"
+guard = "Paint"
+params = [0]
+given = { sim = { motives = { bladder = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Paint is refused to a Sim whose first stretch would take Energy to -80"
+guard = "Paint"
+params = [0]
+given = { sim = { motives = { energy = -79 } } }
+expect = { result = false }
+
+[[test]]
+name = "a player may have a Sim with plenty of Fun paint"
+guard = "Paint"
+params = [0]
+given = { sim = { motives = { fun = 100 } } }
+expect = { result = true }
+
+[[test]]
+name = "a Sim paints on its own when it wants Fun"
+guard = "Paint"
+params = [1]
+given = { sim = { motives = { fun = 69, hunger = -29, bladder = -29, energy = -28 } } }
+expect = { result = true }
+
+[[test]]
+name = "but not with Fun to spare"
+guard = "Paint"
+params = [1]
+given = { sim = { motives = { fun = 70 } } }
+expect = { result = false }
+
+[[test]]
+name = "nor once a need runs low"
+guard = "Paint"
+params = [1]
+given = { sim = { motives = { hunger = -30 } } }
+expect = { result = false }
+
+[[test]]
+name = "nor once a stretch would take its Energy to -30"
+guard = "Paint"
+params = [1]
+given = { sim = { motives = { energy = -29 } } }
+expect = { result = false }
+
+[[test]]
+name = "Paint gives up cleanly when no route reaches the easel"
+interaction = "Paint"
+given = { attrs = { progress = 120 } }
+expect = { attrs = { progress = 120, finished = 0, occupied = 0, strokes = 0 }, sim = { motives = { fun = 0, energy = 0 }, skills = { creativity = 0 } }, sounds = [] }
+
+[[test]]
+name = "a novice's stretch adds five to the canvas, and the Sim who finishes it signs it with its Creativity tier"
+tree = "paint_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { progress = 190 }, sim = { priority = 50, skills = { creativity = 190 } } }
+expect = { result = true, attrs = { progress = 200, finished = 1, quality = 1, strokes = 2 }, sim = { motives = { fun = 6, energy = -2 }, skills = { creativity = 200 } }, sounds = ["open_easel_brush", "open_easel_finished"], turns = 51 }
+
+[[test]]
+name = "a creative painter works faster and signs a better canvas"
+tree = "paint_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { progress = 184 }, sim = { priority = 50, skills = { creativity = 600 } } }
+expect = { result = true, attrs = { progress = 200, finished = 1, quality = 3, strokes = 2 }, sim = { motives = { fun = 6, energy = -2 }, skills = { creativity = 610 } } }
+
+[[test]]
+name = "Creativity stops at 1000"
+tree = "paint_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { progress = 191 }, sim = { priority = 50, skills = { creativity = 998 } } }
+expect = { result = true, attrs = { progress = 200, finished = 1, quality = 5, strokes = 1 }, sim = { skills = { creativity = 1000 } } }
+
+[[test]]
+name = "a canvas painted partway picks up where it was left"
+tree = "paint_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { progress = 191 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { progress = 200, finished = 1, quality = 0, strokes = 2 }, sim = { motives = { fun = 6, energy = -2 }, skills = { creativity = 10 } } }
+
+[[test]]
+name = "a sitting called off keeps the canvas as it was"
+tree = "paint_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { progress = 120 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { progress = 120, finished = 0, strokes = 0 }, sim = { motives = { fun = 0, energy = 0 }, skills = { creativity = 0 } }, sounds = ["open_easel_brush"] }
+
+[[test]]
+name = "a tired painter puts the brush down before a stretch would take its Energy to -80, keeping its progress"
+tree = "paint_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { progress = 100 }, sim = { priority = 50, motives = { energy = -77 } } }
+expect = { result = true, attrs = { progress = 110, finished = 0, strokes = 2 }, sim = { motives = { energy = -79, fun = 6 }, skills = { creativity = 10 } }, sounds = ["open_easel_brush"] }
+
+[[test]]
+name = "Sell Painting is not offered for a canvas still to finish"
+guard = "Sell Painting"
+given = { attrs = { progress = 195 } }
+expect = { result = false }
+
+[[test]]
+name = "Sell Painting is offered for a finished canvas"
+guard = "Sell Painting"
+given = { attrs = { progress = 200, finished = 1 } }
+expect = { result = true }
+
+[[test]]
+name = "Sell Painting is refused while someone holds the easel"
+guard = "Sell Painting"
+given = { attrs = { progress = 200, finished = 1, occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Sell Painting gives up cleanly when no route reaches the easel"
+interaction = "Sell Painting"
+given = { funds = 100, attrs = { progress = 200, finished = 1, quality = 2 } }
+expect = { funds = 100, attrs = { progress = 200, finished = 1, quality = 2, occupied = 0, paintings_sold = 0 }, dialogs = [], sounds = [] }
+
+[[test]]
+name = "a beginner's painting sells for $40 and a blank canvas goes up"
+tree = "sell_here"
+me = "sim"
+stack_obj = "object"
+given = { funds = 100, attrs = { progress = 200, finished = 1, quality = 0 } }
+expect = { result = true, funds = 140, attrs = { progress = 0, finished = 0, quality = 0, paintings_sold = 1, last_sale = 40 }, dialogs = ["ok"], sounds = ["open_easel_sale"] }
+
+[[test]]
+name = "a tier-3 painting sells for $100"
+tree = "sell_here"
+me = "sim"
+stack_obj = "object"
+given = { funds = 100, attrs = { progress = 200, finished = 1, quality = 3, paintings_sold = 2 } }
+expect = { result = true, funds = 200, attrs = { progress = 0, finished = 0, quality = 0, paintings_sold = 3, last_sale = 100 }, dialogs = ["ok"] }
+
+[[test]]
+name = "a master's painting sells for $140"
+tree = "sell_here"
+me = "sim"
+stack_obj = "object"
+given = { funds = 0, attrs = { progress = 200, finished = 1, quality = 5 } }
+expect = { result = true, funds = 140, attrs = { last_sale = 140 } }

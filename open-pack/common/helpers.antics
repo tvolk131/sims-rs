@@ -253,3 +253,33 @@ fn arrived(sim: &mut Sim, in_need: bool, walked: bool) -> bool {
     }
     walked && sim.priority != 0
 }
+
+/// A Sim with Hunger, Bladder or Energy at or below this is too near a critical need for a hobby
+/// (painting, chess): no stretch of one takes it there.
+const HOBBY_NEED_FLOOR = -80;
+
+/// On its own, a Sim takes up a hobby only with Hunger, Bladder and Energy above this.
+const AUTONOMOUS_HOBBY_NEED_FLOOR = -30;
+
+/// The Energy one stretch of a hobby costs.
+const HOBBY_ENERGY_COST = 1;
+
+/// Whether the Sim is fit for a stretch of a hobby: Hunger and Bladder above `HOBBY_NEED_FLOOR`
+/// (`AUTONOMOUS_HOBBY_NEED_FLOOR` for one it chose itself), and Energy still above it once the
+/// stretch's cost is paid. The guards and the hobby loops ask the same, before and after each
+/// stretch, so a Sim offered a hobby can work at least one stretch, and none runs it into a
+/// critical need.
+pub fn fit_for_hobby(sim: &mut Sim, is_autonomous: bool = false) -> bool {
+    let mut floor: i16 = HOBBY_NEED_FLOOR;
+    if is_autonomous {
+        floor = AUTONOMOUS_HOBBY_NEED_FLOOR;
+    }
+    sim.motive.hunger > floor && sim.motive.bladder > floor && sim.motive.energy - HOBBY_ENERGY_COST > floor
+}
+
+/// Pays for one stretch of a hobby: `fun` more Fun (never past 100) and `HOBBY_ENERGY_COST` less
+/// Energy.
+pub fn hobby_stretch(sim: &mut Sim, fun: i16) {
+    sim.motive.fun = min(sim.motive.fun + fun, 100);
+    sim.motive.energy = max(sim.motive.energy - HOBBY_ENERGY_COST, -100);
+}
