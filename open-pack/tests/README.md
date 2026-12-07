@@ -4,8 +4,8 @@ Every object in `../pack.toml` has a spec here, `<object>.test.toml`, run by
 `sims-antics test open-pack/tests` on a fresh `sims-vm` lot per case. The format is
 documented in `docs/decisions/20261124-antics-test-runner.md` (placed rooms, `expect.room` and
 `expect.objects` in `docs/decisions/20261126-antics-v2-4-runner-grid-and-if-let-lint.md`);
-`cargo test -p sims-antics` runs every spec (`antics_test_runner`) and fails if an object has
-none (`open_pack_behavioral::compile::every_open_pack_object_has_a_behavioral_spec`).
+`cargo test -p sims-antics-lift --test integration` runs every spec (`antics_test_runner`) and
+fails if an object has none (`open_pack_behavioral::compile::every_open_pack_object_has_a_behavioral_spec`).
 
 Patterns the specs use, for writing new ones:
 

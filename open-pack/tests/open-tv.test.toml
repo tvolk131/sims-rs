@@ -1,6 +1,10 @@
 # Live sims-vm unit tests for the Open Retro Television (`sims-antics test`): the power switch,
 # the three channels (baking 0, comedy 1, nature 2), the watch loop that stops when Fun is full,
-# wear that breaks the set on the sixth sitting, and the Mechanical-scaled repair.
+# wear that breaks the set on the sixth sitting (and drags the room down while it is broken), and
+# the Mechanical-scaled repair: a need near critical rules it out (on its own, a Sim waits for its
+# needs to be well met), every stretch costs Energy and Hygiene, a novice's (under 200
+# Mechanical) costs Comfort and more Energy too, and the Sim puts the tools down before a need
+# turns critical.
 #
 # The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
 # the entries run once the Sim has arrived are tested as trees, as the Sim.
@@ -82,7 +86,7 @@ me = "sim"
 stack_obj = "object"
 turns = 60
 given = { sim = { priority = 50, motives = { fun = 60 } } }
-expect = { result = true, attrs = { power = 1, watch_cycles = 8, wear = 1, broken = 0 }, sim = { motives = { fun = 100 } }, sounds = ["open_tv_click", "open_tv_jingle"] }
+expect = { result = true, attrs = { power = 1, watch_cycles = 8, wear = 1, broken = 0 }, data = { 7 = 0 }, sim = { motives = { fun = 100 } }, sounds = ["open_tv_click", "open_tv_jingle"] }
 
 [[test]]
 name = "the baking channel teaches a little Cooking"
@@ -111,13 +115,29 @@ given = { attrs = { power = 1 }, sim = { priority = 0 } }
 expect = { result = true, attrs = { watch_cycles = 0, wear = 1 }, sim = { motives = { fun = 0 } } }
 
 [[test]]
-name = "the sixth sitting breaks the set, which fizzles to static"
+name = "the sixth sitting breaks the set, which fizzles to static and drags the room down"
 tree = "watch_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
 given = { attrs = { power = 1, wear = 5 }, sim = { priority = 50, motives = { fun = 98 } } }
-expect = { result = true, attrs = { power = 1, wear = 6, broken = 1 }, sounds = ["open_tv_jingle", "open_tv_fizzle"] }
+expect = { result = true, attrs = { power = 1, wear = 6, broken = 1 }, data = { 7 = -5 }, sounds = ["open_tv_jingle", "open_tv_fizzle"] }
+
+[[test]]
+name = "the broken set's static counts against its room"
+tree = "watch_here"
+me = "sim"
+stack_obj = "object"
+room = true
+turns = 60
+given = { attrs = { power = 1, wear = 5 }, sim = { priority = 50, motives = { fun = 98 } } }
+expect = { result = true, attrs = { broken = 1 }, room = { impact = -5 } }
+
+[[test]]
+name = "a broken set is not watched even by a Sim with no Fun at all"
+guard = "Watch TV"
+given = { attrs = { broken = 1, power = 1 }, sim = { motives = { fun = -100 } } }
+expect = { result = false }
 
 [[test]]
 name = "Change Channel is offered only on a working set that is on"
@@ -159,27 +179,118 @@ given = { attrs = { broken = 1 } }
 expect = { result = true }
 
 [[test]]
-name = "a novice repair takes twelve cycles and trains Mechanical"
+name = "Repair is refused while someone holds the set"
+guard = "Repair"
+given = { attrs = { broken = 1, occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Repair is offered to a Sim whose needs are low but not critical"
+guard = "Repair"
+params = [0]
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -79, bladder = -79, energy = -79 } } }
+expect = { result = true }
+
+[[test]]
+name = "Repair is refused to a Sim near critical Hunger"
+guard = "Repair"
+params = [0]
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Repair is refused to a Sim near critical Bladder"
+guard = "Repair"
+params = [0]
+given = { attrs = { broken = 1 }, sim = { motives = { bladder = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Repair is refused to a Sim near critical Energy"
+guard = "Repair"
+params = [0]
+given = { attrs = { broken = 1 }, sim = { motives = { energy = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "a Sim takes up a repair on its own while its needs are met"
+guard = "Repair"
+params = [1]
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -29, bladder = -29, energy = -29 } } }
+expect = { result = true }
+
+[[test]]
+name = "but not once one of them runs low"
+guard = "Repair"
+params = [1]
+given = { attrs = { broken = 1 }, sim = { motives = { energy = -30 } } }
+expect = { result = false }
+
+[[test]]
+name = "Repair gives up cleanly when no route reaches the set"
+interaction = "Repair"
+given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -5 } }
+expect = { attrs = { broken = 1, wear = 6, occupied = 0, repair_cycles = 0 }, data = { 7 = -5 }, sim = { motives = { energy = 0, hygiene = 0 }, skills = { mechanical = 0 } }, sounds = [] }
+
+[[test]]
+name = "a novice repair takes twelve cycles, tires the Sim and trains Mechanical"
 tree = "repair_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50 } }
-expect = { result = true, attrs = { broken = 0, wear = 0, repair_cycles = 12 }, sim = { skills = { mechanical = 20 } }, sounds = ["open_tv_wrench", "open_tv_jingle"] }
+given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -5 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { broken = 0, wear = 0, repair_cycles = 12 }, data = { 7 = 0 }, sim = { motives = { energy = -24, hygiene = -12, comfort = -12 }, skills = { mechanical = 20 } }, sounds = ["open_tv_wrench", "open_tv_jingle"], turns = 49 }
 
 [[test]]
-name = "a skilled repair is quicker"
+name = "the repaired set no longer counts against its room"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+room = true
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -5 }, sim = { priority = 50, skills = { mechanical = 500 } } }
+expect = { result = true, attrs = { broken = 0 }, room = { impact = 0 } }
+
+[[test]]
+name = "a repair just under 200 Mechanical is still a novice's"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50, skills = { mechanical = 199 } } }
+expect = { result = true, attrs = { broken = 0, repair_cycles = 11 }, sim = { motives = { energy = -22, hygiene = -11, comfort = -11 }, skills = { mechanical = 219 } } }
+
+[[test]]
+name = "at 200 Mechanical a repair is quicker and costs no Comfort"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50, skills = { mechanical = 200 } } }
+expect = { result = true, attrs = { broken = 0, repair_cycles = 10 }, sim = { motives = { energy = -10, hygiene = -10, comfort = 0 }, skills = { mechanical = 220 } } }
+
+[[test]]
+name = "a skilled repair is quicker and lighter work"
 tree = "repair_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
 given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50, skills = { mechanical = 500 } } }
-expect = { result = true, attrs = { broken = 0, repair_cycles = 8 }, sim = { skills = { mechanical = 520 } } }
+expect = { result = true, attrs = { broken = 0, repair_cycles = 8 }, sim = { motives = { energy = -8, hygiene = -8, comfort = 0 }, skills = { mechanical = 520 } }, turns = 33 }
 
 [[test]]
-name = "a repair called off leaves the set broken"
+name = "a tired Sim puts the tools down before its Energy turns critical"
 tree = "repair_here"
 me = "sim"
 stack_obj = "object"
-given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 0 } }
-expect = { result = true, attrs = { broken = 1, wear = 6 }, sim = { skills = { mechanical = 0 } }, sounds = ["open_tv_wrench"] }
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -5 }, sim = { priority = 50, motives = { energy = -70 } } }
+expect = { result = true, attrs = { broken = 1, wear = 6, repair_cycles = 5 }, data = { 7 = -5 }, sim = { motives = { energy = -80, hygiene = -5, comfort = -5 }, skills = { mechanical = 0 } }, sounds = ["open_tv_wrench"], turns = 21 }
+
+[[test]]
+name = "a repair called off leaves the set broken and the Sim untired"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -5 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { broken = 1, wear = 6, repair_cycles = 0 }, data = { 7 = -5 }, sim = { motives = { energy = 0, hygiene = 0, comfort = 0 }, skills = { mechanical = 0 } }, sounds = ["open_tv_wrench"] }
