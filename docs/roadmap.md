@@ -9348,7 +9348,7 @@ through their public interfaces only; the simulation never depends on it.
       #860, Batch 67: the triggers and items click at the press, the
       sliders stay silent); the collapse state, kept per mode
       where 1.91 keeps one; the camera button in Camera Mode; co-op picks
-      play no L2 or L4 sound.
+      play no L2 or L4 sound (closed by #870, Batch 68).
   - **`sims-ui`: latched personality and house labels, language 0x13's
     rows, job tables by language, the pet dialog measured at open (#766,
     `e1f42a728`,
@@ -10744,10 +10744,12 @@ through their public interfaces only; the simulation never depends on it.
       terrain, Pool and Water Undo/Redo re-check with the current bypass,
       so an edit made under it may not undo once it is off (older than
       this change; Pool and Water closed by #856, Batch 67, whose history
-      reads no lock, as 1.91's does; Terrain stays open); the port's
+      reads no lock, as 1.91's does; Terrain closed by #864, Batch 68);
+      the port's
       per-segment demolition lock; the road floors and the grass
       exclusions; report items 5–18 (the dig and paint whitelist, the
-      directional wall rule, Water flatness, incremental masks and
+      directional wall rule, Water flatness (closed by #869, Batch 68),
+      incremental masks and
       coping, press timing and sound, the refund rounding, preview
       eligibility); a reserved-object portal that plans under the bypass
       and fails at commit (no installed portal has one); and
@@ -11349,7 +11351,8 @@ through their public interfaces only; the simulation never depends on it.
       the envelope's own words, not as a lot format mismatch.
     - **Left open:** 1.91 shows the validator's message at a refused
       press (`0x4863ba`), the port none; the dig and paint whitelist
-      (item 5), Water flatness (item 7) and the dig's object test over a
+      (item 5), Water flatness (item 7; closed by #869, Batch 68) and the
+      dig's object test over a
       dug tile, which the press inherits; the hint matches wording, not
       a typed error. Static trace only, no live replay.
   - **The report-card test closes the Go Here menu (#845, `c587a12ee`;
@@ -11542,7 +11545,8 @@ through their public interfaces only; the simulation never depends on it.
     - **Left:** selling the starter front door after buying a second,
       before any record change syncs the doors, loses the job record
       (#852's design); co-op Buy refuses a facing mismatch, so the wall
-      phone is turned by hand there (`coop_shell`).
+      phone is turned by hand there (`coop_shell`). Both closed by #865,
+      Batch 68.
   - **Pool and Water commits re-check the whole drag, and the Build
     popup whooshes (#853, `90734aa7a`,
     `docs/decisions/20261206-pool-water-commit-recheck-and-build-popup-whoosh.md`):**
@@ -11571,7 +11575,8 @@ through their public interfaces only; the simulation never depends on it.
       entries, redraws, layouts between frames and frames under the
       dispose prompt are silent. Buy is unchanged.
     - **Left:** the history case (closed by #856); #821's items 5–8 and
-      10, which the re-check inherits; 1.91's leave handling across the
+      10, which the re-check inherits (item 7 closed by #869, Batch 68);
+      1.91's leave handling across the
       gap between Build buttons (untraced: the port puts the card down
       there, and the next entry whooshes); a card that stays drawn across
       a same-mode co-op snapshot restore does not whoosh again.
@@ -11601,7 +11606,8 @@ through their public interfaces only; the simulation never depends on it.
     - **Left:** `Lot` history under co-op (closed by #858); Terrain
       Undo/Redo still re-checks with the current masked bypass, and an
       Undo or Redo the household cannot afford is still refused (1.91's
-      Terrain history and fund calls not traced).
+      Terrain history and fund calls not traced; both closed by #864,
+      Batch 68, which traced them).
   - **A co-op lot refuses local Undo/Redo, and a Family Bin member shows
     the hand cursor (#858, `a4091f54a`,
     `docs/decisions/20261206-coop-lot-history-gate-and-family-bin-hand-cursor.md`):**
@@ -11653,13 +11659,215 @@ through their public interfaces only; the simulation never depends on it.
     - The install-backed help-balloon tests expect the press click (a
       fence exception the coordinator approved). Disassembly only, no new
       live capture. Left: the Options panel's own help labels
-      (`Command::OptionsHelp`) were not in #765's list and are unchecked.
+      (`Command::OptionsHelp`) were not in #765's list and are unchecked
+      (closed by #864, Batch 68: they click at the press).
   - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4 and the store layout 1
     are unchanged across the batch; the open-pack save slot key is
     `open-pack:v4:` (#861).
+- **Done (Batch 68 — Roadmap Batch 67, Build History Without the Lock or Funds Test, the Options Help Label Clicks and Stale Options Presses, Open-Pack Wave 6's Follow-Ups and Wave 7, `.antics` v3.1 Wave 4A, Water on Flat Ground Without the Basin, and Co-op Pie Pick Sounds, #863–#870):**
+  - **Roadmap Batch 67 (#863, `309056a19`; no ADR):** the Batch 67 entry
+    above.
+  - **Terrain Undo/Redo read no lock, Build history tests no funds, and
+    the Options help labels click (#864, `1ae399e3f`,
+    `docs/decisions/20261207-terrain-history-no-lock-or-funds-and-options-help-label-clicks.md`):**
+    - **Terrain history (#856's residual):** 1.91's `TerrainUndoable`
+      (Undo `0x492217`, Redo `0x492241`, both through `0x4920f5`) swaps
+      each tile's four heights and grass with the entry's copy, with no
+      validator, lock bit or bypass read (`0x6e4ad4`). The port's
+      Terrain history now takes `history_land_checks().bypass`, the
+      lifted lock Pool and Water history use (#856). The port's own
+      checks stay: the diff match, the road, pool, water, wall and floor
+      tests on the vertex's tiles, and the object guard.
+    - **No funds test (#856's residual):** every Build undoable (Wall,
+      Floor, Wallpaper, Terrain, Pool, Water) moves its cost through the
+      tool (`0x4929e7`/`0x4929f1`) and spends it (`0x4929fb` →
+      `0x46d91c`) with no refusal; the affordability test (`0x4929b8`) is
+      called only from the tool commits, and the `UndoManager`
+      (`0x4932fa`, `0x493338`) and the panel (`0x4cf2e0`, `0x4cf317`)
+      read no funds. `build_undo_entry` and `build_redo_entry` no longer
+      test the funds (Wall Undo's demolished-portal price test included),
+      so a replay may take the household below zero, as `spend` allows.
+      The diff match, the guards and a build-over portal that cannot go
+      back still refuse. Every kind now replays on a staged copy
+      (`staged_replay`), so a refusal or fault part way leaves the world,
+      the funds and the entry as they were.
+    - **The Options help labels (#860's residual):** each label
+      (`0x514578`, `0x514867`, `0x515067`, `0x5155c3`, `0x515b88`) is a
+      `cTSWinBtn` with mask 9 that the panel never disables, so its press
+      clicks (`0x5e44a8`). `button_sound` clicks for
+      `Command::OptionsHelp`, before the balloon's whoosh (open or close)
+      or alone for an in-place swap or a reopen during the fade. A label
+      laid out before `F10`, a mode change or another tab neither clicks
+      nor opens a balloon.
+    - **Left:** 1.91's Grass tool files no history (`cGrassTool` never
+      calls `0x490864`), but the port still files a grass-only Terrain
+      entry (a decision of its own); 1.91 swaps the whole terrain
+      snapshot where the port replays its changed cells with its own
+      guards (kept, as for Pool and Water); the Options panel's other
+      controls took a stale press (closed by #867). `Saved::FORMAT`,
+      `SNAPSHOT_FORMAT` and `PROTOCOL_VERSION` are unchanged.
+  - **Open pack: a new front door copies the lot's job records; co-op
+    Buy turns a wall phone away from the wall (#865, `8185a26b3`; no
+    ADR):**
+    - **The job record (#861's residual):** `open-front-door`'s `init`
+      runs `adopt_records`, which writes into the new door's own row, for
+      each employed Sim on the lot, the highest value of each column
+      across the lot's doors (sold doors, room < 0, do not count; a Sim
+      with no job gets no row). Selling the starter door right after
+      buying another keeps the job, the Go to Work offer and the pay.
+    - **Co-op Buy (#861's residual):** offline Buy turns a wall phone
+      away from the wall as it moves, but co-op sent the facing before
+      that turn and the peers refused it. When the co-op marker reaches a
+      new tile, `coop_buy_settled_facing` replays the peers' steps
+      (buy_start → buy_move, or pickup → rotate → buy_move) on a
+      throwaway world with the host's session rotation and no view
+      centre. A turned facing is kept only if the replay lands on the
+      requested tile in no container and a second replay from that facing
+      places it without turning; the commit sends the marker's facing, so
+      a turn dragged in by hand is kept. No protocol or wire change; the
+      peers' full co-op callback context is not reachable from
+      `sims-game`, so a difference there still refuses rather than
+      diverges.
+    - 411 specs, 49 lock invariants; `sims-game` lib 393, app 41,
+      integration 287.
+  - **`.antics` v3.1 Wave 4A: staged call arguments `temps(..)` and
+    `Headline::..add_index(n)` (#866, `13e6fb09b`,
+    `docs/decisions/20261207-antics-v3-1-wave4a-staged-temps-and-headline-index.md`):**
+    - **`temps(v0, .., vn-1)`** as a call's last argument is `temp[0] =
+      v0; .. temp[n-1] = vn-1;` before the statement, then the native
+      pass-through `call ID(temps)` (an argless call takes it too). It is
+      a statement desugar (the first step of the cursor desugar, so every
+      mode) at an expression statement, a non-tuple `let`, any
+      assignment's value, an `if`'s whole condition or a `return` value
+      (also under `!` or `?`). Refused: no words or more than 8, a value
+      that reads a temp, a later value that calls anything but
+      `random(..)`, a nested form, other arguments beside it, an inline
+      helper or builtin callee, a helper or import named `temps`, and
+      every other site (`while` conditions, operands, closures,
+      expression guards, parameter defaults). A plain `temps` keeps its
+      v2.8 rule.
+    - **`.add_index(n)`** is `temp[0] = n;` plus the Headline's
+      `AddTemp0` options bit (0x1000), also as a statement desugar, so it
+      builds the explicit store's bytes. Refused: a second
+      `.add_index`, one beside options that already set the bit, a count
+      other than one, a non-statement Headline and a `temps(..)` inside
+      `n`.
+    - **Lift:** the `temp_args` pass (both modes, byte-verified, after
+      `cursor_targets` and before the quarantine) folds an in-order run
+      of single-line stores from `temp[0]` that ends right before the
+      call; a run not starting at `temp[0]` folds its in-order suffix.
+      Zero-temp pass 1A folds `temp[0] = n;` before an `AddTemp0`
+      Headline.
+    - **v77:** 0 of 1,191 per-file verdicts move in either mode, raw
+      counts included. Strict / behavioral: `temps(..)` calls +586 /
+      +1,101; `.add_index(n)` +24 / +24; lines naming `temp[` −806 /
+      −1,964; lines with `unsafe` 39,869 → 39,509 (−360) / 36,340 →
+      35,491 (−849). `check-corpus` is clean and its warnings equal
+      v76's; the post-review relift is byte-identical.
+    - **Left for Wave 4B:** runs whose lower words are staged on each
+      branch (333 blocks in v76), permuted runs (148), post-call result
+      reads (~540) and the ~100 Headline indices computed in steps or on
+      branches.
+  - **Every stale Options press is silent and inert; Water flatness
+    waits on the basin (#867, `884b32c1d`,
+    `docs/decisions/20261207-options-stale-presses-and-water-flatness.md`):**
+    - **Stale presses (#864's residual):** `Hud::stale_options_press`
+      covers every control the Options panel lays out (Neighborhood,
+      Save, Quit, the tab buttons, the Graphics checkboxes and detail
+      radios, the volume sliders, the Play checkboxes and Reset
+      Tutorial, and their labels). A press is stale when the mode is not
+      Options, the strip is collapsed, or the control's tab is not open;
+      it neither clicks, acts, holds nor captures a slider.
+      `options_control_tab` replaces #864's `options_help_tab`. A control
+      that goes stale between press and release does not act at the
+      release, and the port's Saves and Co-op strip buttons take a press
+      only while the expanded Options strip is shown.
+    - **Water flatness (#821 item 7):** traced (the press tile's corners
+      at `+0x44`, and `0x498310` refusing a non-flat reference or any
+      drag tile with other corners), and left unported because the
+      port's basin made its own banks slope; it named the five tests and
+      the saved-lot question for a change that drops the basin with it
+      (done by #869).
+  - **Open pack Wave 7: `open-mirror` (Charisma) and `open-stereo` (Body
+    and Social) complete all six skills (#868, `dc5820544`; no ADR):**
+    - **`open-mirror` ($180):** hangs only with a wall behind it and
+      faces into the room. Practice Speech (`occupied` lock,
+      `fit_for_hobby`, cancel-safe; up to 20 stretches of 15 ticks, each
+      Charisma +5, Fun +2, Energy −1; a full speech ends with a bow;
+      autonomous at Fun < 70) and Freshen Up (4 stretches of Hygiene +4
+      and Comfort +2).
+    - **`open-stereo` ($350):** Turn On/Off (room impact 4 while playing;
+      Off is not offered during a dance or while a dancer is on the way),
+      Dance (turns the music on; up to 24 steps of 12 ticks, each Body
+      +5, Fun +3, Energy −1, Hygiene −1, stopping before Hygiene −80, and
+      autonomous only above Hygiene −30 at Fun < 70) and Join Dance (a
+      second `partner_joined` lock as on the chess table; Social +2 a
+      step only while both dance; a partner whose dance ended on the way
+      gives up).
+    - 24 objects, 237 BHAVs, 55 lock invariants, 484 specs, 5
+      `open_pack_skills` end-to-end tests in ordinary Buy Mode.
+      `starter-house.toml` is unchanged. **Left (fenced off from
+      `crates/sims-antics/`):** the stereo plays no looping music (the
+      sound API has no loop option), and the mirror reuses the wall
+      phone's sprite shape.
+  - **Water edits only `Arry 10` and paints on flat ground (#869,
+    `2de6279a6`,
+    `docs/decisions/20261207-water-flatness-and-no-basin.md`):**
+    - **No basin (#821 item 9):** `water_drag` makes `Arry 10` diffs
+      only; `WaterPlan` and `BuildHistory::Water` lose `height_changes`
+      and `grass_changes`, and the commit, history, preview and
+      `water_changes_allowed` (its basin-vertex test and `history` flag)
+      no longer touch terrain. `sims-render` draws a pond at its tiles'
+      current corners, so the painter is unchanged.
+    - **Flatness (#821 item 7):** on each idle move in paint mode 1.91
+      records the hovered tile's corners at `+0x44` (zeros outside the
+      edit bounds, lot tiles `1..=size - 2`), which freeze at the press.
+      `0x498310` checks the bounds, then that the reference is flat, then
+      each tile's gate and corners equal to the reference, before the
+      pool-byte and object tests. `WaterPlan::reference` carries it; the
+      press refuses a sloped press tile with the limited error sound,
+      every drag move replans with the press's reference
+      (`Lot::plan_water_drag`), and the commit re-check uses
+      `plan.reference`. Removal (`0x498127`) reads no heights.
+    - **Ctrl mid-drag:** 1.91 flips the mode only while the tool is idle
+      (`0x497f53`, `0x497f72`), so a Water drag now keeps the mode its
+      press chose.
+    - **Saved lots:** ponds painted before keep their lowered banks and
+      are not levelled on load; removal works, an extension onto the
+      sloped bank is refused. Format and protocol unchanged.
+    - **Left:** `sims-render`'s preview overlay still takes its level
+      from the drag's lowest-corner tile (part of item 17); the port
+      re-plans at the release tile where 1.91 commits the last validated
+      preview (every drag tool); the Pool drag may still re-read Ctrl
+      mid-drag (unchecked).
+  - **Co-op pie picks play the queued and error sounds for the player
+    who picked (#870, `dae08e934`,
+    `docs/decisions/20261207-coop-pie-pick-ui-sounds.md`):**
+    - **#765's residual:** `apply_coop_batch_side_effects` calls
+      `Game::sound_local_coop_picks` once per batch, after the commands'
+      sounds and before the tick's. A local player's `SimActionPick`
+      plays L2 when it queued (`QueuedInteraction { uid: Some(_) }`) and
+      L4 through the Live tool's 400 ms limiter for every other status
+      (a full queue or refused at-once check, `Refused`,
+      `RejectedBySession`, `IgnoredBySession`,
+      `IgnoredWhileDialogPending`). Another player's pick plays nothing
+      (the host checks the issuer); L3 is unchanged.
+    - **Never sent:** `Game::order` checks for queue room first (the
+      host's own queue; for a guest, its outbound queue and the host's
+      ingress as far as its in-flight commands show) and plays L4 at once
+      when there is none or the send fails.
+    - Lockstep bytes, the co-op world hash and `PROTOCOL_VERSION` are
+      unchanged. **Left:** the sound arrives one lockstep delay after the
+      press; a pick whose session ends before its batch, or that the host
+      drops from its ingress (`NodeEvent::CommandDropped` gives only a
+      seq), stays silent.
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
+    and the open-pack save slot key `open-pack:v4:` are unchanged across
+    the batch.
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–67):**
+  - **Closed parity waves (Batches 46–68):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -11845,24 +12053,77 @@ through their public interfaces only; the simulation never depends on it.
       (#858); and the neighborhood bar's press capture with the help
       trigger, inventory item and volume slider sounds (#860): all
       landed.
+    - **Batch 68:** Terrain history that reads no lock, Build history
+      with no funds test and the Options help label clicks (#864), then
+      every stale Options press silent and inert (#867); open-pack
+      Wave 6's follow-ups (#865: a new front door copies the job
+      records, co-op Buy turns the wall phone) and Wave 7 (#868: the
+      mirror and the stereo, 24 objects, all six skills trained);
+      `.antics` v3.1 Wave 4A (#866: `temps(..)` and `.add_index(n)`, v77,
+      behavioral lines with `unsafe` 36,340 → 35,491 and strict 39,869 →
+      39,509, 0 verdict moves); Water that edits only `Arry 10` and
+      paints on flat ground, with the Ctrl mode kept through a drag
+      (#821 items 7 and 9, traced by #867 and ported by #869); and the
+      co-op pie picks' L2 and L4 for the player who picked (#870): all
+      landed.
   - **Active / queued waves:**
+    - **Maintainer triage (2026-12-07):**
+      - **Active focus:** the `.antics` v3.1 core language and compiler
+        architecture: Wave 4B (`#[temp(k)] let`), then Wave 3C (MIR
+        cursor allocation), then Wave 5 (MIR → `.air` AST), with the AST
+        walkers unified onto MIR/CFG, `verify/` speedups and
+        `live_equiv`'s submodules; and standalone `open-pack/`
+        playability: indoor rooms in the starter house, the mirror's own
+        sprite and the stereo's audio, and the next gameplay loops.
+      - **Parked (diminishing returns):** the remaining Build, interface
+        and VM micro-parity residuals (#821's items 5, 6, 8 and 10 and
+        the validator's message `0x4863ba`; the Build card across the
+        gap between buttons and its whoosh after a co-op restore, #853;
+        the Family Bin hover after a focus loss and in a window under
+        36 px high, #858; the wall tool's untouched segments,
+        multi-level portal groups and non-portal Buy groups, #682 and
+        #700; Live mode's cancel-cross latch and uncatalogued icons,
+        #645; and the control-panel redraw for VM routines 16, 24, 29,
+        30 and 31 and deleting portraits already on disk, #653); the
+        tail of `.antics` corpus chasing (the 95 inconclusive trees in
+        two files, Headline indices computed in steps, permuted and
+        per-branch temp staging, and strict-mode layout gaps); and the
+        deferred emulator and tooling items (pool people's looks and
+        portraits, the Sit and snack-bob captures, the oracle
+        comparator). The residual lists below stay as records; they are
+        not in flight.
     - **Queued from Batch 66's ADRs and PRs:** the validator's message at
-      a refused Pool or Water press (`0x4863ba`, #847); `.antics`
-      incremental lint baselines (#836, deferred by #850), the 95
-      inconclusive trees in two files (#842), `--prune-dead` (#842) and
-      Wave 2B's leftovers (#839). Batch 67 closed the whole-drag commit
-      re-check (#853) and the committed pre-#848 store test (#856).
+      a refused Pool or Water press (`0x4863ba`, #847; parked by the
+      2026-12-07 triage); `.antics` incremental lint baselines (#836,
+      deferred by #850), the 95 inconclusive trees in two files (#842;
+      parked), `--prune-dead` (#842) and Wave 2B's leftovers (#839).
+      Batch 67 closed the whole-drag commit re-check (#853) and the
+      committed pre-#848 store test (#856).
     - **Queued from Batch 67's ADRs and PRs:** `.antics` Wave 3C, MIR
       cursor allocation (the moves before `Unstated` primitives and walks
       whose initializer is not adjacent, #862), and `live_equiv`'s
-      API-only submodules in the verify suite (#854); Terrain Undo/Redo
-      under the current bypass and history's fund refusals (#856);
-      #821's items 5–8 and 10, the Build card across the gap between
-      buttons and its whoosh after a co-op restore (#853); the hand
-      cursor after a focus loss mid-press and in a window under 36 px
-      high (#858); the Options panel's help label sounds (#860); and the
-      open pack's job record when the starter front door is sold before
-      it syncs, and the wall phone's turn in co-op Buy (#861).
+      API-only submodules in the verify suite (#854), both in the active
+      focus; #821's items 5, 6, 8 and 10, the Build card across the gap
+      between buttons and its whoosh after a co-op restore (#853), and
+      the hand cursor after a focus loss mid-press and in a window under
+      36 px high (#858), all parked. Batch 68 closed Terrain Undo/Redo
+      under the current bypass and history's fund refusals (#856's, by
+      #864), #821's item 7 (#869), the Options panel's help label sounds
+      (#860's, by #864), and the open pack's job record when the
+      starter front door is sold before it syncs and the wall phone's
+      turn in co-op Buy (#861's, by #865).
+    - **Queued from Batch 68's ADRs and PRs:** `.antics` Wave 4B (runs
+      whose lower words are staged on each branch, permuted runs,
+      post-call result reads, Headline indices computed in steps, #866;
+      the active focus takes `#[temp(k)] let` first, and the step-wise
+      Headline indices and permuted and per-branch staging are parked);
+      the open pack's mirror sprite and the stereo's looping music, both
+      needing `crates/sims-antics/` (#868, active focus); 1.91's Grass
+      tool filing no history while the port files a grass-only Terrain
+      entry (#864, needs a decision); `sims-render`'s Water preview
+      overlay level (item 17), the release that re-plans at its tile, and
+      Ctrl re-read during a Pool drag (#869); and co-op picks that are
+      sent but never run, which stay silent (#870).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
@@ -11887,7 +12148,8 @@ through their public interfaces only; the simulation never depends on it.
       (2,336 lines) stays over 2,000: it holds the one function
       `lower_object_with`, and splitting it is a code change with its own
       review.
-    - **Live mode residuals (#645):** Batch 54 closed Tab, Escape, Space
+    - **Live mode residuals (#645; parked by the 2026-12-07 triage):**
+      Batch 54 closed Tab, Escape, Space
       and Shift (#669), pinned the tree-ID and primitive-ID check closures
       (#638, #672), parsed `TTAB` versions 0–6 and marked the legacy
       audit's closed entries (#672), and verified the sprite pick bounds
@@ -11896,11 +12158,14 @@ through their public interfaces only; the simulation never depends on it.
       the pie's own L5) and the pie's held-key repeats (#783: a repeat of
       Tab, Space or Escape acts as a press; Z and F11 with a pie open were
       already swallowed, as #727 found, and are now tested). Still open:
-      co-op picks play no L2 or L4 sound (#765); the cancel-cross latch;
+      co-op picks' L2 and L4 (#765; closed by #870, Batch 68: the player
+      who picked hears them when the batch runs the pick, or L4 at once
+      when it cannot be sent); the cancel-cross latch;
       uncatalogued icons; the visitor held-family P2 (needs `game +0x10`);
       the sparse-registry P3; and the person/door class-cast equivalence.
       The two 20261115 route ADRs stay as dated records.
-    - **VM parity residuals (#653):** #673 closed build-over-door removal
+    - **VM parity residuals (#653; parked by the 2026-12-07 triage):**
+      #673 closed build-over-door removal
       (`0x496050`), the refund arithmetic, one portal sale per segment, the
       deletion of the portraits the port writes, the `Cells` names and the
       view-centre coverage, and moved valuation before the pick-up
@@ -11910,7 +12175,8 @@ through their public interfaces only; the simulation never depends on it.
       and 31; and deleting portraits already on disk. Routines 13, 24, 29,
       30 and 31 and UI Effect name handling were verified from disassembly
       and synthetic fixtures, with no capture comparison.
-    - **Wall tool residuals (#682):** #700 gave the plan the definitions
+    - **Wall tool residuals (#682; parked by the 2026-12-07 triage):**
+      #700 gave the plan the definitions
       (`0x463564`), so the preview, the price and co-op agree with the
       commit, and tested Snap's portal test and a co-op build-over sale.
       Still open: the commit neither re-checks existing segments the plan
@@ -12074,7 +12340,9 @@ through their public interfaces only; the simulation never depends on it.
         closed. #755's interface sound batches are ported (batch 1 by
         #758, 2 and 3 by #765, 4 to 6 by #770). Batch 67 closed #765's
         Build catalog popup sound and the popup from the hover (#853)
-        and its help triggers, inventory items and volume sliders (#860).
+        and its help triggers, inventory items and volume sliders (#860);
+        Batch 68 closed the Options help labels (#864) and co-op picks'
+        L2 and L4 (#870).
         Still open: Raise/Lower auto-repeat, the object tool's double error,
         co-op build edits and sounds played at submission, and Escape out
         of several windows (#770); #796 (Batch 61) closed the Wall, Pool
@@ -12642,7 +12910,8 @@ through their public interfaces only; the simulation never depends on it.
     - Ported since Batch 15: route-cache invalidation (#443), catalog
       eligibility and naming (#441, #452), and the determinism fuzzer
       (#441, #449).
-    - Tooling item still open: the oracle comparator.
+    - Tooling item still open: the oracle comparator (parked by the
+      2026-12-07 triage).
 - **Needs from other crates:**
   - `sims-vm`: Done — all three failing Goth pie listings (#296) are
     now closed, and every person's pie menu on every object of the Goth
