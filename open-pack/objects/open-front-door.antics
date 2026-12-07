@@ -7,16 +7,18 @@
 use crate::common::helpers::approach;
 use crate::common::helpers::approach_near;
 use crate::common::helpers::set_toggle_state;
+use crate::common::work::door_last_shift;
+use crate::common::work::door_shifts;
+use crate::common::work::door_tier;
+use crate::common::work::door_worked;
 use crate::common::work::drain_motive;
 use crate::common::work::fit_for_work;
-use crate::common::work::is_employed;
 use crate::common::work::is_top_tier;
-use crate::common::work::job_tier;
 use crate::common::work::next_tier;
-use crate::common::work::record_shift;
-use crate::common::work::set_job;
-use crate::common::work::shifts_at_tier;
-use crate::common::work::worked_today;
+use crate::common::work::one_more_shift;
+use crate::common::work::worked_on;
+use crate::common::work::write_record;
+use std::math::max;
 use std::math::min;
 
 struct OpenOakFrontDoor {
@@ -168,7 +170,7 @@ impl OpenOakFrontDoor {
     /// An employed Sim that has not worked today, through an unlocked door, with Hunger, Bladder
     /// and Energy above `WORK_NEED_FLOOR`. On its own, a Sim goes only in working hours and with
     /// its needs above `AUTONOMOUS_NEED_FLOOR`.
-    fn can_go_to_work(&self, sim: &mut Sim, is_autonomous: bool, world: &World) -> bool {
+    fn can_go_to_work(&self, sim: &mut Sim, is_autonomous: bool, world: &World, lot: &Lot) -> bool {
         if !self.can_start_shift(sim, world.days_played) {
             return false;
         }
@@ -180,7 +182,7 @@ impl OpenOakFrontDoor {
 
     /// The door is unlocked, the Sim has a job and has not worked today, and it is fit to.
     fn can_start_shift(&self, sim: &mut Sim, today: i16) -> bool {
-        !self.locked && is_employed() && !worked_today(today) && fit_for_work(sim)
+        !self.locked && self.record_tier() > 0 && !worked_on(self.record_worked(), self.record_last_shift(), today) && fit_for_work(sim)
     }
 
     /// Works a shift, standing by the door, and clocks out ([`Self::clock_out`]) if it is
@@ -217,26 +219,19 @@ impl OpenOakFrontDoor {
         true
     }
 
-    /// Ends a finished shift: pays the Sim's tier's wage, counts the shift as today's at every
-    /// front door, and promotes the Sim when it has earned it.
+    /// Ends a finished shift: pays the Sim's tier's wage, counts the shift as today's in the
+    /// record at every front door, and promotes the Sim when it has earned it.
     #[bhav(id = 4203)]
     fn clock_out(&mut self, sim: &mut Sim, world: &World, lot: &Lot) {
-        let tier = job_tier();
-        credit_funds(wage(tier), WAGE_CATEGORY);
+        let tier = self.record_tier();
+        let shifts = one_more_shift(self.record_shifts());
         let today = world.days_played;
-        for door in objects_of::<OpenOakFrontDoor>() {
-            // Every front door keeps the record, as its relationship row toward the Sim, which
-            // `Rel` reaches from the stack object: point it at each door in turn, then back.
-            unsafe {
-                stack_obj = door;
-                record_shift(today);
-                stack_obj = self;
-            }
-        }
+        credit_funds(wage(tier), WAGE_CATEGORY);
+        self.write_record_at_doors(tier, shifts, 1, today);
         self.shifts_worked = min(self.shifts_worked + 1, MAX_TALLY);
         play_sound(BELL);
-        if self.earned_promotion(sim) {
-            self.promote_worker(sim);
+        if earned_promotion(sim, tier, shifts) {
+            self.promote_worker(sim, tier, today);
         }
     }
 
@@ -252,9 +247,8 @@ impl OpenOakFrontDoor {
     }
 
     /// Enough shifts at a tier below the top, and the Mechanical skill the next tier asks for.
-    fn earned_promotion(&self, sim: &mut Sim) -> bool {
-        let tier = job_tier();
-        if tier <= 0 || is_top_tier(tier) || shifts_at_tier() < SHIFTS_PER_PROMOTION {
+    fn earned_promotion(sim: &mut Sim, tier: i16, shifts: i16) -> bool {
+        if tier <= 0 || is_top_tier(tier) || shifts < SHIFTS_PER_PROMOTION {
             return false;
         }
         if tier == 1 {
@@ -263,18 +257,11 @@ impl OpenOakFrontDoor {
         sim.skill.mechanical >= TIER_3_MECHANICAL
     }
 
-    /// Moves the Sim up a tier at every front door, pays the bonus and tells the player.
-    fn promote_worker(&mut self, sim: &mut Sim) {
-        let tier = next_tier(job_tier());
-        for door in objects_of::<OpenOakFrontDoor>() {
-            // Every front door keeps the record, as its relationship row toward the Sim, which
-            // `Rel` reaches from the stack object: point it at each door in turn, then back.
-            unsafe {
-                stack_obj = door;
-                set_job(tier, 0);
-                stack_obj = self;
-            }
-        }
+    /// Moves the Sim up from `from_tier` in the record at every front door (the shift just worked on
+    /// day `today` stays counted as the day's), pays the bonus and tells the player.
+    fn promote_worker(&mut self, sim: &mut Sim, from_tier: i16, today: i16) {
+        let tier = next_tier(from_tier);
+        self.write_record_at_doors(tier, 0, 1, today);
         credit_funds(PROMOTION_BONUS, WAGE_CATEGORY);
         self.promotions = min(self.promotions + 1, MAX_TALLY);
         play_sound(BELL);
@@ -288,6 +275,87 @@ impl OpenOakFrontDoor {
                 "Lanternway Repair Co-op",
                 "Promoted to Workshop Lead (tier 3)! Shifts now pay $140, and a $75 bonus is on its way.",
             ).inform().icon_mode(1).show();
+        }
+    }
+
+    /// The co-op's record of the Sim, merged across the front doors (`common/work.antics`): the
+    /// largest copy of each column, so a door with no row yet hides nothing. A door sold back
+    /// (off the lot, in a room below 0, until the sale can no longer be undone) does not count.
+    ///
+    /// Each copy is the door's relationship row toward the Sim, which `Rel` reaches from the
+    /// stack object: these point it at each door in turn, then back.
+    fn record_tier(&self) -> i16 {
+        let mut tier: i16 = 0;
+        for door in objects_of::<OpenOakFrontDoor>() {
+            if door.room < 0 {
+                continue;
+            }
+            unsafe {
+                stack_obj = door;
+                tier = max(tier, door_tier());
+                stack_obj = self;
+            }
+        }
+        tier
+    }
+
+    fn record_shifts(&self) -> i16 {
+        let mut shifts: i16 = 0;
+        for door in objects_of::<OpenOakFrontDoor>() {
+            if door.room < 0 {
+                continue;
+            }
+            unsafe {
+                stack_obj = door;
+                shifts = max(shifts, door_shifts());
+                stack_obj = self;
+            }
+        }
+        shifts
+    }
+
+    fn record_worked(&self) -> i16 {
+        let mut worked: i16 = 0;
+        for door in objects_of::<OpenOakFrontDoor>() {
+            if door.room < 0 {
+                continue;
+            }
+            unsafe {
+                stack_obj = door;
+                worked = max(worked, door_worked());
+                stack_obj = self;
+            }
+        }
+        worked
+    }
+
+    fn record_last_shift(&self) -> i16 {
+        let mut day: i16 = 0;
+        for door in objects_of::<OpenOakFrontDoor>() {
+            if door.room < 0 {
+                continue;
+            }
+            unsafe {
+                stack_obj = door;
+                day = max(day, door_last_shift());
+                stack_obj = self;
+            }
+        }
+        day
+    }
+
+    /// Writes the whole record at every front door on the lot, bringing any door without a copy
+    /// up to date.
+    fn write_record_at_doors(&mut self, tier: i16, shifts: i16, worked: i16, day: i16) {
+        for door in objects_of::<OpenOakFrontDoor>() {
+            if door.room < 0 {
+                continue;
+            }
+            unsafe {
+                stack_obj = door;
+                write_record(tier, shifts, worked, day);
+                stack_obj = self;
+            }
         }
     }
 }

@@ -4,8 +4,10 @@
 //! door offers one shift a day, none through a locked door or to a worn-out
 //! Sim; enough shifts and Mechanical skill promote the Sim, for more pay;
 //! quitting on the phone ends the job; a shift called off on the walk or
-//! partway pays nothing; and an employed Sim heads out to work on its own in
-//! working hours, but not after them.
+//! partway pays nothing; an employed Sim heads out to work on its own in
+//! working hours, but not after them; every front door keeps the record, so
+//! buying or selling one loses nothing while another stands; and the
+//! phone's calls check again once the Sim reaches the phone.
 //!
 //! The co-op's record of a Sim is the front door's relationship row toward
 //! it (`open-pack/common/work.antics`), which these tests read and set up
@@ -24,6 +26,11 @@ const FIND_WORK: u32 = 3;
 const QUIT_WORK: u32 = 4;
 /// The door's menu number for a shift.
 const GO_TO_WORK: u32 = 3;
+
+/// The phone's attributes for the outcome of its last call and the calls
+/// made.
+const PHONE_LAST_OUTCOME: usize = 1;
+const PHONE_COMPLETED_CALLS: usize = 2;
 
 /// The door's attributes counting finished and cut-short shifts, and
 /// promotions.
@@ -339,10 +346,17 @@ fn a_starter_sim_signs_on_works_a_shift_and_brings_home_pay() {
         "the shift starts at the door, after a {walk}-tick walk"
     );
     assert_eq!(funds(&game), funds_before, "nothing is paid up front");
-    let shift = run_until(&mut game, 2_000, |g| attr(g, door, DOOR_SHIFTS_WORKED) == 1);
+    let shift = run_until(&mut game, 2_000, |g| {
+        today(g, WAGE_CATEGORY) != income_before
+    });
     assert!(
         (SHIFT_TICKS..SHIFT_TICKS + 40).contains(&shift),
         "a shift is an hour of work (1800 ticks), paid at its end, not after {shift}"
+    );
+    assert_eq!(
+        attr(&game, door, DOOR_SHIFTS_WORKED),
+        1,
+        "the pay comes as the shift is counted"
     );
     run_until(&mut game, 100, |g| active(g, me).uid != uid);
     assert_ne!(active(&game, me).uid, uid, "the shift is over");
@@ -425,13 +439,13 @@ fn the_door_offers_a_shift_once_a_day_through_an_unlocked_door_to_a_fit_sim() {
     let mut game = open_pack_game();
     let (me, _) = household(&game);
     let door = object_id(&game, DOOR);
+    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] = 3);
     let today = days_played(&game);
     set_record(&mut game, door, &[me], NEW_HIRE);
     rested(&mut game, &[me]);
     assert!(offered(&mut game, me, door, GO_TO_WORK));
 
-    // A shift worked today, yesterday, and on day 0 by a Sim on day 0: the
-    // record's day is real, never a sentinel.
+    // A shift worked today or yesterday.
     for (day, offer) in [(today, false), (today - 1, true)] {
         let worked = Record {
             tier: 1,
@@ -446,11 +460,13 @@ fn the_door_offers_a_shift_once_a_day_through_an_unlocked_door_to_a_fit_sim() {
             "worked on day {day}"
         );
     }
-    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] = -1);
+    // On day 0 a new hire's record also reads day 0: with no shift worked
+    // yet, that is no shift worked today.
+    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] = 0);
     set_record(&mut game, door, &[me], NEW_HIRE);
     assert!(
         offered(&mut game, me, door, GO_TO_WORK),
-        "a first shift on day -1 is offered"
+        "a first shift on day 0 is offered"
     );
     patch_world(&mut game, |world| world.globals[DAYS_PLAYED] = today as i16);
 
@@ -700,4 +716,163 @@ fn a_shift_called_off_on_the_walk_out_never_starts() {
     assert_eq!(attr(&game, door, DOOR_SHIFTS_WORKED), 0);
     assert_eq!(record(&game, door, me), NEW_HIRE);
     assert_eq!(today(&game, WAGE_CATEGORY), income_before, "no pay");
+}
+
+/// Buys another front door, on the first tile near the lot's own that
+/// takes it with the `move_objects` cheat's bypass; returns it.
+#[track_caller]
+fn buy_door(game: &mut Game) -> u16 {
+    let near = tile(game, object_id(game, DOOR));
+    let (x0, y0) = (near[0] as i32, near[1] as i32);
+    game.lot_mut().set_move_objects(true);
+    let mut cursor = game
+        .lot_mut()
+        .buy_start(DOOR, 1, 0)
+        .expect("buy_start")
+        .expect("a cursor");
+    for reach in 1..10 {
+        for dx in -reach..=reach {
+            for dy in -reach..=reach {
+                let fine = [(x0 + dx) * 16 + 8, (y0 + dy) * 16 + 8];
+                if game
+                    .lot_mut()
+                    .buy_move(&mut cursor, fine, 1)
+                    .expect("buy_move")
+                {
+                    return game.lot_mut().buy_commit(&cursor).expect("commit");
+                }
+            }
+        }
+    }
+    panic!("no free tile for a second door");
+}
+
+/// Sells `object` back from the lot, with the `move_objects` cheat's
+/// bypass (as a player may, even with a Sim busy on the lot).
+#[track_caller]
+fn sell(game: &mut Game, object: u16) {
+    game.lot_mut().set_move_objects(true);
+    let held = game
+        .lot_mut()
+        .buy_pick_up(object)
+        .expect("buy_pick_up")
+        .expect("picked up");
+    assert!(game.lot_mut().buy_sell(&held).expect("buy_sell"), "sold");
+    game.lot_mut().set_move_objects(false);
+}
+
+/// Every front door keeps the co-op's record: a door bought after signing
+/// on hides nothing and catches up at the next change, and selling a door
+/// takes nothing with it while another stands.
+#[test]
+fn a_door_bought_or_sold_after_signing_on_keeps_the_job_and_the_days_shift() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    let phone = object_id(&game, PHONE);
+    let door = object_id(&game, DOOR);
+    rested(&mut game, &[me, other]);
+    start(&mut game, me, phone, FIND_WORK);
+    run_until(&mut game, 1_000, |g| record(g, door, me).tier == 1);
+
+    // A new door has no copy of the record yet, and hides none of it.
+    let second = buy_door(&mut game);
+    assert_eq!(record(&game, second, me), Record::default());
+    rested(&mut game, &[me]);
+    assert!(offered(&mut game, me, second, GO_TO_WORK), "the new door");
+    assert!(offered(&mut game, me, door, GO_TO_WORK), "the old door");
+    assert!(!offered(&mut game, me, phone, FIND_WORK), "still employed");
+
+    // A shift through the new door counts at both, paid once.
+    let income_before = today(&game, WAGE_CATEGORY);
+    work_a_shift(&mut game, me, second);
+    let worked = Record {
+        tier: 1,
+        shifts: 1,
+        worked: 1,
+        day: days_played(&game),
+    };
+    assert_eq!(record(&game, second, me), worked, "the new door caught up");
+    assert_eq!(record(&game, door, me), worked);
+    assert_eq!(today(&game, WAGE_CATEGORY), income_before - WAGES[0]);
+    rested(&mut game, &[me]);
+    assert!(!offered(&mut game, me, door, GO_TO_WORK), "one shift a day");
+
+    // Selling the first door leaves the record on the second: the Sim is
+    // still employed, with the day's shift worked, and cannot sign on again.
+    sell(&mut game, door);
+    rested(&mut game, &[me]);
+    assert_eq!(record(&game, second, me), worked);
+    assert!(
+        !offered(&mut game, me, second, GO_TO_WORK),
+        "today's shift is done"
+    );
+    assert!(
+        !offered(&mut game, me, phone, FIND_WORK),
+        "no second job today"
+    );
+    assert!(offered(&mut game, me, phone, QUIT_WORK));
+    patch_world(&mut game, |world| world.globals[DAYS_PLAYED] += 1);
+    assert!(offered(&mut game, me, second, GO_TO_WORK), "a new day");
+}
+
+/// A fresh lot with `menu` of the phone queued on the selected Sim and the
+/// Sim still walking over; returns the game, the Sim, the phone, the door
+/// and the call's uid.
+#[track_caller]
+fn calling_the_co_op(menu: u32, rec: Record) -> (Game, u16, u16, u16, i32) {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    let phone = object_id(&game, PHONE);
+    let door = object_id(&game, DOOR);
+    set_record(&mut game, door, &[me], rec);
+    rested(&mut game, &[me, other]);
+    let far = tiles_apart(&game, me, phone);
+    assert!(far > 3.0, "the Sim starts {far} tiles from the phone");
+    let uid = start(&mut game, me, phone, menu);
+    assert!(tiles_apart(&game, me, phone) > 1.6, "still on its way");
+    (game, me, phone, door, uid)
+}
+
+/// The phone's outcome of its last call, and the calls made.
+fn calls(game: &Game, phone: u16) -> (i16, i16) {
+    (
+        attr(game, phone, PHONE_LAST_OUTCOME),
+        attr(game, phone, PHONE_COMPLETED_CALLS),
+    )
+}
+
+/// The phone's co-op calls check again once the Sim reaches the phone: a
+/// job taken or left meanwhile, or the last front door sold, calls them off
+/// without a word.
+#[test]
+fn a_co_op_call_goes_ahead_only_if_it_still_can_when_the_sim_reaches_the_phone() {
+    // Signed on while walking over: the call is off.
+    let (mut game, me, phone, door, uid) = calling_the_co_op(FIND_WORK, Record::default());
+    let promoted = Record {
+        tier: 2,
+        shifts: 2,
+        worked: 0,
+        day: 0,
+    };
+    set_record(&mut game, door, &[me], promoted);
+    run_until(&mut game, 1_000, |g| active(g, me).uid != uid);
+    assert_eq!(record(&game, door, me), promoted, "not signed on again");
+    assert_eq!(calls(&game, phone), (0, 0), "no call made");
+
+    // The job left while walking over: no question asked.
+    let (mut game, me, phone, door, uid) = calling_the_co_op(QUIT_WORK, NEW_HIRE);
+    set_record(&mut game, door, &[me], Record::default());
+    run_until(&mut game, 1_000, |g| {
+        active(g, me).uid != uid || g.asking().is_some()
+    });
+    assert!(game.asking().is_none(), "nothing to quit");
+    assert_ne!(active(&game, me).uid, uid, "the call ended");
+    assert_eq!(calls(&game, phone), (0, 0));
+
+    // The last front door sold while walking over: nobody is told of a job.
+    let (mut game, me, phone, door, uid) = calling_the_co_op(FIND_WORK, Record::default());
+    sell(&mut game, door);
+    run_until(&mut game, 1_000, |g| active(g, me).uid != uid);
+    assert_eq!(calls(&game, phone), (0, 0), "no job without a door");
+    assert!(!offered(&mut game, me, phone, FIND_WORK));
 }
