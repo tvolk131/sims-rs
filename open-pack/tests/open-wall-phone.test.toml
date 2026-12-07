@@ -1,14 +1,21 @@
 # Live sims-vm unit tests for the Open Wall Phone: the service menu and grocery orders (dialog
-# answers, funds, and the fridge a delivery restocks), and a friend's call. Every entry walks to
-# the phone first; the runner's Sim has no route there, so the walks are tested as clean
-# refusals and the work as the trees that run once the Sim stands at the phone.
+# answers, funds, and the fridge a delivery restocks), a friend's call, and the calls that sign a
+# Sim on at the Lanternway Repair Co-op and off again. Every entry walks to the phone first; the
+# runner's Sim has no route there, so the walks are tested as clean refusals and the work as the
+# trees that run once the Sim stands at the phone.
+#
+# The co-op keeps its record of a Sim at the front door, as the door's relationship row toward the
+# Sim (`common/work.antics`), which a case cannot set up or read back: these cases pin the calls'
+# guards, dialogs, sounds and outcomes with a door on the lot (`room = true` stands it on a tile;
+# a door the runner makes off the tile grid is off the lot, like one sold back), and the sims-game
+# integration test `open_pack_work` checks the record they write.
 
 [subject]
 antics = "../objects/open-wall-phone.antics"
 pack = ".."
 
 [lot]
-also = [{ antics = "../objects/open-fridge.antics", pack = ".." }]
+also = [{ antics = "../objects/open-fridge.antics", pack = ".." }, { antics = "../objects/open-front-door.antics", pack = ".." }]
 
 [sim]
 motives = { social = 0, fun = 0, comfort = 0 }
@@ -130,3 +137,87 @@ expect = { result = true, attrs = { friend_calls = 1 }, sim = { motives = { soci
 name = "Call a Friend gives up cleanly when no route reaches the phone"
 interaction = "Call a Friend"
 expect = { attrs = { friend_calls = 0, occupied = 0 }, sounds = [], sim = { motives = { social = 0 } } }
+
+[[test]]
+name = "a Sim with no job may look for work when the lot has a front door"
+room = true
+guard = "Find Work"
+given = { create = ["open-front-door"] }
+expect = { result = true }
+
+[[test]]
+name = "with no front door to head out through there is no work to find"
+guard = "Find Work"
+expect = { result = false }
+
+[[test]]
+name = "a front door off the lot (sold back, its sale still undoable) does not count"
+guard = "Find Work"
+given = { create = ["open-front-door"] }
+expect = { result = false }
+
+[[test]]
+name = "Find Work is not offered while the line is busy"
+room = true
+guard = "Find Work"
+given = { attrs = { occupied = 1 }, create = ["open-front-door"] }
+expect = { result = false }
+
+[[test]]
+name = "signing on tells the player the tier and the pay"
+room = true
+tree = "sign_on"
+me = "sim"
+stack_obj = "object"
+turns = 5
+given = { create = ["open-front-door"] }
+expect = { result = true, attrs = { last_outcome = 7, completed_calls = 1, occupied = 0 }, dialogs = ["ok"], sounds = ["open_phone_dial", "open_phone_confirm"] }
+
+[[test]]
+name = "with the last front door gone by the time the Sim calls, nobody is told of a job"
+tree = "sign_on"
+me = "sim"
+stack_obj = "object"
+turns = 5
+expect = { result = false, attrs = { last_outcome = 0, completed_calls = 0, occupied = 0 }, dialogs = [], sounds = ["open_phone_dial"] }
+
+[[test]]
+name = "Find Work gives up cleanly when no route reaches the phone"
+room = true
+interaction = "Find Work"
+given = { create = ["open-front-door"] }
+expect = { attrs = { last_outcome = 0, completed_calls = 0, occupied = 0 }, dialogs = [], sounds = [] }
+
+[[test]]
+name = "a Sim with no job has nothing to quit"
+room = true
+guard = "Quit Work"
+given = { create = ["open-front-door"] }
+expect = { result = false }
+
+[[test]]
+name = "with no front door there is no job to quit"
+guard = "Quit Work"
+expect = { result = false }
+
+[[test]]
+name = "confirming the quit leaves the co-op"
+room = true
+tree = "resign"
+me = "sim"
+stack_obj = "object"
+turns = 10
+answers = [1]
+given = { create = ["open-front-door"] }
+expect = { result = true, attrs = { last_outcome = 8, completed_calls = 1 }, dialogs = ["yes_no"], sounds = ["open_phone_dial", "open_phone_confirm"] }
+
+[[test]]
+name = "staying on keeps the job"
+room = true
+tree = "resign"
+me = "sim"
+stack_obj = "object"
+turns = 10
+answers = [2]
+given = { create = ["open-front-door"] }
+expect = { result = true, attrs = { last_outcome = 4, completed_calls = 0 }, dialogs = ["yes_no"], sounds = ["open_phone_dial"] }

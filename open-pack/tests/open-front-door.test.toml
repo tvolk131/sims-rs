@@ -1,7 +1,16 @@
-# Live sims-vm unit tests for the Open Oak Front Door: the doorstep greeting, and the lock state
-# that blocks it, switched only while nobody is at the door. Every entry walks to the door
-# first; the runner's Sim has no route there, so the walks are tested as clean refusals and the
-# work as the trees that run once the Sim stands at the door.
+# Live sims-vm unit tests for the Open Oak Front Door: the doorstep greeting, the lock state that
+# blocks it, switched only while nobody is at the door, and the daily shift at the Lanternway
+# Repair Co-op (pay by tier, the once-a-day and worn-out guards, working hours for autonomy, cut
+# short shifts and promotions). Every entry walks to the door first; the runner's Sim has no
+# route there, so the walks are tested as clean refusals and the work as the trees that run once
+# the Sim stands at the door.
+#
+# The co-op keeps its record of a Sim at the front door, as the door's relationship row toward the
+# Sim (`common/work.antics`), which a case cannot set up or read back. These cases pin what does
+# not need a job on record: the refusal without one, the shift's wear, cut-short shifts and the
+# first tier's pay. The sims-game integration test `open_pack_work` covers the rest on a real lot:
+# the once-a-day, worn-out, locked-door and working-hours guards with a job on record, every
+# tier's pay, promotions, a whole shift, and cancels on the walk and mid-shift.
 
 [subject]
 antics = "../objects/open-front-door.antics"
@@ -111,3 +120,66 @@ expect = { result = true, attrs = { locked = 0 }, sounds = ["open_door_knock"] }
 name = "Lock Door gives up cleanly when no route reaches the door"
 interaction = "Lock Door"
 expect = { attrs = { locked = 0 }, sounds = [] }
+
+[[test]]
+name = "a Sim with no job is not offered Go to Work"
+guard = "Go to Work"
+params = [0]
+expect = { result = false }
+
+[[test]]
+name = "nor is one sent out on its own"
+guard = "Go to Work"
+params = [1]
+given = { globals = { 0 = 9 } }
+expect = { result = false }
+
+[[test]]
+name = "a shift wears the Sim down a stretch at a time, and nothing is paid before it ends"
+tree = "work_shift"
+me = "sim"
+stack_obj = "object"
+turns = 50
+given = { funds = 100, sim = { priority = 50, motives = { energy = 50, hunger = 50, hygiene = 50, fun = 50, social = 0 } } }
+expect = { result = "yield", funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 0 }, sounds = ["open_door_knock"], sim = { motives = { energy = 48, hunger = 49, hygiene = 49, fun = 49, social = 4 } } }
+
+[[test]]
+name = "a shift called off pays nothing"
+tree = "work_shift"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { funds = 100, sim = { priority = 0, motives = { energy = 50 } } }
+expect = { result = false, funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 1 }, sounds = ["open_door_knock"], sim = { motives = { energy = 50 } } }
+
+[[test]]
+name = "a Sim worn down to the floor mid-shift stops there, unpaid"
+tree = "work_shift"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { funds = 100, sim = { priority = 50, motives = { energy = -49, hunger = 20 } } }
+expect = { result = false, funds = 100, attrs = { shifts_worked = 0, shifts_cut_short = 1 }, sounds = ["open_door_knock"], sim = { motives = { energy = -50, hunger = 19 } } }
+
+[[test]]
+name = "a Sim already worn down does not start the shift"
+tree = "work_shift"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { funds = 100, sim = { priority = 50, motives = { bladder = -50, energy = 30 } } }
+expect = { result = false, funds = 100, attrs = { shifts_cut_short = 1 }, sim = { motives = { energy = 30 } } }
+
+[[test]]
+name = "clocking out pays the first tier's wage into the income row and counts the shift"
+tree = "clock_out"
+me = "sim"
+stack_obj = "object"
+given = { funds = 100, sim = { skills = { mechanical = 1000 } } }
+expect = { result = true, funds = 160, attrs = { shifts_worked = 1, promotions = 0 }, dialogs = [], sounds = ["open_door_bell"] }
+
+[[test]]
+name = "a locked door is not offered for work"
+interaction = "Go to Work"
+given = { funds = 100, attrs = { locked = 1 } }
+expect = { result = "unavailable", funds = 100, attrs = { shifts_worked = 0 } }

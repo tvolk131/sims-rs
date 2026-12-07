@@ -1,0 +1,117 @@
+// Clean-room employment for `open-pack/`: a Sim's place at the Lanternway Repair Co-op, signed
+// for on the wall phone and worked through the front door.
+//
+// The co-op keeps its record of a Sim at the front door, in the door's relationship row toward
+// that Sim (the Relationship primitive keeps one row per object pair; a row from an object that
+// is not a person stays on that object). Nothing else keeps a row on a door, so the record never
+// meets the Sims' own relationships, the engine's career words (person data 56 and 57, read for
+// career workwear, the career panel and the ride to work) or the Sim's attributes.
+//
+// Every front door on the lot keeps a copy. The objects read the record merged across the doors
+// (the largest value of each column, so a door bought later, which has no row yet, hides
+// nothing), and whatever changes it writes the whole record at every door, which brings a new
+// door up to date. Only doors on the lot count: a door sold back stays in the world, off the lot
+// (in room -5), while the sale can still be undone. The record goes with the last front door
+// sold.
+//
+// The helpers here read and write one door's copy, from the door (`stack_obj`) toward the Sim
+// running the tree (`me`): call them with a front door as the stack object. A missing row or
+// column reads as 0, and reading one makes nothing.
+
+use std::math::max;
+use std::math::min;
+
+/// The record's columns in the door's row toward the Sim.
+///
+/// The Sim's tier at the co-op: 0 while it has no job, else 1 to `TOP_TIER`.
+const TIER_COLUMN = 0;
+/// The shifts the Sim finished at its current tier.
+const SHIFTS_COLUMN = 1;
+/// Whether the Sim finished a shift yet (1), so `LAST_SHIFT_COLUMN` holds a day.
+const WORKED_COLUMN = 2;
+/// The day (`world.days_played`) of the Sim's last finished shift.
+const LAST_SHIFT_COLUMN = 3;
+
+/// The highest tier: Workshop Lead.
+const TOP_TIER = 3;
+
+/// The most shifts counted at a tier.
+const MAX_SHIFTS = 1000;
+
+/// A Sim with Hunger, Bladder or Energy at or below this is too worn out to work: it is not sent
+/// out, and a shift it is on ends there, unpaid.
+const WORK_NEED_FLOOR = -50;
+
+/// This door's copy of the Sim's tier: 0 while it has no job.
+pub fn door_tier() -> i16 {
+    let mut tier: i16 = 0;
+    if !Rel::to_me().column(TIER_COLUMN).try_get(&mut tier) {
+        return 0;
+    }
+    tier
+}
+
+/// This door's copy of the shifts the Sim finished at its tier.
+pub fn door_shifts() -> i16 {
+    let mut shifts: i16 = 0;
+    if !Rel::to_me().column(SHIFTS_COLUMN).try_get(&mut shifts) {
+        return 0;
+    }
+    shifts
+}
+
+/// This door's copy of whether the Sim finished a shift yet (1) or not (0).
+pub fn door_worked() -> i16 {
+    let mut worked: i16 = 0;
+    if !Rel::to_me().column(WORKED_COLUMN).try_get(&mut worked) {
+        return 0;
+    }
+    worked
+}
+
+/// This door's copy of the day of the Sim's last finished shift.
+pub fn door_last_shift() -> i16 {
+    let mut day: i16 = 0;
+    if !Rel::to_me().column(LAST_SHIFT_COLUMN).try_get(&mut day) {
+        return 0;
+    }
+    day
+}
+
+/// Writes the whole record into this door's copy.
+pub fn write_record(tier: i16, shifts: i16, worked: i16, day: i16) {
+    Rel::to_me().column(TIER_COLUMN).set(tier);
+    Rel::to_me().column(SHIFTS_COLUMN).set(shifts);
+    Rel::to_me().column(WORKED_COLUMN).set(worked);
+    Rel::to_me().column(LAST_SHIFT_COLUMN).set(day);
+}
+
+/// Whether a record with `worked` and `last_shift` has the Sim's shift on day `today` done.
+pub fn worked_on(worked: i16, last_shift: i16, today: i16) -> bool {
+    worked != 0 && last_shift == today
+}
+
+/// The shift count after one more finished shift, never past `MAX_SHIFTS`.
+pub fn one_more_shift(shifts: i16) -> i16 {
+    min(shifts + 1, MAX_SHIFTS)
+}
+
+/// Whether `tier` is the top one.
+pub fn is_top_tier(tier: i16) -> bool {
+    tier >= TOP_TIER
+}
+
+/// The tier above `tier`, never past `TOP_TIER`.
+pub fn next_tier(tier: i16) -> i16 {
+    min(tier + 1, TOP_TIER)
+}
+
+/// Whether the Sim's Hunger, Bladder and Energy are all above `floor`.
+pub fn fit_for_work(sim: &mut Sim, floor: i16 = WORK_NEED_FLOOR) -> bool {
+    sim.motive.hunger > floor && sim.motive.bladder > floor && sim.motive.energy > floor
+}
+
+/// Lowers `sim`'s `motive` by `amount`, never below the motive minimum.
+pub fn drain_motive(sim: &mut Sim, motive: Motive, amount: i16) {
+    sim.motive[motive] = max(sim.motive[motive] - amount, -100);
+}
