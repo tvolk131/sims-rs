@@ -443,6 +443,7 @@ impl Hud {
         } else {
             self.buy_layout = BuyLayout::default();
         }
+        let mut build_card_drawn = false;
         if self.controls.mode == Mode::Build && self.controls.expanded {
             if let Some(info) = sell {
                 let prompt = buy::layout_dispose_popup(view.size, &self.sell_labels, info);
@@ -497,6 +498,7 @@ impl Hud {
                     &self.build_layout,
                     self.controls.pointer,
                 );
+                build_card_drawn = self.build_layout.card_shown();
             }
         } else {
             self.build_layout = BuildLayout::default();
@@ -504,6 +506,19 @@ impl Hud {
                 self.dispose_popup = None;
             }
         }
+        // L7: `cWinCatalogPopup::Show` (`0x508387`) plays `UI_whoosh`
+        // (`0x5083e3`) only when the popup was not already up (vtable
+        // `+0x38`, `0x5083b3..0x5083b8`). cWinArch's hover shows it for a
+        // catalog entry (`0x500fdf`), and its Roof panel's, on the same
+        // popup (`0x500afc..0x500b02`), for a Roof control (`0x529c5e`).
+        // So a frame that draws a Build card whooshes when the frame before
+        // drew none: moving from one entry to the next keeps the card up in
+        // silence, and a layout no frame draws (between frames, or under
+        // the dispose prompt) plays nothing.
+        if build_card_drawn && !self.build_card_drawn {
+            self.play(WHOOSH);
+        }
+        self.build_card_drawn = build_card_drawn;
         self.layout_camera_strip(view.size);
         if self.camera_strip_open {
             self.draw_camera_strip(&mut frame, view.size);

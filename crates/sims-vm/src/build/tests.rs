@@ -659,3 +659,222 @@ fn the_commits_recheck_the_lock_with_the_interpreters_bypass() {
         );
     }
 }
+
+/// The Pool and Water commits re-run the validator over the plan's whole
+/// drag, not only the tiles it turns wet or dry. A plan made earlier does
+/// not commit when a tile of its drag that it leaves as it is (a dry tile
+/// of a removal, an existing pool tile of a dig) has since locked with the
+/// bypass gone, or taken a pool fixture or (Water) any object. A fresh
+/// plan of the same drag still commits.
+#[test]
+fn the_pool_and_water_commits_recheck_the_whole_drag() {
+    let (program, catalog) = definitions();
+    let tools = ToolPrices::default();
+    let interp = |bypass| {
+        let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+        interp.move_objects = bypass;
+        interp
+    };
+    let pool_world = || {
+        let mut world = build_world(20, 5000);
+        let pool = &mut world.arrays.get_mut(&POOL_ARRAY).unwrap().data;
+        pool[cell_index(4, 4)] = 0x08;
+        pool[cell_index(5, 4)] = 0x02;
+        world
+    };
+    let pool_plan = |world: &World, rect, mode, bypass| {
+        pools_roofs::plan_pool(world, rect, mode, &tools, interp(bypass).land_checks())
+    };
+    let removal = [[4, 4], [6, 4]];
+
+    // 1. A removal planned under the bypass over a locked dry tile (6, 4)
+    //    commits only while the bypass holds.
+    for bypass in [false, true] {
+        let mut world = pool_world();
+        lock(&mut world, [6, 4]);
+        let plan = pool_plan(&world, removal, PoolMode::Demolish, true);
+        assert!(plan.valid);
+        assert!(
+            !plan
+                .pool_changes
+                .iter()
+                .any(|&(i, ..)| i == cell_index(6, 4))
+        );
+        assert_eq!(
+            interp(bypass)
+                .build_commit_pool(&mut world, &plan)
+                .unwrap()
+                .is_some(),
+            bypass,
+            "pool removal over a locked dry tile, bypass {bypass}"
+        );
+    }
+
+    // 2. A ladder placed on the removal's dry tile after planning.
+    let mut world = pool_world();
+    let plan = pool_plan(&world, removal, PoolMode::Demolish, false);
+    assert!(plan.valid);
+    put_on_tile(&mut world, 60, FIXTURE, [6, 4]);
+    assert!(
+        interp(true)
+            .build_commit_pool(&mut world, &plan)
+            .unwrap()
+            .is_none(),
+        "a pool fixture on the dry tile refuses the stale removal"
+    );
+    assert!(is_pool_tile(&world, 4, 4));
+    // A chair there does not: a fresh plan and the stale one both commit.
+    let mut world = pool_world();
+    let plan = pool_plan(&world, removal, PoolMode::Demolish, false);
+    put_on_tile(&mut world, 61, CHAIR, [6, 4]);
+    assert_eq!(pool_plan(&world, removal, PoolMode::Demolish, false), plan);
+    assert!(
+        interp(false)
+            .build_commit_pool(&mut world, &plan)
+            .unwrap()
+            .is_some()
+    );
+
+    // 3. A dig planned under the bypass over a locked existing pool tile,
+    //    whose connectivity byte alone it rewrites.
+    for bypass in [false, true] {
+        let mut world = pool_world();
+        lock(&mut world, [5, 4]);
+        let plan = pool_plan(&world, [[4, 4], [6, 4]], PoolMode::Dig, true);
+        assert!(plan.valid);
+        assert!(plan.pool_changes.contains(&(cell_index(5, 4), 0x02, 0x0a)));
+        assert_eq!(
+            interp(bypass)
+                .build_commit_pool(&mut world, &plan)
+                .unwrap()
+                .is_some(),
+            bypass,
+            "pool dig over a locked pool tile, bypass {bypass}"
+        );
+    }
+
+    // 4. Water: a removal planned under the bypass over a locked dry tile,
+    //    and one planned before a chair came onto its dry tile.
+    let water_world = || {
+        let mut world = build_world(20, 5000);
+        world.arrays.get_mut(&WATER_ARRAY).unwrap().data[cell_index(4, 4)] = 0;
+        world
+    };
+    let water_plan = |world: &World, bypass| {
+        water::plan_water(
+            world,
+            [[4, 4], [5, 4]],
+            WaterMode::Remove,
+            &tools,
+            interp(bypass).land_checks(),
+        )
+    };
+    for bypass in [false, true] {
+        let mut world = water_world();
+        lock(&mut world, [5, 4]);
+        let plan = water_plan(&world, true);
+        assert!(plan.valid);
+        assert_eq!(
+            interp(bypass)
+                .build_commit_water(&mut world, &plan)
+                .unwrap()
+                .is_some(),
+            bypass,
+            "water removal over a locked dry tile, bypass {bypass}"
+        );
+    }
+    let mut world = water_world();
+    let plan = water_plan(&world, false);
+    assert!(plan.valid);
+    put_on_tile(&mut world, 62, CHAIR, [5, 4]);
+    assert!(
+        interp(true)
+            .build_commit_water(&mut world, &plan)
+            .unwrap()
+            .is_none(),
+        "an object on the dry tile refuses the stale water removal"
+    );
+    assert!(is_water_tile(&world, 4, 4));
+}
+
+/// The commits refuse a plan the walk accepts but would now make
+/// differently: a Water paint planned while a lock beside it pinned two of
+/// its basin vertices depresses them too once the lock is gone, so the
+/// stale plan, whose tiles and diffs all still match, does not commit and a
+/// fresh one does. A Pool removal from the free planner, which cannot see a
+/// ladder on a dry tile of the drag, is refused by the commit's fixture
+/// test. A Water plan committed against a world whose height array is
+/// short does not panic and changes nothing.
+#[test]
+fn the_pool_and_water_commits_refuse_a_walk_that_plans_differently() {
+    let (program, catalog) = definitions();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let tools = ToolPrices::default();
+    let mut world = build_world(20, 5000);
+    for h in world
+        .arrays
+        .get_mut(&HEIGHTS_ARRAY)
+        .unwrap()
+        .data
+        .iter_mut()
+    {
+        *h = 3;
+    }
+    lock(&mut world, [6, 5]);
+    let paint = |world: &World| plan_water_edit(world, [5, 5], [5, 5], WaterMode::Paint, &tools);
+    let pinned = paint(&world);
+    assert!(pinned.valid);
+    world.arrays.get_mut(&8).unwrap().data[cell_index(6, 5)] &= !FLAG_LOCKED;
+    let free = paint(&world);
+    assert!(free.valid);
+    assert_eq!(free.water_changes, pinned.water_changes);
+    assert_ne!(
+        free.height_changes, pinned.height_changes,
+        "the freed vertices are depressed too"
+    );
+    assert!(
+        interp
+            .build_commit_water(&mut world, &pinned)
+            .unwrap()
+            .is_none(),
+        "the stale plan"
+    );
+    assert!(
+        interp
+            .build_commit_water(&mut world, &free)
+            .unwrap()
+            .is_some(),
+        "the fresh plan"
+    );
+
+    let mut world = build_world(20, 5000);
+    let pool = &mut world.arrays.get_mut(&POOL_ARRAY).unwrap().data;
+    pool[cell_index(4, 4)] = 0x08;
+    pool[cell_index(5, 4)] = 0x02;
+    put_on_tile(&mut world, 60, FIXTURE, [6, 4]);
+    let plan = plan_pool_edit(&world, [4, 4], [6, 4], PoolMode::Demolish, &tools);
+    assert!(plan.valid, "the free planner does not see the ladder");
+    assert!(
+        interp
+            .build_commit_pool(&mut world, &plan)
+            .unwrap()
+            .is_none(),
+        "the commit does"
+    );
+    assert!(is_pool_tile(&world, 4, 4));
+
+    let world = build_world(20, 5000);
+    let plan = plan_water_edit(&world, [5, 5], [5, 5], WaterMode::Paint, &tools);
+    assert!(plan.valid);
+    let mut short = world.clone();
+    short
+        .arrays
+        .get_mut(&HEIGHTS_ARRAY)
+        .unwrap()
+        .data
+        .truncate(16);
+    let before = short.clone();
+    let result = interp.build_commit_water(&mut short, &plan);
+    assert!(!matches!(result, Ok(Some(_))), "{result:?}");
+    assert_eq!(short.arrays, before.arrays, "nothing changed");
+}

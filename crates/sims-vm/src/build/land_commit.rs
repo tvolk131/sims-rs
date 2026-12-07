@@ -57,6 +57,12 @@ impl Interpreter<'_> {
     /// Commits a planned Pond/Water edit to `world`, updating `Arry 10`,
     /// terrain depression/grass diffs, tile flags, and Architecture category `7`.
     /// Staged transactionally so any fault leaves `world` untouched.
+    ///
+    /// Before it changes anything, the commit re-runs the Water validator
+    /// (paint `0x498310`, remove `0x498127`) over the plan's whole drag
+    /// ([`WaterPlan::drag`]) with this interpreter's placement bypass, and
+    /// refuses a plan the walk no longer accepts or no longer makes the
+    /// same way.
     pub fn build_commit_water(
         &self,
         world: &mut World,
@@ -80,6 +86,7 @@ impl Interpreter<'_> {
                 true,
                 self.land_checks(),
             )
+            || !water_drag_still_plans(world, plan, self.land_checks())
         {
             return Ok(None);
         }
@@ -117,6 +124,12 @@ impl Interpreter<'_> {
     /// `Arry 9`, rebuilding rooms & tile flags, and charging/refunding
     /// Architecture category `7`. Staged transactionally so any fault leaves
     /// `world` untouched.
+    ///
+    /// Before it changes anything, the commit re-runs the Pool validator
+    /// (dig `0x48fa7b`, remove `0x48fe8b`) over the plan's whole drag
+    /// ([`PoolPlan::drag`]) with this interpreter's placement bypass and
+    /// definitions, and refuses a plan the walk no longer accepts or no
+    /// longer makes the same way.
     pub fn build_commit_pool(
         &self,
         world: &mut World,
@@ -133,6 +146,7 @@ impl Interpreter<'_> {
                 true,
             )
             || !pool_changes_allowed(world, &plan.pool_changes, true, self.land_checks())
+            || !pool_drag_still_plans(world, plan, self.land_checks())
         {
             return Ok(None);
         }

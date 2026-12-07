@@ -77,6 +77,16 @@ pub struct BuildLayout {
 }
 
 impl BuildLayout {
+    /// Whether this layout puts up the Build catalog's popup card, for a
+    /// catalog entry ([`BuildLayout::popup`]) or a subtool or roof control
+    /// ([`BuildLayout::subtool_popup`]). 1.91 shows both on the one
+    /// `cWinCatalogPopup`: cWinArch's (`+0x15c`, shown from its hover at
+    /// `0x500fdf`), which it hands to its Roof panel (`+0x124`,
+    /// `0x500afc..0x500b02`; shown at `0x529c5e`).
+    pub fn card_shown(&self) -> bool {
+        self.popup.is_some() || self.subtool_popup.is_some()
+    }
+
     pub fn covers(&self, point: [i32; 2]) -> bool {
         self.widgets
             .iter()

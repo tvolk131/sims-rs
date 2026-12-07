@@ -304,6 +304,7 @@ pub(super) fn plan_water(
 ) -> WaterPlan {
     water_drag(world, rect, mode, prices, checks).unwrap_or(WaterPlan {
         mode,
+        drag: rect,
         water_changes: Vec::new(),
         height_changes: Vec::new(),
         grass_changes: Vec::new(),
@@ -329,18 +330,43 @@ pub(super) fn water_drag_refused(
     water_drag(world, rect, mode, &ToolPrices::default(), checks).is_none()
 }
 
+/// Whether `plan`'s whole drag still plans as it did on `world` now, under
+/// `checks`: the validator ([`water_drag`]) accepts every tile of
+/// `plan.drag` again (the tile gate, and on removal the object test on
+/// dry tiles too), and the walk makes the same `Arry 10`, height and grass
+/// changes. The commit runs this so that a plan made earlier cannot commit
+/// over a tile of its drag it leaves as it is whose lock now refuses it
+/// without the bypass, or a removal over a tile that has since taken an
+/// object, nor over changes another edit has made stale (a basin vertex
+/// pinned at planning and free now, say).
+pub(super) fn water_drag_still_plans(
+    world: &World,
+    plan: &WaterPlan,
+    checks: LandChecks<'_>,
+) -> bool {
+    water_drag(world, plan.drag, plan.mode, &ToolPrices::default(), checks).is_some_and(|fresh| {
+        fresh.valid
+            && fresh.water_changes == plan.water_changes
+            && fresh.height_changes == plan.height_changes
+            && fresh.grass_changes == plan.grass_changes
+            && fresh.created_water_array == plan.created_water_array
+    })
+}
+
 /// [`plan_water`]'s walk: `None` when the validator refuses the drag, and
 /// a plan that is not `valid` when it accepts a drag that changes nothing.
 fn water_drag(
     world: &World,
-    [start_tile, end_tile]: [[i32; 2]; 2],
+    rect: [[i32; 2]; 2],
     mode: WaterMode,
     prices: &ToolPrices,
     checks: LandChecks<'_>,
 ) -> Option<WaterPlan> {
+    let [start_tile, end_tile] = rect;
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = WaterPlan {
         mode,
+        drag: rect,
         water_changes: Vec::new(),
         height_changes: Vec::new(),
         grass_changes: Vec::new(),
@@ -428,7 +454,14 @@ fn water_drag(
     // vertices).
     let mut height_changes = Vec::new();
     let mut grass_changes = Vec::new();
-    if let Some(orig_heights) = world.arrays.get(&HEIGHTS_ARRAY).filter(|a| a.stride == 4) {
+    // The walk reads every cell of both arrays, so one shorter than the
+    // full grid counts as absent rather than panicking (a commit re-walks a
+    // plan against whatever world it is given).
+    if let Some(orig_heights) = world
+        .arrays
+        .get(&HEIGHTS_ARRAY)
+        .filter(|a| a.stride == 4 && a.data.len() >= FULL_SIZE * FULL_SIZE * 4)
+    {
         let mut heights_buf = orig_heights.data.clone();
         let mut candidate_vertices = BTreeSet::new();
         for &(tx, ty) in &changed_tiles {
@@ -482,7 +515,11 @@ fn water_drag(
                 disturbed.push(idx);
             }
         }
-        if let Some(orig_grass) = world.arrays.get(&GRASS_ARRAY).filter(|a| a.stride == 1) {
+        if let Some(orig_grass) = world
+            .arrays
+            .get(&GRASS_ARRAY)
+            .filter(|a| a.stride == 1 && a.data.len() >= FULL_SIZE * FULL_SIZE)
+        {
             for idx in disturbed {
                 let cur = orig_grass.data[idx] as i8;
                 if cur > TERRAIN_DIRT_GRASS {
@@ -503,6 +540,7 @@ fn water_drag(
     let affordable = net_cost <= 0 || net_cost <= available_funds(world);
     Some(WaterPlan {
         mode,
+        drag: rect,
         water_changes,
         height_changes,
         grass_changes,

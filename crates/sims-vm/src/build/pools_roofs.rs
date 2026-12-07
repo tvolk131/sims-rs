@@ -169,6 +169,12 @@ pub(super) fn tile_supports_pool_demolish(
 
 /// Plans swimming pool drag digging or Ctrl demolition (`Arry 9`, flat-ground
 /// & no-wall/no-floor/no-object guards, exact `$75` pricing and 80% `$60` refund).
+///
+/// This planner has no object definitions, so a removal refuses any object
+/// on a pool tile and does not see a pool fixture on a dry tile of the
+/// drag. The commit ([`Interpreter::build_commit_pool`]) re-checks the
+/// whole drag with the definitions and refuses such a plan.
+/// [`Lot::plan_pool_edit`] plans as the commit checks.
 pub fn plan_pool_edit(
     world: &World,
     start_tile: [i32; 2],
@@ -199,6 +205,7 @@ pub(super) fn plan_pool(
 ) -> PoolPlan {
     pool_drag(world, rect, mode, prices, checks).unwrap_or(PoolPlan {
         mode,
+        drag: rect,
         pool_changes: Vec::new(),
         created_pool_array: false,
         net_cost: 0,
@@ -222,18 +229,46 @@ pub(super) fn pool_drag_refused(
     pool_drag(world, rect, mode, &ToolPrices::default(), checks).is_none()
 }
 
+/// Whether `plan`'s whole drag still plans as it did on `world` now, under
+/// `checks`: the validator ([`pool_drag`]) accepts every tile of
+/// `plan.drag` again (the tile gate, a dig's ground and object tests and
+/// flatness, a removal's swimmer and fixture tests), and the walk makes
+/// the same `Arry 9` changes. The commit runs this so that a plan made
+/// earlier cannot commit over a tile of its drag it leaves as it is (a dry
+/// tile of a removal, an existing pool tile of a dig) whose lock now
+/// refuses it without the bypass, or a removal over a tile that has since
+/// taken a pool fixture, nor over changes another edit has made stale.
+///
+/// `checks` are the committing interpreter's, with definitions, so a plan
+/// from the free [`plan_pool_edit`], which has none and so does not see a
+/// pool fixture on a dry tile of a removal, is refused here when there is
+/// one.
+pub(super) fn pool_drag_still_plans(
+    world: &World,
+    plan: &PoolPlan,
+    checks: LandChecks<'_>,
+) -> bool {
+    pool_drag(world, plan.drag, plan.mode, &ToolPrices::default(), checks).is_some_and(|fresh| {
+        fresh.valid
+            && fresh.pool_changes == plan.pool_changes
+            && fresh.created_pool_array == plan.created_pool_array
+    })
+}
+
 /// [`plan_pool`]'s walk: `None` when the validator refuses the drag, and a
 /// plan that is not `valid` when it accepts a drag that changes nothing.
 fn pool_drag(
     world: &World,
-    [start_tile, end_tile]: [[i32; 2]; 2],
+    rect: [[i32; 2]; 2],
     mode: PoolMode,
     prices: &ToolPrices,
     checks: LandChecks<'_>,
 ) -> Option<PoolPlan> {
+    let [start_tile, end_tile] = rect;
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = PoolPlan {
         mode,
+        drag: rect,
         pool_changes: Vec::new(),
         created_pool_array: false,
         net_cost: 0,
@@ -348,6 +383,7 @@ fn pool_drag(
     let affordable = net_cost <= 0 || net_cost <= available_funds(world);
     Some(PoolPlan {
         mode,
+        drag: rect,
         pool_changes,
         created_pool_array,
         net_cost,

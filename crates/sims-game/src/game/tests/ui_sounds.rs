@@ -1,8 +1,9 @@
 //! The interface sounds of the lot panels, as a table: every button the
 //! panel lays out in every mode, and the mode keys, the pie menu and the
 //! queue (the 1.91 sound audit's L2–L6, X1–X4, C1, C2). The open pack's
-//! catalog has no items, so the Buy popup's whoosh (L7) is tested on the
-//! install (`tests/integration/sound.rs`).
+//! Buy catalog has no items, so the Buy popup's whoosh (L7) is tested on
+//! the install (`tests/integration/sound.rs`). The Build popup's is tested
+//! here, on the built-in floors and the Roof controls.
 //!
 //! A `cTSWinBtn` (`0x5e3844`) plays through its mask (`+0x150`, default 9,
 //! `0x5e4855`): `UI_click` (event 1) when an enabled button is pressed
@@ -1687,4 +1688,165 @@ fn the_destination_pickers_enter_and_escape_are_silent() {
             .any(|s| matches!(s, SoundEvent::Play { name, .. } if name == CLICK || name == ERROR)),
         "Escape: {played:?}"
     );
+}
+
+/// The Build catalog's popup card whooshes as it comes up (L7:
+/// `cWinCatalogPopup::Show` `0x508387` → `0x5083e3`, from cWinArch's hover
+/// at `0x529c5e`), only when it was not already up (`0x5083b3`): moving
+/// the pointer from one entry to the next keeps the card up in silence,
+/// and the card put down (the pointer off the strip, or a mode change)
+/// whooshes again when it next comes up.
+#[test]
+fn the_build_popup_whooshes_when_it_comes_up() {
+    use sims_ui::build::BuildWidgetKind;
+    let mut game = open(State::Mode(Mode::Build, true));
+    // The open pack's Build catalog has built-in floors.
+    game.select_build_tool(BuildTool::Floor);
+    game.render();
+    let _ = heard(&mut game);
+    let slots: Vec<[i32; 2]> = game
+        .build_layout()
+        .widgets
+        .iter()
+        .filter(|w| matches!(w.kind, BuildWidgetKind::Slot { .. }))
+        .map(|w| [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2])
+        .collect();
+    assert!(slots.len() >= 2, "floor slots: {slots:?}");
+    let off = [400, 200];
+    assert!(!game.over_panel(off));
+    let hover = |game: &mut Game, at: [i32; 2]| {
+        game.hover(at);
+        game.render();
+        (
+            heard(game),
+            game.build_layout().popup.as_ref().map(|c| c.item),
+        )
+    };
+    let (sounds, first) = hover(&mut game, slots[0]);
+    assert!(first.is_some(), "the card is up over the first slot");
+    assert_eq!(sounds, names(&[WHOOSH]), "the card comes up");
+    let (sounds, still) = hover(&mut game, [slots[0][0] + 1, slots[0][1]]);
+    assert_eq!(
+        (sounds, still),
+        (Vec::new(), first),
+        "a move within the slot"
+    );
+    let (sounds, second) = hover(&mut game, slots[1]);
+    assert!(
+        second.is_some() && second != first,
+        "the card shows the next slot"
+    );
+    assert_eq!(
+        sounds,
+        Vec::<String>::new(),
+        "a card already up only changes"
+    );
+    // A frame drawn with the pointer still on the slot plays nothing.
+    game.render();
+    assert_eq!(heard(&mut game), Vec::<String>::new());
+    // Off the strip the card goes down; back on, it whooshes again.
+    let (sounds, gone) = hover(&mut game, off);
+    assert_eq!(gone, None);
+    assert!(!sounds.iter().any(|s| s == WHOOSH), "{sounds:?}");
+    let (sounds, back) = hover(&mut game, slots[1]);
+    assert!(back.is_some());
+    assert_eq!(sounds, names(&[WHOOSH]), "the card comes up again");
+    // A layout no frame draws plays nothing: off the strip and back
+    // between two frames.
+    game.hover(off);
+    game.layout_build();
+    game.hover(slots[1]);
+    game.layout_build();
+    assert_eq!(heard(&mut game), Vec::<String>::new(), "between frames");
+    game.render();
+    assert_eq!(heard(&mut game), Vec::<String>::new(), "still up");
+    // A mode change puts the card down too; the first frame back in
+    // Build Mode, with the pointer still on the slot, shows it again.
+    game.set_mode(Mode::Live);
+    game.render();
+    let _ = heard(&mut game);
+    game.set_mode(Mode::Build);
+    game.select_build_tool(BuildTool::Floor);
+    let _ = heard(&mut game);
+    game.render();
+    assert!(
+        game.build_layout().popup.is_some(),
+        "the pointer is still on the slot"
+    );
+    assert_eq!(heard(&mut game), names(&[WHOOSH]), "back in Build Mode");
+    game.hover(off);
+    game.render();
+    let _ = heard(&mut game);
+    let (sounds, _) = hover(&mut game, slots[0]);
+    assert_eq!(sounds, names(&[WHOOSH]), "after a mode change");
+    // A Roof control's card is the same popup: it comes up with a whoosh,
+    // and moving onto the next control keeps it up in silence.
+    game.hover(off);
+    game.select_build_tool(BuildTool::Roof);
+    game.render();
+    let _ = heard(&mut game);
+    let controls: Vec<[i32; 2]> = game
+        .build_layout()
+        .subtools
+        .iter()
+        .filter(|w| !matches!(w.action, sims_ui::build::BuildSubtoolAction::ToolPage(_)))
+        .map(|w| [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2])
+        .collect();
+    assert!(controls.len() >= 2, "roof controls: {controls:?}");
+    game.hover(controls[0]);
+    game.render();
+    assert!(game.build_layout().subtool_popup.is_some());
+    assert_eq!(heard(&mut game), names(&[WHOOSH]), "a roof control's card");
+    game.hover(controls[1]);
+    game.render();
+    assert!(game.build_layout().subtool_popup.is_some());
+    assert_eq!(heard(&mut game), Vec::<String>::new(), "the next control");
+}
+
+/// While an object picked up in Build Mode is held, its dispose prompt
+/// takes the strip's place and no Build card is drawn, so a pointer over
+/// where a catalog slot lies lays out no card and plays no whoosh. Once the
+/// object is put back, the card comes up with its whoosh.
+#[test]
+fn no_build_popup_whooshes_under_the_dispose_prompt() {
+    use sims_ui::build::BuildWidgetKind;
+    let mut game = open_pack_800x600();
+    let _ = game.render();
+    let ((target, _), _) = find_two_pickable_objects(&mut game);
+    game.lot.set_move_objects(true);
+    game.set_mode(Mode::Build);
+    game.select_build_tool(BuildTool::Floor);
+    game.render();
+    let slot = game
+        .build_layout()
+        .widgets
+        .iter()
+        .find(|w| matches!(w.kind, BuildWidgetKind::Slot { .. }))
+        .map(|w| [w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2])
+        .expect("a floor slot");
+    let cursor = game
+        .lot
+        .buy_pick_up(target)
+        .expect("buy_pick_up")
+        .expect("picked up object in Build Mode");
+    game.buy_cursor = Some(cursor);
+    game.layout_build();
+    game.render();
+    assert!(game.dispose_popup().is_some(), "the dispose prompt is up");
+    let _ = heard(&mut game);
+    game.hud.hover(slot);
+    game.layout_build();
+    game.render();
+    assert!(game.dispose_popup().is_some(), "the prompt is still up");
+    assert!(
+        !heard(&mut game).iter().any(|s| s == WHOOSH),
+        "no card under the prompt"
+    );
+    // The object put back: the strip and its card return.
+    game.cancel_buy();
+    assert!(game.buy_cursor().is_none());
+    let _ = heard(&mut game);
+    game.render();
+    assert!(game.build_layout().popup.is_some());
+    assert_eq!(heard(&mut game), names(&[WHOOSH]), "the card comes up");
 }

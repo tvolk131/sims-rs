@@ -661,3 +661,68 @@ fn a_pool_or_water_press_its_check_refuses_starts_no_drag() {
         assert_eq!(dug_pair(&game, edit, v), [false; 2], "{edit:?}: redone");
     }
 }
+
+/// The lot's Pool and Water commits re-check the plan's whole drag under
+/// the bypass the lot has at the commit (`Lot::placement_bypass`), not
+/// only the tiles it turns wet or dry. A removal planned with
+/// `move_objects` over a locked dry tile beside the dug pair does not
+/// commit once the bypass is off, nor once a co-op session masks it, and
+/// leaves the tiles and the funds as they were. While the bypass holds,
+/// the same plan commits.
+#[test]
+fn a_pool_or_water_commit_rechecks_the_whole_drag_under_the_lots_bypass() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum AtCommit {
+        Off,
+        Coop,
+        Bypass,
+    }
+    for edit in [Edit::Pool, Edit::Water] {
+        for at_commit in [AtCommit::Off, AtCommit::Coop, AtCommit::Bypass] {
+            let mut game = open_pack_drawn();
+            let v = dig_two(&mut game, edit);
+            let dry = [v[0] - 1, v[1]];
+            let next = [v[0] + 1, v[1]];
+            lock(&mut game, dry);
+            let prices = game.hud.tool_prices(&game.assets);
+            game.lot.set_move_objects(true);
+            let pool = game
+                .lot
+                .plan_pool_edit(dry, next, PoolMode::Demolish, &prices);
+            let water = game
+                .lot
+                .plan_water_edit(dry, next, WaterMode::Remove, &prices);
+            let planned = match edit {
+                Edit::Pool => pool.valid,
+                _ => water.valid,
+            };
+            assert!(planned, "{edit:?}: planned under the bypass");
+            let mesh = sims_net::MemoryMesh::new(2_122);
+            match at_commit {
+                AtCommit::Off => game.lot.set_move_objects(false),
+                AtCommit::Coop => host_in_build_mode(&mut game, &mesh),
+                AtCommit::Bypass => {}
+            }
+            let bypass = at_commit == AtCommit::Bypass;
+            assert_eq!(game.lot.placement_bypass(), bypass);
+            let funds = game.lot.world().budget.funds;
+            let committed = match edit {
+                Edit::Pool => game.lot.build_commit_pool(&pool),
+                _ => game.lot.build_commit_water(&water),
+            };
+            assert_eq!(committed.expect("ready"), bypass, "{edit:?} {at_commit:?}");
+            assert_eq!(
+                dug_pair(&game, edit, v),
+                [!bypass; 2],
+                "{edit:?} {at_commit:?}"
+            );
+            if !bypass {
+                assert_eq!(
+                    game.lot.world().budget.funds,
+                    funds,
+                    "{edit:?} {at_commit:?}"
+                );
+            }
+        }
+    }
+}

@@ -58,7 +58,7 @@ use land_diffs::{
     terrain_diffs_match_for_history, water_changes_allowed,
 };
 use pools_roofs::{
-    LandChecks, land_tile_open, pool_restore_open, tile_flat_elevation,
+    LandChecks, land_tile_open, pool_drag_still_plans, pool_restore_open, tile_flat_elevation,
     tile_supports_pool_demolish, tile_supports_pool_dig,
 };
 pub use pools_roofs::{
@@ -102,6 +102,7 @@ pub use walls::{
 pub use water::plan_water_edit;
 use water::{
     recompute_water_pool_masks_around, tile_supports_water_paint, tile_supports_water_remove,
+    water_drag_still_plans,
 };
 
 /// The `"Wall Cursor"` object GUID looked up by name (`0x43ab8f`) in

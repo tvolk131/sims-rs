@@ -448,6 +448,12 @@ pub enum WaterMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaterPlan {
     pub mode: WaterMode,
+    /// The drag's two corner tiles, as the planner was given them. The
+    /// commit re-runs the tool's validator over this whole rectangle
+    /// against the lot as it is then, under the committing interpreter's
+    /// placement bypass and definitions, and refuses a plan the walk no
+    /// longer accepts or no longer makes the same way.
+    pub drag: [[i32; 2]; 2],
     pub water_changes: Vec<(usize, u8, u8)>,
     pub height_changes: Vec<(usize, [u8; 4], [u8; 4])>,
     pub grass_changes: Vec<(usize, i8, i8)>,
@@ -470,6 +476,12 @@ pub enum PoolMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoolPlan {
     pub mode: PoolMode,
+    /// The drag's two corner tiles, as the planner was given them. The
+    /// commit re-runs the tool's validator over this whole rectangle
+    /// against the lot as it is then, under the committing interpreter's
+    /// placement bypass and definitions, and refuses a plan the walk no
+    /// longer accepts or no longer makes the same way.
+    pub drag: [[i32; 2]; 2],
     pub pool_changes: Vec<(usize, u8, u8)>,
     pub created_pool_array: bool,
     pub net_cost: i32,
