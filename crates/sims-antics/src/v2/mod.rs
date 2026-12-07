@@ -41,6 +41,7 @@ pub mod parser;
 mod raw_facts;
 pub mod specialize;
 pub mod temp_args;
+pub mod temp_bindings;
 pub mod visibility;
 
 pub use fmt::{format_v2_source, is_v2_formatted};

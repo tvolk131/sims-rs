@@ -370,11 +370,25 @@ fn quarantine_takes_a_lint_directive_into_the_block_with_its_statement() {
 
 #[test]
 fn lifted_behavioral_sources_quarantine_their_registers() {
+    // A register the tree reads as it came in has no store to name: it is quarantined.
+    let src = act(
+        "        if temp[0] > self.heat {\n            self.heat = 1;\n        }\n        true\n",
+    );
+    let lifted = lift_source(&src, true);
+    assert!(lifted.contains("unsafe {"), "{lifted}");
+    assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
+    assert!(of(&lifted, RAW_REGISTER).is_empty(), "{lifted}");
+    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+    // One it stores before the read is named instead (v3.1 Wave 4B): nothing is left to quarantine.
     let src = act(
         "        temp[0] = 3;\n        if temp[0] > self.heat {\n            self.heat = 1;\n        }\n        true\n",
     );
     let lifted = lift_source(&src, true);
-    assert!(lifted.contains("unsafe {"), "{lifted}");
+    assert!(
+        lifted.contains("#[temp(0)]\n        let value = 3;\n        if !(value > self.attr_0) {"),
+        "{lifted}"
+    );
+    assert!(!lifted.contains("unsafe"), "{lifted}");
     assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
     assert!(of(&lifted, RAW_REGISTER).is_empty(), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
@@ -383,12 +397,24 @@ fn lifted_behavioral_sources_quarantine_their_registers() {
 #[test]
 fn a_let_reading_a_register_stays_outside_unsafe() {
     // An `unsafe { }` block would end the `let`'s scope, so the lift leaves the binding out.
+    // The store reads the register as it came in, so it is not named (v3.1 Wave 4B).
+    let src =
+        act("        temp[0] += 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
+    let lifted = lift_source(&src, true);
+    assert!(
+        lifted.contains("unsafe {\n            temp[0] += 3;\n        }"),
+        "{lifted}"
+    );
+    assert!(!lifted.contains("#[temp("), "{lifted}");
+    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+    // Named, the stored register is read by the `let` with no block at all.
     let src = act("        temp[0] = 3;\n        self.heat = temp[0] + self.heat;\n        true\n");
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains("unsafe {\n            temp[0] = 3;\n        }"),
+        lifted.contains("#[temp(0)]\n        let value = 3;\n        let mut slot_0 = value;"),
         "{lifted}"
     );
+    assert!(!lifted.contains("unsafe"), "{lifted}");
     assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
 }
 

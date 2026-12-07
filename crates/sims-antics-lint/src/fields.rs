@@ -307,13 +307,30 @@ pub(super) fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -
 /// fold away (`if 1 < 2 {}`), so neither counts. A local in the value counts only as a
 /// `const` name (`is_const`): an unwritten local may fault. A `#[temp(N)] for` over a
 /// literal range that runs at least once counts: it starts with the store `temp[N] := K`.
+/// A `#[temp(N)]` binding is its register: a name `is_temp` places counts as `temp[N]`, and
+/// its `let` with a value as the store.
 pub(super) fn runs_a_quiet_node(
     s: &V2Stmt,
     sim: bool,
     is_state: &dyn Fn(&str) -> bool,
     is_const: &dyn Fn(&str) -> bool,
     is_enum: &dyn Fn(&str) -> bool,
+    is_temp: &dyn Fn(Span) -> bool,
 ) -> bool {
+    let places = Places {
+        sim,
+        is_state,
+        is_temp,
+    };
+    if let V2Stmt::Let {
+        tuple: None,
+        temp: Some(t),
+        init,
+        ..
+    } = s
+    {
+        return *t <= 7 && quiet_value(init, &places, is_const, is_enum);
+    }
     let int = |e: &V2Expr| match e {
         V2Expr::Int(_, v) => i32::try_from(*v).ok(),
         V2Expr::Unary {
@@ -368,7 +385,7 @@ pub(super) fn runs_a_quiet_node(
         }
         return false;
     };
-    quiet_place(target, sim, is_state)
+    quiet_place(target, &places)
         && matches!(
             op,
             V2AssignOp::Set
@@ -379,21 +396,33 @@ pub(super) fn runs_a_quiet_node(
                 | V2AssignOp::BitOr
                 | V2AssignOp::BitXor
         )
-        && quiet_value(v, sim, is_state, is_const, is_enum)
+        && quiet_value(v, &places, is_const, is_enum)
         && print_expr(target).is_none_or(|t| print_expr(v).is_none_or(|v| t != v))
 }
 
-/// A place [`runs_a_quiet_node`] reads or writes without a fault: `temp[0]` to `temp[7]`,
-/// or a declared `state` of `self` outside a Sim's body (an attribute of the object running
-/// the tree; another field may lower to a primitive).
-fn quiet_place(e: &V2Expr, sim: bool, is_state: &dyn Fn(&str) -> bool) -> bool {
+/// What [`quiet_place`] asks of the body: whether a Sim runs it, which `self` fields are
+/// declared states, and which names are `#[temp(N)]` bindings in their range.
+struct Places<'a> {
+    sim: bool,
+    is_state: &'a dyn Fn(&str) -> bool,
+    is_temp: &'a dyn Fn(Span) -> bool,
+}
+
+/// A place [`runs_a_quiet_node`] reads or writes without a fault: `temp[0]` to `temp[7]` (or a
+/// `#[temp(N)]` binding's name, which is one), or a declared `state` of `self` outside a Sim's
+/// body (an attribute of the object running the tree; another field may lower to a
+/// primitive).
+fn quiet_place(e: &V2Expr, places: &Places<'_>) -> bool {
     match e {
         V2Expr::Index { base, index, .. } => {
             matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "temp")
                 && matches!(index.as_ref(), V2Expr::Int(_, n) if (0..=7).contains(n))
         }
+        V2Expr::Ident(at, _) => (places.is_temp)(*at),
         V2Expr::Field { base, field, .. } => {
-            !sim && matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "self") && is_state(field)
+            !places.sim
+                && matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "self")
+                && (places.is_state)(field)
         }
         _ => false,
     }
@@ -404,21 +433,20 @@ fn quiet_place(e: &V2Expr, sim: bool, is_state: &dyn Fn(&str) -> bool) -> bool {
 /// operation).
 fn quiet_value(
     e: &V2Expr,
-    sim: bool,
-    is_state: &dyn Fn(&str) -> bool,
+    places: &Places<'_>,
     is_const: &dyn Fn(&str) -> bool,
     is_enum: &dyn Fn(&str) -> bool,
 ) -> bool {
     match e {
         V2Expr::Int(..) => true,
         V2Expr::Path(_, segs) => segs.len() == 2 && is_enum(&segs[0]),
-        V2Expr::Ident(_, n) => is_const(n),
-        V2Expr::Index { .. } | V2Expr::Field { .. } => quiet_place(e, sim, is_state),
+        V2Expr::Ident(at, n) => is_const(n) || (places.is_temp)(*at),
+        V2Expr::Index { .. } | V2Expr::Field { .. } => quiet_place(e, places),
         V2Expr::Unary {
             op: V2UnaryOp::Neg,
             inner,
             ..
-        } => quiet_value(inner, sim, is_state, is_const, is_enum),
+        } => quiet_value(inner, places, is_const, is_enum),
         V2Expr::Binary { lhs, op, rhs, .. } => {
             matches!(
                 op,
@@ -428,8 +456,8 @@ fn quiet_value(
                     | V2BinOp::BitAnd
                     | V2BinOp::BitOr
                     | V2BinOp::BitXor
-            ) && quiet_value(lhs, sim, is_state, is_const, is_enum)
-                && quiet_value(rhs, sim, is_state, is_const, is_enum)
+            ) && quiet_value(lhs, places, is_const, is_enum)
+                && quiet_value(rhs, places, is_const, is_enum)
         }
         _ => false,
     }

@@ -123,7 +123,7 @@ fn a_local_left_by_number_is_written_as_local_n() {
         "local[0] = 5;",
         "local[1] = stack_obj;",
         "local[0] += 2;",
-        "temp[0] = local[0];",
+        "#[temp(0)]\n        let value = unsafe { local[0] };",
         "stack_obj = local[1];",
     ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
@@ -150,7 +150,7 @@ fn every_tree_a_failed_read_build_blames_keeps_its_reads_raw() {
     );
     let report = lift(&source, false);
     let good = body(&report.source, "good");
-    for statement in ["temp[0] = local[0];", "local[1] = stack_obj;"] {
+    for statement in ["let value = unsafe { local[0] };", "local[1] = stack_obj;"] {
         assert!(good.contains(statement), "{statement}\n{}", report.source);
     }
     for i in 0..4 {
@@ -177,7 +177,7 @@ fn a_write_that_builds_other_bytes_costs_the_tree_no_reads() {
     );
     let report = lift(&source, false);
     let t = body(&report.source, "t");
-    for statement in ["temp[0] = local[0];", "stack_obj = local[1];"] {
+    for statement in ["let value = unsafe { local[0] };", "stack_obj = local[1];"] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
     }
     assert!(

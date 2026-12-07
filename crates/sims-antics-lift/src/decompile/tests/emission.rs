@@ -368,8 +368,10 @@ impl FableLathe {
     has(
         &lifted,
         &[
-            "temp[0] = 3;",
-            "temp[1] += temp[0];",
+            // The stored register is named for its read (v3.1 Wave 4B).
+            "#[temp(0)]",
+            "value = 3;",
+            "temp[1] += value;",
             // Strict mode keeps a padded comparison's byte 4.
             "if !expr(temp[1] > 2, 0xff) {",
             "notify_out_of_idle();",

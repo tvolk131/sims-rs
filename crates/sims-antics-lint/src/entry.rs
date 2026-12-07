@@ -57,6 +57,10 @@ enum LintMode {
     /// before a call taking its arguments in the temps written as its `temps(..)`, after
     /// [`Self::CursorTargets`]. The only mode that proposes the rule.
     TempArgs,
+    /// [`Self::SpellingsOnly`] for `temp_binding` alone: the lift's stores `temp[k] = v;` whose
+    /// register later statements read written as a `#[temp(k)] let`, after
+    /// [`Self::TempArgs`]. The only mode that proposes the rule.
+    TempBindings,
     /// [`Self::SpellingsOnly`] proposing `collapsible_guard_chain` and `prefer_if_let` alone:
     /// the lift's last try of the shapes its passes after its spellers may still make.
     LateGated,
@@ -266,6 +270,21 @@ pub fn lint_v2_temp_args(source: &str, filename: &str) -> Result<Vec<LintDiagnos
             pack_dir: None,
         }],
         LintMode::TempArgs,
+    )
+}
+
+/// `temp_binding`'s byte-checked proposals of one file (the lift's `temp[k] = v;` whose
+/// register later statements read, written as a `#[temp(k)] let` those reads name), and the
+/// other rules' diagnostics.
+pub fn lint_v2_temp_bindings(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::TempBindings,
     )
 }
 
@@ -629,6 +648,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             cursor_walks: mode == LintMode::CursorWalks,
             cursor_targets: mode == LintMode::CursorTargets,
             temp_args: mode == LintMode::TempArgs,
+            temp_bindings: mode == LintMode::TempBindings,
             object: None,
             object_template: None,
             object_template_params: None,
@@ -642,6 +662,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             tree: None,
             self_handles: BTreeSet::new(),
             sim_body: false,
+            temp_places: BTreeMap::new(),
             body_has_defer: false,
             void_tail: None,
             in_block: 0,
@@ -788,6 +809,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 | LintMode::CursorWalks
                 | LintMode::CursorTargets
                 | LintMode::TempArgs
+                | LintMode::TempBindings
                 | LintMode::LateGated => {
                     // The lift writes the value form of a draw, then range loops, last (after
                     // the passes that read `random(&mut ..)` and the hand-written loops), so
@@ -809,7 +831,10 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                         LintMode::CursorWalks => &[CURSOR_WALK],
                         LintMode::CursorTargets => &[CURSOR_TARGET],
                         LintMode::TempArgs => &[TEMP_ARGS],
-                        LintMode::LateGated => &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET],
+                        LintMode::TempBindings => &[TEMP_BINDING],
+                        LintMode::LateGated => {
+                            &[COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, UNUSED_UNSAFE]
+                        }
                         // The spelling passes write these rules alone: a proposal of another
                         // rule would only spend builds they need.
                         _ => LIFT_SPELLING_RULES,

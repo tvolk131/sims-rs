@@ -1111,8 +1111,13 @@ impl Stage2Lift {
         strict.trees
     );
     assert!(
-        strict.source.contains("temp[0] = self.attr_0;")
-            && strict.source.contains("temp[1] = self.attr_0;"),
+        // Named (v3.1 Wave 4B), a store is still a store.
+        strict
+            .source
+            .contains("#[temp(0)]\n        let value = self.attr_0;")
+            && strict
+                .source
+                .contains("#[temp(1)]\n        let value_1 = self.attr_0;"),
         "strict mode must preserve dead temp assignments:\n{}",
         strict.source
     );

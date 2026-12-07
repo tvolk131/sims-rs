@@ -500,6 +500,11 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Each temp the statements after its store read by register, as a `#[temp(k)] let`.
+    let text = model.temp_bindings(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // The argument words no parameter names, read by number, then each run of statements
     // naming a raw register, inside `unsafe { }`. A file whose words do not all end up
     // inside `unsafe { }` (which alone accepts a word by number) keeps its bindings.

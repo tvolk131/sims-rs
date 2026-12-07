@@ -9,10 +9,15 @@
 //! `temp[0] = v0; .. temp[n-1] = vn-1;` and then the statement with the pass-through `temps`
 //! in its place, so the form builds exactly the nodes that spelling builds.
 //!
-//! The words are written in order, each before the next value is evaluated, so no value reads
-//! a temp (it would read the word an earlier value wrote, not the caller's), and no value
+//! A word that is its own register (a `#[temp(i)]` binding at place `i`, or `temp[i]` itself)
+//! is passed as it stands, with no store (v3.1 Wave 4B): the words staged on branches before
+//! the call are named by their bindings.
+//!
+//! The other words are written in order, each before the next value is evaluated, so no value
+//! reads a temp (it would read the word an earlier value wrote, not the caller's), and no value
 //! after the first calls anything but `random(..)` (a tree, helper or builtin may read the
-//! words already staged). A call takes one to eight words, and `temps(..)` anywhere else is
+//! words already staged) or reads a dynamic-sprite flag by a computed index (staged in
+//! `temp[0]`). A call takes one to eight words, and `temps(..)` anywhere else is
 //! refused, as is a helper, tree or import named `temps` (which the form would hide).
 //!
 //! In the same way, the statement holding `Headline::..add_index(n)` is `temp[0] = n;` and
@@ -40,10 +45,6 @@ pub(crate) const ADD_INDEX_STAGED: &str = "add_index(..)";
 
 /// The most words a call takes in the temps.
 pub const MAX_STAGED: usize = 8;
-
-/// The builtin a value after the first may call: a draw writes its destination and reads no
-/// temp.
-const DRAW: &str = "random";
 
 /// The expression of `s` a call staging its arguments may sit at: an expression statement's,
 /// a `let`'s (not a tuple's), an assignment's value, an `if`'s whole condition or a `return`'s
@@ -116,8 +117,36 @@ pub fn staged_call(s: &V2Stmt) -> Option<&V2Expr> {
     matches!(e, V2Expr::Call { .. } | V2Expr::MethodCall { .. }).then_some(e)
 }
 
+/// The words the statement `s` stages before it runs, by place: each `temps(..)` value and
+/// an `.add_index(n)` (word 0). A value that is its word as it stands stores nothing, but is
+/// listed all the same.
+#[must_use]
+pub fn staged_words(s: &V2Stmt) -> Vec<(usize, &V2Expr)> {
+    let mut words = Vec::new();
+    if let Some(V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. }) = staged_call(s)
+        && let Some(V2Expr::Call { args: values, .. }) =
+            args.last().map(|a| &a.value).filter(|v| is_staged_temps(v))
+    {
+        words.extend(values.iter().map(|v| &v.value).enumerate());
+    }
+    let mut cur = site(s).map(under);
+    while let Some(V2Expr::MethodCall {
+        receiver,
+        method,
+        args,
+        ..
+    }) = cur
+    {
+        if method == ADD_INDEX && args.len() == 1 {
+            words.push((0, &args[0].value));
+        }
+        cur = Some(receiver);
+    }
+    words
+}
+
 /// [`staged_call`], mutably: the call's arguments.
-fn staged_args_mut(s: &mut V2Stmt) -> Option<&mut Vec<CallArg>> {
+pub fn staged_args_mut(s: &mut V2Stmt) -> Option<&mut Vec<CallArg>> {
     match under_mut(site_mut(s)?) {
         V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. } => Some(args),
         _ => None,
@@ -140,17 +169,18 @@ pub fn reads_temp(e: &V2Expr) -> bool {
     found
 }
 
-/// The first call in `e` other than a draw (`random(..)`), which may read the temps.
+/// The first call in `e` other than a draw (`random(..)`, the builtin: a draw writes its
+/// destination and reads no temp), which may read the temps, or the first dynamic-sprite read
+/// whose index the lowering stages in `temp[0]`.
 #[must_use]
 pub fn call_other_than_draw(e: &V2Expr) -> Option<Span> {
     let mut at = None;
     walk_expr(e, &mut |x| {
         let call = match x {
-            V2Expr::Call { callee, .. } => {
-                !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == DRAW)
-            }
+            V2Expr::Call { callee, .. } => !crate::v2::temp_bindings::is_draw(callee),
             V2Expr::MethodCall { .. } | V2Expr::Closure { .. } => true,
-            _ => false,
+            // The binding names are registers by now (`expand_temp_bindings` runs first).
+            _ => crate::v2::temp_bindings::stages_sprite_index(x, ""),
         };
         if call && at.is_none() {
             at = Some(x.span());
@@ -247,6 +277,11 @@ pub(crate) fn expand_staged_temps(list: &mut Vec<V2Stmt>) -> Result<()> {
                 ));
             }
             for (i, v) in std::mem::take(values).into_iter().enumerate() {
+                if own_word(&v.value, i) {
+                    // The word already holds its value (a `#[temp(i)]` binding at its own
+                    // place): nothing to store.
+                    continue;
+                }
                 if reads_temp(&v.value) {
                     return Err(Error::at(
                         v.span,
@@ -297,6 +332,17 @@ pub(crate) fn expand_staged_temps(list: &mut Vec<V2Stmt>) -> Result<()> {
     }
     *list = out;
     Ok(())
+}
+
+/// Whether `e` is `temp[i]` itself (a word passed as it stands, as a `#[temp(i)]` binding at
+/// place `i` desugars to).
+fn own_word(e: &V2Expr, i: usize) -> bool {
+    matches!(
+        e,
+        V2Expr::Index { base, index, .. }
+            if matches!(base.as_ref(), V2Expr::Ident(_, n) if n == "temp")
+                && matches!(index.as_ref(), V2Expr::Int(_, n) if usize::try_from(*n) == Ok(i))
+    )
 }
 
 /// `temp[i] = value;`.

@@ -440,6 +440,9 @@ impl FileLinter<'_> {
             if self.temp_args {
                 self.temp_args(members);
             }
+            if self.temp_bindings {
+                self.temp_bindings(members);
+            }
         }
         // An object whose trees are all private predates `pub fn`: any of them may be an
         // entry point (a test's, or another object's by name), so none is dead.

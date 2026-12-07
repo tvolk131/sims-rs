@@ -335,6 +335,31 @@ impl Model {
         )
     }
 
+    /// Names each temp whose register the statements after its store read (`temp[0] =
+    /// random(4); if temp[0] == 0 { .. }`), or whose branches store it before a read or a
+    /// pass-through call (`f(temps)` becomes `f(temps(word_0, ..))`), with a `#[temp(k)] let`
+    /// (`temp_binding`), kept where the object still builds `recompiled`'s bytes (both modes;
+    /// after `temp_args`, whose stores it leaves to the call). Up to three passes, since
+    /// proposals over overlapping statements are kept one at a time.
+    pub(super) fn temp_bindings(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("temp[") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_temp_bindings(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::TEMP_BINDING)
+                    .collect()
+            },
+            3,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// Wraps raw register accesses in `unsafe { }` blocks or expressions where the object
     /// still builds `recompiled`'s bytes (both modes). Earlier passes see the unwrapped source.
     pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
@@ -484,7 +509,7 @@ impl Model {
     /// that a build here proved within its budget.
     pub(super) fn final_gated_fixes(&self, text: String, recompiled: &RecompiledFile) -> String {
         use sims_antics_lint::{
-            Applicability, COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, SEPARATE_LET_INIT,
+            Applicability, COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, SEPARATE_LET_INIT, UNUSED_UNSAFE,
         };
         let mut text = self.apply_verified_lint_fixes(
             text,
@@ -494,8 +519,15 @@ impl Model {
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|d| {
-                        [COLLAPSIBLE_GUARD_CHAIN, PREFER_IF_LET, SEPARATE_LET_INIT]
-                            .contains(&d.rule)
+                        // `unused_unsafe`: a name `prefer_if_let` writes for a register an
+                        // `unsafe { }` read leaves that block naming no register.
+                        [
+                            COLLAPSIBLE_GUARD_CHAIN,
+                            PREFER_IF_LET,
+                            SEPARATE_LET_INIT,
+                            UNUSED_UNSAFE,
+                        ]
+                        .contains(&d.rule)
                     })
                     .map(|mut d| {
                         // The build below decides what the lint could not.

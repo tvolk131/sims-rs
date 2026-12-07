@@ -75,13 +75,16 @@ impl Parser {
                     "'#[slot]' and '#[temp]' cannot be combined",
                 ));
             }
+            if self.is_ident("let") {
+                return self.parse_temp_let(span, temp_span, t);
+            }
             // `#[temp(N)] 'label: for ..` names the loop too.
             let labelled = matches!(self.peek().kind, TokenKind::Label(_));
             let for_at = if labelled { 2 } else { 0 };
             if !matches!(&self.peek_at(for_at).kind, TokenKind::Ident(kw) if kw == "for") {
                 return Err(Error::at(
                     self.span(),
-                    "'#[temp(N)]' must be followed by a range loop ('for i in a..b { .. }')",
+                    "'#[temp(N)]' must be followed by a 'let' ('let x = ..;', 'let x: i16;') or a range loop ('for i in a..b { .. }')",
                 ));
             }
             let for_span = self.span();
@@ -127,6 +130,7 @@ impl Parser {
                 init,
                 slot: _,
                 tuple: None,
+                temp: _,
             } => Ok(V2Stmt::Let {
                 span,
                 tuple: None,
@@ -134,6 +138,7 @@ impl Parser {
                 ty,
                 init,
                 slot: Some(n),
+                temp: None,
             }),
             V2Stmt::LetUninit {
                 span: _, name, ty, ..
@@ -143,10 +148,50 @@ impl Parser {
                 ty,
                 slot: Some(n),
                 param: None,
+                temp: None,
             }),
             _ => Err(Error::at(
                 let_span,
                 "'#[slot(N)]' applies to 'let x = ..;' and 'let x: T;', not 'let Some(..)'",
+            )),
+        }
+    }
+
+    /// `#[temp(N)] let [mut] name [: i16] = init;` or `#[temp(N)] let [mut] name: i16;`: the name
+    /// is `temp[N]` itself for the rest of its block (`temp_bindings`).
+    fn parse_temp_let(&mut self, span: Span, temp_span: Span, t: u8) -> Result<V2Stmt> {
+        let let_span = self.span();
+        match self.parse_let_stmt(let_span)? {
+            V2Stmt::Let { name, .. } if name == "_" => Err(Error::at(
+                temp_span,
+                "'let _' binds no variable, so '#[temp(N)]' has nothing to name",
+            )),
+            V2Stmt::Let {
+                name,
+                ty,
+                init,
+                tuple: None,
+                ..
+            } => Ok(V2Stmt::Let {
+                span,
+                tuple: None,
+                name,
+                ty,
+                init,
+                slot: None,
+                temp: Some(t),
+            }),
+            V2Stmt::LetUninit { name, ty, .. } => Ok(V2Stmt::LetUninit {
+                span,
+                name,
+                ty,
+                slot: None,
+                param: None,
+                temp: Some(t),
+            }),
+            _ => Err(Error::at(
+                let_span,
+                "'#[temp(N)]' applies to 'let x = ..;' and 'let x: i16;', not 'let Some(..)' or a tuple",
             )),
         }
     }
@@ -230,6 +275,7 @@ impl Parser {
             ty,
             slot: None,
             param: Some(n),
+            temp: None,
         })
     }
 
