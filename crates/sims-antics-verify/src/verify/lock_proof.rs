@@ -40,7 +40,7 @@ pub(super) fn prove_interaction_lock_safety(
     mode: LockProofMode,
 ) -> (std::result::Result<usize, LockProofFailure>, LockProofRun) {
     if mode == LockProofMode::Exact {
-        let (result, states) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let (result, states, _) = explore_lock_states(model, root_tree, tracked_locks, None);
         let run = LockProofRun {
             sliced_states: states,
             full_states: Some(states),
@@ -49,7 +49,7 @@ pub(super) fn prove_interaction_lock_safety(
         return (result, run);
     }
     let relevance = compute_lock_relevance(model, root_tree, tracked_locks);
-    let (sliced, sliced_states) =
+    let (sliced, sliced_states, _) =
         explore_lock_states(model, root_tree, tracked_locks, Some(&relevance));
     let proved_by_slice = sliced.is_ok();
     let mut run = LockProofRun {
@@ -57,26 +57,30 @@ pub(super) fn prove_interaction_lock_safety(
         full_states: None,
         proved_by_slice,
     };
-    // Unit tests cross-check every sliced proof against the exact exploration: a slice is
-    // sound only if the exact exploration finds neither a leak nor a reachable instruction it
-    // cannot model (every `Inconclusive` but the state limit) that the slice proved absent.
+    // Unit tests cross-check every sliced proof against the exact exploration: the exact
+    // exploration must find neither a leak nor a reachable instruction it cannot model (every
+    // `Inconclusive` but the state limit) that the slice proved absent. A leak the exact
+    // exploration finds only after its loop widening dropped a constant is exempt: the widening
+    // counts visits per node, so the exact exploration, with more states per node, can widen a
+    // counter the sliced one keeps, and report a path the VM never takes.
     #[cfg(test)]
     if proved_by_slice && mode == LockProofMode::Sliced {
-        let (exact, _) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let (exact, _, widened) = explore_lock_states(model, root_tree, tracked_locks, None);
         let only_state_limit = matches!(
             &exact,
             Err(LockProofFailure::Inconclusive { reason, .. })
                 if reason.starts_with("exceeded symbolic state limit")
         );
+        let widened_leak = widened && matches!(exact, Err(LockProofFailure::Leak { .. }));
         assert!(
-            exact.is_ok() || only_state_limit,
+            exact.is_ok() || only_state_limit || widened_leak,
             "slice proved tree #{root_tree} the exact exploration refutes: {exact:?}"
         );
     }
     if mode == LockProofMode::SlicedOnly || (proved_by_slice && mode == LockProofMode::Sliced) {
         return (sliced, run);
     }
-    let (full, full_states) = explore_lock_states(model, root_tree, tracked_locks, None);
+    let (full, full_states, _) = explore_lock_states(model, root_tree, tracked_locks, None);
     run.full_states = Some(full_states);
     (if proved_by_slice { sliced } else { full }, run)
 }
@@ -142,6 +146,8 @@ struct Frontier<'r> {
     queue: VecDeque<(LockState, Option<usize>)>,
     trail: Vec<(Option<usize>, Step)>,
     relevance: Option<&'r LockRelevance>,
+    /// Whether the loop widening turned some local's constant into `Unknown`.
+    widened: bool,
 }
 
 impl Frontier<'_> {
@@ -177,20 +183,25 @@ impl Frontier<'_> {
 
 /// Explores the interaction's symbolic states, projecting every stored state onto `relevance`
 /// when given. Returns the verdict and the number of states visited.
+/// One exploration's verdict, the number of states it stored, and whether its loop widening
+/// lost a local's constant.
+type Exploration = (std::result::Result<usize, LockProofFailure>, usize, bool);
+
 fn explore_lock_states(
     model: &ObjectModel,
     root_tree: u16,
     tracked_locks: &BTreeSet<LockKey>,
     relevance: Option<&LockRelevance>,
-) -> (std::result::Result<usize, LockProofFailure>, usize) {
+) -> Exploration {
     let mut frontier = Frontier {
         visited: BTreeSet::new(),
         queue: VecDeque::new(),
         trail: Vec::new(),
         relevance,
+        widened: false,
     };
     let result = explore_into(model, root_tree, tracked_locks, &mut frontier);
-    (result, frontier.visited.len())
+    (result, frontier.visited.len(), frontier.widened)
 }
 
 fn explore_into(
@@ -282,6 +293,7 @@ fn explore_into(
                     for loc in &mut top.locals {
                         if matches!(*loc, SymWord::Const(v) if !(1..=16).contains(&v)) {
                             *loc = SymWord::Unknown;
+                            frontier.widened = true;
                         }
                     }
                 }

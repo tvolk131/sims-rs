@@ -296,3 +296,61 @@ fn took_lock_flag_missed_on_one_path_is_caught() {
         );
     }
 }
+
+/// Takes the lock, counts `local[0]` from 100 to 110 while a noise branch bumps
+/// `stack.attr[2]`, and releases only when `local[0] == 110`, which always holds after the loop.
+/// The noise gives the exact exploration more states per loop node, so its visit-count widening
+/// turns the counter into `Unknown` and reports a leak the VM never reaches; the slice drops the
+/// noise, keeps the counter exact, and proves the lock.
+fn widening_object() -> sims_antics::compile::CompiledObject {
+    let script = r#"
+        tree 4096 "Init" { my.attr[0] := 0; return true; }
+        tree 4097 "Main" { return true; }
+        tree 4098 "CanUse" {
+            if stack.attr[0] != 0 { return false; }
+            return true;
+        }
+        interaction 4099 "Use" (locals: 1) {
+            op 0x0002 (0, 0, 1, 0, 0, 5, 1, 7) -> true: 1, false: 1;
+            op 0x0002 (0, 0, 100, 0, 0, 5, 25, 7) -> true: 2, false: 2;
+            op 0x0002 (0, 0, 110, 0, 0, 1, 25, 7) -> true: 3, false: 6;
+            op 0x0002 (33, 0, 0, 0, 0, 2, 18, 7) -> true: 4, false: 5;
+            op 0x0002 (2, 0, 1, 0, 0, 3, 1, 7) -> true: 5, false: 5;
+            op 0x0002 (0, 0, 1, 0, 0, 3, 25, 7) -> true: 2, false: 2;
+            op 0x0002 (0, 0, 110, 0, 0, 2, 25, 7) -> true: 7, false: true;
+            op 0x0002 (0, 0, 0, 0, 0, 5, 1, 7) -> true: true, false: true;
+        }
+    "#;
+    compile_object_from_sources(TOOK_LOCK_MANIFEST, &[("behavior.antics", script)])
+        .expect("compile")
+}
+
+/// The exact exploration's loop widening can report a leak the VM never reaches; the slice
+/// proves the lock, and the test cross-check (which runs in `Sliced` mode) accepts the proof.
+#[test]
+fn slice_keeps_a_counter_the_exact_widening_loses() {
+    let obj = widening_object();
+    let slice = lock_slice_of(&obj);
+    assert!(
+        slice.keeps_local(4099, 0) && !slice.keeps_attr(2),
+        "{slice:?}"
+    );
+
+    let exact = verify_iff_safety_with(&obj.name, obj.guid, &obj.iff_bytes, LockProofMode::Exact)
+        .expect("verify");
+    assert!(
+        exact
+            .violations
+            .iter()
+            .any(|v| v.category == SafetyCategory::LockLeak && v.message.contains("stack.attr[0]")),
+        "{:?}",
+        exact.violations
+    );
+    let sliced = verify_iff_safety_with(&obj.name, obj.guid, &obj.iff_bytes, LockProofMode::Sliced)
+        .expect("verify");
+    assert!(sliced.is_ok(), "{:?}", sliced.violations);
+    let [proof] = sliced.lock_proofs.as_slice() else {
+        panic!("{:?}", sliced.lock_proofs)
+    };
+    assert!(proof.proved_by_slice, "{proof:?}");
+}

@@ -10,7 +10,7 @@
     (`verify_object_safety_measuring_locks`, `SafetyReport::lock_proofs`, `LockProofStats`).
   - **Test move** (§5): `live_equiv` from `sims-antics-lift/tests/integration/` to
     `sims-antics-verify/tests/integration/`.
-- **Tests:** `verify/tests/wave5a.rs` (new, 4 tests). Every existing lock unit test now runs
+- **Tests:** `verify/tests/wave5a.rs` (new, 5 tests). Every existing lock unit test now runs
   through the slice, and each sliced proof is cross-checked against the exact exploration
   (§3.2).
 - **Track:** Track 8 `.antics` language, lints and lifter.
@@ -20,8 +20,9 @@
     §5 resolves that.
 - **Not touched:**
   - `sims-antics/src/`, `open-pack/`, `sims-game` and `docs/roadmap.md`.
-  - The `sims-antics` command: its `verify` output is unchanged. Each verdict is the one the
-    exact prover would report, or a proof it gave up on (§3.1).
+  - The `sims-antics` command. Its `verify` output on `open-pack/` is unchanged. In general,
+    each verdict is either the exact prover's verdict or a proof the exact prover missed
+    (§3.1).
   - The scoped-mutex heuristic that picks the tracked locks.
 
 ## 1. Problem
@@ -108,24 +109,45 @@ dependences.
 
 ### 3.1 Why a sliced proof is a proof
 
-The state space is the same, and γ maps a symbolic state to the concrete states it stands
-for. Projection widens slots to `Unknown`, the top element of each slot's lattice, so
-γ(π(s)) ⊇ γ(s). The prover's transfer functions already accept `Unknown` in every slot,
-because params, locals and temps start out `Unknown` and attributes start out absent. Each
-successor of π(s) therefore covers every concrete successor of s. By induction over the walk,
-every concrete path the exact walk covers is covered by a projected one.
+The reference is the VM's concrete semantics, not the exact walk. γ maps a symbolic state to
+the concrete VM states it stands for.
 
-The lock exit check reads only the held set and the tracked lock attributes. Neither is ever
-projected, and neither are `stack_obj`, `synchronous` or the frame stack's shape. So:
+The exact walk is already an over-approximation of the VM:
+- slots start `Unknown`;
+- its loop widening turns a local's constant into `Unknown` once a node has been popped more
+  than 12 times.
 
-- if the sliced walk proves that every exit releases every lock, the exact walk would prove
-  it too;
-- if the sliced walk reaches an instruction it cannot model (an unresolved tree name, a
-  dynamic tree, the call depth limit), the exact walk would reach it too.
+Projection is one more widening of the same kind. It sets slots to `Unknown`, the top of each
+slot's lattice, so γ(π(s)) ⊇ γ(s).
+
+Every transfer function accepts `Unknown` in every slot, because params, locals and temps
+start out `Unknown` and attributes start out absent. On `Unknown`, each one either takes
+every edge that a concrete value could take, or reports `Inconclusive`. So each successor of a
+projected state covers every concrete successor of the states it stands for. By induction
+over the walk, every concrete VM path is covered by some state the sliced walk stores.
+
+The lock exit check reads only the held set and the tracked lock attributes. The slice never
+projects either of them, nor `stack_obj`, `synchronous` or the frame stack's shape. So:
+
+- if the sliced walk proves that every exit releases every lock, no VM run leaks it;
+- if a VM run can reach an instruction the walk cannot model (an unresolved tree name, a
+  dynamic tree, the call depth limit), the sliced walk reaches it and reports
+  `Inconclusive`.
 
 This argument does not use the relevance analysis at all. Relevance decides only how many
 states collapse, which is precision. A wrong relevance set can only produce a spurious
 `Leak` or `Inconclusive`, never a missed leak.
+
+A sliced proof does not imply that the exact walk would prove the interaction too. The loop
+widening counts pops per node, and the exact walk has more states per node, so it can widen
+a counter that the sliced walk still holds as a constant.
+`slice_keeps_a_counter_the_exact_widening_loses` is such a case:
+- a counter runs from 100 to 110 beside a noise branch, and the lock is released only when
+  the counter reads 110;
+- the exact walk widens the counter and reports a leak on a path the VM never takes;
+- the slice drops the noise and proves the lock.
+
+A verdict can therefore move from a false `Leak` to a proof, never the other way.
 
 `prove_interaction_lock_safety` runs the sliced walk first and returns its proof. If the
 slice fails, it reruns the exact walk and reports that verdict, so no existing proof can
@@ -135,14 +157,19 @@ is the same trace as before this wave.
 ### 3.2 Test cross-check
 
 Under `#[cfg(test)]`, the prover reruns the exact walk after every sliced proof. It asserts
-that the exact walk either proves the interaction too, or stops only at the state limit.
+that the exact walk ends in one of three ways:
+
+- it proves the interaction too;
+- it stops only at the state limit;
+- it reports a leak after its loop widening dropped a constant (§3.1).
 
 This puts every lock unit test (the negative ones included) through the slice. A sliced
-proof of an interaction the exact walk refutes would fail the test suite.
+proof of an interaction where the exact walk finds a leak without widening, or finds an
+instruction it cannot model, would fail the test suite.
 
 ### 3.3 New tests
 
-`verify/tests/wave5a.rs` adds four tests:
+`verify/tests/wave5a.rs` adds five tests:
 
 - **`rich_interaction_proves_in_few_states_under_the_slice`.** A "busy stereo" in `.antics`
   v2 has a 14-step `cancel_on_abort` dance loop that toggles six fields and takes `% 3`
@@ -160,6 +187,9 @@ proof of an interaction the exact walk refutes would fail the test suite.
 - **`took_lock_flag_missed_on_one_path_is_caught`.** The same tree, except one path takes
   the lock without setting `took_lock`. The `SlicedOnly`, `Sliced` and `Exact` modes each
   report a `LockLeak` on `stack.attr[0]` whose path runs through that branch.
+- **`slice_keeps_a_counter_the_exact_widening_loses`.** This is the case from §3.1. The exact
+  walk reports the leak. The slice keeps the counter, drops the noise attribute, and proves
+  the lock in `Sliced` mode, which the cross-check accepts.
 - **`open_pack_lock_proofs_shrink_under_the_slice`.** This compiles `open-pack/` and
   measures every lock proof in both modes (§4). It asserts each proof succeeds by the slice
   alone, with no more states than the exact walk.
