@@ -24,16 +24,21 @@ the lot map, so a drag from a bar button lit the lots under it.
 
 Now `NeighborhoodShell::hover` treats a held bar press
 (`NeighborhoodChrome::pressed`) like the pointer over the bar: no lot
-hovers until the release. A press that either bar takes also drops a lot
-that was hovered before it. That happens when the host sends a press with
-no move first. The release changes nothing else, and the next move hovers
+hovers until the release. Any press that either bar takes also drops a
+lot that was hovered before it: a held button, a press on the bar over
+no button, and Magic Town's Bulldoze and Move In, which act on the
+press. That happens when the host sends a press with no move first. The release changes nothing else, and the next move hovers
 lots again.
 
-A modal that opens while a bar holds a press (the Credits, a shell
-dialog, the Save Manager) takes that press's release. `release` and
-`release_outside` now let both bars' presses go whenever a modal is open.
-Without that, a capture left over from before the modal would keep every
-lot from hovering once it closed.
+A modal that opens while a bar holds a press takes the press when it
+opens. This covers the Credits, a shell dialog, the Save Manager, the
+Photo Album and the import picker, which all call `release_bar_pointer`
+as the co-op lobby already did. So a modal closed before the mouse-up
+leaves no press for the release to fire. `release` and
+`release_outside` also let both bars' presses go whenever a modal is
+open. A map switch drops the regular bar's press as well as the travel
+bar's. Without these, a capture left over from before the modal or the
+switch would keep every lot from hovering.
 
 ## 2. The help triggers and the inventory items click
 
@@ -61,7 +66,9 @@ In the port, `button_sound` now clicks for every item whose command is
 `Command::Help` or `Command::SelectInventoryItem`. The click plays where
 the other buttons' does, before the command. A stale trigger that
 `Hud::press` drops (a hidden control, or a collapsed or changed strip)
-plays nothing, as there is no button there. A press that closes the open
+plays nothing, as there is no button there. An inventory item laid out
+before the strip collapsed, the mode changed or another panel opened is
+dropped the same way: it neither clicks nor selects. A press that closes the open
 balloon clicks and then whooshes (`0x50fb7f`), as in 1.91.
 
 ## 3. The Options volume sliders are silent
@@ -90,13 +97,18 @@ a slider, and a test pins that.
   - `a_held_bar_press_hovers_no_lot_until_released`
   - `a_held_travel_bar_press_drops_the_hovered_lot`
   - `a_modal_over_a_held_bar_press_takes_its_release`
+  - `a_modal_or_a_map_switch_takes_the_bars_press`
+  - `a_bar_press_drops_the_lots_card_fade_and_rollover`
   - Both need `SIMS_INSTALL`, and both fail without the change.
 - `hud/tests.rs`:
   `help_triggers_and_inventory_items_click_and_the_sliders_are_silent`
   covers each help kind, an inventory item, and a slider.
-- `game/tests/ui_sounds.rs`: `help_balloon_triggers_click_once`
-  replaces `help_balloon_triggers_are_silent`, which pinned the old,
-  silent press.
+- `game/tests/ui_sounds.rs`:
+  - `help_balloon_triggers_click_once` replaces
+    `help_balloon_triggers_are_silent`, which pinned the old, silent
+    press. It checks the click and whoosh at the press, a silent
+    release, and a silent stale trigger.
+  - `an_inventory_item_clicks_and_a_stale_one_is_silent`.
 - The install-backed help-balloon tests in
   `tests/integration/goth/control_panel.rs` still expect a press to
   whoosh only. They need the click before it, and a click alone where a
