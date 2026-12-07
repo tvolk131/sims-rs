@@ -288,7 +288,9 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
     assert!(interp.build_undo_entry(&mut world, &mut demo_hist).unwrap());
     assert!(is_pool_tile(&world, 6, 6));
 
-    // Undo pool dig, then place a floor / lock / object -> Redo pool dig MUST refuse!
+    // Undo pool dig, then place a floor -> Redo pool dig MUST refuse! A lock
+    // does not: 1.91's Redo (`0x48f36c`) restores the array with no lock
+    // test, and the port's lifts the lock too (`build::tests`).
     assert!(interp.build_undo_entry(&mut world, &mut dig_hist).unwrap());
     let foff = cell(6, 6) * 2;
     world.arrays.get_mut(&FLOORS[0]).unwrap().data[foff..foff + 2]
@@ -303,12 +305,11 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
     world.arrays.get_mut(&FLOORS[0]).unwrap().data[foff..foff + 2].copy_from_slice(&[0, 0]);
     world.arrays.get_mut(&8).unwrap().data[cell(6, 6)] |= FLAG_LOCKED;
     assert!(
-        !interp.build_redo_entry(&mut world, &mut dig_hist).unwrap(),
-        "redoing pool dig over a locked tile must be refused"
+        interp.build_redo_entry(&mut world, &mut dig_hist).unwrap(),
+        "redoing pool dig over a tile locked since is not refused"
     );
-    world.arrays.get_mut(&8).unwrap().data[cell(6, 6)] &= !FLAG_LOCKED;
-    assert!(interp.build_redo_entry(&mut world, &mut dig_hist).unwrap());
     assert!(is_pool_tile(&world, 6, 6));
+    world.arrays.get_mut(&8).unwrap().data[cell(6, 6)] &= !FLAG_LOCKED;
 
     // 2. Terrain Undo/Redo refused if an incident tile gains an object.
     let raise = plan_terrain_edit(&world, [12, 12], [12, 12], TerrainMode::Raise, &prices);
@@ -332,7 +333,8 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
     );
     assert_eq!(terrain_vertex_height(&world, 12, 12), Some(3));
 
-    // 3. Pond Paint Undo refused if a tile becomes locked or occupied.
+    // 3. Pond Paint Undo is not refused by a tile locked since: 1.91's
+    //    Water Undo (`0x497a4b`) restores the array with no lock test.
     let pond = plan_water_edit(&world, [15, 15], [15, 15], WaterMode::Paint, &prices);
     let mut pond_hist = interp
         .build_commit_water(&mut world, &pond)
@@ -340,12 +342,9 @@ fn undo_and_redo_enforce_live_terrain_pond_and_pool_guards() {
         .unwrap();
     world.arrays.get_mut(&8).unwrap().data[cell(15, 15)] |= FLAG_LOCKED;
     assert!(
-        !interp.build_undo_entry(&mut world, &mut pond_hist).unwrap(),
-        "undoing pond paint on a locked tile must be refused"
+        interp.build_undo_entry(&mut world, &mut pond_hist).unwrap(),
+        "undoing pond paint on a tile locked since is not refused"
     );
-    assert!(is_water_tile(&world, 15, 15));
-    world.arrays.get_mut(&8).unwrap().data[cell(15, 15)] &= !FLAG_LOCKED;
-    assert!(interp.build_undo_entry(&mut world, &mut pond_hist).unwrap());
     assert!(!is_water_tile(&world, 15, 15));
 }
 

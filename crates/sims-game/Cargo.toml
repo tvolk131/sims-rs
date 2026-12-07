@@ -37,6 +37,8 @@ cpal = "0.18.2"
 [dev-dependencies]
 sha2.workspace = true
 flate2.workspace = true
+# Writes a store as an older build laid it out, to test its refusal.
+redb.workspace = true
 
 # The screenshot ratchet prints its skip and its table even when it
 # passes, so it runs without the test harness.

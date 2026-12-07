@@ -85,6 +85,8 @@ pub(super) fn tile_supports_pool_dig(
 /// (`0x48f304`). The port keeps the dig's ground checks
 /// ([`pool_ground_open`]) and refuses a person standing on the tile (it
 /// would put a Sim in the water) or a pool fixture placed there since.
+/// History passes `checks` with the lock lifted
+/// ([`Interpreter::history_land_checks`]).
 pub(super) fn pool_restore_open(world: &World, x: usize, y: usize, checks: LandChecks<'_>) -> bool {
     pool_ground_open(world, x, y, checks)
         && !pool_removal_refuses(world, x, y, false, checks)
