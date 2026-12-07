@@ -14,6 +14,19 @@
 //! (threshold 0, not autonomous), and once the Sim's idle loop takes it
 //! off the queue it is dropped. Its only work is being there.
 //!
+//! One walk is not cut short: a Sim in critical Hunger, Bladder or Energy
+//! walking to the object that helps holds off idle interrupts for the walk
+//! (`hold_need_for_walk` in the pack's helpers sets person data word 71),
+//! or its own need would stop every step and it could never get there.
+//! The VM's `wants_interrupt` honours word 71 for the queued stop entry
+//! too, so a cancel of such a walk lets the Sim finish walking; the
+//! interaction still sees the zeroed priority on arrival (`arrived`) and
+//! gives up without doing anything. The stop entry waits in the queue for
+//! the Sim's next interruptible moment (a starving Sim's next walk to food
+//! holds interrupts off again), where it is dropped without running; it
+//! can cut that moment's action short once, and the Sim then chooses
+//! again.
+//!
 //! **Socials.** Each entry is listed on the *target* Sim's table and run by
 //! the Sim that chooses it, with the target as stack object. The check
 //! refuses the Sim itself (`stack_obj == my.id`) and a target in critical
@@ -26,8 +39,13 @@
 //! (opcode 26). Every stretch is paid only after its wait, once the talk
 //! is checked again: it ends on a cancel, on the initiator's own critical
 //! need, when the target falls into critical need, or when the target
-//! cannot be reached; a target that walked off in the wait gives nothing
-//! that stretch and is followed at the start of the next.
+//! cannot be reached; a target that walked off in the wait (to
+//! [`TALK_RANGE`] tiles or more) gives nothing that stretch and is
+//! followed at the start of the next. The checks and every stretch also
+//! make sure both Sims have a neighborhood record (person data word 31),
+//! where the Relationship primitive keeps their bond, before reading or
+//! writing it: a Sim without one is offered no social and a talk with it
+//! ends before anything is paid.
 //!
 //! Every name, number and string here is original.
 
@@ -146,8 +164,14 @@ const LONELY: i16 = 50;
 const LIFETIME_STEP: i16 = 1;
 /// Game ticks of one stretch of talk.
 const STRETCH_TICKS: i16 = 15;
-/// A target farther than this many tiles is walked to again.
+/// A target this many tiles away or farther (Get Distance To counts whole
+/// tiles, rounding down) is out of talking range: it is walked to again,
+/// and a stretch it spends there gives nothing.
 const TALK_RANGE: i16 = 2;
+/// Person data word 31: a person's neighbor ID, which names its record in
+/// the neighborhood, where the Relationship primitive keeps two lot
+/// persons' relationships.
+const NEIGHBOR_ID: u16 = 31;
 
 /// The trees ([`SOCIALIZE_TREE`]'s arguments: Social and Fun per stretch,
 /// daily relationship per stretch, stretches).
@@ -187,8 +211,25 @@ fn trees() -> String {
         stretch += &bond(0, dir, "param[2]");
         stretch += &bond(1, dir, &LIFETIME_STEP.to_string());
     }
-    let refuse = critical("stack", "return false;", "    ");
+    // `then` unless `who`'s neighbor ID names a record in the
+    // neighborhood. The Relationship primitive faults (native error 0x15)
+    // on a missing record, so every tree that reads or writes one asks
+    // first. Set To Next's neighbor mode from the ID less one gives the
+    // first record at or after the ID: the ID itself when it has one.
+    let record = |who: &str, then: &str, indent: &str| {
+        format!(
+            "{indent}temp[1] := {who}.person[{NEIGHBOR_ID}];\n{indent}if temp[1] <= 0 {{\n{indent}    \
+             {then}\n{indent}}}\n{indent}temp[2] := temp[1];\n{indent}temp[2] -= 1;\n{indent}if \
+             !set_to_next(neighbor, dest: temp[2]) {{\n{indent}    {then}\n{indent}}}\n{indent}if \
+             temp[2] != temp[1] {{\n{indent}    {then}\n{indent}}}\n"
+        )
+    };
+    let records =
+        |then: &str, indent: &str| record("my", then, indent) + &record("stack", then, indent);
+    let refuse = critical("stack", "return false;", "    ") + &records("return false;", "    ");
+    let unrecorded = records("break;", "        ");
     let me_critical = critical("my", "break;", "        ");
+    let start_records = records("return false;", "    ");
     let target_critical = critical("stack", "break;", "        ");
     let mut source = format!(
         r#"
@@ -222,13 +263,13 @@ tree {HUG_CHECK_TREE} "Hug Check" {{
     return true;
 }}
 tree {SOCIALIZE_TREE} "Socialize" (args: 4, locals: 2) {{
-    if !go_to_relative(location: -1, facing: 255, options: 0) {{
+{start_records}    if !go_to_relative(location: -1, facing: 255, options: 0) {{
         return false;
     }}
     local[0] := 0;
     while local[0] < param[3] {{
         get_distance_to(temp[0]);
-        if temp[0] > {TALK_RANGE} {{
+        if temp[0] >= {TALK_RANGE} {{
             if !go_to_relative(location: -1, facing: 255, options: 0) {{
                 break;
             }}
@@ -238,8 +279,8 @@ tree {SOCIALIZE_TREE} "Socialize" (args: 4, locals: 2) {{
         if my.priority == 0 {{
             break;
         }}
-{me_critical}{target_critical}        get_distance_to(temp[0]);
-        if temp[0] > {TALK_RANGE} {{
+{me_critical}{target_critical}{unrecorded}        get_distance_to(temp[0]);
+        if temp[0] >= {TALK_RANGE} {{
             continue;
         }}
 {stretch}    }}

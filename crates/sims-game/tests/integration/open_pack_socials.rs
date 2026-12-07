@@ -275,6 +275,44 @@ fn a_joke_raises_fun_and_a_hug_grows_the_bond_most() {
     assert!(motive(&game, me, SOCIAL) > -30.0);
 }
 
+/// Where [`send_away`] tries to send a Sim, in whole tiles from a point.
+const SPOTS: [[i32; 2]; 8] = [
+    [5, 0],
+    [-5, 0],
+    [0, 5],
+    [0, -5],
+    [4, 4],
+    [-4, -4],
+    [4, -4],
+    [-4, 4],
+];
+
+/// Puts a Go Here marker at the first of [`SPOTS`] from index `from` on
+/// that has room, around fine position `around`, and queues `sim`'s Go
+/// Here to it; returns the marker, or `None` when no spot took one or the
+/// queue refused the order.
+fn send_away(game: &mut Game, sim: u16, around: [i32; 2], from: usize) -> Option<u16> {
+    SPOTS[from..].iter().find_map(|[dx, dy]| {
+        let spot = [around[0] + dx * 16, around[1] + dy * 16];
+        let marker = game
+            .lot_mut()
+            .place_floor_marker(sim, spot, 1)
+            .ok()
+            .and_then(|click| click.marker)?;
+        if game
+            .lot_mut()
+            .queue_interaction(sim, marker, 0)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            let _ = game.lot_mut().remove_floor_marker(marker);
+            return None;
+        }
+        Some(marker)
+    })
+}
+
 /// A social the player cancels on the way over stops the Sim where it is
 /// (the cancel queues the Sim's menu-33 entry, which cuts the walk short),
 /// and nothing of the talk happens.
@@ -288,37 +326,11 @@ fn a_social_cancelled_on_the_way_stops_the_walk() {
     };
     let apart = |g: &Game| tiles_apart(at(g, me), at(g, other));
     // The Sim walks a few tiles away from the other first (a Go Here).
-    let other_at = at(&game, other);
-    let spots = [
-        [5, 0],
-        [-5, 0],
-        [0, 5],
-        [0, -5],
-        [4, 4],
-        [-4, -4],
-        [4, -4],
-        [-4, 4],
-    ];
-    let away = spots.iter().any(|[dx, dy]| {
-        let spot = [other_at[0] + dx * 16, other_at[1] + dy * 16];
-        let Some(marker) = game
-            .lot_mut()
-            .place_floor_marker(me, spot, 1)
-            .ok()
-            .and_then(|click| click.marker)
-        else {
+    let away = (0..SPOTS.len()).any(|from| {
+        let around = at(&game, other);
+        let Some(marker) = send_away(&mut game, me, around, from) else {
             return false;
         };
-        if game
-            .lot_mut()
-            .queue_interaction(me, marker, 0)
-            .ok()
-            .flatten()
-            .is_none()
-        {
-            let _ = game.lot_mut().remove_floor_marker(marker);
-            return false;
-        }
         run_until(&mut game, 1_000, |g| {
             !g.lot().world().objects.contains_key(&marker)
         });
@@ -509,4 +521,119 @@ fn a_chat_ends_when_the_other_sim_falls_into_need() {
         motive(&game, other, SOCIAL) <= social + 0.5,
         "no more talk after the other Sim fell into need"
     );
+}
+
+/// A stretch of talk pays only while the two Sims stand within talking
+/// range: Get Distance To counts whole tiles, rounding down, so a Sim 2.5
+/// tiles off reads as 2, which is already out of range. The other Sim
+/// walks off mid-chat; the relationship never grows while they stand two
+/// tiles apart or more.
+#[test]
+fn a_chat_pays_only_within_talking_range() {
+    let mut game = open_pack_game();
+    let (me, other) = pair(&game);
+    let at = |g: &Game, id: u16| {
+        let p = g.lot().world().objects[&id].position;
+        [p[0], p[1]]
+    };
+    let apart = |g: &Game| tiles_apart(at(g, me), at(g, other));
+    set_motives(&mut game, &[me, other], &[(SOCIAL, -50.0)]);
+    let uid = game
+        .lot_mut()
+        .queue_interaction(me, other, CHAT)
+        .unwrap()
+        .unwrap();
+    run_until(&mut game, 200, |g| active(g, me).uid == uid);
+    run_until(&mut game, 600, |g| {
+        relationship(g.lot().world(), me, other, DAILY) > 0
+    });
+    assert!(
+        relationship(game.lot().world(), me, other, DAILY) > 0,
+        "the talk is under way"
+    );
+    let around = at(&game, other);
+    let marker = send_away(&mut game, other, around, 0).expect("the other Sim walks off");
+    let mut daily = relationship(game.lot().world(), me, other, DAILY);
+    let mut out_of_range = 0;
+    for tick in 0..1_500 {
+        assert_eq!(game.run(1), 1, "the lot stopped: {:?}", game.stopped());
+        let now = relationship(game.lot().world(), me, other, DAILY);
+        let distance = apart(&game);
+        if distance >= 2.0 {
+            out_of_range += 1;
+        }
+        assert!(
+            now <= daily || distance < 2.0,
+            "tick {tick}: the talk paid ({daily} → {now}) {distance} tiles apart"
+        );
+        daily = now;
+        if active(&game, me).uid != uid && !game.lot().world().objects.contains_key(&marker) {
+            break;
+        }
+    }
+    assert!(out_of_range > 0, "the other Sim never got out of range");
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+/// A Sim whose neighbor ID names no record in the neighborhood (where the
+/// Relationship primitive keeps the two Sims' bond) is offered no social,
+/// and a talk with one ends at the next stretch with nothing paid: the
+/// trees ask for the record first instead of faulting on it.
+#[test]
+fn a_sim_without_a_neighborhood_record_has_no_socials() {
+    let mut game = open_pack_game();
+    let (me, other) = pair(&game);
+    set_daily(&mut game, me, other, HUG_MIN_DAILY);
+    set_motives(&mut game, &[me, other], &[(SOCIAL, -50.0)]);
+    let uid = game
+        .lot_mut()
+        .queue_interaction(me, other, CHAT)
+        .unwrap()
+        .unwrap();
+    run_until(&mut game, 200, |g| active(g, me).uid == uid);
+    run_until(&mut game, 600, |g| {
+        relationship(g.lot().world(), me, other, DAILY) > HUG_MIN_DAILY
+    });
+    // The other Sim's record goes missing mid-talk.
+    let unused = (1..i16::MAX)
+        .find(|&id| game.lot().world().neighbors.get(id).is_none())
+        .expect("a free neighbor ID");
+    patch_world(&mut game, |world| {
+        world
+            .objects
+            .get_mut(&other)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[NEIGHBOR] = unused;
+    });
+    let social = motive(&game, other, SOCIAL);
+    let ended = run_until(&mut game, 100, |g| active(g, me).uid != uid);
+    assert_ne!(active(&game, me).uid, uid, "the talk ends");
+    assert!(ended <= 20, "within a stretch, not after {ended} ticks");
+    assert!(
+        motive(&game, other, SOCIAL) <= social + 0.5,
+        "nothing paid once the record is gone"
+    );
+    for (person, object) in [(me, other), (other, me), (other, other)] {
+        assert!(
+            menu(&mut game, person, object).is_empty(),
+            "{person} is offered a social on {object} without a record"
+        );
+    }
+    for id in [0, -1] {
+        patch_world(&mut game, |world| {
+            world
+                .objects
+                .get_mut(&other)
+                .unwrap()
+                .person
+                .as_mut()
+                .unwrap()
+                .data[NEIGHBOR] = id;
+        });
+        assert!(menu(&mut game, me, other).is_empty(), "neighbor ID {id}");
+    }
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
 }
