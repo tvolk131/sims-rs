@@ -196,12 +196,13 @@ y = 25
 level = 1
 direction = 0
 
+# On the living room's east wall, facing west into the room (a wall phone needs a wall behind it).
 [[placement]]
 object = "open-wall-phone"
 x = 29
 y = 25
 level = 1
-direction = 0
+direction = 6
 
 [[placement]]
 object = "open-front-door"

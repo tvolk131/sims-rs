@@ -51,6 +51,20 @@ impl Object for OpenWallPhone {
     const CATEGORY: Category = Category::Electronics;
     const DESCRIPTION: &str = "A clean-room wall telephone with interactive choice dialogs for neighbor calls, grocery delivery, and community info, plus the call that signs a Sim on for work.";
     const SPRITE: Sprite = Sprite::procedural("wall_phone", #36485C, #D4DAE0, #222A34);
+
+    fn init(&mut self) {
+        // Buy Mode: it hangs at the floor level, on a floor or on bare ground, with a wall (not a
+        // fence) behind it; it turns a quarter at a time (Buy Mode turns it to face away from the
+        // wall it is put against), and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.wall_placement = WallPlacement::NeedsWallBehind;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 95;
+    }
 }
 
 impl OpenWallPhone {

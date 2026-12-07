@@ -24,6 +24,18 @@ impl Object for OpenPlushSofa {
     const PRICE: u16 = 420;
     const DESCRIPTION: &str = "A clean-room upholstered living room sofa for relaxing, napping, and casual chatting.";
     const SPRITE: Sprite = Sprite::procedural("sofa", #5C8098, #84A4B8, #583E2A);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 420;
+    }
 }
 
 impl SeatBase for OpenPlushSofa {

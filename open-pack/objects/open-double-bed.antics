@@ -58,6 +58,21 @@ impl Object for OpenDoubleBed {
             shape: "double_bed_right",
         },
     ];
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold. Sims climb in from either long side, so neither
+        // tile has a wall to its left or right: no wall closes off a side, and none runs between
+        // the two tiles.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.wall_placement = WallPlacement::NoWallLeft | WallPlacement::NoWallRight;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 680;
+    }
 }
 
 impl BedBase for OpenDoubleBed {

@@ -33,6 +33,18 @@ impl Object for OpenOakCounter {
     const CATEGORY: Category = Category::Surfaces;
     const DESCRIPTION: &str = "A clean-room oak kitchen counter for chopping ingredients and plating meals, which gathers crumbs until it is wiped.";
     const SPRITE: Sprite = Sprite::procedural("counter", #A67A4E, #E8E4DA, #583E2A);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 260;
+    }
 }
 
 impl OpenOakCounter {
