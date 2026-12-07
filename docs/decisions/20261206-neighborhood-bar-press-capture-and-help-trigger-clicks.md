@@ -87,6 +87,12 @@ a slider, and a test pins that.
 - `hud/tests.rs`:
   `help_triggers_and_inventory_items_click_and_the_sliders_are_silent`
   covers each help kind, an inventory item, and a slider.
+- `game/tests/ui_sounds.rs`: `help_balloon_triggers_click_once`
+  replaces `help_balloon_triggers_are_silent`, which pinned the old,
+  silent press.
+- The install-backed help-balloon tests under `tests/integration/goth/`
+  expected a press to whoosh only. With this record they expect the click
+  before it, and a click alone where a balloon is replaced in place.
 
 ## Residuals
 

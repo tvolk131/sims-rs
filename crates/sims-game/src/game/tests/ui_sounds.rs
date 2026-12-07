@@ -390,10 +390,11 @@ fn every_panel_press_plays_its_table_row() {
     assert!(pressed > 200, "{pressed} presses");
 }
 
-/// The needs meters' help areas open a balloon (`UI_whoosh`) and make no
-/// button sound.
+/// The needs meters' help areas are `cWinMotive` buttons (a `cTSWinBtn`
+/// with mask 9): the press clicks (`0x5e44a8`), then the balloon
+/// opens (`UI_whoosh`).
 #[test]
-fn help_balloon_triggers_are_silent() {
+fn help_balloon_triggers_click_once() {
     let game = open(State::Mode(Mode::Live, true));
     let areas: Vec<[i32; 2]> = game
         .panel()
@@ -408,10 +409,7 @@ fn help_balloon_triggers_are_silent() {
         game.release(at);
         game.render();
         let played = heard(&mut game);
-        assert!(
-            !played.iter().any(|n| n == CLICK || n == ERROR),
-            "{at:?}: {played:?}"
-        );
+        assert_eq!(played, names(&[CLICK, WHOOSH]), "{at:?}");
     }
 }
 
