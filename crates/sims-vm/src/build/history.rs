@@ -86,19 +86,58 @@ fn record_swap(
     }
 }
 
+/// Runs one history replay on a copy of the world, which takes the
+/// world's place only if the replay goes through: a refusal (`Ok(false)`)
+/// or a fault part way leaves the world as it was, whatever the replay
+/// had already written. The wall tool's build-over portals, for one, go
+/// back one by one before the next may refuse.
+fn staged_replay(
+    world: &mut World,
+    replay: impl FnOnce(&mut World) -> Result<bool, Fault>,
+) -> Result<bool, Fault> {
+    let mut staged = world.clone();
+    let done = replay(&mut staged)?;
+    if done {
+        *world = staged;
+    }
+    Ok(done)
+}
+
 impl Interpreter<'_> {
     /// Undoes one committed [`BuildHistory`] entry (`0x493e5f`, `0x4881e6`,
-    /// `0x493547`). Returns `Ok(false)` if the household cannot afford to
-    /// reverse a refund.
+    /// `0x493547`, `0x492217`, `0x48f2a7`, `0x497a4b`). Returns `Ok(false)`
+    /// if the world no longer holds what the entry left, or one of the
+    /// port's guards refuses. A refusal or a fault leaves `world` and
+    /// `entry` as they were (`staged_replay`).
+    ///
+    /// No kind tests the funds: 1.91's undoables move their cost through
+    /// the tool (`0x4929e7`, `0x4929f1`) and spend it (`0x4929fb` →
+    /// `0x46d91c`), and none calls the tools' affordability test
+    /// (`0x4929b8`) or reads the funds (`0x46d8c9`). So an Undo that takes
+    /// back a refund may take the household below zero, as a Buy Mode Sell's
+    /// Undo does ([`Self::buy_undo_purchase`]).
     pub fn build_undo_entry(
         &self,
         world: &mut World,
         entry: &mut BuildHistory,
     ) -> Result<bool, Fault> {
-        let reverse_cost = -entry.net_cost();
-        if reverse_cost > 0 && reverse_cost > available_funds(world) {
-            return Ok(false);
-        }
+        staged_replay(world, |world| self.undo_entry_in(world, entry))
+    }
+
+    /// Redoes one undone [`BuildHistory`] entry (`0x49409a`, `0x488230`,
+    /// `0x49359c`, `0x492241`, `0x48f36c`, `0x497ae2`). Returns `Ok(false)`
+    /// as [`Self::build_undo_entry`] does, and like it never tests the
+    /// funds: a Redo charges its cost even past zero.
+    pub fn build_redo_entry(
+        &self,
+        world: &mut World,
+        entry: &mut BuildHistory,
+    ) -> Result<bool, Fault> {
+        staged_replay(world, |world| self.redo_entry_in(world, entry))
+    }
+
+    /// [`Self::build_undo_entry`] on the staged world.
+    fn undo_entry_in(&self, world: &mut World, entry: &mut BuildHistory) -> Result<bool, Fault> {
         match entry {
             BuildHistory::Wall {
                 level,
@@ -107,11 +146,6 @@ impl Interpreter<'_> {
                 net_cost,
                 removed_objects,
             } => {
-                // Check affordability of restoring demolished wall objects first.
-                let obj_cost: i32 = removed_objects.iter().map(|p| p.price).sum();
-                if reverse_cost + obj_cost > 0 && reverse_cost + obj_cost > available_funds(world) {
-                    return Ok(false);
-                }
                 if !cell_diffs_match(world, *level, wall_changes, floor_changes, false) {
                     return Ok(false);
                 }
@@ -219,25 +253,23 @@ impl Interpreter<'_> {
                         world,
                         height_changes,
                         grass_changes,
-                        self.move_objects,
+                        self.history_land_checks().bypass,
                     )
                 {
                     return Ok(false);
                 }
-                let mut staged = world.clone();
-                apply_terrain_diffs(&mut staged, height_changes, grass_changes, false)?;
+                apply_terrain_diffs(world, height_changes, grass_changes, false)?;
                 if !height_changes.is_empty() {
-                    self.rebuild_architecture_rooms(&mut staged)?;
-                    self.heights_changed(&mut staged)?;
+                    self.rebuild_architecture_rooms(world)?;
+                    self.heights_changed(world)?;
                 }
                 if *net_cost != 0 {
-                    spend(&mut staged, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
+                    spend(world, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
                         object: 0,
                         at: None,
                         trap,
                     })?;
                 }
-                *world = staged;
                 Ok(true)
             }
             BuildHistory::Water {
@@ -268,27 +300,25 @@ impl Interpreter<'_> {
                 ) {
                     return Ok(false);
                 }
-                let mut staged = world.clone();
                 apply_byte_array_diffs(
-                    &mut staged,
+                    world,
                     WATER_ARRAY,
                     water_changes,
                     *created_water_array,
                     false,
                 )?;
-                apply_terrain_diffs(&mut staged, height_changes, grass_changes, false)?;
-                self.rebuild_architecture_rooms(&mut staged)?;
+                apply_terrain_diffs(world, height_changes, grass_changes, false)?;
+                self.rebuild_architecture_rooms(world)?;
                 if !height_changes.is_empty() {
-                    self.heights_changed(&mut staged)?;
+                    self.heights_changed(world)?;
                 }
                 if *net_cost != 0 {
-                    spend(&mut staged, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
+                    spend(world, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
                         object: 0,
                         at: None,
                         trap,
                     })?;
                 }
-                *world = staged;
                 Ok(true)
             }
             BuildHistory::Pool {
@@ -310,24 +340,22 @@ impl Interpreter<'_> {
                 ) {
                     return Ok(false);
                 }
-                let mut staged = world.clone();
                 apply_byte_array_diffs(
-                    &mut staged,
+                    world,
                     POOL_ARRAY,
                     pool_changes,
                     *created_pool_array,
                     false,
                 )?;
-                self.rebuild_architecture_rooms(&mut staged)?;
-                self.heights_changed(&mut staged)?;
+                self.rebuild_architecture_rooms(world)?;
+                self.heights_changed(world)?;
                 if *net_cost != 0 {
-                    spend(&mut staged, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
+                    spend(world, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
                         object: 0,
                         at: None,
                         trap,
                     })?;
                 }
-                *world = staged;
                 Ok(true)
             }
             BuildHistory::Roof {
@@ -343,17 +371,8 @@ impl Interpreter<'_> {
         }
     }
 
-    /// Redoes one undone [`BuildHistory`] entry (`0x49409a`, `0x488230`,
-    /// `0x49359c`). Returns `Ok(false)` if the household cannot afford it.
-    pub fn build_redo_entry(
-        &self,
-        world: &mut World,
-        entry: &mut BuildHistory,
-    ) -> Result<bool, Fault> {
-        let forward_cost = entry.net_cost();
-        if forward_cost > 0 && forward_cost > available_funds(world) {
-            return Ok(false);
-        }
+    /// [`Self::build_redo_entry`] on the staged world.
+    fn redo_entry_in(&self, world: &mut World, entry: &mut BuildHistory) -> Result<bool, Fault> {
         match entry {
             BuildHistory::Wall {
                 level,
@@ -460,25 +479,23 @@ impl Interpreter<'_> {
                         world,
                         height_changes,
                         grass_changes,
-                        self.move_objects,
+                        self.history_land_checks().bypass,
                     )
                 {
                     return Ok(false);
                 }
-                let mut staged = world.clone();
-                apply_terrain_diffs(&mut staged, height_changes, grass_changes, true)?;
+                apply_terrain_diffs(world, height_changes, grass_changes, true)?;
                 if !height_changes.is_empty() {
-                    self.rebuild_architecture_rooms(&mut staged)?;
-                    self.heights_changed(&mut staged)?;
+                    self.rebuild_architecture_rooms(world)?;
+                    self.heights_changed(world)?;
                 }
                 if *net_cost != 0 {
-                    spend(&mut staged, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
+                    spend(world, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
                         object: 0,
                         at: None,
                         trap,
                     })?;
                 }
-                *world = staged;
                 Ok(true)
             }
             BuildHistory::Water {
@@ -506,27 +523,25 @@ impl Interpreter<'_> {
                 {
                     return Ok(false);
                 }
-                let mut staged = world.clone();
                 apply_byte_array_diffs(
-                    &mut staged,
+                    world,
                     WATER_ARRAY,
                     water_changes,
                     *created_water_array,
                     true,
                 )?;
-                apply_terrain_diffs(&mut staged, height_changes, grass_changes, true)?;
-                self.rebuild_architecture_rooms(&mut staged)?;
+                apply_terrain_diffs(world, height_changes, grass_changes, true)?;
+                self.rebuild_architecture_rooms(world)?;
                 if !height_changes.is_empty() {
-                    self.heights_changed(&mut staged)?;
+                    self.heights_changed(world)?;
                 }
                 if *net_cost != 0 {
-                    spend(&mut staged, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
+                    spend(world, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
                         object: 0,
                         at: None,
                         trap,
                     })?;
                 }
-                *world = staged;
                 Ok(true)
             }
             BuildHistory::Pool {
@@ -544,24 +559,16 @@ impl Interpreter<'_> {
                 {
                     return Ok(false);
                 }
-                let mut staged = world.clone();
-                apply_byte_array_diffs(
-                    &mut staged,
-                    POOL_ARRAY,
-                    pool_changes,
-                    *created_pool_array,
-                    true,
-                )?;
-                self.rebuild_architecture_rooms(&mut staged)?;
-                self.heights_changed(&mut staged)?;
+                apply_byte_array_diffs(world, POOL_ARRAY, pool_changes, *created_pool_array, true)?;
+                self.rebuild_architecture_rooms(world)?;
+                self.heights_changed(world)?;
                 if *net_cost != 0 {
-                    spend(&mut staged, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
+                    spend(world, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
                         object: 0,
                         at: None,
                         trap,
                     })?;
                 }
-                *world = staged;
                 Ok(true)
             }
             BuildHistory::Roof {

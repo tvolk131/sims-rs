@@ -1094,3 +1094,385 @@ fn pool_and_water_undo_and_redo_read_no_lock_or_bypass() {
     assert!(is_water_tile(&world, 10, 10));
     assert_eq!(heights(&world), sunk, "Redo sinks the basin again");
 }
+
+/// 1.91's Terrain Undo and Redo (`TerrainUndoable`, `0x492217`,
+/// `0x492241`) swap every tile's heights and grass with the entry's copy
+/// (`0x4920f5`) and run no validator: they read neither the lock bit nor
+/// the placement bypass. The port's object guard stays.
+#[test]
+fn terrain_undo_and_redo_read_no_lock_or_bypass() {
+    let program = empty_program();
+    let catalog = empty_catalog();
+    let tools = ToolPrices::default();
+    let interp = |bypass| {
+        let mut interp = Interpreter::new(&program, &catalog, Stream::Global);
+        interp.move_objects = bypass;
+        interp
+    };
+    let heights = |world: &World| world.arrays[&HEIGHTS_ARRAY].data.clone();
+    let [x, y] = LOCKED.map(|v| v as i32);
+
+    // 1. A raise made under the bypass at a corner of the locked tile.
+    for replay in [false, true] {
+        let mut world = locked_world();
+        let flat = heights(&world);
+        let raise =
+            terrain::plan_terrain(&world, [[x, y], [x, y]], TerrainMode::Raise, &tools, true);
+        assert!(raise.valid);
+        let mut raised = interp(true)
+            .build_commit_terrain(&mut world, &raise)
+            .unwrap()
+            .expect("the raise commits under the bypass");
+        let up = heights(&world);
+        assert_ne!(up, flat);
+        assert!(
+            interp(replay)
+                .build_undo_entry(&mut world, &mut raised)
+                .unwrap(),
+            "Terrain Undo, replay bypass {replay}"
+        );
+        assert_eq!(heights(&world), flat);
+        assert!(
+            interp(replay)
+                .build_redo_entry(&mut world, &mut raised)
+                .unwrap(),
+            "Terrain Redo, replay bypass {replay}"
+        );
+        assert_eq!(heights(&world), up);
+    }
+
+    // 2. A raise made with no bypass on open tiles, one of the vertex's
+    //    tiles locked since; a lock elsewhere changes nothing either.
+    let mut world = build_world(20, 5000);
+    let flat = heights(&world);
+    let raise = plan_terrain_edit(&world, [12, 12], [12, 12], TerrainMode::Raise, &tools);
+    let mut raised = interp(false)
+        .build_commit_terrain(&mut world, &raise)
+        .unwrap()
+        .expect("the raise commits");
+    let up = heights(&world);
+    lock(&mut world, [11, 11]);
+    lock(&mut world, [15, 15]);
+    assert!(!terrain::is_terrain_vertex_editable_inner(
+        &world, 12, 12, false, false
+    ));
+    assert!(
+        interp(false)
+            .build_undo_entry(&mut world, &mut raised)
+            .unwrap(),
+        "Terrain Undo over a tile locked since"
+    );
+    assert_eq!(heights(&world), flat);
+    assert!(
+        interp(false)
+            .build_redo_entry(&mut world, &mut raised)
+            .unwrap(),
+        "Terrain Redo over a tile locked since"
+    );
+    assert_eq!(heights(&world), up);
+
+    // 3. The port's object guard stays, with or without the bypass.
+    put_on_tile(&mut world, 70, CHAIR, [12, 12]);
+    for bypass in [false, true] {
+        assert!(
+            !interp(bypass)
+                .build_undo_entry(&mut world, &mut raised)
+                .unwrap(),
+            "a chair on a tile of the vertex, bypass {bypass}"
+        );
+        assert_eq!(heights(&world), up);
+    }
+}
+
+/// No Build Undo or Redo tests the funds. 1.91's undoables (Wall
+/// `0x493e5f`/`0x49409a`, Floor `0x4881e6`/`0x488230`, Wallpaper
+/// `0x493547`/`0x49359c`, Terrain `0x492217`/`0x492241`, Pool
+/// `0x48f2a7`/`0x48f36c`, Water `0x497a4b`/`0x497ae2`) spend through the
+/// tool (`0x4929fb` → `0x46d91c`) and never call the affordability test
+/// (`0x4929b8`): a Redo that charges, or an Undo that takes back a refund,
+/// goes through with no money and takes the household below zero.
+#[test]
+fn build_undo_and_redo_never_test_the_funds() {
+    let program = empty_program();
+    let catalog = empty_catalog();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let tools = ToolPrices::default();
+    let prices = prices();
+    let broke = |world: &mut World| world.budget.funds = 0;
+
+    // Terrain: a raise's Redo charges its cost.
+    let mut world = build_world(20, 5000);
+    let raise = plan_terrain_edit(&world, [12, 12], [12, 12], TerrainMode::Raise, &tools);
+    assert!(raise.net_cost > 0);
+    let mut raised = interp
+        .build_commit_terrain(&mut world, &raise)
+        .unwrap()
+        .expect("the raise commits");
+    assert!(interp.build_undo_entry(&mut world, &mut raised).unwrap());
+    broke(&mut world);
+    assert!(
+        interp.build_redo_entry(&mut world, &mut raised).unwrap(),
+        "Terrain Redo with no money"
+    );
+    assert_eq!(world.budget.funds, -raise.net_cost);
+    assert_eq!(terrain_vertex_height(&world, 12, 12), Some(1));
+
+    // Pool: a removal's Undo takes its refund back.
+    let mut world = build_world(20, 5000);
+    let dig = plan_pool_edit(&world, [4, 4], [5, 5], PoolMode::Dig, &tools);
+    interp
+        .build_commit_pool(&mut world, &dig)
+        .unwrap()
+        .expect("the dig commits");
+    let removal = plan_pool_edit(&world, [4, 4], [5, 5], PoolMode::Demolish, &tools);
+    assert!(removal.net_cost < 0, "a removal refunds");
+    let mut removed = interp
+        .build_commit_pool(&mut world, &removal)
+        .unwrap()
+        .expect("the removal commits");
+    broke(&mut world);
+    assert!(
+        interp.build_undo_entry(&mut world, &mut removed).unwrap(),
+        "Pool removal Undo with no money"
+    );
+    assert_eq!(world.budget.funds, removal.net_cost);
+    assert!(is_pool_tile(&world, 4, 4));
+
+    // Water: a pond's Redo charges its cost.
+    let mut world = build_world(20, 5000);
+    let paint = plan_water_edit(&world, [10, 10], [10, 10], WaterMode::Paint, &tools);
+    assert!(paint.net_cost > 0);
+    let mut painted = interp
+        .build_commit_water(&mut world, &paint)
+        .unwrap()
+        .expect("the paint commits");
+    assert!(interp.build_undo_entry(&mut world, &mut painted).unwrap());
+    broke(&mut world);
+    assert!(
+        interp.build_redo_entry(&mut world, &mut painted).unwrap(),
+        "Water Redo with no money"
+    );
+    assert_eq!(world.budget.funds, -paint.net_cost);
+    assert!(is_water_tile(&world, 10, 10));
+
+    // Floor: a tile's Redo charges its cost.
+    let mut world = build_world(20, 5000);
+    let floor = floors::plan_floor(
+        &world,
+        [[4, 4], [4, 4]],
+        1,
+        1,
+        FloorDragMode::Lay,
+        &prices,
+        None,
+        false,
+    );
+    assert!(floor.valid && floor.net_cost > 0);
+    let mut laid = interp
+        .build_commit_floor(&mut world, &floor)
+        .unwrap()
+        .expect("the floor commits");
+    assert!(interp.build_undo_entry(&mut world, &mut laid).unwrap());
+    broke(&mut world);
+    assert!(
+        interp.build_redo_entry(&mut world, &mut laid).unwrap(),
+        "Floor Redo with no money"
+    );
+    assert_eq!(world.budget.funds, -floor.net_cost);
+
+    // Wall: a segment's Redo charges its cost.
+    let mut world = build_world(20, 5000);
+    let wall = walls::plan(
+        &world,
+        Definitions {
+            catalog: None,
+            program: None,
+        },
+        [[4, 8], [4, 10]],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+        0,
+        false,
+    );
+    assert!(wall.valid && wall.net_cost > 0);
+    let mut built = interp
+        .build_commit_wall(&mut world, &wall)
+        .unwrap()
+        .expect("the wall commits");
+    assert!(interp.build_undo_entry(&mut world, &mut built).unwrap());
+    broke(&mut world);
+    assert!(
+        interp.build_redo_entry(&mut world, &mut built).unwrap(),
+        "Wall Redo with no money"
+    );
+    assert_eq!(world.budget.funds, -wall.net_cost);
+
+    // Wall: a demolition's Undo takes its refund back.
+    let mut world = build_world(20, 5000);
+    interp
+        .build_commit_wall(&mut world, &wall)
+        .unwrap()
+        .expect("the wall commits");
+    let demolition = walls::plan(
+        &world,
+        Definitions {
+            catalog: None,
+            program: None,
+        },
+        [[4, 8], [4, 10]],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Demolish,
+        &prices,
+        0,
+        false,
+    );
+    assert!(
+        demolition.valid && demolition.net_cost < 0,
+        "a demolition refunds"
+    );
+    let mut demolished = interp
+        .build_commit_wall(&mut world, &demolition)
+        .unwrap()
+        .expect("the demolition commits");
+    broke(&mut world);
+    assert!(
+        interp
+            .build_undo_entry(&mut world, &mut demolished)
+            .unwrap(),
+        "Wall demolition Undo with no money"
+    );
+    assert_eq!(world.budget.funds, demolition.net_cost);
+
+    // Wallpaper: a face's Redo charges its cost.
+    let mut world = papered_world();
+    let paper = wallpaper::plan_wallpaper_edit(
+        &world,
+        &[PAPERED_FACE],
+        1,
+        5,
+        WallpaperDragMode::Apply,
+        &prices,
+    );
+    assert!(paper.valid && paper.net_cost > 0);
+    let mut papered = interp
+        .build_commit_wallpaper(&mut world, &paper)
+        .unwrap()
+        .expect("the wallpaper commits");
+    assert!(interp.build_undo_entry(&mut world, &mut papered).unwrap());
+    broke(&mut world);
+    assert!(
+        interp.build_redo_entry(&mut world, &mut papered).unwrap(),
+        "Wallpaper Redo with no money"
+    );
+    assert_eq!(world.budget.funds, -paper.net_cost);
+}
+
+/// The west wall face of tile `[6, 6]`, which [`papered_world`] builds.
+const PAPERED_FACE: WallFace = WallFace {
+    tile: [6, 6],
+    bit: WALL_WEST,
+    side: 0,
+};
+
+/// A lot with a west wall on tile `[6, 6]`, styled 1, to paper.
+fn papered_world() -> World {
+    let mut world = build_world(20, 5000);
+    let walls = world.arrays.get_mut(&WALLS[0]).unwrap();
+    let mut wall = ExpandedWall::get(&walls.data, 20, 6, 6);
+    wall.segments |= WALL_WEST;
+    wall.styles[0] = Some(1);
+    wall.put(&mut walls.data, 20, 6, 6).unwrap();
+    world
+}
+
+/// A replay that faults part way, after it has written its cells (here
+/// the spend, with the lot's globals cut short), leaves the world as it
+/// was: Undo and Redo stage it whole, as a refusal does.
+#[test]
+fn a_replay_that_faults_part_way_leaves_the_world_as_it_was() {
+    let program = empty_program();
+    let catalog = empty_catalog();
+    let interp = Interpreter::new(&program, &catalog, Stream::Global);
+    let prices = prices();
+    let cut = |world: &mut World| world.globals.truncate(14);
+    let unchanged = |interp: &Interpreter<'_>,
+                     mut world: World,
+                     entry: &mut BuildHistory,
+                     undo: bool,
+                     what: &str| {
+        cut(&mut world);
+        let before = world.clone();
+        let kept = entry.clone();
+        let replay = if undo {
+            interp.build_undo_entry(&mut world, entry)
+        } else {
+            interp.build_redo_entry(&mut world, entry)
+        };
+        assert!(replay.is_err(), "{what}: the spend faults");
+        assert!(world.arrays == before.arrays, "{what}: the cells");
+        assert_eq!(world.budget.funds, before.budget.funds, "{what}");
+        assert_eq!(*entry, kept, "{what}: the entry");
+    };
+
+    let mut world = build_world(20, 5000);
+    let floor = floors::plan_floor(
+        &world,
+        [[4, 4], [4, 4]],
+        1,
+        1,
+        FloorDragMode::Lay,
+        &prices,
+        None,
+        false,
+    );
+    let mut laid = interp
+        .build_commit_floor(&mut world, &floor)
+        .unwrap()
+        .expect("the floor commits");
+    unchanged(&interp, world.clone(), &mut laid, true, "Floor Undo");
+    assert!(interp.build_undo_entry(&mut world, &mut laid).unwrap());
+    unchanged(&interp, world, &mut laid, false, "Floor Redo");
+
+    let mut world = build_world(20, 5000);
+    let wall = walls::plan(
+        &world,
+        Definitions {
+            catalog: None,
+            program: None,
+        },
+        [[4, 8], [4, 10]],
+        1,
+        WallStyle::Standard,
+        WallDragMode::Build,
+        &prices,
+        0,
+        false,
+    );
+    let mut built = interp
+        .build_commit_wall(&mut world, &wall)
+        .unwrap()
+        .expect("the wall commits");
+    unchanged(&interp, world.clone(), &mut built, true, "Wall Undo");
+    assert!(interp.build_undo_entry(&mut world, &mut built).unwrap());
+    unchanged(&interp, world, &mut built, false, "Wall Redo");
+
+    let mut world = papered_world();
+    let paper = wallpaper::plan_wallpaper_edit(
+        &world,
+        &[PAPERED_FACE],
+        1,
+        5,
+        WallpaperDragMode::Apply,
+        &prices,
+    );
+    let mut papered = interp
+        .build_commit_wallpaper(&mut world, &paper)
+        .unwrap()
+        .expect("the wallpaper commits");
+    unchanged(&interp, world.clone(), &mut papered, true, "Wallpaper Undo");
+    assert!(interp.build_undo_entry(&mut world, &mut papered).unwrap());
+    unchanged(&interp, world, &mut papered, false, "Wallpaper Redo");
+}

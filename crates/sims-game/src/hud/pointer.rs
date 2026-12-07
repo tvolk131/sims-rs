@@ -974,6 +974,16 @@ impl Hud {
             {
                 return None;
             }
+            // An Options help label laid out before the strip collapsed
+            // (`F10`), the mode changed or another tab opened is no longer
+            // there: its press neither clicks nor opens a balloon.
+            Command::OptionsHelp(help)
+                if self.controls.mode != Mode::Options
+                    || !self.controls.expanded
+                    || self.controls.options.tab != Some(options_help_tab(help)) =>
+            {
+                return None;
+            }
             // A mode button laid out before its mode was locked (a lot
             // opened for editing, or a visit, since the last redraw) acts
             // as the disabled button it now is: it plays `UI_error`
@@ -1247,6 +1257,12 @@ pub(super) fn pressed_item(items: &[Item], point: [i32; 2]) -> Option<&Item> {
 ///   controls are `cFlashyBtn` (`0x52c60d`), or `cPerformanceBtn` for the
 ///   performance. The sign (`0x519df1`) and the house labels
 ///   (`0x52df1e`) are plain `cTSWinBtn`s.
+/// - the Options panel's help labels, the setting names that open its
+///   help balloon (`0x516719..0x51679a`). Each is a plain `cTSWinBtn`
+///   (`0x514578`, `0x514867`, `0x515067`, `0x5155c3`, `0x515b88`) with
+///   no picture (`+0x19c`), a toggle (`+0xf8 = 2`), a font (`0x5e418b`)
+///   and its help record (`+0xac`); the panel neither changes its mask
+///   nor disables it.
 ///
 /// The pause, speed and help buttons clear their mask
 /// (`0x538d23..0x538fd7`), so they make no button sound at all. A Sound
@@ -1272,11 +1288,36 @@ pub(super) fn button_sound(item: &Item) -> Option<ButtonSound> {
         hud::Kind::Area if item.command == Some(Command::OpenBudget) => Some(ButtonSound::Click),
         _ if matches!(
             item.command,
-            Some(Command::Help(_) | Command::SelectInventoryItem(_))
+            Some(Command::Help(_) | Command::OptionsHelp(_) | Command::SelectInventoryItem(_))
         ) =>
         {
             Some(ButtonSound::Click)
         }
         _ => None,
+    }
+}
+
+/// The Options tab whose subpanel lays out `help`'s label: the Graphics
+/// labels at `0x514578` and `0x514867`, the Sound rows at `0x515067`, and
+/// the Play labels and Reset Tutorial at `0x5155c3` and `0x515b88`.
+fn options_help_tab(help: sims_ui::command::OptionsHelp) -> sims_ui::command::OptionsTab {
+    use sims_ui::command::{OptionsHelp as H, OptionsTab};
+    match help {
+        H::AntiAlias
+        | H::Shadows
+        | H::Lighting
+        | H::InterfaceEffects
+        | H::TerrainDetail
+        | H::CharacterDetail => OptionsTab::Graphics,
+        H::Fx | H::Music | H::Vox => OptionsTab::Sound,
+        H::AutoCentering
+        | H::FreeWill
+        | H::EdgeScrolling
+        | H::SimInBackground
+        | H::ResetTutorial
+        | H::QuickTips
+        | H::AutoSnapshot
+        | H::LivePip
+        | H::ExportHtml => OptionsTab::Play,
     }
 }

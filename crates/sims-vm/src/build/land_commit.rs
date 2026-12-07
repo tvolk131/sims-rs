@@ -3,8 +3,9 @@
 use super::*;
 
 impl Interpreter<'_> {
-    /// The Pool and Water checks this interpreter's commits and Undo/Redo
-    /// run with: its placement bypass and its definitions.
+    /// The Pool and Water checks this interpreter's commits and planners
+    /// run with: its placement bypass and its definitions. Undo and Redo
+    /// lift the lock instead ([`Self::history_land_checks`]).
     pub(super) fn land_checks(&self) -> LandChecks<'_> {
         LandChecks {
             bypass: self.move_objects,
@@ -12,18 +13,23 @@ impl Interpreter<'_> {
         }
     }
 
-    /// The checks Pool and Water Undo/Redo run: [`Self::land_checks`] with
-    /// the lock lifted, whatever this interpreter's bypass.
+    /// The checks Terrain, Pool and Water Undo/Redo run:
+    /// [`Self::land_checks`] with the lock lifted, whatever this
+    /// interpreter's bypass.
     ///
     /// 1.91's Pool Undo and Redo (`0x48f2a7`, `0x48f36c`) and Water Undo
     /// and Redo (`0x497a4b`, `0x497ae2`) copy the tool's saved array back
-    /// (`0x461571`, `0x4771f6`) and run no validator. They read neither
-    /// the lock bit nor the placement bypass (`0x6e4ad4`). So an edit made
-    /// under the bypass still undoes and redoes once the bypass is off or
-    /// co-op masks it, and a tile locked since does not hold the entry on
-    /// the stack. Water's basin vertices lift the lock too
-    /// ([`water_changes_allowed`]). The object, person, ground and mask
-    /// guards stay: they are the port's, as [`pool_restore_open`] says.
+    /// (`0x461571`, `0x4771f6`) and run no validator. Terrain Undo and Redo
+    /// (`TerrainUndoable`, `0x492217`, `0x492241`) swap every tile's four
+    /// heights and its grass with the entry's copy (`0x4920f5`) and run
+    /// none either. None of them reads the lock bit or the placement
+    /// bypass (`0x6e4ad4`). So an edit made under the bypass still undoes
+    /// and redoes once the bypass is off, and a tile locked since does not
+    /// hold the entry on the stack. Terrain's vertices
+    /// ([`terrain_changes_allowed`]) and Water's basin vertices
+    /// ([`water_changes_allowed`]) lift the lock too. The object, person,
+    /// wall, floor, ground and mask guards stay: they are the port's, as
+    /// [`pool_restore_open`] says.
     pub(super) fn history_land_checks(&self) -> LandChecks<'_> {
         LandChecks {
             bypass: true,
