@@ -65,8 +65,8 @@ pub use neighborhood_store::{
     ExportSnapshot, FAMILY_FLAG_BIT_3, FAMILY_FLAG_HAS_CATEGORY_1, FAMILY_FLAG_HAS_CATEGORY_9,
     FAMILY_FLAG_NEW_MOVE_IN, ImportSummary, LOT_THUMBNAIL_FORMAT, LotSnapshot,
     MAX_LOT_THUMBNAIL_DIM, MAX_LOT_THUMBNAIL_ENCODED_BYTES, MAX_LOT_THUMBNAIL_PIXELS,
-    MAX_STORED_FILE_BYTES, NEIGHBORHOOD_FORMAT, NeighborhoodStore, StoredLotThumbnail,
-    StoredNeighborhood, ThumbnailSurface565, family_net_worth, lot_total_value,
+    MAX_STORED_FILE_BYTES, NEIGHBORHOOD_FORMAT, NeighborhoodStore, STORE_LAYOUT,
+    StoredLotThumbnail, StoredNeighborhood, ThumbnailSurface565, family_net_worth, lot_total_value,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, ReadOnlySnapshots, Snapshots};
 pub use versioned::{RecordError, decode_postcard_exact};

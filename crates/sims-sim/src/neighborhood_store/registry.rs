@@ -75,8 +75,9 @@ impl NeighborhoodStore {
         // Hash every file on all cores, then frame (the slow part) only the
         // distinct files the store does not already hold, so importing a
         // second neighborhood that ships the same files writes almost
-        // nothing new. A blob dropped between this read and the write
-        // transaction is framed in the transaction instead.
+        // nothing new. Blobs the store holds are checked, and a damaged one
+        // is framed again to replace it. A blob dropped between this read
+        // and the write transaction is framed in the transaction instead.
         let contents: Vec<&[u8]> = characters
             .values()
             .chain(houses.values())
@@ -92,8 +93,17 @@ impl NeighborhoodStore {
             let txn = self.db.begin_read().map_err(store)?;
             match txn.open_table(NEIGHBORHOOD_BLOBS) {
                 Ok(blobs) => {
+                    let mut held = Vec::new();
                     for (hash, bytes) in &distinct {
-                        if blobs.get(hash).map_err(store)?.is_none() {
+                        match blobs.get(hash).map_err(store)? {
+                            Some(value) => held.push((*hash, *bytes, value.value().to_vec())),
+                            None => missing.push((*hash, bytes)),
+                        }
+                    }
+                    let damaged =
+                        parallel_map(&held, |(hash, _, framed)| blobs::decode_blob(hash, framed));
+                    for ((hash, bytes, _), check) in held.iter().zip(damaged) {
+                        if check.is_err() {
                             missing.push((*hash, bytes));
                         }
                     }
@@ -150,11 +160,11 @@ impl NeighborhoodStore {
                 // rather than splitting them, which keeps the file small.
                 let mut blobs = txn.open_table(NEIGHBORHOOD_BLOBS).map_err(store)?;
                 for (hash, bytes) in &distinct {
-                    if blobs.get(hash).map_err(store)?.is_none() {
-                        let value = match framed.remove(hash) {
-                            Some(value) => value,
-                            None => blobs::encode_blob(bytes)?,
-                        };
+                    // Framed above: missing or damaged when last read.
+                    if let Some(value) = framed.remove(hash) {
+                        blobs.insert(hash, value.as_slice()).map_err(store)?;
+                    } else if blobs.get(hash).map_err(store)?.is_none() {
+                        let value = blobs::encode_blob(bytes)?;
                         blobs.insert(hash, value.as_slice()).map_err(store)?;
                     }
                 }

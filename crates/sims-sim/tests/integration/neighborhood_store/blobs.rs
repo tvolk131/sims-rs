@@ -227,11 +227,21 @@ fn tampered_or_missing_blobs_are_refused() {
             .unwrap();
         store.save_base_house("A", 5, &house).unwrap();
     }
-    let house_frame = {
+    let frame_of = |bytes: &[u8]| {
         let raw = redb::Database::open(&db.0).unwrap();
         let txn = raw.begin_read().unwrap();
         let blobs = txn.open_table(BLOBS).unwrap();
-        blobs.get(sha(&house)).unwrap().unwrap().value().to_vec()
+        blobs.get(sha(bytes)).unwrap().unwrap().value().to_vec()
+    };
+    let house_frame = frame_of(&house);
+    let character_frame = frame_of(&character);
+    let set_character_frame = |value: &[u8]| {
+        tamper(&db.0, |txn| {
+            txn.open_table(BLOBS)
+                .unwrap()
+                .insert(sha(&character), value)
+                .unwrap();
+        });
     };
     let expect_refusal = |needle: &str| {
         let store = NeighborhoodStore::open(&db.0).unwrap();
@@ -242,44 +252,51 @@ fn tampered_or_missing_blobs_are_refused() {
     };
 
     // The house's valid frame under the character's hash.
-    tamper(&db.0, |txn| {
-        txn.open_table(BLOBS)
-            .unwrap()
-            .insert(sha(&character), house_frame.as_slice())
-            .unwrap();
-    });
+    set_character_frame(&house_frame);
+    expect_refusal("frame digest is not its key");
+
+    // The character's frame with its stream from the house: the digest is
+    // the key, the contents are not.
+    let mut swapped = character_frame[..40].to_vec();
+    swapped.extend_from_slice(&house_frame[40..]);
+    set_character_frame(&swapped);
     expect_refusal("contents do not match their SHA-256");
 
     // Trailing bytes after the stream.
-    let mut trailing = house_frame.clone();
+    let mut trailing = character_frame.clone();
     trailing.push(0);
-    tamper(&db.0, |txn| {
-        txn.open_table(BLOBS)
-            .unwrap()
-            .insert(sha(&character), trailing.as_slice())
-            .unwrap();
-    });
+    set_character_frame(&trailing);
     expect_refusal("trailing bytes after the deflate stream");
 
     // A declared length past the cap.
-    let mut too_big = house_frame.clone();
+    let mut too_big = character_frame.clone();
     too_big[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
-    tamper(&db.0, |txn| {
-        txn.open_table(BLOBS)
-            .unwrap()
-            .insert(sha(&character), too_big.as_slice())
-            .unwrap();
-    });
+    set_character_frame(&too_big);
     expect_refusal("exceeds the 134217728-byte limit");
 
+    // A stream far longer than its declared length allows, refused before
+    // it is copied or inflated.
+    let mut padded = character_frame.clone();
+    padded.extend_from_slice(&vec![0; 1 << 20]);
+    set_character_frame(&padded);
+    expect_refusal("longer than any deflate of 3000 bytes");
+
     // Raw bytes, as an older store held them.
-    tamper(&db.0, |txn| {
-        txn.open_table(BLOBS)
-            .unwrap()
-            .insert(sha(&character), character.as_slice())
-            .unwrap();
-    });
+    set_character_frame(&character);
     expect_refusal("bad frame magic");
+
+    // Saving the same file again replaces the damaged blob.
+    {
+        let store = NeighborhoodStore::open(&db.0).unwrap();
+        store
+            .save_character_file("A", "U2.iff", &character)
+            .unwrap();
+        assert_eq!(
+            store.load_character_files("A").unwrap()["U1.iff"],
+            character
+        );
+    }
+    assert_eq!(frame_of(&character), character_frame);
 
     // A blob gone from the table.
     tamper(&db.0, |txn| {
@@ -293,6 +310,41 @@ fn tampered_or_missing_blobs_are_refused() {
     // The house's own blob still loads.
     let store = NeighborhoodStore::open(&db.0).unwrap();
     assert_eq!(store.load_base_house("A", 5).unwrap(), Some(house));
+}
+
+#[test]
+fn stores_without_the_current_layout_are_refused() {
+    let db = TempDb::new("legacy-layout");
+    const META: redb::TableDefinition<&str, &[u8]> =
+        redb::TableDefinition::new("neighborhood_meta");
+    // An older build's store: an identity and no layout.
+    {
+        let raw = redb::Database::create(&db.0).unwrap();
+        let txn = raw.begin_write().unwrap();
+        txn.open_table(META)
+            .unwrap()
+            .insert("store_id", 7u128.to_le_bytes().as_slice())
+            .unwrap();
+        txn.commit().unwrap();
+    }
+    let error = NeighborhoodStore::open(&db.0).err().unwrap().to_string();
+    assert!(error.contains("store layout none, expected 1"), "{error}");
+
+    tamper(&db.0, |txn| {
+        txn.open_table(META)
+            .unwrap()
+            .insert("store_layout", 0u32.to_le_bytes().as_slice())
+            .unwrap();
+    });
+    let error = NeighborhoodStore::open(&db.0).err().unwrap().to_string();
+    assert!(error.contains("store layout 0, expected 1"), "{error}");
+
+    // A new store gets the current layout, and opens again.
+    let fresh = TempDb::new("fresh-layout");
+    drop(NeighborhoodStore::open(&fresh.0).unwrap());
+    let store = NeighborhoodStore::open(&fresh.0).unwrap();
+    assert!(store.list_neighborhoods().unwrap().is_empty());
+    assert_eq!(sims_sim::STORE_LAYOUT, 1);
 }
 
 #[test]
@@ -357,7 +409,7 @@ fn saved_lots_are_deflated_and_tampering_is_refused() {
     let mut too_big = framed.clone();
     too_big[4..8].copy_from_slice(&(MAX_STORED_FILE_BYTES as u32 + 1).to_le_bytes());
     refuse(&too_big, "exceeds the 134217728-byte limit");
-    refuse(&framed[..3], "shorter than the 8-byte frame header");
+    refuse(&framed[..3], "shorter than the 40-byte frame header");
 }
 
 #[test]
@@ -459,11 +511,29 @@ fn imported_install_neighborhoods_share_blobs_and_read_back_exactly() {
         .import_directory("UserData2", &root.join("UserData2"), 0xff)
         .unwrap();
     let two = std::fs::metadata(&db.0).unwrap().len();
-    // Re-importing writes no new blobs.
+    eprintln!("store file: one neighborhood {one} bytes, two {two} bytes");
+    // Damage one of the first neighborhood's blobs: re-importing it
+    // replaces the blob and writes no others.
+    drop(store);
+    let (house, damaged) = {
+        let raw = redb::Database::open(&db.0).unwrap();
+        let txn = raw.begin_read().unwrap();
+        let refs = txn.open_table(HOUSE_REFS).unwrap();
+        let (key, hash) = refs.first().unwrap().unwrap();
+        assert_eq!(key.value().0, "UserData");
+        (key.value().1, hash.value())
+    };
+    tamper(&db.0, |txn| {
+        let mut blobs = txn.open_table(BLOBS).unwrap();
+        let mut value = blobs.get(damaged).unwrap().unwrap().value().to_vec();
+        value.push(0);
+        blobs.insert(damaged, value.as_slice()).unwrap();
+    });
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    assert!(store.load_base_house("UserData", house).is_err());
     store
         .import_directory("UserData", &root.join("UserData"), 0xff)
         .unwrap();
-    eprintln!("store file: one neighborhood {one} bytes, two {two} bytes");
 
     let mut distinct = BTreeSet::new();
     let mut references = 0usize;

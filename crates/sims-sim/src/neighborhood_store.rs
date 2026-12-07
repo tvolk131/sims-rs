@@ -90,6 +90,18 @@ use txn::{
 /// 128-bit identity (little-endian bytes).
 const STORE_ID_KEY: &str = "store_id";
 
+/// Key inside [`NEIGHBORHOOD_META`] holding [`STORE_LAYOUT`] (little-endian),
+/// written with the store identity.
+const STORE_LAYOUT_KEY: &str = "store_layout";
+
+/// Current layout of the store's tables. Only this layout is read: opening
+/// a store of any other layout, or one an older build wrote without the
+/// key, is refused, never migrated. Bump it in the commit that changes
+/// which tables hold what or how their values are encoded. Layout 1 keeps
+/// character and base house files as shared deflated blobs and saved lots
+/// as deflated frames.
+pub const STORE_LAYOUT: u32 = 1;
+
 static NEXT_UNIQUE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Generates a fresh 128-bit identity unique across re-imports and separate

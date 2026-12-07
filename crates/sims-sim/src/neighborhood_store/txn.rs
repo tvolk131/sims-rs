@@ -165,6 +165,7 @@ pub(super) fn character_files_in(
             let value = blobs.get(hash).map_err(store)?.ok_or_else(|| {
                 Error::Snapshot(format!("{id}: a character file's blob is missing"))
             })?;
+            blobs::check_blob_header(hash, value.value())?;
             framed.insert(*hash, value.value().to_vec());
         }
     }

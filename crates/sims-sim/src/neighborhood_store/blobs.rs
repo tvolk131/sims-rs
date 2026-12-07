@@ -8,10 +8,11 @@
 //! write transaction that drops its last reference ([`release_blobs_in_txn`]).
 //!
 //! Blobs and saved lots are stored as a frame: a 4-byte magic, the 4-byte
-//! little-endian uncompressed length, then a raw deflate stream. Decoding
-//! refuses a wrong magic, a length over [`MAX_STORED_FILE_BYTES`], a stream
-//! that inflates to any other length, and bytes after the stream's end; a
-//! blob must also hash to its key.
+//! little-endian uncompressed length, the SHA-256 of the uncompressed bytes,
+//! then a raw deflate stream. Decoding refuses a wrong magic, a length over
+//! [`MAX_STORED_FILE_BYTES`], a stream longer than any deflate of that
+//! length, a stream that inflates to any other length or other bytes, and
+//! bytes after the stream's end; a blob's digest must also be its key.
 
 use super::*;
 
@@ -22,8 +23,8 @@ pub(super) type BlobHash = [u8; 32];
 const BLOB_MAGIC: [u8; 4] = *b"NBB1";
 /// Frame magic of a saved lot.
 const LOT_MAGIC: [u8; 4] = *b"NBL1";
-/// Magic and uncompressed length.
-const FRAME_HEADER_LEN: usize = 8;
+/// Magic, uncompressed length and SHA-256.
+const FRAME_HEADER_LEN: usize = 40;
 
 /// Largest uncompressed character file, base house file or saved lot the
 /// store writes or reads (128 MiB).
@@ -55,12 +56,26 @@ fn deflate_frame(magic: [u8; 4], bytes: &[u8], level: Compression) -> Result<Vec
     let mut out = Vec::with_capacity(FRAME_HEADER_LEN + bytes.len() / 3);
     out.extend_from_slice(&magic);
     out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&blob_hash(bytes));
     let mut encoder = DeflateEncoder::new(out, level);
     encoder.write_all(bytes).map_err(store)?;
     encoder.finish().map_err(store)
 }
 
-fn inflate_frame(what: &str, magic: [u8; 4], framed: &[u8]) -> Result<Vec<u8>> {
+/// Longest deflate stream accepted for `len` uncompressed bytes: above
+/// zlib's bound for incompressible input, so no frame this store writes is
+/// near it.
+fn max_stream_len(len: usize) -> usize {
+    len + len / 1024 + 1024
+}
+
+/// Checks the header of `framed` and returns its declared length, digest
+/// and deflate stream.
+fn split_frame<'a>(
+    what: &str,
+    magic: [u8; 4],
+    framed: &'a [u8],
+) -> Result<(usize, BlobHash, &'a [u8])> {
     let corrupt = |detail: String| Error::Snapshot(format!("{what}: {detail}"));
     let Some((header, stream)) = framed.split_first_chunk::<FRAME_HEADER_LEN>() else {
         return Err(corrupt(format!(
@@ -71,14 +86,28 @@ fn inflate_frame(what: &str, magic: [u8; 4], framed: &[u8]) -> Result<Vec<u8>> {
     if header[..4] != magic {
         return Err(corrupt("bad frame magic".into()));
     }
-    let len = u32::from_le_bytes(header[4..].try_into().expect("4 bytes")) as usize;
+    let len = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes")) as usize;
     if len > MAX_STORED_FILE_BYTES {
         return Err(corrupt(format!(
             "declared length {len} exceeds the {MAX_STORED_FILE_BYTES}-byte limit"
         )));
     }
+    if stream.len() > max_stream_len(len) {
+        return Err(corrupt(format!(
+            "{}-byte deflate stream is longer than any deflate of {len} bytes",
+            stream.len()
+        )));
+    }
+    let digest = header[8..].try_into().expect("32 bytes");
+    Ok((len, digest, stream))
+}
+
+fn inflate_frame(what: &str, magic: [u8; 4], framed: &[u8]) -> Result<(Vec<u8>, BlobHash)> {
+    let corrupt = |detail: String| Error::Snapshot(format!("{what}: {detail}"));
+    let (len, digest, stream) = split_frame(what, magic, framed)?;
     let mut decoder = DeflateDecoder::new(stream).take(len as u64 + 1);
-    let mut bytes = Vec::with_capacity(len);
+    // Grown as the stream inflates, not reserved up front from the header.
+    let mut bytes = Vec::with_capacity(len.min(1 << 20));
     decoder
         .read_to_end(&mut bytes)
         .map_err(|error| corrupt(format!("deflate stream: {error}")))?;
@@ -95,7 +124,10 @@ fn inflate_frame(what: &str, magic: [u8; 4], framed: &[u8]) -> Result<Vec<u8>> {
             stream.len() as u64 - consumed
         )));
     }
-    Ok(bytes)
+    if blob_hash(&bytes) != digest {
+        return Err(corrupt("contents do not match their SHA-256".into()));
+    }
+    Ok((bytes, digest))
 }
 
 /// Frames `bytes` as a stored blob.
@@ -103,17 +135,27 @@ pub(super) fn encode_blob(bytes: &[u8]) -> Result<Vec<u8>> {
     deflate_frame(BLOB_MAGIC, bytes, BLOB_LEVEL)
 }
 
-/// Inflates a stored blob, refusing it unless it hashes to `hash`.
-pub(super) fn decode_blob(hash: &BlobHash, framed: &[u8]) -> Result<Vec<u8>> {
-    let what = || format!("blob {}", hex(hash));
-    let bytes = inflate_frame(&what(), BLOB_MAGIC, framed)?;
-    if blob_hash(&bytes) != *hash {
+fn blob_what(hash: &BlobHash) -> String {
+    format!("blob {}", hex(hash))
+}
+
+/// Checks a stored blob's header, and that it is filed under its own
+/// digest, without inflating it.
+pub(super) fn check_blob_header(hash: &BlobHash, framed: &[u8]) -> Result<()> {
+    let (_, digest, _) = split_frame(&blob_what(hash), BLOB_MAGIC, framed)?;
+    if digest != *hash {
         return Err(Error::Snapshot(format!(
-            "{}: contents do not match their SHA-256",
-            what()
+            "{}: frame digest is not its key",
+            blob_what(hash)
         )));
     }
-    Ok(bytes)
+    Ok(())
+}
+
+/// Inflates a stored blob, refusing it unless it hashes to `hash`.
+pub(super) fn decode_blob(hash: &BlobHash, framed: &[u8]) -> Result<Vec<u8>> {
+    check_blob_header(hash, framed)?;
+    inflate_frame(&blob_what(hash), BLOB_MAGIC, framed).map(|(bytes, _)| bytes)
 }
 
 /// Frames a saved lot for [`NEIGHBORHOOD_LOTS`].
@@ -123,7 +165,7 @@ pub(super) fn encode_lot(bytes: &[u8]) -> Result<Vec<u8>> {
 
 /// Inflates a [`NEIGHBORHOOD_LOTS`] value.
 pub(super) fn decode_lot(id: &str, house: u32, framed: &[u8]) -> Result<Vec<u8>> {
-    inflate_frame(&format!("{id} saved lot {house}"), LOT_MAGIC, framed)
+    inflate_frame(&format!("{id} saved lot {house}"), LOT_MAGIC, framed).map(|(bytes, _)| bytes)
 }
 
 fn hex(hash: &BlobHash) -> String {
@@ -154,7 +196,8 @@ impl PreparedBlob {
 
 /// Maps `f` over `items` on up to every available core, keeping order.
 /// Workers take the next item as they finish, so files of very different
-/// sizes still spread evenly.
+/// sizes still spread evenly. The calling thread works too, so the map
+/// still finishes if no worker thread can be started.
 pub(super) fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
@@ -163,42 +206,46 @@ pub(super) fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + 
         return items.iter().map(f).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else {
+                break out;
+            };
+            out.push((index, f(item)));
+        }
+    };
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            break out;
-                        };
-                        out.push((index, f(item)));
-                    }
-                })
-            })
+        let workers: Vec<_> = (1..threads)
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
             .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
+        let mut done = work();
+        for worker in workers {
+            done.extend(
                 worker
                     .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        done
     });
     done.sort_unstable_by_key(|&(index, _)| index);
     done.into_iter().map(|(_, result)| result).collect()
 }
 
-/// Stores `blob` in [`NEIGHBORHOOD_BLOBS`] unless a blob with its hash is
-/// already there.
+/// Stores `framed` under `hash` in [`NEIGHBORHOOD_BLOBS`] unless a valid
+/// blob is already there; a damaged one is replaced.
 pub(super) fn put_blob(
     blobs: &mut redb::Table<'_, BlobHash, &'static [u8]>,
     hash: &BlobHash,
     framed: &[u8],
 ) -> Result<()> {
-    if blobs.get(hash).map_err(store)?.is_none() {
+    let keep = match blobs.get(hash).map_err(store)? {
+        Some(held) => held.value() == framed || decode_blob(hash, held.value()).is_ok(),
+        None => false,
+    };
+    if !keep {
         blobs.insert(hash, framed).map_err(store)?;
     }
     Ok(())
@@ -335,7 +382,7 @@ mod tests {
             assert!(error.contains(needle), "{error}");
         };
 
-        refuse(&framed[..5], "shorter than the 8-byte frame header");
+        refuse(&framed[..5], "shorter than the 40-byte frame header");
 
         let mut bad_magic = framed.clone();
         bad_magic[0] ^= 1;
@@ -360,8 +407,19 @@ mod tests {
         long_len[4..8].copy_from_slice(&4097u32.to_le_bytes());
         refuse(&long_len, "inflated to 4096 bytes, frame declares 4097");
 
+        let mut too_long = framed.clone();
+        too_long.extend_from_slice(&[0; 6000]);
+        refuse(&too_long, "longer than any deflate of 4096 bytes");
+
+        // A valid frame filed under another file's hash.
         let other = encode_blob(&sample(4095)).unwrap();
-        refuse(&other, "do not match their SHA-256");
+        refuse(&other, "frame digest is not its key");
+
+        // A stored-block literal flipped: both lengths still hold.
+        let mut flipped = deflate_frame(BLOB_MAGIC, &bytes, Compression::none()).unwrap();
+        let last = flipped.len() - 1;
+        flipped[last] ^= 2;
+        refuse(&flipped, "contents do not match their SHA-256");
     }
 
     #[test]
@@ -379,6 +437,16 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("deflate stream"), "{error}");
+
+        // A stored-block literal flipped: both lengths still hold.
+        let mut flipped = deflate_frame(LOT_MAGIC, &bytes, Compression::none()).unwrap();
+        let last = flipped.len() - 1;
+        flipped[last] ^= 2;
+        let error = decode_lot("N", 3, &flipped).unwrap_err().to_string();
+        assert!(
+            error.contains("contents do not match their SHA-256"),
+            "{error}"
+        );
     }
 
     #[test]
