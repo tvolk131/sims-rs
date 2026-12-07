@@ -193,6 +193,10 @@ per-file lines are compared with v76.
 No per-file line differs in either mode (0 of 1,191, raw counts included), so no proven
 tree becomes inconclusive.
 
+After the review fixes (§6), both modes were relifted again with the fixed binary. Both trees
+are byte-identical to the first v77 run (`diff -r`: 0 files). The rules the review tightened
+reject only shapes the lift never wrote.
+
 | Lifted source | strict v76 | strict v77 | Δ | behavioral v76 | behavioral v77 | Δ |
 |---|---|---|---|---|---|---|
 | `temps(..)` calls | 0 | 586 | +586 | 0 | 1,101 | +1,101 |
