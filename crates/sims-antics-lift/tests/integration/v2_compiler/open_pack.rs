@@ -375,6 +375,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_27_objects_and_passes_safety() {
                 "open_stereo_switch",
                 "open_stereo_beat",
                 "open_stereo_finale",
+                "open_stereo_music",
             ],
         ),
         ("open-archway", 0x7F00_00B0, "Open Archway", &[3, 3, 3], &[]),
@@ -419,6 +420,77 @@ fn on_disk_open_pack_is_pure_v2_expands_all_27_objects_and_passes_safety() {
             "FWAV names mismatch for {slug}"
         );
     }
+
+    // 4b. The mirror, window and fern draw their own procedural shapes (each of the fern's
+    //     three states in its own colors), and the stereo's music is the `stereo_music` bar.
+    let shapes = |slug: &str| -> Vec<sims_antics::manifest::SpriteSpec> {
+        let file = pack_dir.join("objects").join(format!("{slug}.antics"));
+        let resolved = sims_antics::v2::resolve_v2_file(&file, Some(&pack_dir))
+            .unwrap_or_else(|e| panic!("{slug}: {e}"));
+        let mut objects = sims_antics::v2::lower_resolved_module(&resolved)
+            .unwrap_or_else(|e| panic!("{slug}: {e}"));
+        assert_eq!(objects.len(), 1, "{slug}");
+        let manifest = objects.remove(0).manifest;
+        std::iter::once(manifest.sprite)
+            .chain(manifest.extra_graphics)
+            .collect()
+    };
+    use sims_antics::art::FurnitureShape;
+    let mirror = shapes("open-mirror");
+    assert_eq!(mirror.len(), 1);
+    assert_eq!(mirror[0].shape, FurnitureShape::Mirror);
+    let window = shapes("open-window");
+    assert_eq!(window.len(), 1);
+    assert_eq!(window[0].shape, FurnitureShape::Window);
+    let fern = shapes("open-houseplant");
+    assert_eq!(fern.len(), 3, "healthy, thirsty, wilted");
+    for state in &fern {
+        assert_eq!(state.shape, FurnitureShape::Houseplant);
+        assert_eq!(state.primary_rgb, fern[0].primary_rgb, "one pot");
+        assert_eq!(state.trim_rgb, fern[0].trim_rgb, "one rim");
+    }
+    assert_ne!(
+        fern[0].accent_rgb, fern[1].accent_rgb,
+        "thirsty fronds yellow"
+    );
+    assert_ne!(
+        fern[1].accent_rgb, fern[2].accent_rgb,
+        "wilted fronds brown"
+    );
+    assert_ne!(fern[0].accent_rgb, fern[2].accent_rgb);
+    // Each state's graphic is drawn apart: its own sprites, distinct from the others'.
+    let fern_iff = Iff::parse(
+        v2_pack
+            .objects
+            .iter()
+            .find(|o| o.slug == "open-houseplant")
+            .expect("open-houseplant")
+            .object
+            .iff_bytes
+            .clone(),
+    )
+    .expect("parse iff");
+    let sprites: Vec<Vec<u8>> = fern_iff
+        .all(b"SPR2")
+        .map(|c| fern_iff.data(c).to_vec())
+        .collect();
+    assert!(
+        sprites.len() >= 3,
+        "a sprite set per state: {}",
+        sprites.len()
+    );
+    for (i, a) in sprites.iter().enumerate() {
+        for b in &sprites[..i] {
+            assert_ne!(a, b, "two of the fern's states draw the same sprites");
+        }
+    }
+    assert_eq!(
+        v2_pack.sounds_wav.get("open_stereo_music"),
+        Some(&sims_antics::audio::synthesize_preset(
+            sims_antics::audio::SoundPreset::StereoMusic
+        )),
+        "the stereo's music is a bar of stereo_music"
+    );
 
     // 5. Verify Floor Lamp boots with graphic 0 (lit, data[0] == 0 for v0.3.0 save hash parity)
     //    and switches to graphic 1 when turned off, back to 0 when turned on.

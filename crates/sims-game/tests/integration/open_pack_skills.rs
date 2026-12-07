@@ -3,14 +3,15 @@
 //! house: the wall mirror hangs only with a wall behind it, turned to face
 //! into the room, and a Sim rehearses a speech at it (training Charisma and
 //! lifting Fun) and freshens up (a little Hygiene and Comfort); and a Sim
-//! dances at the stereo (putting the music on, which lifts its room, and
+//! dances at the stereo (putting the music on, which lifts its room and
+//! plays a bar of music every two seconds until it is switched off, and
 //! training Body and lifting Fun) while the other Sim joins the dance, both
 //! sharing Social once both are dancing, the partner stopping when the
 //! dance ends.
 
 use crate::common::{open_pack_game, patch_world};
 use sims_game::game::Game;
-use sims_vm::BuyCursor;
+use sims_vm::{BuyCursor, SoundEvent};
 
 /// The open pack's mirror and stereo, and their catalog prices.
 const MIRROR: u32 = 0x7F00_00A2;
@@ -55,6 +56,10 @@ const OBJECT_ROOM: usize = 29;
 const EAST: i16 = 2;
 /// The stereo's room impact while the music plays.
 const PLAYING_ROOM_IMPACT: i16 = 4;
+/// The sound event of a bar of the stereo's music, and the ticks a bar lasts
+/// (its main loop plays the next one as the last ends).
+const MUSIC: &str = "open_stereo_music";
+const MUSIC_BAR_TICKS: u32 = 60;
 
 /// Person data: Charisma and Body skill, and the word that stops motives
 /// decaying.
@@ -485,11 +490,24 @@ fn a_stereo_is_bought_and_its_music_goes_on_and_off() {
     );
     assert!(!offered(&mut game, me, stereo, TURN_ON));
     assert!(offered(&mut game, me, stereo, TURN_OFF));
+    // The music plays on, a bar as the last one ends (both Sims held still,
+    // wanting nothing, so neither dances to it on its own meanwhile).
+    set_motives(&mut game, &[me, other], &[(FUN, 100.0), (SOCIAL, 100.0)]);
+    assert_eq!(
+        music_bars(&mut game, stereo, 3 * MUSIC_BAR_TICKS),
+        3,
+        "three bars in three bars' time"
+    );
 
     let uid = start(&mut game, me, stereo, TURN_OFF);
     finish(&mut game, me, uid, 1_000);
     assert_eq!(attr(&game, stereo, PLAYING), 0, "the music is off");
     assert_eq!(data(&game, stereo, ROOM_IMPACT), 0);
+    assert_eq!(
+        music_bars(&mut game, stereo, 3 * MUSIC_BAR_TICKS),
+        0,
+        "no bar plays once the music is off"
+    );
     // And no longer counts once it stops.
     let off = living_room(&mut game, room, silent.impact);
     assert!(
@@ -499,6 +517,20 @@ fn a_stereo_is_bought_and_its_music_goes_on_and_off() {
         off.score
     );
     assert!(offered(&mut game, me, stereo, TURN_ON));
+}
+
+/// The bars of music the stereo `stereo` plays in the next `ticks` ticks.
+#[track_caller]
+fn music_bars(game: &mut Game, stereo: u16, ticks: u32) -> usize {
+    game.take_sounds();
+    assert_eq!(run_until(game, ticks, |_| false), ticks);
+    let object = i16::try_from(stereo).expect("an object id");
+    game.take_sounds()
+        .iter()
+        .filter(|event| {
+            matches!(event, SoundEvent::Play { object: o, name } if *o == object && name == MUSIC)
+        })
+        .count()
 }
 
 /// Room `room` of the lot once its count of object room impacts reads

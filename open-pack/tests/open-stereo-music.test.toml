@@ -1,0 +1,42 @@
+# Live sims-vm unit tests for the Open Cabinet Stereo's main loop, which plays a bar of music
+# (`open_stereo_music`, the two-second `stereo_music` preset) every 60 ticks while the music is
+# on, and none while it is off. These run with no Sim on the lot, whose motives would otherwise
+# decay unlike the game's after 60 turns; `open-stereo.test.toml` tests the rest of the stereo.
+
+[subject]
+antics = "../objects/open-stereo.antics"
+pack = ".."
+
+[[test]]
+name = "a silent stereo plays no music"
+tree = "Main"
+turns = 181
+expect = { result = "yield", attrs = { playing = 0 }, sounds = [] }
+
+[[test]]
+name = "a playing stereo plays a bar at once"
+tree = "Main"
+turns = 1
+given = { attrs = { playing = 1 }, data = { 7 = 4 } }
+expect = { result = "yield", attrs = { playing = 1 }, data = { 7 = 4 }, sounds = ["open_stereo_music"] }
+
+[[test]]
+name = "a playing stereo plays no second bar while the first one lasts"
+tree = "Main"
+turns = 60
+given = { attrs = { playing = 1 } }
+expect = { result = "yield", sounds = ["open_stereo_music"] }
+
+[[test]]
+name = "a playing stereo plays the next bar as the last one ends"
+tree = "Main"
+turns = 61
+given = { attrs = { playing = 1 } }
+expect = { result = "yield", sounds = ["open_stereo_music", "open_stereo_music"] }
+
+[[test]]
+name = "a playing stereo plays a bar every 60 ticks"
+tree = "Main"
+turns = 181
+given = { attrs = { playing = 1 } }
+expect = { result = "yield", attrs = { playing = 1 }, sounds = ["open_stereo_music", "open_stereo_music", "open_stereo_music", "open_stereo_music"] }

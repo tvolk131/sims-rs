@@ -14,8 +14,7 @@
 // keeps that wall plain (the style a window gives its wall is a definition word `.antics` does
 // not set yet).
 //
-// Its sprite is a placeholder: the window shape (`FurnitureShape::Window`, a framed pane split by
-// muntins) has no `.antics` name yet, so it draws the wall phone's shape in a window's colors.
+// Its sprite is the window shape: a white frame around four panes split by muntins, over a sill.
 
 use std::flags::ObjectFlags2;
 
@@ -34,7 +33,7 @@ impl Object for OpenCasementWindow {
     const OBJECT_TYPE: u16 = 8;
     const CATEGORY: Category = Category::Lighting;
     const DESCRIPTION: &str = "A clean-room casement window in a white frame: daylight through its panes brightens the room, and so its score.";
-    const SPRITE: Sprite = Sprite::procedural("wall_phone", #A8CCE4, #F4F8FA, #F0EEE8);
+    const SPRITE: Sprite = Sprite::procedural("window", #A8CCE4, #F4F8FA, #F0EEE8);
     const MASTER_ID: u16 = 1;
     const TILES: &[Tile] = &[
         Tile {

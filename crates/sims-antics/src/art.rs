@@ -45,13 +45,86 @@ pub enum FurnitureShape {
     Mirror,
     /// A wall-hung casement window: a frame (trim) around glass (primary) split into four panes
     /// by muntins, with a sill below and a glint of sky (accent), on the wall behind its tile.
-    /// `.antics` v2 has no name for it yet, so `open-window` draws [`FurnitureShape::WallPhone`]
-    /// in a window's colors meanwhile.
     Window,
     /// A potted houseplant: a pot (primary) with a rim (trim) and a fern's fronds (accent)
-    /// spreading above it, standing on the floor. `.antics` v2 has no name for it yet, so
-    /// `open-houseplant` draws [`FurnitureShape::TrashCan`] in a fern's colors meanwhile.
+    /// spreading above it, standing on the floor.
     Houseplant,
+}
+
+impl FurnitureShape {
+    /// Every name a shape goes by in `.antics` (`Sprite::procedural("name", ..)`) and in an
+    /// `object.toml` (`shape = "name"`): each shape's own name, then any other names it answers to.
+    pub const NAMES: &[(&str, FurnitureShape)] = &[
+        ("bench", FurnitureShape::Bench),
+        ("cot", FurnitureShape::Cot),
+        ("bed", FurnitureShape::Cot),
+        ("basin", FurnitureShape::Basin),
+        ("toilet", FurnitureShape::Toilet),
+        ("sofa", FurnitureShape::Sofa),
+        ("couch", FurnitureShape::Sofa),
+        ("television", FurnitureShape::Television),
+        ("tv", FurnitureShape::Television),
+        ("bookshelf", FurnitureShape::Bookshelf),
+        ("bookcase", FurnitureShape::Bookshelf),
+        ("table", FurnitureShape::Table),
+        ("chair", FurnitureShape::Chair),
+        ("floor_lamp", FurnitureShape::FloorLamp),
+        ("lamp", FurnitureShape::FloorLamp),
+        ("trash_can", FurnitureShape::TrashCan),
+        ("trash", FurnitureShape::TrashCan),
+        ("front_door", FurnitureShape::FrontDoor),
+        ("door", FurnitureShape::FrontDoor),
+        ("mailbox", FurnitureShape::Mailbox),
+        ("box", FurnitureShape::Box),
+        ("double_bed", FurnitureShape::DoubleBed),
+        ("double_bed_left", FurnitureShape::DoubleBedLeft),
+        ("double_bed_right", FurnitureShape::DoubleBedRight),
+        ("fridge", FurnitureShape::Fridge),
+        ("counter", FurnitureShape::Counter),
+        ("stove", FurnitureShape::Stove),
+        ("meal_plate", FurnitureShape::MealPlate),
+        ("plate", FurnitureShape::MealPlate),
+        ("wall_phone", FurnitureShape::WallPhone),
+        ("phone", FurnitureShape::WallPhone),
+        ("shower", FurnitureShape::Shower),
+        ("mirror", FurnitureShape::Mirror),
+        ("window", FurnitureShape::Window),
+        ("houseplant", FurnitureShape::Houseplant),
+        ("plant", FurnitureShape::Houseplant),
+    ];
+
+    /// The shape a name in [`FurnitureShape::NAMES`] stands for.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<FurnitureShape> {
+        Self::NAMES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|&(_, shape)| shape)
+    }
+
+    /// The shape's own name: the first of its [`FurnitureShape::NAMES`].
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(_, shape)| *shape == self)
+            .map_or("", |&(name, _)| name)
+    }
+
+    /// Every name in [`FurnitureShape::NAMES`], comma-separated, for an error naming the choices.
+    #[must_use]
+    pub fn valid_names() -> String {
+        join_names(Self::NAMES)
+    }
+}
+
+/// The names of a name table, comma-separated.
+pub(crate) fn join_names<T>(names: &[(&str, T)]) -> String {
+    names
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// An axis-aligned 3D box in normalized tile space (`x, y in [-0.5, 0.5]`, `z >= 0`).
@@ -1392,6 +1465,95 @@ fn fill_triangle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every shape, in declaration order.
+    const ALL_SHAPES: [FurnitureShape; 26] = [
+        FurnitureShape::Bench,
+        FurnitureShape::Cot,
+        FurnitureShape::Basin,
+        FurnitureShape::Toilet,
+        FurnitureShape::Sofa,
+        FurnitureShape::Television,
+        FurnitureShape::Bookshelf,
+        FurnitureShape::Table,
+        FurnitureShape::Chair,
+        FurnitureShape::FloorLamp,
+        FurnitureShape::TrashCan,
+        FurnitureShape::FrontDoor,
+        FurnitureShape::Mailbox,
+        FurnitureShape::Box,
+        FurnitureShape::DoubleBed,
+        FurnitureShape::DoubleBedLeft,
+        FurnitureShape::DoubleBedRight,
+        FurnitureShape::Fridge,
+        FurnitureShape::Counter,
+        FurnitureShape::Stove,
+        FurnitureShape::MealPlate,
+        FurnitureShape::WallPhone,
+        FurnitureShape::Shower,
+        FurnitureShape::Mirror,
+        FurnitureShape::Window,
+        FurnitureShape::Houseplant,
+    ];
+
+    /// A shape's place in [`ALL_SHAPES`]: a new shape fails to compile here until it is listed.
+    fn shape_index(shape: FurnitureShape) -> usize {
+        match shape {
+            FurnitureShape::Bench => 0,
+            FurnitureShape::Cot => 1,
+            FurnitureShape::Basin => 2,
+            FurnitureShape::Toilet => 3,
+            FurnitureShape::Sofa => 4,
+            FurnitureShape::Television => 5,
+            FurnitureShape::Bookshelf => 6,
+            FurnitureShape::Table => 7,
+            FurnitureShape::Chair => 8,
+            FurnitureShape::FloorLamp => 9,
+            FurnitureShape::TrashCan => 10,
+            FurnitureShape::FrontDoor => 11,
+            FurnitureShape::Mailbox => 12,
+            FurnitureShape::Box => 13,
+            FurnitureShape::DoubleBed => 14,
+            FurnitureShape::DoubleBedLeft => 15,
+            FurnitureShape::DoubleBedRight => 16,
+            FurnitureShape::Fridge => 17,
+            FurnitureShape::Counter => 18,
+            FurnitureShape::Stove => 19,
+            FurnitureShape::MealPlate => 20,
+            FurnitureShape::WallPhone => 21,
+            FurnitureShape::Shower => 22,
+            FurnitureShape::Mirror => 23,
+            FurnitureShape::Window => 24,
+            FurnitureShape::Houseplant => 25,
+        }
+    }
+
+    #[test]
+    fn every_shape_has_a_name_that_names_it() {
+        for (i, &shape) in ALL_SHAPES.iter().enumerate() {
+            assert_eq!(shape_index(shape), i, "{shape:?}");
+            let name = shape.name();
+            assert!(!name.is_empty(), "{shape:?} has a name");
+            assert_eq!(FurnitureShape::from_name(name), Some(shape), "{name}");
+        }
+        // Every listed name names one shape, once.
+        for (i, &(name, shape)) in FurnitureShape::NAMES.iter().enumerate() {
+            assert_eq!(FurnitureShape::from_name(name), Some(shape), "{name}");
+            assert!(
+                FurnitureShape::NAMES[..i].iter().all(|&(n, _)| n != name),
+                "{name} is listed once"
+            );
+        }
+        assert_eq!(FurnitureShape::from_name("wardrobe"), None);
+        assert_eq!(
+            FurnitureShape::from_name("Mirror"),
+            None,
+            "names are lower case"
+        );
+        assert_eq!(FurnitureShape::Mirror.name(), "mirror");
+        assert_eq!(FurnitureShape::Window.name(), "window");
+        assert_eq!(FurnitureShape::Houseplant.name(), "houseplant");
+    }
 
     #[test]
     fn the_mirror_hangs_on_the_wall_framed_around_beveled_glass() {

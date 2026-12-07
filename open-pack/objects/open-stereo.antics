@@ -7,6 +7,9 @@
 // each spot also says when its Sim is dancing there (`dancer_present`, `partner_present`): a dance
 // can be joined once its starter is dancing, Social comes only while both are dancing, and a
 // partner dances the session it joined (`session`) and stops when that session ends.
+//
+// While the music is on, the stereo's main loop plays it a bar at a time, each bar the moment the
+// last one ends; switched off, it plays no more bars.
 
 use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_stretch};
 use std::engine::RefreshMode;
@@ -90,6 +93,18 @@ impl Object for OpenCabinetStereo {
         // and the starter house's objects would otherwise lack.
         self.value = 350;
     }
+
+    /// While the music is on, a bar of it plays every `MUSIC_BAR_TICKS` (the bar's two seconds,
+    /// ending on silence, so the bars run on without a seam); while it is off, the stereo looks
+    /// again a bar later.
+    fn run(&mut self) {
+        loop {
+            if self.playing {
+                play_sound(MUSIC);
+            }
+            sleep(MUSIC_BAR_TICKS);
+        }
+    }
 }
 
 impl OpenCabinetStereo {
@@ -114,6 +129,11 @@ impl OpenCabinetStereo {
     const SWITCH: Sound = Sound::preset("ui_click", "open_stereo_switch");
     const BEAT: Sound = Sound::preset("soft_thud", "open_stereo_beat");
     const FINALE: Sound = Sound::preset("chime", "open_stereo_finale");
+    /// A bar of music: two seconds, ending on silence.
+    const MUSIC: Sound = Sound::preset("stereo_music", "open_stereo_music");
+
+    /// The ticks a bar of music lasts (two seconds).
+    const MUSIC_BAR_TICKS: i16 = 60;
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 

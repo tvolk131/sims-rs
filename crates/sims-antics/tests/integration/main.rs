@@ -19,3 +19,4 @@ mod v2_pr_h_cursor;
 mod v2_pr_h_inline;
 mod v2_pr_h_review;
 mod v2_r3_fixes;
+mod v2_shape_and_sound_names;

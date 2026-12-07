@@ -701,35 +701,12 @@ pub fn validate_relative_filename(name: &str, field: &str) -> Result<()> {
 }
 
 fn parse_furniture_shape(name: &str, field: &str) -> Result<FurnitureShape> {
-    match name {
-        "bench" => Ok(FurnitureShape::Bench),
-        "cot" | "bed" => Ok(FurnitureShape::Cot),
-        "basin" => Ok(FurnitureShape::Basin),
-        "toilet" => Ok(FurnitureShape::Toilet),
-        "sofa" | "couch" => Ok(FurnitureShape::Sofa),
-        "television" | "tv" => Ok(FurnitureShape::Television),
-        "bookshelf" | "bookcase" => Ok(FurnitureShape::Bookshelf),
-        "table" => Ok(FurnitureShape::Table),
-        "chair" => Ok(FurnitureShape::Chair),
-        "floor_lamp" | "lamp" => Ok(FurnitureShape::FloorLamp),
-        "trash_can" | "trash" => Ok(FurnitureShape::TrashCan),
-        "front_door" | "door" => Ok(FurnitureShape::FrontDoor),
-        "mailbox" => Ok(FurnitureShape::Mailbox),
-        "double_bed" => Ok(FurnitureShape::DoubleBed),
-        "double_bed_left" => Ok(FurnitureShape::DoubleBedLeft),
-        "double_bed_right" => Ok(FurnitureShape::DoubleBedRight),
-        "fridge" => Ok(FurnitureShape::Fridge),
-        "counter" => Ok(FurnitureShape::Counter),
-        "stove" => Ok(FurnitureShape::Stove),
-        "meal_plate" | "plate" => Ok(FurnitureShape::MealPlate),
-        "wall_phone" | "phone" => Ok(FurnitureShape::WallPhone),
-        "shower" => Ok(FurnitureShape::Shower),
-        "mirror" => Ok(FurnitureShape::Mirror),
-        "window" => Ok(FurnitureShape::Window),
-        "houseplant" | "plant" => Ok(FurnitureShape::Houseplant),
-        "box" => Ok(FurnitureShape::Box),
-        other => Err(Error::new(format!("unknown {field} '{other}'"))),
-    }
+    FurnitureShape::from_name(name).ok_or_else(|| {
+        Error::new(format!(
+            "unknown {field} '{name}' (expected one of: {})",
+            FurnitureShape::valid_names()
+        ))
+    })
 }
 
 /// Typed `object.toml` manifest bundling metadata, scripts, interactions, slots,
@@ -937,20 +914,13 @@ impl ObjectManifest {
                 let name = req_str(t, "name")?;
                 validate_relative_filename(&name, "[[sound]].name")?;
                 let preset = match opt_str(t, "preset").as_deref() {
-                    Some("ui_click") | None => SoundPreset::UiClick,
-                    Some("chime") => SoundPreset::Chime,
-                    Some("wood_creak") => SoundPreset::WoodCreak,
-                    Some("water_flush") => SoundPreset::WaterFlush,
-                    Some("soft_thud") => SoundPreset::SoftThud,
-                    Some("phone_ring") => SoundPreset::PhoneRing,
-                    Some("phone_dial") => SoundPreset::PhoneDial,
-                    Some("sizzle") => SoundPreset::Sizzle,
-                    Some("shower_spray") => SoundPreset::ShowerSpray,
-                    Some("wrench_clank") => SoundPreset::WrenchClank,
-                    Some("stereo_music") => SoundPreset::StereoMusic,
-                    Some(other) => {
-                        return Err(Error::new(format!("unknown [[sound]].preset '{other}'")));
-                    }
+                    None => SoundPreset::UiClick,
+                    Some(preset) => SoundPreset::from_name(preset).ok_or_else(|| {
+                        Error::new(format!(
+                            "unknown [[sound]].preset '{preset}' (expected one of: {})",
+                            SoundPreset::valid_names()
+                        ))
+                    })?,
                 };
                 sounds.push(SoundSpec { id, name, preset });
             }
