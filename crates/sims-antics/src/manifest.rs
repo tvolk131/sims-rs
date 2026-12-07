@@ -725,6 +725,8 @@ fn parse_furniture_shape(name: &str, field: &str) -> Result<FurnitureShape> {
         "wall_phone" | "phone" => Ok(FurnitureShape::WallPhone),
         "shower" => Ok(FurnitureShape::Shower),
         "mirror" => Ok(FurnitureShape::Mirror),
+        "window" => Ok(FurnitureShape::Window),
+        "houseplant" | "plant" => Ok(FurnitureShape::Houseplant),
         "box" => Ok(FurnitureShape::Box),
         other => Err(Error::new(format!("unknown {field} '{other}'"))),
     }

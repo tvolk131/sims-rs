@@ -33,6 +33,7 @@ const BUYABLE: &[(u32, i32)] = &[
     (0x7F00_0090, 50),  // mailbox
     (0x7F00_00A0, 250), // easel
     (0x7F00_00A1, 450), // chess table
+    (0x7F00_00C2, 75),  // fern
 ];
 
 const DOUBLE_BED: u32 = 0x7F00_0012;
@@ -41,6 +42,10 @@ const WALL_PHONE: u32 = 0x7F00_0030;
 const WALL_PHONE_PRICE: i32 = 95;
 const CHESS_TABLE: u32 = 0x7F00_00A1;
 const BOOKSHELF: u32 = 0x7F00_0053;
+/// The window's one tile (it hangs only on a wall, so it is not bought on
+/// the lawn here: `open_pack_windows_and_plants` buys one).
+const WINDOW_PANE: u32 = 0x7F00_00C1;
+const WINDOW_PRICE: i32 = 160;
 
 /// Facing (data word 1), in eighths of a turn clockwise from north.
 const FACING: usize = 1;
@@ -256,7 +261,8 @@ fn the_wall_phone_needs_a_wall_behind_it() {
 /// Every object of the starter house stands where a player could put it:
 /// picked up with the cheat off, each goes back onto its own tile (the
 /// double bed by its lead, across both its tiles), facing as it did; the
-/// phone hangs on the living room's east wall, facing west.
+/// phone hangs on the living room's east wall, facing west, and each window
+/// on its own wall, facing into its room.
 #[test]
 fn every_starter_object_goes_back_where_it_stood() {
     let mut game = open_pack_game();
@@ -270,12 +276,13 @@ fn every_starter_object_goes_back_where_it_stood() {
             o.person.is_none()
                 && (BUYABLE.iter().any(|&(guid, _)| guid == o.guid)
                     || o.guid == WALL_PHONE
+                    || o.guid == WINDOW_PANE
                     || o.guid == DOUBLE_BED_TILES[0])
         })
         .map(|(&id, _)| id)
         .collect();
-    // The 19 placements of `starter-house.toml`.
-    assert_eq!(starter.len(), 19, "{starter:?}");
+    // The 20 placements and 5 windows of `starter-house.toml`.
+    assert_eq!(starter.len(), 25, "{starter:?}");
     let phone = object_id(&game, WALL_PHONE);
     assert_eq!(facing(&game, phone), WEST);
     for id in starter {
@@ -309,6 +316,7 @@ fn every_starter_object_sells_back_for_its_catalog_price() {
     let mut game = open_pack_game();
     let price_of = |guid: u32| match guid {
         WALL_PHONE => Some(WALL_PHONE_PRICE),
+        WINDOW_PANE => Some(WINDOW_PRICE),
         g if g == DOUBLE_BED_TILES[0] => Some(680),
         g => BUYABLE.iter().find(|&&(b, _)| b == g).map(|&(_, p)| p),
     };
@@ -320,7 +328,7 @@ fn every_starter_object_sells_back_for_its_catalog_price() {
         .filter(|(_, o)| o.person.is_none())
         .filter_map(|(&id, o)| price_of(o.guid).map(|price| (id, o.guid, price)))
         .collect();
-    assert_eq!(starter.len(), 19, "{starter:?}");
+    assert_eq!(starter.len(), 25, "{starter:?}");
     for (id, guid, price) in starter {
         let before = funds(&game);
         let held = game

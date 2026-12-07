@@ -96,6 +96,39 @@ y = 31
 side = "north"
 object = "open-archway"
 
+# Windows on the cottage's outside walls: each hangs on its tile with the wall on its `side`
+# behind it, facing into the room, and the wall there takes a window's style (so Build Mode sells
+# the window with its wall). Daylight through them lights the rooms (`open-window.antics`).
+[[window]]
+x = 22
+y = 29
+side = "west"
+object = "open-window"
+
+[[window]]
+x = 23
+y = 30
+side = "south"
+object = "open-window"
+
+[[window]]
+x = 34
+y = 28
+side = "east"
+object = "open-window"
+
+[[window]]
+x = 25
+y = 18
+side = "north"
+object = "open-window"
+
+[[window]]
+x = 34
+y = 20
+side = "east"
+object = "open-window"
+
 # Starter Cottage Furniture Placements (all household essentials)
 [[placement]]
 object = "open-double-bed"
@@ -201,6 +234,15 @@ x = 26
 y = 25
 level = 1
 direction = 0
+
+# In the living room's north-west corner, facing into the room (a Sim waters it from the tile
+# in front of it); a Sim waters it once it is thirsty.
+[[placement]]
+object = "open-houseplant"
+x = 22
+y = 24
+level = 1
+direction = 4
 
 # On the living room's east wall, facing west into the room (a wall phone needs a wall behind it).
 [[placement]]

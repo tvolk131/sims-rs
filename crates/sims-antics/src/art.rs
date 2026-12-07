@@ -43,6 +43,15 @@ pub enum FurnitureShape {
     /// A wall-hung mirror: a wooden frame (trim) around beveled glass (primary) with streaks of
     /// reflected light (accent), on the wall behind its tile like [`FurnitureShape::WallPhone`].
     Mirror,
+    /// A wall-hung casement window: a frame (trim) around glass (primary) split into four panes
+    /// by muntins, with a sill below and a glint of sky (accent), on the wall behind its tile.
+    /// `.antics` v2 has no name for it yet, so `open-window` draws [`FurnitureShape::WallPhone`]
+    /// in a window's colors meanwhile.
+    Window,
+    /// A potted houseplant: a pot (primary) with a rim (trim) and a fern's fronds (accent)
+    /// spreading above it, standing on the floor. `.antics` v2 has no name for it yet, so
+    /// `open-houseplant` draws [`FurnitureShape::TrashCan`] in a fern's colors meanwhile.
+    Houseplant,
 }
 
 /// An axis-aligned 3D box in normalized tile space (`x, y in [-0.5, 0.5]`, `z >= 0`).
@@ -682,6 +691,98 @@ fn shape_geometry(
             IsoBox {
                 min: [0.05, 0.355, 0.64],
                 max: [0.08, 0.36, 0.80],
+                base_rgb: accent,
+            },
+        ],
+        FurnitureShape::Window => vec![
+            // Frame against the wall, the glass set into it
+            IsoBox {
+                min: [-0.38, 0.40, 0.46],
+                max: [0.38, 0.46, 1.32],
+                base_rgb: trim,
+            },
+            // Glass
+            IsoBox {
+                min: [-0.32, 0.37, 0.52],
+                max: [0.32, 0.40, 1.26],
+                base_rgb: primary,
+            },
+            // Muntins: one up the middle, one across, in front of the glass
+            IsoBox {
+                min: [-0.02, 0.355, 0.52],
+                max: [0.02, 0.37, 1.26],
+                base_rgb: trim,
+            },
+            IsoBox {
+                min: [-0.32, 0.355, 0.87],
+                max: [0.32, 0.37, 0.91],
+                base_rgb: trim,
+            },
+            // Sill along the bottom, standing out into the room
+            IsoBox {
+                min: [-0.42, 0.30, 0.42],
+                max: [0.42, 0.46, 0.48],
+                base_rgb: trim,
+            },
+            // A glint of sky in the upper panes
+            IsoBox {
+                min: [-0.26, 0.365, 1.02],
+                max: [-0.20, 0.37, 1.20],
+                base_rgb: accent,
+            },
+            IsoBox {
+                min: [0.12, 0.365, 1.08],
+                max: [0.16, 0.37, 1.20],
+                base_rgb: accent,
+            },
+        ],
+        FurnitureShape::Houseplant => vec![
+            // Pot, narrowing to its foot
+            IsoBox {
+                min: [-0.13, -0.13, 0.0],
+                max: [0.13, 0.13, 0.10],
+                base_rgb: shade(primary, 3, 4),
+            },
+            IsoBox {
+                min: [-0.17, -0.17, 0.10],
+                max: [0.17, 0.17, 0.32],
+                base_rgb: primary,
+            },
+            // Rim
+            IsoBox {
+                min: [-0.20, -0.20, 0.32],
+                max: [0.20, 0.20, 0.38],
+                base_rgb: trim,
+            },
+            // The fern: a crown of fronds, spreading out over the rim, and a tuft above them
+            IsoBox {
+                min: [-0.18, -0.18, 0.38],
+                max: [0.18, 0.18, 0.64],
+                base_rgb: accent,
+            },
+            IsoBox {
+                min: [-0.34, -0.08, 0.46],
+                max: [-0.18, 0.08, 0.58],
+                base_rgb: shade(accent, 4, 5),
+            },
+            IsoBox {
+                min: [0.18, -0.08, 0.46],
+                max: [0.34, 0.08, 0.58],
+                base_rgb: shade(accent, 4, 5),
+            },
+            IsoBox {
+                min: [-0.08, -0.34, 0.46],
+                max: [0.08, -0.18, 0.58],
+                base_rgb: shade(accent, 4, 5),
+            },
+            IsoBox {
+                min: [-0.08, 0.18, 0.46],
+                max: [0.08, 0.34, 0.58],
+                base_rgb: shade(accent, 4, 5),
+            },
+            IsoBox {
+                min: [-0.09, -0.09, 0.64],
+                max: [0.09, 0.09, 0.80],
                 base_rgb: accent,
             },
         ],
@@ -1342,5 +1443,102 @@ mod tests {
             let opaque = frame.pixels.iter().filter(|p| p.alpha > 0).count();
             assert!(opaque > 20, "view {i} draws the mirror ({opaque} pixels)");
         }
+    }
+
+    /// Every view of `shape` draws it, in four rotations at three zooms.
+    fn renders_in_every_view(shape: FurnitureShape, label: &str) {
+        let spec = SpriteSpec {
+            shape,
+            primary_rgb: [168, 204, 228],
+            accent_rgb: [78, 154, 72],
+            trim_rgb: [240, 238, 232],
+        };
+        let sprites = generate_furniture_sprites(&spec, 100, 100, 100, label);
+        assert_eq!(
+            sprites.spr2.frames.len(),
+            12,
+            "four rotations at three zooms"
+        );
+        for (i, frame) in sprites.spr2.frames.iter().enumerate() {
+            let opaque = frame.pixels.iter().filter(|p| p.alpha > 0).count();
+            assert!(opaque > 20, "view {i} draws the {label} ({opaque} pixels)");
+        }
+    }
+
+    #[test]
+    fn the_window_hangs_on_the_wall_its_glass_framed_and_split_into_panes() {
+        let (glass, sky, frame_rgb) = ([168, 204, 228], [244, 248, 250], [240, 238, 232]);
+        let boxes = shape_geometry(FurnitureShape::Window, glass, sky, frame_rgb);
+        // Wall-hung: nothing reaches the floor, everything is against the wall behind it (+y).
+        for b in &boxes {
+            assert!(b.min[2] >= 0.4, "off the floor: {b:?}");
+            assert!(b.min[1] >= 0.30 && b.max[1] <= 0.46, "on the wall: {b:?}");
+        }
+        let with = |rgb: [u8; 3]| boxes.iter().filter(move |b| b.base_rgb == rgb);
+        let pane = with(glass).next().expect("the glass");
+        let trim: Vec<_> = with(frame_rgb).collect();
+        let frame = trim
+            .iter()
+            .find(|b| b.max[1] == 0.46 && b.min[1] == 0.40)
+            .expect("a frame");
+        // The glass sits inside the frame, in front of it.
+        assert!(pane.min[0] > frame.min[0] && pane.max[0] < frame.max[0]);
+        assert!(pane.min[2] > frame.min[2] && pane.max[2] < frame.max[2]);
+        assert!(pane.max[1] <= frame.min[1]);
+        // Two muntins cross the glass in front of it: one up it, one across it.
+        let muntins: Vec<_> = trim.iter().filter(|b| b.max[1] <= pane.min[1]).collect();
+        assert_eq!(muntins.len(), 2, "{muntins:?}");
+        assert!(
+            muntins
+                .iter()
+                .any(|m| m.min[2] == pane.min[2] && m.max[2] == pane.max[2])
+        );
+        assert!(
+            muntins
+                .iter()
+                .any(|m| m.min[0] == pane.min[0] && m.max[0] == pane.max[0])
+        );
+        // A sill under the frame, out into the room further than the frame.
+        let sill = trim
+            .iter()
+            .find(|b| b.min[2] < frame.min[2])
+            .expect("a sill");
+        assert!(sill.min[1] < pane.min[1] && sill.max[2] > frame.min[2]);
+        // A glint of sky on the glass.
+        for glint in with(sky) {
+            assert!(glint.max[1] <= pane.min[1], "on the glass: {glint:?}");
+            assert!(glint.min[2] > pane.min[2] && glint.max[2] < pane.max[2]);
+        }
+    }
+
+    #[test]
+    fn the_houseplant_stands_in_its_pot_its_fronds_spreading_above_it() {
+        let (clay, leaf, rim) = ([184, 100, 62], [78, 154, 72], [140, 74, 44]);
+        let boxes = shape_geometry(FurnitureShape::Houseplant, clay, leaf, rim);
+        // On the floor, within its tile.
+        assert!(boxes.iter().any(|b| b.min[2] == 0.0), "on the floor");
+        for b in &boxes {
+            assert!(b.min[0] >= -0.5 && b.max[0] <= 0.5 && b.min[1] >= -0.5 && b.max[1] <= 0.5);
+        }
+        let pot = boxes.iter().find(|b| b.base_rgb == clay).expect("a pot");
+        let rim = boxes.iter().find(|b| b.base_rgb == rim).expect("a rim");
+        assert!(rim.min[2] >= pot.max[2] && rim.min[0] < pot.min[0]);
+        // The leaves grow above the rim and spread wider than it.
+        let leaves: Vec<_> = boxes
+            .iter()
+            .filter(|b| b.base_rgb == leaf || b.base_rgb == shade(leaf, 4, 5))
+            .collect();
+        assert!(leaves.len() >= 5, "a crown of fronds");
+        for l in &leaves {
+            assert!(l.min[2] >= rim.max[2], "above the rim: {l:?}");
+        }
+        let spread = leaves.iter().map(|l| l.max[0]).fold(f32::MIN, f32::max);
+        assert!(spread > rim.max[0], "wider than the pot");
+    }
+
+    #[test]
+    fn the_window_and_the_houseplant_render_in_every_view() {
+        renders_in_every_view(FurnitureShape::Window, "Window");
+        renders_in_every_view(FurnitureShape::Houseplant, "Houseplant");
     }
 }

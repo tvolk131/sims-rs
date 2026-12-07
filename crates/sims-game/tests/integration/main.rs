@@ -31,6 +31,7 @@ mod open_pack_repair;
 mod open_pack_routing;
 mod open_pack_skills;
 mod open_pack_socials;
+mod open_pack_windows_and_plants;
 mod open_pack_work;
 mod options_and_dialogs;
 mod perf_part4;

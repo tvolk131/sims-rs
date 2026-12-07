@@ -1,0 +1,45 @@
+# Live sims-vm unit tests for the Open Potted Fern's main loop, which dries it a point of moisture
+# every 300 ticks and shows each state once the fern reaches it (thirsty below 50: room impact 0,
+# graphic 1; wilted below 20: room impact -2, graphic 2). These run with no Sim on the lot, whose
+# motives would otherwise decay unlike the game's after 60 turns; `open-houseplant.test.toml`
+# tests the rest of the fern.
+
+[subject]
+antics = "../objects/open-houseplant.antics"
+pack = ".."
+
+[[test]]
+name = "the main loop dries the fern a point at a time"
+tree = "Main"
+turns = 301
+given = { attrs = { moisture = 80 }, data = { 7 = 3 } }
+expect = { result = "yield", attrs = { moisture = 79 }, data = { 0 = 0, 7 = 3 } }
+
+[[test]]
+name = "a fern drying below 50 turns thirsty"
+tree = "Main"
+turns = 301
+given = { attrs = { moisture = 50 }, data = { 7 = 3 } }
+expect = { result = "yield", attrs = { moisture = 49 }, data = { 0 = 1, 7 = 0 } }
+
+[[test]]
+name = "a fern drying below 20 wilts"
+tree = "Main"
+turns = 301
+given = { attrs = { moisture = 20 }, data = { 0 = 1, 7 = 0 } }
+expect = { result = "yield", attrs = { moisture = 19 }, data = { 0 = 2, 7 = -2 } }
+
+[[test]]
+name = "a dry fern stays at no moisture"
+tree = "Main"
+turns = 301
+given = { attrs = { moisture = 0 }, data = { 0 = 2, 7 = -2 } }
+expect = { result = "yield", attrs = { moisture = 0 }, data = { 0 = 2, 7 = -2 } }
+
+[[test]]
+name = "a wilted fern drags its room down"
+room = true
+tree = "Main"
+turns = 301
+given = { attrs = { moisture = 1 } }
+expect = { result = "yield", attrs = { moisture = 0 }, data = { 7 = -2 }, room = { impact = -2, objects = 1 } }

@@ -113,6 +113,7 @@ pub fn compile_standalone_pack_dir(dir: &Path) -> Result<StandalonePack> {
     for entry in &pack.objects {
         let iff = Iff::parse(entry.object.iff_bytes.clone())?;
         let mut price = 100u16;
+        let mut object_type = 0u16;
         let is_multipart = !entry.object.tile_guids.is_empty();
         let mut tiles: Vec<PlacedTileInfo> = Vec::new();
         if is_multipart {
@@ -127,6 +128,7 @@ pub fn compile_standalone_pack_dir(dir: &Path) -> Result<StandalonePack> {
                     let lead_tile = w(63);
                     if sub_index == -1 {
                         price = obj_price;
+                        object_type = w(9);
                     } else {
                         tiles.push(PlacedTileInfo {
                             name: chunk.label.clone(),
@@ -149,6 +151,7 @@ pub fn compile_standalone_pack_dir(dir: &Path) -> Result<StandalonePack> {
         {
             let w = |i: usize| objd.words.get(i).copied().unwrap_or(0);
             price = w(18);
+            object_type = w(9);
             tiles.push(PlacedTileInfo {
                 name: entry.object.name.clone(),
                 guid: entry.object.guid,
@@ -164,6 +167,7 @@ pub fn compile_standalone_pack_dir(dir: &Path) -> Result<StandalonePack> {
                 name: entry.object.name.clone(),
                 price,
                 is_multipart,
+                object_type,
                 tiles,
             },
         );

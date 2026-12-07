@@ -596,7 +596,7 @@ pub struct StarterSimSpec {
 }
 
 /// Wall edge for an interior or exterior doorway opening.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DoorwaySide {
     West,
     North,
@@ -644,6 +644,78 @@ impl StarterDoorwaySpec {
     }
 }
 
+/// Wall style a starter-house [`StarterWindowSpec`] gives the wall segment behind it: a window's
+/// (it bounds the rooms on either side and keeps the outdoors out like a plain wall, a Sim does
+/// not route across it, and Build Mode's wall tool sells the window on a segment in this style
+/// before it demolishes or draws over the segment, as it does a door).
+pub const WINDOW_WALL_STYLE: u16 = 22;
+
+/// Object type (definition word 9) of a window or a door: the engine's portals.
+pub const PORTAL_OBJECT_TYPE: u16 = 8;
+
+/// The side of its tile a starter-house window's wall is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowSide {
+    West,
+    North,
+    East,
+    South,
+}
+
+/// One window hung on a wall of the starter house: the object (a group of one lead tile) stands
+/// on tile `(x, y)` with the wall on its `side` behind it, facing into the room, and that wall
+/// segment takes [`WINDOW_WALL_STYLE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StarterWindowSpec {
+    pub x: usize,
+    pub y: usize,
+    pub side: WindowSide,
+    /// The window object's slug.
+    pub object: String,
+}
+
+impl WindowSide {
+    /// The side's name in `starter-house.toml`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::West => "west",
+            Self::North => "north",
+            Self::East => "east",
+            Self::South => "south",
+        }
+    }
+}
+
+impl StarterWindowSpec {
+    /// Where the window goes: on its tile, facing away from its wall (an object's wall behind it
+    /// is south of it at facing 0, west at 2, north at 4 and east at 6).
+    pub fn placement(&self) -> StarterPlacementSpec {
+        let direction = match self.side {
+            WindowSide::South => 0,
+            WindowSide::West => 2,
+            WindowSide::North => 4,
+            WindowSide::East => 6,
+        };
+        StarterPlacementSpec {
+            object_slug: self.object.clone(),
+            x: self.x as i32,
+            y: self.y as i32,
+            level: 1,
+            direction,
+        }
+    }
+
+    /// The wall segment behind the window, as the tile whose west or north edge it is.
+    pub fn wall(&self) -> (usize, usize, DoorwaySide) {
+        match self.side {
+            WindowSide::West => (self.x, self.y, DoorwaySide::West),
+            WindowSide::North => (self.x, self.y, DoorwaySide::North),
+            WindowSide::East => (self.x + 1, self.y, DoorwaySide::West),
+            WindowSide::South => (self.x, self.y + 1, DoorwaySide::North),
+        }
+    }
+}
+
 /// Parsed `starter-house.toml` manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StarterHouseManifest {
@@ -656,6 +728,7 @@ pub struct StarterHouseManifest {
     pub roof: String,
     pub rooms: Vec<StarterRoomSpec>,
     pub doorways: Vec<StarterDoorwaySpec>,
+    pub windows: Vec<StarterWindowSpec>,
     pub placements: Vec<StarterPlacementSpec>,
     pub sims: Vec<StarterSimSpec>,
 }
@@ -667,7 +740,7 @@ impl StarterHouseManifest {
         for (key, value) in &root {
             match (key.as_str(), value) {
                 ("house", TomlValue::Table(_)) => {}
-                ("room" | "doorway" | "placement" | "sim", TomlValue::Array(_)) => {}
+                ("room" | "doorway" | "window" | "placement" | "sim", TomlValue::Array(_)) => {}
                 (other, _) => {
                     return Err(Error::new(format!(
                         "unknown or invalid section '{other}' in starter-house.toml"
@@ -768,6 +841,40 @@ impl StarterHouseManifest {
                     )));
                 }
                 doorways.push(StarterDoorwaySpec { x, y, side, object });
+            }
+        }
+
+        let mut windows = Vec::new();
+        if let Some(TomlValue::Array(arr)) = root.get("window") {
+            for item in arr {
+                let TomlValue::Table(t) = item else {
+                    return Err(Error::new("[[window]] entries must be tables"));
+                };
+                let x = usize::from(req_u16(t, "x")?);
+                let y = usize::from(req_u16(t, "y")?);
+                if x >= 64 || y >= 64 {
+                    return Err(Error::new(format!("[[window]] ({x}, {y}) outside 0..64")));
+                }
+                let side = match req_str(t, "side")?.as_str() {
+                    "west" => WindowSide::West,
+                    "north" => WindowSide::North,
+                    "east" => WindowSide::East,
+                    "south" => WindowSide::South,
+                    other => {
+                        return Err(Error::new(format!(
+                            "unknown [[window]].side '{other}' (expected 'west', 'north', \
+                             'east' or 'south')"
+                        )));
+                    }
+                };
+                if (side == WindowSide::East && x == 63) || (side == WindowSide::South && y == 63) {
+                    return Err(Error::new(format!(
+                        "[[window]] ({x}, {y}) has no wall on its {} side inside the lot",
+                        side.name()
+                    )));
+                }
+                let object = req_str(t, "object")?;
+                windows.push(StarterWindowSpec { x, y, side, object });
             }
         }
 
@@ -877,6 +984,7 @@ impl StarterHouseManifest {
             roof,
             rooms,
             doorways,
+            windows,
             placements,
             sims,
         })
@@ -900,6 +1008,8 @@ pub struct PlacedObjectInfo {
     pub name: String,
     pub price: u16,
     pub is_multipart: bool,
+    /// The object's type (its definition word 9, the master's for a multi-tile object).
+    pub object_type: u16,
     pub tiles: Vec<PlacedTileInfo>,
 }
 
@@ -1013,27 +1123,29 @@ pub fn build_starter_house_iff(
         }
     };
 
-    let set_style = |grid: &mut [u8], x: usize, y: usize, side: DoorwaySide| {
+    // Gives an existing wall segment (the west or north edge of tile (x, y)) a style; false
+    // when there is no wall there.
+    let set_style = |grid: &mut [u8], x: usize, y: usize, side: DoorwaySide, style: u16| {
         let c = (x * SIZE + y) * 14;
         let (bit, at) = match side {
             DoorwaySide::West => (1, c + 2),
             DoorwaySide::North => (2, c + 4),
         };
         if grid[c] & bit == 0 {
-            return Err(Error::new(format!(
-                "[[doorway]] ({x}, {y}) with an object needs a wall on its {} side",
-                match side {
-                    DoorwaySide::West => "west",
-                    DoorwaySide::North => "north",
-                }
-            )));
+            return false;
         }
-        grid[at..at + 2].copy_from_slice(&DOORWAY_WALL_STYLE.to_le_bytes());
-        Ok(())
+        grid[at..at + 2].copy_from_slice(&style.to_le_bytes());
+        true
     };
 
-    let mut door_placements = Vec::new();
+    // Who uses each wall segment (the west or north edge of a tile): a window may not share
+    // one with a doorway or another window.
+    let mut segments: BTreeMap<(usize, usize, DoorwaySide), String> = BTreeMap::new();
+    let mut wall_placements = Vec::new();
     for dw in &manifest.doorways {
+        segments
+            .entry((dw.x, dw.y, dw.side))
+            .or_insert_with(|| format!("[[doorway]] ({}, {})", dw.x, dw.y));
         match (dw.placement(), dw.side) {
             (Some(placement), side) => {
                 // A doorway's object is a two-tile door: its lead tile, and
@@ -1060,12 +1172,59 @@ pub fn build_starter_house_iff(
                         dw.x, dw.y, placement.object_slug
                     )));
                 }
-                set_style(&mut ground_walls, dw.x, dw.y, side)?;
-                door_placements.push(placement);
+                if !set_style(&mut ground_walls, dw.x, dw.y, side, DOORWAY_WALL_STYLE) {
+                    return Err(Error::new(format!(
+                        "[[doorway]] ({}, {}) with an object needs a wall on its {} side",
+                        dw.x,
+                        dw.y,
+                        match side {
+                            DoorwaySide::West => "west",
+                            DoorwaySide::North => "north",
+                        }
+                    )));
+                }
+                wall_placements.push(placement);
             }
             (None, DoorwaySide::West) => clear_wall_west(&mut ground_walls, dw.x, dw.y),
             (None, DoorwaySide::North) => clear_wall_north(&mut ground_walls, dw.x, dw.y),
         }
+    }
+
+    // A window hangs on its tile against a wall in a window's style: a portal (object type 8)
+    // that is a group of one lead tile.
+    for window in &manifest.windows {
+        let placement = window.placement();
+        let info = catalog.get(&placement.object_slug).ok_or_else(|| {
+            Error::new(format!(
+                "starter-house.toml references unknown object '{}'",
+                placement.object_slug
+            ))
+        })?;
+        let one_lead_tile = matches!(info.tiles.as_slice(), [pane] if pane.is_lead);
+        if !(info.is_multipart && info.object_type == PORTAL_OBJECT_TYPE && one_lead_tile) {
+            return Err(Error::new(format!(
+                "[[window]] ({}, {}) object '{}' is not a window (an object of type {} that is \
+                 a group of one lead tile)",
+                window.x, window.y, placement.object_slug, PORTAL_OBJECT_TYPE
+            )));
+        }
+        let (x, y, side) = window.wall();
+        let this = format!("[[window]] ({}, {})", window.x, window.y);
+        if let Some(other) = segments.insert((x, y, side), this.clone()) {
+            return Err(Error::new(format!(
+                "{this} hangs on the wall {other} uses: one wall segment takes one window or \
+                 doorway"
+            )));
+        }
+        if !set_style(&mut ground_walls, x, y, side, WINDOW_WALL_STYLE) {
+            return Err(Error::new(format!(
+                "[[window]] ({}, {}) needs a wall on its {} side",
+                window.x,
+                window.y,
+                window.side.name()
+            )));
+        }
+        wall_placements.push(placement);
     }
 
     // 2. Build objt + ObjM + ground/upper object grids (Arry #3, #103).
@@ -1091,7 +1250,7 @@ pub fn build_starter_house_iff(
     let mut next_obj_id = 1u16;
     let mut objects_value: i32 = 0;
 
-    for pl in manifest.placements.iter().chain(&door_placements) {
+    for pl in manifest.placements.iter().chain(&wall_placements) {
         let info = catalog.get(&pl.object_slug).ok_or_else(|| {
             Error::new(format!(
                 "starter-house.toml references unknown object '{}'",
@@ -1971,7 +2130,8 @@ mod tests {
         )
     }
 
-    /// A two-tile door: a lead tile and one more one tile on (south at facing 0).
+    /// A two-tile door (a lead tile and one more one tile on, south at facing 0), a window, and
+    /// objects that are neither.
     fn catalog() -> BTreeMap<String, PlacedObjectInfo> {
         let tile = |name: &str, guid, group, is_lead| PlacedTileInfo {
             name: name.to_owned(),
@@ -1980,14 +2140,15 @@ mod tests {
             group,
             is_lead,
         };
-        let object = |slug: &str, tiles| {
+        let object = |slug: &str, is_multipart, object_type, tiles| {
             (
                 slug.to_owned(),
                 PlacedObjectInfo {
                     slug: slug.to_owned(),
                     name: slug.to_owned(),
                     price: 0,
-                    is_multipart: true,
+                    is_multipart,
+                    object_type,
                     tiles,
                 },
             )
@@ -1995,20 +2156,43 @@ mod tests {
         BTreeMap::from([
             object(
                 "door",
+                true,
+                PORTAL_OBJECT_TYPE,
                 vec![
                     tile("Near", 0x7F00_1001, [0, 0, 0], true),
                     tile("Far", 0x7F00_1002, [0, 1, 0], false),
                 ],
             ),
-            // One tile: nothing to stand across the wall.
-            object("stool", vec![tile("Stool", 0x7F00_1003, [0, 0, 0], true)]),
+            // One tile, on its own: nothing to stand across the wall, and not a window.
+            object(
+                "stool",
+                false,
+                4,
+                vec![tile("Stool", 0x7F00_1003, [0, 0, 0], true)],
+            ),
             // Two tiles side by side: the second would stand along the wall.
             object(
                 "bench",
+                true,
+                4,
                 vec![
                     tile("Left", 0x7F00_1004, [0, 0, 0], true),
                     tile("Right", 0x7F00_1005, [1, 0, 0], false),
                 ],
+            ),
+            // A portal that is a group of one lead tile.
+            object(
+                "window",
+                true,
+                PORTAL_OBJECT_TYPE,
+                vec![tile("Pane", 0x7F00_1006, [0, 0, 0], true)],
+            ),
+            // A group of one lead tile that is not a portal.
+            object(
+                "panel",
+                true,
+                4,
+                vec![tile("Panel", 0x7F00_1007, [0, 0, 0], true)],
             ),
         ])
     }
@@ -2142,5 +2326,188 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    /// A `[[window]]` entry on tile `(x, y)` with its wall on `side`.
+    fn window(x: usize, y: usize, side: &str, object: &str) -> String {
+        format!("[[window]]\nx = {x}\ny = {y}\nside = \"{side}\"\nobject = \"{object}\"\n\n")
+    }
+
+    #[test]
+    fn a_window_faces_away_from_its_wall() {
+        let manifest = StarterHouseManifest::parse(&house(
+            &[
+                window(20, 21, "west", "window"),
+                window(21, 20, "north", "window"),
+                window(25, 21, "east", "window"),
+                window(21, 25, "south", "window"),
+            ]
+            .concat(),
+        ))
+        .expect("a valid manifest");
+        let placed: Vec<_> = manifest
+            .windows
+            .iter()
+            .map(|w| {
+                let p = w.placement();
+                assert_eq!((p.object_slug.as_str(), p.level), ("window", 1));
+                ((p.x, p.y, p.direction), w.wall())
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ((20, 21, 2), (20, 21, DoorwaySide::West)),
+                ((21, 20, 4), (21, 20, DoorwaySide::North)),
+                ((25, 21, 6), (26, 21, DoorwaySide::West)),
+                ((21, 25, 0), (21, 26, DoorwaySide::North)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_keeps_its_wall_in_the_window_style() {
+        let manifest = StarterHouseManifest::parse(&house(
+            &[
+                window(20, 21, "west", "window"),
+                window(21, 20, "north", "window"),
+                window(25, 21, "east", "window"),
+                window(21, 25, "south", "window"),
+                // Either side of the house's inner wall.
+                window(22, 22, "east", "window"),
+                window(23, 24, "west", "window"),
+            ]
+            .concat(),
+        ))
+        .expect("a valid manifest");
+        let walls = walls(&manifest).expect("the house builds");
+        let cell = |x, y| walls.cell(x, y).expect("a cell");
+        let west = |x, y| {
+            (
+                cell(x, y)[0] & 1,
+                u16::from_le_bytes([cell(x, y)[2], cell(x, y)[3]]),
+            )
+        };
+        let north = |x, y| {
+            (
+                cell(x, y)[0] & 2,
+                u16::from_le_bytes([cell(x, y)[4], cell(x, y)[5]]),
+            )
+        };
+        for (x, y) in [(20, 21), (26, 21), (23, 22), (23, 24)] {
+            assert_eq!(
+                west(x, y),
+                (1, WINDOW_WALL_STYLE),
+                "west wall of ({x}, {y})"
+            );
+        }
+        for (x, y) in [(21, 20), (21, 26)] {
+            assert_eq!(
+                north(x, y),
+                (2, WINDOW_WALL_STYLE),
+                "north wall of ({x}, {y})"
+            );
+        }
+        // The rest of each wall keeps the room's style.
+        assert_eq!(west(20, 22), (1, 1));
+        assert_eq!(west(23, 23), (1, 1));
+        assert_eq!(north(22, 20), (2, 1));
+    }
+
+    #[test]
+    fn a_window_needs_a_wall_a_side_and_a_one_tile_portal() {
+        let no_wall = StarterHouseManifest::parse(&house(&window(21, 22, "west", "window")))
+            .expect("a valid manifest");
+        let error = walls(&no_wall).expect_err("no wall at x = 21");
+        assert!(
+            error
+                .message
+                .contains("[[window]] (21, 22) needs a wall on its west side"),
+            "{error:?}"
+        );
+        let bad_side = StarterHouseManifest::parse(&house(&window(21, 22, "up", "window")))
+            .expect_err("no such side");
+        assert!(
+            bad_side.message.contains("unknown [[window]].side 'up'"),
+            "{bad_side:?}"
+        );
+        for (x, y, side) in [(63, 22, "east"), (22, 63, "south")] {
+            let off_lot = StarterHouseManifest::parse(&house(&window(x, y, side, "window")))
+                .expect_err("the wall is off the lot");
+            assert!(
+                off_lot
+                    .message
+                    .contains(&format!("has no wall on its {side} side")),
+                "{off_lot:?}"
+            );
+        }
+        for slug in ["door", "bench", "stool", "panel"] {
+            let manifest = StarterHouseManifest::parse(&house(&window(20, 21, "west", slug)))
+                .expect("a valid manifest");
+            let error = walls(&manifest).expect_err("not a window");
+            assert!(
+                error
+                    .message
+                    .contains(&format!("object '{slug}' is not a window")),
+                "{error:?}"
+            );
+        }
+        let unknown = StarterHouseManifest::parse(&house(&window(20, 21, "west", "pane")))
+            .expect("a valid manifest");
+        let error = walls(&unknown).expect_err("no such object");
+        assert!(error.message.contains("unknown object 'pane'"), "{error:?}");
+    }
+
+    #[test]
+    fn a_wall_segment_takes_one_window_or_doorway() {
+        // The inner wall's segment west of (23, 22), from either side, and a doorway on it.
+        let door = "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = \"door\"\n\n";
+        let opening = "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\n\n";
+        let cases = [
+            (
+                [door, &window(22, 22, "east", "window")].concat(),
+                "[[window]] (22, 22) hangs on the wall [[doorway]] (23, 22) uses",
+            ),
+            (
+                [door, &window(23, 22, "west", "window")].concat(),
+                "[[window]] (23, 22) hangs on the wall [[doorway]] (23, 22) uses",
+            ),
+            (
+                [opening, &window(22, 22, "east", "window")].concat(),
+                "[[window]] (22, 22) hangs on the wall [[doorway]] (23, 22) uses",
+            ),
+            (
+                [
+                    window(22, 22, "east", "window"),
+                    window(23, 22, "west", "window"),
+                ]
+                .concat(),
+                "[[window]] (23, 22) hangs on the wall [[window]] (22, 22) uses",
+            ),
+            (
+                [
+                    window(21, 20, "north", "window"),
+                    window(21, 20, "north", "window"),
+                ]
+                .concat(),
+                "[[window]] (21, 20) hangs on the wall [[window]] (21, 20) uses",
+            ),
+        ];
+        for (entries, expected) in cases {
+            let manifest = StarterHouseManifest::parse(&house(&entries)).expect("a valid manifest");
+            let error = walls(&manifest).expect_err("a shared wall segment");
+            assert!(error.message.contains(expected), "{expected}: {error:?}");
+        }
+        // Neighbouring segments are fine.
+        let manifest = StarterHouseManifest::parse(&house(
+            &[
+                door,
+                &window(22, 23, "east", "window"),
+                &window(23, 21, "west", "window"),
+            ]
+            .concat(),
+        ))
+        .expect("a valid manifest");
+        walls(&manifest).expect("the house builds");
     }
 }

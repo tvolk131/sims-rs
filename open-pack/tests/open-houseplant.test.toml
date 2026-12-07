@@ -1,0 +1,104 @@
+# Live sims-vm unit tests for the Open Potted Fern: it starts watered and healthy (room impact
+# +3, data word 7, graphic 0, data word 0), loses a point of moisture every 300 ticks in its main
+# loop, and shows each state once it reaches it: thirsty below 50 (room impact 0, graphic 1) and
+# wilted below 20 (room impact -2, graphic 2). A thirsty or wilted fern offers Water; watering
+# pours a quarter of its moisture at a time until it is full (five pours at most, one more than a
+# bone-dry fern needs, so a point it dries meanwhile is made up), the fern coming back with each
+# pour, and a watering called off keeps what it poured.
+#
+# The runner's Sim has no route, so Water's walk fails and the entry gives up; the watering it
+# runs once the Sim stands at the fern is tested as a tree, as the Sim. The sims-game integration
+# test `open_pack_windows_and_plants` covers the starter house's fern drying out, its room's score
+# falling, and a Sim watering it back.
+
+[subject]
+antics = "../objects/open-houseplant.antics"
+pack = ".."
+
+[sim]
+
+[[test]]
+name = "a new fern is watered and healthy"
+tree = "Init"
+expect = { result = true, attrs = { moisture = 100, times_watered = 0, occupied = 0 }, data = { 0 = 0, 7 = 3 } }
+
+[[test]]
+name = "a healthy fern lifts its room"
+room = true
+tree = "Init"
+expect = { result = true, room = { impact = 3, objects = 1 } }
+
+[[test]]
+name = "a healthy fern is not offered for watering"
+guard = "Water"
+given = { attrs = { moisture = 50 } }
+expect = { result = false }
+
+[[test]]
+name = "a thirsty fern is offered for watering"
+guard = "Water"
+given = { attrs = { moisture = 49 } }
+expect = { result = true }
+
+[[test]]
+name = "a wilted fern is offered for watering"
+guard = "Water"
+given = { attrs = { moisture = 0 } }
+expect = { result = true }
+
+[[test]]
+name = "a fern in use is not offered for watering"
+guard = "Water"
+given = { attrs = { moisture = 10, occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "watering a wilted fern brings it back to full health"
+tree = "water_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { moisture = 5 }, data = { 0 = 2, 7 = -2 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { moisture = 100, times_watered = 1 }, data = { 0 = 0, 7 = 3 }, sounds = ["open_fern_water"] }
+
+[[test]]
+name = "a bone-dry fern takes a pour more than it needs, and is full"
+tree = "water_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { moisture = 0 }, data = { 0 = 2, 7 = -2 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { moisture = 100, times_watered = 1 }, data = { 0 = 0, 7 = 3 } }
+
+[[test]]
+name = "the first pour lifts a wilted fern to thirsty"
+tree = "water_here"
+me = "sim"
+stack_obj = "object"
+turns = 6
+given = { attrs = { moisture = 5 }, data = { 0 = 2, 7 = -2 }, sim = { priority = 50 } }
+expect = { result = "yield", attrs = { moisture = 30, times_watered = 0 }, data = { 0 = 1, 7 = 0 } }
+
+[[test]]
+name = "a thirsty fern is full before the last pour"
+tree = "water_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { moisture = 45 }, data = { 0 = 1, 7 = 0 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { moisture = 100, times_watered = 1 }, data = { 0 = 0, 7 = 3 } }
+
+[[test]]
+name = "a cancelled watering stops before the first pour"
+tree = "water_here"
+me = "sim"
+stack_obj = "object"
+turns = 8
+given = { attrs = { moisture = 10 }, data = { 0 = 2, 7 = -2 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { moisture = 10, times_watered = 0 }, data = { 0 = 2, 7 = -2 }, sounds = ["open_fern_water"] }
+
+[[test]]
+name = "Water gives up cleanly when no route reaches the fern"
+interaction = "Water"
+given = { attrs = { moisture = 10 }, data = { 0 = 2, 7 = -2 } }
+expect = { attrs = { moisture = 10, times_watered = 0, occupied = 0 }, data = { 0 = 2, 7 = -2 }, sounds = [] }

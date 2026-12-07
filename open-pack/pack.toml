@@ -30,4 +30,6 @@ objects = [
     "open-mirror",
     "open-stereo",
     "open-archway",
+    "open-window",
+    "open-houseplant",
 ]

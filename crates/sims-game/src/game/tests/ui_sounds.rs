@@ -254,9 +254,10 @@ fn table(state: State) -> Vec<(Target, Vec<String>)> {
             } else {
                 names(&[CLICK, CLICK])
             };
-            // The open pack's two Sims, loaded after its 20 pieces of
-            // furniture and its doorways' four two-tile archways.
-            for sim in [29, 30] {
+            // The open pack's two Sims, loaded after its 21 pieces of
+            // furniture, its doorways' four two-tile archways and its five
+            // windows.
+            for sim in [35, 36] {
                 rows.push((C(Command::Select { sim }), portrait.clone()));
             }
             for panel in [
