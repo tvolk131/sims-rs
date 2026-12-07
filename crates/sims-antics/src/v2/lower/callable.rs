@@ -427,6 +427,19 @@ impl<'a> TreeLowerer<'a> {
         // callee reads its positional parameters from `temp[0]..` and each `#[temp(N)]` one from
         // `temp[N]`, as the caller left them. A binding or `const` named `temps` is an ordinary
         // argument instead.
+        // `temps(v0, ..)` left its pass-through `temps` (see `crate::v2::temp_args`), which is
+        // the call's only argument.
+        if args.len() > 1
+            && let Some(arg) = args.iter().find(|a| is_staged(&a.value))
+        {
+            return Err(Error::at(
+                arg.span,
+                format!(
+                    "'temps(..)' passes {}'s arguments in the temps, so it is its only argument (after any Sim or context argument)",
+                    sig.display
+                ),
+            ));
+        }
         if let [arg] = args
             && self.is_temps_pass_through(&arg.value)
         {
@@ -654,6 +667,9 @@ impl<'a> TreeLowerer<'a> {
     /// Whether `expr` is the `temps` of a pass-through call `f(temps)`: the bare word `temps`,
     /// naming no binding, no `const` item and no object parameter.
     pub(super) fn is_temps_pass_through(&self, expr: &V2Expr) -> bool {
+        if is_staged(expr) {
+            return true;
+        }
         matches!(expr, V2Expr::Ident(_, n) if n == "temps")
             && self.lookup_var("temps").is_none()
             && self.const_item("temps").is_none()
@@ -1395,6 +1411,11 @@ impl<'a> TreeLowerer<'a> {
         self.line("return true;".to_owned());
         Ok(())
     }
+}
+
+/// Whether `e` is the pass-through `temps` a `temps(v0, ..)` form left.
+fn is_staged(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Ident(_, n) if n == crate::v2::temp_args::STAGED)
 }
 
 /// Refuses `f(temps)` where the callee could not take whatever the temps hold: a frame that

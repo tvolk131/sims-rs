@@ -1448,6 +1448,7 @@ fn desugar_block(
     moving_fns: &BTreeSet<String>,
     outer: &BTreeSet<String>,
 ) -> Result<()> {
+    crate::v2::temp_args::expand_staged_temps(list)?;
     expand_cursor_targets(list, moving_fns, outer)?;
     expand_cursor_walks(list, moving_fns)?;
     expand_option_handles(list, moving_fns)?;

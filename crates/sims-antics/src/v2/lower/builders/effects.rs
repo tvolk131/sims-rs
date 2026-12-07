@@ -200,6 +200,7 @@ impl<'a> TreeLowerer<'a> {
         let mut backdrop_arg: Option<&CallArg> = None;
         let mut on_stack_obj = false;
         let mut local_arg: Option<&CallArg> = None;
+        let mut add_index_arg: Option<&CallArg> = None;
         for &(m, args, targs, mspan) in &chain.modifiers {
             reject_type_args(targs, mspan, &format!("Headline::{m}()"))?;
             match m {
@@ -240,11 +241,17 @@ impl<'a> TreeLowerer<'a> {
                     };
                     set_once(&mut local_arg, a, mspan, "Headline", "local")?;
                 }
+                "add_index" => {
+                    let [a] = expect_arity(args, 1, mspan, "Headline::add_index(n)")? else {
+                        unreachable!()
+                    };
+                    set_once(&mut add_index_arg, a, mspan, "Headline", "add_index")?;
+                }
                 other => {
                     return Err(Error::at(
                         mspan,
                         format!(
-                            "unknown Headline modifier '.{other}()' (expected '.duration()', '.options()', '.backdrop()', '.on_stack_obj()', or '.local()')"
+                            "unknown Headline modifier '.{other}()' (expected '.duration()', '.options()', '.backdrop()', '.add_index()', '.on_stack_obj()', or '.local()')"
                         ),
                     ));
                 }
@@ -277,6 +284,18 @@ impl<'a> TreeLowerer<'a> {
             }
             options |= self.eval_builtin_int(&a.value, "Headline backdrop", 0, 255)?;
         }
+        // `.add_index(n)` adds `n` to the icon index at run time: the options word's
+        // `HeadlineFlags::AddTemp0` bit (`sims-vm` `primitives/headline.rs`: 0x1000) adds
+        // `temp[0]`, which the primitive reads as it runs, so `n` is staged there first.
+        if let Some(a) = add_index_arg {
+            if options & HEADLINE_ADD_TEMP0 != 0 {
+                return Err(Error::at(
+                    a.span,
+                    "Headline: the index is added twice (by '.options()' bit 'HeadlineFlags::AddTemp0' and '.add_index()')",
+                ));
+            }
+            options |= HEADLINE_ADD_TEMP0;
+        }
         let mut parts = vec![
             format!("kind: {kind}"),
             format!("index: {index}"),
@@ -287,6 +306,9 @@ impl<'a> TreeLowerer<'a> {
         if let Some(a) = local_arg {
             let loc = self.builtin_local_arg(&a.value, "Headline::local()")?;
             parts.push(format!("local: {loc}"));
+        }
+        if let Some(a) = add_index_arg {
+            self.stage_builtin_temp_pairs("Headline::add_index", &[(0, &a.value, a.span)])?;
         }
         Ok(format!("set_headline({})", parts.join(", ")))
     }
@@ -572,3 +594,6 @@ impl<'a> TreeLowerer<'a> {
         ))
     }
 }
+
+/// The Headline options word's `HeadlineFlags::AddTemp0` bit: the icon index plus `temp[0]`.
+const HEADLINE_ADD_TEMP0: i64 = 0x1000;

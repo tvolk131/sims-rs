@@ -209,9 +209,131 @@ pub fn builtin_temp_arg_rewrites_with_cache(
                         text: new_text,
                     });
                 }
+                ("Headline", "run" | "show") => {
+                    // `temp[0] = n;` right before a Headline whose options add `temp[0]` to
+                    // the index (`HeadlineFlags::AddTemp0`): `.add_index(n)`, which stages
+                    // `n` in `temp[0]` and sets the bit.
+                    if chain.modifiers.iter().any(|&(m, _, _, _)| m == "add_index") {
+                        continue;
+                    }
+                    let Some((stmt0, 0, rhs, _)) = prefix.last() else {
+                        continue;
+                    };
+                    let Some(&(_, [oarg], _, mspan)) =
+                        chain.modifiers.iter().find(|&&(m, _, _, _)| m == "options")
+                    else {
+                        continue;
+                    };
+                    let Some(del_range) = idx.prefix_delete_range(&stmts[*stmt0], &stmts[call_idx])
+                    else {
+                        continue;
+                    };
+                    let Some(call_stmt_range) = idx.stmt_range(&stmts[call_idx]) else {
+                        continue;
+                    };
+                    let Some(o_dot) = idx.method_dot_start(mspan) else {
+                        continue;
+                    };
+                    if has_comment(&text[del_range.start..call_stmt_range.end])
+                        || dot_start < del_range.end
+                        || !(del_range.end..dot_start).contains(&o_dot)
+                    {
+                        continue;
+                    }
+                    let Some(options) = without_add_temp0(&text[o_dot..dot_start], &oarg.value)
+                    else {
+                        continue;
+                    };
+                    let mut new_text = text[del_range.end..o_dot].to_owned();
+                    new_text.push_str(&options);
+                    new_text.push_str(&format!(".add_index({rhs})"));
+                    out.push(TextRewrite {
+                        range: del_range.start..dot_start,
+                        text: new_text,
+                    });
+                }
                 _ => {}
             }
         }
     });
     non_overlapping(out)
+}
+
+/// The Headline options word's `HeadlineFlags::AddTemp0` bit (`sims-vm`
+/// `primitives/headline.rs`): the icon index plus `temp[0]`.
+const HEADLINE_ADD_TEMP0: i64 = 0x1000;
+
+/// `tail` (from the `.` of a Headline's `.options(o)` to the chain's terminal `.`) with the
+/// `HeadlineFlags::AddTemp0` bit taken out of `o` (`value`): the step goes when it set that
+/// bit alone. `None` when `o` does not set the bit as a literal or as a named flag of a `|`
+/// chain.
+fn without_add_temp0(tail: &str, value: &V2Expr) -> Option<String> {
+    let rest = tail.strip_prefix(".options(")?;
+    let mut depth = 1usize;
+    let close = rest.char_indices().find_map(|(i, c)| {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        None
+    })?;
+    let after = &rest[close + 1..];
+    let kept = match eval_lit_i64(value) {
+        Some(v) if v & HEADLINE_ADD_TEMP0 != 0 => {
+            let v = v & !HEADLINE_ADD_TEMP0;
+            (v != 0).then(|| v.to_string())
+        }
+        Some(_) => return None,
+        None => {
+            let flags: Vec<&str> = rest[..close].split('|').map(str::trim).collect();
+            let named = |f: &&str| *f == "HeadlineFlags::AddTemp0";
+            if flags.iter().filter(|f| named(f)).count() != 1
+                || flags.iter().any(|f| !f.starts_with("HeadlineFlags::"))
+            {
+                return None;
+            }
+            let kept: Vec<&str> = flags.into_iter().filter(|f| !named(f)).collect();
+            (!kept.is_empty()).then(|| kept.join(" | "))
+        }
+    };
+    Some(match kept {
+        Some(k) => format!(".options({k}){after}"),
+        None => after.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_temp0_comes_out_of_a_literal_or_a_named_chain() {
+        let lit = |v: i64| V2Expr::Int(Span::default(), v);
+        let path = V2Expr::Path(Span::default(), vec!["HeadlineFlags".into(), "X".into()]);
+        for (tail, value, want) in [
+            (
+                ".options(4352).duration(3)",
+                lit(4352),
+                Some(".options(256).duration(3)"),
+            ),
+            (".options(4096)", lit(4096), Some("")),
+            (".options(256)", lit(256), None),
+            (
+                ".options(HeadlineFlags::AlwaysVisible | HeadlineFlags::AddTemp0)",
+                path.clone(),
+                Some(".options(HeadlineFlags::AlwaysVisible)"),
+            ),
+            (".options(HeadlineFlags::AddTemp0)", path.clone(), Some("")),
+            (".options(HeadlineFlags::Cross)", path.clone(), None),
+            (".options(FLAGS | HeadlineFlags::AddTemp0)", path, None),
+        ] {
+            assert_eq!(without_add_temp0(tail, &value).as_deref(), want, "{tail}");
+        }
+    }
 }
