@@ -39,6 +39,12 @@ impl Object for OpenStreetMailbox {
     const SPRITE: Sprite = Sprite::procedural("mailbox", #486C94, #D0403A, #765638);
 
     fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
         if self.unpaid_bills > 0 {
             self.room_impact = UNPAID_ROOM_IMPACT;
         }

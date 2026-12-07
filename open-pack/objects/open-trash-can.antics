@@ -30,6 +30,12 @@ impl Object for OpenPedalTrashCan {
     const SPRITE: Sprite = Sprite::procedural("trash_can", #A4AEB6, #C4CED4, #585E66);
 
     fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
         self.room_impact = self.trash_count * BAG_ROOM_IMPACT;
     }
 

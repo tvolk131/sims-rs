@@ -54,6 +54,15 @@ impl Object for OpenChessTable {
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room walnut games table with an inlaid board: play for Fun and Logic, or sit across from a housemate for a friendly match (Social too).";
     const SPRITE: Sprite = Sprite::procedural("table", #D8C8A4, #2E2620, #5A3A24);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl OpenChessTable {

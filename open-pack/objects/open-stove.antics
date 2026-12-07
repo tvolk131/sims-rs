@@ -32,6 +32,15 @@ impl Object for OpenHearthStove {
     const CATEGORY: Category = Category::Appliances;
     const DESCRIPTION: &str = "A clean-room kitchen range that simmers meals faster and better with Cooking skill, and needs a scrub once it gets greasy.";
     const SPRITE: Sprite = Sprite::procedural("stove", #DADEE4, #949CA6, #2E343C);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl OpenHearthStove {

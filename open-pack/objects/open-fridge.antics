@@ -35,6 +35,15 @@ impl Object for OpenFrostFridge {
     const CATEGORY: Category = Category::Appliances;
     const DESCRIPTION: &str = "A clean-room kitchen refrigerator stocked with meal portions, plus a pantry shelf of snacks for a quick bite.";
     const SPRITE: Sprite = Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl OpenFrostFridge {

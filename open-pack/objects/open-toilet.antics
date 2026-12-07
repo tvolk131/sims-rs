@@ -31,6 +31,15 @@ impl Object for OpenPorcelainToilet {
     const PRICE: u16 = 300;
     const DESCRIPTION: &str = "A clean-room porcelain toilet that flushes after every visit, clogs now and then, and wears out until a handy Sim repairs it.";
     const SPRITE: Sprite = Sprite::procedural("toilet", #EAEEF0, #C6D4DC, #949CA4);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl PlumbingFixture for OpenPorcelainToilet {

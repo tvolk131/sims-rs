@@ -227,13 +227,10 @@ fn tile_free(game: &Game, x: i32, y: i32) -> bool {
 }
 
 /// Buys `guid` from the Buy catalog and places it in the starter house's
-/// living room, on the first tile that is free with every tile beside it
-/// free too (so a Sim reaches it from any side); checks the household paid
-/// `price` for it and returns it.
-///
-/// The placement uses the `move_objects` bypass, as the other open-pack
-/// Buy Mode tests do (the pack's cursor refuses every tile without it);
-/// the tile is checked free here instead.
+/// living room in ordinary Buy Mode (the `move_objects` cheat off), on the
+/// first tile that is free with every tile beside it free too (so a Sim
+/// reaches it from any side); checks the household paid `price` for it and
+/// returns it.
 #[track_caller]
 fn buy(game: &mut Game, guid: u32, price: i32) -> u16 {
     let before = funds(game);
@@ -242,7 +239,7 @@ fn buy(game: &mut Game, guid: u32, price: i32) -> u16 {
         .flat_map(|y| (x0..=x1).map(move |x| [x, y]))
         .find(|&[x, y]| (-1..=1).all(|dx| (-1..=1).all(|dy| tile_free(game, x + dx, y + dy))))
         .expect("a free spot in the living room");
-    game.lot_mut().set_move_objects(true);
+    assert!(!game.lot().move_objects(), "the cheat is off");
     let mut cursor = game
         .lot_mut()
         .buy_start(guid, 1, 0)
@@ -255,7 +252,6 @@ fn buy(game: &mut Game, guid: u32, price: i32) -> u16 {
         "placed at {tile:?}"
     );
     let id = game.lot_mut().buy_commit(&cursor).expect("commit");
-    game.lot_mut().set_move_objects(false);
     assert_eq!(funds(game), before - price, "the catalog price is paid");
     assert_eq!(game.lot().world().objects[&id].guid, guid);
     id

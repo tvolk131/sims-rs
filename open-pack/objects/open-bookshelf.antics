@@ -28,6 +28,15 @@ impl Object for OpenTimberBookshelf {
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room hardwood bookcase for losing an afternoon in a novel (Fun) or studying Cooking, Mechanical, Logic and Charisma.";
     const SPRITE: Sprite = Sprite::procedural("bookshelf", #845A38, #AE5848, #4A3422);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl OpenTimberBookshelf {

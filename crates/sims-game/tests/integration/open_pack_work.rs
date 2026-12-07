@@ -718,13 +718,13 @@ fn a_shift_called_off_on_the_walk_out_never_starts() {
     assert_eq!(today(&game, WAGE_CATEGORY), income_before, "no pay");
 }
 
-/// Buys another front door, on the first tile near the lot's own that
-/// takes it with the `move_objects` cheat's bypass; returns it.
+/// Buys another front door in ordinary Buy Mode (the `move_objects` cheat
+/// off), on the first tile near the lot's own that takes it; returns it.
 #[track_caller]
 fn buy_door(game: &mut Game) -> u16 {
     let near = tile(game, object_id(game, DOOR));
     let (x0, y0) = (near[0] as i32, near[1] as i32);
-    game.lot_mut().set_move_objects(true);
+    assert!(!game.lot().move_objects(), "the cheat is off");
     let mut cursor = game
         .lot_mut()
         .buy_start(DOOR, 1, 0)

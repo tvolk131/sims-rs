@@ -40,6 +40,15 @@ impl Object for OpenStudioEasel {
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room pine easel and a fresh canvas: paint for Fun and Creativity, pick up where you left off, and sell the finished piece (a practised hand fetches more).";
     const SPRITE: Sprite = Sprite::procedural("floor_lamp", #E8DFC8, #C0504A, #7A5232);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl OpenStudioEasel {

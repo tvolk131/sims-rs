@@ -52,6 +52,15 @@ impl Object for OpenOakFrontDoor {
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room architectural entry door with knock/welcome social interaction, lock state, and the daily walk out to work.";
     const SPRITE: Sprite = Sprite::procedural("front_door", #885634, #D6C698, #4E3422);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl OpenOakFrontDoor {

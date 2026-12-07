@@ -891,6 +891,8 @@ fn build_clean_room_lot_zoning_iff(lot_number: i32) -> Result<Vec<u8>, String> {
 const MARKER_INIT_TREE: u16 = 4098;
 const MARKER_MAIN_TREE: u16 = 4099;
 const MARKER_GO_HERE_TREE: u16 = 4100;
+/// The Buy Mode tile cursor's own `Init` ([`INDICATOR_TREES`]).
+const TILE_CURSOR_INIT_TREE: u16 = 4101;
 /// The floor marker's interaction table (and its pie strings).
 const MARKER_TABLE: u16 = 140;
 /// The type a press on the floor makes (`sims_vm::FLOOR_MARKER`): the
@@ -910,6 +912,16 @@ const FLOOR_MARKER_GUID: u32 = 0x0000_07c4;
 /// next to it; and whatever the walk's outcome (it arrives, no route
 /// reaches the marker, or the action is cancelled) the marker is removed.
 /// A marker nobody walks to removes itself after 200 idles of 30 ticks.
+///
+/// The Buy Mode tile cursor wraps the object the player holds, one cursor
+/// tile per tile of it, and the engine tests whether the cursor fits on a
+/// tile before it tests the held object there: a cursor that fits nowhere
+/// turns down every tile. So the cursor's `Init` lets it stand anywhere an
+/// object might (data word 4: the floor level; word 42: a floor, bare
+/// ground, water, a slope, an upper level with no floor, across walls and
+/// a pool tile) and makes it not solid (word 8 flag 4, flag 2 clear), so
+/// it collides with nothing: whether a tile takes the held object is the
+/// held object's own placement test alone.
 const INDICATOR_TREES: &str = r#"
 tree 4096 "Init" {
     return true;
@@ -942,12 +954,20 @@ tree 4100 "Go Here" {
     remove_object(stack_obj);
     return true;
 }
+tree 4101 "Tile Cursor Init" {
+    my.data[4] := 1;
+    my.data[42] := 3847;
+    my.data[8] |= 4;
+    my.data[8] &= -3;
+    return true;
+}
 "#;
 
 /// Builds a minimal clean-room IFF defining the hidden lot indicators
 /// (`0x2f72_6fff`, `0x0baa_71c5` and the cursors) with a trivial
-/// `return true` `Init` and a quiet `while 0 == 0 { idle(300); }` `Main`
-/// loop, so standard VM lot load creates them cleanly and ticks
+/// `return true` `Init` (the tile cursor's own sets its placement words,
+/// see [`INDICATOR_TREES`]) and a quiet `while 0 == 0 { idle(300); }`
+/// `Main` loop, so standard VM lot load creates them cleanly and ticks
 /// indefinitely with 0 traps, and the floor marker a press on the floor
 /// puts down ([`FLOOR_MARKER_GUID`], see [`INDICATOR_TREES`]).
 fn build_clean_room_indicators_iff() -> Result<Vec<u8>, String> {
@@ -968,13 +988,18 @@ fn build_clean_room_indicators_iff() -> Result<Vec<u8>, String> {
     for &(chunk_id, guid, object_type, name) in &[
         (128u16, 0x2f72_6fffu32, 4u16, "Open Selected Indicator"),
         (129u16, 0x0baa_71c5u32, 4u16, "Open Date Indicator"),
-        (130u16, 0x0000_0437u32, 9u16, "Open Tile Cursor"),
+        (130u16, sims_vm::TILE_CURSOR_GUID, 9u16, "Open Tile Cursor"),
         (131u16, 0x0000_0439u32, 9u16, "Open Wall Cursor"),
         (132u16, 0xf3aa_a62fu32, 4u16, "Open ComeAndSee Marker"),
     ] {
         let mut spec = ObjdSpec::new(chunk_id, name, guid);
+        let init = if guid == sims_vm::TILE_CURSOR_GUID {
+            TILE_CURSOR_INIT_TREE
+        } else {
+            4096
+        };
         spec.object_type = object_type;
-        spec.init_id = 4096;
+        spec.init_id = init;
         spec.main_id = 4097;
         spec.base_graphic_id = 0;
         spec.num_graphics = 0;
@@ -994,7 +1019,7 @@ fn build_clean_room_indicators_iff() -> Result<Vec<u8>, String> {
             vec![
                 ObjectFunction {
                     condition: 0,
-                    action: 4096,
+                    action: init,
                 },
                 ObjectFunction {
                     condition: 0,

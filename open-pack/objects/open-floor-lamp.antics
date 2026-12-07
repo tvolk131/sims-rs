@@ -34,6 +34,12 @@ impl Object for OpenFloorLamp {
     ];
 
     fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
         // A light source: the room count adds its light to the room's lamp light, and with
         // light mode 1 it casts a local light (floor pools, light on Sims) while its light is
         // not 0. Light sources set the mode once and never change it: switching off sets

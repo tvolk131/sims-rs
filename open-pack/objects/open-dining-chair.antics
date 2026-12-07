@@ -21,6 +21,15 @@ impl Object for OpenDiningChair {
     const PRICE: u16 = 95;
     const DESCRIPTION: &str = "A clean-room timber dining chair with cancel-safe Comfort seating.";
     const SPRITE: Sprite = Sprite::procedural("chair", #AC7C4E, #D0AE84, #583C24);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl SeatBase for OpenDiningChair {

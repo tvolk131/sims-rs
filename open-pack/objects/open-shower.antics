@@ -31,6 +31,15 @@ impl Object for OpenPrivacyShower {
     const PRICE: u16 = 520;
     const DESCRIPTION: &str = "A clean-room tiled shower stall: a long rinse behind a privacy lock, wear that ends in a leak, and Mechanic-scaled repair.";
     const SPRITE: Sprite = Sprite::procedural("shower", #DEE8EE, #A4CEE0, #84909A);
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl PlumbingFixture for OpenPrivacyShower {

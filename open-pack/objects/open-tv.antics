@@ -56,6 +56,15 @@ impl Object for OpenRetroTelevision {
         }
         self.refresh(RefreshMode::RecountRoom);
     }
+
+    fn init(&mut self) {
+        // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
+        // a time, and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+    }
 }
 
 impl ToggleableDevice for OpenRetroTelevision {
