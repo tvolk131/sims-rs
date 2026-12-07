@@ -22,13 +22,16 @@ const HINT_START: &str = " (save file: ";
 ///   (expected ...)"`, `"... unsupported version {found}"`, and the other
 ///   `unsupported ... format` refusals;
 /// - `"Manual upgrade required. Expected file format version ..."` (the
-///   database file itself, from an older build).
+///   database file itself, from an older build);
+/// - `"store layout {found}, expected {expected}: ..."` (a store whose
+///   tables an older build laid out).
 ///
 /// A corrupt payload, a stale neighborhood instance and a missing record do
 /// not match: they are not about the format version.
 fn is_incompatible_format(err: &str) -> bool {
     let err = err.to_ascii_lowercase();
-    let names_format = err.contains("format") || err.contains("version");
+    let names_format =
+        err.contains("format") || err.contains("version") || err.contains("store layout ");
     names_format
         && (err.contains("unsupported")
             || err.contains("upgrade required")
@@ -83,6 +86,8 @@ mod tests {
             "save inputs: unsupported version 2",
             "lot/12: unsupported lot thumbnail format 1 (expected 2)",
             "snapshot store: Manual upgrade required. Expected file format version 3, but file is version 2",
+            "snapshot store: store layout none, expected 1: stores an older build wrote are refused",
+            "snapshot store: store layout 0, expected 1: stores an older build wrote are refused",
         ] {
             let out = hinted(err);
             assert!(out.starts_with(err), "{err}: the words stay: {out}");
@@ -100,6 +105,7 @@ mod tests {
             "neighborhood \"1\" changed while opening lot 12; please try again",
             "snapshot store: Database already open",
             "corrupt travel envelope: Hit the end of buffer, expected more data",
+            "snapshot store: corrupt store layout record, expected 4 bytes",
         ] {
             assert_eq!(hinted(err), err);
         }

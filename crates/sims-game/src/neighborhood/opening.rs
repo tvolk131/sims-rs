@@ -2,12 +2,28 @@
 
 use super::*;
 
+/// Compacts `store` after a fresh import into it. The import's write
+/// transactions leave pages free that REDB never hands back to the file
+/// system, so a first run's file would otherwise stay near twice the size
+/// its pages need (a Complete Collection neighborhood: about 20 MiB rather
+/// than about 12 MiB). Compaction is best-effort: the store is whole
+/// without it, so a failure is reported and opening goes on.
+fn compact_after_import(store: &mut NeighborhoodStore, saves_path: &Path) {
+    if let Err(err) = store.compact() {
+        eprintln!(
+            "sims-game: {}: compacting after the import: {err}",
+            saves_path.display()
+        );
+    }
+}
+
 impl NeighborhoodShell {
     /// Opens the Neighborhood shell for `install_root`, storing all play state
     /// inside the REDB file `saves_path` (creating/importing neighborhood `slot`
     /// on first run without mutating `install_root`). When a record in
     /// `saves_path` is of a format this build does not read, the error names
-    /// the file and how to start fresh with `--saves`.
+    /// the file and how to start fresh with `--saves`. A first run's import
+    /// is compacted before anything else shares the store.
     pub fn open(
         install_root: PathBuf,
         saves_path: PathBuf,
@@ -18,18 +34,27 @@ impl NeighborhoodShell {
     ) -> Result<Self, String> {
         let install = Install::detect(&install_root).map_err(|e| e.to_string())?;
         let hinted = |err: String| save_file_hint::with_save_file_hint(err, &saves_path);
-        let store = NeighborhoodStore::open(&saves_path).map_err(|e| hinted(e.to_string()))?;
-        let autosave_worker = AutosaveWorker::spawn(store.autosaves());
+        let mut store = NeighborhoodStore::open(&saves_path).map_err(|e| hinted(e.to_string()))?;
         let options_file = user_files::options_to_load(&saves_path);
         let slot = slot.clamp(MIN_NEIGHBORHOOD, MAX_NEIGHBORHOOD);
         let kind = default_map_kind(&install, slot);
         let neighborhood_id = neighborhood_id_for_slot(slot);
         // Only the store's own record takes the hint: an import that fails
         // on the install's files would fail the same way with a fresh file.
-        store
+        let existing = store
             .load_neighborhood(&neighborhood_id)
             .map_err(|e| hinted(e.to_string()))?;
-        let stored = ensure_imported(&install, &store, &neighborhood_id)?;
+        let stored = match existing {
+            Some(existing) => existing,
+            None => {
+                let stored = import_neighborhood(&install, &store, &neighborhood_id)?;
+                compact_after_import(&mut store, &saves_path);
+                stored
+            }
+        };
+        // The worker shares the store's database, so it starts only after
+        // the compaction, which needs the store's only handle.
+        let autosave_worker = AutosaveWorker::spawn(store.autosaves());
         let _ = store.set_active_neighborhood(&neighborhood_id);
         let user_dir = resolve_user_dir(&install, slot)?;
         let pool = Arc::new(ArchivePool::new());
