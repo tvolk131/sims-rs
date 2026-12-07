@@ -29,12 +29,20 @@ Now:
      (`QueuedInteraction { uid: None }`), `Refused`, `RejectedBySession`,
      `IgnoredBySession` and `IgnoredWhileDialogPending`. Each of these
      means the pick did not queue.
-2. **Never sent.** When `submit_command` fails (for example, the host's
-   local queue is full), `Game::order` plays `UI_error` at once through
-   the same limiter. No batch will run that pick.
-3. **Only the player who picked hears it.** A result from another
+2. **Never sent.** `Game::order` sends the pick through
+   `submit_command_batch`, which first checks for room in the queue. For
+   the host that is its own queue. For a guest it is its outbound queue
+   and the host's ingress, as far as the guest can see from its own
+   in-flight commands. When there is no room, or the send fails,
+   `Game::order` plays `UI_error` at once through the same limiter. No
+   batch will run that pick.
+3. **Only the player who picked hears L2 and L4.** A result from another
    player's pick plays nothing. The host runs peers' picks too, so it
-   checks the issuer as well.
+   checks the issuer as well. This covers L2 and L4 only. L3, the
+   `UI_queued` a new queue icon plays when it first shows, comes from the
+   queue the frame draws for each machine's selected Sim. If another
+   player has the same Sim selected, it plays there too, as the audit
+   asks.
 
 ## Why
 
@@ -53,5 +61,10 @@ Now:
   batch runs, the player hears nothing. If play testing shows the delay
   is noticeable, a local "sent" sound could fill the gap, but 1.91 has
   no such sound.
-- A co-op pick that never runs, because the session ended before its
-  batch, stays silent.
+- Some co-op picks are sent but never run, so they stay silent:
+  - the session ends before the pick's batch;
+  - the host drops the pick from its ingress after the guest sent it
+    (`NodeEvent::CommandDropped`). The guest's room check makes this
+    rare. The drop event gives only the command's seq, and nothing in
+    `Game` maps that seq back to a pick. Sounding these drops would mean
+    tracking the seq of each pick sent, in `crates/sims-game/src/coop/`.

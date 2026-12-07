@@ -353,7 +353,10 @@ impl Game {
                     args: [0; 4],
                 },
             };
-            let sent = self.coop.submit_command(cmd);
+            // Sent only with room for it in the local queue and, for a
+            // guest, the host's ingress as far as the guest can see, so a
+            // pick the host would drop unseen is refused here instead.
+            let sent = self.coop.submit_command_batch(vec![cmd]).map(|_| ());
             // L2/L4 wait for the batch that runs the pick
             // ([`Game::sound_local_coop_picks`]); a pick never sent is
             // refused here, and only this player hears it.

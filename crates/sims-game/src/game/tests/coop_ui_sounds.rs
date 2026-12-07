@@ -167,42 +167,102 @@ fn a_coop_pick_refused_errors_only_for_its_player_once_in_400_ms() {
     };
     assert_eq!(refuse(&mut host, &mut peer, 1_000), names(&[ERROR]));
     assert_eq!(
-        refuse(&mut host, &mut peer, 0),
+        refuse(&mut host, &mut peer, 400),
         Vec::<String>::new(),
-        "within 400 ms"
+        "400 ms on"
     );
     assert_eq!(
-        refuse(&mut host, &mut peer, 401),
+        refuse(&mut host, &mut peer, 1),
         names(&[ERROR]),
         "401 ms on"
+    );
+    assert_eq!(
+        refuse(&mut host, &mut peer, 0),
+        Vec::<String>::new(),
+        "at once"
     );
     agree(&host, &peer);
 }
 
-/// L4: a pick the host's full command queue never sends is refused at
-/// once, for the host alone, and nothing sounds when the queue drains.
+/// L4: a pick the player's full command queue never sends (for a guest,
+/// the host's ingress as far as it can see) is refused at once, for that
+/// player alone, and nothing sounds when the queue drains, both ways round.
 #[test]
 fn a_coop_pick_never_sent_errors_at_once_for_its_player() {
     let (mesh, mut host, mut peer) = live_pair(7653);
-    let (person, object, entry) = offered(&host);
-    later(&mut host, 1_000);
-    for _ in 0..host.coop.local_command_queue_headroom() {
-        host.coop_submit_command(NetCommand::SelectPerson {
-            sim_id: Some(person),
-        })
-        .expect("a slot");
+    for host_picks in [true, false] {
+        let picker = if host_picks { &mut host } else { &mut peer };
+        let (person, object, entry) = offered(picker);
+        later(picker, 1_000);
+        let room = picker.coop.local_command_queue_headroom();
+        assert!(room > 0, "host picks: {host_picks}");
+        for _ in 0..room {
+            picker
+                .coop_submit_command(NetCommand::SelectPerson {
+                    sim_id: Some(person),
+                })
+                .expect("a slot");
+        }
+        picker.order(person, object, &entry);
+        assert!(
+            picker
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("was not sent")),
+            "host picks: {host_picks}: {:?}",
+            picker.note
+        );
+        assert_eq!(
+            picks_heard(picker),
+            names(&[ERROR]),
+            "at once (host picks: {host_picks})"
+        );
+        settle(&mesh, &mut host, &mut peer);
+        settle(&mesh, &mut host, &mut peer);
+        let (picker, other) = if host_picks {
+            (&mut host, &mut peer)
+        } else {
+            (&mut peer, &mut host)
+        };
+        assert_eq!(picks_heard(picker), Vec::<String>::new(), "drained");
+        assert_eq!(picks_heard(other), Vec::<String>::new(), "the other");
+        picker.note = None;
     }
-    host.order(person, object, &entry);
-    assert!(
-        host.note
-            .as_deref()
-            .is_some_and(|n| n.contains("was not sent")),
-        "{:?}",
-        host.note
+    agree(&host, &peer);
+}
+
+/// L4: a pick the lot takes no more of, its Sim's queue full
+/// (`QueuedInteraction { uid: None }`, not a refusal), errors for the
+/// player who picked after the picks it took queued.
+#[test]
+fn a_coop_pick_on_a_full_queue_errors_only_for_its_player() {
+    let (mesh, mut host, mut peer) = live_pair(7654);
+    let mut heard_by_peer = Vec::new();
+    for _ in 0..24 {
+        let (person, object, entry) = offered(&peer);
+        later(&mut peer, 1_000);
+        peer.order(person, object, &entry);
+        settle(&mesh, &mut host, &mut peer);
+        assert!(
+            !peer.note.as_deref().is_some_and(|n| n.starts_with("Co-op")),
+            "the lot takes or ignores it, refusing nothing: {:?}",
+            peer.note
+        );
+        assert_eq!(picks_heard(&mut host), Vec::<String>::new(), "the host");
+        let heard = picks_heard(&mut peer);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        let full = heard[0] == ERROR;
+        heard_by_peer.extend(heard);
+        if full {
+            break;
+        }
+    }
+    let queued = heard_by_peer.iter().filter(|s| *s == QUEUED).count();
+    assert!(queued > 0, "{heard_by_peer:?}");
+    assert_eq!(
+        heard_by_peer.last().map(String::as_str),
+        Some(ERROR),
+        "{heard_by_peer:?}"
     );
-    assert_eq!(picks_heard(&mut host), names(&[ERROR]), "at once");
-    settle(&mesh, &mut host, &mut peer);
-    assert_eq!(picks_heard(&mut host), Vec::<String>::new(), "drained");
-    assert_eq!(picks_heard(&mut peer), Vec::<String>::new(), "the peer");
     agree(&host, &peer);
 }
