@@ -327,3 +327,128 @@ fn family_bin_export_button_writes_an_importable_fam_and_says_where() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+/// A saved lot of a format this build does not read refuses lot entry with
+/// its own words, and names the `--saves` file and how to start fresh.
+#[test]
+fn a_lot_saved_in_another_format_names_the_save_file_on_entry() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping the save file hint test");
+        return;
+    };
+    let install = PathBuf::from(root);
+    let tmp_dir = crate::common::TempDir::new("save-file-hint");
+    let saves_path = tmp_dir.join("saves.redb");
+    let mut shell = NeighborhoodShell::open(
+        install,
+        saves_path.clone(),
+        1,
+        true,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("open neighborhood shell");
+    let occupied_lot = shell
+        .map()
+        .lots
+        .iter()
+        .find(|l| matches!(l.status, LotStatus::Occupied { .. }))
+        .expect("occupied residential lot")
+        .id as u32;
+
+    // A saved lot whose header names an older layout.
+    let mut stale = Vec::new();
+    stale.extend_from_slice(&(sims_vm::boot::save::FORMAT - 1).to_le_bytes());
+    stale.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+    stale.extend_from_slice(&[0; 16]);
+    let id = shell.neighborhood_id().to_owned();
+    let state = shell.stored_neighborhood().clone();
+    shell
+        .store()
+        .save_lot_and_neighborhood(&id, occupied_lot, &stale, &state)
+        .expect("write the stale lot");
+
+    let err = shell
+        .enter_lot(occupied_lot)
+        .expect_err("the stale lot refuses entry");
+    let expected = format!(
+        "save format {} with world format {}, expected {}",
+        sims_vm::boot::save::FORMAT - 1,
+        sims_sim::SNAPSHOT_FORMAT,
+        sims_vm::boot::save::FORMAT,
+    );
+    assert!(err.contains(&expected), "the store's words stay: {err}");
+    assert!(
+        err.contains(&format!("(save file: {}", saves_path.display())),
+        "names the save file: {err}"
+    );
+    assert!(err.contains("--saves <new file>"), "says how: {err}");
+    assert_eq!(shell.screen(), ScreenKind::Neighborhood);
+}
+
+/// A travel envelope that does not decode refuses lot entry in its own
+/// words, not as a lot format mismatch. Another envelope version names the
+/// save file; a corrupt envelope of the current version does not, as a
+/// fresh file would not fix a build's own record.
+#[test]
+fn a_travel_envelope_that_does_not_decode_refuses_entry_in_its_own_words() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping the travel envelope entry test");
+        return;
+    };
+    let install = PathBuf::from(root);
+    let tmp_dir = crate::common::TempDir::new("travel-envelope-hint");
+    let saves_path = tmp_dir.join("saves.redb");
+    let mut shell = NeighborhoodShell::open(
+        install,
+        saves_path.clone(),
+        1,
+        true,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("open neighborhood shell");
+    let lot = shell
+        .map()
+        .lots
+        .iter()
+        .find(|l| matches!(l.status, LotStatus::Occupied { .. }))
+        .expect("occupied residential lot")
+        .id as u32;
+    let id = shell.neighborhood_id().to_owned();
+    let write = |shell: &NeighborhoodShell, version: u32| {
+        let mut bytes = b"TRVL".to_vec();
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&[0xff; 4]);
+        let state = shell.stored_neighborhood().clone();
+        shell
+            .store()
+            .save_lot_and_neighborhood(&id, lot, &bytes, &state)
+            .expect("write the envelope");
+    };
+
+    write(&shell, 0);
+    let err = shell.enter_lot(lot).expect_err("version 0 refuses entry");
+    assert!(
+        err.contains("unsupported travel envelope version 0 (expected "),
+        "the envelope's words: {err}"
+    );
+    assert!(
+        err.contains(&format!("(save file: {}", saves_path.display())),
+        "names the save file: {err}"
+    );
+    let current: u32 = err
+        .split("(expected ")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|n| n.parse().ok())
+        .expect("the current envelope version");
+
+    write(&shell, current);
+    let err = shell
+        .enter_lot(lot)
+        .expect_err("a corrupt envelope refuses entry");
+    assert!(err.contains("corrupt travel envelope"), "{err}");
+    assert!(!err.contains("(save file: "), "no fresh-file hint: {err}");
+    assert_eq!(shell.screen(), ScreenKind::Neighborhood);
+}

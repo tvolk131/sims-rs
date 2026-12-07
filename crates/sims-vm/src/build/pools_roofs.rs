@@ -192,11 +192,45 @@ pub fn plan_pool_edit(
 /// leaves as they are, as 1.91's validators do (`0x48fb4b`, `0x48ff40`).
 pub(super) fn plan_pool(
     world: &World,
-    [start_tile, end_tile]: [[i32; 2]; 2],
+    rect: [[i32; 2]; 2],
     mode: PoolMode,
     prices: &ToolPrices,
     checks: LandChecks<'_>,
 ) -> PoolPlan {
+    pool_drag(world, rect, mode, prices, checks).unwrap_or(PoolPlan {
+        mode,
+        pool_changes: Vec::new(),
+        created_pool_array: false,
+        net_cost: 0,
+        valid: false,
+        affordable: true,
+    })
+}
+
+/// Whether the Pool validator refuses the drag `rect` outright (dig
+/// `0x48fa7b`, remove `0x48fe8b`), as against a drag it accepts that
+/// changes no tile, which [`plan_pool`] also calls invalid. The press runs
+/// this check on its own tile and starts no drag when it refuses
+/// (`0x48f15b..0x48f17a`, `0x48f17f..0x48f190`). Funds are not part of
+/// it: a dig's cost is the plan's `affordable`.
+pub(super) fn pool_drag_refused(
+    world: &World,
+    rect: [[i32; 2]; 2],
+    mode: PoolMode,
+    checks: LandChecks<'_>,
+) -> bool {
+    pool_drag(world, rect, mode, &ToolPrices::default(), checks).is_none()
+}
+
+/// [`plan_pool`]'s walk: `None` when the validator refuses the drag, and a
+/// plan that is not `valid` when it accepts a drag that changes nothing.
+fn pool_drag(
+    world: &World,
+    [start_tile, end_tile]: [[i32; 2]; 2],
+    mode: PoolMode,
+    prices: &ToolPrices,
+    checks: LandChecks<'_>,
+) -> Option<PoolPlan> {
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = PoolPlan {
         mode,
@@ -207,7 +241,7 @@ pub(super) fn plan_pool(
         affordable: true,
     };
     if active < 4 {
-        return empty;
+        return None;
     }
     let max_valid = active as i32 - 2;
     let min_x = start_tile[0].min(end_tile[0]);
@@ -221,13 +255,13 @@ pub(super) fn plan_pool(
         || min_x > max_x
         || min_y > max_y
     {
-        return empty;
+        return None;
     }
 
     let created_pool_array = !world.arrays.contains_key(&POOL_ARRAY);
     let orig_pool: Vec<u8> = match world.arrays.get(&POOL_ARRAY) {
         Some(a) if a.stride == 1 && a.data.len() == FULL_SIZE * FULL_SIZE => a.data.clone(),
-        Some(_) => return empty,
+        Some(_) => return None,
         None => vec![0xff; FULL_SIZE * FULL_SIZE],
     };
     let mut pool_buf = orig_pool.clone();
@@ -241,16 +275,14 @@ pub(super) fn plan_pool(
             let idx = cell_index(ux, uy);
             let is_pool = orig_pool[idx] < 16;
             if !land_tile_open(world, ux, uy, checks.bypass) {
-                return empty;
+                return None;
             }
             match mode {
                 PoolMode::Dig => {
-                    let Some(elev) = tile_flat_elevation(world, ux, uy) else {
-                        return empty;
-                    };
+                    let elev = tile_flat_elevation(world, ux, uy)?;
                     if let Some(expected) = pool_elev {
                         if elev != expected {
-                            return empty;
+                            return None;
                         }
                     } else {
                         pool_elev = Some(elev);
@@ -259,7 +291,7 @@ pub(super) fn plan_pool(
                         continue;
                     }
                     if !tile_supports_pool_dig(world, ux, uy, checks) {
-                        return empty;
+                        return None;
                     }
                     // Adjacent existing pool tiles must share the same flat elevation.
                     for (nx, ny) in [
@@ -274,7 +306,7 @@ pub(super) fn plan_pool(
                         if orig_pool[cell_index(nx, ny)] < 16
                             && tile_flat_elevation(world, nx, ny) != Some(elev)
                         {
-                            return empty;
+                            return None;
                         }
                     }
                     pool_buf[idx] = 0;
@@ -282,7 +314,7 @@ pub(super) fn plan_pool(
                 }
                 PoolMode::Demolish => {
                     if pool_removal_refuses(world, ux, uy, is_pool, checks) {
-                        return empty;
+                        return None;
                     }
                     if !is_pool {
                         continue;
@@ -295,7 +327,7 @@ pub(super) fn plan_pool(
     }
 
     if changed_tiles.is_empty() {
-        return empty;
+        return Some(empty);
     }
 
     recompute_water_pool_masks_around(&mut pool_buf, active, &changed_tiles);
@@ -314,14 +346,14 @@ pub(super) fn plan_pool(
         PoolMode::Demolish => -changed_count.saturating_mul(build_refund(prices.pool)),
     };
     let affordable = net_cost <= 0 || net_cost <= available_funds(world);
-    PoolPlan {
+    Some(PoolPlan {
         mode,
         pool_changes,
         created_pool_array,
         net_cost,
         valid: true,
         affordable,
-    }
+    })
 }
 
 /// Reads the lot's active [`RoofState`] from `world`, falling back to `base`

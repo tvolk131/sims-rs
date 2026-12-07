@@ -1609,7 +1609,6 @@ impl Game {
                 // lot's inner edge (`1..=size-2`, as the plans bound it).
                 let edge = i32::from(self.lot.world().size) - 2;
                 let in_lot = tile.iter().all(|&t| (1..edge).contains(&t));
-                let at = tile.map(|t| usize::try_from(t).unwrap_or(usize::MAX));
                 let press = match self.hud.build_state.water_subtool {
                     WaterSubtool::Pool => {
                         let mode = self.current_pool_mode();
@@ -1617,8 +1616,8 @@ impl Game {
                         let press = water_press(
                             in_lot,
                             mode == PoolMode::Demolish,
-                            sims_vm::is_pool_tile(self.lot.world(), at[0], at[1]),
-                            plan.valid && plan.affordable,
+                            self.lot.pool_drag_refused(tile, tile, mode),
+                            plan.affordable,
                             !plan.pool_changes.is_empty(),
                         );
                         self.water_hover_overlay = Some(WaterOverlay {
@@ -1645,8 +1644,8 @@ impl Game {
                         let press = water_press(
                             in_lot,
                             mode == WaterMode::Remove,
-                            sims_vm::is_water_tile(self.lot.world(), at[0], at[1]),
-                            plan.valid && plan.affordable,
+                            self.lot.water_drag_refused(tile, tile, mode),
+                            plan.affordable,
                             !plan.water_changes.is_empty(),
                         );
                         self.water_hover_overlay = Some(WaterOverlay {
@@ -1669,16 +1668,17 @@ impl Game {
                     }
                 };
                 // An off-lot or refused press returns before the drag
-                // starts (`0x48f286`, `0x48f17a` → `0x48f296`; Water
-                // `0x4979ff`, `0x4978f3` → `0x497a0f`): no drag object
-                // (`+0x34`), so the release has nothing to commit.
-                if !in_lot || press == Some(WaterPress::Refused) {
+                // starts (`0x48f286`, `0x48f17a`, `0x48f190` → `0x48f296`;
+                // Water `0x4979ff`, `0x4978f3`, `0x497909` → `0x497a0f`): no
+                // drag object (`+0x34`), so the release has nothing to
+                // commit.
+                if !press.drags() {
                     self.build_drag = None;
                 }
                 match press {
-                    Some(WaterPress::Drag) => self.hud.play(crate::hud::BLD_DRAG_DOWN),
-                    Some(WaterPress::Refused) => self.play_limited(tool, Limited::Error),
-                    None => {}
+                    WaterPress::Drag => self.hud.play(crate::hud::BLD_DRAG_DOWN),
+                    WaterPress::Refused => self.play_limited(tool, Limited::Error),
+                    WaterPress::Quiet | WaterPress::Stopped => {}
                 }
                 let sounds = self.hud.take_sounds();
                 self.keep_sounds(sounds);
@@ -1998,44 +1998,64 @@ fn wall_press_open(world: &sims_sim::World, fine: [i32; 2], bypass: bool) -> boo
     inside && (bypass || sims_vm::is_buildable_tile(world, x, y, 2))
 }
 
-/// What a Pool or Water press plays.
+/// What a Pool or Water press does: whether it starts the drag, and what
+/// it plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WaterPress {
-    /// `UI_bld_dragtool_mousedown`, direct.
+    /// Starts the drag and plays `UI_bld_dragtool_mousedown`, direct.
     Drag,
-    /// The tool's limited `UI_error` (`0x492a72`).
+    /// Starts the drag without a sound.
+    Quiet,
+    /// Starts no drag and plays the tool's limited `UI_error`
+    /// (`0x492a72`).
     Refused,
+    /// Starts no drag, without a sound.
+    Stopped,
 }
 
-/// The sound of a Pool or Water press on the ground floor
-/// (`0x48effb`, `0x497774`), from what the press's tile allows.
+impl WaterPress {
+    /// Whether the press starts the drag (the drag object `+0x34`).
+    fn drags(self) -> bool {
+        matches!(self, WaterPress::Drag | WaterPress::Quiet)
+    }
+}
+
+/// What a Pool or Water press on the ground floor does (`0x48effb`,
+/// `0x497774`), from what the press's tile allows.
 ///
 /// The press's tile and its `+[1, 1]` corner must lie inside the lot's
 /// inner edge (`[world + 0x70] + 1 ..= [world + 0x74] - 1` across,
 /// `+0x78`/`+0x7c` down, `0x48f085..0x48f0f6`); otherwise it shows message
-/// 1 with no sound (`0x48f286`), before either check (`in_lot`). Building
-/// checks the tile and the funds next (`0x48fa7b`, `0x498310`): a refusal
-/// shows its message and plays the limited `UI_error` (`0x48f175`,
-/// `0x4978ee`). A removal's check (`0x48fe8b`, `0x498127`) refuses without
-/// a sound. A press that gets through starts the drag and plays the drag
-/// tool's press when the tool's tile count (`+0x48`) is not 0 and it is
-/// not removing (`+0x2c` is not 1, `0x48f265..0x48f27f`,
+/// 1 and stops, with no sound (`0x48f286`), before the tool's check
+/// (`in_lot`). The check is the validator of a one-tile drag on the press's
+/// tile (`refused`), then the funds for a dig (`affordable`):
+///
+/// - Building (`0x48fa7b`, `0x498310`): a refusal shows its message,
+///   plays the limited `UI_error` and stops (`0x48f175`, `0x4978ee`).
+/// - Removing (`0x48fe8b`, `0x498127`): a refusal shows its message and
+///   stops, with no sound (`0x48f17f..0x48f190`, `0x4978f8..0x497909`).
+///
+/// A press that gets through starts the drag. It plays the drag tool's
+/// press when the tool's tile count (`+0x48`) is not 0 and it is not
+/// removing (`+0x2c` is not 1, `0x48f265..0x48f27f`,
 /// `0x4979de..0x4979f8`), as the Floor press does. A tile already dug
-/// (`dug`) counts no tile (`0x48fa06`, `0x4980b2`) and is silent; the
-/// port's planners call that plan invalid, so it is told apart here.
+/// counts no tile (`0x48fa06`, `0x4980b2`), so a press there that the
+/// check accepts drags in silence (`changes` is false).
 fn water_press(
     in_lot: bool,
     removing: bool,
-    dug: bool,
-    allowed: bool,
+    refused: bool,
+    affordable: bool,
     changes: bool,
-) -> Option<WaterPress> {
-    if !in_lot || removing || dug {
-        return None;
+) -> WaterPress {
+    if !in_lot {
+        return WaterPress::Stopped;
     }
-    match (allowed, changes) {
-        (false, _) => Some(WaterPress::Refused),
-        (true, true) => Some(WaterPress::Drag),
-        (true, false) => None,
+    match (removing, refused || !affordable, changes) {
+        (true, true, _) => WaterPress::Stopped,
+        (true, false, _) => WaterPress::Quiet,
+        (false, true, _) => WaterPress::Refused,
+        (false, false, true) => WaterPress::Drag,
+        (false, false, false) => WaterPress::Quiet,
     }
 }

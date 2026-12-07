@@ -420,6 +420,88 @@ fn water_removal_refuses_any_object_on_any_tile() {
     );
 }
 
+/// The press's check (`0x48f15b..0x48f190`, `0x4978d4..0x497909`) is the
+/// validator of a one-tile drag, which tells a refusal from a drag that
+/// changes no tile: both plans are invalid, but only the refusal stops the
+/// press. A removal on dry land and a dig or paint over a tile already dug
+/// pass; a locked tile refuses either way without the bypass, a removal
+/// refuses over an object the validator refuses, and a tile off the inner
+/// edge refuses.
+#[test]
+fn the_press_check_tells_a_refused_drag_from_one_that_changes_nothing() {
+    let (program, catalog) = definitions();
+    let tools = ToolPrices::default();
+    let mut world = build_world(20, 5000);
+    let (pool, water, dry) = ([4, 4], [10, 4], [14, 14]);
+    world.arrays.get_mut(&POOL_ARRAY).unwrap().data[cell_index(4, 4)] = 0;
+    world.arrays.get_mut(&WATER_ARRAY).unwrap().data[cell_index(10, 4)] = 0;
+    let with = |bypass| LandChecks {
+        bypass,
+        definitions: Some((&catalog, &program)),
+    };
+    let pool_refused = |world: &World, t: [i32; 2], mode, bypass| {
+        pools_roofs::pool_drag_refused(world, [t, t], mode, with(bypass))
+    };
+    let water_refused = |world: &World, t: [i32; 2], mode, bypass| {
+        water::water_drag_refused(world, [t, t], mode, with(bypass))
+    };
+    let pool_plan = |world: &World, t: [i32; 2], mode| {
+        pools_roofs::plan_pool(world, [t, t], mode, &tools, with(false))
+    };
+    let water_plan = |world: &World, t: [i32; 2], mode| {
+        water::plan_water(world, [t, t], mode, &tools, with(false))
+    };
+
+    // Accepted, though nothing changes: the plans are invalid all the same.
+    for (t, mode) in [(dry, PoolMode::Demolish), (pool, PoolMode::Dig)] {
+        assert!(!pool_refused(&world, t, mode, false), "{t:?} {mode:?}");
+        assert!(!pool_plan(&world, t, mode).valid, "{t:?} {mode:?}");
+    }
+    for (t, mode) in [(dry, WaterMode::Remove), (water, WaterMode::Paint)] {
+        assert!(!water_refused(&world, t, mode, false), "{t:?} {mode:?}");
+        assert!(!water_plan(&world, t, mode).valid, "{t:?} {mode:?}");
+    }
+    // Accepted and changing: the plans are valid.
+    assert!(pool_plan(&world, pool, PoolMode::Demolish).valid);
+    assert!(water_plan(&world, water, WaterMode::Remove).valid);
+
+    // Off the inner edge.
+    assert!(pool_refused(&world, [0, 5], PoolMode::Demolish, true));
+    assert!(water_refused(&world, [19, 5], WaterMode::Remove, true));
+
+    // A locked tile refuses every press without the bypass, and passes the
+    // tile gate with it.
+    let mut locked = world.clone();
+    for t in [pool, water, dry] {
+        lock(&mut locked, t.map(|n| n as usize));
+    }
+    for (t, mode) in [
+        (pool, PoolMode::Demolish),
+        (pool, PoolMode::Dig),
+        (dry, PoolMode::Demolish),
+    ] {
+        assert!(pool_refused(&locked, t, mode, false), "{t:?} {mode:?}");
+        assert!(!pool_refused(&locked, t, mode, true), "{t:?} {mode:?}");
+    }
+    for (t, mode) in [
+        (water, WaterMode::Remove),
+        (water, WaterMode::Paint),
+        (dry, WaterMode::Remove),
+    ] {
+        assert!(water_refused(&locked, t, mode, false), "{t:?} {mode:?}");
+        assert!(!water_refused(&locked, t, mode, true), "{t:?} {mode:?}");
+    }
+
+    // The removals' object tests, on a dry tile and under the bypass too:
+    // Water refuses any object, Pool only a fixture.
+    let mut held = world.clone();
+    put_on_tile(&mut held, 50, CHAIR, [14, 14]);
+    put_on_tile(&mut held, 51, FIXTURE, [15, 14]);
+    assert!(water_refused(&held, dry, WaterMode::Remove, true));
+    assert!(!pool_refused(&held, dry, PoolMode::Demolish, true));
+    assert!(pool_refused(&held, [15, 14], PoolMode::Demolish, true));
+}
+
 /// Grass paints a locked tile with or without the bypass (`0x4848ef`
 /// tests only the bounds).
 #[test]

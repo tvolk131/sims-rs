@@ -150,6 +150,48 @@ impl Lot {
         )
     }
 
+    /// Whether the Water validator refuses the drag from `start_tile` to
+    /// `end_tile` on this lot outright (paint `0x498310`, remove
+    /// `0x498127`), with the checks [`Lot::plan_water_edit`] uses. A drag
+    /// the validator accepts that changes no tile (a paint over pond
+    /// water, a removal on dry land) is not refused, though its plan is not
+    /// `valid`. The Water press runs this on its own tile and starts no
+    /// drag when it refuses (`0x4978d4..0x497909`).
+    pub fn water_drag_refused(
+        &self,
+        start_tile: [i32; 2],
+        end_tile: [i32; 2],
+        mode: WaterMode,
+    ) -> bool {
+        water::water_drag_refused(
+            &self.world,
+            [start_tile, end_tile],
+            mode,
+            self.land_checks(),
+        )
+    }
+
+    /// Whether the Pool validator refuses the drag from `start_tile` to
+    /// `end_tile` on this lot outright (dig `0x48fa7b`, remove `0x48fe8b`),
+    /// with the checks [`Lot::plan_pool_edit`] uses. A drag the validator
+    /// accepts that changes no tile (a dig over pool, a removal on dry
+    /// land) is not refused, though its plan is not `valid`. The Pool press
+    /// runs this on its own tile and starts no drag when it refuses
+    /// (`0x48f15b..0x48f190`).
+    pub fn pool_drag_refused(
+        &self,
+        start_tile: [i32; 2],
+        end_tile: [i32; 2],
+        mode: PoolMode,
+    ) -> bool {
+        pools_roofs::pool_drag_refused(
+            &self.world,
+            [start_tile, end_tile],
+            mode,
+            self.land_checks(),
+        )
+    }
+
     fn land_checks(&self) -> LandChecks<'_> {
         LandChecks {
             bypass: self.placement_bypass(),
