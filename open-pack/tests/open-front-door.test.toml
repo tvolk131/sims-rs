@@ -134,6 +134,25 @@ params = [1]
 given = { globals = { 0 = 9 } }
 expect = { result = false }
 
+# A door's Init copies every Sim's record from the front doors already on the lot, so a door bought
+# after signing on keeps the job when the older door is sold straight away (`open_pack_work`
+# checks the copy on a real lot). With no record anywhere it copies nothing, and the Init still
+# readies the door for Buy Mode.
+[[test]]
+name = "a door made beside another readies itself for Buy Mode and makes no record from nothing"
+tree = "Init"
+room = true
+given = { create = ["open-front-door"] }
+expect = { result = true, data = { 4 = 1, 23 = 2, 41 = 180, 42 = 3, 43 = 10 } }
+
+[[test]]
+name = "a door made beside another offers no shift to a Sim with no job"
+guard = "Go to Work"
+params = [0]
+room = true
+given = { create = ["open-front-door"] }
+expect = { result = false }
+
 [[test]]
 name = "a shift wears the Sim down a stretch at a time, and nothing is paid before it ends"
 tree = "work_shift"

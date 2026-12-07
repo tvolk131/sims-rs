@@ -9,8 +9,9 @@
 //
 // Every front door on the lot keeps a copy. The objects read the record merged across the doors
 // (the largest value of each column, so a door bought later, which has no row yet, hides
-// nothing), and whatever changes it writes the whole record at every door, which brings a new
-// door up to date. Only doors on the lot count: a door sold back stays in the world, off the lot
+// nothing), and whatever changes it writes the whole record at every door. A door bought onto
+// the lot takes a copy of every Sim's merged record as it is made (its Init), so selling the
+// older doors straight away loses nothing. Only doors on the lot count: a door sold back stays in the world, off the lot
 // (in room -5), while the sale can still be undone. The record goes with the last front door
 // sold.
 //
@@ -84,6 +85,38 @@ pub fn write_record(tier: i16, shifts: i16, worked: i16, day: i16) {
     Rel::to_me().column(SHIFTS_COLUMN).set(shifts);
     Rel::to_me().column(WORKED_COLUMN).set(worked);
     Rel::to_me().column(LAST_SHIFT_COLUMN).set(day);
+}
+
+/// Folds `door`'s copy of the record of the Sim in `stack_obj` (rather than of `me`) into the
+/// running maxima `tier`, `shifts`, `worked` and `day`: a missing row or column adds nothing.
+/// For a door that is not running the tree, such as a newly bought one taking a copy
+/// ([`write_own_record`]).
+pub fn merge_record_of(door: ObjectId, tier: &mut i16, shifts: &mut i16, worked: &mut i16, day: &mut i16) {
+    let mut value: i16 = 0;
+    // The Sim is the cursor the caller set, not a handle of its own.
+    unsafe {
+        if Rel::between(door, stack_obj).column(TIER_COLUMN).try_get(&mut value) {
+            *tier = max(*tier, value);
+        }
+        if Rel::between(door, stack_obj).column(SHIFTS_COLUMN).try_get(&mut value) {
+            *shifts = max(*shifts, value);
+        }
+        if Rel::between(door, stack_obj).column(WORKED_COLUMN).try_get(&mut value) {
+            *worked = max(*worked, value);
+        }
+        if Rel::between(door, stack_obj).column(LAST_SHIFT_COLUMN).try_get(&mut value) {
+            *day = max(*day, value);
+        }
+    }
+}
+
+/// Writes the whole record of the Sim in `stack_obj` into the copy kept by the door running the
+/// tree (`me`): its row toward that Sim.
+pub fn write_own_record(tier: i16, shifts: i16, worked: i16, day: i16) {
+    Rel::from_me().column(TIER_COLUMN).set(tier);
+    Rel::from_me().column(SHIFTS_COLUMN).set(shifts);
+    Rel::from_me().column(WORKED_COLUMN).set(worked);
+    Rel::from_me().column(LAST_SHIFT_COLUMN).set(day);
 }
 
 /// Whether a record with `worked` and `last_shift` has the Sim's shift on day `today` done.

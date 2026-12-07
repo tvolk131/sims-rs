@@ -14,9 +14,11 @@ use crate::common::work::door_worked;
 use crate::common::work::drain_motive;
 use crate::common::work::fit_for_work;
 use crate::common::work::is_top_tier;
+use crate::common::work::merge_record_of;
 use crate::common::work::next_tier;
 use crate::common::work::one_more_shift;
 use crate::common::work::worked_on;
+use crate::common::work::write_own_record;
 use crate::common::work::write_record;
 use std::math::max;
 use std::math::min;
@@ -53,7 +55,7 @@ impl Object for OpenOakFrontDoor {
     const DESCRIPTION: &str = "A clean-room architectural entry door with knock/welcome social interaction, lock state, and the daily walk out to work.";
     const SPRITE: Sprite = Sprite::procedural("front_door", #885634, #D6C698, #4E3422);
 
-    fn init(&mut self) {
+    fn init(&mut self, lot: &Lot) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
         // a time, and may be picked up and sold.
         self.allowed_heights = Height::Floor;
@@ -63,6 +65,7 @@ impl Object for OpenOakFrontDoor {
         // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
         // and the starter house's objects would otherwise lack.
         self.value = 180;
+        self.adopt_records();
     }
 }
 
@@ -354,6 +357,37 @@ impl OpenOakFrontDoor {
             }
         }
         day
+    }
+
+    /// Takes a copy of the co-op's record of every Sim, merged across the front doors on the lot,
+    /// so a door bought after a Sim signed on keeps the job even if the older doors are sold
+    /// before anything writes the record again. A Sim with no record (every column 0) gets no
+    /// row. This door is not on the lot yet while its Init runs, and has no row of its own.
+    fn adopt_records(&mut self) {
+        for sim in lot.sims() {
+            let mut tier: i16 = 0;
+            let mut shifts: i16 = 0;
+            let mut worked: i16 = 0;
+            let mut day: i16 = 0;
+            for door in objects_of::<OpenOakFrontDoor>() {
+                if door.room < 0 {
+                    continue;
+                }
+                unsafe {
+                    stack_obj = sim;
+                    merge_record_of(door, &mut tier, &mut shifts, &mut worked, &mut day);
+                    stack_obj = self;
+                }
+            }
+            if tier == 0 && shifts == 0 && worked == 0 && day == 0 {
+                continue;
+            }
+            unsafe {
+                stack_obj = sim;
+                write_own_record(tier, shifts, worked, day);
+                stack_obj = self;
+            }
+        }
     }
 
     /// Writes the whole record at every front door on the lot, bringing any door without a copy
