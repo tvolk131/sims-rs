@@ -1,8 +1,8 @@
 // Open Privacy Shower (0x7F00_0040) — walk in, shower until clean behind a privacy lock; the
-// stall wears with use and, once broken, leaks into the room until a Sim repairs it
-// (faster with Mechanical skill).
+// stall wears with use and, once broken, leaks into the room until a Sim repairs it (faster with
+// Mechanical skill, and at a cost in Energy and Hygiene).
 
-use crate::common::helpers::{approach, record_fixture_wear, repair_by_progress, restore_motive_loop};
+use crate::common::helpers::{approach, fit_to_repair, record_fixture_wear, repair_with_effort, restore_motive_loop};
 use crate::templates::plumbing::PlumbingFixture;
 
 struct OpenPrivacyShower {
@@ -37,7 +37,9 @@ impl PlumbingFixture for OpenPrivacyShower {
     /// Showers until the stall breaks and leaks.
     const BREAK_THRESHOLD: i16 = 6;
     const USE_TICKS: i16 = 3;
-    const MAX_USE_CYCLES: i16 = 10;
+    /// The longest rinse: enough to bring even the grimiest Sim (Hygiene -100, say after a
+    /// string of repairs) to full.
+    const MAX_USE_CYCLES: i16 = 17;
     const MOTIVE_STEP: i16 = 12;
     const REPAIR_TICKS: i16 = 3;
 
@@ -59,7 +61,7 @@ impl PlumbingFixture for OpenPrivacyShower {
         self.take_shower_here(sim);
     }
 
-    /// Rinses until Hygiene is full (12 points every three ticks, at most ten cycles); a shower
+    /// Rinses until Hygiene is full (12 points every three ticks, at most seventeen cycles); a shower
     /// that ran at all wears the stall, and the use that reaches the threshold breaks it.
     #[bhav(id = 4200)]
     fn take_shower_here(&mut self, sim: &mut Sim) {
@@ -82,20 +84,25 @@ impl PlumbingFixture for OpenPrivacyShower {
         !self.broken && sim.motive.hygiene < MAX_ENTRY_MOTIVE
     }
 
-    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
+    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), hygiene +40 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
     fn repair_shower(&mut self, sim: &mut Sim) {
         if !approach(sim) {
+            return false;
+        }
+        // Repaired by someone else, or the Sim's needs grew pressing, on the way: it leaves it.
+        if !self.broken || !fit_to_repair(sim) {
             return false;
         }
         self.repair_shower_here(sim);
     }
 
-    /// Works on the broken stall, faster with Mechanical skill; a finished repair stops the leak,
-    /// resets the wear and trains Mechanical.
+    /// Works on the broken stall, faster with Mechanical skill, and more tiring for a novice
+    /// ([`repair_with_effort`]); a finished repair stops the leak, resets the wear and trains
+    /// Mechanical.
     #[bhav(id = 4201)]
     fn repair_shower_here(&mut self, sim: &mut Sim) {
         play_sound(WRENCH);
-        if repair_by_progress(
+        if repair_with_effort(
             sim,
             REPAIR_GOAL,
             BASE_REPAIR_STEP,
@@ -109,7 +116,9 @@ impl PlumbingFixture for OpenPrivacyShower {
         }
     }
 
-    fn can_repair_shower(&self, sim: &Sim) -> bool {
-        self.broken
+    /// A broken stall, and a Sim whose Hunger, Bladder and Energy leave it fit to work on it
+    /// (stricter for a repair the Sim chooses itself).
+    fn can_repair_shower(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        self.broken && fit_to_repair(sim, is_autonomous)
     }
 }

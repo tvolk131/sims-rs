@@ -25,6 +25,7 @@ mod neighborhood_shell;
 mod neighborhood_sounds;
 mod non_modal_dialogs;
 mod open_pack_autonomy;
+mod open_pack_repair;
 mod open_pack_routing;
 mod open_pack_socials;
 mod open_pack_work;

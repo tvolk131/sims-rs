@@ -1,12 +1,14 @@
 // Open Retro Television (0x7F00_0052) — power toggle, three original channels, a cancel-safe
-// watch loop that runs until Fun is full, wear that breaks the set, and a Mechanical-scaled repair.
+// watch loop that runs until Fun is full, wear that breaks the set (which then drags the room
+// down a little), and a Mechanical-scaled repair that tires the repairer and that a Sim takes up
+// on its own.
 //
 // Channels (cycled by "Change Channel"):
 // 0. Kettle & Crumb — a gentle baking show: a little less Fun, and a viewer picks up Cooking.
 // 1. Paper Lantern Theater — a puppet comedy: the most Fun per cycle.
 // 2. Tidepool Hour — a slow nature program: less Fun, but a viewer settles into Comfort.
 
-use crate::common::helpers::{approach, gain_skill, record_fixture_wear, repair_by_progress, set_toggle_state};
+use crate::common::helpers::{approach, approach_near, fit_to_repair, gain_skill, record_fixture_wear, repair_with_effort, set_toggle_state};
 use crate::templates::toggle::ToggleableDevice;
 use std::math::min;
 
@@ -40,8 +42,20 @@ impl Object for OpenRetroTelevision {
     const GUID: u32 = 0x7F00_0052;
     const PRICE: u16 = 380;
     const CATEGORY: Category = Category::Electronics;
-    const DESCRIPTION: &str = "A clean-room cabinet television with three channels to flip between, a set that wears out with use, and a panel a handy Sim can repair.";
+    const DESCRIPTION: &str = "A clean-room cabinet television with three channels to flip between, a set that wears out with use, and a panel any Sim can repair (a handy one sooner).";
     const SPRITE: Sprite = Sprite::procedural("television", #765438, #364856, #423022);
+
+    /// A set saved broken before a broken set dragged its room down gets its static back (and a
+    /// working one none), and its room is counted again: the load counts the rooms before it
+    /// runs this.
+    fn load(&mut self) {
+        if self.broken {
+            self.room_impact = BROKEN_ROOM_IMPACT;
+        } else {
+            self.room_impact = 0;
+        }
+        self.refresh(RefreshMode::RecountRoom);
+    }
 }
 
 impl ToggleableDevice for OpenRetroTelevision {
@@ -65,6 +79,8 @@ impl ToggleableDevice for OpenRetroTelevision {
     const REPAIR_SKILL_DIVISOR: i16 = 100;
     const REPAIR_TICKS: i16 = 4;
     const REPAIR_XP: i16 = 20;
+    /// The room impact (object data word 7) of a broken set showing static.
+    const BROKEN_ROOM_IMPACT: i16 = -5;
 
     const SWITCH_CLICK: Sound = Sound::preset("ui_click", "open_tv_click");
     const JINGLE: Sound = Sound::preset("chime", "open_tv_jingle");
@@ -109,9 +125,12 @@ impl ToggleableDevice for OpenRetroTelevision {
                 sim.motive.comfort = min(sim.motive.comfort + NATURE_COMFORT, 100);
             }
         }
-        // A set that breaks fizzles to static; it stays switched on until someone turns it off.
+        // A set that breaks fizzles to static, which drags the room down until it is repaired; it
+        // stays switched on until someone turns it off.
         if record_fixture_wear(&mut self.wear, &mut self.broken, WEAR_LIMIT) {
             play_sound(FIZZLE);
+            self.room_impact = BROKEN_ROOM_IMPACT;
+            self.refresh(RefreshMode::RecountRoom);
         }
     }
 
@@ -138,28 +157,37 @@ impl ToggleableDevice for OpenRetroTelevision {
         self.power && !self.broken
     }
 
-    #[interaction("Repair", autonomy = 0, lock = self.occupied, guard = Self::can_repair)]
+    #[interaction("Repair", autonomy = 40, advertises = [room +30 (min: 0), fun +40 (min: 0)], lock = self.occupied, guard = Self::can_repair)]
     fn repair(&mut self, sim: &mut Sim) {
-        if !approach(sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        // Repaired by someone else, or the Sim's needs grew pressing, on the way: it leaves it.
+        if !self.broken || !fit_to_repair(sim) {
             return false;
         }
         self.repair_here(sim);
     }
 
-    /// Works on the set's back panel; a handier Sim finishes sooner. A finished repair clears
-    /// the wear and trains Mechanical; one called off part-way leaves the set broken.
+    /// Works on the set's back panel; a handier Sim finishes sooner, and a novice tires more
+    /// ([`repair_with_effort`]). A finished repair clears the wear and the static and trains
+    /// Mechanical; one called off part-way leaves the set broken.
     #[bhav(id = 4212)]
     fn repair_here(&mut self, sim: &mut Sim) {
         play_sound(WRENCH);
-        if repair_by_progress(sim, REPAIR_GOAL, REPAIR_STEP, REPAIR_SKILL_DIVISOR, &mut self.repair_cycles, REPAIR_TICKS) {
+        if repair_with_effort(sim, REPAIR_GOAL, REPAIR_STEP, REPAIR_SKILL_DIVISOR, &mut self.repair_cycles, REPAIR_TICKS) {
             self.broken = false;
             self.wear = 0;
+            self.room_impact = 0;
+            self.refresh(RefreshMode::RecountRoom);
             gain_skill(sim, Skill::Mechanical, REPAIR_XP);
             play_sound(JINGLE);
         }
     }
 
-    fn can_repair(&self, sim: &Sim) -> bool {
-        self.broken
+    /// A broken set, and a Sim whose Hunger, Bladder and Energy leave it fit to work on it
+    /// (stricter for a repair the Sim chooses itself).
+    fn can_repair(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        self.broken && fit_to_repair(sim, is_autonomous)
     }
 }

@@ -1,7 +1,7 @@
 // Shared clean-room behavioral helpers for `open-pack/`. The motive and repair loops delegate to
 // the built-in `std::motives`.
 
-use std::math::min;
+use std::math::{max, min};
 use std::motives::repair_by_progress as std_repair_by_progress;
 use std::motives::restore_motive_tracked as std_restore_motive_tracked;
 use std::motives::restore_two_motives_tracked as std_restore_two_motives_tracked;
@@ -124,6 +124,79 @@ pub fn repair_by_progress(
     ticks: i16 = 2,
 ) -> bool {
     std_repair_by_progress(sim, goal, base_step, mechanic_divisor, cycles_out, ticks)
+}
+
+/// Below this Mechanical a repairer fumbles: each stretch of a repair costs it a point more
+/// Energy and a point of Comfort ([`repair_with_effort`]).
+const NOVICE_MECHANICAL = 200;
+
+/// A Sim with Hunger, Bladder or Energy at or below this is too near a critical need to repair
+/// anything: no stretch of a repair takes it there.
+const REPAIR_NEED_FLOOR = -80;
+
+/// On its own, a Sim takes up a repair only with Hunger, Bladder and Energy above this.
+const AUTONOMOUS_REPAIR_NEED_FLOOR = -30;
+
+/// The Energy one stretch of a repair costs the Sim: two for a novice (under
+/// `NOVICE_MECHANICAL`), else one.
+fn repair_energy_cost(sim: &mut Sim) -> i16 {
+    if sim.skill[Skill::Mechanical] < NOVICE_MECHANICAL {
+        return 2;
+    }
+    1
+}
+
+/// Whether the Sim is fit to work a stretch of a repair: Hunger and Bladder above
+/// `REPAIR_NEED_FLOOR` (`AUTONOMOUS_REPAIR_NEED_FLOOR` for a repair it chose itself), and Energy
+/// still above it once the stretch's cost is paid ([`repair_energy_cost`]). The guards and
+/// [`repair_with_effort`] ask the same, so a Sim offered a repair can work at least one stretch.
+pub fn fit_to_repair(sim: &mut Sim, is_autonomous: bool = false) -> bool {
+    let mut floor: i16 = REPAIR_NEED_FLOOR;
+    if is_autonomous {
+        floor = AUTONOMOUS_REPAIR_NEED_FLOOR;
+    }
+    sim.motive.hunger > floor && sim.motive.bladder > floor && sim.motive.energy - repair_energy_cost(sim) > floor
+}
+
+/// Cancel-safe, Mechanical-scaled repair that costs the repairer: like `repair_by_progress`, each
+/// stretch of `ticks` adds `mechanical / mechanic_divisor + base_step` progress toward `goal`,
+/// and it also costs a point of Energy and of Hygiene, or, for a Sim under `NOVICE_MECHANICAL`,
+/// two of Energy, one of Hygiene and one of Comfort. The Sim puts the tools down when called
+/// away, before a stretch that would take a need to `REPAIR_NEED_FLOOR`, and after one in which
+/// a need slipped there (that stretch counts for nothing) ([`fit_to_repair`]), so a repair never
+/// runs a Sim into a critical need. Writes the stretches worked to `cycles_out`; returns `true`
+/// if the repair reached `goal`.
+pub fn repair_with_effort(
+    sim: &mut Sim,
+    goal: i16,
+    base_step: i16,
+    mechanic_divisor: i16,
+    cycles_out: &mut i16,
+    ticks: i16 = 2,
+) -> bool {
+    let step = sim.skill[Skill::Mechanical] / mechanic_divisor + base_step;
+    let novice = sim.skill[Skill::Mechanical] < NOVICE_MECHANICAL;
+    let mut progress: i16 = 0;
+    let mut cycles: i16 = 0;
+    while progress < goal cancel_on_abort {
+        if !fit_to_repair(sim) {
+            break;
+        }
+        sleep(ticks);
+        if !fit_to_repair(sim) {
+            break;
+        }
+        progress += step;
+        cycles += 1;
+        sim.motive.energy -= 1;
+        sim.motive.hygiene = max(sim.motive.hygiene - 1, -100);
+        if novice {
+            sim.motive.energy -= 1;
+            sim.motive.comfort = max(sim.motive.comfort - 1, -100);
+        }
+    }
+    *cycles_out = cycles;
+    progress >= goal
 }
 
 /// Cancel-safe fixed-cycle work loop (e.g. plunging/unclogging).
