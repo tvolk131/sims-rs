@@ -1145,11 +1145,14 @@ impl Game {
                         self.water_hover_overlay = None;
                         return true;
                     }
-                    *mode = self.current_water_mode();
+                    // 1.91's Ctrl handlers (`0x497f53`, `0x497f72`) switch
+                    // the Water mode (`+0x2c`) only while no drag is held
+                    // (`+0x30`, set at the release `0x497e52`), so a drag
+                    // keeps its press's mode, and the reference its press
+                    // recorded (`+0x44`).
                     let fine = self.unproject_build_fine(point);
                     let tile = [fine[0] >> 4, fine[1] >> 4];
                     *end_tile = tile;
-                    // The drag keeps the reference its press recorded.
                     let computed = match plan {
                         Some(press) => self.lot.plan_water_drag(
                             press.reference,

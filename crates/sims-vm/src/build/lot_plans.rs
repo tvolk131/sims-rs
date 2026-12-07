@@ -128,11 +128,13 @@ impl Lot {
     }
 
     /// [`Lot::plan_water_edit`] for a drag whose press recorded `reference`
-    /// ([`WaterPlan::reference`] of the press's plan). 1.91 records the
-    /// press tile's corners once, at the press (`0x49751e`, `[esi+0x2c]`
-    /// clear), and its validator reads that copy on every move and at the
-    /// release (`0x498310`), so ground that changes under a drag refuses
-    /// it rather than moving its level.
+    /// ([`WaterPlan::reference`] of the press's plan). In paint mode
+    /// (`+0x2c` clear) 1.91 records the corners of the tile under the
+    /// cursor on each move while no drag is held (`0x497388` →
+    /// `0x49751e..0x49758d`), so a drag starts with its press tile's.
+    /// While the drag is held it records nothing, and the validator
+    /// (`0x498310`) reads that copy on every move. Ground that changes
+    /// under a drag therefore refuses it rather than moving its level.
     pub fn plan_water_drag(
         &self,
         reference: [u8; 4],

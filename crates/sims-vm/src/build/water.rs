@@ -110,14 +110,18 @@ fn tile_corners(heights: Option<&[u8]>, x: usize, y: usize) -> [u8; 4] {
         .unwrap_or([0; 4])
 }
 
-/// The reference the Water press records (`+0x44`, `0x49751e..0x4975a1`):
-/// the four corner heights of the press tile `press` when it lies inside
+/// The reference a Water paint's press records (`+0x44`,
+/// `0x49751e..0x4975a1`): the four corner heights of the press tile `press`
+/// when it lies inside
 /// the scene's edit bounds, and zeros otherwise. 1.91 tests the view tile
 /// strictly between the scene's bounds (`[0x6e5528]+0x70..+0x7c`), the box
 /// round the lot's turned corner tiles, so the press is inside exactly
 /// when its lot tile lies in `1..=size - 2` both ways.
 ///
-/// 1.91 records it whatever the mode, but only Water paint reads it.
+/// 1.91 records it on each move while no drag is held, in paint mode only
+/// (`[esi+0x2c] == 0` at `0x49751e`); the Ctrl handlers (`0x497f53`,
+/// `0x497f72`) change the mode only between drags. Removal plans carry one
+/// too, which nothing reads.
 pub(super) fn water_press_reference(world: &World, press: [i32; 2]) -> [u8; 4] {
     let size = i32::from(world.size);
     let inside = |v: i32| (1..=size - 2).contains(&v);
@@ -211,9 +215,10 @@ pub(super) fn water_drag_refused(
 /// Whether `plan`'s whole drag still plans as it did on `world` now, under
 /// `checks`: the validator ([`water_drag`]) accepts every tile of
 /// `plan.drag` again against the reference the plan recorded
-/// ([`WaterPlan::reference`], as the release's validator reads the
-/// press's `+0x44`), and the walk makes the same `Arry 10` changes. The
-/// commit runs this so that a plan made earlier cannot commit over a tile
+/// ([`WaterPlan::reference`]), and the walk makes the same `Arry 10`
+/// changes. 1.91's release commits the drag its last move validated
+/// (`0x497e52` → `0x497c07`); this re-check is the port's guard. The
+/// commit runs it so that a plan made earlier cannot commit over a tile
 /// of its drag it leaves as it is whose lock now refuses it without the
 /// bypass, a paint over ground whose corners have changed since, or a
 /// removal over a tile that has since taken an object.

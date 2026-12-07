@@ -453,13 +453,14 @@ pub struct WaterPlan {
     /// placement bypass and definitions, and refuses a plan the walk no
     /// longer accepts or no longer makes the same way.
     pub drag: [[i32; 2]; 2],
-    /// The four corner heights the press recorded (`+0x44`,
+    /// The four corner heights a paint's press recorded (`+0x44`,
     /// `0x49751e..0x4975a1`): the press tile's (`drag[0]`) when it lies in
     /// the lot's edit bounds, zeros otherwise. A paint needs them flat and
     /// every tile of the drag, wet or dry, to have exactly these corners
     /// (`0x498310`). A drag keeps the press's reference as it grows
-    /// ([`crate::boot::Lot::plan_water_drag`]), and the commit checks the drag
-    /// against it again. Removal ignores it.
+    /// ([`crate::boot::Lot::plan_water_drag`]), and the commit, as the
+    /// port's guard against a world changed since, checks the drag against
+    /// it again. Removal ignores it.
     pub reference: [u8; 4],
     /// `Arry 10` diffs, the only array Water edits.
     pub water_changes: Vec<(usize, u8, u8)>,

@@ -260,6 +260,15 @@ fn water_pond_paint_masks_guards_refund_and_undo_redo() {
     let mut world = synthetic_world(20, 500, 3);
     // Test optional Arry 10 creation & Undo removal.
     world.arrays.remove(&10);
+    // Heights (`Arry 0`) and grass (`Arry 6`) stay byte for byte as they
+    // are through every step below.
+    let ground = |world: &World| {
+        (
+            world.arrays[&0].data.clone(),
+            world.arrays[&GRASS_ARRAY].data.clone(),
+        )
+    };
+    let untouched = ground(&world);
 
     let paint = plan_water_edit(&world, [5, 5], [6, 6], WaterMode::Paint, &prices);
     assert!(paint.valid && paint.affordable);
@@ -270,6 +279,7 @@ fn water_pond_paint_masks_guards_refund_and_undo_redo() {
     let mut preview = world.clone();
     preview_water_on_world(&mut preview, &paint);
     assert!(is_water_tile(&preview, 5, 5));
+    assert_eq!(ground(&preview), untouched, "the preview");
 
     let mut paint_hist = interp
         .build_commit_water(&mut world, &paint)
@@ -284,7 +294,7 @@ fn water_pond_paint_masks_guards_refund_and_undo_redo() {
     assert_eq!(wdata[cell(6, 5)], 0x06); // W + S
     assert_eq!(wdata[cell(5, 6)], 0x09); // E + N
     assert_eq!(wdata[cell(6, 6)], 0x03); // W + N
-    assert_eq!(terrain_vertex_height(&world, 6, 6), Some(3));
+    assert_eq!(ground(&world), untouched, "the paint");
 
     // Ctrl-remove half the pond (x=6, y=5..=6) -> 1.91 issues `$0` refund (`0x497dd5`/`0x497aab`) and masks update!
     let rem = plan_water_edit(&world, [6, 5], [6, 6], WaterMode::Remove, &prices);
@@ -298,6 +308,7 @@ fn water_pond_paint_masks_guards_refund_and_undo_redo() {
     assert_eq!(world.arrays[&10].data[cell(5, 6)], 0x01); // N only
     assert_eq!(world.arrays[&10].data[cell(6, 5)], 0xff);
     assert_eq!(world.arrays[&10].data[cell(6, 6)], 0xff);
+    assert_eq!(ground(&world), untouched, "the removal");
 
     // Locked river tile refuses removal.
     world.arrays.get_mut(&8).unwrap().data[cell(5, 5)] |= FLAG_LOCKED;
@@ -314,7 +325,7 @@ fn water_pond_paint_masks_guards_refund_and_undo_redo() {
             .unwrap()
     );
     assert!(!world.arrays.contains_key(&10));
-    assert_eq!(terrain_vertex_height(&world, 6, 6), Some(3));
+    assert_eq!(ground(&world), untouched, "Undo");
     assert_eq!(world.budget.funds, 500);
 
     // Redo paint -> Redo remove.
@@ -326,6 +337,7 @@ fn water_pond_paint_masks_guards_refund_and_undo_redo() {
     assert!(is_water_tile(&world, 5, 5));
     assert!(interp.build_redo_entry(&mut world, &mut rem_hist).unwrap());
     assert!(!is_water_tile(&world, 6, 5));
+    assert_eq!(ground(&world), untouched, "Redo");
 }
 
 #[test]

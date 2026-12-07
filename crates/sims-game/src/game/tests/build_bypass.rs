@@ -808,3 +808,50 @@ fn a_water_paint_keeps_its_press_level_and_refuses_sloped_ground() {
     assert_eq!(dug_pair(&game, Edit::Water, beside), [true; 2]);
     assert_eq!(heights(&game), risen, "Water edits only Arry 10");
 }
+
+/// 1.91's Ctrl handlers (`0x497f53`, `0x497f72`) switch the Water mode
+/// (`+0x2c`) only while no drag is held (`+0x30`, set at the release,
+/// `0x497e52`). A paint pressed on the pond and dragged onto dry ground
+/// stays a paint when Ctrl goes down before the release, and a removal
+/// stays a removal when Ctrl comes up.
+#[test]
+fn ctrl_does_not_turn_a_water_drag_around() {
+    let mut game = open_pack_drawn();
+    let v = dig_two(&mut game, Edit::Water);
+    let (beside, next) = ([v[0] - 1, v[1]], [v[0] + 1, v[1]]);
+    let _ = Edit::Water.select(&mut game, v);
+    let fine = |t: [i32; 2]| t.map(|n| n * 16 + 8);
+    let mode = |game: &Game| match &game.build_drag {
+        Some(BuildDrag::Water { mode, plan, .. }) => {
+            assert_eq!(plan.as_ref().map(|p| p.mode), Some(*mode));
+            Some(*mode)
+        }
+        _ => None,
+    };
+
+    // Paint pressed on pond tile `v`, dragged onto dry `beside`, Ctrl down.
+    later(&mut game, 1_000);
+    game.set_ctrl(false);
+    let _ = game.press_build(point_on(&game, fine(v)));
+    let release = point_on(&game, fine(beside));
+    let _ = game.hover_build(release);
+    game.set_ctrl(true);
+    let _ = game.hover_build(release);
+    assert_eq!(mode(&game), Some(WaterMode::Paint));
+    assert_eq!(drag_state(&game), Drag::Planned(true));
+    let _ = game.release_build(release);
+    assert_eq!(dug_pair(&game, Edit::Water, beside), [true; 2], "painted");
+
+    // Removal pressed with Ctrl on `next`, dragged to `beside`, Ctrl up.
+    later(&mut game, 1_000);
+    let _ = game.press_build(point_on(&game, fine(next)));
+    assert_eq!(mode(&game), Some(WaterMode::Remove));
+    let release = point_on(&game, fine(beside));
+    game.set_ctrl(false);
+    let _ = game.hover_build(release);
+    assert_eq!(mode(&game), Some(WaterMode::Remove));
+    let _ = game.release_build(release);
+    for t in [beside, v, next] {
+        assert_eq!(Edit::Water.dug(&game, t), Some(false), "{t:?} removed");
+    }
+}

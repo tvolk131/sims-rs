@@ -180,3 +180,41 @@ fn a_second_water_paint_extends_the_first_pond() {
     assert_eq!(world.arrays[&0].data, heights);
     assert_eq!(world.budget.funds, 5000 - 8 * DEFAULT_WATER_PRICE);
 }
+
+/// A height array present but too short for the whole grid, though it
+/// still holds the press tile's bytes, or of another stride refuses a
+/// paint at the planner, as a malformed `Arry 10` does. Removal reads no
+/// heights and still plans. A lot with no height array reads every corner
+/// as 0.
+#[test]
+fn malformed_heights_refuse_a_water_paint_at_the_planner() {
+    let removal = |world: &World| {
+        plan_water_edit(
+            world,
+            [5, 5],
+            [5, 5],
+            WaterMode::Remove,
+            &ToolPrices::default(),
+        )
+    };
+    let mut short = synthetic_world(20, 5000, 0);
+    short.arrays.get_mut(&10).unwrap().data[cell(5, 5)] = 0;
+    let heights = &mut short.arrays.get_mut(&0).unwrap().data;
+    heights.truncate((cell(5, 6) + 2) * 4);
+    let refused = paint(&short, [5, 6], [5, 6]);
+    assert_eq!(refused.reference, [0; 4], "a malformed array reads as none");
+    assert!(!refused.valid, "a short array");
+    assert!(removal(&short).valid);
+
+    let mut strided = synthetic_world(20, 5000, 0);
+    strided.arrays.get_mut(&10).unwrap().data[cell(5, 5)] = 0;
+    strided.arrays.get_mut(&0).unwrap().stride = 2;
+    assert!(!paint(&strided, [5, 6], [5, 6]).valid, "another stride");
+    assert!(removal(&strided).valid);
+
+    let mut absent = synthetic_world(20, 5000, 0);
+    absent.arrays.remove(&0);
+    let flat = paint(&absent, [5, 6], [5, 6]);
+    assert_eq!(flat.reference, [0; 4]);
+    assert!(flat.valid, "no height array");
+}
