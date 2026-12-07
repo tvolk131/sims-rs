@@ -538,7 +538,7 @@ fn every_stale_options_control_is_silent_and_inert() {
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Stale {
         Collapsed,
-        AnotherTab,
+        AnotherTab(OptionsTab),
         AnotherMode,
     }
     // Whether the control sits on one tab's subpanel rather than on the
@@ -549,8 +549,16 @@ fn every_stale_options_control_is_silent_and_inert() {
         _ => true,
     };
     let mut pressed = 0;
-    for tab in [OptionsTab::Graphics, OptionsTab::Sound, OptionsTab::Play] {
-        for stale in [Stale::Collapsed, Stale::AnotherTab, Stale::AnotherMode] {
+    let tabs = [OptionsTab::Graphics, OptionsTab::Sound, OptionsTab::Play];
+    for tab in tabs {
+        let others = tabs
+            .into_iter()
+            .filter(|&t| t != tab)
+            .map(Stale::AnotherTab);
+        for stale in [Stale::Collapsed, Stale::AnotherMode]
+            .into_iter()
+            .chain(others)
+        {
             let mut game = open(State::Tab(tab));
             let controls: Vec<(Command, [i32; 2])> = game
                 .panel()
@@ -568,23 +576,18 @@ fn every_stale_options_control_is_silent_and_inert() {
                     )
                     .then(|| (command, centre(i)))
                 })
-                .filter(|(command, _)| stale != Stale::AnotherTab || on_subpanel(command))
+                .filter(|(command, _)| {
+                    !matches!(stale, Stale::AnotherTab(_)) || on_subpanel(command)
+                })
                 .collect();
             assert!(controls.len() >= 4, "{tab:?} {stale:?}: {controls:?}");
             match stale {
                 Stale::Collapsed => assert!(game.toggle_panel()),
-                Stale::AnotherTab => {
-                    let other = if tab == OptionsTab::Play {
-                        OptionsTab::Graphics
-                    } else {
-                        OptionsTab::Play
-                    };
-                    // A tab press relays the panel out at once
-                    // (`Game::command`), so the tab has to change before
-                    // the next draw some other way for a subpanel control
-                    // to go stale.
-                    game.hud.controls.options.tab = Some(other);
-                }
+                // A tab press relays the panel out at once
+                // (`Game::command`), so the tab has to change before the
+                // next draw some other way for a subpanel control to go
+                // stale.
+                Stale::AnotherTab(other) => game.hud.controls.options.tab = Some(other),
                 // `Game::set_mode` relays the panel out at once too.
                 Stale::AnotherMode => game.hud.controls.mode = Mode::Live,
             }
@@ -610,6 +613,143 @@ fn every_stale_options_control_is_silent_and_inert() {
         }
     }
     assert!(pressed >= 60, "{pressed} presses");
+}
+
+/// An Options control captured by a press that was not stale is let go
+/// without acting when the panel goes stale before the release (`F10`, a
+/// mode change, or another tab for Reset Tutorial and the sliders): no
+/// action button fires, no slider moves, and the Saves and Co-op buttons
+/// open nothing. Those two buttons also take no stale press.
+#[test]
+fn an_options_capture_gone_stale_before_its_release_does_not_act() {
+    use sims_ui::command::{OptionsAction as A, VolumeChannel};
+    let find = |game: &Game, command: &Command| {
+        centre(
+            game.panel()
+                .iter()
+                .find(|i| i.command.as_ref() == Some(command))
+                .unwrap_or_else(|| panic!("{command:?} is on the panel")),
+        )
+    };
+    let collapse = |game: &mut Game| assert!(game.toggle_panel());
+    let leave = |game: &mut Game| game.hud.controls.mode = Mode::Live;
+    let retab = |game: &mut Game| game.hud.controls.options.tab = Some(OptionsTab::Graphics);
+    type Go = fn(&mut Game);
+    let stale_ways: [(&str, Go); 2] = [("collapsed", collapse), ("another mode", leave)];
+
+    // The action buttons: held at a fresh press, gone at the release.
+    for (tab, action) in [
+        (OptionsTab::Play, A::Neighborhood),
+        (OptionsTab::Play, A::Save),
+        (OptionsTab::Play, A::Quit),
+        (OptionsTab::Play, A::TutorialReset),
+    ] {
+        let mut ways: Vec<(&str, Go)> = stale_ways.to_vec();
+        if action == A::TutorialReset {
+            ways.push(("another tab", retab));
+        }
+        for (why, go) in ways {
+            let mut game = open(State::Tab(tab));
+            let at = find(&game, &Command::OptionsAction(action));
+            game.press(at);
+            assert!(game.hud.has_pointer_capture(), "{action:?}: held");
+            go(&mut game);
+            assert_eq!(
+                game.hud.release_options_action(Some(at)),
+                (true, None),
+                "{action:?} {why}"
+            );
+        }
+        // Not stale, the same release acts.
+        let mut game = open(State::Tab(tab));
+        let at = find(&game, &Command::OptionsAction(action));
+        game.press(at);
+        assert_eq!(
+            game.hud.release_options_action(Some(at)),
+            (true, Some(Command::OptionsAction(action))),
+            "{action:?}"
+        );
+    }
+
+    // A slider: dragged and released at the far left, it would go to 0.
+    let slider = |game: &Game| {
+        game.panel()
+            .iter()
+            .find(|i| {
+                matches!(
+                    i.command,
+                    Some(Command::SetVolume {
+                        channel: VolumeChannel::Fx,
+                        ..
+                    })
+                )
+            })
+            .map(|i| (centre(i), i.rect.x - 50))
+            .expect("the Fx slider")
+    };
+    let mut ways: Vec<(&str, Go)> = stale_ways.to_vec();
+    ways.push(("another tab", retab));
+    for (why, go) in ways {
+        let mut game = open(State::Tab(OptionsTab::Sound));
+        let (at, left) = slider(&game);
+        game.press(at);
+        assert!(game.hud.dragging_slider(), "{why}");
+        let before = game.hud.controls.options.sound;
+        go(&mut game);
+        game.hover([left, at[1]]);
+        game.release([left, at[1]]);
+        assert_eq!(game.hud.controls.options.sound, before, "{why}");
+        assert!(!game.hud.dragging_slider(), "{why}");
+    }
+    let mut game = open(State::Tab(OptionsTab::Sound));
+    let (at, left) = slider(&game);
+    game.press(at);
+    let before = game.hud.controls.options.sound;
+    game.release([left, at[1]]);
+    assert_ne!(
+        game.hud.controls.options.sound, before,
+        "a fresh drag moves"
+    );
+
+    // The Saves and Co-op buttons.
+    for button in ["saves", "co-op"] {
+        let rect = |game: &Game| {
+            if button == "saves" {
+                game.hud.options_saves_button_rect()
+            } else {
+                game.hud.options_coop_button_rect()
+            }
+            .expect("the button is laid out")
+        };
+        let opened = |outcome: &crate::Outcome| {
+            if button == "saves" {
+                outcome.open_save_manager
+            } else {
+                outcome.open_coop_lobby
+            }
+        };
+        for (why, go) in stale_ways {
+            // Pressed after the strip went stale.
+            let mut game = open(State::Mode(Mode::Options, true));
+            let r = rect(&game);
+            let at = [r.x + r.width / 2, r.y + r.height / 2];
+            go(&mut game);
+            game.press(at);
+            assert!(!game.hud.has_pointer_capture(), "{button} {why}: held");
+            assert!(!opened(&game.release(at)), "{button} {why}: the press");
+            // Held, then the strip went stale.
+            let mut game = open(State::Mode(Mode::Options, true));
+            game.press(at);
+            assert!(game.hud.has_pointer_capture(), "{button} {why}");
+            go(&mut game);
+            assert!(!opened(&game.release(at)), "{button} {why}: the release");
+        }
+        let mut game = open(State::Mode(Mode::Options, true));
+        let r = rect(&game);
+        let at = [r.x + r.width / 2, r.y + r.height / 2];
+        game.press(at);
+        assert!(opened(&game.release(at)), "{button}: fresh");
+    }
 }
 
 /// An inventory item is a `cWinGift` button: its press clicks and

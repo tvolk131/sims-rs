@@ -4,7 +4,7 @@
 
 - **Status:** Accepted
 - **Scope:**
-  - `crates/sims-game/src/hud/pointer.rs`
+  - `crates/sims-game/src/hud/{pointer.rs, dialog_input.rs}`
   - `crates/sims-game/src/game/tests/ui_sounds.rs`
   - this ADR (no `sims-vm` change)
 
@@ -50,6 +50,18 @@ question, so a stale slider takes no drag. The function
 `options_control_tab` replaces #864's `options_help_tab`, which covered
 the help labels only.
 
+**Captures and the port's own buttons.** A press can also be fresh while
+its control goes stale before the release, for example a held Quit
+followed by `F10`:
+
+- `release_options_action` lets a stale action button go without acting;
+- the slider drag (`Hud::hover`, `drag_slider`) and `release_slider` set
+  nothing for a stale slider, and the release still ends the capture;
+- the port's Saves and Co-op strip buttons are not 1.91 controls. They
+  sit on the expanded Options strip, so they take no press and open
+  nothing at release unless that strip is shown
+  (`Hud::options_strip_shown`).
+
 **Reach.** `Game` relays the panel out right after a tab press or
 `Game::set_mode`. Through `Game`, a stale tab or mode is therefore
 reached only by a change that does not redraw the panel. `F10` does not
@@ -62,12 +74,20 @@ of the three ways and presses every Options control it laid out. The
 tab and mode cases change the controls without a redraw. Each press must
 leave no sound, no pointer capture, an unchanged `OptionsState`, and the
 same mode and strip. The press is followed by a drag 200 px to the right,
-which a captured slider would follow. Without the guard, each of the three
-cases fails:
+which a captured slider would follow. The tab case runs against both
+other tabs. Without the guard, each of the three cases fails:
 
 - collapsed: Neighborhood is held;
 - another tab: Shadows clicks;
 - another mode: Neighborhood is held.
+
+`an_options_capture_gone_stale_before_its_release_does_not_act` covers
+captures. It holds Neighborhood, Save, Quit and Reset Tutorial, the Fx
+slider, and the Saves and Co-op buttons, then makes the panel stale
+before the release. Nothing acts. A stale press on Saves or Co-op takes
+no capture, and the same release on a panel that is not stale does act.
+Without the fixes, each part fails: Neighborhood's release fires, the
+slider moves, and Saves is held.
 
 ## 2. Water flatness (#821 item 7): not ported
 
@@ -125,3 +145,11 @@ contained validator fix.
 Its tests: a sloped tile refuses the whole drag, a flat tile at another
 height refuses it, a sloped press tile refuses it, removal ignores
 heights, and a second paint extends the first pond.
+
+**Saved lots.** Ponds painted before that change are stored with their
+lowered vertices and sloped banks (`Arry 10` and the height array are
+both saved). After the change, the flatness check would still refuse an
+extension of such a pond. The change has to say what happens to those
+lots. One option is to leave old ponds as they are, which 1.91 would
+refuse too for terrain shaped that way. The other is to level a stored
+basin on load, which needs a `Saved::FORMAT` bump.

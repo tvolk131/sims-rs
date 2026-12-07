@@ -229,6 +229,7 @@ impl Hud {
             self.menu.is_some() && self.dialog.is_none() && self.controls.pointer != Some(point);
         let mut dragged = false;
         if let Some(channel) = self.dragging_slider
+            && !self.stale_options_press(&Command::SetVolume { channel, step: 0 })
             && let Some(rect) = hud::slider_rect(&self.items, channel)
         {
             let step = options::slider_value_at(rect, point[0]);
@@ -819,16 +820,20 @@ impl Hud {
                 return None;
             }
         }
-        if self
-            .saves_button_rect
-            .is_some_and(|r| r.contains(point[0], point[1]))
+        // The Saves and Co-op buttons sit on the expanded Options strip:
+        // laid out before `F10` or a mode change, they are gone.
+        if self.options_strip_shown()
+            && self
+                .saves_button_rect
+                .is_some_and(|r| r.contains(point[0], point[1]))
         {
             self.pressed_saves_button = true;
             return None;
         }
-        if self
-            .coop_button_rect
-            .is_some_and(|r| r.contains(point[0], point[1]))
+        if self.options_strip_shown()
+            && self
+                .coop_button_rect
+                .is_some_and(|r| r.contains(point[0], point[1]))
         {
             self.pressed_coop_button = true;
             return None;
@@ -1200,13 +1205,20 @@ impl Hud {
     /// is stale, and a subpanel control is stale once another tab (or none)
     /// is open. A stale control's press neither clicks nor acts, and a
     /// stale slider captures no drag.
-    fn stale_options_press(&self, command: &Command) -> bool {
+    ///
+    /// A control captured at a press that was not stale goes stale the same
+    /// way before its release: its drag and release then act no more.
+    pub(super) fn stale_options_press(&self, command: &Command) -> bool {
         let Some(tab) = options_control_tab(command) else {
             return false;
         };
-        self.controls.mode != Mode::Options
-            || !self.controls.expanded
-            || tab.is_some_and(|tab| self.controls.options.tab != Some(tab))
+        !self.options_strip_shown() || tab.is_some_and(|tab| self.controls.options.tab != Some(tab))
+    }
+
+    /// Whether the Options panel is shown: Options mode, the strip
+    /// expanded.
+    pub(super) fn options_strip_shown(&self) -> bool {
+        self.controls.mode == Mode::Options && self.controls.expanded
     }
 
     fn play_button_sound(&mut self, sound: Option<ButtonSound>) {
