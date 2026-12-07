@@ -3,7 +3,7 @@
 # scaled by the Mechanical skill that stops the leak: a need near critical rules it out (on its
 # own, a Sim waits for its needs to be well met), every stretch costs Energy and Hygiene (a
 # novice's, under 200 Mechanical, Comfort and more Energy too), and the Sim puts the tools down
-# before a need turns critical.
+# before a stretch would take its Energy to -80.
 
 [subject]
 antics = "../objects/open-shower.antics"
@@ -92,7 +92,7 @@ expect = { result = false }
 name = "repair is offered to a Sim whose needs are low but not critical"
 guard = "Repair Shower"
 params = [0]
-given = { attrs = { broken = 1 }, sim = { motives = { hunger = -79, bladder = -79, energy = -79 } } }
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -79, bladder = -79, energy = -77 } } }
 expect = { result = true }
 
 [[test]]
@@ -113,7 +113,7 @@ expect = { result = false }
 name = "a Sim takes up the repair on its own while its needs are met"
 guard = "Repair Shower"
 params = [1]
-given = { attrs = { broken = 1 }, sim = { motives = { hunger = -29, bladder = -29, energy = -29 } } }
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -29, bladder = -29, energy = -27 } } }
 expect = { result = true }
 
 [[test]]
@@ -167,13 +167,13 @@ given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -10 }, sim = { priority
 expect = { attrs = { broken = 1, wear = 6, last_repair_cycles = 0 }, data = { 7 = -10 }, sim = { motives = { energy = 0, hygiene = 0 }, skills = { mechanical = 0 } }, sounds = ["open_shower_wrench"] }
 
 [[test]]
-name = "a tired Sim stops before its Energy turns critical, leaving the stall leaking"
+name = "a tired Sim stops before a stretch would take its Energy to -80, leaving the stall leaking"
 tree = "repair_shower_here"
 me = "sim"
 stack_obj = "object"
 turns = 40
 given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -10 }, sim = { priority = 50, motives = { energy = -76 } } }
-expect = { attrs = { broken = 1, wear = 6, last_repair_cycles = 2 }, data = { 7 = -10 }, sim = { motives = { energy = -80, hygiene = -2, comfort = -2 }, skills = { mechanical = 0 } } }
+expect = { attrs = { broken = 1, wear = 6, last_repair_cycles = 1 }, data = { 7 = -10 }, sim = { motives = { energy = -78, hygiene = -1, comfort = -1 }, skills = { mechanical = 0 } } }
 
 [[test]]
 name = "a cancelled repair leaves the stall broken"
@@ -192,3 +192,12 @@ stack_obj = "object"
 turns = 40
 given = { attrs = { broken = 1 }, sim = { priority = 50, skills = { mechanical = 990 } } }
 expect = { attrs = { broken = 0 }, sim = { skills = { mechanical = 1000 } } }
+
+[[test]]
+name = "the grimiest Sim still rinses to full in one shower"
+tree = "take_shower_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { hygiene = -100 } } }
+expect = { attrs = { wear = 1 }, sim = { motives = { hygiene = 100 } }, turns = 52 }

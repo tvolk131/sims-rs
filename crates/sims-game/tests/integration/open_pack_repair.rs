@@ -17,14 +17,19 @@ const SHOWER: u32 = 0x7F00_0040;
 const WATCH_TV: u32 = 2;
 const REPAIR_TV: u32 = 4;
 
-/// The television's attributes: the sitting's cycles, whether it is broken,
-/// its wear, and the stretches of its last repair.
+/// The television's attributes: whether someone holds it, the sitting's
+/// cycles, whether it is broken, its wear, and the stretches of its last
+/// repair.
+const TV_OCCUPIED: usize = 0;
 const TV_WATCH_CYCLES: usize = 2;
 const TV_BROKEN: usize = 3;
 const TV_WEAR: usize = 5;
 const TV_REPAIR_CYCLES: usize = 6;
 /// Sittings before the set breaks.
 const TV_WEAR_LIMIT: i16 = 6;
+
+/// The shower's menu number for a shower.
+const TAKE_SHOWER: u32 = 0;
 
 /// The shower's attributes: its wear and whether it is broken.
 const SHOWER_WEAR: usize = 1;
@@ -120,7 +125,8 @@ fn tiles_apart(game: &Game, a: u16, b: u16) -> f64 {
         [f64::from(p[0]) / 16.0, f64::from(p[1]) / 16.0]
     };
     let ([ax, ay], [bx, by]) = (at(a), at(b));
-    ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt()
+    let (dx, dy) = (ax - bx, ay - by);
+    (dx * dx + dy * dy).sqrt()
 }
 
 /// Sets `motives` on each of `sims`.
@@ -201,6 +207,7 @@ fn a_worn_out_tv_breaks_and_a_routed_repair_makes_it_watchable_again() {
     let mut game = open_pack_game();
     let (me, other) = household(&game);
     let tv = object_id(&game, TV);
+    let shower = object_id(&game, SHOWER);
     assert!(!offered(&mut game, me, tv, REPAIR_TV), "a working set");
 
     // The last sitting the set can take: it breaks, fizzles to static and
@@ -222,22 +229,40 @@ fn a_worn_out_tv_breaks_and_a_routed_repair_makes_it_watchable_again() {
     assert!(!offered(&mut game, me, tv, WATCH_TV), "a broken set");
     assert!(offered(&mut game, me, tv, REPAIR_TV));
 
-    // The repair, by a novice. With the Sim's motives held still, what
-    // changes them is the repair alone.
-    rested(&mut game, &[me]);
-    set_person(&mut game, me, NO_MOTIVE_DECAY, 1);
+    // The repair, by a novice across the lot: the Sim showers at the far end
+    // first, with the repair queued behind it. The other Sim is held a
+    // little hungry, too hungry to take the repair up on its own. With the
+    // repairer's motives held still from the shower's end, what changes
+    // them is the repair alone.
+    rested(&mut game, &[me, other]);
+    set_motives(&mut game, &[me], &[(HYGIENE, 50.0)]);
+    set_motives(&mut game, &[other], &[(HUNGER, -40.0)]);
+    set_person(&mut game, other, NO_MOTIVE_DECAY, 1);
     set_person(&mut game, me, MECHANICAL, 0);
+    start(&mut game, me, shower, TAKE_SHOWER);
+    let uid = game
+        .lot_mut()
+        .queue_interaction(me, tv, REPAIR_TV)
+        .expect("an order")
+        .expect("the queue takes it");
+    run_until(&mut game, 2_000, |g| active(g, me).uid == uid);
+    assert_eq!(active(&game, me).uid, uid, "the repair follows the shower");
+    let from = tiles_apart(&game, me, tv);
+    assert!(
+        from > 6.0,
+        "the repair starts across the lot, {from} tiles off"
+    );
+    set_person(&mut game, me, NO_MOTIVE_DECAY, 1);
     let before = |g: &Game, m| motive(g, me, m);
     let (energy, hygiene, comfort) = (
         before(&game, ENERGY),
         before(&game, HYGIENE),
         before(&game, COMFORT),
     );
-    let uid = start(&mut game, me, tv, REPAIR_TV);
     let walk = run_until(&mut game, 1_000, |g| motive(g, me, ENERGY) != energy);
     assert!(
         tiles_apart(&game, me, tv) < 2.0,
-        "the repair starts at the set, after a {walk}-tick walk"
+        "the Sim walked {from} tiles to the set ({walk} ticks) before its first stretch"
     );
     run_until(&mut game, 1_000, |g| attr(g, tv, TV_BROKEN) == 0);
     run_until(&mut game, 100, |g| active(g, me).uid != uid);
@@ -254,21 +279,30 @@ fn a_worn_out_tv_breaks_and_a_routed_repair_makes_it_watchable_again() {
     let after = |m| motive(&game, me, m);
     assert_eq!(
         [after(ENERGY), after(HYGIENE), after(COMFORT)],
-        [energy - 24.0, hygiene - 12.0, comfort - 12.0],
+        // Hygiene and Comfort are written back whole, dropping a fraction.
+        [
+            energy - 24.0,
+            hygiene.trunc() - 12.0,
+            comfort.trunc() - 12.0
+        ],
         "a novice's stretch costs two Energy, one Hygiene and one Comfort"
     );
     set_person(&mut game, me, NO_MOTIVE_DECAY, 0);
+    set_person(&mut game, other, NO_MOTIVE_DECAY, 0);
 
-    // Watched again.
+    // Watched again, once whoever took the fixed set first is done with it.
+    run_until(&mut game, 2_000, |g| attr(g, tv, TV_OCCUPIED) == 0);
     rested(&mut game, &[me]);
     set_motives(&mut game, &[me], &[(FUN, 80.0)]);
     assert!(!offered(&mut game, me, tv, REPAIR_TV));
     assert!(offered(&mut game, me, tv, WATCH_TV));
+    let wear = attr(&game, tv, TV_WEAR);
+    assert!(wear < TV_WEAR_LIMIT - 1, "the repair cleared the wear");
     let uid = start(&mut game, me, tv, WATCH_TV);
     run_until(&mut game, 1_000, |g| active(g, me).uid != uid);
     assert_eq!(
         attr(&game, tv, TV_WEAR),
-        1,
+        wear + 1,
         "a new sitting on the fixed set"
     );
     assert_eq!(attr(&game, tv, TV_BROKEN), 0);
@@ -326,8 +360,48 @@ fn a_sim_near_a_critical_need_is_not_offered_a_repair() {
     }
 }
 
+/// A need that slips to the floor while the Sim works a stretch ends the
+/// repair there, and that stretch counts for nothing.
+#[test]
+fn a_need_that_slips_to_the_floor_mid_stretch_ends_the_repair() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    let tv = object_id(&game, TV);
+    break_tv(&mut game, tv);
+    rested(&mut game, &[me, other]);
+    set_person(&mut game, me, MECHANICAL, 0);
+    set_person(&mut game, me, NO_MOTIVE_DECAY, 1);
+    let energy = motive(&game, me, ENERGY);
+    let uid = start(&mut game, me, tv, REPAIR_TV);
+    // The first stretch is paid for as it ends, and the second begins in
+    // the same turn; a tick later the Sim is partway through it.
+    run_until(&mut game, 1_000, |g| motive(g, me, ENERGY) != energy);
+    assert_eq!(attr(&game, tv, TV_REPAIR_CYCLES), 0, "still under way");
+    assert_eq!(game.run(1), 1);
+    set_motives(&mut game, &[me], &[(HUNGER, -80.0)]);
+    let ended = run_until(&mut game, 100, |g| active(g, me).uid != uid);
+    assert!(ended <= 4, "the stretch runs out, and the repair with it");
+    assert_eq!(
+        attr(&game, tv, TV_REPAIR_CYCLES),
+        1,
+        "only the stretch before the slip counts"
+    );
+    assert_eq!(
+        motive(&game, me, ENERGY),
+        energy - 2.0,
+        "one stretch paid for"
+    );
+    assert_eq!(attr(&game, tv, TV_BROKEN), 1, "the set is still broken");
+    assert_eq!(person(&game, me, MECHANICAL), 0, "nothing learned");
+    assert!(
+        !offered(&mut game, me, tv, REPAIR_TV),
+        "nor is it offered again until the Sim has eaten"
+    );
+}
+
 /// Left alone, a household whose television and shower are broken mends
-/// both: each Sim takes up a repair on its own once its needs are met.
+/// both: each Sim takes up a repair on its own once its needs are met,
+/// the shower's from across the lot, for the Hygiene a working shower gives.
 #[test]
 fn the_household_mends_a_broken_tv_and_shower_on_its_own() {
     let mut game = open_pack_game();
@@ -344,7 +418,7 @@ fn the_household_mends_a_broken_tv_and_shower_on_its_own() {
     rested(&mut game, &[me, other]);
     let skill = |g: &Game| person(g, me, MECHANICAL) + person(g, other, MECHANICAL);
     let trained = skill(&game);
-    let ran = run_until(&mut game, 12_000, |g| {
+    let ran = run_until(&mut game, 4_000, |g| {
         attr(g, tv, TV_BROKEN) == 0 && attr(g, shower, SHOWER_BROKEN) == 0
     });
     assert_eq!(

@@ -37,7 +37,9 @@ impl PlumbingFixture for OpenPrivacyShower {
     /// Showers until the stall breaks and leaks.
     const BREAK_THRESHOLD: i16 = 6;
     const USE_TICKS: i16 = 3;
-    const MAX_USE_CYCLES: i16 = 10;
+    /// The longest rinse: enough to bring even the grimiest Sim (Hygiene -100, say after a
+    /// string of repairs) to full.
+    const MAX_USE_CYCLES: i16 = 17;
     const MOTIVE_STEP: i16 = 12;
     const REPAIR_TICKS: i16 = 3;
 
@@ -59,7 +61,7 @@ impl PlumbingFixture for OpenPrivacyShower {
         self.take_shower_here(sim);
     }
 
-    /// Rinses until Hygiene is full (12 points every three ticks, at most ten cycles); a shower
+    /// Rinses until Hygiene is full (12 points every three ticks, at most seventeen cycles); a shower
     /// that ran at all wears the stall, and the use that reaches the threshold breaks it.
     #[bhav(id = 4200)]
     fn take_shower_here(&mut self, sim: &mut Sim) {
@@ -82,7 +84,7 @@ impl PlumbingFixture for OpenPrivacyShower {
         !self.broken && sim.motive.hygiene < MAX_ENTRY_MOTIVE
     }
 
-    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
+    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), hygiene +40 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
     fn repair_shower(&mut self, sim: &mut Sim) {
         if !approach(sim) {
             return false;

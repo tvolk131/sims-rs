@@ -3,8 +3,8 @@
 # wear that breaks the set on the sixth sitting (and drags the room down while it is broken), and
 # the Mechanical-scaled repair: a need near critical rules it out (on its own, a Sim waits for its
 # needs to be well met), every stretch costs Energy and Hygiene, a novice's (under 200
-# Mechanical) costs Comfort and more Energy too, and the Sim puts the tools down before a need
-# turns critical.
+# Mechanical) costs Comfort and more Energy too, and the Sim puts the tools down before a stretch
+# would take its Energy to -80. A set saved broken gets its static back on load.
 #
 # The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
 # the entries run once the Sim has arrived are tested as trees, as the Sim.
@@ -188,7 +188,7 @@ expect = { result = false }
 name = "Repair is offered to a Sim whose needs are low but not critical"
 guard = "Repair"
 params = [0]
-given = { attrs = { broken = 1 }, sim = { motives = { hunger = -79, bladder = -79, energy = -79 } } }
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -79, bladder = -79, energy = -77 } } }
 expect = { result = true }
 
 [[test]]
@@ -206,24 +206,45 @@ given = { attrs = { broken = 1 }, sim = { motives = { bladder = -80 } } }
 expect = { result = false }
 
 [[test]]
-name = "Repair is refused to a Sim near critical Energy"
+name = "Repair is refused to a novice whose first stretch would take Energy to -80"
 guard = "Repair"
 params = [0]
-given = { attrs = { broken = 1 }, sim = { motives = { energy = -80 } } }
+given = { attrs = { broken = 1 }, sim = { motives = { energy = -78 } } }
+expect = { result = false }
+
+[[test]]
+name = "a handier Sim's stretch costs less, so it is offered the repair at -78 Energy"
+guard = "Repair"
+params = [0]
+given = { attrs = { broken = 1 }, sim = { motives = { energy = -78 }, skills = { mechanical = 200 } } }
+expect = { result = true }
+
+[[test]]
+name = "but not at -79"
+guard = "Repair"
+params = [0]
+given = { attrs = { broken = 1 }, sim = { motives = { energy = -79 }, skills = { mechanical = 200 } } }
 expect = { result = false }
 
 [[test]]
 name = "a Sim takes up a repair on its own while its needs are met"
 guard = "Repair"
 params = [1]
-given = { attrs = { broken = 1 }, sim = { motives = { hunger = -29, bladder = -29, energy = -29 } } }
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -29, bladder = -29, energy = -27 } } }
 expect = { result = true }
 
 [[test]]
 name = "but not once one of them runs low"
 guard = "Repair"
 params = [1]
-given = { attrs = { broken = 1 }, sim = { motives = { energy = -30 } } }
+given = { attrs = { broken = 1 }, sim = { motives = { hunger = -30 } } }
+expect = { result = false }
+
+[[test]]
+name = "nor once a stretch would take its Energy to -30"
+guard = "Repair"
+params = [1]
+given = { attrs = { broken = 1 }, sim = { motives = { energy = -28 } } }
 expect = { result = false }
 
 [[test]]
@@ -279,13 +300,50 @@ given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50, skills = { me
 expect = { result = true, attrs = { broken = 0, repair_cycles = 8 }, sim = { motives = { energy = -8, hygiene = -8, comfort = 0 }, skills = { mechanical = 520 } }, turns = 33 }
 
 [[test]]
-name = "a tired Sim puts the tools down before its Energy turns critical"
+name = "a tired Sim puts the tools down before a stretch would take its Energy to -80"
 tree = "repair_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
 given = { attrs = { broken = 1, wear = 6 }, data = { 7 = -5 }, sim = { priority = 50, motives = { energy = -70 } } }
-expect = { result = true, attrs = { broken = 1, wear = 6, repair_cycles = 5 }, data = { 7 = -5 }, sim = { motives = { energy = -80, hygiene = -5, comfort = -5 }, skills = { mechanical = 0 } }, sounds = ["open_tv_wrench"], turns = 21 }
+expect = { result = true, attrs = { broken = 1, wear = 6, repair_cycles = 4 }, data = { 7 = -5 }, sim = { motives = { energy = -78, hygiene = -4, comfort = -4 }, skills = { mechanical = 0 } }, sounds = ["open_tv_wrench"], turns = 17 }
+
+[[test]]
+name = "from an odd Energy a novice stops one point above the floor"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50, motives = { energy = -71 } } }
+expect = { result = true, attrs = { broken = 1, repair_cycles = 4 }, sim = { motives = { energy = -79 } } }
+
+[[test]]
+name = "a handy Sim works down to the floor's edge"
+tree = "repair_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { broken = 1, wear = 6 }, sim = { priority = 50, motives = { energy = -75 }, skills = { mechanical = 200 } } }
+expect = { result = true, attrs = { broken = 1, repair_cycles = 4 }, sim = { motives = { energy = -79, hygiene = -4, comfort = 0 } } }
+
+[[test]]
+name = "a set saved broken gets its static back on load"
+tree = "Load"
+given = { attrs = { broken = 1, wear = 6 }, data = { 7 = 0 } }
+expect = { result = true, attrs = { broken = 1 }, data = { 7 = -5 } }
+
+[[test]]
+name = "and a working set has none"
+tree = "Load"
+given = { data = { 7 = -5 } }
+expect = { result = true, data = { 7 = 0 } }
+
+[[test]]
+name = "the room of a set loaded broken is counted with its static"
+tree = "Load"
+room = true
+given = { attrs = { broken = 1, wear = 6 } }
+expect = { result = true, room = { impact = -5 } }
 
 [[test]]
 name = "a repair called off leaves the set broken and the Sim untired"
