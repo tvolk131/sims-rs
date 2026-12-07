@@ -72,8 +72,7 @@ pub enum SavePayload {
     /// Pre-encoded custom payload with a format tag.
     Custom { kind: String, bytes: Vec<u8> },
     /// A pre-encoded [`SavePayloadKind::WorldSnapshot`] payload, as
-    /// [`World::encode_snapshot`] writes it, or an older build's
-    /// [`World::encode`] without the pending indicator refreshes.
+    /// [`World::encode_snapshot`] writes it.
     WorldBytes(Vec<u8>),
 }
 
@@ -304,8 +303,7 @@ pub struct LoadedSave {
 
 impl LoadedSave {
     /// Decodes `self.payload` as a [`World`] when `metadata.payload_kind` is
-    /// [`SavePayloadKind::WorldSnapshot`]. A record older than
-    /// [`AUTOSAVE_MADE_ORDER_FORMAT`] has its made person types by GUID.
+    /// [`SavePayloadKind::WorldSnapshot`].
     pub fn decode_world(&self) -> std::result::Result<World, SaveError> {
         if self.metadata.payload_kind != SavePayloadKind::WorldSnapshot {
             return Err(SaveError::DecodeFailed {
@@ -318,17 +316,12 @@ impl LoadedSave {
                 ),
             });
         }
-        let mut world =
-            World::decode_snapshot(&self.payload).map_err(|error| SaveError::DecodeFailed {
-                neighborhood_id: self.metadata.neighborhood_id.clone(),
-                lot_id: self.metadata.lot_id,
-                slot: self.metadata.slot,
-                detail: format!("invalid world snapshot payload: {error}"),
-            })?;
-        if self.metadata.format_version < AUTOSAVE_MADE_ORDER_FORMAT {
-            world.characters.made.sort_by_guid();
-        }
-        Ok(world)
+        World::decode_snapshot(&self.payload).map_err(|error| SaveError::DecodeFailed {
+            neighborhood_id: self.metadata.neighborhood_id.clone(),
+            lot_id: self.metadata.lot_id,
+            slot: self.metadata.slot,
+            detail: format!("invalid world snapshot payload: {error}"),
+        })
     }
 }
 
@@ -389,14 +382,13 @@ pub enum SaveError {
         expected: [u8; 32],
         actual: [u8; 32],
     },
-    /// Save record was written by an unsupported or newer format version.
+    /// Save record was written by another format version (older or newer).
     UnsupportedVersion {
         neighborhood_id: String,
         lot_id: u32,
         slot: SaveSlot,
         found: u32,
-        min_supported: u32,
-        max_supported: u32,
+        expected: u32,
     },
     /// Save record header, key binding, or postcard body could not be decoded.
     DecodeFailed {
@@ -451,11 +443,10 @@ impl fmt::Display for SaveError {
                 lot_id,
                 slot,
                 found,
-                min_supported,
-                max_supported,
+                expected,
             } => write!(
                 f,
-                "unsupported save format {found} in {slot} for neighborhood {neighborhood_id:?} lot {lot_id} (supported {min_supported}..={max_supported})"
+                "unsupported save format {found} in {slot} for neighborhood {neighborhood_id:?} lot {lot_id} (expected {expected})"
             ),
             Self::DecodeFailed {
                 neighborhood_id,

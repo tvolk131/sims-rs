@@ -8,8 +8,7 @@ impl NeighborhoodShell {
         let slot = slot.clamp(MIN_NEIGHBORHOOD, MAX_NEIGHBORHOOD);
         let kind = default_map_kind(&self.install, slot);
         let id = neighborhood_id_for_slot(slot);
-        let mut stored = ensure_imported(&self.install, &self.store, &id)?;
-        migrate_legacy_caf_sidecar_if_needed(&self.store, &self.saves_path, &id, &mut stored);
+        let stored = ensure_imported(&self.install, &self.store, &id)?;
         let _ = self.store.set_active_neighborhood(&id);
         let mut map = load_map_for_slot(&self.install, slot, kind)?;
         let user_dir = resolve_user_dir(&self.install, slot)?;
@@ -732,12 +731,6 @@ impl NeighborhoodShell {
             .load_neighborhood(&self.neighborhood_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("neighborhood {:?} not found", self.neighborhood_id))?;
-        migrate_legacy_caf_sidecar_if_needed(
-            &self.store,
-            &self.saves_path,
-            &self.neighborhood_id,
-            &mut self.stored,
-        );
         if let Ok(user_dir) = resolve_user_dir(&self.install, self.slot) {
             self.family_names = load_family_names_with_caf(&user_dir, &self.stored);
         }

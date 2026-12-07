@@ -92,7 +92,8 @@ A modern macOS game that:
 ## Saves
 
 - Our own format, stored in REDB:
-  - versioned schema with explicit migrations;
+  - versioned schema; a record of another version is refused, never
+    migrated (no compatibility with our own earlier formats);
   - multiple neighborhoods;
   - autosave;
   - exact continuation when restoring in the middle of an action.

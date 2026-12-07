@@ -664,17 +664,9 @@ impl NeighborhoodShell {
                 (loaded.payload.clone(), None)
             }
             SavePayloadKind::WorldSnapshot => {
-                let (mut world, queues, animator_offsets) =
-                    sims_sim::World::decode_snapshot_parts(&loaded.payload)
-                        .map_err(|e| e.to_string())?;
-                if loaded.metadata.format_version < sims_sim::AUTOSAVE_MADE_ORDER_FORMAT {
-                    world.characters.made.sort_by_guid();
-                }
-                // A payload saved before the queues were kept takes its star
-                // pools from where its stars stand, as a `Saved` of that age
-                // does.
-                let queues =
-                    queues.unwrap_or_else(|| sims_vm::boot::save::queues_saved_before_kept(&world));
+                let world =
+                    sims_sim::World::decode_snapshot(&loaded.payload).map_err(|e| e.to_string())?;
+                let queues = world.indicator_queues.clone();
                 // Obtain a compatible base `Saved` envelope without touching a
                 // potentially corrupt SAVED_LOTS entry: reuse the open lot if it
                 // matches `lot_id`, otherwise boot the clean base house in staging.
@@ -698,13 +690,6 @@ impl NeighborhoodShell {
                     }
                 };
                 let mut spliced = base_saved.with_world(world);
-                // Older WorldSnapshot payloads written before animator offsets
-                // were appended reconstruct seated container-slot offsets on
-                // lot boot, whereas current snapshots carry authoritative
-                // offsets (including explicit all-zero maps).
-                if animator_offsets.is_none() {
-                    spliced.mark_legacy_animator_offsets();
-                }
                 // The replacement keeps the base lot's pending indicator refreshes,
                 // which may name people the restored world lacks: take the
                 // snapshot's own (`World::encode_snapshot`).

@@ -119,12 +119,11 @@ pub enum AlbumError {
         expected: [u8; 32],
         actual: [u8; 32],
     },
-    /// Record was written by an unsupported or newer format version.
+    /// Record was written by another format version (older or newer).
     UnsupportedVersion {
         record: String,
         found: u32,
-        min_supported: u32,
-        max_supported: u32,
+        expected: u32,
     },
     /// Record framing, key binding, postcard body, or structural invariants failed.
     DecodeFailed { record: String, detail: String },
@@ -212,12 +211,10 @@ impl fmt::Display for AlbumError {
             Self::UnsupportedVersion {
                 record,
                 found,
-                min_supported,
-                max_supported,
+                expected,
             } => write!(
                 f,
-                "{record}: unsupported photo album format {found} \
-                 (supported {min_supported}..={max_supported})"
+                "{record}: unsupported photo album format {found} (expected {expected})"
             ),
             Self::DecodeFailed { record, detail } => {
                 write!(f, "{record}: failed to decode photo album record: {detail}")

@@ -687,6 +687,7 @@ impl Interpreter<'_> {
     /// `container_id`'s container slot `slot_index` at container facing
     /// `facing`, or `None` when the slot does not exist or the truncated
     /// offset is zero.
+    #[cfg(test)]
     pub(crate) fn slot_animator_offset(
         &self,
         world: &World,
@@ -705,48 +706,6 @@ impl Interpreter<'_> {
             .nth(slot_index)?;
         let offset = container_slot_animator_offset(entry.offset, facing);
         (offset != [F32::ZERO; 3]).then_some(offset)
-    }
-
-    /// Reconstructs stored animator placement offsets (`+0x8c..+0x94`) for a
-    /// pre-format-16 [`crate::boot::save::Saved`] payload whose VM derived the
-    /// offset from the person's current container, slot, and facing
-    /// (`0x454ceb -> 0x5921f0`).
-    ///
-    /// Iterates all seated person objects (including reset-loaded people with a
-    /// [`sims_sim::animator::HeldPose`] whose animator is absent or unplaced),
-    /// seeds a default [`LOADED`] animator where needed, and folds the derived
-    /// offset into any legacy [`sims_sim::animator::HeldPose::position`] once.
-    pub(crate) fn backfill_legacy_animator_offsets(&self, world: &mut World) {
-        let derived: Vec<(u16, [F32; 3])> = world
-            .objects
-            .iter()
-            .filter_map(|(&id, object)| {
-                object.person.as_ref()?;
-                let container_id = u16::try_from(object.data.get(2).copied().unwrap_or(0))
-                    .ok()
-                    .filter(|&c| c > 0)?;
-                let slot_index = usize::try_from(object.data.get(3).copied().unwrap_or(-1)).ok()?;
-                let facing = i32::from(
-                    world
-                        .objects
-                        .get(&container_id)?
-                        .data
-                        .get(1)
-                        .copied()
-                        .unwrap_or(0),
-                );
-                let offset = self.slot_animator_offset(world, container_id, slot_index, facing)?;
-                Some((id, offset))
-            })
-            .collect();
-        for (id, offset) in derived {
-            world.animators.entry(id).or_insert(LOADED).offset = offset;
-            if let Some(held) = world.held_poses.get_mut(&id) {
-                for (pos, off) in held.position.iter_mut().zip(offset) {
-                    *pos = (pos.ext() + off.ext()).single().to_f32();
-                }
-            }
-        }
     }
 }
 
@@ -773,6 +732,7 @@ pub(crate) fn container_slot_animator_offset_i32(offset: [f32; 3], target_facing
 /// truncating each component with `__ftol` (`0x636128`) and returning the
 /// single-precision `(dx, dy, 0.0)` offset added to `a.position` in
 /// `cTSPerson::Place` (`0x5921f0..0x59221a`).
+#[cfg(test)]
 pub(crate) fn container_slot_animator_offset(offset: [f32; 3], target_facing: i32) -> [F32; 3] {
     let [ix, iy] = container_slot_animator_offset_i32(offset, target_facing);
     [

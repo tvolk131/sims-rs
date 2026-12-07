@@ -19,7 +19,7 @@ use sims_game::game::goth_house;
 use sims_game::neighborhood::{NeighborhoodShell, ScreenKind};
 use sims_game::sound::{Input, Mixer};
 use sims_game::{Frames, Game, Options};
-use sims_sim::autosave::{SaveJob, SavePayload, SaveSlot, SaveTarget};
+use sims_sim::autosave::{SaveSlot, SaveTarget};
 use sims_ui::caf::{Age, CafScreen, Gender, Personality, SimAppearance, SimDraft, SkinTone, Trait};
 use sims_ui::command::{BuildTool, Mode};
 use sims_ui::saves::{SaveHealth, SaveManagerCommand};
@@ -62,11 +62,6 @@ fn background_cow_autosave_worker_and_save_manager_end_to_end() {
         Frames::default(),
     )
     .expect("NeighborhoodShell opens");
-    assert!(
-        shell.migration_report().is_some(),
-        "startup migration should run cleanly on NeighborhoodShell::open"
-    );
-    assert_eq!(shell.migration_error(), None);
 
     // Enter Goth house (lot 5) and run a few ticks.
     shell.enter_lot(5).expect("enter Goth lot 5");
@@ -836,84 +831,6 @@ fn set_open_queues(shell: &mut NeighborhoodShell, queues: sims_sim::IndicatorQue
     game.lot_mut().restore(saved).expect("restore the open lot");
 }
 
-/// A `WorldSnapshot` slot saved before the indicator queues were kept (the
-/// world's encoding with nothing after it) restores with its star pools
-/// taken from where its stars stand, as a `Saved` of that age does, not
-/// with both pools empty: otherwise the next famous Sim would make four new
-/// stars while one star is held and three are free.
-#[test]
-fn an_old_world_snapshot_slot_adopts_its_star_pools() {
-    const STAR_MARKER: u32 = 0xE933_7020;
-    let Some(install) = install_dir() else {
-        eprintln!("SIMS_INSTALL is not set; skipping the old snapshot star pools test");
-        return;
-    };
-    let tmp = TempDir::new("sims-game-wave1-old-snapshot-pools");
-    let saves = tmp.path().join("saves.redb");
-    let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
-        .expect("NeighborhoodShell opens");
-    shell.enter_lot(5).expect("enter Goth lot 5");
-    let game = shell.game().expect("lot game");
-    let mut world = game.lot().world().clone();
-    let tick = u64::from(game.lot().ticks());
-    let person = world.people[0];
-
-    // Four stars: one held by a Sim, three free off the lot.
-    let template = world
-        .order
-        .iter()
-        .map(|id| &world.objects[id])
-        .find(|o| o.person.is_none() && o.multipart.is_none() && o.data.len() > 2)
-        .expect("an object to copy")
-        .clone();
-    let first = world.objects.keys().max().unwrap() + 1;
-    let stars: Vec<u16> = (first..first + 4).collect();
-    for (n, &id) in stars.iter().enumerate() {
-        let mut star = template.clone();
-        star.id = id;
-        star.guid = STAR_MARKER;
-        star.position = [-16, -16, 1];
-        star.slots.truncate(1);
-        star.data[2] = if n == 0 { person as i16 } else { 0 };
-        world.order.push(id);
-        world.objects.insert(id, star);
-    }
-    let expected = sims_vm::boot::save::queues_saved_before_kept(&world);
-    assert_eq!(expected.stars_in_use, [stars[0]]);
-    assert_eq!(expected.available_stars, [stars[3], stars[2], stars[1]]);
-
-    shell
-        .store()
-        .autosaves()
-        .commit_job(SaveJob::manual_for_instance(
-            shell.neighborhood_id(),
-            shell.stored_neighborhood().instance_id,
-            5,
-            tick,
-            SavePayload::world_bytes(world.encode()),
-        ))
-        .expect("save the old-style slot");
-
-    assert!(shell.open_save_manager(None));
-    let _ = shell.handle_save_manager_command(SaveManagerCommand::LoadSlot {
-        slot_id: "manual".into(),
-    });
-    assert!(
-        !shell.save_manager_open(),
-        "loading the WorldSnapshot slot must succeed"
-    );
-    assert_eq!(
-        shell
-            .game()
-            .expect("lot game")
-            .lot()
-            .world()
-            .indicator_queues,
-        expected,
-        "the pools from where the slot's stars stand"
-    );
-}
-
 /// Loading a `WorldSnapshot` slot through the Save Manager restores the
 /// slot's own indicator refreshes and star pools, not the open lot's: the
 /// restore splices the snapshot's world into the open lot's `Saved`, whose
@@ -1248,7 +1165,7 @@ fn a_world_snapshot_slot_does_not_inherit_open_lots_deferred_joiners() {
         push_varint(&mut bytes, 0); // pending_reset.len() = 0
         // Postcard encoding of trailing `deferred_offline_sync: None`:
         bytes.push(0);
-        let with_pending = sims_vm::boot::save::Saved::decode_strict(&bytes)
+        let with_pending = sims_vm::boot::save::Saved::decode(&bytes)
             .expect("valid format-18 Saved with deferred_joiners");
         assert!(with_pending.has_deferred_joiners());
         game.lot_mut()
@@ -1424,8 +1341,7 @@ fn save_slots_restore_bodies_at_the_natural_scale() {
         .autosaves()
         .load_manual(shell.neighborhood_id(), 5)
         .expect("the manual slot");
-    let (payload, ..) =
-        sims_sim::World::decode_snapshot_parts(&loaded.payload).expect("the slot's world");
+    let payload = sims_sim::World::decode_snapshot(&loaded.payload).expect("the slot's world");
     assert_eq!(
         payload.body_scale(first),
         Some(scale),

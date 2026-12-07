@@ -1,98 +1,6 @@
-//! The current `Saved`: the migration table, the wire form, the errors, and encoding and decoding.
+//! The current `Saved`: the wire form, the errors, and encoding and decoding.
 
 use super::*;
-
-fn validate_saved_current(record: &str, body: &[u8]) -> Result<(), MigrationError> {
-    let _: Saved = decode_postcard_exact(record, FORMAT, body)?;
-    Ok(())
-}
-
-static SAVED_STEPS: &[MigrationStep] = &[
-    MigrationStep {
-        from: 6,
-        to: 7,
-        description: "add Answers::choices_after (None) and deletion_epoch (0)",
-        apply: migrate_v6_to_v7,
-    },
-    MigrationStep {
-        from: 7,
-        to: 8,
-        description: "initialize unencoded format-8 auxiliary portrait/outfit/index/scratch tables",
-        apply: migrate_v7_to_v8,
-    },
-    MigrationStep {
-        from: 8,
-        to: 9,
-        description: "add Dialog kinds 5..=15 SpecialPanels state and queued responses",
-        apply: migrate_v8_to_v9,
-    },
-    MigrationStep {
-        from: 9,
-        to: 10,
-        description: "add format-10 auxiliary World::family_flags for scope 24 fields 7 & 8",
-        apply: migrate_v9_to_v10,
-    },
-    MigrationStep {
-        from: 10,
-        to: 11,
-        description: "add format-11 auxiliary World::indicator_queues (no refreshes; the star pools from where the stars are)",
-        apply: migrate_v10_to_v11,
-    },
-    MigrationStep {
-        from: 11,
-        to: 12,
-        description: "add format-12 World::trip_request and World::trip_request_tail (none)",
-        apply: migrate_v11_to_v12,
-    },
-    MigrationStep {
-        from: 12,
-        to: 13,
-        description: "add format-13 World::highest_freed (0: the table as long as the highest ID held)",
-        apply: migrate_v12_to_v13,
-    },
-    MigrationStep {
-        from: 13,
-        to: 14,
-        description: "add format-14 World::dialogs texts (a waiting kind-3 answer takes the last text)",
-        apply: migrate_v13_to_v14,
-    },
-    MigrationStep {
-        from: 14,
-        to: 15,
-        description: "add format-15 live outfit attachment order/catalog metadata and loaded_indexed_suit_catalogs",
-        apply: migrate_v14_to_v15,
-    },
-    MigrationStep {
-        from: 15,
-        to: 16,
-        description: "add format-16 stored animator placement offsets (+0x8c..+0x94)",
-        apply: migrate_v15_to_v16,
-    },
-    MigrationStep {
-        from: 16,
-        to: 17,
-        description: "add format-17 deferred home-lot joiner recovery state (None)",
-        apply: migrate_v16_to_v17,
-    },
-    MigrationStep {
-        from: 17,
-        to: 18,
-        description: "add format-18 deferred co-op teardown manual-pause/mode sync state (None)",
-        apply: migrate_v17_to_v18,
-    },
-];
-
-/// Registered forward schema migration chain for [`Saved`] (`v6 -> v7 -> v8 -> v9 ->
-/// v10 -> v11 -> v12 -> v13 -> v14 -> v15 -> v16 -> v17 -> v18`).
-///
-/// Expects bytes framed with `[layout: u32 LE][postcard body]` (i.e. after
-/// verifying the 4-byte `world_format == sims_sim::SNAPSHOT_FORMAT` header).
-pub const SAVED_MIGRATIONS: MigrationRegistry = MigrationRegistry {
-    min_version: MIN_FORMAT,
-    current_version: FORMAT,
-    steps: SAVED_STEPS,
-    validate_current: validate_saved_current,
-};
 
 /// A lot as it stood between two steps ([`Lot::save`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,8 +59,8 @@ pub struct Saved {
     pub(crate) special_panels: SpecialPanels,
     pub(crate) special_panel_responses: VecDeque<SpecialPanelResponse>,
     /// Format 10 on: auxiliary `FAMI` flags (`+0x138`) read by scope 24 fields
-    /// 7 and 8 (`None` when upgraded from pre-v10 saves so `Lot::restore` falls
-    /// back to the destination lot's loaded family flags).
+    /// 7 and 8 (`None` keeps the destination lot's loaded family flags on
+    /// `Lot::restore`).
     pub(crate) family_flags: Option<BTreeMap<i32, u32>>,
     /// Format 11 on: the interface's indicator refresh queues
     /// (`World::indicator_queues`, 0x4448a6, 0x444962), omitted from
@@ -181,9 +89,9 @@ pub struct Saved {
     pub(super) loaded_indexed_suit_catalogs: sims_sim::CowBox<BTreeMap<String, String>>,
     pub(super) person_outfit_meta: BTreeMap<u16, PersonOutfitMeta>,
     /// Format 16 on: non-zero stored animator placement offsets (`+0x8c..+0x94`,
-    /// `Animator::offset`), omitted from [`World::encode`]. `None` marks a save
-    /// upgraded from pre-v16 formats whose seated container-slot offsets must
-    /// be reconstructed from the catalog and slot definitions on restore.
+    /// `Animator::offset`), omitted from [`World::encode`]. [`Saved::encode`]
+    /// always writes `Some`; [`Saved::decode`] refuses `None`, which only an
+    /// earlier build's not-yet-backfilled record holds.
     pub(super) animator_offsets: Option<BTreeMap<u16, [sims_core::F32; 3]>>,
     /// Format 17 on: pending home-lot return joiner recovery record
     /// (`Lot::deferred_joiners`) when homebound reconciliation deferred curb
@@ -196,8 +104,7 @@ pub struct Saved {
 }
 
 /// Zero-copy serialization view of [`Saved`] whose `animator_offsets` field is
-/// derived live from `world.animators` (preserving a legacy `None` marker until
-/// a lot restores or edits an animator offset).
+/// derived live from `world.animators`.
 #[derive(Serialize)]
 struct SavedWire<'a> {
     world: &'a World,
@@ -306,13 +213,6 @@ impl Saved {
         &self.world
     }
 
-    /// Whether this save was migrated from a pre-format-16 payload whose
-    /// seated container-slot animator offsets (`+0x8c..+0x94`) must be
-    /// reconstructed from the catalog and slot definitions once loaded.
-    pub(crate) fn needs_legacy_animator_offsets(&self) -> bool {
-        self.animator_offsets.is_none()
-    }
-
     /// Returns a copy of this save whose [`World`] is replaced with `world`,
     /// preserving non-world save metadata and deriving `animator_offsets`
     /// directly from `world` (never inheriting offsets from `self`).
@@ -322,17 +222,6 @@ impl Saved {
         out.world = world;
         out.hydrate_world_aux();
         out
-    }
-
-    /// Marks this save as lacking persisted animator placement offsets (e.g.,
-    /// a legacy [`sims_sim::World::decode_snapshot_parts`] payload written
-    /// before offsets were appended) so restoring it into a lot reconstructs
-    /// seated container-slot offsets from the catalog and slot definitions.
-    pub fn mark_legacy_animator_offsets(&mut self) {
-        self.animator_offsets = None;
-        for animator in self.world.animators.values_mut() {
-            animator.offset = [sims_core::F32::ZERO; 3];
-        }
     }
 
     /// Replaces the pending indicator refreshes and the star pools
@@ -401,15 +290,9 @@ impl Saved {
     /// (postcard, as [`World::encode`]).
     ///
     /// Derives `animator_offsets` live from `self.world.animators` so edits or
-    /// removals cannot leave stale entries, while preserving the legacy `None`
-    /// marker on untouched pre-v16 migrations until restored into a lot.
+    /// removals cannot leave stale entries.
     pub fn encode(&self) -> Vec<u8> {
-        let derived_offsets = collect_animator_offsets(&self.world);
-        let animator_offsets = if self.animator_offsets.is_none() && derived_offsets.is_empty() {
-            None
-        } else {
-            Some(derived_offsets)
-        };
+        let animator_offsets = Some(collect_animator_offsets(&self.world));
         let wire = SavedWire {
             world: &self.world,
             ticks: self.ticks,
@@ -553,86 +436,11 @@ impl Saved {
         self.world.mark_all_frame_storage_dirty();
     }
 
-    /// Reads [`Saved::encode`]'s bytes, deterministically migrating supported
-    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 -> 14 -> 15 -> 16 -> 17 -> 18`) forward
-    /// through [`SAVED_MIGRATIONS`]. Truncated payloads, trailing bytes,
-    /// unsupported layout versions, and mismatched world formats are refused.
+    /// Reads [`Saved::encode`]'s bytes. Only [`FORMAT`] with the matching
+    /// [`sims_sim::SNAPSHOT_FORMAT`] is read; any other layout or world
+    /// format, a truncated payload, trailing bytes, and a record without its
+    /// animator offsets are refused.
     pub fn decode(bytes: &[u8]) -> Result<Self, SaveError> {
-        Self::decode_with_report(bytes).map(|(saved, _)| saved)
-    }
-
-    /// Reads [`Saved::encode`]'s bytes from any supported layout version
-    /// ([`MIN_FORMAT`]..=[`FORMAT`]) and returns both the decoded [`Saved`]
-    /// and its [`MigrationReport`].
-    pub fn decode_with_report(bytes: &[u8]) -> Result<(Self, MigrationReport), SaveError> {
-        let format = SaveError::Format;
-        let (header, body) = bytes
-            .split_first_chunk::<8>()
-            .ok_or_else(|| format("shorter than its header".into()))?;
-        let layout = u32::from_le_bytes(header[..4].try_into().unwrap());
-        let world = u32::from_le_bytes(header[4..].try_into().unwrap());
-        if world != sims_sim::SNAPSHOT_FORMAT {
-            return Err(format(format!(
-                "save format {layout} with world format {world}, expected {MIN_FORMAT}..={FORMAT} with {}",
-                sims_sim::SNAPSHOT_FORMAT
-            )));
-        }
-
-        let (mut saved, report) = if layout == FORMAT {
-            let decoded: Self = decode_postcard_exact("saved-lot", FORMAT, body)
-                .map_err(|e| format(e.to_string()))?;
-            (
-                decoded,
-                MigrationReport {
-                    original_version: FORMAT,
-                    final_version: FORMAT,
-                    steps_applied: 0,
-                },
-            )
-        } else {
-            let mut versioned = Vec::with_capacity(4 + body.len());
-            versioned.extend_from_slice(&layout.to_le_bytes());
-            versioned.extend_from_slice(body);
-            let migrated = SAVED_MIGRATIONS
-                .migrate_bytes("saved-lot", &versioned)
-                .map_err(|error| match error {
-                    MigrationError::UnsupportedVersion {
-                        found,
-                        min_supported,
-                        max_supported,
-                        ..
-                    } => format(format!(
-                        "save format {found} with world format {world}, supported \
-                         {min_supported}..={max_supported} with {}",
-                        sims_sim::SNAPSHOT_FORMAT
-                    )),
-                    other => format(other.to_string()),
-                })?;
-            let (_, migrated_body) = migrated
-                .encoded
-                .split_first_chunk::<4>()
-                .expect("migrated bytes always carry 4-byte header");
-            let decoded: Self =
-                decode_postcard_exact("saved-lot", migrated.final_version, migrated_body)
-                    .map_err(|e| format(e.to_string()))?;
-            (
-                decoded,
-                MigrationReport {
-                    original_version: migrated.original_version,
-                    final_version: migrated.final_version,
-                    steps_applied: migrated.steps_applied,
-                },
-            )
-        };
-        validate_world_object_ids(&saved.world)?;
-        saved.hydrate_world_aux();
-        Ok((saved, report))
-    }
-
-    /// Reads [`Saved::encode`]'s bytes strictly at [`FORMAT`] without running
-    /// older-version forward migrations, still rejecting truncated payloads and
-    /// trailing bytes.
-    pub fn decode_strict(bytes: &[u8]) -> Result<Self, SaveError> {
         let format = SaveError::Format;
         let (header, body) = bytes
             .split_first_chunk::<8>()
@@ -647,6 +455,9 @@ impl Saved {
         }
         let mut saved: Self =
             decode_postcard_exact("saved-lot", FORMAT, body).map_err(|e| format(e.to_string()))?;
+        if saved.animator_offsets.is_none() {
+            return Err(format("saved lot lacks its animator offsets".into()));
+        }
         validate_world_object_ids(&saved.world)?;
         saved.hydrate_world_aux();
         Ok(saved)

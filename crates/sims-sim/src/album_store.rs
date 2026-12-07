@@ -10,7 +10,7 @@
 //! ## Integrity, Ordering, Bounds & Lifetime Guarantees
 //! - Every index row (`photo_album_index`) and photo row (`photo_album_photos`)
 //!   is framed with a 4-byte magic (`"ALBI"` / `"ALBP"`), 4-byte little-endian
-//!   format version (`ALBUM_FORMAT = 1`), 32-byte domain-separated SHA-256
+//!   format version (`ALBUM_FORMAT = 2`), 32-byte domain-separated SHA-256
 //!   checksum, strict exact-length `postcard` body decoding, and key-binding
 //!   verification (`neighborhood_id`, `family_id`, and `photo_id`).
 //! - Encoded record-size ceilings are enforced **before** hashing or decoding,
@@ -71,8 +71,7 @@ pub(crate) use purge::{
     purge_family_in_txn, purge_neighborhood_in_txn, purge_orphan_family_in_txn,
 };
 use record::{
-    AlbumImageV2, AlbumIndexSeed, AlbumIndexV1, AlbumPhotoSeed, AlbumPhotoV1, AlbumPhotoV2,
-    AlbumPhotoV2Seed,
+    AlbumImageV2, AlbumIndexSeed, AlbumIndexV1, AlbumPhotoV1, AlbumPhotoV2, AlbumPhotoV2Seed,
 };
 
 /// 4-byte magic prefix for per-family photo album index rows.
@@ -91,11 +90,9 @@ const PHOTO_HASH_DOMAIN: &[u8] = b"sims-sim:album-photo:v1";
 /// 32-byte SHA-256 checksum.
 const HEADER_LEN: usize = 4 + 4 + 32;
 
-/// Earliest supported photo album record format version.
-pub const ALBUM_MIN_FORMAT: u32 = 1;
-
-/// Current photo album record format version (V2: deflate-compressed raw
-/// little-endian RGB565 pixels without postcard varint bloat).
+/// Photo album record format version (photos keep deflate-compressed raw
+/// little-endian RGB565 pixels). Only this version is read; a record of any
+/// other version is refused, never migrated.
 pub const ALBUM_FORMAT: u32 = 2;
 
 /// Maximum character length of a photo title (matching `sims-ui::album::MAX_TITLE_LEN`).

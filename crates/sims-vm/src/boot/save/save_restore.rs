@@ -294,16 +294,10 @@ impl Lot {
             return Err(SaveError::OtherLoad);
         }
         validate_world_object_ids(&saved.world)?;
-        let needs_legacy_offsets = saved.needs_legacy_animator_offsets();
         let prev_family_flags = std::mem::take(&mut self.world.family_flags);
         self.world = saved.world;
         if saved.family_flags.is_none() {
             self.world.family_flags = prev_family_flags;
-        }
-        if needs_legacy_offsets {
-            let interpreter =
-                crate::Interpreter::new(&self.program, &self.catalog, crate::Stream::Lot);
-            interpreter.backfill_legacy_animator_offsets(&mut self.world);
         }
         self.ticks = saved.ticks;
         self.start = saved.start;

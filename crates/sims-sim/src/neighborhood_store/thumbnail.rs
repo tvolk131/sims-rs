@@ -11,11 +11,9 @@ const LOT_THUMBNAIL_HASH_DOMAIN: &[u8] = b"sims-sim:lot-thumbnail:v1";
 /// Length of the fixed lot-thumbnail envelope header (magic + version + SHA-256).
 const LOT_THUMBNAIL_HEADER_LEN: usize = 4 + 4 + 32;
 
-/// Earliest supported [`StoredLotThumbnail`] wire format version.
-pub const LOT_THUMBNAIL_MIN_FORMAT: u32 = 1;
-
-/// Current [`StoredLotThumbnail`] wire format version (V2: deflate-compressed
-/// raw little-endian RGB565 pixels without postcard varint bloat).
+/// [`StoredLotThumbnail`] wire format version (deflate-compressed raw
+/// little-endian RGB565 pixels). Only this version is read; a record of any
+/// other version is refused, never migrated.
 pub const LOT_THUMBNAIL_FORMAT: u32 = 2;
 
 /// Maximum width or height accepted for a persisted lot map thumbnail surface
@@ -332,14 +330,6 @@ impl StoredLotThumbnail {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct LotThumbnailRecordV1 {
-    neighborhood_id: String,
-    lot_id: u32,
-    normal: ThumbnailSurface565,
-    roofs_off: Option<ThumbnailSurface565>,
-}
-
 /// V2 compact thumbnail surface: raw little-endian RGB565 pixel bytes
 /// compressed with `flate2::Compression::fast()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -621,64 +611,6 @@ impl<'de> serde::de::DeserializeSeed<'de> for ExpectedThumbnailIdSeed<'_> {
     }
 }
 
-struct LotThumbnailRecordSeed<'a> {
-    expected_neighborhood_id: &'a str,
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for LotThumbnailRecordSeed<'_> {
-    type Value = LotThumbnailRecordV1;
-
-    fn deserialize<D: serde::Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> std::result::Result<Self::Value, D::Error> {
-        struct RecordVisitor<'a> {
-            expected_neighborhood_id: &'a str,
-        }
-
-        impl<'de> serde::de::Visitor<'de> for RecordVisitor<'_> {
-            type Value = LotThumbnailRecordV1;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("LotThumbnailRecordV1")
-            }
-
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                seq.next_element_seed(ExpectedThumbnailIdSeed {
-                    expected: self.expected_neighborhood_id,
-                })?
-                .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
-                let lot_id: u32 = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
-                let normal: ThumbnailSurface565 = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
-                let roofs_off: Option<ThumbnailSurface565> = seq
-                    .next_element()?
-                    .ok_or_else(|| serde::de::Error::invalid_length(3, &self))?;
-                Ok(LotThumbnailRecordV1 {
-                    neighborhood_id: self.expected_neighborhood_id.to_owned(),
-                    lot_id,
-                    normal,
-                    roofs_off,
-                })
-            }
-        }
-
-        deserializer.deserialize_struct(
-            "LotThumbnailRecordV1",
-            &["neighborhood_id", "lot_id", "normal", "roofs_off"],
-            RecordVisitor {
-                expected_neighborhood_id: self.expected_neighborhood_id,
-            },
-        )
-    }
-}
-
 fn lot_thumbnail_checksum(version: u32, body: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(LOT_THUMBNAIL_HASH_DOMAIN);
@@ -744,9 +676,9 @@ pub(super) fn decode_lot_thumbnail(
         )));
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
-    if !(LOT_THUMBNAIL_MIN_FORMAT..=LOT_THUMBNAIL_FORMAT).contains(&version) {
+    if version != LOT_THUMBNAIL_FORMAT {
         return Err(Error::Snapshot(format!(
-            "{record_name}: unsupported lot thumbnail format {version} (supported {LOT_THUMBNAIL_MIN_FORMAT}..={LOT_THUMBNAIL_FORMAT})"
+            "{record_name}: unsupported lot thumbnail format {version} (expected {LOT_THUMBNAIL_FORMAT})"
         )));
     }
     let max_bytes = MAX_LOT_THUMBNAIL_ENCODED_BYTES.saturating_add(neighborhood_id.len());
@@ -764,50 +696,26 @@ pub(super) fn decode_lot_thumbnail(
     }
     let expected: [u8; 32] = bytes[8..40].try_into().expect("32 bytes");
     let body = &bytes[LOT_THUMBNAIL_HEADER_LEN..];
-    let actual = lot_thumbnail_checksum(version, body);
+    let actual = lot_thumbnail_checksum(LOT_THUMBNAIL_FORMAT, body);
     if actual != expected {
         return Err(Error::Snapshot(format!(
             "{record_name}: corrupt lot thumbnail checksum"
         )));
     }
     let mut de = postcard::Deserializer::from_bytes(body);
-    let (stored_neighborhood, stored_lot, normal, roofs_off) = match version {
-        1 => {
-            let decoded = serde::de::DeserializeSeed::deserialize(
-                LotThumbnailRecordSeed {
-                    expected_neighborhood_id: neighborhood_id,
-                },
-                &mut de,
-            )
-            .map_err(|e| Error::Snapshot(format!("{record_name}: {e}")))?;
-            (
-                decoded.neighborhood_id,
-                decoded.lot_id,
-                decoded.normal,
-                decoded.roofs_off,
-            )
-        }
-        2 => {
-            let decoded = serde::de::DeserializeSeed::deserialize(
-                LotThumbnailRecordV2Seed {
-                    expected_neighborhood_id: neighborhood_id,
-                },
-                &mut de,
-            )
-            .map_err(|e| Error::Snapshot(format!("{record_name}: {e}")))?;
-            let normal = decoded.normal.into_surface()?;
-            let roofs_off = match decoded.roofs_off {
-                Some(surface) => Some(surface.into_surface()?),
-                None => None,
-            };
-            (decoded.neighborhood_id, decoded.lot_id, normal, roofs_off)
-        }
-        _ => {
-            return Err(Error::Snapshot(format!(
-                "{record_name}: unsupported lot thumbnail format {version} (supported {LOT_THUMBNAIL_MIN_FORMAT}..={LOT_THUMBNAIL_FORMAT})"
-            )));
-        }
+    let decoded = serde::de::DeserializeSeed::deserialize(
+        LotThumbnailRecordV2Seed {
+            expected_neighborhood_id: neighborhood_id,
+        },
+        &mut de,
+    )
+    .map_err(|e| Error::Snapshot(format!("{record_name}: {e}")))?;
+    let normal = decoded.normal.into_surface()?;
+    let roofs_off = match decoded.roofs_off {
+        Some(surface) => Some(surface.into_surface()?),
+        None => None,
     };
+    let (stored_neighborhood, stored_lot) = (decoded.neighborhood_id, decoded.lot_id);
     let trailing = de
         .finalize()
         .map_err(|e| Error::Snapshot(format!("{record_name}: {e}")))?;

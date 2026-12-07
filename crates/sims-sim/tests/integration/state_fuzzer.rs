@@ -669,9 +669,6 @@ fn stored_neighborhoods_and_save_inputs_round_trip() {
             .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         assert_eq!(decoded, state, "seed {seed}");
         assert_eq!(decoded.encode(), bytes, "seed {seed}");
-        let strict = StoredNeighborhood::decode_strict("Fuzz", &bytes)
-            .unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
-        assert_eq!(strict, state, "seed {seed}");
         // A cut encoding is refused, never read as something else.
         let cut = rng.below(bytes.len() as u64) as usize;
         assert!(

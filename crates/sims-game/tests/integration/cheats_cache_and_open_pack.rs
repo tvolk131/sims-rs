@@ -8,10 +8,8 @@
 //!   cheats (`move_objects`, `rosebud`/`klapaucius`, `set_hour` preserving
 //!   Buy/Build undo history), warm `NeighborhoodShell::enter_lot` with
 //!   `VmInstallCache` (full state/render/audio/save parity + 5-run median
-//!   timing), native REDB v4 `StoredNeighborhood.family_surnames` driven through
-//!   `NeighborhoodShell` (zero `.caf-names.tsv` writes + one-time legacy
-//!   migration that never resurrects deleted families), and `AutosaveStore`
-//!   SHA-256 fast path.
+//!   timing), native REDB `StoredNeighborhood.family_surnames` driven through
+//!   `NeighborhoodShell`, and `AutosaveStore` SHA-256 fast path.
 
 use crate::common::TempDir;
 use sims_audio::SoundEvent;
@@ -1094,20 +1092,17 @@ fn complete_collection_warm_enter_lot_vm_cache_parity_and_speedup() {
 }
 
 #[test]
-fn complete_collection_native_caf_surnames_without_sidecar_and_legacy_fallback() {
+fn complete_collection_native_caf_surnames() {
     let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
-        eprintln!(
-            "SIMS_INSTALL is not set; skipping complete_collection_native_caf_surnames_without_sidecar_and_legacy_fallback"
-        );
+        eprintln!("SIMS_INSTALL is not set; skipping complete_collection_native_caf_surnames");
         return;
     };
     let tmp = TempDir::new("sims-game-b13-cc-caf-surnames");
     let saves = tmp.path().join("saves.redb");
-    let sidecar = saves.with_extension("caf-names.tsv");
 
-    // 1. Drive a CAF family commit straight through `NeighborhoodShell` UI handlers
-    //    (exercising `NeighborhoodShell::handle_caf_outcome`) and verify native REDB v4
-    //    persistence with zero `.caf-names.tsv` sidecar writes.
+    // Drive a CAF family commit straight through `NeighborhoodShell` UI handlers
+    //    (exercising `NeighborhoodShell::handle_caf_outcome`) and verify native REDB
+    //    persistence.
     let mut shell = NeighborhoodShell::open(
         root.clone(),
         saves.clone(),
@@ -1162,10 +1157,6 @@ fn complete_collection_native_caf_surnames_without_sidecar_and_legacy_fallback()
     let _ = shell.press(fam_done_pt);
     let _ = shell.release(fam_done_pt);
     let _ = shell.key_enter(); // accept commit confirmation if shown
-    assert!(
-        !sidecar.exists(),
-        "NeighborhoodShell CAF commit must NOT write legacy .caf-names.tsv sidecar"
-    );
 
     let created_family_id = shell
         .family_bin_entries()
@@ -1201,82 +1192,5 @@ fn complete_collection_native_caf_surnames_without_sidecar_and_legacy_fallback()
             .iter()
             .any(|e| e.id == u32::from(created_family_id) && e.name == "Starlight"),
         "Family Bin must display native REDB surname after reopen"
-    );
-
-    // 2. Verify one-time read-only legacy `.caf-names.tsv` migration AND that deleting
-    //    the migrated family never resurrects its stale sidecar name when the ID is reused.
-    let mut stripped = stored.clone();
-    stripped.remove_family_surname(created_family_id);
-    reopened
-        .store()
-        .save_neighborhood("UserData", &stripped)
-        .expect("save stripped neighborhood");
-    let inst_hex = format!("{:032x}", stripped.instance_id);
-    let sidecar_body = format!("UserData\t{inst_hex}\t{created_family_id}\tLegacySidecarName\n");
-    std::fs::write(&sidecar, &sidecar_body).expect("write legacy sidecar fixture");
-    drop(reopened);
-
-    let mut legacy_shell = NeighborhoodShell::open(
-        root.clone(),
-        saves.clone(),
-        1,
-        true,
-        vec![3],
-        Frames::default(),
-    )
-    .expect("reopen with legacy sidecar");
-    assert!(
-        legacy_shell
-            .family_bin_entries()
-            .iter()
-            .any(|e| e.id == u32::from(created_family_id) && e.name == "LegacySidecarName"),
-        "one-time legacy .caf-names.tsv migration must populate surnames for pre-v4 saves"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&sidecar).unwrap(),
-        sidecar_body,
-        "legacy .caf-names.tsv file must remain strictly read-only on disk"
-    );
-    let migrated_stored = legacy_shell
-        .store()
-        .load_neighborhood("UserData")
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        migrated_stored.family_surname(created_family_id),
-        Some("LegacySidecarName"),
-        "migrated surname must now be persisted natively in REDB"
-    );
-
-    // Delete the migrated family and verify that even if a later family reuses its
-    // family_id with no native surname, the stale read-only sidecar row is NOT reapplied!
-    legacy_shell
-        .execute_delete_family(created_family_id)
-        .expect("delete migrated family");
-    let mut after_del = legacy_shell
-        .store()
-        .load_neighborhood("UserData")
-        .unwrap()
-        .unwrap();
-    assert!(!after_del.families.contains_key(&created_family_id));
-    assert!(after_del.family_surname(created_family_id).is_none());
-    // Simulate a future family reusing `created_family_id` with no native surname.
-    let reused_family = stripped.families.get(&created_family_id).unwrap().clone();
-    after_del.families.insert(created_family_id, reused_family);
-    legacy_shell
-        .store()
-        .save_neighborhood("UserData", &after_del)
-        .expect("save reused family_id fixture");
-    drop(legacy_shell);
-
-    let post_delete_shell =
-        NeighborhoodShell::open(root, saves, 1, true, vec![3], Frames::default())
-            .expect("reopen after delete + family_id reuse");
-    assert!(
-        !post_delete_shell
-            .family_bin_entries()
-            .iter()
-            .any(|e| e.id == u32::from(created_family_id) && e.name == "LegacySidecarName"),
-        "deleted legacy family name must NOT be reapplied from read-only sidecar after migration"
     );
 }

@@ -168,10 +168,9 @@ pub fn validate_save_payload_header(kind: &SavePayloadKind, bytes: &[u8]) -> Res
                 ));
             }
             let format = u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes"));
-            if !(sims_vm::boot::save::MIN_FORMAT..=sims_vm::boot::save::FORMAT).contains(&format) {
+            if format != sims_vm::boot::save::FORMAT {
                 return Err(format!(
-                    "invalid Saved lot payload: unsupported save format {format} (expected {}..={})",
-                    sims_vm::boot::save::MIN_FORMAT,
+                    "invalid Saved lot payload: unsupported save format {format} (expected {})",
                     sims_vm::boot::save::FORMAT
                 ));
             }

@@ -16,23 +16,12 @@ impl NeighborhoodShell {
     ) -> Result<Self, String> {
         let install = Install::detect(&install_root).map_err(|e| e.to_string())?;
         let store = NeighborhoodStore::open(&saves_path).map_err(|e| e.to_string())?;
-        // Non-destructive startup migration: surface any schema/corruption error
-        // clearly without crashing or overwriting existing saves.
-        let (migration_report, migration_error, startup_note) = match store.migrate_all() {
-            Ok(report) => (Some(report), None, None),
-            Err(err) => {
-                let msg =
-                    format!("Save migration warning (existing saves preserved untouched): {err}");
-                (None, Some(err.to_string()), Some(msg))
-            }
-        };
         let autosave_worker = AutosaveWorker::spawn(store.autosaves());
         let options_file = user_files::options_to_load(&saves_path);
         let slot = slot.clamp(MIN_NEIGHBORHOOD, MAX_NEIGHBORHOOD);
         let kind = default_map_kind(&install, slot);
         let neighborhood_id = neighborhood_id_for_slot(slot);
-        let mut stored = ensure_imported(&install, &store, &neighborhood_id)?;
-        migrate_legacy_caf_sidecar_if_needed(&store, &saves_path, &neighborhood_id, &mut stored);
+        let stored = ensure_imported(&install, &store, &neighborhood_id)?;
         let _ = store.set_active_neighborhood(&neighborhood_id);
         let user_dir = resolve_user_dir(&install, slot)?;
         let pool = Arc::new(ArchivePool::new());
@@ -259,8 +248,6 @@ impl NeighborhoodShell {
             html_export_root: None,
             store: Arc::new(store),
             autosave_worker,
-            migration_report,
-            migration_error,
             neighborhood_iff_synced: Some((
                 neighborhood_id.clone(),
                 stored.instance_id,
@@ -352,7 +339,7 @@ impl NeighborhoodShell {
             import_caf_ctx: None,
             import_rng_seed: 1,
             credits: None,
-            note: startup_note,
+            note: None,
             audio_queue,
             prev_nb_steady_key: None,
             prev_nb_dynamic_rects: Vec::new(),

@@ -8,7 +8,7 @@ fn decode_framed_body<'a>(
     domain: &[u8],
     max_encoded_bytes: usize,
     bytes: &'a [u8],
-) -> std::result::Result<(u32, &'a [u8]), AlbumError> {
+) -> std::result::Result<&'a [u8], AlbumError> {
     if bytes.len() < 8 {
         return Err(AlbumError::DecodeFailed {
             record: record.to_owned(),
@@ -22,12 +22,11 @@ fn decode_framed_body<'a>(
         });
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
-    if !(ALBUM_MIN_FORMAT..=ALBUM_FORMAT).contains(&version) {
+    if version != ALBUM_FORMAT {
         return Err(AlbumError::UnsupportedVersion {
             record: record.to_owned(),
             found: version,
-            min_supported: ALBUM_MIN_FORMAT,
-            max_supported: ALBUM_FORMAT,
+            expected: ALBUM_FORMAT,
         });
     }
     if bytes.len() > max_encoded_bytes {
@@ -58,7 +57,7 @@ fn decode_framed_body<'a>(
             actual,
         });
     }
-    Ok((version, body))
+    Ok(body)
 }
 
 fn decode_postcard_seed_exact<'a, S: serde::de::DeserializeSeed<'a>>(
@@ -130,7 +129,7 @@ pub(super) fn decode_index(
 ) -> std::result::Result<AlbumIndexV1, AlbumError> {
     let record = format!("{neighborhood_id}:family{family_id}:album-index");
     let max_bytes = MAX_ALBUM_INDEX_ENCODED_BYTES.saturating_add(neighborhood_id.len());
-    let (_, body) = decode_framed_body(&record, INDEX_MAGIC, INDEX_HASH_DOMAIN, max_bytes, bytes)?;
+    let body = decode_framed_body(&record, INDEX_MAGIC, INDEX_HASH_DOMAIN, max_bytes, bytes)?;
     let index = decode_postcard_seed_exact(
         &record,
         body,
@@ -218,46 +217,26 @@ pub(super) fn decode_photo(
 ) -> std::result::Result<AlbumPhotoV1, AlbumError> {
     let record = format!("{neighborhood_id}:family{family_id}:photo#{photo_id}");
     let max_bytes = MAX_ALBUM_PHOTO_ENCODED_BYTES.saturating_add(neighborhood_id.len());
-    let (version, body) =
-        decode_framed_body(&record, PHOTO_MAGIC, PHOTO_HASH_DOMAIN, max_bytes, bytes)?;
-    let photo = match version {
-        1 => decode_postcard_seed_exact(
-            &record,
-            body,
-            AlbumPhotoSeed {
-                expected_neighborhood_id: neighborhood_id,
-            },
-        )?,
-        2 => {
-            let v2 = decode_postcard_seed_exact(
-                &record,
-                body,
-                AlbumPhotoV2Seed {
-                    expected_neighborhood_id: neighborhood_id,
-                },
-            )?;
-            let image = match v2.image {
-                Some(img) => Some(img.into_image(&record)?),
-                None => None,
-            };
-            AlbumPhotoV1 {
-                neighborhood_id: v2.neighborhood_id,
-                family_id: v2.family_id,
-                id: v2.id,
-                title: v2.title,
-                caption: v2.caption,
-                sim_day: v2.sim_day,
-                image,
-            }
-        }
-        _ => {
-            return Err(AlbumError::UnsupportedVersion {
-                record,
-                found: version,
-                min_supported: ALBUM_MIN_FORMAT,
-                max_supported: ALBUM_FORMAT,
-            });
-        }
+    let body = decode_framed_body(&record, PHOTO_MAGIC, PHOTO_HASH_DOMAIN, max_bytes, bytes)?;
+    let v2 = decode_postcard_seed_exact(
+        &record,
+        body,
+        AlbumPhotoV2Seed {
+            expected_neighborhood_id: neighborhood_id,
+        },
+    )?;
+    let image = match v2.image {
+        Some(img) => Some(img.into_image(&record)?),
+        None => None,
+    };
+    let photo = AlbumPhotoV1 {
+        neighborhood_id: v2.neighborhood_id,
+        family_id: v2.family_id,
+        id: v2.id,
+        title: v2.title,
+        caption: v2.caption,
+        sim_day: v2.sim_day,
+        image,
     };
     if photo.neighborhood_id != neighborhood_id
         || photo.family_id != family_id
@@ -288,54 +267,34 @@ pub(super) fn decode_photo_summary(
 ) -> std::result::Result<AlbumPhotoSummary, AlbumError> {
     let record = format!("{neighborhood_id}:family{family_id}:photo#{photo_id}");
     let max_bytes = MAX_ALBUM_PHOTO_ENCODED_BYTES.saturating_add(neighborhood_id.len());
-    let (version, body) =
-        decode_framed_body(&record, PHOTO_MAGIC, PHOTO_HASH_DOMAIN, max_bytes, bytes)?;
-    match version {
-        1 => decode_photo(neighborhood_id, family_id, photo_id, bytes).map(AlbumPhotoSummary::from),
-        2 => {
-            let v2 = decode_postcard_seed_exact(
-                &record,
-                body,
-                AlbumPhotoV2Seed {
-                    expected_neighborhood_id: neighborhood_id,
-                },
-            )?;
-            if v2.neighborhood_id != neighborhood_id
-                || v2.family_id != family_id
-                || v2.id != photo_id
-            {
-                return Err(AlbumError::DecodeFailed {
-                    record,
-                    detail: format!(
-                        "photo key binding mismatch: stored ({:?}, family {}, photo {}), \
-                         expected ({:?}, family {}, photo {})",
-                        v2.neighborhood_id,
-                        v2.family_id,
-                        v2.id,
-                        neighborhood_id,
-                        family_id,
-                        photo_id
-                    ),
-                });
-            }
-            if let Some(ref img) = v2.image {
-                img.validate_stream(&record)?;
-            }
-            Ok(AlbumPhotoSummary {
-                id: v2.id,
-                title: v2.title,
-                caption: v2.caption,
-                sim_day: v2.sim_day,
-                image_dimensions: v2.image.map(|img| (img.width, img.height)),
-            })
-        }
-        _ => Err(AlbumError::UnsupportedVersion {
+    let body = decode_framed_body(&record, PHOTO_MAGIC, PHOTO_HASH_DOMAIN, max_bytes, bytes)?;
+    let v2 = decode_postcard_seed_exact(
+        &record,
+        body,
+        AlbumPhotoV2Seed {
+            expected_neighborhood_id: neighborhood_id,
+        },
+    )?;
+    if v2.neighborhood_id != neighborhood_id || v2.family_id != family_id || v2.id != photo_id {
+        return Err(AlbumError::DecodeFailed {
             record,
-            found: version,
-            min_supported: ALBUM_MIN_FORMAT,
-            max_supported: ALBUM_FORMAT,
-        }),
+            detail: format!(
+                "photo key binding mismatch: stored ({:?}, family {}, photo {}), \
+                 expected ({:?}, family {}, photo {})",
+                v2.neighborhood_id, v2.family_id, v2.id, neighborhood_id, family_id, photo_id
+            ),
+        });
     }
+    if let Some(ref img) = v2.image {
+        img.validate_stream(&record)?;
+    }
+    Ok(AlbumPhotoSummary {
+        id: v2.id,
+        title: v2.title,
+        caption: v2.caption,
+        sim_day: v2.sim_day,
+        image_dimensions: v2.image.map(|img| (img.width, img.height)),
+    })
 }
 
 impl From<AlbumPhotoV1> for AlbumPhoto {
@@ -346,18 +305,6 @@ impl From<AlbumPhotoV1> for AlbumPhoto {
             caption: value.caption,
             sim_day: value.sim_day,
             image: value.image,
-        }
-    }
-}
-
-impl From<AlbumPhotoV1> for AlbumPhotoSummary {
-    fn from(value: AlbumPhotoV1) -> Self {
-        Self {
-            id: value.id,
-            title: value.title,
-            caption: value.caption,
-            sim_day: value.sim_day,
-            image_dimensions: value.image.map(|img| (img.width, img.height)),
         }
     }
 }

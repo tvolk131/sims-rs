@@ -40,7 +40,6 @@ use sims_render::{Canvas, Focus};
 use sims_sim::album_store::{AlbumFamilyToken, AlbumImage, NewAlbumPhoto};
 use sims_sim::autosave::{SavePayloadKind, SaveSlot, SaveTarget};
 use sims_sim::load::Context;
-use sims_sim::migration::StoreMigrationReport;
 use sims_sim::neighborhood_store::{
     DEFAULT_ARCH_VALUE_MULTIPLIER, NeighborhoodStore, StoredLotThumbnail, StoredNeighborhood,
     ThumbnailSurface565, family_net_worth, lot_total_value,
@@ -715,8 +714,6 @@ pub struct NeighborhoodShell {
     html_export_root: Option<PathBuf>,
     store: Arc<NeighborhoodStore>,
     autosave_worker: AutosaveWorker,
-    migration_report: Option<StoreMigrationReport>,
-    migration_error: Option<String>,
     /// The neighborhood record ([`StoredNeighborhood::instance_id`] and
     /// [`StoredNeighborhood::revision`]) last written as `Neighborhood.iff`
     /// ([`NeighborhoodShell::neighborhood_iff_path`]), or the one opened.
@@ -1412,63 +1409,6 @@ impl TempStagingDir {
 impl Drop for TempStagingDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The `<saves stem>.caf-names.tsv` older builds kept household surnames
-/// in. Nothing writes it now; it is read once, by
-/// [`migrate_legacy_caf_sidecar_if_needed`], where those builds left it.
-/// Saves files whose names differ only in extension share it, but each row
-/// names its neighborhood and the store's instance ID, so it migrates only
-/// into the store that wrote it.
-fn caf_names_sidecar_path(saves_path: &Path) -> PathBuf {
-    user_files::legacy_sibling(saves_path, "caf-names.tsv")
-}
-
-/// One-time atomic read-only migration from any pre-v4 `<saves>.caf-names.tsv`
-/// sidecar into native REDB v4 `StoredNeighborhood.family_surnames`.
-///
-/// Leaves the sidecar file untouched on disk, commits both the migrated
-/// surnames and the `NEIGHBORHOOD_META` completion marker in a single REDB
-/// transaction, and updates `stored` in memory only after that commit succeeds.
-fn migrate_legacy_caf_sidecar_if_needed(
-    store: &NeighborhoodStore,
-    saves_path: &Path,
-    neighborhood_id: &str,
-    stored: &mut StoredNeighborhood,
-) {
-    let sidecar = caf_names_sidecar_path(saves_path);
-    if !sidecar.is_file() {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&sidecar) else {
-        return;
-    };
-    let inst_hex = format!("{:032x}", stored.instance_id);
-    let mut legacy_surnames = BTreeMap::new();
-    for line in text.lines() {
-        let mut parts = line.splitn(4, '\t');
-        let (Some(nh), Some(inst), Some(fam_str), Some(surname)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let trimmed = surname.trim();
-        if nh == neighborhood_id
-            && inst == inst_hex
-            && let Ok(fam_id) = fam_str.parse::<u16>()
-            && !trimmed.is_empty()
-        {
-            legacy_surnames.insert(fam_id, trimmed.to_owned());
-        }
-    }
-    if let Ok(Ok(Some(updated))) = store.migrate_legacy_caf_surnames_checked(
-        neighborhood_id,
-        stored.instance_id,
-        stored.revision,
-        &legacy_surnames,
-    ) {
-        *stored = updated;
     }
 }
 

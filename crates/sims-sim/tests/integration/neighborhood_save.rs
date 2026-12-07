@@ -218,41 +218,6 @@ fn family_zero_is_imported_and_saved_without_a_member_list() {
     );
 }
 
-/// A store from before format 6 holds family 0 read with a member list.
-/// The migration reads it again, also after a world writeback padded its
-/// tail, so the save writes what the original read.
-#[test]
-fn a_format_five_store_has_family_zero_read_again() {
-    let mut tail = vec![0; 16];
-    tail[0..4].copy_from_slice(&2i32.to_le_bytes());
-    tail[4..8].copy_from_slice(&0x0001_0001u32.to_le_bytes());
-    tail[8..12].copy_from_slice(&0x0003_0003u32.to_le_bytes());
-    tail[12..16].copy_from_slice(&0x0002_0002u32.to_le_bytes());
-    let zero = Family {
-        tail,
-        ..family(0, 2, Vec::new())
-    };
-    let chunk = zero.to_chunk(0).unwrap();
-    let misread = Family::parse(&chunk).unwrap();
-    assert_eq!(misread.members.len(), 2);
-    let mut padded = misread.clone();
-    padded.upgrade_to_v9();
-    assert_ne!(padded.tail, misread.tail);
-
-    for old in [misread, padded] {
-        let mut neighborhood = sample();
-        neighborhood.families.insert(0, old);
-        let mut bytes = neighborhood.encode();
-        bytes[..4].copy_from_slice(&5u32.to_le_bytes());
-        let (back, report) = StoredNeighborhood::decode_with_report("Old", &bytes).unwrap();
-        assert_eq!(report.steps_applied, 1);
-        assert_eq!(back.families[&0].to_chunk(0).unwrap(), chunk);
-        let saved = back.neighborhood_iff(&SaveInputs::default()).unwrap();
-        let iff = Iff::parse(saved).unwrap();
-        assert_eq!(iff.data(iff.get(b"FAMI", 0).unwrap()), chunk);
-    }
-}
-
 /// NGBH option bytes other than 0 and 1, and family names with spaces
 /// round them, survive the store, which keeps only the options' truth and
 /// trimmed names, when the save is given what it read.

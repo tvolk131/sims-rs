@@ -15,16 +15,10 @@ const LOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("lots");
 /// refused instead of misread. `sims_vm::boot::save::Saved` writes it too.
 pub const FORMAT: u32 = 32;
 
-/// The version word of a `SNAPSHOTS` record. It was [`FORMAT`]; record
-/// format 33 has the same encoding with the made person types in the order
-/// made ([`crate::characters::MadeTypes`]), so a build that reads only
-/// [`FORMAT`] refuses it rather than saving the types back by GUID. A
-/// record of [`FORMAT`] is still read, its types by GUID.
+/// The version word of a `SNAPSHOTS` record: [`World`]'s encoding with the
+/// made person types in the order made ([`crate::characters::MadeTypes`]).
+/// Only this version is read; a record of any other version is refused.
 const RECORD_FORMAT: u32 = 33;
-
-/// The record format before [`RECORD_FORMAT`], read with its made person
-/// types by GUID.
-const FORMAT_MADE_BY_GUID: u32 = FORMAT;
 
 /// High bit set on [`RECORD_FORMAT`] inside a `SNAPSHOTS` record when a 1-byte
 /// `HOUS 0` floor rotation (`0..=3`) immediately follows the 4-byte version
@@ -169,12 +163,6 @@ fn load_with_floor_rotation(
         .split_first_chunk::<4>()
         .ok_or_else(|| Error::Snapshot(format!("{name}: shorter than its header")))?;
     let version = u32::from_le_bytes(*version);
-    let made_by_guid = version & !FLOOR_ROTATION_FLAG == FORMAT_MADE_BY_GUID;
-    let version = if made_by_guid {
-        RECORD_FORMAT | (version & FLOOR_ROTATION_FLAG)
-    } else {
-        version
-    };
     let (floor_rotation, encoded) = if version == RECORD_FORMAT {
         (None, rest)
     } else if version == (RECORD_FORMAT | FLOOR_ROTATION_FLAG) {
@@ -192,11 +180,7 @@ fn load_with_floor_rotation(
             "{name}: format {version}, expected {RECORD_FORMAT}"
         )));
     };
-    let mut world = World::decode(encoded)?;
-    if made_by_guid {
-        world.characters.made.sort_by_guid();
-    }
-    Ok(Some((world, floor_rotation)))
+    Ok(Some((World::decode(encoded)?, floor_rotation)))
 }
 
 #[cfg(test)]
@@ -204,10 +188,10 @@ mod tests {
     use super::*;
     use crate::characters::Character;
 
-    /// A snapshot keeps the made person types in the order made from
-    /// format 33 on; a format-32 snapshot reads them back by GUID.
+    /// A snapshot keeps the made person types in the order made; a record
+    /// of any other format is refused.
     #[test]
-    fn a_format_32_snapshot_reads_made_types_by_guid() {
+    fn a_snapshot_keeps_made_types_in_order_and_refuses_other_formats() {
         let path = std::env::temp_dir().join(format!(
             "sims-sim-snapshot-made-order-{}.redb",
             std::process::id()
@@ -234,10 +218,10 @@ mod tests {
         snapshots
             .save_with_floor_rotation("turned", &world, 2)
             .unwrap();
-        let mut old = FORMAT_MADE_BY_GUID.to_le_bytes().to_vec();
+        let mut old = (RECORD_FORMAT - 1).to_le_bytes().to_vec();
         old.extend(world.encode());
         snapshots.write_snapshot("old", &old).unwrap();
-        let mut old_turned = (FORMAT_MADE_BY_GUID | FLOOR_ROTATION_FLAG)
+        let mut old_turned = ((RECORD_FORMAT - 1) | FLOOR_ROTATION_FLAG)
             .to_le_bytes()
             .to_vec();
         old_turned.push(1);
@@ -254,16 +238,8 @@ mod tests {
             (keys(&turned), rotation),
             (vec![0x0005_7000, 0x0005_1000], Some(2))
         );
-        let old = snapshots.load("old").unwrap().unwrap();
-        assert_eq!(keys(&old), [0x0005_1000, 0x0005_7000]);
-        let (old, rotation) = snapshots
-            .load_with_floor_rotation("old turned")
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (keys(&old), rotation),
-            (vec![0x0005_1000, 0x0005_7000], Some(1))
-        );
+        assert!(snapshots.load("old").is_err());
+        assert!(snapshots.load_with_floor_rotation("old turned").is_err());
         drop(snapshots);
         let _ = std::fs::remove_file(&path);
     }

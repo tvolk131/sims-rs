@@ -336,7 +336,8 @@ fn saved_format_18_and_coop_protocol_12_match_their_golden_bytes() {
         drift.is_empty(),
         "the golden wire bytes moved. Find out why before re-pinning: a change to this \
          file's fixture is re-pinned as is, a change to what a type serializes needs a \
-         Saved::FORMAT or PROTOCOL_VERSION bump with a migration:\n{}",
+         Saved::FORMAT or PROTOCOL_VERSION bump (older versions are refused, not \
+         migrated):\n{}",
         drift.join("\n")
     );
 }
@@ -349,19 +350,13 @@ fn saved_and_coop_snapshot_round_trip_byte_for_byte() {
     let lot = golden_lot();
     let saved = lot.save().expect("save");
     let bytes = saved.encode();
-    let strict = Saved::decode_strict(&bytes).expect("strict decode");
-    assert_eq!(
-        sha256(&strict.encode()),
-        sha256(&bytes),
-        "strict decode re-encodes exactly"
-    );
     let checked = Saved::decode(&bytes).expect("checked decode");
     assert_eq!(
         sha256(&checked.encode()),
         sha256(&bytes),
         "checked decode re-encodes exactly"
     );
-    assert_eq!(strict.world().hash(), lot.world.hash());
+    assert_eq!(checked.world().hash(), lot.world.hash());
 
     let mut host = golden_lot();
     let session = two_player_session(Some(10), Some(20));

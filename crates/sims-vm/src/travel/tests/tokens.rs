@@ -632,7 +632,7 @@ fn a_trip_request_and_its_tail_survive_a_save_and_reload() {
     let bytes = home.save().unwrap().encode();
     let mut copy = enter();
     assert_eq!(copy.world.trip_request, None);
-    copy.restore(Saved::decode_strict(&bytes).unwrap()).unwrap();
+    copy.restore(Saved::decode(&bytes).unwrap()).unwrap();
     assert_eq!(copy.world.trip_request.as_ref(), Some(&asked));
     assert_eq!(copy.world.trip_request_tail, Some(tail));
 
@@ -649,7 +649,7 @@ fn a_trip_request_and_its_tail_survive_a_save_and_reload() {
     let record = decode_travel_envelope(snapshot.saved_lot.as_deref().unwrap()).unwrap();
     assert_eq!(record.version, TRAVEL_ENVELOPE_VERSION);
     assert_eq!(record.departure_tail, Some(leader_guid));
-    let frozen = Saved::decode_strict(&record.frozen_home_bytes).unwrap();
+    let frozen = Saved::decode(&record.frozen_home_bytes).unwrap();
     assert_eq!(
         (&frozen.trip_request, frozen.trip_request_tail),
         (&None, None)

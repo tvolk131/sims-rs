@@ -555,7 +555,6 @@ pub(super) fn reconcile_frozen_home_lot(
         0
     };
 
-    let needs_legacy_offsets = saved.needs_legacy_animator_offsets();
     let mut world = saved.world;
     // A trip that left reads the home's file back, whose clear erases the
     // registry's table (`Interpreter::clear`); one that never left goes on
@@ -636,9 +635,6 @@ pub(super) fn reconcile_frozen_home_lot(
             active_family: Some(&family_members),
             ..Interpreter::new(&program, &catalog, Stream::Global)
         };
-        if needs_legacy_offsets {
-            interpreter.backfill_legacy_animator_offsets(&mut world);
-        }
         // A member of the household who left the family on the trip
         // (routine 6), whether it came home with the trip or stayed on an
         // earlier lot, is no member the home lot makes any more: its frozen

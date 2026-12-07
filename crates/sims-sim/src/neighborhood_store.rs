@@ -22,12 +22,8 @@
 use crate::album_store::PhotoAlbumStore;
 use crate::autosave::{AutosavePolicy, AutosaveStore};
 use crate::characters::Characters;
-use crate::migration::{
-    MigratedRecord, MigrationError, MigrationReport, NEIGHBORHOOD_MIGRATIONS,
-    NeighborhoodSchemaStatus, StoreMigrationError, StoreMigrationReport,
-    decode_neighborhood_strict, decode_neighborhood_with_report,
-};
 use crate::neighborhood_save::SaveInputs;
+use crate::versioned::{decode_postcard_exact, split_versioned};
 use crate::{Error, Result, World};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
@@ -72,9 +68,9 @@ pub use record::{
     family_net_worth, lot_total_value,
 };
 pub use thumbnail::{
-    DEFAULT_LOT_THUMBNAILS_MAX_BYTES, LOT_THUMBNAIL_FORMAT, LOT_THUMBNAIL_MIN_FORMAT,
-    MAX_LOT_THUMBNAIL_DIM, MAX_LOT_THUMBNAIL_ENCODED_BYTES, MAX_LOT_THUMBNAIL_PIXELS,
-    StoredLotThumbnail, ThumbnailSurface565,
+    DEFAULT_LOT_THUMBNAILS_MAX_BYTES, LOT_THUMBNAIL_FORMAT, MAX_LOT_THUMBNAIL_DIM,
+    MAX_LOT_THUMBNAIL_ENCODED_BYTES, MAX_LOT_THUMBNAIL_PIXELS, StoredLotThumbnail,
+    ThumbnailSurface565,
 };
 use thumbnail::{decode_lot_thumbnail, encode_lot_thumbnail};
 use txn::{
@@ -160,10 +156,6 @@ const ACTIVE_KEY: &str = "active";
 /// every created, recreated, re-imported, or rolled-over neighborhood instance
 /// inside this REDB file receives a strictly unique 128-bit `instance_id`.
 const INSTANCE_SEQ_KEY: &str = "instance_seq";
-
-/// Key inside [`NEIGHBORHOOD_META`] recording the last atomically migrated
-/// neighborhood schema version (4-byte little-endian `u32`).
-const SCHEMA_VERSION_KEY: &str = "schema_version";
 
 /// A REDB-backed multi-neighborhood and multi-lot persistence store.
 #[derive(Clone)]

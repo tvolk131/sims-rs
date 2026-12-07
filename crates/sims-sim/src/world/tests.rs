@@ -56,34 +56,24 @@ fn a_world_snapshot_payload_keeps_its_pending_refreshes() {
     assert_eq!(back.hash(), world.hash());
     assert_eq!(back.encode_snapshot(), payload);
 
-    // Explicit all-zero offsets are distinguished from legacy missing offsets.
+    // Explicit all-zero offsets decode as all-zero.
     let mut zero_world = world.clone();
     zero_world.animators.get_mut(&7).unwrap().offset = [sims_core::F32::ZERO; 3];
-    let (decoded_zero, decoded_q, decoded_offs) =
-        World::decode_snapshot_parts(&zero_world.encode_snapshot()).unwrap();
-    assert_eq!(decoded_q, Some(zero_world.indicator_queues.clone()));
-    assert_eq!(decoded_offs, Some(BTreeMap::new()));
+    let decoded_zero = World::decode_snapshot(&zero_world.encode_snapshot()).unwrap();
+    assert_eq!(decoded_zero.indicator_queues, zero_world.indicator_queues);
     assert_eq!(decoded_zero.animators[&7].offset, [sims_core::F32::ZERO; 3]);
 
-    // An older build's decode reads the world and stops.
+    // The canonical decode reads the world and stops.
     let old = World::decode(&payload).unwrap();
     assert_eq!(old.indicator_queues, IndicatorQueues::default());
     assert_eq!(old.animators[&7].offset, [sims_core::F32::ZERO; 3]);
     assert_eq!(old.hash(), world.hash());
 
-    // Legacy Gen 1 payload (world only) reports both queues and offsets as None.
-    let (before_gen1, q1, o1) = World::decode_snapshot_parts(&world.encode()).unwrap();
-    assert_eq!(q1, None);
-    assert_eq!(o1, None);
-    assert_eq!(before_gen1.animators[&7].offset, [sims_core::F32::ZERO; 3]);
-
-    // Legacy Gen 2 payload (world + queues, no offsets) reports queues Some and offsets None.
-    let mut gen2 = world.encode();
-    gen2.extend_from_slice(&postcard::to_allocvec(&world.indicator_queues).unwrap());
-    let (before_gen2, q2, o2) = World::decode_snapshot_parts(&gen2).unwrap();
-    assert_eq!(q2, Some(world.indicator_queues.clone()));
-    assert_eq!(o2, None);
-    assert_eq!(before_gen2.animators[&7].offset, [sims_core::F32::ZERO; 3]);
+    // A payload missing the refreshes or the offsets is refused.
+    assert!(World::decode_snapshot(&world.encode()).is_err());
+    let mut without_offsets = world.encode();
+    without_offsets.extend_from_slice(&postcard::to_allocvec(&world.indicator_queues).unwrap());
+    assert!(World::decode_snapshot(&without_offsets).is_err());
 
     // Bytes after the animator offsets are refused.
     let mut longer = payload.clone();

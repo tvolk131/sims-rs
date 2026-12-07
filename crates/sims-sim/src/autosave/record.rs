@@ -2,19 +2,6 @@
 
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct AutosaveBodyV1 {
-    slot: SaveSlot,
-    neighborhood_id: String,
-    lot_id: u32,
-    sim_tick: u64,
-    saved_at_unix_secs: Option<u64>,
-    label: String,
-    payload_kind: SavePayloadKind,
-    payload_sha256: [u8; 32],
-    payload: Vec<u8>,
-}
-
 /// Metadata prefix of a V2 autosave record, followed immediately in the
 /// checksummed body by raw deflate (`flate2::Compression::fast()`) bytes of
 /// `payload`. Splitting the header from the compressed payload allows
@@ -114,14 +101,13 @@ fn verify_envelope<'a>(
         });
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
-    if !(AUTOSAVE_MIN_FORMAT..=AUTOSAVE_FORMAT).contains(&version) {
+    if version != AUTOSAVE_FORMAT {
         return Err(SaveError::UnsupportedVersion {
             neighborhood_id: neighborhood_id.to_owned(),
             lot_id,
             slot,
             found: version,
-            min_supported: AUTOSAVE_MIN_FORMAT,
-            max_supported: AUTOSAVE_FORMAT,
+            expected: AUTOSAVE_FORMAT,
         });
     }
     if bytes.len() < RECORD_HEADER_LEN {
@@ -260,46 +246,6 @@ where
     })
 }
 
-/// Decodes a version-1 record body and checks its payload checksum and key
-/// binding, returning the body and its payload's SHA-256.
-fn decode_v1_body(
-    neighborhood_id: &str,
-    lot_id: u32,
-    slot: SaveSlot,
-    version: u32,
-    body_bytes: &[u8],
-) -> std::result::Result<(AutosaveBodyV1, [u8; 32]), SaveError> {
-    let record_name = format!("{neighborhood_id}:lot{lot_id}:{slot}");
-    let body: AutosaveBodyV1 =
-        decode_postcard_exact(&record_name, version, body_bytes).map_err(|error| {
-            SaveError::DecodeFailed {
-                neighborhood_id: neighborhood_id.to_owned(),
-                lot_id,
-                slot,
-                detail: error.to_string(),
-            }
-        })?;
-    let actual_payload_sha = sha256_bytes(&body.payload);
-    if actual_payload_sha != body.payload_sha256 {
-        return Err(SaveError::CorruptChecksum {
-            neighborhood_id: neighborhood_id.to_owned(),
-            lot_id,
-            slot,
-            expected: body.payload_sha256,
-            actual: actual_payload_sha,
-        });
-    }
-    check_key_binding(
-        &body.neighborhood_id,
-        body.lot_id,
-        body.slot,
-        neighborhood_id,
-        lot_id,
-        slot,
-    )?;
-    Ok((body, actual_payload_sha))
-}
-
 pub(super) fn decode_record_metadata(
     neighborhood_id: &str,
     lot_id: u32,
@@ -307,79 +253,50 @@ pub(super) fn decode_record_metadata(
     bytes: &[u8],
 ) -> std::result::Result<SaveMetadata, SaveError> {
     let (version, body_bytes) = verify_envelope(neighborhood_id, lot_id, slot, bytes)?;
-    match version {
-        1 => {
-            let (body, _) = decode_v1_body(neighborhood_id, lot_id, slot, version, body_bytes)?;
-            Ok(SaveMetadata {
-                slot: body.slot,
-                neighborhood_id: body.neighborhood_id,
-                lot_id: body.lot_id,
-                sim_tick: body.sim_tick,
-                saved_at_unix_secs: body.saved_at_unix_secs,
-                label: body.label,
-                payload_kind: body.payload_kind,
-                payload_len: body.payload.len(),
-                payload_sha256: body.payload_sha256,
-                format_version: version,
-            })
-        }
-        2 | 3 => {
-            let mut de = postcard::Deserializer::from_bytes(body_bytes);
-            let header = AutosaveHeaderV2::deserialize(&mut de).map_err(|error| {
-                SaveError::DecodeFailed {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    detail: format!("failed to decode V2 save header: {error}"),
-                }
-            })?;
-            check_key_binding(
-                &header.neighborhood_id,
-                header.lot_id,
-                header.slot,
-                neighborhood_id,
-                lot_id,
-                slot,
-            )?;
-            let payload_len =
-                usize::try_from(header.payload_len).map_err(|_| SaveError::DecodeFailed {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    detail: format!("V2 payload length {} overflows usize", header.payload_len),
-                })?;
-            if payload_len > MAX_AUTOSAVE_PAYLOAD_BYTES {
-                return Err(SaveError::DecodeFailed {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    detail: format!(
-                        "declared payload length {payload_len} exceeds maximum {MAX_AUTOSAVE_PAYLOAD_BYTES}"
-                    ),
-                });
-            }
-            Ok(SaveMetadata {
-                slot: header.slot,
-                neighborhood_id: header.neighborhood_id,
-                lot_id: header.lot_id,
-                sim_tick: header.sim_tick,
-                saved_at_unix_secs: header.saved_at_unix_secs,
-                label: header.label,
-                payload_kind: header.payload_kind,
-                payload_len,
-                payload_sha256: header.payload_sha256,
-                format_version: version,
-            })
-        }
-        _ => Err(SaveError::UnsupportedVersion {
+    let mut de = postcard::Deserializer::from_bytes(body_bytes);
+    let header =
+        AutosaveHeaderV2::deserialize(&mut de).map_err(|error| SaveError::DecodeFailed {
             neighborhood_id: neighborhood_id.to_owned(),
             lot_id,
             slot,
-            found: version,
-            min_supported: AUTOSAVE_MIN_FORMAT,
-            max_supported: AUTOSAVE_FORMAT,
-        }),
+            detail: format!("failed to decode V2 save header: {error}"),
+        })?;
+    check_key_binding(
+        &header.neighborhood_id,
+        header.lot_id,
+        header.slot,
+        neighborhood_id,
+        lot_id,
+        slot,
+    )?;
+    let payload_len = usize::try_from(header.payload_len).map_err(|_| SaveError::DecodeFailed {
+        neighborhood_id: neighborhood_id.to_owned(),
+        lot_id,
+        slot,
+        detail: format!("V2 payload length {} overflows usize", header.payload_len),
+    })?;
+    if payload_len > MAX_AUTOSAVE_PAYLOAD_BYTES {
+        return Err(SaveError::DecodeFailed {
+            neighborhood_id: neighborhood_id.to_owned(),
+            lot_id,
+            slot,
+            detail: format!(
+                "declared payload length {payload_len} exceeds maximum {MAX_AUTOSAVE_PAYLOAD_BYTES}"
+            ),
+        });
     }
+    Ok(SaveMetadata {
+        slot: header.slot,
+        neighborhood_id: header.neighborhood_id,
+        lot_id: header.lot_id,
+        sim_tick: header.sim_tick,
+        saved_at_unix_secs: header.saved_at_unix_secs,
+        label: header.label,
+        payload_kind: header.payload_kind,
+        payload_len,
+        payload_sha256: header.payload_sha256,
+        format_version: version,
+    })
 }
 
 pub(super) fn decode_record_validated_with_sha256<F>(
@@ -393,111 +310,68 @@ where
     F: Fn(&SavePayloadKind, &[u8; 32], &[u8]) -> std::result::Result<(), String>,
 {
     let (version, body_bytes) = verify_envelope(neighborhood_id, lot_id, slot, bytes)?;
-    match version {
-        1 => {
-            let (body, actual_payload_sha) =
-                decode_v1_body(neighborhood_id, lot_id, slot, version, body_bytes)?;
-            validate_payload_bytes_with_sha256(
-                neighborhood_id,
-                lot_id,
-                slot,
-                &body.payload_kind,
-                &actual_payload_sha,
-                &body.payload,
-                validator,
-            )?;
-            let metadata = SaveMetadata {
-                slot: body.slot,
-                neighborhood_id: body.neighborhood_id,
-                lot_id: body.lot_id,
-                sim_tick: body.sim_tick,
-                saved_at_unix_secs: body.saved_at_unix_secs,
-                label: body.label,
-                payload_kind: body.payload_kind,
-                payload_len: body.payload.len(),
-                payload_sha256: body.payload_sha256,
-                format_version: version,
-            };
-            Ok(LoadedSave {
-                metadata,
-                payload: body.payload,
-            })
-        }
-        2 | 3 => {
-            let mut de = postcard::Deserializer::from_bytes(body_bytes);
-            let header = AutosaveHeaderV2::deserialize(&mut de).map_err(|error| {
-                SaveError::DecodeFailed {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    detail: format!("failed to decode V2 save header: {error}"),
-                }
-            })?;
-            let compressed = de.finalize().map_err(|error| SaveError::DecodeFailed {
-                neighborhood_id: neighborhood_id.to_owned(),
-                lot_id,
-                slot,
-                detail: format!("failed to read V2 compressed payload: {error}"),
-            })?;
-            check_key_binding(
-                &header.neighborhood_id,
-                header.lot_id,
-                header.slot,
-                neighborhood_id,
-                lot_id,
-                slot,
-            )?;
-            let expected_len =
-                usize::try_from(header.payload_len).map_err(|_| SaveError::DecodeFailed {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    detail: format!("V2 payload length {} overflows usize", header.payload_len),
-                })?;
-            let payload =
-                decompress_v2_payload(neighborhood_id, lot_id, slot, compressed, expected_len)?;
-            let actual_payload_sha = sha256_bytes(&payload);
-            if actual_payload_sha != header.payload_sha256 {
-                return Err(SaveError::CorruptChecksum {
-                    neighborhood_id: neighborhood_id.to_owned(),
-                    lot_id,
-                    slot,
-                    expected: header.payload_sha256,
-                    actual: actual_payload_sha,
-                });
-            }
-            validate_payload_bytes_with_sha256(
-                neighborhood_id,
-                lot_id,
-                slot,
-                &header.payload_kind,
-                &actual_payload_sha,
-                &payload,
-                validator,
-            )?;
-            let metadata = SaveMetadata {
-                slot: header.slot,
-                neighborhood_id: header.neighborhood_id,
-                lot_id: header.lot_id,
-                sim_tick: header.sim_tick,
-                saved_at_unix_secs: header.saved_at_unix_secs,
-                label: header.label,
-                payload_kind: header.payload_kind,
-                payload_len: payload.len(),
-                payload_sha256: header.payload_sha256,
-                format_version: version,
-            };
-            Ok(LoadedSave { metadata, payload })
-        }
-        _ => Err(SaveError::UnsupportedVersion {
+    let mut de = postcard::Deserializer::from_bytes(body_bytes);
+    let header =
+        AutosaveHeaderV2::deserialize(&mut de).map_err(|error| SaveError::DecodeFailed {
             neighborhood_id: neighborhood_id.to_owned(),
             lot_id,
             slot,
-            found: version,
-            min_supported: AUTOSAVE_MIN_FORMAT,
-            max_supported: AUTOSAVE_FORMAT,
-        }),
+            detail: format!("failed to decode V2 save header: {error}"),
+        })?;
+    let compressed = de.finalize().map_err(|error| SaveError::DecodeFailed {
+        neighborhood_id: neighborhood_id.to_owned(),
+        lot_id,
+        slot,
+        detail: format!("failed to read V2 compressed payload: {error}"),
+    })?;
+    check_key_binding(
+        &header.neighborhood_id,
+        header.lot_id,
+        header.slot,
+        neighborhood_id,
+        lot_id,
+        slot,
+    )?;
+    let expected_len =
+        usize::try_from(header.payload_len).map_err(|_| SaveError::DecodeFailed {
+            neighborhood_id: neighborhood_id.to_owned(),
+            lot_id,
+            slot,
+            detail: format!("V2 payload length {} overflows usize", header.payload_len),
+        })?;
+    let payload = decompress_v2_payload(neighborhood_id, lot_id, slot, compressed, expected_len)?;
+    let actual_payload_sha = sha256_bytes(&payload);
+    if actual_payload_sha != header.payload_sha256 {
+        return Err(SaveError::CorruptChecksum {
+            neighborhood_id: neighborhood_id.to_owned(),
+            lot_id,
+            slot,
+            expected: header.payload_sha256,
+            actual: actual_payload_sha,
+        });
     }
+    validate_payload_bytes_with_sha256(
+        neighborhood_id,
+        lot_id,
+        slot,
+        &header.payload_kind,
+        &actual_payload_sha,
+        &payload,
+        validator,
+    )?;
+    let metadata = SaveMetadata {
+        slot: header.slot,
+        neighborhood_id: header.neighborhood_id,
+        lot_id: header.lot_id,
+        sim_tick: header.sim_tick,
+        saved_at_unix_secs: header.saved_at_unix_secs,
+        label: header.label,
+        payload_kind: header.payload_kind,
+        payload_len: payload.len(),
+        payload_sha256: header.payload_sha256,
+        format_version: version,
+    };
+    Ok(LoadedSave { metadata, payload })
 }
 
 pub(super) fn verify_neighborhood_instance_in_txn(

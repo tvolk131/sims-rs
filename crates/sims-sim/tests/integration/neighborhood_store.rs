@@ -1,15 +1,9 @@
 //! Unit and `SIMS_INSTALL` integration tests for `NeighborhoodStore`.
 
 use crate::common::{self, TempDb, TempDir};
-use redb::ReadableDatabase;
 use sims_content::{Catalog, Install};
 use sims_formats::neighborhood::Family;
 use sims_sim::characters::Character;
-use sims_sim::migration::{
-    MigrationError, NEIGHBORHOOD_MIGRATIONS, NEIGHBORHOOD_MIN_FORMAT, NeighborhoodSchemaStatus,
-    StoreMigrationError, StoredNeighborhoodV1, StoredNeighborhoodV2, StoredNeighborhoodV3,
-    derive_legacy_instance_id,
-};
 use sims_sim::neighbors::{Inventory, Item, Neighbor, PERSON_WORDS, Row};
 use sims_sim::{
     DEFAULT_ARCH_VALUE_MULTIPLIER, FAMILY_FLAG_BIT_3, FAMILY_FLAG_HAS_CATEGORY_1,
@@ -17,7 +11,7 @@ use sims_sim::{
     NeighborhoodStore, StoredNeighborhood, TypeAttributes, World, family_net_worth,
     lot_total_value,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod formats;
