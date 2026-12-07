@@ -4,6 +4,11 @@
 # The room score adds the object's room impact (data word 7) for the room it stands in. Most
 # cases check the word; the last ones stand the table in the runner's counted room (`room =
 # true`) and check the room's impact and score, counted again after the table marks its room.
+#
+# Both entries walk next to the table first. The runner's Sim has no rig and cannot route, so
+# the entries themselves give up cleanly here; their bodies (`*_here`) run as the Sim's thread
+# with a running action's priority (0 is a cancelled action). Each lays out or clears four
+# place settings, four ticks apiece.
 
 [subject]
 antics = "../objects/open-dining-table.antics"
@@ -37,21 +42,51 @@ given = { attrs = { occupied = 1 } }
 expect = { result = false }
 
 [[test]]
-name = "setting the table raises the room impact"
+name = "Set Table gives up cleanly when no route reaches the table"
 interaction = "Set Table"
-expect = { attrs = { is_set = 1, occupied = 0 }, data = { 7 = 3 }, sounds = ["open_table_tap"] }
+expect = { attrs = { is_set = 0, occupied = 0 }, data = { 7 = 0 }, sounds = [] }
+
+[[test]]
+name = "Tidy Table gives up cleanly when no route reaches the table"
+interaction = "Tidy Table"
+given = { attrs = { is_set = 1 }, data = { 7 = 3 } }
+expect = { attrs = { is_set = 1, occupied = 0 }, data = { 7 = 3 }, sounds = [] }
+
+[[test]]
+name = "setting the table raises the room impact"
+tree = "set_table_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { sim = { priority = 50 } }
+expect = { result = true, attrs = { is_set = 1 }, data = { 7 = 3 }, sounds = ["open_table_tap"] }
 
 [[test]]
 name = "tidying the table drops it"
-interaction = "Tidy Table"
-given = { attrs = { is_set = 1 }, data = { 7 = 3 } }
-expect = { attrs = { is_set = 0, occupied = 0 }, data = { 7 = 0 }, sounds = ["open_table_tap"] }
+tree = "tidy_table_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { attrs = { is_set = 1 }, data = { 7 = 3 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { is_set = 0 }, data = { 7 = 0 }, sounds = ["open_table_tap"] }
 
 [[test]]
-name = "setting takes a tick"
-action = "Set Table"
-turns = 1
+name = "setting takes time"
+tree = "set_table_here"
+me = "sim"
+stack_obj = "object"
+turns = 8
+given = { sim = { priority = 50 } }
 expect = { result = "yield", attrs = { is_set = 0 }, data = { 7 = 0 }, sounds = ["open_table_tap"] }
+
+[[test]]
+name = "a Sim called away part-way leaves the table bare"
+tree = "set_table_here"
+me = "sim"
+stack_obj = "object"
+turns = 8
+given = { sim = { priority = 0 } }
+expect = { result = true, attrs = { is_set = 0 }, data = { 7 = 0 } }
 
 [[test]]
 name = "a set table cannot be set again"
@@ -61,20 +96,30 @@ expect = { result = "unavailable", data = { 7 = 3 }, sounds = [] }
 
 [[test]]
 name = "setting a placed table raises its room's score"
-interaction = "Set Table"
+tree = "set_table_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
 room = true
+given = { sim = { priority = 50 } }
 expect = { attrs = { is_set = 1 }, room = { impact = 3, objects = 1, score = -29.333332 } }
 
 [[test]]
 name = "tidying a placed table drops its room's score"
-interaction = "Tidy Table"
+tree = "tidy_table_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
 room = true
-given = { attrs = { is_set = 1 }, data = { 7 = 3 } }
+given = { attrs = { is_set = 1 }, data = { 7 = 3 }, sim = { priority = 50 } }
 expect = { attrs = { is_set = 0 }, room = { impact = 0, objects = 1, score = -30 } }
 
 [[test]]
 name = "a placed table counts with the objects beside it"
-interaction = "Set Table"
+tree = "set_table_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
 room = true
-given = { create = [{ object = "open-trash-can", place = [5, 4] }] }
+given = { create = [{ object = "open-trash-can", place = [5, 4] }], sim = { priority = 50 } }
 expect = { room = { impact = 2, objects = 2, score = -29.555557 } }

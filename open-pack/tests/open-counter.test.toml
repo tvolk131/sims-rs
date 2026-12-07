@@ -1,9 +1,18 @@
-# Live sims-vm unit tests for the Open Oak Counter: its `prep` functional (the fridge's cooking
-# chain runs it on the counter as the stack object) and the occupancy check.
+# Live sims-vm unit tests for the Open Oak Counter: the `prep` and `serving_surface` functionals
+# the fridge's cooking chain runs on it (the cook walks up first), its occupancy checks, and the
+# crumbs a counter gathers and loses to a wipe.
+#
+# The runner's Sim has no route anywhere, so both functionals stop at the walk: a cook who cannot
+# reach the counter preps and plates nothing (the fridge then refunds). Chopping, plating onto
+# the counter top and the floor fallback run in the sims-game integration tests, where Sims walk.
+# Wiping is the `wipe_here` body tree, run as the Sim.
 
 [subject]
 antics = "../objects/open-counter.antics"
 pack = ".."
+
+[sim]
+motives = { hunger = 0 }
 
 [[test]]
 name = "a free counter can prep"
@@ -12,21 +21,78 @@ stack_obj = "object"
 expect = { result = true }
 
 [[test]]
-name = "an occupied counter cannot"
+name = "a counter in use cannot prep"
 tree = "Can_Prep"
 stack_obj = "object"
 given = { attrs = { occupied = 1 } }
 expect = { result = false }
 
 [[test]]
-name = "prepping returns the nutrition bonus and counts the meal"
+name = "a cook who cannot reach the counter preps nothing"
 tree = "Functional_Prep"
+me = "sim"
 stack_obj = "object"
-expect = { result = true, temps = { 0 = 10 }, attrs = { meals_prepped = 1 }, sounds = ["open_counter_chop"] }
+turns = 8
+given = { sim = { priority = 50 } }
+expect = { result = false, attrs = { meals_prepped = 0, crumbs = 0 }, data = { 7 = 0 }, sounds = [] }
 
 [[test]]
-name = "prepped meals accumulate"
-tree = "Functional_Prep"
+name = "a free counter can take a plate"
+tree = "Can_Serving_surface"
 stack_obj = "object"
-given = { attrs = { meals_prepped = 7 } }
-expect = { result = true, attrs = { meals_prepped = 8 } }
+params = [0]
+expect = { result = true }
+
+[[test]]
+name = "a counter in use cannot take a plate"
+tree = "Can_Serving_surface"
+stack_obj = "object"
+params = [0]
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "a cook who cannot reach the counter plates nothing"
+tree = "Functional_Serving_surface"
+me = "sim"
+stack_obj = "object"
+params = [50]
+turns = 8
+given = { sim = { priority = 50 } }
+expect = { result = false, attrs = { meals_served = 0 }, sounds = [] }
+
+[[test]]
+name = "a crumby counter offers a wipe"
+guard = "Wipe Counter"
+given = { attrs = { crumbs = 4 } }
+expect = { result = true }
+
+[[test]]
+name = "a counter with a few crumbs does not"
+guard = "Wipe Counter"
+given = { attrs = { crumbs = 3 } }
+expect = { result = false }
+
+[[test]]
+name = "Wipe Counter gives up cleanly when no route reaches the counter"
+interaction = "Wipe Counter"
+given = { attrs = { crumbs = 5 } }
+expect = { attrs = { crumbs = 5, occupied = 0 }, sounds = [] }
+
+[[test]]
+name = "wiping clears two crumbs a stretch and makes the room neutral again"
+tree = "wipe_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { crumbs = 5 }, data = { 7 = -5 }, sim = { priority = 50 } }
+expect = { attrs = { crumbs = 0 }, data = { 7 = 0 }, sounds = ["open_counter_wipe"], turns = 13 }
+
+[[test]]
+name = "a cancelled wipe keeps the crumbs and the mess"
+tree = "wipe_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { crumbs = 5 }, sim = { priority = 0 } }
+expect = { attrs = { crumbs = 5 }, data = { 7 = -5 }, sounds = ["open_counter_wipe"] }

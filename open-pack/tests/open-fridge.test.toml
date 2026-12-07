@@ -1,11 +1,12 @@
 # Live sims-vm unit tests for the Open Frost Fridge: the stock, Hunger and funds guards, the
-# counter and stove it needs, and the refund when the cooking chain fails part way.
+# counter and stove its cooking chain needs, the refund when the chain fails part way, and the
+# pantry snack.
 #
-# Off the room, the runner makes every object off the lot's tile grid, so the stove has no tile
-# in front of it to put a plate on: its `cook` functional fails after the sizzle, and the fridge
-# refunds. The last case stands the objects in the runner's room (`room = true`), where the
-# stove puts the plate on the tile ahead of it; the skill caps and a cancelled cook are
-# `tests/integration/open_pack_behavioral.rs`'s cooking chain tests.
+# The runner's Sim has no route anywhere, so both interactions stop at the walk, and inside the
+# cooking chain the counter's `prep` stops at its own walk: the fridge then gives back the money
+# and the portion. Chopping, simmering, plating and the scorched meal run in the sims-game
+# integration tests, where Sims walk. The cooking and the snack are the `cook_meal_here` and
+# `have_snack_here` body trees, run as the Sim.
 
 [subject]
 antics = "../objects/open-fridge.antics"
@@ -20,7 +21,7 @@ motives = { hunger = 0 }
 [[test]]
 name = "a new fridge holds five meals"
 tree = "Init"
-expect = { result = true, attrs = { stock = 5, meals_cooked = 0, last_plate = 0 } }
+expect = { result = true, attrs = { stock = 5, meals_cooked = 0, last_plate = 0, snacks_eaten = 0 } }
 
 [[test]]
 name = "Cook Meal is offered with stock, appetite and money"
@@ -41,43 +42,99 @@ given = { funds = 500, attrs = { stock = 0 } }
 expect = { result = false }
 
 [[test]]
+name = "Cook Meal is not offered while a served meal waits to be eaten"
+guard = "Cook Meal"
+given = { funds = 500, create = ["open-meal-plate"] }
+expect = { result = false }
+
+[[test]]
 name = "Cook Meal is not offered to a Sim at 90 Hunger"
 guard = "Cook Meal"
 given = { funds = 500, sim = { motives = { hunger = 90 } } }
 expect = { result = false }
 
 [[test]]
-name = "without a counter nothing is spent"
+name = "Cook Meal gives up cleanly when no route reaches the fridge"
 interaction = "Cook Meal"
-given = { funds = 500, create = ["open-stove"] }
+given = { funds = 500, create = ["open-counter", "open-stove"] }
 expect = { funds = 500, attrs = { stock = 5, meals_cooked = 0 }, sounds = [] }
+
+[[test]]
+name = "without a counter nothing is spent"
+tree = "cook_meal_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { funds = 500, create = ["open-stove"], sim = { priority = 50 } }
+expect = { result = false, funds = 500, attrs = { stock = 5, meals_cooked = 0 }, sounds = [] }
 
 [[test]]
 name = "without a stove nothing is spent"
-interaction = "Cook Meal"
-given = { funds = 500, create = ["open-counter"] }
-expect = { funds = 500, attrs = { stock = 5, meals_cooked = 0 }, sounds = [] }
+tree = "cook_meal_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { funds = 500, create = ["open-counter"], sim = { priority = 50 } }
+expect = { result = false, funds = 500, attrs = { stock = 5, meals_cooked = 0 }, sounds = [] }
 
 [[test]]
-name = "a chain that fails after the prep refunds the meal and the stock"
-interaction = "Cook Meal"
-given = { funds = 500, create = ["open-counter", "open-stove"] }
-expect = { funds = 500, attrs = { stock = 5, meals_cooked = 0, last_plate = 0 }, sim = { skills = { cooking = 0 } }, sounds = ["open_fridge_door", "open_counter_chop", "open_stove_sizzle"] }
+name = "an empty fridge cooks nothing"
+tree = "cook_meal_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { funds = 500, attrs = { stock = 0 }, create = ["open-counter", "open-stove"], sim = { priority = 50 } }
+expect = { result = false, funds = 500, attrs = { stock = 0 }, sounds = [] }
 
-# The refund above is a rollback, not a chain that never charged: part way through, the meal is
-# paid for and a portion is out of the fridge.
 [[test]]
-name = "the meal is paid for and taken out while it cooks"
-interaction = "Cook Meal"
-turns = 1
-given = { funds = 500, create = ["open-counter", "open-stove"] }
-expect = { result = "yield", funds = 485, attrs = { stock = 4, meals_cooked = 0 } }
+name = "a cook who cannot reach the counter gets the money and the portion back"
+tree = "cook_meal_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { funds = 500, create = ["open-counter", "open-stove"], sim = { priority = 50 } }
+expect = { result = false, funds = 500, attrs = { stock = 5, meals_cooked = 0, last_plate = 0 }, sim = { skills = { cooking = 0 } }, objects = { open-meal-plate = 0 }, sounds = ["open_fridge_door"] }
 
-# The placed chain: the fridge, the counter and the stove stand on tiles of the room (the stove
-# at [6, 6], facing north, so the plate goes on [6, 5]). A novice's plate holds 40 nutrition.
 [[test]]
-name = "on placed objects the chain cooks a plate"
-interaction = "Cook Meal"
-room = true
-given = { funds = 500, create = ["open-counter", { object = "open-stove", place = [6, 6] }] }
-expect = { funds = 485, attrs = { stock = 4, meals_cooked = 1 }, sim = { skills = { cooking = 20 } }, objects = { open-meal-plate = { count = 1, attrs = { nutrition = 40, is_full = 1 } }, open-stove = 1 }, sounds = ["open_fridge_door", "open_counter_chop", "open_stove_sizzle"] }
+name = "Have Snack is offered below 70 Hunger"
+guard = "Have Snack"
+given = { sim = { motives = { hunger = 69 } } }
+expect = { result = true }
+
+[[test]]
+name = "Have Snack is not offered at 70 Hunger"
+guard = "Have Snack"
+given = { sim = { motives = { hunger = 70 } } }
+expect = { result = false }
+
+[[test]]
+name = "Have Snack gives up cleanly when no route reaches the fridge"
+interaction = "Have Snack"
+expect = { attrs = { snacks_eaten = 0 }, sim = { motives = { hunger = 0 } }, sounds = [] }
+
+[[test]]
+name = "a snack is four nibbles of eight Hunger"
+tree = "have_snack_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { sim = { priority = 50 } }
+expect = { attrs = { snacks_eaten = 1 }, sim = { motives = { hunger = 32 } }, sounds = ["open_fridge_door"], turns = 13 }
+
+[[test]]
+name = "a snack never fills a Sim past 70 Hunger"
+tree = "have_snack_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { sim = { priority = 50, motives = { hunger = 60 } } }
+expect = { attrs = { snacks_eaten = 1 }, sim = { motives = { hunger = 70 } } }
+
+[[test]]
+name = "a snack cancelled before the first nibble does not count"
+tree = "have_snack_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { sim = { priority = 0 } }
+expect = { attrs = { snacks_eaten = 0 }, sim = { motives = { hunger = 0 } }, sounds = ["open_fridge_door"] }

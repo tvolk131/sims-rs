@@ -1,12 +1,16 @@
-// Open Porcelain Toilet (0x7F00_0050) — Bladder relief, flush SFX, clog/unclog & cancel safety.
+// Open Porcelain Toilet (0x7F00_0050) — walk up, relieve Bladder and flush; every fifth flush
+// clogs it (Unclog), and long wear breaks it (Mechanical-scaled Repair). A clogged or broken
+// toilet drags the room down until someone deals with it.
 
-use crate::common::helpers::{record_fixture_wear, restore_motive_loop, run_timed_cycles};
+use crate::common::helpers::{approach, gain_skill, repair_by_progress, restore_motive_loop, run_timed_cycles};
 use crate::templates::plumbing::PlumbingFixture;
 
 struct OpenPorcelainToilet {
     occupied: bool,
     wear: i16,
     broken: bool,
+    clogged: bool,
+    last_repair_cycles: i16,
 }
 
 impl Default for OpenPorcelainToilet {
@@ -15,6 +19,8 @@ impl Default for OpenPorcelainToilet {
             occupied: false,
             wear: 0,
             broken: false,
+            clogged: false,
+            last_repair_cycles: 0,
         }
     }
 }
@@ -23,26 +29,49 @@ impl Object for OpenPorcelainToilet {
     const NAME: &str = "Open Porcelain Toilet";
     const GUID: u32 = 0x7F00_0050;
     const PRICE: u16 = 300;
-    const DESCRIPTION: &str = "A clean-room porcelain toilet with flush audio, clog/unclog state guards, and Mechanic-skill repair.";
+    const DESCRIPTION: &str = "A clean-room porcelain toilet that flushes after every visit, clogs now and then, and wears out until a handy Sim repairs it.";
     const SPRITE: Sprite = Sprite::procedural("toilet", #EAEEF0, #C6D4DC, #949CA4);
 }
 
 impl PlumbingFixture for OpenPorcelainToilet {
-    const BREAK_THRESHOLD: i16 = 4;
-    const MAX_USE_CYCLES: i16 = 2;
-    const MOTIVE_STEP: i16 = 55;
+    /// Flushes until the toilet wears out and needs a repair.
+    const BREAK_THRESHOLD: i16 = 12;
+    /// Every this many flushes, the toilet clogs.
+    const CLOG_INTERVAL: i16 = 5;
+    const USE_TICKS: i16 = 3;
+    const MAX_USE_CYCLES: i16 = 8;
+    const MOTIVE_STEP: i16 = 15;
     const MAX_ENTRY_MOTIVE: i16 = 92;
     const MECHANIC_XP: i16 = 12;
+    const REPAIR_TICKS: i16 = 3;
 
-    const UNCLOG_CYCLES: i16 = 3;
+    const UNCLOG_CYCLES: i16 = 4;
+    const UNCLOG_XP: i16 = 4;
+    const REPAIR_GOAL: i16 = 100;
+    const BASE_REPAIR_STEP: i16 = 20;
+    const MECHANIC_DIVISOR: i16 = 20;
+    /// The room impact (object data word 7) of a clogged or broken toilet.
+    const MESS_ROOM_IMPACT: i16 = -12;
 
     const FLUSH: Sound = Sound::preset("water_flush", "open_toilet_flush");
     const PLUNGE: Sound = Sound::preset("wrench_clank", "open_toilet_plunge");
 
     const FRONT: Slot = Slot::routing([0.0, -0.70, 0.0]).sitting();
 
-    #[interaction("Use Toilet", autonomy = 55, advertises = [bladder +95], lock = self.occupied, guard = Self::can_use_toilet)]
+    #[interaction("Use Toilet", autonomy = 55, advertises = [bladder +90 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_use_toilet)]
     fn use_toilet(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        if self.use_toilet_here(sim) {
+            play_sound(FLUSH);
+        }
+    }
+
+    /// Sits until Bladder is relieved (a cycle every three ticks, at most eight). A visit that
+    /// ran at all wears the toilet and returns `true` for the flush that ends it.
+    #[bhav(id = 4200)]
+    fn use_toilet_here(&mut self, sim: &mut Sim) -> bool {
         let cycles = restore_motive_loop(
             sim,
             Motive::Bladder,
@@ -51,24 +80,90 @@ impl PlumbingFixture for OpenPorcelainToilet {
             USE_TICKS,
         );
         if cycles > 0 {
-            play_sound(FLUSH);
-            record_fixture_wear(&mut self.wear, &mut self.broken, BREAK_THRESHOLD);
+            self.wear_from_flush();
+            return true;
         }
+        false
     }
 
     fn can_use_toilet(&self, sim: &Sim) -> bool {
-        !self.broken && sim.motive.bladder < MAX_ENTRY_MOTIVE
+        !self.broken && !self.clogged && sim.motive.bladder < MAX_ENTRY_MOTIVE
     }
 
-    #[interaction("Unclog Toilet", autonomy = 85, lock = self.occupied, guard = Self::can_unclog_toilet)]
+    /// One more flush of wear: worn out at the threshold, otherwise clogged on every fifth.
+    fn wear_from_flush(&mut self) {
+        self.wear += 1;
+        if self.wear >= BREAK_THRESHOLD {
+            self.broken = true;
+            self.update_mess();
+        } else if self.wear % CLOG_INTERVAL == 0 {
+            self.clogged = true;
+            self.update_mess();
+        }
+    }
+
+    /// A clogged or broken toilet lowers its room's score; a working one is neutral.
+    fn update_mess(&mut self) {
+        if self.clogged || self.broken {
+            self.room_impact = MESS_ROOM_IMPACT;
+        } else {
+            self.room_impact = 0;
+        }
+        self.refresh(RefreshMode::RecountRoom);
+    }
+
+    #[interaction("Unclog Toilet", autonomy = 50, advertises = [room +45 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_unclog_toilet)]
     fn unclog_toilet(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.unclog_toilet_here(sim);
+    }
+
+    /// Plunges for four cycles; a plunging that is not cancelled clears the clog with a flush.
+    #[bhav(id = 4201)]
+    fn unclog_toilet_here(&mut self, sim: &mut Sim) {
         play_sound(PLUNGE);
         if run_timed_cycles(UNCLOG_CYCLES, REPAIR_TICKS) {
-            self.complete_fixture_repair(sim, FLUSH);
+            self.clogged = false;
+            gain_skill(sim, Skill::Mechanical, UNCLOG_XP);
+            play_sound(FLUSH);
+            self.update_mess();
         }
     }
 
     fn can_unclog_toilet(&self, sim: &Sim) -> bool {
+        self.clogged && !self.broken
+    }
+
+    #[interaction("Repair Toilet", autonomy = 40, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_toilet)]
+    fn repair_toilet(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.repair_toilet_here(sim);
+    }
+
+    /// Works on the worn-out toilet, faster with Mechanical skill; a finished repair resets the
+    /// wear, clears any clog and trains Mechanical.
+    #[bhav(id = 4202)]
+    fn repair_toilet_here(&mut self, sim: &mut Sim) {
+        play_sound(PLUNGE);
+        if repair_by_progress(
+            sim,
+            REPAIR_GOAL,
+            BASE_REPAIR_STEP,
+            MECHANIC_DIVISOR,
+            &mut self.last_repair_cycles,
+            REPAIR_TICKS,
+        ) {
+            self.clogged = false;
+            self.complete_fixture_repair(sim, FLUSH);
+            self.update_mess();
+        }
+    }
+
+    fn can_repair_toilet(&self, sim: &Sim) -> bool {
         self.broken
     }
 }

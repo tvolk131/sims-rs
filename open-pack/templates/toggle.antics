@@ -1,6 +1,6 @@
 // Shared toggleable appliance/lighting traits with occupancy lock, power state, and hookable toggle helpers.
 
-use crate::common::helpers::set_toggle_state;
+use crate::common::helpers::{approach, set_toggle_state};
 
 /// Power-state trait with an overridable `on_power_changed` hook for objects with custom pie-menu labels.
 pub trait ToggleablePower: Object {
@@ -16,7 +16,9 @@ pub trait ToggleablePower: Object {
     }
 }
 
-/// Toggleable device trait adding reusable `"Turn On"` / `"Turn Off"` pie-menu interactions.
+/// Toggleable device trait adding reusable `"Turn On"` / `"Turn Off"` pie-menu interactions. The
+/// Sim walks to the device first and gives up when no route reaches it; a broken device does not
+/// turn on.
 pub trait ToggleableDevice: Object {
     const INITIAL_POWER: bool = false;
 
@@ -29,17 +31,35 @@ pub trait ToggleableDevice: Object {
         self.on_power_changed(sim, on);
     }
 
-    #[interaction("Turn On", autonomy = 30, guard = Self::can_turn_on)]
+    #[interaction("Turn On", autonomy = 0, guard = Self::can_turn_on)]
     fn turn_on(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.turn_on_here(sim);
+    }
+
+    /// Flips the switch on, once the Sim stands at the device.
+    #[bhav(id = 4200)]
+    fn turn_on_here(&mut self, sim: &mut Sim) {
         self.apply_power(sim, true);
     }
 
     fn can_turn_on(&self, sim: &Sim) -> bool {
-        !self.power
+        !self.power && !self.broken
     }
 
-    #[interaction("Turn Off", autonomy = 20, guard = Self::can_turn_off)]
+    #[interaction("Turn Off", autonomy = 0, guard = Self::can_turn_off)]
     fn turn_off(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.turn_off_here(sim);
+    }
+
+    /// Flips the switch off, once the Sim stands at the device.
+    #[bhav(id = 4201)]
+    fn turn_off_here(&mut self, sim: &mut Sim) {
         self.apply_power(sim, false);
     }
 

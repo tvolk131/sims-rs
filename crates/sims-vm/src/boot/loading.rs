@@ -362,8 +362,9 @@ impl Lot {
     /// with zero commercial EA/Maxis assets (no commercial `.skn`/`.cmx` avatar
     /// catalogs or `GameData/UIText.iff` required).
     ///
-    /// Synthesizes minimal single-bone clean-room skeletons for any `kind == 2`
-    /// clean-room character definitions in the staged catalog and delegates to
+    /// Resolves the staged person types' skeletons as a full boot does,
+    /// synthesizing a minimal bone-less clean-room skeleton for any `kind == 2`
+    /// definition left without one, and delegates to
     /// `Lot::boot_preloaded`, leaving all Complete Collection boot paths
     /// untouched.
     pub fn load_open_pack(
@@ -395,8 +396,23 @@ impl Lot {
         let animations_res = Animations::load_with_pool(&install, &index, &pool);
         let surfaces_res = Surfaces::build_with_pool(&install, &pool);
 
-        // Synthesize minimal clean-room skeletons for open-pack Sims.
-        let mut people = People::default();
+        // The pack's own person types, resolved as a full boot resolves
+        // them: a pack that stages a clean-room skeleton (and names it in
+        // its characters' body strings) gets it, so its people can walk.
+        // Any type still without a skeleton gets a minimal bone-less one.
+        let person_types = catalog
+            .objects
+            .iter()
+            .filter(|o| o.kind == 2)
+            .map(|o| o.guid);
+        let mut people = People::load_each_with_registry_result(
+            &index,
+            &catalog,
+            person_types,
+            sims_content::AvatarRegistry::load_with_pool(&install, &pool),
+            &pool,
+        )
+        .map_or_else(|_| People::default(), |(people, _)| people);
         let clean_skeleton = sims_content::Skeleton {
             name: "open_sim".to_owned(),
             file: "open-pack/open_sim.skel".to_owned(),
@@ -406,12 +422,17 @@ impl Lot {
         };
         people
             .skeletons_by_name
-            .insert("open_sim".to_owned(), clean_skeleton.clone());
+            .entry("open_sim".to_owned())
+            .or_insert_with(|| clean_skeleton.clone());
         for obj in catalog.objects.iter().filter(|o| o.kind == 2) {
-            people.skeletons.insert(obj.guid, clean_skeleton.clone());
-            people
-                .skeleton_names
-                .insert(obj.guid, "open_sim".to_owned());
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                people.skeletons.entry(obj.guid)
+            {
+                slot.insert(clean_skeleton.clone());
+                people
+                    .skeleton_names
+                    .insert(obj.guid, "open_sim".to_owned());
+            }
             people.profiles.entry(obj.guid).or_default();
         }
 

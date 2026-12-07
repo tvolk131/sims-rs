@@ -1,5 +1,6 @@
-# Live sims-vm unit tests for the Open Camp Cot: the Energy guard, the occupancy lock, and the
-# nap loop (three cycles of 20 Energy and 5 Comfort).
+# Live sims-vm unit tests for the Open Camp Cot: the Energy guard, the occupancy lock, the nap
+# loop (3 Energy and 1 Comfort a cycle until 90 Energy) that leaves the blanket heaped, and
+# Fold Blanket, which tidies it (room impact, data word 7).
 
 [subject]
 antics = "../objects/open-cot.antics"
@@ -27,12 +28,77 @@ given = { attrs = { occupied = 1 } }
 expect = { result = false }
 
 [[test]]
-name = "a nap restores Energy and some Comfort"
+name = "a nap gives up cleanly when no route reaches the cot"
 interaction = "Take a Nap"
-expect = { attrs = { occupied = 0 }, sim = { motives = { energy = 60, comfort = 15 } }, sounds = ["open_cot_settle"] }
+expect = { attrs = { occupied = 0, rumpled = 0, naps = 0 }, sim = { motives = { energy = 0, comfort = 0 } }, sounds = [] }
 
 [[test]]
-name = "a nap runs all three cycles even as Energy fills"
-interaction = "Take a Nap"
-given = { sim = { motives = { energy = 70 } } }
-expect = { sim = { motives = { energy = 100, comfort = 15 } } }
+name = "a nap runs until 90 Energy and heaps the blanket"
+tree = "nap_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = 60 } } }
+expect = { result = true, attrs = { rumpled = 1, naps = 1 }, data = { 7 = -2 }, sim = { motives = { energy = 90, comfort = 10 } }, sounds = ["open_cot_settle"] }
+
+[[test]]
+name = "a long nap is still running after eleven cycles"
+tree = "nap_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50 } }
+expect = { result = "yield", attrs = { rumpled = 0, naps = 0 }, sim = { motives = { energy = 33, comfort = 11 } } }
+
+[[test]]
+name = "a nap from 70 Energy wakes after seven cycles"
+tree = "nap_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = 70 } } }
+expect = { result = true, sim = { motives = { energy = 91, comfort = 7 } } }
+
+[[test]]
+name = "a nap the Sim is called away from still heaps the blanket"
+tree = "nap_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 0 } }
+expect = { attrs = { rumpled = 1 }, data = { 7 = -2 }, sim = { motives = { energy = 0 } } }
+
+[[test]]
+name = "Fold Blanket is offered for a heaped blanket"
+guard = "Fold Blanket"
+given = { attrs = { rumpled = 1 } }
+expect = { result = true }
+
+[[test]]
+name = "Fold Blanket is not offered for a folded blanket"
+guard = "Fold Blanket"
+expect = { result = false }
+
+[[test]]
+name = "Fold Blanket is not offered while someone naps"
+guard = "Fold Blanket"
+given = { attrs = { rumpled = 1, occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "folding the blanket tidies the cot"
+tree = "fold_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { rumpled = 1 }, data = { 7 = -2 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { rumpled = 0 }, data = { 7 = 0 }, sounds = ["open_cot_fold"] }
+
+[[test]]
+name = "a Sim called away from folding leaves the blanket heaped"
+tree = "fold_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { rumpled = 1 }, data = { 7 = -2 }, sim = { priority = 0 } }
+expect = { attrs = { rumpled = 1 }, data = { 7 = -2 } }

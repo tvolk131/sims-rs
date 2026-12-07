@@ -11,6 +11,9 @@
 # (`self.light`, data word 51) to the room's lamp light. The last cases stand the lamp in the
 # runner's counted room (`room = true`) and check the room itself: its light sources, lamp light,
 # impact, light and score, counted again after the switch marks the room.
+#
+# The runner's Sim has no route, so each switch entry's walk fails and the entry gives up; the
+# switch bodies the entries run once the Sim has arrived are tested as trees, as the Sim.
 
 [subject]
 antics = "../objects/open-floor-lamp.antics"
@@ -41,13 +44,17 @@ expect = { result = true }
 
 [[test]]
 name = "turning the light off shows the dark lamp and drops the room impact and the light"
-interaction = "Turn Off Light"
+tree = "turn_off_light_here"
+me = "sim"
+stack_obj = "object"
 given = { data = { 0 = 0, 7 = 5, 51 = 50 } }
 expect = { attrs = { power = 0 }, data = { 0 = 1, 7 = 0, 16 = 1, 40 = 1024, 51 = 0 }, sounds = ["open_lamp_switch"] }
 
 [[test]]
 name = "turning the light on shows the lit lamp and raises the room impact and the light"
-interaction = "Turn On Light"
+tree = "turn_on_light_here"
+me = "sim"
+stack_obj = "object"
 given = { attrs = { power = 0 }, data = { 0 = 1, 7 = 0, 51 = 0 } }
 expect = { attrs = { power = 1 }, data = { 0 = 0, 7 = 5, 16 = 1, 40 = 1024, 51 = 50 }, sounds = ["open_lamp_switch"] }
 
@@ -65,12 +72,21 @@ expect = { result = true, room = { light_sources = 1, lamp_light = 50, impact = 
 [[test]]
 name = "turning the light off darkens the room"
 room = true
-interaction = "Turn Off Light"
+tree = "turn_off_light_here"
+me = "sim"
+stack_obj = "object"
 expect = { room = { light_sources = 1, lamp_light = 0, impact = 0, objects = 1, light = 0, score = -30 } }
 
 [[test]]
 name = "turning the light on lights the room again"
 room = true
-interaction = "Turn On Light"
+tree = "turn_on_light_here"
+me = "sim"
+stack_obj = "object"
 given = { attrs = { power = 0 }, data = { 0 = 1, 7 = 0, 51 = 0 } }
 expect = { attrs = { power = 1 }, room = { light_sources = 1, lamp_light = 50, impact = 5, light = 0.234375, score = -19.51389 } }
+
+[[test]]
+name = "Turn Off Light gives up cleanly when no route reaches the lamp"
+interaction = "Turn Off Light"
+expect = { attrs = { power = 1 }, data = { 0 = 0, 7 = 5, 51 = 50 }, sounds = [] }

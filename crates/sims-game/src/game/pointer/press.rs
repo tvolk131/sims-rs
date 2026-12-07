@@ -414,6 +414,9 @@ impl Game {
             return Outcome::redraw();
         }
         let Some(target) = self.under(point) else {
+            if self.press_floor(point) {
+                return Outcome::redraw();
+            }
             return Outcome {
                 redraw: cleared || dismissed,
                 ..Outcome::default()

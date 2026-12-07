@@ -1,6 +1,8 @@
 // Open Double Bed (master 0x7F00_0012, lead 0x7F00_0010, slave 0x7F00_0011)
-// Multi-tile double bed with left/right entry slots, synced tile occupancy, and cancel cleanup.
+// Multi-tile double bed: a full night's sleep on either side (synced tile occupancy, cancel
+// cleanup), rumpled covers afterwards, and Make Bed to tidy them.
 
+use crate::common::helpers::approach_near;
 use crate::templates::bed::BedBase;
 
 #[bitflags]
@@ -13,6 +15,7 @@ struct OpenDoubleBed {
     occupancy: BedSide,
     reserved: i16, // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
     completed_cycles: i16,
+    unmade: bool,
 }
 
 impl Default for OpenDoubleBed {
@@ -21,6 +24,7 @@ impl Default for OpenDoubleBed {
             occupancy: BedSide::None,
             reserved: 0,
             completed_cycles: 0,
+            unmade: false,
         }
     }
 }
@@ -29,7 +33,7 @@ impl Object for OpenDoubleBed {
     const NAME: &str = "Open Double Bed";
     const GUID: u32 = 0x7F00_0012;
     const PRICE: u16 = 680;
-    const DESCRIPTION: &str = "A clean-room two-tile double bed with left/right entry slots, shared occupancy tracking, and player cancel cleanup.";
+    const DESCRIPTION: &str = "A clean-room two-tile double bed for a full night's sleep on either side; make it in the morning to keep the room tidy.";
     const SPRITE: Sprite = Sprite::procedural("double_bed", #4C6C92, #ECE8DC, #5E3E2A);
     const MASTER_ID: u16 = 1;
     const TILES: &[Tile] = &[
@@ -57,38 +61,61 @@ impl Object for OpenDoubleBed {
 }
 
 impl BedBase for OpenDoubleBed {
-    const SLEEP_CYCLES: i16 = 5;
-    const ENERGY_STEP: i16 = 24;
-    const COMFORT_STEP: i16 = 10;
+    // A proper bed: a full night's sleep, a little faster and comfier than the cot.
+    const ENERGY_STEP: i16 = 4;
+    const COMFORT_STEP: i16 = 2;
+    const SLEEP_CYCLES: i16 = 60;
     const MAX_ENTRY_ENERGY: i16 = 85;
-    const WAKE_ENERGY: i16 = 95;
 
     const SETTLE: Sound = Sound::preset("soft_thud", "open_double_bed_settle");
     const WAKE: Sound = Sound::preset("wood_creak", "open_double_bed_wake");
+    const TIDY: Sound = Sound::preset("soft_thud", "open_double_bed_tidy");
 
     const LEFT_ENTRY: Slot = Slot::routing([-0.85, 0.0, 0.0]).facing(west);
     const RIGHT_ENTRY: Slot = Slot::routing([1.85, 0.0, 0.0]).facing(east);
 
-    fn sync_occupancy(&mut self) {
+    /// Copies the side flags to every tile, and keeps the covers' state and the room impact on
+    /// this (the lead) tile alone, so the room counts rumpled covers once and Make Bed is offered
+    /// from the lead tile.
+    fn sync_parts(&mut self) {
         for part in self.parts() {
             part.occupancy = self.occupancy;
+            part.room_impact = 0;
         }
+        self.room_impact = self.covers_room_impact(self.unmade);
+        self.refresh(RefreshMode::RecountRoom);
     }
 
+    /// Sleeps on `side` until rested or woken. Waking, by either path, frees the side and leaves
+    /// the covers rumpled. The side is checked and claimed together once the Sim is there: one
+    /// who finds it taken (another Sim lay down while this one walked over) gives up, and only
+    /// the Sim that claimed a side frees it.
     fn sleep_side(&mut self, sim: &mut Sim, side: BedSide) {
+        if self.occupancy.contains(side) {
+            return;
+        }
         self.occupancy.set(side);
-        self.sync_occupancy();
+        self.sync_parts();
         defer {
             self.occupancy.clear(side);
-            self.sync_occupancy();
+            self.unmade = true;
+            self.sync_parts();
             play_sound(WAKE);
         }
         play_sound(SETTLE);
         self.run_sleep_loop_tracked(sim, &mut self.completed_cycles);
     }
 
-    #[interaction("Sleep (Left Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90, comfort +40], guard = Self::can_sleep_left_side)]
+    #[interaction("Sleep (Left Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +80 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], guard = Self::can_sleep_left_side)]
     fn sleep_left_side(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        self.sleep_left_here(sim);
+    }
+
+    #[bhav(id = 4200)]
+    fn sleep_left_here(&mut self, sim: &mut Sim) {
         self.sleep_side(sim, BedSide::Left);
     }
 
@@ -96,12 +123,42 @@ impl BedBase for OpenDoubleBed {
         !self.occupancy.contains(BedSide::Left) && sim.motive.energy < MAX_ENTRY_ENERGY
     }
 
-    #[interaction("Sleep (Right Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +90, comfort +40], guard = Self::can_sleep_right_side)]
+    #[interaction("Sleep (Right Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +80 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], guard = Self::can_sleep_right_side)]
     fn sleep_right_side(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        self.sleep_right_here(sim);
+    }
+
+    #[bhav(id = 4201)]
+    fn sleep_right_here(&mut self, sim: &mut Sim) {
         self.sleep_side(sim, BedSide::Right);
     }
 
     fn can_sleep_right_side(&self, sim: &Sim) -> bool {
         !self.occupancy.contains(BedSide::Right) && sim.motive.energy < MAX_ENTRY_ENERGY
+    }
+
+    #[interaction("Make Bed", autonomy = 40, attenuation = 0.02, advertises = [room +45 (min: 0), fun +0 (min: 0)], guard = Self::can_make_bed)]
+    fn make_bed(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        self.make_bed_here(sim);
+    }
+
+    /// Straightens the covers; a Sim called away part way leaves them rumpled.
+    #[bhav(id = 4202)]
+    fn make_bed_here(&mut self, _sim: &mut Sim) {
+        if self.tidy_covers() {
+            self.unmade = false;
+            self.sync_parts();
+        }
+    }
+
+    /// Offered on rumpled covers that nobody is lying in.
+    fn can_make_bed(&self, sim: &Sim) -> bool {
+        self.unmade && self.occupancy == BedSide::None
     }
 }

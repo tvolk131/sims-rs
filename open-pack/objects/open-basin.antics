@@ -1,4 +1,8 @@
-// Open Ceramic Basin (0x7F00_0003) — clean-room porcelain fixture.
+// Open Ceramic Basin (0x7F00_0003) — walk up and wash hands (Hygiene); each wash splashes the
+// basin a little, and once it looks messy a Sim washes the dishes stacked in it, which tidies
+// the room.
+
+use crate::common::helpers::{approach, restore_motive_loop, run_timed_cycles};
 
 struct OpenCeramicBasin {
     uses: i16,
@@ -18,31 +22,78 @@ impl Object for OpenCeramicBasin {
     const PRICE: u16 = 280;
     const CATEGORY: Category = Category::Plumbing;
     const ATTRIBUTES: u16 = 1;
-    const DESCRIPTION: &str = "A clean-room porcelain fixture that restores Bladder and Hygiene.";
+    const DESCRIPTION: &str = "A clean-room porcelain basin for washing hands and doing the dishes.";
     const SPRITE: Sprite = Sprite::procedural("basin", #E8ECF0, #D0E0EE, #949EA8);
 }
 
 impl OpenCeramicBasin {
-    const MAX_BLADDER: i16 = 90;
-    const HYGIENE_GAIN: i16 = 25;
+    const MAX_ENTRY_HYGIENE: i16 = 90;
+    const WASH_CYCLES: i16 = 3;
+    const WASH_STEP: i16 = 8;
+    const WASH_TICKS: i16 = 3;
+    const DISH_CYCLES: i16 = 5;
+    const DISH_TICKS: i16 = 4;
+
+    /// How much each hand wash lowers the basin's room impact (object data word 7).
+    const SPLASH_STEP: i16 = 2;
+    /// The lowest room impact splashes take the basin to.
+    const MESSIEST_ROOM_IMPACT: i16 = -8;
+    /// At or below this room impact the basin looks messy and the dishes get washed.
+    const MESSY_ROOM_IMPACT: i16 = -4;
+    /// The room impact of a basin with the dishes just done.
+    const TIDY_ROOM_IMPACT: i16 = 3;
 
     const FLUSH: Sound = Sound::preset("water_flush", "open_basin_flush");
 
     const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
-    fn wash_hands(&self, sim: &mut Sim) {
-        sim.motive.hygiene += HYGIENE_GAIN;
+    #[interaction("Wash Hands", autonomy = 45, attenuation = 0.025, advertises = [hygiene +30 (min: 0), fun +0 (min: 0)], guard = Self::can_wash_hands)]
+    fn wash_hands(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.wash_hands_here(sim);
+    }
+
+    /// Runs the tap and scrubs for up to three cycles (8 Hygiene every three ticks); a wash that
+    /// ran at all counts as a use and splashes the basin.
+    #[bhav(id = 4200)]
+    fn wash_hands_here(&mut self, sim: &mut Sim) {
         play_sound(FLUSH);
+        let cycles = restore_motive_loop(sim, Motive::Hygiene, WASH_CYCLES, WASH_STEP, WASH_TICKS);
+        if cycles > 0 {
+            self.uses += 1;
+            if self.room_impact > MESSIEST_ROOM_IMPACT {
+                self.room_impact -= SPLASH_STEP;
+                self.refresh(RefreshMode::RecountRoom);
+            }
+        }
     }
 
-    #[interaction("Use Basin", autonomy = 70, attenuation = 0.025, advertises = [bladder +80, hygiene +25], guard = Self::can_use_basin)]
-    fn use_basin(&mut self, sim: &mut Sim) {
-        self.uses += 1;
-        sim.motive.bladder = 100;
-        self.wash_hands(sim);
+    fn can_wash_hands(&self, sim: &Sim) -> bool {
+        sim.motive.hygiene < MAX_ENTRY_HYGIENE
     }
 
-    fn can_use_basin(&self, sim: &Sim) -> bool {
-        sim.motive.bladder < MAX_BLADDER
+    #[interaction("Wash Dishes", autonomy = 30, attenuation = 0.025, advertises = [room +25 (min: 0), fun +0 (min: 0)], guard = Self::can_wash_dishes)]
+    fn wash_dishes(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.wash_dishes_here(sim);
+    }
+
+    /// Scrubs the dishes for five cycles of four ticks; finishing leaves the basin tidy, which
+    /// the room score counts.
+    #[bhav(id = 4201)]
+    fn wash_dishes_here(&mut self, sim: &mut Sim) {
+        play_sound(FLUSH);
+        if run_timed_cycles(DISH_CYCLES, DISH_TICKS) {
+            self.room_impact = TIDY_ROOM_IMPACT;
+            self.refresh(RefreshMode::RecountRoom);
+        }
+    }
+
+    fn can_wash_dishes(&self, sim: &Sim) -> bool {
+        self.room_impact <= MESSY_ROOM_IMPACT
     }
 }

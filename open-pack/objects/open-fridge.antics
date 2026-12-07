@@ -1,13 +1,20 @@
-// Open Frost Fridge (0x7F00_0020) — initiates the multi-object cooking chain with defer rollback.
+// Open Frost Fridge (0x7F00_0020) — the kitchen's food. A hungry Sim either grabs a quick snack
+// from the pantry shelf (free, filling only so far) or cooks a real meal from the fridge's stock:
+// fetch the ingredients, chop at the counter, simmer at the stove, plate it on the counter. The
+// whole chain is rolled back (money and stock) if any step fails. The phone's grocery order
+// raises the stock.
 
-use crate::common::helpers::gain_skill;
+use crate::common::helpers::{approach, gain_skill};
 use crate::objects::open_counter::OpenOakCounter;
+use crate::objects::open_meal_plate::OpenMealPlate;
 use crate::objects::open_stove::OpenHearthStove;
+use std::math::min;
 
 struct OpenFrostFridge {
     stock: i16,
     meals_cooked: i16,
     last_plate: ObjectId,
+    snacks_eaten: i16,
 }
 
 impl Default for OpenFrostFridge {
@@ -16,6 +23,7 @@ impl Default for OpenFrostFridge {
             stock: Self::INITIAL_STOCK,
             meals_cooked: 0,
             last_plate: 0,
+            snacks_eaten: 0,
         }
     }
 }
@@ -25,22 +33,57 @@ impl Object for OpenFrostFridge {
     const GUID: u32 = 0x7F00_0020;
     const PRICE: u16 = 550;
     const CATEGORY: Category = Category::Appliances;
-    const DESCRIPTION: &str = "A clean-room kitchen refrigerator that checks funds and stock, then coordinates Counter prep and Stove cooking.";
+    const DESCRIPTION: &str = "A clean-room kitchen refrigerator stocked with meal portions, plus a pantry shelf of snacks for a quick bite.";
     const SPRITE: Sprite = Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
 }
 
 impl OpenFrostFridge {
+    /// Meal portions a new fridge holds (the phone's grocery order adds more).
     const INITIAL_STOCK: i16 = 5;
+    /// Spices and gas for one cooked meal.
     const MEAL_COST: i16 = 15;
     const MAX_ENTRY_HUNGER: i16 = 90;
     const COOKING_XP: i16 = 20;
+
+    /// A snack: up to four nibbles of three ticks, eight Hunger each, but a snack never fills a
+    /// Sim past 70 Hunger.
+    const SNACK_CYCLES: i16 = 4;
+    const SNACK_TICKS: i16 = 3;
+    const SNACK_STEP: i16 = 8;
+    const SNACK_CAP: i16 = 70;
 
     const DOOR: Sound = Sound::preset("soft_thud", "open_fridge_door");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Cook Meal", autonomy = 55, advertises = [hunger +75], guard = Self::can_cook_meal)]
+    #[interaction("Cook Meal", autonomy = 55, advertises = [hunger +75 (min: 0), fun +0 (min: 0)], guard = Self::can_cook_meal)]
     fn cook_meal(&mut self, sim: &mut Sim, lot: &Lot) {
+        if !approach(sim) || !self.cook_meal_here(sim, lot) {
+            return false;
+        }
+    }
+
+    fn can_cook_meal(&self, sim: &mut Sim, lot: &Lot) -> bool {
+        self.stock > 0 && sim.motive.hunger < MAX_ENTRY_HUNGER && can_afford(MEAL_COST) && !self.meal_waiting()
+    }
+
+    /// Whether a served meal still sits uneaten somewhere on the lot: nobody cooks another
+    /// while one is waiting to be eaten, so plates do not pile up.
+    fn meal_waiting(&self) -> bool {
+        for plate in objects_of::<OpenMealPlate>() {
+            if plate.is_full {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Takes a portion out and pays for the meal, then runs the chain: chop at the counter,
+    /// simmer at the stove, plate the meal back at the counter. A step that fails (nothing to
+    /// reach, a stove in use, a cancel) gives back the money and the portion. Returns whether a
+    /// plate was served.
+    #[bhav(id = 4200)]
+    fn cook_meal_here(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         if self.stock <= 0 {
             return false;
         }
@@ -67,7 +110,10 @@ impl OpenFrostFridge {
         let Some(prep_bonus) = counter.run_functional(prep) else {
             return false;
         };
-        let Some(plate) = stove.run_functional(cook, sim.skill.cooking, sim.id, 0, prep_bonus) else {
+        let Some(nutrition) = stove.run_functional(cook, sim.skill.cooking, prep_bonus) else {
+            return false;
+        };
+        let Some(plate) = counter.run_functional(serving_surface, nutrition) else {
             return false;
         };
 
@@ -75,9 +121,37 @@ impl OpenFrostFridge {
         self.meals_cooked += 1;
         gain_skill(sim, Skill::Cooking, COOKING_XP);
         committed = true;
+        true
     }
 
-    fn can_cook_meal(&self, sim: &mut Sim) -> bool {
-        self.stock > 0 && sim.motive.hunger < MAX_ENTRY_HUNGER && can_afford(MEAL_COST)
+    #[interaction("Have Snack", autonomy = 50, advertises = [hunger +35 (min: 0), fun +5 (min: 0)], guard = Self::can_have_snack)]
+    fn have_snack(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.have_snack_here(sim);
+    }
+
+    fn can_have_snack(&self, sim: &Sim) -> bool {
+        sim.motive.hunger < SNACK_CAP
+    }
+
+    /// Grabs something from the pantry shelf and nibbles until Hunger reaches 70 (at most four
+    /// nibbles; the last one only tops it up to 70). A snack eaten at all counts.
+    #[bhav(id = 4201)]
+    fn have_snack_here(&mut self, sim: &mut Sim) {
+        play_sound(DOOR);
+        let mut nibbles: i16 = 0;
+        for _ in 0..SNACK_CYCLES cancel_on_abort {
+            if sim.motive.hunger >= SNACK_CAP {
+                break;
+            }
+            sleep(SNACK_TICKS);
+            sim.motive.hunger = min(sim.motive.hunger + SNACK_STEP, SNACK_CAP);
+            nibbles += 1;
+        }
+        if nibbles > 0 {
+            self.snacks_eaten += 1;
+        }
     }
 }

@@ -625,7 +625,7 @@ impl NestedLockLoop {
         );
     }
 
-    // P1-1: Verify `open-floor-lamp` preserves Turn On Light (autonomy 40, room +40) and Turn Off Light (autonomy 15, available even while occupied).
+    // P1-1: Verify `open-floor-lamp` preserves Turn On Light (autonomy 40, room +40) and Turn Off Light (the player's call, autonomy 0, available even while occupied).
     let lamp = &pack
         .objects
         .iter()
@@ -641,7 +641,7 @@ impl NestedLockLoop {
         ttab.interactions[0].motives[13].delta, 40,
         "Turn On Light advertises room +40"
     );
-    assert_eq!(ttab.interactions[1].autonomy, 15, "Turn Off Light autonomy");
+    assert_eq!(ttab.interactions[1].autonomy, 0, "Turn Off Light autonomy");
     let mut vm_lamp = V2VmFixture::from_objects(&[lamp], 100);
     let lamp_id = vm_lamp.spawn(0x7F00_0070, 4, 4);
     vm_lamp.world.objects.get_mut(&lamp_id).unwrap().attributes[0] = 1; // occupied = true
@@ -663,17 +663,20 @@ impl NestedLockLoop {
     let tv_id = vm_tv.spawn(0x7F00_0052, 4, 4);
     let sim_id = vm_tv.sim_id;
     let interp = Interpreter::new(&vm_tv.program, &vm_tv.catalog, Stream::Lot);
-    let watch_entry = interp
+    let mut watch_entry = interp
         .pie_menu(&mut vm_tv.world, sim_id, tv_id)
         .unwrap()
         .into_iter()
         .find(|e| e.action.table_index == 2)
         .expect("Watch TV offered");
+    // The fixture's lot has no routes: the Sim is taken to be at the set, running the
+    // entry's routed body (tree 4210) as the picked interaction.
+    watch_entry.action.action = 4210;
     let _ = interp
         .pick(&mut vm_tv.world, sim_id, watch_entry.action)
         .unwrap();
-    // Each cycle sleeps 2 ticks; step 3 yields -> cycle 1 finished, cycle 2 mid-sleep!
-    for _ in 0..3 {
+    // Each cycle sleeps 4 ticks; step 5 yields -> cycle 1 finished, cycle 2 mid-sleep!
+    for _ in 0..5 {
         vm_tv.world.objects.get_mut(&sim_id).unwrap().data[25] = 1;
         let st = interp.turn(&mut vm_tv.world, sim_id, 4_000).unwrap();
         assert!(matches!(st, Status::Yielded));

@@ -1,11 +1,17 @@
-// Open Hearth Stove (0x7F00_0022) — cooking range (OBJf functional cook) spawning Open Meal Plate.
+// Open Hearth Stove (0x7F00_0022) — the range in the fridge's cooking chain (OBJf functional
+// cook): the cook walks up and simmers the meal, faster with Cooking skill. A novice scorches
+// every fourth meal (half the nutrition, a puff of smoke, extra grime). Each meal leaves grime,
+// and a grimy stove drags its room down until someone scrubs it.
 
-use crate::objects::open_meal_plate::OpenMealPlate;
-use std::math::min;
+use crate::common::helpers::{approach, gain_skill};
+use std::engine::RefreshMode;
+use std::math::{max, min};
 
 struct OpenHearthStove {
     meals_cooked: i16,
     occupied: bool,
+    grime: i16,
+    scorched_meals: i16,
 }
 
 impl Default for OpenHearthStove {
@@ -13,6 +19,8 @@ impl Default for OpenHearthStove {
         Self {
             meals_cooked: 0,
             occupied: false,
+            grime: 0,
+            scorched_meals: 0,
         }
     }
 }
@@ -22,46 +30,127 @@ impl Object for OpenHearthStove {
     const GUID: u32 = 0x7F00_0022;
     const PRICE: u16 = 490;
     const CATEGORY: Category = Category::Appliances;
-    const DESCRIPTION: &str = "A clean-room kitchen range that scales meal nutrition with Cooking skill and spawns an Open Meal Plate.";
+    const DESCRIPTION: &str = "A clean-room kitchen range that simmers meals faster and better with Cooking skill, and needs a scrub once it gets greasy.";
     const SPRITE: Sprite = Sprite::procedural("stove", #DADEE4, #949CA6, #2E343C);
 }
 
 impl OpenHearthStove {
     const COOK_SCORE: i16 = 60;
-    const COOK_TICKS: i16 = 2;
+    /// Simmering: a novice stirs for six stretches of four ticks; each 250 Cooking skill saves
+    /// one stretch, down to three.
+    const COOK_TICKS: i16 = 4;
+    const NOVICE_COOK_CYCLES: i16 = 6;
+    const QUICKEST_COOK_CYCLES: i16 = 3;
+    const SKILL_PER_SAVED_CYCLE: i16 = 250;
     const BASE_HUNGER_VALUE: i16 = 30;
     const SKILL_DIVISOR: i16 = 20;
     const MAX_NUTRITION: i16 = 95;
+    /// Below this Cooking skill every fourth meal on the stove is scorched.
+    const SCORCH_SKILL: i16 = 200;
+    const SCORCH_INTERVAL: i16 = 4;
+
+    /// Grime a meal leaves, and the extra a scorched one does.
+    const MEAL_GRIME: i16 = 1;
+    const SCORCH_GRIME: i16 = 3;
+    /// From this much grime the stove looks greasy and offers a scrub.
+    const GREASY_GRIME: i16 = 5;
+    /// The room impact (object data word 7) of a greasy stove.
+    const GREASY_ROOM_IMPACT: i16 = -8;
+    /// Scrubbing: each stretch of five ticks takes off two points of grime.
+    const SCRUB_TICKS: i16 = 5;
+    const SCRUB_STEP: i16 = 2;
+    const MAX_SCRUB_CYCLES: i16 = 12;
+    const SCRUB_XP: i16 = 3;
 
     const SIZZLE: Sound = Sound::preset("sizzle", "open_stove_sizzle");
+    const SMOKE: Sound = Sound::preset("soft_thud", "open_stove_smoke");
+    const SCRUB: Sound = Sound::preset("wood_creak", "open_stove_scrub");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
+    /// The fridge's chain hands the cook's skill and the counter's prep bonus to the stove. The
+    /// cook walks up and simmers the meal, holding the stove so a second cook finds it taken, and
+    /// the stove returns the meal's nutrition. A cook who cannot reach the stove, or whose action
+    /// is cancelled while the pan is on, serves nothing (the fridge gives back the ingredients).
+    /// The stove was free when the chain chose it, but someone may have taken it (to scrub it,
+    /// or to cook) while this cook was at the counter: it is checked again, with no wait
+    /// between, before the cook takes it.
     #[functional(cook, score = COOK_SCORE, guard = Self::can_cook)]
-    fn cook(&mut self, sim: &mut Sim, lot: &mut Lot, cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) -> ObjectId {
-        // One cook at a time: the stove is taken until the plate is served or the cook fails.
+    fn cook(&mut self, sim: &mut Sim, cooking_skill: i16, prep_bonus: i16) -> i16 {
+        if !approach(sim) || self.occupied {
+            return false;
+        }
         with lock(self.occupied) {
             play_sound(SIZZLE);
-            sleep(COOK_TICKS);
-            // A Sim whose action was cancelled while the pan was on serves nothing: the
-            // fridge gives back the ingredients.
-            if sim.priority == 0 {
+            let cycles = max(NOVICE_COOK_CYCLES - cooking_skill / SKILL_PER_SAVED_CYCLE, QUICKEST_COOK_CYCLES);
+            let mut stirred: i16 = 0;
+            for _ in 0..cycles cancel_on_abort {
+                sleep(COOK_TICKS);
+                stirred += 1;
+            }
+            if stirred < cycles {
                 return false;
             }
 
-            let nutrition = min(cooking_skill / SKILL_DIVISOR + BASE_HUNGER_VALUE + prep_bonus, MAX_NUTRITION);
-
-            let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_ahead).flags(CreateFlags::IgnoreRoomAndWall).spawn() else {
-                return false;
-            };
-            plate.nutrition = nutrition;
-            plate.is_full = true;
-            self.meals_cooked += 1;
-            return plate;
+            let mut nutrition = min(cooking_skill / SKILL_DIVISOR + BASE_HUNGER_VALUE + prep_bonus, MAX_NUTRITION);
+            let mut grime = self.grime + MEAL_GRIME;
+            let meal = self.meals_cooked + 1;
+            if cooking_skill < SCORCH_SKILL && meal % SCORCH_INTERVAL == 0 {
+                play_sound(SMOKE);
+                nutrition = nutrition / 2;
+                grime += SCORCH_GRIME;
+                self.scorched_meals += 1;
+            }
+            self.meals_cooked = meal;
+            self.grime = grime;
+            self.update_grease();
+            return nutrition;
         }
     }
 
     fn can_cook(&self, sim: &Sim) -> bool {
         !self.occupied
+    }
+
+    /// A greasy stove lowers its room's score; a clean one is neutral.
+    fn update_grease(&mut self) {
+        if self.grime >= GREASY_GRIME {
+            self.room_impact = GREASY_ROOM_IMPACT;
+        } else {
+            self.room_impact = 0;
+        }
+        self.refresh(RefreshMode::RecountRoom);
+    }
+
+    #[interaction("Scrub Stove", autonomy = 40, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_scrub_stove)]
+    fn scrub_stove(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.scrub_here(sim);
+    }
+
+    fn can_scrub_stove(&self, sim: &Sim) -> bool {
+        self.grime >= GREASY_GRIME
+    }
+
+    /// Scrubs two points of grime off per stretch until the stove is clean; a cancelled scrub
+    /// keeps what it got off.
+    #[bhav(id = 4201)]
+    fn scrub_here(&mut self, sim: &mut Sim) {
+        play_sound(SCRUB);
+        let mut grime = self.grime;
+        for _ in 0..MAX_SCRUB_CYCLES cancel_on_abort {
+            if grime <= 0 {
+                break;
+            }
+            sleep(SCRUB_TICKS);
+            grime = max(grime - SCRUB_STEP, 0);
+        }
+        self.grime = grime;
+        if grime == 0 {
+            gain_skill(sim, Skill::Mechanical, SCRUB_XP);
+        }
+        self.update_grease();
     }
 }

@@ -1,0 +1,486 @@
+//! The open pack's Sims walk: a press on the floor puts down the Go Here
+//! marker (GUID `0x7c4`) and walks the selected Sim to it, and a press on
+//! an object walks the Sim over to use it.
+
+use crate::common::{object_id, open_pack_game, patch_world};
+use sims_game::game::Game;
+use sims_vm::FLOOR_MARKER;
+
+/// The open pack's wall phone.
+const PHONE: u32 = 0x7F00_0030;
+
+/// The open pack's kitchen: the fridge, the counter, and the meal plates
+/// the counter serves.
+const FRIDGE: u32 = 0x7F00_0020;
+const COUNTER: u32 = 0x7F00_0021;
+const PLATE: u32 = 0x7F00_0023;
+/// The fridge's attributes: meals cooked, and the last plate served.
+const FRIDGE_MEALS_COOKED: usize = 1;
+const FRIDGE_LAST_PLATE: usize = 2;
+/// A plate's attribute that says the meal on it is uneaten.
+const PLATE_FULL: usize = 1;
+/// What a cooked meal costs.
+const MEAL_COST: i32 = 15;
+
+/// Motive 7, Hunger.
+const HUNGER: usize = 7;
+
+/// The open pack's sofa.
+const SOFA: u32 = 0x7F00_0051;
+
+/// Where object `id` stands, as fine lot coordinates (sixteenths of a tile).
+fn position(game: &Game, id: u16) -> [i32; 2] {
+    let p = game.lot().world().objects[&id].position;
+    [p[0], p[1]]
+}
+
+/// The distance between two fine positions, in tiles.
+fn tiles_apart(a: [i32; 2], b: [i32; 2]) -> f64 {
+    let dx = f64::from(a[0] - b[0]) / 16.0;
+    let dy = f64::from(a[1] - b[1]) / 16.0;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// The floor markers on the lot.
+fn markers(game: &Game) -> Vec<u16> {
+    game.lot()
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.guid == FLOOR_MARKER)
+        .map(|(&id, _)| id)
+        .collect()
+}
+
+/// The household's Sims.
+fn sims(game: &Game) -> Vec<u16> {
+    game.lot()
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.person.is_some())
+        .map(|(&id, _)| id)
+        .collect()
+}
+
+/// Sim `sim`'s motive `motive`.
+fn motive(game: &Game, sim: u16, motive: usize) -> f32 {
+    game.lot().world().objects[&sim]
+        .person
+        .as_ref()
+        .expect("a person")
+        .motives[motive]
+}
+
+/// Object `id`'s attribute `index`.
+fn attr(game: &Game, id: u16, index: usize) -> i16 {
+    game.lot().world().objects[&id].attributes[index]
+}
+
+/// How many actions Sim `sim` has waiting, the running one included.
+fn queued(game: &Game, sim: u16) -> usize {
+    let person = game.lot().world().objects[&sim]
+        .person
+        .as_ref()
+        .expect("a person");
+    person.queue.len() + usize::from(person.active.uid != 0)
+}
+
+/// Orders `label` from `object`'s pie menu for the selected Sim, as the
+/// player does; returns whether the Sim's queue took it.
+#[track_caller]
+fn order(game: &mut Game, object: u16, label: &str) -> bool {
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let before = queued(game, sim);
+    press_object(game, object);
+    pick(game, label);
+    queued(game, sim) > before
+}
+
+/// Presses and releases at `point`, as a click does.
+fn click(game: &mut Game, point: [i32; 2]) {
+    game.hover(point);
+    let _ = game.press(point);
+    let _ = game.release(point);
+}
+
+/// Picks the open menu's entry labelled `label`.
+#[track_caller]
+fn pick(game: &mut Game, label: &str) {
+    game.render();
+    let menu = game.menu().expect("an open pie menu");
+    let rect = menu
+        .labels()
+        .into_iter()
+        .find(|(text, _)| *text == label)
+        .unwrap_or_else(|| panic!("no entry {label:?} in {:?}", menu.labels()))
+        .1;
+    click(game, [rect.x + rect.width / 2, rect.y + rect.height / 2]);
+    assert!(game.menu().is_none(), "choosing {label:?} closes the menu");
+}
+
+/// Clicks a pixel of object `id`, opening its pie menu.
+#[track_caller]
+fn press_object(game: &mut Game, id: u16) {
+    game.render();
+    let rect = game.canvas().drawn(id).expect("the object is drawn");
+    let point = (rect[1]..rect[3])
+        .flat_map(|y| (rect[0]..rect[2]).map(move |x| [x, y]))
+        .find(|&[x, y]| game.canvas().id_at(x, y) == Some(id))
+        .expect("a pixel of the object");
+    click(game, point);
+}
+
+/// Runs ticks until `done` holds (at most `limit`), failing on the first
+/// error; returns how many ran.
+#[track_caller]
+fn run_until(game: &mut Game, limit: u32, mut done: impl FnMut(&Game) -> bool) -> u32 {
+    let mut ran = 0;
+    while ran < limit && !done(game) {
+        assert_eq!(game.run(1), 1, "the lot stopped: {:?}", game.stopped());
+        ran += 1;
+    }
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+    ran
+}
+
+/// Presses the floor until a press puts down a marker whose place `fits`
+/// (the screen is searched in a fixed order, so the choice is the same
+/// every run); returns the marker and its place, with its menu open. A
+/// menu closed with no pick takes its marker away again.
+#[track_caller]
+fn put_marker(game: &mut Game, fits: impl Fn([i32; 2]) -> bool) -> (u16, [i32; 2]) {
+    game.render();
+    for y in (60..480).step_by(23) {
+        for x in (40..760).step_by(29) {
+            if game.under([x, y]).is_some() {
+                continue;
+            }
+            click(game, [x, y]);
+            let placed = markers(game);
+            if let (Some(menu), [marker]) = (game.menu(), placed.as_slice()) {
+                assert_eq!(menu.object, *marker, "the menu is the marker's");
+                let at = position(game, *marker);
+                if fits(at) {
+                    return (*marker, at);
+                }
+            }
+            game.close_menu();
+            assert!(
+                markers(game).is_empty(),
+                "a menu closed with no pick removes its marker"
+            );
+        }
+    }
+    panic!("no floor press put down a fitting marker");
+}
+
+/// Walks the selected Sim to a marker put down where `fits` allows, and
+/// checks that it arrives on (or right beside) the marker and that the
+/// marker is gone afterwards; returns where the Sim stands.
+#[track_caller]
+fn go_here(game: &mut Game, fits: impl Fn([i32; 2]) -> bool) -> [i32; 2] {
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let start = position(game, sim);
+    let (marker, at) = put_marker(game, fits);
+    pick(game, "Go Here");
+    assert_eq!(
+        markers(game),
+        vec![marker],
+        "a pick leaves the marker to its entry"
+    );
+    let ran = run_until(game, 1_000, |g| markers(g).is_empty());
+    assert!(
+        markers(game).is_empty(),
+        "the marker is removed once the walk ends"
+    );
+    let end = position(game, sim);
+    assert!(
+        tiles_apart(end, at) < 1.0,
+        "the Sim walked from {start:?} to the marker at {at:?}, but stands at {end:?} after {ran} ticks"
+    );
+    end
+}
+
+#[test]
+fn a_floor_press_walks_the_sim_to_the_go_here_marker() {
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let start = position(&game, sim);
+    let end = go_here(&mut game, |at| (3.0..5.0).contains(&tiles_apart(at, start)));
+    assert!(
+        tiles_apart(start, end) >= 3.0,
+        "the Sim walked across tiles"
+    );
+    // The walk is over: the Sim goes on with its own day, error-free.
+    assert_eq!(game.run(60), 60);
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+#[test]
+fn a_floor_menu_closed_with_no_pick_removes_the_marker() {
+    let mut game = open_pack_game();
+    let (_, at) = put_marker(&mut game, |_| true);
+    // A release outside the window closes the menu with no pick.
+    let _ = game.release_outside();
+    game.close_menu();
+    assert!(game.menu().is_none());
+    assert!(markers(&game).is_empty(), "the marker at {at:?} is gone");
+    assert_eq!(game.run(5), 5);
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+#[test]
+fn pressing_the_sofa_walks_the_sim_over_to_relax() {
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let sofa = object_id(&game, SOFA);
+    let seat = position(&game, sofa);
+    let home = position(&game, sim);
+    // The Sim starts beside the sofa: it is sent a few tiles away first,
+    // and Relax is chosen while it walks, so it is next in line (the
+    // Sim's own choices would otherwise take the sofa first).
+    let (marker, at) = put_marker(&mut game, |at| {
+        tiles_apart(at, seat) >= 3.5 && (2.0..5.0).contains(&tiles_apart(at, home))
+    });
+    pick(&mut game, "Go Here");
+    run_until(&mut game, 10, |_| false);
+    press_object(&mut game, sofa);
+    pick(&mut game, "Relax");
+    run_until(&mut game, 1_000, |g| !markers(g).contains(&marker));
+    let start = position(&game, sim);
+    assert!(
+        tiles_apart(start, at) < 1.0,
+        "the Sim reached the marker at {at:?} first, not {start:?}"
+    );
+    let near = |g: &Game| tiles_apart(position(g, sim), seat) < 1.6;
+    let ran = run_until(&mut game, 1_000, near);
+    let end = position(&game, sim);
+    assert!(
+        near(&game),
+        "the Sim walked from {start:?} toward the sofa at {seat:?}, but stands at {end:?} after {ran} ticks"
+    );
+    assert!(
+        tiles_apart(start, end) >= 2.0,
+        "the Sim crossed tiles to reach the sofa"
+    );
+}
+
+#[test]
+fn using_the_phone_walks_the_sim_over_before_it_asks() {
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let phone = object_id(&game, PHONE);
+    let at = position(&game, phone);
+    let start = position(&game, sim);
+    assert!(
+        tiles_apart(start, at) >= 3.0,
+        "the Sim starts across the room"
+    );
+    press_object(&mut game, phone);
+    pick(&mut game, "Use Phone");
+    // The dialog waits for the Sim to arrive: it is not up on the first tick.
+    assert_eq!(game.run(1), 1);
+    assert!(game.asking().is_none(), "the Sim walks over first");
+    // The dialog stops the lot once it is up.
+    let mut ran = 0;
+    while ran < 1_000 && game.asking().is_none() {
+        game.run(1);
+        ran += 1;
+    }
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+    let end = position(&game, sim);
+    assert!(
+        game.asking().is_some(),
+        "the phone asks once the Sim is there"
+    );
+    assert!(
+        tiles_apart(end, at) < 1.6,
+        "the Sim walked from {start:?} to the phone at {at:?}, but stands at {end:?} after {ran} ticks"
+    );
+}
+
+/// A Sim whose Hunger has run out has every walk cut short by its own need
+/// (the engine interrupts a household Sim in critical need), so it could
+/// never reach the food that would save it: the pack holds that interrupt
+/// off for the walk, and both Sims, the ordered one and the one left to
+/// itself, get fed.
+#[test]
+fn a_starving_sim_still_walks_to_food() {
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let fridge = object_id(&game, FRIDGE);
+    let household = sims(&game);
+    patch_world(&mut game, |world| {
+        for id in &household {
+            world
+                .objects
+                .get_mut(id)
+                .unwrap()
+                .person
+                .as_mut()
+                .unwrap()
+                .motives[HUNGER] = -100.0;
+        }
+    });
+    assert!(order(&mut game, fridge, "Have Snack"));
+    let ran = run_until(&mut game, 600, |g| motive(g, sim, HUNGER) > -90.0);
+    assert!(
+        motive(&game, sim, HUNGER) > -90.0,
+        "the ordered Sim has its snack within {ran} ticks"
+    );
+    let fed = |g: &Game| household.iter().all(|&id| motive(g, id, HUNGER) > -90.0);
+    let ran = run_until(&mut game, 6_000, fed);
+    for &id in &household {
+        assert!(
+            motive(&game, id, HUNGER) > -90.0,
+            "Sim {id} is still starving after {ran} more ticks: {}",
+            motive(&game, id, HUNGER)
+        );
+    }
+}
+
+/// A call the player cancels while the Sim walks to the phone is not made:
+/// the Sim gets there, finds its action called off, and asks nothing.
+#[test]
+fn a_phone_call_cancelled_on_the_way_is_not_made() {
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let phone = object_id(&game, PHONE);
+    let at = position(&game, phone);
+    press_object(&mut game, phone);
+    pick(&mut game, "Use Phone");
+    let active = |g: &Game| {
+        g.lot().world().objects[&sim]
+            .person
+            .as_ref()
+            .unwrap()
+            .active
+            .clone()
+    };
+    run_until(&mut game, 100, |g| active(g).target == phone as i16);
+    run_until(&mut game, 5, |_| false);
+    assert!(game.asking().is_none());
+    assert!(
+        tiles_apart(position(&game, sim), at) >= 1.6,
+        "the Sim is still on its way"
+    );
+    let uid = active(&game).uid;
+    assert!(game.lot_mut().cancel(sim, uid).expect("the cancel").counts);
+    for tick in 0..600 {
+        let ran = game.run(1);
+        assert!(
+            game.asking().is_none(),
+            "tick {tick}: the cancelled call asks anyway"
+        );
+        assert_eq!(ran, 1, "tick {tick}: the lot stopped: {:?}", game.stopped());
+    }
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+/// With the counter top taken by a plate nobody cleared, the next meal goes
+/// down on a free floor tile beside the cook (the tile in front of the
+/// counter is the cook's own): two meals in a row are both served and paid.
+#[test]
+fn a_second_meal_is_served_beside_the_cook_when_the_counter_top_is_taken() {
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    let fridge = object_id(&game, FRIDGE);
+    let counter = object_id(&game, COUNTER);
+    let funds = game.lot().world().budget.funds;
+    let on_counter = |g: &Game, plate: u16| {
+        g.lot().world().objects[&counter]
+            .slots
+            .iter()
+            .any(|s| s.object as u16 == plate)
+    };
+    let plates = |g: &Game| {
+        g.lot()
+            .world()
+            .objects
+            .values()
+            .filter(|o| o.guid == PLATE)
+            .count()
+    };
+
+    assert!(order(&mut game, fridge, "Cook Meal"));
+    run_until(&mut game, 2_000, |g| {
+        attr(g, fridge, FRIDGE_MEALS_COOKED) == 1
+    });
+    let first = attr(&game, fridge, FRIDGE_LAST_PLATE) as u16;
+    assert_eq!(game.lot().world().objects[&first].guid, PLATE);
+    assert!(
+        on_counter(&game, first),
+        "the first meal is on the counter top"
+    );
+    // The first meal is eaten, and its plate is left dirty on the counter.
+    patch_world(&mut game, |world| {
+        world.objects.get_mut(&first).unwrap().attributes[PLATE_FULL] = 0;
+    });
+
+    assert!(order(&mut game, fridge, "Cook Meal"));
+    let ran = run_until(&mut game, 2_000, |g| {
+        attr(g, fridge, FRIDGE_MEALS_COOKED) == 2
+    });
+    assert_eq!(
+        attr(&game, fridge, FRIDGE_MEALS_COOKED),
+        2,
+        "the second meal is served within {ran} ticks"
+    );
+    let second = attr(&game, fridge, FRIDGE_LAST_PLATE) as u16;
+    assert_ne!(second, first);
+    assert!(
+        on_counter(&game, first),
+        "the dirty plate still takes the top"
+    );
+    assert!(!on_counter(&game, second), "so the meal went on the floor");
+    assert_eq!(attr(&game, second, PLATE_FULL), 1, "a full plate");
+    assert_eq!(plates(&game), 2);
+    assert!(
+        tiles_apart(position(&game, second), position(&game, sim)) < 1.6,
+        "beside the cook"
+    );
+    assert_eq!(game.lot().world().budget.funds, funds - 2 * MEAL_COST);
+}
+
+/// A Go Here the Sim's full queue refuses leaves nothing to own its marker,
+/// so the marker is taken away at once; the markers of the Go Heres it took
+/// stay for their actions.
+#[test]
+fn a_go_here_the_full_queue_refuses_takes_its_marker_away() {
+    let mut game = open_pack_game();
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    game.render();
+    let spots: Vec<[i32; 2]> = (60..480)
+        .step_by(23)
+        .flat_map(|y| (40..760).step_by(29).map(move |x| [x, y]))
+        .collect();
+    let mut owned = Vec::new();
+    for point in spots {
+        if game.under(point).is_some() {
+            continue;
+        }
+        let before = markers(&game);
+        click(&mut game, point);
+        let Some(&marker) = markers(&game).iter().find(|m| !before.contains(m)) else {
+            game.close_menu();
+            continue;
+        };
+        let queued_before = queued(&game, sim);
+        pick(&mut game, "Go Here");
+        if queued(&game, sim) > queued_before {
+            owned.push(marker);
+            assert!(owned.len() < 32, "the queue fills");
+            continue;
+        }
+        assert!(
+            !markers(&game).contains(&marker),
+            "the refused Go Here's marker is gone"
+        );
+        assert_eq!(markers(&game), owned, "the taken ones' markers stay");
+        assert_eq!(game.run(5), 5);
+        assert!(game.errors().is_empty(), "{:?}", game.errors());
+        return;
+    }
+    panic!("the queue never filled");
+}

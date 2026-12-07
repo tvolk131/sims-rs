@@ -339,6 +339,11 @@ pub struct Game {
     /// The object the pointer last reached on the lot, if it is still on
     /// it.
     reached: Option<u16>,
+    /// The marker a live-mode press on the floor put down
+    /// ([`sims_vm::boot::Lot::place_floor_marker`]) while its pie menu is
+    /// open: a pick from the menu leaves it to its entry, and a menu that
+    /// closes with no pick removes it (`0x48d310`).
+    floor_marker: Option<u16>,
     /// The pie menu listed when the pointer reached an object: for whom,
     /// on what, and the listing, until a click opens it.
     listed: Option<(u16, u16, Result<Listing, String>)>,

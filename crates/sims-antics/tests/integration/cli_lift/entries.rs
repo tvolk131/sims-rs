@@ -122,21 +122,22 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
     assert!(filter_tv_out.contains("WatchTV"), "{filter_tv_out}");
     assert!(!filter_tv_out.contains("Init"), "{filter_tv_out}");
 
-    // 4. `lift <open-pack.far> --entry open_tv.iff --tree 4103 --verify-equiv`
+    // 4. `lift <open-pack.far> --entry open_tv.iff --tree 4210 --verify-equiv`: the watch
+    //    loop the Watch TV entry runs once the Sim stands at the set.
     let watch_tv = Command::new(cli_bin())
         .current_dir(&cwd)
         .args(["lift"])
         .arg(&far_path)
-        .args(["--entry", "open_tv.iff", "--tree", "4103", "--verify-equiv"])
+        .args(["--entry", "open_tv.iff", "--tree", "4210", "--verify-equiv"])
         .output()
-        .expect("run lift --tree 4103 --verify-equiv");
+        .expect("run lift --tree 4210 --verify-equiv");
     assert!(
         watch_tv.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&watch_tv.stderr)
     );
     let watch_stdout = String::from_utf8_lossy(&watch_tv.stdout);
-    assert!(watch_stdout.contains("tree 4103"), "{watch_stdout}");
+    assert!(watch_stdout.contains("tree 4210"), "{watch_stdout}");
     assert!(watch_stdout.contains("while "), "{watch_stdout}");
     assert!(
         !watch_stdout.contains("op 0x"),
@@ -147,7 +148,7 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
         "expected Equivalent comment:\n{watch_stdout}"
     );
 
-    // 4b. Hex `--tree 0x1007` produces identical output.
+    // 4b. Hex `--tree 0x1072` produces identical output.
     let watch_hex = Command::new(cli_bin())
         .current_dir(&cwd)
         .args(["lift"])
@@ -156,11 +157,11 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
             "--entry",
             "open_tv.iff",
             "--tree",
-            "0x1007",
+            "0x1072",
             "--verify-equiv",
         ])
         .output()
-        .expect("run lift --tree 0x1007 --verify-equiv");
+        .expect("run lift --tree 0x1072 --verify-equiv");
     assert!(watch_hex.status.success());
     assert_eq!(watch_hex.stdout, watch_tv.stdout);
 
@@ -211,8 +212,8 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
     assert!(all_tv_out.contains("tree 4103"), "{all_tv_out}");
     assert!(!all_tv_out.contains("op 0x"), "{all_tv_out}");
     assert!(
-        all_tv_out.matches("// verify-equiv: Equivalent").count() >= 8,
-        "expected all 8 TV BHAVs verified Equivalent:\n{all_tv_out}"
+        all_tv_out.matches("// verify-equiv: Equivalent").count() >= 17,
+        "expected all 17 TV BHAVs verified Equivalent:\n{all_tv_out}"
     );
 
     // 5c. Lifting with `--filter` (without `--list`) lifts only matching trees.

@@ -25,7 +25,7 @@ fn add_second_sim(world: &mut World) -> u16 {
 
 #[test]
 fn room_impact_changes_reach_the_room_score() {
-    let pack = compiled_open_pack();
+    let pack = super::patterns::arrived_pack();
     let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
@@ -88,7 +88,7 @@ fn room_impact_changes_reach_the_room_score() {
 
 #[test]
 fn a_lit_floor_lamp_lights_its_room() {
-    let pack = compiled_open_pack();
+    let pack = super::patterns::arrived_pack();
     let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
@@ -155,72 +155,96 @@ fn a_lit_floor_lamp_lights_its_room() {
     assert!(!gives_light(&fx.world), "a dark lamp casts no light");
 }
 
+/// Gives `sim` one turn (a tick of its sleep), returning whether its picked interaction is
+/// still running afterwards.
+fn step(vm: &mut Interpreter<'_>, world: &mut World, sim: u16) -> bool {
+    world.objects.get_mut(&sim).unwrap().data[25] = 1;
+    assert!(matches!(
+        vm.turn(world, sim, 4000).unwrap(),
+        Status::Yielded
+    ));
+    world.objects[&sim].stack.len() > 1
+}
+
+/// Picks `sim`'s first pie-menu entry on `target`, returning the queued action's uid.
+fn pick_first(vm: &mut Interpreter<'_>, world: &mut World, sim: u16, target: u16) -> i32 {
+    let action = vm.pie_menu(world, sim, target).unwrap()[0].action.clone();
+    vm.pick(world, sim, action).unwrap().unwrap()
+}
+
+/// Clears `sim`'s finished action, as the end of a tick does.
+fn finish(world: &mut World, sim: u16) {
+    if let Some(person) = world.objects.get_mut(&sim).unwrap().person.as_mut() {
+        person.active.uid = 0;
+        person.active.flags = 0;
+        person.data[33] = 0;
+        person.object_uses.clear();
+    }
+}
+
 #[test]
 fn a_plate_feeds_one_sim_at_a_time_and_a_cancelled_meal_can_be_finished() {
-    let pack = compiled_open_pack();
+    let pack = super::patterns::arrived_pack();
     let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
     let sim2 = add_second_sim(&mut fx.world);
     let plate = vm.create(&mut fx.world, PLATE_GUID).unwrap();
     PackVmFixture::place_on_tile(&mut fx.world, plate, 6, 6, 0);
-    // An odd meal: 41 is two bites of 20 and the last point.
+    // An odd meal: 41 is five bites of 8 and the last point.
     fx.world.objects.get_mut(&plate).unwrap().attributes[0] = 41;
     let hunger =
         |w: &World, id: u16| w.objects[&id].person.as_ref().unwrap().motives[MOTIVE_HUNGER];
     let (start, start2) = (hunger(&fx.world, sim), hunger(&fx.world, sim2));
 
-    let action = vm.pie_menu(&mut fx.world, sim, plate).unwrap()[0]
-        .action
-        .clone();
-    let uid = vm.pick(&mut fx.world, sim, action).unwrap().unwrap();
-    for _ in 0..2 {
-        fx.world.objects.get_mut(&sim).unwrap().data[25] = 1;
-        assert!(matches!(
-            vm.turn(&mut fx.world, sim, 4000).unwrap(),
-            Status::Yielded
-        ));
+    // Six ticks in: the first bite (four ticks) is eaten and the second is under way. The plate
+    // is held (attributes: nutrition, full, occupied, bites taken).
+    let uid = pick_first(&mut vm, &mut fx.world, sim, plate);
+    for _ in 0..6 {
+        assert!(step(&mut vm, &mut fx.world, sim));
     }
-    assert_eq!(hunger(&fx.world, sim) - start, 20.0, "one bite taken");
-    assert_eq!(&fx.world.objects[&plate].attributes[..3], &[21, 1, 1]);
+    assert_eq!(hunger(&fx.world, sim) - start, 8.0, "one bite taken");
+    assert_eq!(&fx.world.objects[&plate].attributes[..4], &[41, 1, 1, 0]);
     assert!(
         vm.pie_menu(&mut fx.world, sim2, plate).unwrap().is_empty(),
         "a second Sim cannot eat from the plate while the first does"
     );
 
-    // Cancelled during the second bite's wait: the bite is not eaten and the plate stays.
+    // Cancelled during the second bite: the bite under way is not eaten, the plate keeps the
+    // 33 points left and the one bite taken, is let go, and stays out, still full.
     assert!(vm.cancel(&mut fx.world, sim, uid).unwrap());
-    fx.world.objects.get_mut(&sim).unwrap().data[25] = 1;
-    vm.turn(&mut fx.world, sim, 4000).unwrap();
-    assert_eq!(hunger(&fx.world, sim) - start, 20.0);
-    assert_eq!(&fx.world.objects[&plate].attributes[..3], &[21, 1, 0]);
-    assert!(!fx.world.removals.contains(&plate));
-    if let Some(person) = fx.world.objects.get_mut(&sim).unwrap().person.as_mut() {
-        person.active.uid = 0;
-        person.active.flags = 0;
-        person.data[33] = 0;
-        person.object_uses.clear();
+    let mut turns = 0;
+    while step(&mut vm, &mut fx.world, sim) {
+        turns += 1;
+        assert!(turns < 8, "the cancelled meal ends");
     }
+    finish(&mut fx.world, sim);
+    assert_eq!(hunger(&fx.world, sim) - start, 8.0);
+    assert_eq!(&fx.world.objects[&plate].attributes[..4], &[33, 1, 0, 1]);
+    assert!(!fx.world.removals.contains(&plate));
 
-    // The second Sim finishes it: the 21 points left, in two smaller bites, and the plate goes.
-    let eat = PackVmFixture::pie_menu_names(&mut vm, &mut fx.world, sim2, plate);
-    assert_eq!(eat.len(), 1, "the plate is free again");
-    PackVmFixture::run_pie_interaction(
-        &mut vm,
-        &mut fx.world,
-        sim2,
-        plate,
-        eat[0].0,
-        32,
-        |_, _| {},
+    // The second Sim finishes it: the 33 points left (five bites of 6 and the last 3), which
+    // empties the plate but leaves it out, dirty, for Clean Up.
+    assert_eq!(
+        super::patterns::menu(&mut vm, &mut fx.world, sim2, plate),
+        [0]
     );
-    assert_eq!(hunger(&fx.world, sim2) - start2, 21.0);
+    let yields = super::patterns::run_entry(&mut vm, &mut fx.world, sim2, plate, 0);
+    assert_eq!(yields, 20, "five bites of four ticks");
+    assert_eq!(hunger(&fx.world, sim2) - start2, 33.0);
+    assert_eq!(&fx.world.objects[&plate].attributes[1..4], &[0, 0, 6]);
+    assert!(!fx.world.removals.contains(&plate));
+    assert_eq!(
+        super::patterns::menu(&mut vm, &mut fx.world, sim, plate),
+        [1]
+    );
+    super::patterns::run_entry(&mut vm, &mut fx.world, sim, plate, 1);
     assert!(fx.world.removals.contains(&plate));
 }
 
 #[test]
 fn a_stove_cooks_for_one_sim_at_a_time() {
-    let pack = compiled_open_pack();
+    let pack = super::patterns::arrived_pack();
     let mut fx = PackVmFixture::from_pack(pack, 500);
     let mut vm = Interpreter::new(&fx.program, &fx.catalog, Stream::Lot);
     let sim = fx.sim_id;
@@ -232,34 +256,66 @@ fn a_stove_cooks_for_one_sim_at_a_time() {
     PackVmFixture::place_on_tile(&mut fx.world, counter, 5, 6, 0);
     PackVmFixture::place_on_tile(&mut fx.world, stove, 6, 6, 0);
 
-    // The first Sim's chain reaches the stove and holds it.
-    let action = vm.pie_menu(&mut fx.world, sim, fridge).unwrap()[0]
-        .action
-        .clone();
-    vm.pick(&mut fx.world, sim, action).unwrap().unwrap();
-    fx.world.objects.get_mut(&sim).unwrap().data[25] = 1;
-    assert!(matches!(
-        vm.turn(&mut fx.world, sim, 4000).unwrap(),
-        Status::Yielded
-    ));
+    // The first Sim pays, chops at the counter (twelve ticks), and puts the pan on: its chain
+    // holds the stove while it simmers.
+    pick_first(&mut vm, &mut fx.world, sim, fridge);
+    for _ in 0..14 {
+        assert!(step(&mut vm, &mut fx.world, sim));
+    }
     assert_eq!(fx.world.budget.funds, 485);
+    assert_eq!(fx.world.objects[&fridge].attributes[0], 4);
     assert_eq!(
         fx.world.objects[&stove].attributes[1], 1,
         "the stove is taken"
     );
 
-    // The second Sim's chain finds the stove taken and gives everything back.
-    PackVmFixture::run_pie_interaction(&mut vm, &mut fx.world, sim2, fridge, 0, 32, |_, _| {});
+    // The second Sim pays and chops too, but its chain finds the stove taken and gives the money
+    // and the portion back; the stove has cooked nothing yet.
+    super::patterns::run_entry(&mut vm, &mut fx.world, sim2, fridge, 0);
     assert_eq!(fx.world.budget.funds, 485, "the second meal is refunded");
     assert_eq!(fx.world.objects[&fridge].attributes[0], 4);
-    assert_eq!(fx.world.objects[&stove].attributes[0], 0);
+    assert_eq!(fx.world.objects[&stove].attributes[..2], [0, 1]);
+    assert!(!fx.world.objects.values().any(|o| o.guid == PLATE_GUID));
 
-    // The first cook finishes, serves its plate and frees the stove.
-    for _ in 0..8 {
-        fx.world.objects.get_mut(&sim).unwrap().data[25] = 1;
-        vm.turn(&mut fx.world, sim, 4000).unwrap();
+    // The first cook finishes, plates its meal and frees the stove.
+    let mut turns = 0;
+    while step(&mut vm, &mut fx.world, sim) {
+        turns += 1;
+        assert!(turns < 64, "the first cook finishes");
     }
+    finish(&mut fx.world, sim);
     assert_eq!(fx.world.objects[&stove].attributes[..2], [1, 0]);
     assert_eq!(fx.world.budget.funds, 485);
-    assert!(fx.world.objects.values().any(|o| o.guid == PLATE_GUID));
+    assert_eq!(&fx.world.objects[&fridge].attributes[..2], &[4, 1]);
+    let plate = fx.world.objects[&fridge].attributes[2] as u16;
+    assert_eq!(fx.world.objects[&plate].guid, PLATE_GUID);
+
+    // The stove was free when the next cook's chain chose it, but someone takes it (to scrub it)
+    // while that cook is still chopping: the cook finds it taken at the stove, gives up and is
+    // refunded, and leaves the other Sim's hold on the stove alone. (The plate is eaten first,
+    // as nobody cooks while a meal waits.)
+    fx.world.objects.get_mut(&plate).unwrap().attributes[1] = 0;
+    pick_first(&mut vm, &mut fx.world, sim, fridge);
+    for _ in 0..4 {
+        assert!(step(&mut vm, &mut fx.world, sim));
+    }
+    assert_eq!(fx.world.budget.funds, 470, "the meal is paid for");
+    assert_eq!(fx.world.objects[&stove].attributes[1], 0, "still chopping");
+    fx.world.objects.get_mut(&stove).unwrap().attributes[1] = 1;
+    let mut turns = 0;
+    while step(&mut vm, &mut fx.world, sim) {
+        turns += 1;
+        assert!(turns < 64, "the cook gives up");
+    }
+    finish(&mut fx.world, sim);
+    assert_eq!(fx.world.budget.funds, 485, "the meal is refunded");
+    assert_eq!(
+        &fx.world.objects[&fridge].attributes[..3],
+        &[4, 1, plate as i16]
+    );
+    assert_eq!(
+        fx.world.objects[&stove].attributes[..2],
+        [1, 1],
+        "nothing cooked, and the stove is still held by the other Sim"
+    );
 }

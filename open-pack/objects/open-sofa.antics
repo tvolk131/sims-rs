@@ -1,5 +1,6 @@
 // Open Plush Sofa (0x7F00_0051) — Comfort relax, Energy nap, and Social chat seating.
 
+use crate::common::helpers::approach;
 use crate::common::helpers::restore_two_motives_loop;
 use crate::templates::seat::SeatBase;
 
@@ -26,22 +27,39 @@ impl Object for OpenPlushSofa {
 }
 
 impl SeatBase for OpenPlushSofa {
-    const COMFORT_STEP: i16 = 24;
+    /// Deep cushions settle a Sim faster than a hard bench.
+    const COMFORT_STEP: i16 = 7;
+    const SIT_CYCLES: i16 = 20;
     const MAX_ENTRY_COMFORT: i16 = 100;
 
-    const NAP_CYCLES: i16 = 3;
-    const NAP_ENERGY_STEP: i16 = 18;
-    const NAP_COMFORT_STEP: i16 = 12;
+    /// A nap dozes in long, slow cycles until the Sim feels rested.
+    const NAP_TICKS: i16 = 6;
+    const NAP_CYCLES: i16 = 30;
+    const NAP_ENERGY_STEP: i16 = 3;
+    const NAP_COMFORT_STEP: i16 = 2;
+    const NAP_WAKE_ENERGY: i16 = 95;
     const MAX_NAP_ENERGY: i16 = 85;
-    const CHAT_CYCLES: i16 = 2;
-    const CHAT_SOCIAL_STEP: i16 = 22;
-    const CHAT_COMFORT_STEP: i16 = 14;
+    /// A chat on the sofa: a long, easy talk that winds down once Social is full.
+    const CHAT_TICKS: i16 = 5;
+    const CHAT_CYCLES: i16 = 16;
+    const CHAT_SOCIAL_STEP: i16 = 6;
+    const CHAT_COMFORT_STEP: i16 = 3;
+    const MAX_CHAT_SOCIAL: i16 = 90;
 
     const CREAK: Sound = Sound::preset("wood_creak", "open_sofa_creak");
     const CHIME: Sound = Sound::preset("chime", "open_sofa_chime");
 
-    #[interaction("Relax", autonomy = 55, advertises = [comfort +65], lock = self.occupied, guard = Self::can_relax)]
+    #[interaction("Relax", autonomy = 55, advertises = [comfort +55 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_relax)]
     fn relax(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.relax_here(sim);
+    }
+
+    /// Sinks into the cushions until Comfort is full.
+    #[bhav(id = 4200)]
+    fn relax_here(&mut self, sim: &mut Sim) {
         play_sound(CREAK);
         self.sit_comfort_loop(sim);
         self.sessions += 1;
@@ -51,8 +69,17 @@ impl SeatBase for OpenPlushSofa {
         sim.motive.comfort < MAX_ENTRY_COMFORT
     }
 
-    #[interaction("Take Nap", autonomy = 50, advertises = [energy +45, comfort +35], lock = self.occupied, guard = Self::can_take_nap)]
+    #[interaction("Take Nap", autonomy = 50, advertises = [energy +40 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_take_nap)]
     fn take_nap(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.take_nap_here(sim);
+    }
+
+    /// Dozes off, waking once Energy reaches 95 (or after the longest nap).
+    #[bhav(id = 4201)]
+    fn take_nap_here(&mut self, sim: &mut Sim) {
         play_sound(CREAK);
         restore_two_motives_loop(
             sim,
@@ -61,8 +88,8 @@ impl SeatBase for OpenPlushSofa {
             Motive::Comfort,
             NAP_COMFORT_STEP,
             NAP_CYCLES,
-            SIT_TICKS,
-            95,
+            NAP_TICKS,
+            NAP_WAKE_ENERGY,
         );
         self.sessions += 1;
     }
@@ -71,8 +98,17 @@ impl SeatBase for OpenPlushSofa {
         sim.motive.energy < MAX_NAP_ENERGY
     }
 
-    #[interaction("Chat on Sofa", autonomy = 45, advertises = [social +40, comfort +30], lock = self.occupied)]
+    #[interaction("Chat on Sofa", autonomy = 45, advertises = [social +40 (min: 0), comfort +20 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_chat_on_sofa)]
     fn chat_on_sofa(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.chat_on_sofa_here(sim);
+    }
+
+    /// Settles in for a long chat until Social is full.
+    #[bhav(id = 4202)]
+    fn chat_on_sofa_here(&mut self, sim: &mut Sim) {
         play_sound(CHIME);
         restore_two_motives_loop(
             sim,
@@ -81,9 +117,12 @@ impl SeatBase for OpenPlushSofa {
             Motive::Comfort,
             CHAT_COMFORT_STEP,
             CHAT_CYCLES,
-            SIT_TICKS,
-            101,
+            CHAT_TICKS,
         );
         self.sessions += 1;
+    }
+
+    fn can_chat_on_sofa(&self, sim: &Sim) -> bool {
+        sim.motive.social < MAX_CHAT_SOCIAL
     }
 }

@@ -10,12 +10,12 @@
 use sims_antics::compile_standalone_pack_dir;
 use sims_antics::encode::{
     encode_bhav, encode_iff_with_rsmp, encode_legacy_spr, encode_objd, encode_objf, encode_palt,
-    encode_spr2, encode_string_table,
+    encode_spr2, encode_string_table, encode_ttab,
 };
 use sims_antics::house::StarterSimSpec;
 use sims_antics::ir::{
     IFF_CONVERTED_FLAG, LegacySprChunk, LegacySprFrame, ObjdSpec, ObjfChunk, PaltChunk, Spr2Chunk,
-    Spr2Frame, Spr2Pixel, StringEntry, StringFormat, StringTableChunk,
+    Spr2Frame, Spr2Pixel, StringEntry, StringFormat, StringTableChunk, TtabChunk,
 };
 use sims_formats::bitmap::Image;
 use sims_formats::execution::ObjectFunction;
@@ -29,6 +29,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+
+mod rig;
 
 /// Temporary staging directory holding a compiled standalone `open-pack/`
 /// install tree for the lifetime of a standalone [`crate::Game`], cleaned up
@@ -82,22 +84,26 @@ pub(crate) struct StagedOpenPack {
 /// path bytes losslessly), pack name, and lot number (never from the temporary
 /// staging directory) so multiple standalone packs sharing one `--saves` file
 /// can never collide or overwrite one another.
+///
+/// The key's version is v3 since the pack's Sims walk to what they use: a lot
+/// saved from an earlier pack has other trees and frames, so it is not carried
+/// over (it keeps its own slot, which the upgraded pack never reads).
 pub fn open_pack_save_slot(pack_dir: &Path, pack_name: &str, lot_number: i32) -> String {
     let canonical = std::fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
     let path_bytes = canonical.as_os_str().as_encoded_bytes();
     let name_bytes = pack_name.trim().as_bytes();
     let mut payload = Vec::with_capacity(
-        b"sims-rs:open-pack-slot:v2\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
+        b"sims-rs:open-pack-slot:v3\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
     );
-    payload.extend_from_slice(b"sims-rs:open-pack-slot:v2\0");
+    payload.extend_from_slice(b"sims-rs:open-pack-slot:v3\0");
     payload.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(path_bytes);
     payload.extend_from_slice(&(name_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(&lot_number.to_le_bytes());
     let digest = sha256_bytes(&payload);
-    let mut hex = String::with_capacity("open-pack:v2:".len() + 64);
-    hex.push_str("open-pack:v2:");
+    let mut hex = String::with_capacity("open-pack:v3:".len() + 64);
+    hex.push_str("open-pack:v3:");
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{byte:02x}");
@@ -153,11 +159,12 @@ pub(crate) fn stage_open_pack(pack_dir: &Path) -> Result<StagedOpenPack, String>
 
 /// The directories, relative to the staging root, that every staged install
 /// tree has, even when nothing is written into them.
-const STAGED_DIRS: [&[&str]; 6] = [
+const STAGED_DIRS: [&[&str]; 7] = [
     &["GameData", "Global"],
     &["GameData", "Objects"],
     &["GameData", "Floors"],
     &["GameData", "Walls"],
+    &["GameData", "Skins"],
     &["UserData", "Houses"],
     &["UserData", "Characters"],
 ];
@@ -245,7 +252,13 @@ fn build_open_pack_image(pack_dir: &Path) -> Result<OpenPackImage, String> {
     let house_path = houses_dir.join(&compiled.house_iff_name);
     files.push((house_path.clone(), compiled.house_iff));
     for (name, bytes) in compiled.characters {
-        files.push((chars_dir.join(name), bytes));
+        files.push((chars_dir.join(name), walking_character_iff(&bytes)?));
+    }
+
+    // Clean-room procedural rig (skeleton, clips, samples) so Sims can walk.
+    let skins_dir = game_data.join("Skins");
+    for (name, bytes) in rig::rig_files() {
+        files.push((skins_dir.join(name), bytes));
     }
 
     Ok(OpenPackImage {
@@ -593,6 +606,92 @@ fn read_listed_file(path: &Path, listed: &std::fs::Metadata) -> Option<Vec<u8>> 
     (bytes.len() as u64 == listed.len()).then_some(bytes)
 }
 
+/// The body-strings table a walking starter Sim's definition names.
+const BODY_STRINGS_TABLE: u16 = 200;
+/// The definition's body-strings word (OBJD word 19), as a byte offset.
+const OBJD_BODY_STRINGS: usize = 19 * 2;
+/// The starter Sim's `Init` and `Main` trees.
+const SIM_INIT_TREE: u16 = 4096;
+const SIM_MAIN_TREE: u16 = 4097;
+
+/// Rewrites a compiled starter-Sim character file so the VM can route it:
+/// its definition names body strings whose skeleton is the clean-room rig
+/// ([`rig::RIG_SKELETON`]), and its `Init` tree sets the data words a route
+/// and a placement test read (levels: floor; flags: may route; placement:
+/// floor and terrain).
+fn walking_character_iff(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let iff = sims_formats::iff::Iff::parse(bytes.to_vec())
+        .map_err(|e| format!("reading a starter Sim: {e}"))?;
+    let init = sims_antics::compile_antics(
+        r#"
+tree 4096 "Init" {
+    my.data[4] := 1;
+    my.data[8] := 8;
+    my.data[42] := 3;
+    my.person[36] := 100;
+    return true;
+}
+tree 4097 "Main" (args: 1) {
+    while true {
+        param[0] := 20;
+        idle_for_input(param[0], 1);
+        if find_best_interaction() {
+            gosub_found_action();
+        }
+        idle(1);
+    }
+}
+"#,
+    )
+    .map_err(|e| format!("compiling the starter Sim's Init: {e}"))?;
+    let tree = |id: u16| {
+        init.behaviors
+            .get(&id)
+            .ok_or("the starter Sim's trees did not compile")
+    };
+    let (init, main) = (tree(SIM_INIT_TREE)?, tree(SIM_MAIN_TREE)?);
+    let mut chunks = Vec::new();
+    for chunk in &iff.chunks {
+        if &chunk.tag == b"rsmp" {
+            continue;
+        }
+        let mut data = iff.data(chunk).to_vec();
+        if &chunk.tag == b"OBJD" {
+            data.get_mut(OBJD_BODY_STRINGS..OBJD_BODY_STRINGS + 2)
+                .ok_or("a starter Sim's definition is too short")?
+                .copy_from_slice(&BODY_STRINGS_TABLE.to_le_bytes());
+        }
+        if &chunk.tag == b"BHAV" && chunk.id == SIM_INIT_TREE {
+            data = encode_bhav(init).map_err(|e| e.to_string())?;
+        }
+        if &chunk.tag == b"BHAV" && chunk.id == SIM_MAIN_TREE {
+            data = encode_bhav(main).map_err(|e| e.to_string())?;
+        }
+        chunks.push(ChunkData {
+            tag: chunk.tag,
+            id: chunk.id,
+            flags: chunk.flags,
+            label: chunk.label.clone(),
+            data,
+        });
+    }
+    let body = StringTableChunk::new(
+        *b"STR#",
+        BODY_STRINGS_TABLE,
+        "Open Body Strings",
+        StringFormat::Localized,
+        vec![StringEntry::english(rig::RIG_SKELETON)],
+    );
+    chunks.push(ChunkData {
+        tag: *b"STR#",
+        id: BODY_STRINGS_TABLE,
+        flags: IFF_CONVERTED_FLAG,
+        label: body.label.clone(),
+        data: encode_string_table(&body).map_err(|e| e.to_string())?,
+    });
+    encode_iff_with_rsmp(&chunks).map_err(|e| e.to_string())
+}
+
 /// Builds a minimal clean-room `GameData/Global/Global.iff` containing empty
 /// `FCNS` tuning tables (`1`, `2`, `4`, `5`, `6`) and linear clean-room mood
 /// curves (`STR# 502`, `504`, `505`) so `sims-vm`'s tick loop runs cleanly
@@ -622,6 +721,47 @@ fn build_clean_room_global_iff() -> Result<Vec<u8>, String> {
         });
     }
 
+    // Clean-room autonomy score curves for adult (`501`) & child (`503`), one
+    // per scored motive in the engine's order (energy, comfort, hunger,
+    // hygiene, bladder, mood, room, social, fun). Each is steepest near the
+    // bottom, so the neediest motive wins, and flattens toward the top, so a
+    // full motive draws a Sim to nothing; mood is left flat. An entry's
+    // advertisement moves a motive by thousandths of a point, so the curves
+    // rise by thousands.
+    let score_entries: Vec<StringEntry> = [
+        "(-100;-40000)(-30;-12000)(70;-900)(100;0)",
+        "(-100;-14000)(-30;-5000)(70;-500)(100;0)",
+        "(-100;-45000)(-30;-14000)(70;-1000)(100;0)",
+        "(-100;-24000)(-30;-8000)(70;-700)(100;0)",
+        "(-100;-50000)(-40;-18000)(70;-1100)(100;0)",
+        "(-100;0)(100;0)",
+        "(-100;-9000)(0;-2500)(70;-300)(100;0)",
+        "(-100;-24000)(-30;-8000)(70;-800)(100;0)",
+        "(-100;-24000)(-30;-8000)(70;-800)(100;0)",
+    ]
+    .into_iter()
+    .map(StringEntry::english)
+    .collect();
+    for &(id, label) in &[
+        (501u16, "Open Adult Score Curves"),
+        (503u16, "Open Child Score Curves"),
+    ] {
+        let table = StringTableChunk::new(
+            *b"STR#",
+            id,
+            label,
+            StringFormat::Localized,
+            score_entries.clone(),
+        );
+        chunks.push(ChunkData {
+            tag: *b"STR#",
+            id,
+            flags: IFF_CONVERTED_FLAG,
+            label: table.label.clone(),
+            data: encode_string_table(&table).map_err(|e| e.to_string())?,
+        });
+    }
+
     // 7 linear clean-room mood weight curves for adult (`502`) & child (`504`).
     let mood_entries: Vec<StringEntry> = (0..7)
         .map(|_| StringEntry::english("(-100;-100)(0;0)(100;100)"))
@@ -645,6 +785,26 @@ fn build_clean_room_global_iff() -> Result<Vec<u8>, String> {
             data: encode_string_table(&table).map_err(|e| e.to_string())?,
         });
     }
+
+    // Clean-room posture clip names (`STR# 150`), naming the procedural
+    // rig's clips for every posture slot the walk and route code reads.
+    let posture_names = StringTableChunk::new(
+        *b"STR#",
+        150,
+        "Open Posture Clips",
+        StringFormat::Localized,
+        rig::posture_clip_names()
+            .into_iter()
+            .map(StringEntry::english)
+            .collect(),
+    );
+    chunks.push(ChunkData {
+        tag: *b"STR#",
+        id: 150,
+        flags: IFF_CONVERTED_FLAG,
+        label: posture_names.label.clone(),
+        data: encode_string_table(&posture_names).map_err(|e| e.to_string())?,
+    });
 
     // Clean-room House rating curves (`STR# 505`: Size & Furnishings).
     let house_curves = StringTableChunk::new(
@@ -715,13 +875,31 @@ fn build_clean_room_lot_zoning_iff(lot_number: i32) -> Result<Vec<u8>, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Builds a minimal clean-room IFF defining the two hidden lot indicator GUIDs
-/// (`0x2f72_6fff` and `0x0baa_71c5`) with trivial `return true` `Init` and a
-/// quiet `while 0 == 0 { idle(300); }` `Main` loop so standard VM lot load
-/// creates indicators cleanly and ticks indefinitely with 0 traps.
-fn build_clean_room_indicators_iff() -> Result<Vec<u8>, String> {
-    let compiled = sims_antics::compile_antics(
-        r#"
+/// The floor marker's trees ([`FLOOR_MARKER_GUID`]), beside the indicators'
+/// `Init` (4096) and `Main` (4097).
+const MARKER_INIT_TREE: u16 = 4098;
+const MARKER_MAIN_TREE: u16 = 4099;
+const MARKER_GO_HERE_TREE: u16 = 4100;
+/// The floor marker's interaction table (and its pie strings).
+const MARKER_TABLE: u16 = 140;
+/// The type a press on the floor makes (`sims_vm::FLOOR_MARKER`): the
+/// engine looks it up by this GUID.
+const FLOOR_MARKER_GUID: u32 = 0x0000_07c4;
+
+/// The indicators' and the floor marker's trees.
+///
+/// The marker stands on the floor (data word 4, levels: floor) and may be
+/// put on a floor tile or terrain (word 42). It is not solid and stands in
+/// no one's way (word 8: flag 4 set, flag 2 clear, and no route cost in
+/// word 10), so a Sim may stand on it and routes pass over it. Its one
+/// entry, "Go Here", is run by the Sim with the marker as the stack
+/// object: the Sim walks onto the marker's own place (Go To Relative
+/// Position with no direction), or, when no route reaches that place
+/// (the planner's search is bounded in a large room), to any free place
+/// next to it; and whatever the walk's outcome (it arrives, no route
+/// reaches the marker, or the action is cancelled) the marker is removed.
+/// A marker nobody walks to removes itself after 200 idles of 30 ticks.
+const INDICATOR_TREES: &str = r#"
 tree 4096 "Init" {
     return true;
 }
@@ -730,9 +908,40 @@ tree 4097 "Main" (args: 1) {
         idle(300);
     }
 }
-"#,
-    )
-    .map_err(|e| format!("compiling clean-room indicators: {e}"))?;
+tree 4098 "Marker Init" {
+    my.data[4] := 1;
+    my.data[42] := 3;
+    my.data[8] |= 4;
+    my.data[8] &= -3;
+    return true;
+}
+tree 4099 "Marker Main" (args: 1) {
+    param[0] := 0;
+    while param[0] < 200 {
+        idle(30);
+        param[0] += 1;
+    }
+    remove_object(me);
+    return true;
+}
+tree 4100 "Go Here" {
+    if !go_to_relative(location: -2, facing: 254, options: 0) {
+        go_to_relative(location: -1, facing: 254, options: 0);
+    }
+    remove_object(stack_obj);
+    return true;
+}
+"#;
+
+/// Builds a minimal clean-room IFF defining the hidden lot indicators
+/// (`0x2f72_6fff`, `0x0baa_71c5` and the cursors) with a trivial
+/// `return true` `Init` and a quiet `while 0 == 0 { idle(300); }` `Main`
+/// loop, so standard VM lot load creates them cleanly and ticks
+/// indefinitely with 0 traps, and the floor marker a press on the floor
+/// puts down ([`FLOOR_MARKER_GUID`], see [`INDICATOR_TREES`]).
+fn build_clean_room_indicators_iff() -> Result<Vec<u8>, String> {
+    let compiled = sims_antics::compile_antics(INDICATOR_TREES)
+        .map_err(|e| format!("compiling clean-room indicators: {e}"))?;
 
     let mut chunks = Vec::new();
     for (&id, bhav) in &compiled.behaviors {
@@ -790,8 +999,90 @@ tree 4097 "Main" (args: 1) {
             data: encode_objf(&objf).map_err(|e| e.to_string())?,
         });
     }
+    floor_marker_chunks(&mut chunks)?;
 
     encode_iff_with_rsmp(&chunks).map_err(|e| e.to_string())
+}
+
+/// The floor marker's definition, functions, interaction table and pie
+/// strings ([`INDICATOR_TREES`] holds its trees).
+fn floor_marker_chunks(chunks: &mut Vec<ChunkData>) -> Result<(), String> {
+    const CHUNK: u16 = 133;
+    const NAME: &str = "Open Floor Marker";
+    let mut spec = ObjdSpec::new(CHUNK, NAME, FLOOR_MARKER_GUID);
+    spec.object_type = 4;
+    spec.init_id = MARKER_INIT_TREE;
+    spec.main_id = MARKER_MAIN_TREE;
+    spec.base_graphic_id = 0;
+    spec.num_graphics = 0;
+    spec.tree_table_id = MARKER_TABLE;
+    spec.slots_id = 0;
+    spec.catalog_strings_id = 0;
+    spec.price = 0;
+    chunks.push(ChunkData {
+        tag: *b"OBJD",
+        id: CHUNK,
+        flags: IFF_CONVERTED_FLAG,
+        label: NAME.to_owned(),
+        data: encode_objd(&spec.to_chunk()).map_err(|e| e.to_string())?,
+    });
+    let objf = ObjfChunk::new(
+        CHUNK,
+        format!("{NAME} Functions"),
+        vec![
+            ObjectFunction {
+                condition: 0,
+                action: MARKER_INIT_TREE,
+            },
+            ObjectFunction {
+                condition: 0,
+                action: MARKER_MAIN_TREE,
+            },
+        ],
+    );
+    chunks.push(ChunkData {
+        tag: *b"OBJf",
+        id: CHUNK,
+        flags: IFF_CONVERTED_FLAG,
+        label: objf.label.clone(),
+        data: encode_objf(&objf).map_err(|e| e.to_string())?,
+    });
+    // One entry, never autonomous (threshold 0), with no advertisements.
+    let go_here = sims_formats::behavior::Interaction {
+        action: MARKER_GO_HERE_TREE,
+        test: 0,
+        string_index: 0,
+        flags: 0,
+        autonomy: 0,
+        attenuation_code: 0,
+        attenuation: 0.0,
+        joining_index: -1,
+        motives: Vec::new(),
+        flags2: 0,
+    };
+    let table = TtabChunk::new(MARKER_TABLE, format!("{NAME} Interactions"), vec![go_here]);
+    chunks.push(ChunkData {
+        tag: *b"TTAB",
+        id: MARKER_TABLE,
+        flags: IFF_CONVERTED_FLAG,
+        label: table.label.clone(),
+        data: encode_ttab(&table).map_err(|e| e.to_string())?,
+    });
+    let strings = StringTableChunk::new(
+        *b"TTAs",
+        MARKER_TABLE,
+        format!("{NAME} Pie Strings"),
+        StringFormat::Localized,
+        vec![StringEntry::english("Go Here")],
+    );
+    chunks.push(ChunkData {
+        tag: *b"TTAs",
+        id: MARKER_TABLE,
+        flags: IFF_CONVERTED_FLAG,
+        label: strings.label.clone(),
+        data: encode_string_table(&strings).map_err(|e| e.to_string())?,
+    });
+    Ok(())
 }
 
 /// Builds a clean-room procedural `GameData/floors.iff` providing isometric

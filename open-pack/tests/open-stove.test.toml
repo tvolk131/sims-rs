@@ -1,57 +1,91 @@
-# Live sims-vm unit tests for the Open Hearth Stove's `cook` functional (the fridge's cooking
-# chain runs it on the stove as the stack object).
+# Live sims-vm unit tests for the Open Hearth Stove: the `cook` functional the fridge's cooking
+# chain runs on it (the cook walks up first), its occupancy check, and the grime a stove gathers
+# and loses to a scrub.
 #
-# The runner makes objects off the lot's tile grid, so the stove has no tile in front of it to
-# serve a plate on and `cook` fails after the sizzle. Serving placed plates, with nutrition scaled
-# by Cooking, is `tests/integration/open_pack_behavioral.rs`'s cooking chain test.
-#
-# `cook` runs on the Sim's thread in the chain: the cooking cases run as the Sim, with a running
-# action's priority. A Sim whose action is cancelled (priority 0) while the pan is on serves
-# nothing; off the grid that looks the same as the failed placement, so the cancel (and the
-# fridge's refund) is checked by the placed cooking chain test too.
-#
-# A cook holds the stove (`occupied`) from the sizzle until it serves or fails, so a second Sim's
-# chain finds it taken; the placed two-cook test runs that contention.
+# The runner's Sim has no route anywhere, so `cook` stops at the walk: a cook who cannot reach
+# the stove serves nothing and leaves the stove untouched (the fridge then refunds). Simmering,
+# the Cooking-scaled nutrition and the novice's scorched fourth meal run in the sims-game
+# integration tests, where Sims walk. Scrubbing is the `scrub_here` body tree, run as the Sim.
 
 [subject]
 antics = "../objects/open-stove.antics"
 pack = ".."
 
-[lot]
-also = ["../objects/open-meal-plate.antics"]
+[sim]
+skills = { mechanical = 0 }
 
 [[test]]
 name = "a free stove can cook"
 tree = "Can_Cook"
 stack_obj = "object"
-params = [0, 0, 0, 0]
+params = [0, 0]
 expect = { result = true }
 
 [[test]]
 name = "a stove another Sim is cooking on cannot"
 tree = "Can_Cook"
 stack_obj = "object"
-params = [0, 0, 0, 0]
+params = [0, 0]
 given = { attrs = { occupied = 1 } }
 expect = { result = false }
 
 [[test]]
-name = "cooking takes time"
+name = "a cook who cannot reach the stove serves nothing"
 tree = "Functional_Cook"
 me = "sim"
 stack_obj = "object"
-params = [0, 0, 0, 10]
-turns = 1
-given = { sim = { priority = 50 } }
-expect = { result = "yield", attrs = { meals_cooked = 0, occupied = 1 }, sounds = ["open_stove_sizzle"] }
-
-[[test]]
-name = "a stove with no tile in front of it serves no plate"
-tree = "Functional_Cook"
-me = "sim"
-stack_obj = "object"
-params = [600, 0, 0, 10]
+params = [600, 10]
 turns = 8
 given = { sim = { priority = 50 } }
-expect = { result = false, attrs = { meals_cooked = 0, occupied = 0 }, sounds = ["open_stove_sizzle"] }
+expect = { result = false, attrs = { meals_cooked = 0, occupied = 0, grime = 0, scorched_meals = 0 }, sounds = [] }
 
+[[test]]
+name = "a greasy stove offers a scrub"
+guard = "Scrub Stove"
+given = { attrs = { grime = 5 } }
+expect = { result = true }
+
+[[test]]
+name = "a stove with a little grime does not"
+guard = "Scrub Stove"
+given = { attrs = { grime = 4 } }
+expect = { result = false }
+
+[[test]]
+name = "a stove being cooked on is not scrubbed"
+guard = "Scrub Stove"
+given = { attrs = { grime = 8, occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Scrub Stove gives up cleanly when no route reaches the stove"
+interaction = "Scrub Stove"
+given = { attrs = { grime = 6 } }
+expect = { attrs = { grime = 6, occupied = 0 }, sounds = [] }
+
+[[test]]
+name = "scrubbing takes the grime off two points a stretch and trains Mechanical"
+tree = "scrub_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { grime = 6 }, sim = { priority = 50 } }
+expect = { attrs = { grime = 0 }, data = { 7 = 0 }, sim = { skills = { mechanical = 3 } }, sounds = ["open_stove_scrub"], turns = 16 }
+
+[[test]]
+name = "an odd point of grime takes one more stretch"
+tree = "scrub_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { grime = 7 }, sim = { priority = 50 } }
+expect = { attrs = { grime = 0 }, turns = 21 }
+
+[[test]]
+name = "a cancelled scrub keeps the grime"
+tree = "scrub_here"
+me = "sim"
+stack_obj = "object"
+turns = 40
+given = { attrs = { grime = 6 }, sim = { priority = 0 } }
+expect = { attrs = { grime = 6 }, data = { 7 = -8 }, sim = { skills = { mechanical = 0 } }, sounds = ["open_stove_scrub"] }

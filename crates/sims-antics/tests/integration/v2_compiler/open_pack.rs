@@ -2,6 +2,68 @@
 
 use super::*;
 
+/// The fixture's lot has no routes, so an open-pack entry's walk over gives up. This picks
+/// `label` on `target` through the real pie menu, with the entry's action swapped for its
+/// routed body (`body`, the `*_here` tree it runs once the Sim stands there), and steps the
+/// Sim until the body returns.
+fn run_routed_body(vm: &mut V2VmFixture, target: u16, label: &str, body: u16) {
+    let interp = Interpreter::new(&vm.program, &vm.catalog, Stream::Lot);
+    let names = vm
+        .ttas_by_guid
+        .get(&vm.world.objects[&target].guid)
+        .cloned();
+    let mut chosen = interp
+        .pie_menu(&mut vm.world, vm.sim_id, target)
+        .expect("pie_menu")
+        .into_iter()
+        .find(|e| {
+            e.name.clone().or_else(|| {
+                names
+                    .as_ref()
+                    .and_then(|v| v.get(e.action.table_index as usize).cloned())
+            }) == Some(label.to_owned())
+        })
+        .unwrap_or_else(|| panic!("{label} is not offered on object {target}"));
+    chosen.action.action = body;
+    interp
+        .pick(&mut vm.world, vm.sim_id, chosen.action)
+        .expect("pick")
+        .expect("queue accepted");
+    let mut started = false;
+    for _ in 0..80 {
+        vm.world.objects.get_mut(&vm.sim_id).unwrap().data[25] = 1;
+        interp
+            .turn(&mut vm.world, vm.sim_id, 4_000)
+            .expect("VM trap in the body");
+        let depth = vm.world.objects[&vm.sim_id].stack.len();
+        if depth > 1 {
+            started = true;
+        } else if started
+            || vm.world.objects[&vm.sim_id]
+                .person
+                .as_ref()
+                .unwrap()
+                .active
+                .uid
+                == 0
+        {
+            break;
+        }
+    }
+    let person = vm
+        .world
+        .objects
+        .get_mut(&vm.sim_id)
+        .unwrap()
+        .person
+        .as_mut()
+        .unwrap();
+    person.active.uid = 0;
+    person.active.flags = 0;
+    person.data[33] = 0;
+    person.object_uses.clear();
+}
+
 // ===========================================================================
 // 6. On-Disk `open-pack/` v2 Migration, Zero-`object.toml`, & 20/20 Expand Gate
 // ===========================================================================
@@ -138,7 +200,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
             0x7F00_0002,
             "Open Camp Cot",
             &[3],
-            &["open_cot_settle"],
+            &["open_cot_fold", "open_cot_settle"],
         ),
         (
             "open-basin",
@@ -152,7 +214,11 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
             0x7F00_0012,
             "Open Double Bed",
             &[3, 3],
-            &["open_double_bed_settle", "open_double_bed_wake"],
+            &[
+                "open_double_bed_settle",
+                "open_double_bed_tidy",
+                "open_double_bed_wake",
+            ],
         ),
         (
             "open-fridge",
@@ -166,14 +232,18 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
             0x7F00_0021,
             "Open Oak Counter",
             &[0, 3],
-            &["open_counter_chop"],
+            &[
+                "open_counter_chop",
+                "open_counter_plate",
+                "open_counter_wipe",
+            ],
         ),
         (
             "open-stove",
             0x7F00_0022,
             "Open Hearth Stove",
             &[3],
-            &["open_stove_sizzle"],
+            &["open_stove_scrub", "open_stove_sizzle", "open_stove_smoke"],
         ),
         (
             "open-meal-plate",
@@ -219,7 +289,12 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
             0x7F00_0052,
             "Open Retro Television",
             &[3],
-            &["open_tv_click", "open_tv_jingle"],
+            &[
+                "open_tv_click",
+                "open_tv_fizzle",
+                "open_tv_jingle",
+                "open_tv_wrench",
+            ],
         ),
         (
             "open-bookshelf",
@@ -328,7 +403,11 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
     );
     // A lit lamp raises Room through its room impact (data word 7), which the room score adds.
     assert_eq!(vm.obj_data(lamp_id, 7), 5, "a lit lamp has a room impact");
+    // With no route to the lamp, the switch gives up and leaves the light alone.
     vm.run_interaction(lamp_id, "Turn Off Light", None);
+    assert_eq!(vm.obj_attr(lamp_id, 1), 1, "no route, no switch");
+    // At the lamp, the switch (tree 4221) turns it off.
+    run_routed_body(&mut vm, lamp_id, "Turn Off Light", 4221);
     assert_eq!(vm.obj_attr(lamp_id, 1), 0);
     assert_eq!(
         vm.obj_data(lamp_id, 0),
@@ -336,7 +415,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
         "Turn Off Light switches to off graphic 1"
     );
     assert_eq!(vm.obj_data(lamp_id, 7), 0, "a dark lamp has no room impact");
-    vm.run_interaction(lamp_id, "Turn On Light", None);
+    run_routed_body(&mut vm, lamp_id, "Turn On Light", 4220);
     assert_eq!(vm.obj_attr(lamp_id, 1), 1);
     assert_eq!(
         vm.obj_data(lamp_id, 0),
@@ -349,40 +428,61 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
         "Turn On Light hook must restore the lamp's room impact"
     );
 
-    // 6. Verify 2-Sim contention on `open-cot`: while Sim 1 naps, Sim 2 cannot claim the cot!
+    // 6. Two Sims and one `open-cot`: the cot's lock is held from the pick until the entry
+    //    ends, and its guard hides Take a Nap from anyone else meanwhile.
     let cot_id = vm.spawn(0x7F00_0002, 6, 4);
     let sim2_id = 10u16;
     vm.world.order.push(sim2_id);
     vm.world.people.push(sim2_id);
     vm.world.objects.insert(sim2_id, make_sim_object(sim2_id));
-
     let sim1_id = vm.sim_id;
-    let interp = Interpreter::new(&vm.program, &vm.catalog, Stream::Lot);
-    let entries1 = interp.pie_menu(&mut vm.world, sim1_id, cot_id).unwrap();
+    let naps = |vm: &V2VmFixture| {
+        Interpreter::new(&vm.program, &vm.catalog, Stream::Lot)
+            .pie_menu(&mut vm.world.clone(), sim2_id, cot_id)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(naps(&vm), 1, "Sim 2 sees Take a Nap when the cot is vacant");
+
+    // With no route to the cot, Sim 1's nap gives up cleanly: the lock is let go, no nap is
+    // counted, and the blanket stays folded.
+    vm.run_interaction(cot_id, "Take a Nap", None);
+    assert_eq!(vm.obj_attr(cot_id, 0), 0, "the lock is let go");
+    assert_eq!(vm.obj_attr(cot_id, 1), 0, "the blanket stays folded");
+    assert_eq!(vm.obj_attr(cot_id, 2), 0, "no nap is counted");
+    assert_eq!(naps(&vm), 1, "the cot is free again");
+
+    // While a Sim holds the cot, Sim 2 is not offered it; once it is let go, it is.
+    vm.world.objects.get_mut(&cot_id).unwrap().attributes[0] = 1;
     assert_eq!(
-        entries1.len(),
-        1,
-        "Sim 1 sees Take a Nap when cot is vacant"
+        naps(&vm),
+        0,
+        "Sim 2 must not be offered Take a Nap on a held cot"
     );
-    let uid1 = interp
-        .pick(&mut vm.world, sim1_id, entries1[0].action.clone())
+    vm.world.objects.get_mut(&cot_id).unwrap().attributes[0] = 0;
+    assert_eq!(
+        naps(&vm),
+        1,
+        "Sim 2 sees Take a Nap again once the cot is let go"
+    );
+
+    // At the cot, Sim 1 settles in (tree 4200); woken part way, it leaves the blanket heaped.
+    let interp = Interpreter::new(&vm.program, &vm.catalog, Stream::Lot);
+    let mut chosen = interp
+        .pie_menu(&mut vm.world, sim1_id, cot_id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("Take a Nap");
+    chosen.action.action = 4200;
+    let uid = interp
+        .pick(&mut vm.world, sim1_id, chosen.action)
         .unwrap()
         .unwrap();
     vm.world.objects.get_mut(&sim1_id).unwrap().data[25] = 1;
     let st = interp.turn(&mut vm.world, sim1_id, 4_000).unwrap();
-    assert!(matches!(st, Status::Yielded));
-    assert_eq!(
-        vm.world.objects[&cot_id].attributes[0], 1,
-        "cot locked by Sim 1"
-    );
-    // While Sim 1 occupies the cot, Sim 2's pie menu must hide "Take a Nap"!
-    let entries2_busy = interp.pie_menu(&mut vm.world, sim2_id, cot_id).unwrap();
-    assert!(
-        entries2_busy.is_empty(),
-        "Sim 2 must not be offered Take a Nap while Sim 1 occupies open-cot"
-    );
-    // Cancel Sim 1 -> lock releases -> Sim 2 is offered "Take a Nap"!
-    assert!(interp.cancel(&mut vm.world, sim1_id, uid1).unwrap());
+    assert!(matches!(st, Status::Yielded), "the nap runs on");
+    assert!(interp.cancel(&mut vm.world, sim1_id, uid).unwrap());
     for _ in 0..16 {
         vm.world.objects.get_mut(&sim1_id).unwrap().data[25] = 1;
         let _ = interp.turn(&mut vm.world, sim1_id, 4_000).unwrap();
@@ -390,15 +490,11 @@ fn on_disk_open_pack_is_pure_v2_expands_all_20_objects_and_passes_safety() {
             break;
         }
     }
+    assert_eq!(vm.world.objects[&sim1_id].stack.len(), 1, "the nap ends");
     assert_eq!(
-        vm.world.objects[&cot_id].attributes[0], 0,
-        "cot lock released"
-    );
-    let entries2_free = interp.pie_menu(&mut vm.world, sim2_id, cot_id).unwrap();
-    assert_eq!(
-        entries2_free.len(),
+        vm.obj_attr(cot_id, 1),
         1,
-        "Sim 2 sees Take a Nap again once Sim 1 vacates open-cot"
+        "a cut-short nap leaves the blanket heaped"
     );
 }
 

@@ -1,8 +1,18 @@
-// Open Oak Counter (0x7F00_0021) — kitchen prep surface (OBJf functional prep).
+// Open Oak Counter (0x7F00_0021) — the kitchen prep surface in the fridge's cooking chain: the
+// cook walks up to chop (OBJf functional prep), and comes back to plate the finished meal on the
+// counter top (OBJf functional serve). Every prep drops crumbs, and a crumby counter drags its
+// room down until someone wipes it.
+
+use crate::common::helpers::{approach, run_timed_cycles};
+use crate::objects::open_meal_plate::OpenMealPlate;
+use std::engine::RefreshMode;
+use std::math::max;
 
 struct OpenOakCounter {
     meals_prepped: i16,
     occupied: bool,
+    crumbs: i16,
+    meals_served: i16,
 }
 
 impl Default for OpenOakCounter {
@@ -10,6 +20,8 @@ impl Default for OpenOakCounter {
         Self {
             meals_prepped: 0,
             occupied: false,
+            crumbs: 0,
+            meals_served: 0,
         }
     }
 }
@@ -19,27 +31,133 @@ impl Object for OpenOakCounter {
     const GUID: u32 = 0x7F00_0021;
     const PRICE: u16 = 260;
     const CATEGORY: Category = Category::Surfaces;
-    const DESCRIPTION: &str = "A clean-room kitchen prep counter providing a food-preparation surface callback for the cooking chain.";
+    const DESCRIPTION: &str = "A clean-room oak kitchen counter for chopping ingredients and plating meals, which gathers crumbs until it is wiped.";
     const SPRITE: Sprite = Sprite::procedural("counter", #A67A4E, #E8E4DA, #583E2A);
 }
 
 impl OpenOakCounter {
     const PREP_SCORE: i16 = 50;
+    const SERVE_SCORE: i16 = 50;
     const PREP_NUTRITION_BONUS: i16 = 10;
+    /// Chopping: three stretches of four ticks.
+    const CHOP_CYCLES: i16 = 3;
+    const CHOP_TICKS: i16 = 4;
+    /// Plating: one stretch of three ticks.
+    const PLATE_CYCLES: i16 = 1;
+    const PLATE_TICKS: i16 = 3;
+    /// The floor tiles beside the cook a meal can go down on, as turns from the way the cook
+    /// faces (eighths of a circle): right, behind, left.
+    const BESIDE_RIGHT: i16 = 2;
+    const QUARTER_TURN: i16 = 2;
+    const BESIDE_LEFT: i16 = 6;
+
+    /// From this many crumbs the counter looks messy and offers a wipe.
+    const MESSY_CRUMBS: i16 = 4;
+    /// The room impact (object data word 7) of a messy counter.
+    const MESSY_ROOM_IMPACT: i16 = -5;
+    /// Wiping: each stretch of four ticks clears two crumbs.
+    const WIPE_TICKS: i16 = 4;
+    const WIPE_STEP: i16 = 2;
+    const MAX_WIPE_CYCLES: i16 = 8;
 
     const CHOP: Sound = Sound::preset("wood_creak", "open_counter_chop");
+    const SET_DOWN: Sound = Sound::preset("ui_click", "open_counter_plate");
+    const WIPE: Sound = Sound::preset("soft_thud", "open_counter_wipe");
 
     const TOP_SURFACE: Slot = Slot::container([0.0, 0.0, 0.64]);
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
+    /// The cook walks up and chops for three stretches; the prep adds its bonus to the meal's
+    /// nutrition. A cook who cannot reach the counter, or is cancelled mid-chop, preps nothing.
     #[functional(prep, score = PREP_SCORE, guard = Self::can_prep)]
     fn prep(&mut self, sim: &mut Sim) -> i16 {
-        self.meals_prepped += 1;
+        if !approach(sim) {
+            return false;
+        }
         play_sound(CHOP);
+        if !run_timed_cycles(CHOP_CYCLES, CHOP_TICKS) {
+            return false;
+        }
+        self.meals_prepped += 1;
+        self.crumbs += 1;
+        self.update_mess();
         return PREP_NUTRITION_BONUS;
     }
 
     fn can_prep(&self, sim: &Sim) -> bool {
         !self.occupied
+    }
+
+    /// The cook comes back with the pan and plates the meal on the counter top (or, with the
+    /// top taken, on a free floor tile beside the cook). Returns the plate.
+    #[functional(serving_surface, score = SERVE_SCORE, guard = Self::can_serve)]
+    fn serving_surface(&mut self, sim: &mut Sim, lot: &mut Lot, nutrition: i16) -> ObjectId {
+        if !approach(sim) || !run_timed_cycles(PLATE_CYCLES, PLATE_TICKS) {
+            return false;
+        }
+        let Some(plate) = CreateObject::typed::<OpenMealPlate>().at(stack_slot).spawn() else {
+            // The top is taken (a plate nobody has cleared yet), and the cook stands on the tile
+            // in front: the meal goes down on the first free floor tile beside the cook (to the
+            // right, behind, then to the left). With none free, nothing is served.
+            let mut turn: i16 = BESIDE_RIGHT;
+            while turn <= BESIDE_LEFT {
+                let Some(floor_plate) = CreateObject::typed::<OpenMealPlate>().at(turned).local(turn).flags(CreateFlags::OnFreeTile).spawn() else {
+                    turn += QUARTER_TURN;
+                    continue;
+                };
+                floor_plate.nutrition = nutrition;
+                play_sound(SET_DOWN);
+                self.meals_served += 1;
+                return floor_plate;
+            }
+            return false;
+        };
+        plate.nutrition = nutrition;
+        play_sound(SET_DOWN);
+        self.meals_served += 1;
+        return plate;
+    }
+
+    fn can_serve(&self, sim: &Sim) -> bool {
+        !self.occupied
+    }
+
+    /// A messy counter lowers its room's score; a clean one is neutral.
+    fn update_mess(&mut self) {
+        if self.crumbs >= MESSY_CRUMBS {
+            self.room_impact = MESSY_ROOM_IMPACT;
+        } else {
+            self.room_impact = 0;
+        }
+        self.refresh(RefreshMode::RecountRoom);
+    }
+
+    #[interaction("Wipe Counter", autonomy = 35, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_wipe_counter)]
+    fn wipe_counter(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.wipe_here(sim);
+    }
+
+    fn can_wipe_counter(&self, sim: &Sim) -> bool {
+        self.crumbs >= MESSY_CRUMBS
+    }
+
+    /// Wipes two crumbs away per stretch until the counter is clean; a cancelled wipe keeps
+    /// what it cleared.
+    #[bhav(id = 4200)]
+    fn wipe_here(&mut self, sim: &mut Sim) {
+        play_sound(WIPE);
+        let mut crumbs = self.crumbs;
+        for _ in 0..MAX_WIPE_CYCLES cancel_on_abort {
+            if crumbs <= 0 {
+                break;
+            }
+            sleep(WIPE_TICKS);
+            crumbs = max(crumbs - WIPE_STEP, 0);
+        }
+        self.crumbs = crumbs;
+        self.update_mess();
     }
 }

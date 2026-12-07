@@ -147,13 +147,83 @@ impl Game {
         self.hud.take_pointer()
     }
 
-    /// Closes the pie menu; false if none was open.
+    /// Closes the pie menu; false if none was open. A floor marker whose
+    /// menu it was is removed, as a menu closed with no pick does.
     pub fn close_menu(&mut self) -> bool {
         let closed = self.hud.menu.take().is_some();
         if closed {
             self.highlighted = None;
         }
+        self.settle_floor_marker();
         closed
+    }
+
+    /// A live-mode press at `point` that finds no object (`0x48cbec`,
+    /// `0x48ce9e`..`0x48d021`): with a person selected, a marker is put
+    /// down where the press is ([`sims_vm::boot::Lot::place_floor_marker`],
+    /// at the press's unrotated lot position on the viewed level) and its
+    /// pie menu opens for the selected person. True if the press was taken.
+    ///
+    /// A lot with no marker type (GUID `0x7c4`), or a press where none
+    /// fits, puts nothing down and opens nothing, as in the original. In
+    /// co-op a press changes nothing locally: the shared lot only takes
+    /// commands, and none puts a marker down, so the press does nothing.
+    pub(in crate::game) fn press_floor(&mut self, point: [i32; 2]) -> bool {
+        if self.coop.is_active() || self.stopped.is_some() {
+            return false;
+        }
+        let Some(person) = self.lot.world().selected() else {
+            return false;
+        };
+        // A marker an earlier press left with no open menu goes first.
+        self.settle_floor_marker();
+        let at = self.unproject_build_fine(point);
+        let level = self.view.camera.level;
+        match self.lot.place_floor_marker(person, at, level) {
+            Ok(click) => {
+                self.keep_sounds(click.sounds);
+                self.deliver_lot_removals();
+                let Some(marker) = click.marker else {
+                    return false;
+                };
+                self.dirty = true;
+                self.prev_steady_key = None;
+                self.present_damage = None;
+                self.floor_marker = Some(marker);
+                self.open_menu(marker, point);
+                // A listing that offers nothing removes the marker at once
+                // (`0x48d1a9`).
+                self.settle_floor_marker();
+                true
+            }
+            Err(e) => {
+                self.note = Some(format!("No marker was put down: {e}"));
+                true
+            }
+        }
+    }
+
+    /// Removes the floor marker a press put down once its pie menu is no
+    /// longer open and nothing was picked from it (`0x48d310` → `0x44123f`).
+    /// A pick ([`Game::order`]) hands the marker to its entry instead.
+    pub(in crate::game) fn settle_floor_marker(&mut self) {
+        let Some(marker) = self.floor_marker else {
+            return;
+        };
+        if self.hud.menu.as_ref().is_some_and(|m| m.object == marker) {
+            return;
+        }
+        self.floor_marker = None;
+        if self.lot.world().objects.get(&marker).map(|o| o.guid) != Some(sims_vm::FLOOR_MARKER) {
+            return;
+        }
+        if let Ok(sounds) = self.lot.remove_floor_marker(marker) {
+            self.keep_sounds(sounds);
+            self.dirty = true;
+            self.prev_steady_key = None;
+            self.present_damage = None;
+        }
+        self.deliver_lot_removals();
     }
 
     /// The interface's part of signal 0x87, sent as object or person `id`
@@ -261,6 +331,11 @@ impl Game {
             .as_ref()
             .and_then(|a| u16::try_from(a.caller).ok())
             .unwrap_or(person);
+        // A pick from a floor marker's menu leaves the marker on the lot
+        // for the picked entry (`0x48ddcb`), once the pick is taken: a pick
+        // refused (a full queue) leaves no action to own the marker, so it is
+        // removed as a menu closed with no pick removes it.
+        let from_marker = self.floor_marker == Some(object);
         if self.coop.is_active() {
             let cmd = match &entry.action {
                 Some(action) => NetCommand::SimActionPick {
@@ -278,7 +353,9 @@ impl Game {
                     args: [0; 4],
                 },
             };
-            self.note = Some(match self.coop.submit_command(cmd) {
+            let sent = self.coop.submit_command(cmd);
+            self.hand_off_floor_marker(from_marker, sent.is_ok());
+            self.note = Some(match sent {
                 Ok(()) => format!("Sent \"{label}\" for person {on}."),
                 Err(e) => format!("\"{label}\" was not sent: {e}"),
             });
@@ -296,6 +373,7 @@ impl Game {
         } else {
             self.play_pick_error();
         }
+        self.hand_off_floor_marker(from_marker, matches!(queued, Ok(Some(_))));
         self.flush_hud_sounds();
         self.note = Some(match queued {
             Ok(Some(_)) => {
@@ -307,6 +385,22 @@ impl Game {
             Ok(None) => format!("\"{label}\" was not queued for person {on}."),
             Err(e) => format!("\"{label}\" was not queued: {e}"),
         });
+    }
+
+    /// After a pick from the floor marker's menu (`from_marker`): a pick
+    /// `taken` hands the marker to its entry (the action removes it), and
+    /// one refused leaves nothing to own it, so it goes as a menu closed
+    /// with no pick takes it ([`Game::settle_floor_marker`], which waits
+    /// for a menu still open on it to close).
+    fn hand_off_floor_marker(&mut self, from_marker: bool, taken: bool) {
+        if !from_marker {
+            return;
+        }
+        if taken {
+            self.floor_marker = None;
+        } else {
+            self.settle_floor_marker();
+        }
     }
 
     /// Plays `UI_error` for a refused pie pick through the Live tool's

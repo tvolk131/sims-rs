@@ -1,5 +1,7 @@
-# Live sims-vm unit tests for the Open Wall Phone: dialog answers, funds, and the fridge
-# it restocks.
+# Live sims-vm unit tests for the Open Wall Phone: the service menu and grocery orders (dialog
+# answers, funds, and the fridge a delivery restocks), and a friend's call. Every entry walks to
+# the phone first; the runner's Sim has no route there, so the walks are tested as clean
+# refusals and the work as the trees that run once the Sim stands at the phone.
 
 [subject]
 antics = "../objects/open-wall-phone.antics"
@@ -12,34 +14,119 @@ also = [{ antics = "../objects/open-fridge.antics", pack = ".." }]
 motives = { social = 0, fun = 0, comfort = 0 }
 
 [[test]]
-name = "ordering groceries with enough money debits $40"
-interaction = "Order Groceries"
+name = "ordering groceries with enough money debits $40 and restocks the fridge"
+tree = "place_grocery_order"
+me = "sim"
+stack_obj = "object"
+turns = 10
 answers = [1]
 given = { funds = 100, create = ["open-fridge"] }
-expect = { funds = 60, attrs = { last_outcome = 1, completed_calls = 1 }, dialogs = ["yes_no"], sounds = ["open_phone_dial", "open_phone_confirm"], sim = { motives = { comfort = 10 } } }
+expect = { result = true, funds = 60, attrs = { last_outcome = 1, completed_calls = 1 }, objects = { open-fridge = { count = 1, attrs = { stock = 9 } } }, dialogs = ["yes_no"], sounds = ["open_phone_dial", "open_phone_confirm"], sim = { motives = { comfort = 10 } } }
 
 [[test]]
 name = "ordering groceries without the money changes nothing"
-interaction = "Order Groceries"
+tree = "place_grocery_order"
+me = "sim"
+stack_obj = "object"
+turns = 10
 answers = [1]
 given = { funds = 10 }
-expect = { funds = 10, attrs = { last_outcome = 5, completed_calls = 0 }, sounds = ["open_phone_dial"] }
+expect = { result = false, funds = 10, attrs = { last_outcome = 5, completed_calls = 0 }, sounds = ["open_phone_dial"] }
 
 [[test]]
 name = "cancelling the order"
-interaction = "Order Groceries"
+tree = "place_grocery_order"
+me = "sim"
+stack_obj = "object"
+turns = 10
 answers = [2]
 given = { funds = 100 }
-expect = { funds = 100, attrs = { last_outcome = 4 }, dialogs = ["yes_no"] }
+expect = { result = true, funds = 100, attrs = { last_outcome = 4 }, dialogs = ["yes_no"] }
 
 [[test]]
-name = "chatting with a neighbour"
-interaction = "Use Phone"
+name = "Order Groceries gives up cleanly when no route reaches the phone"
+interaction = "Order Groceries"
+given = { funds = 100 }
+expect = { funds = 100, attrs = { last_outcome = 0, completed_calls = 0, occupied = 0 }, dialogs = [], sounds = [] }
+
+[[test]]
+name = "chatting with a neighbour from the service menu"
+tree = "service_menu"
+me = "sim"
+stack_obj = "object"
+turns = 10
 answers = [2]
-expect = { attrs = { last_outcome = 2, completed_calls = 1, occupied = 0 }, dialogs = ["yes_no_cancel"], sim = { motives = { social = 35, fun = 15 } }, sounds = ["open_phone_ring", "open_phone_dial", "open_phone_confirm"] }
+expect = { result = true, attrs = { last_outcome = 2, completed_calls = 1 }, dialogs = ["yes_no_cancel"], sim = { motives = { social = 35, fun = 15 } }, sounds = ["open_phone_ring", "open_phone_dial", "open_phone_confirm"] }
 
 [[test]]
 name = "community info shows an inform dialog"
-interaction = "Use Phone"
+tree = "service_menu"
+me = "sim"
+stack_obj = "object"
+turns = 10
 answers = [3]
-expect = { attrs = { last_outcome = 3 }, dialogs = ["yes_no_cancel", "ok"], sim = { motives = { fun = 10 } } }
+expect = { result = true, attrs = { last_outcome = 3 }, dialogs = ["yes_no_cancel", "ok"], sim = { motives = { fun = 10 } } }
+
+[[test]]
+name = "Use Phone gives up cleanly when no route reaches the phone"
+interaction = "Use Phone"
+expect = { attrs = { last_outcome = 0, completed_calls = 0, occupied = 0 }, dialogs = [], sounds = [], sim = { motives = { social = 0 } } }
+
+[[test]]
+name = "a lonely Sim may call a friend"
+guard = "Call a Friend"
+given = { sim = { motives = { social = 79 } } }
+expect = { result = true }
+
+[[test]]
+name = "a Sim with plenty of Social has nobody to call"
+guard = "Call a Friend"
+given = { sim = { motives = { social = 80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Call a Friend is not offered while the line is busy"
+guard = "Call a Friend"
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "a call that tops Social up hangs up early"
+tree = "talk_with_friend"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { social = 94, fun = 10 } } }
+expect = { result = true, attrs = { last_outcome = 6, friend_calls = 1, completed_calls = 1 }, sim = { motives = { social = 98, fun = 10 } }, sounds = ["open_phone_dial", "open_phone_ring", "open_phone_ring", "open_phone_ring", "open_phone_confirm"] }
+
+[[test]]
+name = "a long call keeps talking Social up a stretch at a time"
+tree = "talk_with_friend"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { social = 40 } } }
+expect = { result = "yield", attrs = { friend_calls = 0 }, sim = { motives = { social = 44 } } }
+
+[[test]]
+name = "the call is still ringing after a few ticks"
+tree = "talk_with_friend"
+me = "sim"
+stack_obj = "object"
+turns = 5
+given = { sim = { priority = 50, motives = { social = 40 } } }
+expect = { result = "yield", attrs = { friend_calls = 0 }, sim = { motives = { social = 40 } }, sounds = ["open_phone_dial", "open_phone_ring"] }
+
+[[test]]
+name = "hanging up early still counts the call"
+tree = "talk_with_friend"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { sim = { priority = 0, motives = { social = 40 } } }
+expect = { result = true, attrs = { friend_calls = 1 }, sim = { motives = { social = 40 } } }
+
+[[test]]
+name = "Call a Friend gives up cleanly when no route reaches the phone"
+interaction = "Call a Friend"
+expect = { attrs = { friend_calls = 0, occupied = 0 }, sounds = [], sim = { motives = { social = 0 } } }

@@ -5,15 +5,19 @@ use crate::common::helpers::restore_motive_loop;
 pub trait SeatBase: Object {
     const CATEGORY: Category = Category::Seating;
 
-    const SIT_TICKS: i16 = 2;
-    const SIT_CYCLES: i16 = 3;
-    const COMFORT_STEP: i16 = 18;
+    /// Ticks per settling cycle: a seated Sim eases into the seat a little at a time.
+    const SIT_TICKS: i16 = 4;
+    /// The most settling cycles one sitting takes; it ends sooner once Comfort is full.
+    const SIT_CYCLES: i16 = 24;
+    const COMFORT_STEP: i16 = 5;
     const MAX_ENTRY_COMFORT: i16 = 95;
 
     const CREAK: Sound = Sound::preset("wood_creak");
 
     const SEAT_ENTRY: Slot = Slot::routing([0.0, -0.75, 0.0]).sitting();
 
+    /// Sits until Comfort is full, the cycles run out, or the Sim is called away. Returns the
+    /// cycles sat.
     fn sit_comfort_loop(&self, sim: &mut Sim) -> i16 {
         restore_motive_loop(sim, Motive::Comfort, SIT_CYCLES, COMFORT_STEP, SIT_TICKS)
     }

@@ -1,44 +1,99 @@
-# Live sims-vm unit tests for the Open Ceramic Basin: the Bladder guard, a full Bladder and a
-# Hygiene top-up per use, and the use counter.
+# Live sims-vm unit tests for the Open Ceramic Basin: walking up first (a Sim with no route gives
+# up), washing hands (Hygiene in 8-point cycles) that splashes the basin's room impact down,
+# and washing the dishes once it looks messy, which leaves it tidy.
 
 [subject]
 antics = "../objects/open-basin.antics"
 pack = ".."
 
 [sim]
-motives = { bladder = 0, hygiene = 0 }
+motives = { hygiene = 0 }
 
 [[test]]
-name = "the basin is offered below 90 Bladder"
-guard = "Use Basin"
-given = { sim = { motives = { bladder = 89 } } }
+name = "hand washing is offered below 90 Hygiene"
+guard = "Wash Hands"
+given = { sim = { motives = { hygiene = 89 } } }
 expect = { result = true }
 
 [[test]]
-name = "the basin is not offered at 90 Bladder"
-guard = "Use Basin"
-given = { sim = { motives = { bladder = 90 } } }
+name = "hand washing is not offered at 90 Hygiene"
+guard = "Wash Hands"
+given = { sim = { motives = { hygiene = 90 } } }
 expect = { result = false }
 
 [[test]]
-name = "a use fills Bladder and washes hands"
-interaction = "Use Basin"
-expect = { attrs = { uses = 1 }, sim = { motives = { bladder = 100, hygiene = 25 } }, sounds = ["open_basin_flush"] }
+name = "Wash Hands gives up cleanly when no route reaches the basin"
+interaction = "Wash Hands"
+expect = { attrs = { uses = 0 }, data = { 7 = 0 }, sim = { motives = { hygiene = 0 } }, sounds = [] }
+
+[[test]]
+name = "washing hands scrubs for three cycles and splashes the basin"
+tree = "wash_hands_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { sim = { priority = 50 } }
+expect = { attrs = { uses = 1 }, data = { 7 = -2 }, sim = { motives = { hygiene = 24 } }, sounds = ["open_basin_flush"], turns = 10 }
 
 [[test]]
 name = "Hygiene stops at the motive maximum"
-interaction = "Use Basin"
-given = { sim = { motives = { hygiene = 90 } } }
-expect = { sim = { motives = { bladder = 100, hygiene = 100 } } }
+tree = "wash_hands_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { sim = { priority = 50, motives = { hygiene = 95 } } }
+expect = { sim = { motives = { hygiene = 100 } }, turns = 4 }
 
 [[test]]
-name = "uses accumulate"
-interaction = "Use Basin"
-given = { attrs = { uses = 4 } }
-expect = { attrs = { uses = 5 } }
+name = "splashes stop at the messiest the basin gets"
+tree = "wash_hands_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { attrs = { uses = 4 }, data = { 7 = -8 }, sim = { priority = 50 } }
+expect = { attrs = { uses = 5 }, data = { 7 = -8 } }
 
 [[test]]
-name = "a Sim with a full Bladder is not offered the basin"
-interaction = "Use Basin"
-given = { sim = { motives = { bladder = 100 } } }
-expect = { result = "unavailable", attrs = { uses = 0 }, sounds = [] }
+name = "a cancelled wash is not a use"
+tree = "wash_hands_here"
+me = "sim"
+stack_obj = "object"
+turns = 20
+given = { sim = { priority = 0 } }
+expect = { attrs = { uses = 0 }, data = { 7 = 0 }, sim = { motives = { hygiene = 0 } } }
+
+[[test]]
+name = "a clean basin offers no dishes"
+guard = "Wash Dishes"
+given = { data = { 7 = -2 } }
+expect = { result = false }
+
+[[test]]
+name = "a messy basin offers the dishes"
+guard = "Wash Dishes"
+given = { data = { 7 = -4 } }
+expect = { result = true }
+
+[[test]]
+name = "Wash Dishes gives up cleanly when no route reaches the basin"
+interaction = "Wash Dishes"
+given = { data = { 7 = -6 } }
+expect = { data = { 7 = -6 }, sounds = [] }
+
+[[test]]
+name = "washing the dishes leaves the basin tidy"
+tree = "wash_dishes_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { data = { 7 = -6 }, sim = { priority = 50 } }
+expect = { data = { 7 = 3 }, sounds = ["open_basin_flush"], turns = 21 }
+
+[[test]]
+name = "cancelled dishes stay dirty"
+tree = "wash_dishes_here"
+me = "sim"
+stack_obj = "object"
+turns = 30
+given = { data = { 7 = -6 }, sim = { priority = 0 } }
+expect = { data = { 7 = -6 } }

@@ -1,32 +1,34 @@
-// Shared bed trait for single and multi-tile sleeping furniture.
+// Shared bed trait for single and multi-tile sleeping furniture: a long, cancel-safe sleep that
+// tops Energy up, leaves the covers rumpled (an unmade bed drags the room down), and a short
+// tidy-up that makes the bed again.
 
-use crate::common::helpers::{restore_two_motives_loop, restore_two_motives_tracked};
+use crate::common::helpers::{restore_two_motives_tracked, run_timed_cycles};
 
 pub trait BedBase: Object {
     const CATEGORY: Category = Category::Seating;
 
-    const SLEEP_TICKS: i16 = 2;
-    const SLEEP_CYCLES: i16 = 3;
-    const ENERGY_STEP: i16 = 20;
-    const COMFORT_STEP: i16 = 5;
+    /// Ticks per sleep cycle: a sleeping Sim regains a little Energy at a time.
+    const SLEEP_TICKS: i16 = 6;
+    /// The most cycles one sleep lasts; it ends sooner once Energy reaches `WAKE_ENERGY`.
+    const SLEEP_CYCLES: i16 = 70;
+    const ENERGY_STEP: i16 = 3;
+    const COMFORT_STEP: i16 = 1;
+    /// A Sim at or above this Energy is not tired enough to lie down.
     const MAX_ENTRY_ENERGY: i16 = 80;
-    const WAKE_ENERGY: i16 = 100;
+    /// The Energy a sleeper wakes at.
+    const WAKE_ENERGY: i16 = 98;
+
+    /// Ticks per tidying cycle and the cycles making the bed takes.
+    const MAKE_TICKS: i16 = 3;
+    const MAKE_CYCLES: i16 = 6;
+    /// The room impact (object data word 7) of rumpled covers: the room score counts it.
+    const UNMADE_ROOM_IMPACT: i16 = -3;
 
     const SETTLE: Sound = Sound::preset("soft_thud");
+    const TIDY: Sound = Sound::preset("soft_thud");
 
-    fn run_sleep_loop(&self, sim: &mut Sim) -> i16 {
-        restore_two_motives_loop(
-            sim,
-            Motive::Energy,
-            ENERGY_STEP,
-            Motive::Comfort,
-            COMFORT_STEP,
-            SLEEP_CYCLES,
-            SLEEP_TICKS,
-            WAKE_ENERGY,
-        )
-    }
-
+    /// Sleeps until Energy reaches `WAKE_ENERGY`, the cycles run out, or the Sim is woken,
+    /// counting the cycles slept in `completed`.
     fn run_sleep_loop_tracked(&self, sim: &mut Sim, completed: &mut i16) {
         restore_two_motives_tracked(
             sim,
@@ -39,5 +41,20 @@ pub trait BedBase: Object {
             SLEEP_TICKS,
             WAKE_ENERGY,
         );
+    }
+
+    /// Straightens the covers for `MAKE_CYCLES` cycles. Returns `true` when the Sim finished
+    /// (it was not called away part way).
+    fn tidy_covers(&self) -> bool {
+        play_sound(TIDY);
+        run_timed_cycles(MAKE_CYCLES, MAKE_TICKS)
+    }
+
+    /// The room impact for the covers' state.
+    fn covers_room_impact(&self, unmade: bool) -> i16 {
+        if unmade {
+            return UNMADE_ROOM_IMPACT;
+        }
+        0
     }
 }

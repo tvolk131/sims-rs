@@ -1,6 +1,10 @@
-// Open Wall Phone (0x7F00_0030) — interactive dialog branching & FWAV phone SFX.
+// Open Wall Phone (0x7F00_0030) — the household's line: a service menu and grocery orders the
+// player places (both wait on a choice dialog, so neither is taken on a Sim's own), and a long,
+// unhurried call to a friend that a lonely Sim makes by itself.
 
+use crate::common::helpers::approach;
 use crate::objects::open_fridge::OpenFrostFridge;
+use std::math::min;
 
 enum CallOutcome {
     None = 0,
@@ -9,12 +13,14 @@ enum CallOutcome {
     Info = 3,
     Cancelled = 4,
     InsufficientFunds = 5,
+    FriendCall = 6,
 }
 
 struct OpenWallPhone {
     occupied: bool,
     last_outcome: CallOutcome,
     completed_calls: i16,
+    friend_calls: i16,
 }
 
 impl Default for OpenWallPhone {
@@ -23,6 +29,7 @@ impl Default for OpenWallPhone {
             occupied: false,
             last_outcome: CallOutcome::None,
             completed_calls: 0,
+            friend_calls: 0,
         }
     }
 }
@@ -39,11 +46,25 @@ impl Object for OpenWallPhone {
 impl OpenWallPhone {
     const GROCERY_COST: i16 = 40;
     const GROCERY_STOCK_BONUS: i16 = 4;
+    /// The most portions a fridge holds: a delivery past it is wasted.
+    const FRIDGE_STOCK_CAP: i16 = 24;
     const CHAT_TICKS: i16 = 2;
     const CHAT_SOCIAL_GAIN: i16 = 35;
     const CHAT_FUN_GAIN: i16 = 15;
     const GROCERY_COMFORT_GAIN: i16 = 10;
     const INFO_FUN_GAIN: i16 = 10;
+
+    /// A friend's call: rings while the line connects, then the talk goes on in short stretches
+    /// until Social is nearly full (or the call runs its course, about twelve game minutes).
+    const RING_CYCLES: i16 = 3;
+    const RING_TICKS: i16 = 10;
+    const TALK_CYCLES: i16 = 24;
+    const TALK_TICKS: i16 = 15;
+    const TALK_SOCIAL_STEP: i16 = 4;
+    const TALK_FUN_EVERY: i16 = 3;
+    const TALK_SATISFIED_SOCIAL: i16 = 95;
+    /// A Sim with this much Social has nobody it needs to call.
+    const MAX_CALLER_SOCIAL: i16 = 80;
 
     const RING: Sound = Sound::preset("phone_ring", "open_phone_ring");
     const DIAL: Sound = Sound::preset("phone_dial", "open_phone_dial");
@@ -54,7 +75,7 @@ impl OpenWallPhone {
     fn deliver_groceries(&mut self, sim: &mut Sim) -> bool {
         if debit_funds(GROCERY_COST) {
             for fridge in objects_of::<OpenFrostFridge>() {
-                fridge.stock += GROCERY_STOCK_BONUS;
+                fridge.stock = min(fridge.stock + GROCERY_STOCK_BONUS, FRIDGE_STOCK_CAP);
             }
             sim.motive.comfort += GROCERY_COMFORT_GAIN;
             play_sound(CONFIRM);
@@ -66,8 +87,17 @@ impl OpenWallPhone {
         return false;
     }
 
-    #[interaction("Use Phone", autonomy = 80, advertises = [social +40, fun +15], lock = self.occupied)]
+    #[interaction("Use Phone", autonomy = 0, lock = self.occupied)]
     fn use_phone(&mut self, sim: &mut Sim, lot: &Lot) {
+        if !approach(sim) {
+            return false;
+        }
+        return self.service_menu(sim, lot);
+    }
+
+    /// The service menu, standing at the phone: groceries, a quick chat or the bulletin.
+    #[bhav(id = 4200)]
+    fn service_menu(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         play_sound(RING);
         play_sound(DIAL);
 
@@ -99,10 +129,20 @@ impl OpenWallPhone {
                 self.completed_calls += 1;
             }
         }
+        true
     }
 
-    #[interaction("Order Groceries", autonomy = 95, lock = self.occupied)]
+    #[interaction("Order Groceries", autonomy = 0, lock = self.occupied)]
     fn order_groceries(&mut self, sim: &mut Sim, lot: &Lot) {
+        if !approach(sim) {
+            return false;
+        }
+        return self.place_grocery_order(sim, lot);
+    }
+
+    /// Asks before ordering, standing at the phone; a delivery restocks every fridge on the lot.
+    #[bhav(id = 4201)]
+    fn place_grocery_order(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         play_sound(DIAL);
         match Dialog::yes_no(
             "Open Wall Phone",
@@ -117,5 +157,47 @@ impl OpenWallPhone {
                 self.last_outcome = CallOutcome::Cancelled;
             }
         }
+        true
+    }
+
+    #[interaction("Call a Friend", autonomy = 45, advertises = [social +70 (min: 0), fun +20 (min: 0)], lock = self.occupied, guard = Self::can_call_a_friend)]
+    fn call_a_friend(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.talk_with_friend(sim);
+    }
+
+    fn can_call_a_friend(&self, sim: &Sim) -> bool {
+        sim.motive.social < MAX_CALLER_SOCIAL
+    }
+
+    /// Dials, waits out the rings, then talks in short stretches: Social rises a little each
+    /// stretch and Fun every third, until Social is nearly full or the call runs its course.
+    /// Hanging up early (a cancel) still counts the call.
+    #[bhav(id = 4202)]
+    fn talk_with_friend(&mut self, sim: &mut Sim) {
+        play_sound(DIAL);
+        for _ in 0..RING_CYCLES cancel_on_abort {
+            play_sound(RING);
+            sleep(RING_TICKS);
+        }
+        let mut stretch: i16 = 0;
+        for _ in 0..TALK_CYCLES cancel_on_abort {
+            if sim.motive.social >= TALK_SATISFIED_SOCIAL {
+                break;
+            }
+            sleep(TALK_TICKS);
+            sim.motive.social = min(sim.motive.social + TALK_SOCIAL_STEP, 100);
+            stretch += 1;
+            if stretch >= TALK_FUN_EVERY {
+                stretch = 0;
+                sim.motive.fun = min(sim.motive.fun + 1, 100);
+            }
+        }
+        play_sound(CONFIRM);
+        self.last_outcome = CallOutcome::FriendCall;
+        self.friend_calls += 1;
+        self.completed_calls += 1;
     }
 }

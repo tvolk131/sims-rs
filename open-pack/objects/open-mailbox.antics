@@ -1,13 +1,20 @@
-// Open Street Mailbox (0x7F00_0090) — household bills with budget debit & lock safety (checking
-// the mail brings a new bill whenever none is waiting);
-// unpaid bills lower the lot's score through the mailbox's room impact.
+// Open Street Mailbox (0x7F00_0090) — the day's post and the household's bills. The carrier comes
+// once a day; a Sim who fetches the mail reads it a while (a little Fun) and brings in a bill for
+// every few days that passed. Unpaid bills weigh on the lot's score through the mailbox's room
+// impact, more with each one, until a Sim sits down and pays them.
 
 use std::engine::RefreshMode;
+use std::math::min;
 
 struct OpenStreetMailbox {
     occupied: bool,
     unpaid_bills: i16,
     paid_bills: i16,
+    /// The day (`world.days_played`) the mail was last fetched.
+    last_mail_day: i16,
+    /// Days since the last bill, carried over to the next fetch.
+    days_toward_bill: i16,
+    letters_read: i16,
 }
 
 impl Default for OpenStreetMailbox {
@@ -16,6 +23,9 @@ impl Default for OpenStreetMailbox {
             occupied: false,
             unpaid_bills: Self::INITIAL_BILLS,
             paid_bills: 0,
+            last_mail_day: 0,
+            days_toward_bill: 0,
+            letters_read: 0,
         }
     }
 }
@@ -38,10 +48,20 @@ impl Object for OpenStreetMailbox {
 impl OpenStreetMailbox {
     const INITIAL_BILLS: i16 = 1;
     const BILL_AMOUNT: i16 = 75;
-    const PAY_TICKS: i16 = 1;
-    /// The room impact (object data word 7) while any bill is unpaid: the room score counts it.
+    /// A bill comes with the mail once every this many days.
+    const BILL_INTERVAL_DAYS: i16 = 3;
+    /// The most bills the box holds: past it, a late notice replaces nothing.
+    const MAX_BILLS: i16 = 6;
+    /// Writing out and stamping one bill's payment.
+    const PAY_TICKS: i16 = 8;
+    /// The room impact (object data word 7) while one bill is unpaid; each further bill adds
+    /// `EXTRA_BILL_ROOM_IMPACT`. The room score counts it.
     const UNPAID_ROOM_IMPACT: i16 = -4;
-    const CHECK_FUN_GAIN: i16 = 8;
+    const EXTRA_BILL_ROOM_IMPACT: i16 = -2;
+    /// Reading the day's post: a few short stretches, a little Fun each.
+    const READ_CYCLES: i16 = 4;
+    const READ_TICKS: i16 = 6;
+    const READ_FUN_STEP: i16 = 2;
 
     const LATCH: Sound = Sound::preset("ui_click", "open_mailbox_latch");
     const PAID_CHIME: Sound = Sound::preset("chime", "open_bills_paid");
@@ -52,40 +72,84 @@ impl OpenStreetMailbox {
     /// score until then).
     fn update_room_impact(&mut self) {
         if self.unpaid_bills > 0 {
-            self.room_impact = UNPAID_ROOM_IMPACT;
+            self.room_impact = UNPAID_ROOM_IMPACT + (self.unpaid_bills - 1) * EXTRA_BILL_ROOM_IMPACT;
         } else {
             self.room_impact = 0;
         }
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Pay Bills", autonomy = 70, advertises = [room +25], lock = self.occupied, guard = Self::can_pay_bills)]
+    #[interaction("Pay Bills", autonomy = 70, advertises = [room +25 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_pay_bills)]
     fn pay_bills(&mut self, sim: &mut Sim) {
-        play_sound(LATCH);
-        if self.unpaid_bills <= 0 {
+        if !GoToRelative::in_front().facing(RelFacing::FaceTarget).run() {
             return false;
         }
-        sleep(PAY_TICKS);
-        if !debit_funds(BILL_AMOUNT, 5) {
-            return false;
-        }
-        self.unpaid_bills -= 1;
-        self.paid_bills += 1;
-        self.update_room_impact();
-        play_sound(PAID_CHIME);
+        return self.pay_bills_here(sim);
     }
 
     fn can_pay_bills(&self, sim: &mut Sim) -> bool {
         self.unpaid_bills > 0 && can_afford(BILL_AMOUNT, 5)
     }
 
-    #[interaction("Check Mail", autonomy = 25, advertises = [fun +10], lock = self.occupied)]
-    fn check_mail(&mut self, sim: &mut Sim) {
+    /// Pays the waiting bills one at a time, standing at the box, until none is left or the
+    /// money runs short. Fails only when not one bill could be paid.
+    #[bhav(id = 4200)]
+    fn pay_bills_here(&mut self, sim: &mut Sim) -> bool {
         play_sound(LATCH);
-        if self.unpaid_bills == 0 {
-            self.unpaid_bills = 1;
+        let mut paid: i16 = 0;
+        for _ in 0..MAX_BILLS cancel_on_abort {
+            if self.unpaid_bills <= 0 {
+                break;
+            }
+            sleep(PAY_TICKS);
+            if !debit_funds(BILL_AMOUNT, 5) {
+                break;
+            }
+            self.unpaid_bills -= 1;
+            self.paid_bills += 1;
+            paid += 1;
             self.update_room_impact();
         }
-        sim.motive.fun += CHECK_FUN_GAIN;
+        if paid == 0 {
+            return false;
+        }
+        play_sound(PAID_CHIME);
+        true
+    }
+
+    #[interaction("Get Mail", autonomy = 30, advertises = [fun +25 (min: 0)], lock = self.occupied, guard = Self::has_mail)]
+    fn get_mail(&mut self, sim: &mut Sim, world: &World) {
+        if !GoToRelative::in_front().facing(RelFacing::FaceTarget).run() {
+            return false;
+        }
+        self.read_mail_here(sim, world);
+    }
+
+    /// The carrier has been since the mail was last fetched.
+    fn has_mail(&self, sim: &Sim, world: &World) -> bool {
+        world.days_played != self.last_mail_day
+    }
+
+    /// Takes the post in and reads it a while; every `BILL_INTERVAL_DAYS` days since the last
+    /// fetch bring a bill (the remainder carries over).
+    #[bhav(id = 4201)]
+    fn read_mail_here(&mut self, sim: &mut Sim, world: &World) {
+        play_sound(LATCH);
+        let days = world.days_played - self.last_mail_day;
+        self.last_mail_day = world.days_played;
+        if days > 0 {
+            let owed = self.days_toward_bill + days;
+            self.days_toward_bill = owed % BILL_INTERVAL_DAYS;
+            let bills = owed / BILL_INTERVAL_DAYS;
+            if bills > 0 {
+                self.unpaid_bills = min(self.unpaid_bills + bills, MAX_BILLS);
+                self.update_room_impact();
+            }
+        }
+        for _ in 0..READ_CYCLES cancel_on_abort {
+            sleep(READ_TICKS);
+            sim.motive.fun = min(sim.motive.fun + READ_FUN_STEP, 100);
+        }
+        self.letters_read += 1;
     }
 }

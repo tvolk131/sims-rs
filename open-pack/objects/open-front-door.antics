@@ -1,6 +1,10 @@
-// Open Oak Front Door (0x7F00_0080) — architectural entry with welcome social & lock state.
+// Open Oak Front Door (0x7F00_0080) — the house's entry. A Sim in want of company steps onto the
+// doorstep to wave and chat with whoever passes by; the household locks it for the night and
+// unlocks it again, and nobody steps out while it is locked.
 
+use crate::common::helpers::approach;
 use crate::common::helpers::set_toggle_state;
+use std::math::min;
 
 struct OpenOakFrontDoor {
     occupied: bool,
@@ -28,44 +32,73 @@ impl Object for OpenOakFrontDoor {
 }
 
 impl OpenOakFrontDoor {
-    const GREET_TICKS: i16 = 1;
-    const SOCIAL_GAIN: i16 = 30;
-    const FUN_GAIN: i16 = 10;
+    /// A doorstep greeting: a knock to open up, the bell, then a few stretches of waving and
+    /// chatting with passers-by, each adding a little Social and Fun.
+    const GREET_CYCLES: i16 = 5;
+    const GREET_TICKS: i16 = 5;
+    const SOCIAL_STEP: i16 = 6;
+    const FUN_STEP: i16 = 2;
+    /// A Sim with this much Social stays inside.
+    const MAX_GREETER_SOCIAL: i16 = 90;
 
     const KNOCK: Sound = Sound::preset("wood_creak", "open_door_knock");
     const BELL: Sound = Sound::preset("chime", "open_door_bell");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40, fun +15], lock = self.occupied, guard = Self::can_knock_and_welcome)]
+    #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40 (min: 0), fun +15 (min: 0)], lock = self.occupied, guard = Self::can_knock_and_welcome)]
     fn knock_and_welcome(&mut self, sim: &mut Sim) {
-        play_sound(KNOCK);
-        sleep(GREET_TICKS);
-        play_sound(BELL);
-        sim.motive.social += SOCIAL_GAIN;
-        sim.motive.fun += FUN_GAIN;
-        self.welcomed_guests += 1;
+        if !approach(sim) {
+            return false;
+        }
+        self.greet_passersby(sim);
     }
 
     fn can_knock_and_welcome(&self, sim: &Sim) -> bool {
-        !self.locked
+        !self.locked && sim.motive.social < MAX_GREETER_SOCIAL
     }
 
-    #[interaction("Lock Door", autonomy = 10, guard = Self::can_lock_door)]
+    /// Stands in the doorway greeting the street. A greeting cut short still counts the
+    /// visit.
+    #[bhav(id = 4200)]
+    fn greet_passersby(&mut self, sim: &mut Sim) {
+        play_sound(KNOCK);
+        self.welcomed_guests += 1;
+        for _ in 0..GREET_CYCLES cancel_on_abort {
+            sleep(GREET_TICKS);
+            sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
+            sim.motive.fun = min(sim.motive.fun + FUN_STEP, 100);
+        }
+        play_sound(BELL);
+    }
+
+    #[interaction("Lock Door", autonomy = 0, guard = Self::can_lock_door)]
     fn lock_door(&mut self, sim: &mut Sim) {
-        set_toggle_state(&mut self.locked, true, KNOCK);
+        if !approach(sim) {
+            return false;
+        }
+        self.turn_lock(sim, true);
     }
 
     fn can_lock_door(&self, sim: &Sim) -> bool {
         !self.occupied && !self.locked
     }
 
-    #[interaction("Unlock Door", autonomy = 10, guard = Self::can_unlock_door)]
+    #[interaction("Unlock Door", autonomy = 0, guard = Self::can_unlock_door)]
     fn unlock_door(&mut self, sim: &mut Sim) {
-        set_toggle_state(&mut self.locked, false, KNOCK);
+        if !approach(sim) {
+            return false;
+        }
+        self.turn_lock(sim, false);
     }
 
     fn can_unlock_door(&self, sim: &Sim) -> bool {
         !self.occupied && self.locked
+    }
+
+    /// Turns the key, standing at the door.
+    #[bhav(id = 4201)]
+    fn turn_lock(&mut self, sim: &mut Sim, locked: bool) {
+        set_toggle_state(&mut self.locked, locked, KNOCK);
     }
 }
