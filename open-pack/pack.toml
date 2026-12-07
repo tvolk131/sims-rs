@@ -27,4 +27,6 @@ objects = [
     "open-mailbox",
     "open-easel",
     "open-chess-table",
+    "open-mirror",
+    "open-stereo",
 ]

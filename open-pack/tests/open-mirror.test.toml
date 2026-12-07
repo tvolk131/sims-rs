@@ -1,0 +1,169 @@
+# Live sims-vm unit tests for the Open Hall Mirror (`sims-antics test`): Practice Speech is offered
+# to a Sim clear of critical Hunger, Bladder and Energy (on its own, only to one whose needs are
+# well met and that wants Fun); each stretch of a speech trains Charisma, adds Fun and costs a point
+# of Energy, and the speech stops before a stretch would take a need near critical; Freshen Up
+# (the player's to choose) gives a little Hygiene and Comfort, never past 100. The mirror is held
+# by one Sim at a time, and Init hangs it with a wall behind it.
+#
+# The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
+# the entries run once the Sim has arrived are tested as trees, as the Sim.
+# `crates/sims-game/tests/integration/open_pack_skills.rs` hangs the mirror in the starter house.
+
+[subject]
+antics = "../objects/open-mirror.antics"
+pack = ".."
+
+[sim]
+motives = { fun = 0 }
+
+[[test]]
+name = "a new mirror is free and readies itself for Buy Mode, to hang with a wall behind it"
+tree = "Init"
+expect = { result = true, attrs = { occupied = 0, lines = 0, speeches = 0, freshen_cycles = 0 }, data = { 4 = 1, 13 = 4, 23 = 2, 41 = 180, 42 = 3, 43 = 10 } }
+
+[[test]]
+name = "Practice Speech is offered at a free mirror"
+guard = "Practice Speech"
+params = [0]
+expect = { result = true }
+
+[[test]]
+name = "Practice Speech is refused while someone holds the mirror"
+guard = "Practice Speech"
+params = [0]
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Practice Speech is offered to a Sim whose needs are low but not critical"
+guard = "Practice Speech"
+params = [0]
+given = { sim = { motives = { hunger = -79, bladder = -79, energy = -78 } } }
+expect = { result = true }
+
+[[test]]
+name = "Practice Speech is refused to a Sim near critical Hunger"
+guard = "Practice Speech"
+params = [0]
+given = { sim = { motives = { hunger = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Practice Speech is refused to a Sim near critical Bladder"
+guard = "Practice Speech"
+params = [0]
+given = { sim = { motives = { bladder = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Practice Speech is refused to a Sim whose first stretch would take Energy to -80"
+guard = "Practice Speech"
+params = [0]
+given = { sim = { motives = { energy = -79 } } }
+expect = { result = false }
+
+[[test]]
+name = "a Sim rehearses on its own when it wants Fun"
+guard = "Practice Speech"
+params = [1]
+given = { sim = { motives = { fun = 69, hunger = -29, bladder = -29, energy = -28 } } }
+expect = { result = true }
+
+[[test]]
+name = "but not with Fun to spare"
+guard = "Practice Speech"
+params = [1]
+given = { sim = { motives = { fun = 70 } } }
+expect = { result = false }
+
+[[test]]
+name = "nor once a need runs low"
+guard = "Practice Speech"
+params = [1]
+given = { sim = { motives = { hunger = -30 } } }
+expect = { result = false }
+
+[[test]]
+name = "Freshen Up is offered at a free mirror"
+guard = "Freshen Up"
+params = [0]
+expect = { result = true }
+
+[[test]]
+name = "Freshen Up is refused while someone holds the mirror"
+guard = "Freshen Up"
+params = [0]
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Practice Speech gives up cleanly when no route reaches the mirror"
+interaction = "Practice Speech"
+expect = { attrs = { occupied = 0, lines = 0, speeches = 0 }, sim = { motives = { fun = 0, energy = 0 }, skills = { charisma = 0 } }, sounds = [] }
+
+[[test]]
+name = "Freshen Up gives up cleanly when no route reaches the mirror"
+interaction = "Freshen Up"
+given = { sim = { motives = { hygiene = 10, comfort = 10 } } }
+expect = { attrs = { occupied = 0, freshen_cycles = 0 }, sim = { motives = { hygiene = 10, comfort = 10 } }, sounds = [] }
+
+[[test]]
+name = "each stretch trains Charisma and adds Fun for a point of Energy, and a tired Sim stops before a stretch would take its Energy to -80 (a speech cut short ends without a bow)"
+tree = "speech_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { speeches = 2 }, sim = { priority = 50, motives = { energy = -76 } } }
+expect = { result = true, attrs = { lines = 3, speeches = 3 }, sim = { motives = { energy = -79, fun = 6 }, skills = { charisma = 15 } }, sounds = ["open_mirror_recite"], turns = 46 }
+
+[[test]]
+name = "a Sim whose Hunger slips near critical mid-speech stops, and that stretch counts for nothing"
+tree = "speech_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { hunger = -80 } } }
+expect = { result = true, attrs = { lines = 0, speeches = 0 }, sim = { motives = { fun = 0, energy = 0 }, skills = { charisma = 0 } }, sounds = ["open_mirror_recite"] }
+
+[[test]]
+name = "Charisma stops at 1000"
+tree = "speech_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = -78 }, skills = { charisma = 998 } } }
+expect = { result = true, attrs = { lines = 1 }, sim = { motives = { energy = -79 }, skills = { charisma = 1000 } } }
+
+[[test]]
+name = "a speech called off before its first stretch does not count"
+tree = "speech_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { speeches = 4 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { lines = 0, speeches = 4 }, sim = { motives = { fun = 0, energy = 0 }, skills = { charisma = 0 } }, sounds = ["open_mirror_recite"] }
+
+[[test]]
+name = "a freshen-up gives a little Hygiene and Comfort"
+tree = "freshen_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { hygiene = 10, comfort = 20 } } }
+expect = { result = true, attrs = { freshen_cycles = 4 }, sim = { motives = { hygiene = 26, comfort = 28 } }, sounds = ["open_mirror_prim"], turns = 25 }
+
+[[test]]
+name = "a freshen-up never takes Hygiene or Comfort past 100"
+tree = "freshen_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { hygiene = 98, comfort = 99 } } }
+expect = { result = true, attrs = { freshen_cycles = 4 }, sim = { motives = { hygiene = 100, comfort = 100 } } }
+
+[[test]]
+name = "a freshen-up called off gives nothing"
+tree = "freshen_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { freshen_cycles = 3 }, sim = { priority = 0, motives = { hygiene = 10, comfort = 20 } } }
+expect = { result = true, attrs = { freshen_cycles = 0 }, sim = { motives = { hygiene = 10, comfort = 20 } } }

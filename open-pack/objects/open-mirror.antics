@@ -1,0 +1,150 @@
+// Open Hall Mirror (0x7F00_00A2) — a wall mirror to rehearse in front of: a speech practised a
+// stretch at a time trains Charisma and lifts Fun for a little Energy, and a quick freshen-up
+// gives a little Hygiene and Comfort. It hangs with a wall behind it.
+
+use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_stretch};
+use std::math::min;
+
+struct OpenHallMirror {
+    occupied: bool,
+    /// The last speech's stretches.
+    lines: i16,
+    /// Speeches of at least one stretch.
+    speeches: i16,
+    /// The last freshen-up's stretches.
+    freshen_cycles: i16,
+}
+
+impl Default for OpenHallMirror {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            lines: 0,
+            speeches: 0,
+            freshen_cycles: 0,
+        }
+    }
+}
+
+impl Object for OpenHallMirror {
+    const NAME: &str = "Open Hall Mirror";
+    const GUID: u32 = 0x7F00_00A2;
+    const PRICE: u16 = 180;
+    const CATEGORY: Category = Category::Misc;
+    const DESCRIPTION: &str = "A clean-room oval glass in a birch frame: rehearse a speech for Fun and Charisma, or straighten up for a quick lift in Hygiene and Comfort.";
+    const SPRITE: Sprite = Sprite::procedural("wall_phone", #C8D8E4, #EEF4F8, #8A6E4A);
+
+    fn init(&mut self) {
+        // Buy Mode: it hangs at the floor level, on a floor or on bare ground, with a wall (not a
+        // fence) behind it; it turns a quarter at a time (Buy Mode turns it to face away from the
+        // wall it is put against), and may be picked up and sold.
+        self.allowed_heights = Height::Floor;
+        self.placement = Placement::Floor | Placement::Terrain;
+        self.wall_placement = WallPlacement::NeedsWallBehind;
+        self.rotation_step = 2;
+        self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 180;
+    }
+}
+
+impl OpenHallMirror {
+    /// Ticks per stretch of a speech, and the most stretches one speech lasts.
+    const SPEECH_TICKS: i16 = 15;
+    const MAX_LINES: i16 = 20;
+    /// What a stretch of a speech gives: Charisma (a skill runs to 1000) and Fun.
+    const CHARISMA_STEP: i16 = 5;
+    const FUN_STEP: i16 = 2;
+    /// On its own, a Sim rehearses only with less Fun than this.
+    const MAX_AUTONOMOUS_FUN: i16 = 70;
+    /// A freshen-up: a few short stretches, each a little Hygiene and Comfort.
+    const FRESHEN_CYCLES: i16 = 4;
+    const FRESHEN_TICKS: i16 = 6;
+    const HYGIENE_STEP: i16 = 4;
+    const COMFORT_STEP: i16 = 2;
+    /// The mirror's tallies stop here rather than wrap.
+    const MAX_TALLY: i16 = 30000;
+
+    const RECITE: Sound = Sound::preset("ui_click", "open_mirror_recite");
+    const BOW: Sound = Sound::preset("chime", "open_mirror_bow");
+    const PRIM: Sound = Sound::preset("ui_click", "open_mirror_prim");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
+
+    #[interaction("Practice Speech", autonomy = 40, advertises = [fun +40 (min: 0)], lock = self.occupied, guard = Self::can_practice_speech)]
+    fn practice_speech(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        // The Sim's needs grew pressing on the way.
+        if !fit_for_hobby(sim) {
+            return false;
+        }
+        self.speech_here(sim);
+    }
+
+    /// Rehearses stretch after stretch until the speech runs its course, the Sim is called away,
+    /// or a need nears critical ([`fit_for_hobby`], before and after each stretch; a stretch in
+    /// which a need slipped there counts for nothing). A speech of at least one stretch counts,
+    /// and one given in full ends with a bow.
+    #[bhav(id = 4270)]
+    fn speech_here(&mut self, sim: &mut Sim) {
+        play_sound(RECITE);
+        // The speech's stretches, shown on the mirror as each one ends.
+        let mut lines: i16 = 0;
+        self.lines = lines;
+        for _ in 0..MAX_LINES cancel_on_abort {
+            if !fit_for_hobby(sim) {
+                break;
+            }
+            sleep(SPEECH_TICKS);
+            if !fit_for_hobby(sim) {
+                break;
+            }
+            lines += 1;
+            self.lines = lines;
+            gain_skill(sim, Skill::Charisma, CHARISMA_STEP);
+            hobby_stretch(sim, FUN_STEP);
+        }
+        if lines > 0 {
+            self.speeches = min(self.speeches + 1, MAX_TALLY);
+        }
+        if lines >= MAX_LINES {
+            play_sound(BOW);
+        }
+    }
+
+    /// A Sim fit for a stretch of a speech (on its own, one whose needs are well met and that
+    /// wants Fun).
+    fn can_practice_speech(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        if !fit_for_hobby(sim, is_autonomous) {
+            return false;
+        }
+        !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
+    }
+
+    #[interaction("Freshen Up", autonomy = 0, lock = self.occupied)]
+    fn freshen_up(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        self.freshen_here(sim);
+    }
+
+    /// Straightens up at the glass: each short stretch gives a little Hygiene and Comfort (never
+    /// past 100), until the few stretches are done or the Sim is called away.
+    #[bhav(id = 4271)]
+    fn freshen_here(&mut self, sim: &mut Sim) {
+        play_sound(PRIM);
+        let mut cycles: i16 = 0;
+        self.freshen_cycles = cycles;
+        for _ in 0..FRESHEN_CYCLES cancel_on_abort {
+            sleep(FRESHEN_TICKS);
+            sim.motive.hygiene = min(sim.motive.hygiene + HYGIENE_STEP, 100);
+            sim.motive.comfort = min(sim.motive.comfort + COMFORT_STEP, 100);
+            cycles += 1;
+            self.freshen_cycles = cycles;
+        }
+    }
+}
