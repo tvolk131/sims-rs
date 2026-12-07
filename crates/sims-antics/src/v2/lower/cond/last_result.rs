@@ -69,8 +69,10 @@ impl<'a> TreeLowerer<'a> {
                 ForEachIter::Range { start, end, .. } => {
                     self.is_infallible_plain_operand(start) && self.is_infallible_plain_operand(end)
                 }
-                // The counter's store comes first.
-                ForEachIter::SelfParts | ForEachIter::Take { .. } => false,
+                // The counter's store comes first; a walk's (`stack_obj = 0;`) too.
+                ForEachIter::SelfParts
+                | ForEachIter::Take { .. }
+                | ForEachIter::SetToNext { .. } => false,
                 // The animation's step loop, as its `while` is.
                 ForEachIter::Anim(chain) => {
                     self.expr_starts_with_infallible_test(&anim_step_cond(chain, binding, *span))

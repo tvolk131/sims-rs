@@ -251,7 +251,7 @@ impl FileLinter<'_> {
     /// The name of the file's handles: the one its handles already have (`obj`, or `obj_N`),
     /// else the first no identifier or raw block of the file spells. Every handle may share
     /// it, each shadowing the one before.
-    fn file_handle_name(&self, members: &[ObjectMember]) -> Option<String> {
+    pub(super) fn file_handle_name(&self, members: &[ObjectMember]) -> Option<String> {
         let ours = |n: &str| {
             n == "obj"
                 || n.strip_prefix("obj_")

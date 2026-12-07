@@ -8,7 +8,23 @@ impl Parser {
     /// `#[pad4(0xNN)] a = b;`: an assignment whose Expression node keeps operand byte 4.
     pub(super) fn parse_attr_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         let attrs = self.parse_item_attrs()?;
-        attrs.only(&["slot", "param", "temp", "pad4"], "a statement")?;
+        attrs.only(
+            &["slot", "param", "temp", "pad4", "stack_obj"],
+            "a statement",
+        )?;
+        if let Some(attr_span) = attrs.stack_obj {
+            if attrs.slot.is_some()
+                || attrs.param.is_some()
+                || attrs.temp.is_some()
+                || attrs.pad4.is_some()
+            {
+                return Err(Error::at(
+                    attr_span,
+                    "'#[stack_obj]' goes alone on a 'SetToNext' walk ('#[stack_obj] for o in SetToNext::..')",
+                ));
+            }
+            return self.parse_stack_obj_walk(span, attr_span);
+        }
         if let Some((param_span, n)) = attrs.param {
             if attrs.slot.is_some() || attrs.temp.is_some() || attrs.pad4.is_some() {
                 return Err(Error::at(
@@ -133,6 +149,39 @@ impl Parser {
                 "'#[slot(N)]' applies to 'let x = ..;' and 'let x: T;', not 'let Some(..)'",
             )),
         }
+    }
+
+    /// `#[stack_obj] ['label:] for o in SetToNext::..(..) { .. }`: a `SetToNext` walk whose
+    /// step names its destination (`.step(&mut stack_obj)`).
+    fn parse_stack_obj_walk(&mut self, span: Span, attr_span: Span) -> Result<V2Stmt> {
+        let labelled = matches!(self.peek().kind, TokenKind::Label(_));
+        let for_at = if labelled { 2 } else { 0 };
+        if !matches!(&self.peek_at(for_at).kind, TokenKind::Ident(kw) if kw == "for") {
+            return Err(Error::at(
+                self.span(),
+                "'#[stack_obj]' on a statement must be followed by a 'SetToNext' walk ('for o in SetToNext::..(..) { .. }')",
+            ));
+        }
+        let for_span = self.span();
+        let mut stmt = if labelled {
+            self.parse_labelled_stmt(for_span)?
+        } else {
+            self.parse_for_stmt(for_span)?
+        };
+        let V2Stmt::ForEach {
+            span: stmt_span,
+            iter: ForEachIter::SetToNext { dest, .. },
+            ..
+        } = &mut stmt
+        else {
+            return Err(Error::at(
+                attr_span,
+                "'#[stack_obj]' applies to 'SetToNext' walks ('for o in SetToNext::..(..)'), whose step it names the destination of",
+            ));
+        };
+        *dest = true;
+        *stmt_span = span;
+        Ok(stmt)
     }
 
     /// `#[param(N)] let [mut] name: T;`: names the frame's argument word `param[N]`. It takes
@@ -438,6 +487,32 @@ impl Parser {
                 label: None,
             });
         }
+        if self.is_ident("SetToNext") && self.peek_at(1).kind == TokenKind::ColonColon {
+            let chain = self.parse_expr()?;
+            check_set_to_next_walk(&chain)?;
+            if self.is_ident("cancel_on_abort") {
+                return Err(Error::at(
+                    self.span(),
+                    "'cancel_on_abort' is only supported on 'while' and range 'for' loops, not a 'SetToNext' walk",
+                ));
+            }
+            let body = self.parse_block()?;
+            if self.is_ident("else") {
+                return Err(Error::at(
+                    self.span(),
+                    "'for ... else' does not take a 'SetToNext' walk: write the code after the loop, and leave it with 'return' (or a 'break' to an enclosing labelled block) to skip that code",
+                ));
+            }
+            return Ok(V2Stmt::ForEach {
+                span,
+                binding,
+                iter: ForEachIter::SetToNext { chain, dest: false },
+                cancel_on_abort: false,
+                body,
+                else_body: None,
+                label: None,
+            });
+        }
         if let Some(iter) = self.try_parse_range_iter()? {
             let cancel_on_abort = self.eat_ident("cancel_on_abort");
             let body = self.parse_block()?;
@@ -513,7 +588,7 @@ impl Parser {
                 return Err(Error::at(
                     ispan,
                     format!(
-                        "unsupported 'for' iterator '{other}' (expected 'a..b', 'objects_of::<Type>()', 'objects_by_guid(0x...)', 'lot.sims()', 'lot.objects()', or 'self.parts()')"
+                        "unsupported 'for' iterator '{other}' (expected 'a..b', 'objects_of::<Type>()', 'objects_by_guid(0x...)', 'lot.sims()', 'lot.objects()', 'self.parts()', or a 'SetToNext::..' walk)"
                     ),
                 ));
             }
@@ -862,5 +937,48 @@ impl Parser {
             }
         }
         Ok((start, end, inclusive))
+    }
+}
+
+/// Checks a `for` loop's `SetToNext::X(..)[.modifier(..)]` chain: the loop writes the step
+/// itself, and walks every object the step finds.
+fn check_set_to_next_walk(chain: &V2Expr) -> Result<()> {
+    let mut cur = chain;
+    loop {
+        match cur {
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                ..
+            } => {
+                match method.as_str() {
+                    "step" => {
+                        return Err(Error::at(
+                            *span,
+                            "a 'SetToNext' walk steps by itself: write 'for o in SetToNext::..(..)' without '.step()'",
+                        ));
+                    }
+                    "take" => {
+                        return Err(Error::at(
+                            *span,
+                            "'.take(n)' is not supported on a 'SetToNext' walk: count in the body and 'break'",
+                        ));
+                    }
+                    _ => {}
+                }
+                cur = receiver;
+            }
+            V2Expr::Call { callee, .. } if matches!(callee.as_ref(), V2Expr::Path(_, segs) if segs.len() == 2 && segs[0] == "SetToNext") =>
+            {
+                return Ok(());
+            }
+            other => {
+                return Err(Error::at(
+                    other.span(),
+                    "expected a 'SetToNext::mode(..)' walk ('SetToNext::person()', 'SetToNext::guid(G)', ..)",
+                ));
+            }
+        }
     }
 }

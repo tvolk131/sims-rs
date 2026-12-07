@@ -842,6 +842,13 @@ impl<'a> TreeLowerer<'a> {
                 else_body,
                 label,
             } => {
+                if let ForEachIter::SetToNext { .. } = iter {
+                    // `cursor::desugar_file` rewrites each walk of a statement list.
+                    return Err(Error::at(
+                        *span,
+                        "a 'SetToNext' walk cannot be written here: walk in a statement list of a tree, hook or helper body",
+                    ));
+                }
                 if let ForEachIter::Anim(chain) = iter {
                     return self.lower_anim_for(*span, binding, chain, body, label.as_ref());
                 }
@@ -970,7 +977,10 @@ impl<'a> TreeLowerer<'a> {
                     .get(&self.env.self_object_key)
                     .map(|s| s.lead_guid);
                 let (step, binding_ty) = match iter {
-                    ForEachIter::Range { .. } | ForEachIter::Anim(_) | ForEachIter::Take { .. } => {
+                    ForEachIter::Range { .. }
+                    | ForEachIter::Anim(_)
+                    | ForEachIter::Take { .. }
+                    | ForEachIter::SetToNext { .. } => {
                         unreachable!("handled above")
                     }
                     ForEachIter::ObjectsByGuid(guid_expr) => {

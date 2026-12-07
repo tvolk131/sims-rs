@@ -1285,6 +1285,19 @@ pub enum ForEachIter {
         inner: Box<ForEachIter>,
         count: V2Expr,
     },
+    /// `SetToNext::X(..)`: each object the `SetToNext` step finds, walked in the cursor from
+    /// the first (`stack_obj = 0; while SetToNext::X(..).step() { let o: Object = stack_obj;
+    /// .. }`, the binding a cursor handle). `#[stack_obj] for` names the step's destination
+    /// (`.step(&mut stack_obj)`, the same walk in other bytes). `cursor::desugar_file`
+    /// rewrites the loop to that form before lowering; the body cannot move the cursor, and
+    /// the loop leaves it where the walk ended (where the step left it when it found no more
+    /// objects: 0 for some modes, the last object for others).
+    SetToNext {
+        /// The `SetToNext::X(..)[.modifier(..)]` chain, without its `.step()` terminal.
+        chain: V2Expr,
+        /// `#[stack_obj] for`: the step names its destination.
+        dest: bool,
+    },
 }
 
 impl ForEachIter {
@@ -1292,7 +1305,7 @@ impl ForEachIter {
     #[must_use]
     pub fn exprs(&self) -> Vec<&V2Expr> {
         match self {
-            Self::ObjectsByGuid(e) | Self::Anim(e) => vec![e],
+            Self::ObjectsByGuid(e) | Self::Anim(e) | Self::SetToNext { chain: e, .. } => vec![e],
             Self::Range { start, end, .. } => vec![start, end],
             Self::ObjectsOf { .. } | Self::SelfParts | Self::LotSims | Self::LotObjects => vec![],
             Self::Take { inner, count } => {
@@ -1306,7 +1319,7 @@ impl ForEachIter {
     /// [`Self::exprs`], mutably.
     pub fn exprs_mut(&mut self) -> Vec<&mut V2Expr> {
         match self {
-            Self::ObjectsByGuid(e) | Self::Anim(e) => vec![e],
+            Self::ObjectsByGuid(e) | Self::Anim(e) | Self::SetToNext { chain: e, .. } => vec![e],
             Self::Range { start, end, .. } => vec![start, end],
             Self::ObjectsOf { .. } | Self::SelfParts | Self::LotSims | Self::LotObjects => vec![],
             Self::Take { inner, count } => {

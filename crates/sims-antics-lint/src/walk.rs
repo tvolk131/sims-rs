@@ -467,7 +467,13 @@ impl FileLinter<'_> {
                 } => {
                     let before = self.scope();
                     self.in_cancel_loop += usize::from(*cancel_on_abort);
-                    self.bind_name(binding, matches!(iter.base(), ForEachIter::LotObjects));
+                    self.bind_name(
+                        binding,
+                        matches!(
+                            iter.base(),
+                            ForEachIter::LotObjects | ForEachIter::SetToNext { .. }
+                        ),
+                    );
                     self.lint_list(body, false, true);
                     self.in_cancel_loop -= usize::from(*cancel_on_abort);
                     self.restore_scope(before);

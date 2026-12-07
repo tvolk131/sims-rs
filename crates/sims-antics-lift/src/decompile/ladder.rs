@@ -484,6 +484,16 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Each `SetToNext` step loop walking the cursor, as the walk `for obj in SetToNext::..`.
+    let text = model.cursor_walks(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Each move of the cursor right before a primitive acting on its object, as `.on(o)`.
+    let text = model.cursor_targets(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // The argument words no parameter names, read by number, then each run of statements
     // naming a raw register, inside `unsafe { }`. A file whose words do not all end up
     // inside `unsafe { }` (which alone accepts a word by number) keeps its bindings.

@@ -20,6 +20,20 @@
 //! (`let __cursor_o_N = stack_obj; .. stack_obj = __cursor_o_N;`). Calls never move it: the
 //! callee's frame has a stack object of its own.
 //!
+//! Two more forms move the cursor for the code that names the object it walks or acts on:
+//!
+//! - `for o in SetToNext::X(..) { .. }` walks the cursor over the objects a `SetToNext` step
+//!   finds, from the first, `o` a handle of each in turn: it is
+//!   `stack_obj = 0; while SetToNext::X(..).step() { let o: Object = stack_obj; .. }`
+//!   (`#[stack_obj] for` steps with `.step(&mut stack_obj)`). The body cannot move the cursor,
+//!   and the walk leaves it where it ended.
+//! - `P.on(o)` on a primitive that acts on the cursor's object (its `prim_schema` row's
+//!   [`crate::prim_schema::Target`]: `PushInteraction`, `Rel::from_me()` / `Rel::to_me()`,
+//!   `GoToRelative`, `Route`, `look_towards(m)`, `notify_out_of_idle()`) names that object: the
+//!   statement holding it (an expression statement, `let _ =`, `P?;`, the whole condition of an
+//!   `if`, or a `return`'s value, `!P` too) is `stack_obj = o;` and then the statement with `P`,
+//!   and the cursor holds `o` after it.
+//!
 //! A handle is immutable and is not shadowed in its block. There is no `#[ret(stack_obj)]`:
 //! a returning frame's stack object goes with the frame (the caller's frame keeps its own),
 //! so a tree cannot hand an object back in the cursor (`#[ret(temp = N)] -> ObjectId` does).
@@ -37,6 +51,10 @@ pub const CURSOR: &str = "stack_obj";
 
 /// The cursor builtin a tree or helper of its name can shadow ([`CursorParams::note_shadows`]).
 const FIND_BEST_OBJECT: &str = "find_best_object";
+
+/// The builtins a tree or helper of their name shadows, whose calls `Some(o: Object)` and
+/// `.on(o)` then refuse: [`FIND_BEST_OBJECT`] and the bare `.on(o)` targets.
+const SHADOWABLE: [&str; 3] = [FIND_BEST_OBJECT, "look_towards", "notify_out_of_idle"];
 
 /// Where a callable's `#[stack_obj]` parameter sits: its position among the value parameters
 /// and their count (the argument is found from the end of the call's arguments, after any Sim
@@ -139,12 +157,14 @@ impl CursorParams {
         }
     }
 
-    /// A tree or helper named like the cursor builtin `find_best_object` takes its calls, so
-    /// a call by that name may move the cursor (as the builtin does) and is no
-    /// [`cursor_producer`].
+    /// A tree or helper named like a [`SHADOWABLE`] builtin takes its calls, so a call by
+    /// that name may move the cursor (as `find_best_object` does), is no [`cursor_producer`],
+    /// and takes no `.on(o)`.
     fn note_shadows<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
-        if names.into_iter().any(|n| n == FIND_BEST_OBJECT) {
-            self.moving_fns.insert(FIND_BEST_OBJECT.to_owned());
+        for n in names {
+            if SHADOWABLE.contains(&n) {
+                self.moving_fns.insert(n.to_owned());
+            }
         }
     }
 
@@ -233,8 +253,16 @@ fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
 /// Rewrites every cursor handle of `file` to the cursor (see the module docs). `imported` names
 /// the inline helpers the file imports (by local name) that may move the cursor: the module
 /// signatures of the modules it uses ([`moving_imports`]). Returns the file's own inline
-/// helpers that may (with `imported`), which make up its module's signature.
+/// helpers that may (with `imported`), which make up its module's signature. Runs on a deep
+/// stack ([`crate::deep_stack::run`]): the rewrite recurses once per nested block.
 pub(crate) fn desugar_file(
+    file: &mut V2File,
+    imported: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    crate::deep_stack::run(|| desugar_file_on_stack(file, imported))
+}
+
+fn desugar_file_on_stack(
     file: &mut V2File,
     imported: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
@@ -302,8 +330,10 @@ pub(crate) fn moving_imports<'a>(
                         .cloned(),
                 );
                 // An imported helper named like the builtin shadows it (`note_shadows`).
-                if sig.names.contains(FIND_BEST_OBJECT) && !bound.contains(FIND_BEST_OBJECT) {
-                    out.insert(FIND_BEST_OBJECT.to_owned());
+                for n in SHADOWABLE {
+                    if sig.names.contains(n) && !bound.contains(n) {
+                        out.insert(n.to_owned());
+                    }
                 }
                 for fns in sig.templates.values() {
                     out.extend(fns.iter().cloned());
@@ -311,7 +341,7 @@ pub(crate) fn moving_imports<'a>(
                 bound.extend(sig.names.iter().cloned());
             } else {
                 let local = item.alias.as_ref().unwrap_or(&item.name);
-                if sig.moving.contains(&item.name) || local == FIND_BEST_OBJECT {
+                if sig.moving.contains(&item.name) || SHADOWABLE.contains(&local.as_str()) {
                     out.insert(local.clone());
                 }
                 if let Some(fns) = sig.templates.get(&item.name) {
@@ -406,7 +436,7 @@ pub fn params_in_unresolved_source(source: &str) -> Option<CursorParams> {
 /// [`desugar_file`] for some of an object's members alone (an incremental build's reparsed
 /// trees), with what it reads off the whole file ([`params_in_source`]).
 pub(crate) fn desugar_members(members: &mut [ObjectMember], params: &CursorParams) -> Result<()> {
-    desugar_members_with(members, params)
+    crate::deep_stack::run(|| desugar_members_with(members, params))
 }
 
 fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> Result<()> {
@@ -704,6 +734,7 @@ pub fn moves_cursor(s: &V2Stmt, moving_fns: &BTreeSet<String>) -> bool {
                 walk_expr(e, &mut |x| {
                     found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner))
                         || crate::v2::lower::node_moves_cursor_implicitly(x)
+                        || is_on_step(x, moving_fns)
                         || calls_one_of(x, moving_fns);
                 });
             }
@@ -941,6 +972,468 @@ fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &BTreeSet<String>) 
     Ok(())
 }
 
+/// `.on(o)`: names the object a primitive acts on, which moves the cursor to it.
+const ON: &str = "on";
+
+/// The primitive a chain (without its `.on(o)` step) builds, when it acts on the cursor's
+/// object ([`crate::prim_schema::Prim::targets_cursor`]): its name, for messages. Otherwise
+/// why not, for the error.
+fn cursor_target(
+    e: &V2Expr,
+    moving_fns: &BTreeSet<String>,
+) -> std::result::Result<&'static str, String> {
+    use crate::prim_schema::{op, prim};
+    const NOT_A_TARGET: &str = "'.on(o)' names the object a primitive that acts on the cursor's object acts on: 'PushInteraction', 'Rel::from_me()' / 'Rel::to_me()', 'GoToRelative', 'Route', 'look_towards(0|2|3)' or 'notify_out_of_idle()'";
+    let mut methods: Vec<(&str, &[CallArg])> = Vec::new();
+    let mut cur = e;
+    while let V2Expr::MethodCall {
+        receiver,
+        method,
+        args,
+        ..
+    } = cur
+    {
+        methods.push((method, args));
+        cur = receiver;
+    }
+    let V2Expr::Call { callee, args, .. } = cur else {
+        return Err(NOT_A_TARGET.to_owned());
+    };
+    let mut ops = [0u8; 8];
+    let (name, opcode) = match callee.as_ref() {
+        V2Expr::Path(_, segs) => match segs.as_slice() {
+            [noun, _] if noun == "PushInteraction" => ("PushInteraction", op::PUSH_INTERACTION),
+            [noun, _] if noun == "GoToRelative" => ("GoToRelative", op::GO_TO_RELATIVE),
+            [noun, _] if noun == "Route" => ("Route", op::GO_TO_ROUTING_SLOT),
+            // `Rel::between(a, b)` names the cursor among its own arguments.
+            [noun, ctor]
+                if noun == "Rel" && (ctor == "from_me" || ctor == "to_me") && args.is_empty() =>
+            {
+                let legacy = methods.iter().any(|(m, _)| *m == "legacy");
+                let mut flags = 0u8;
+                for (m, a) in &methods {
+                    match (*m, *a) {
+                        ("neighborhood", _) => flags |= 2,
+                        ("flags", [f]) => match f.value {
+                            V2Expr::Int(_, f) => flags |= u8::try_from(f & 0xff).unwrap_or(0),
+                            _ => {
+                                return Err(
+                                    "'Rel::..flags(f).on(o)' takes a literal 'f', which tells whether the cursor holds an object or a neighbor ID".to_owned(),
+                                );
+                            }
+                        },
+                        _ => {}
+                    }
+                }
+                if legacy {
+                    ops[4] = flags;
+                } else {
+                    ops[2] = flags;
+                }
+                if flags & 2 != 0 {
+                    return Err(
+                        "with the neighborhood's records ('.neighborhood()', flag 2) 'Rel' reads the cursor as a neighbor ID, not an object it acts on: move the cursor first ('stack_obj = n;')".to_owned(),
+                    );
+                }
+                let opcode = if legacy {
+                    op::OLD_RELATIONSHIP
+                } else {
+                    op::RELATIONSHIP
+                };
+                ("Rel", opcode)
+            }
+            _ => return Err(NOT_A_TARGET.to_owned()),
+        },
+        // A bare call: the call is the whole chain.
+        V2Expr::Ident(_, n) if methods.is_empty() => {
+            if moving_fns.contains(n) {
+                return Err(format!(
+                    "'{n}' here calls the tree or function of that name, not the builtin, so '.on(o)' cannot name its object"
+                ));
+            }
+            match (n.as_str(), args.as_slice()) {
+                ("look_towards", [m]) => {
+                    let V2Expr::Int(_, m) = m.value else {
+                        return Err(
+                            "'look_towards(m).on(o)' takes a literal mode 'm' (0, 2 or 3, which turn by the cursor's object)".to_owned(),
+                        );
+                    };
+                    let m = u16::try_from(m).unwrap_or(u16::MAX);
+                    ops[..2].copy_from_slice(&m.to_le_bytes());
+                    ("look_towards", op::LOOK_TOWARDS)
+                }
+                ("notify_out_of_idle", []) => ("notify_out_of_idle", op::NOTIFY_IDLE),
+                _ => return Err(NOT_A_TARGET.to_owned()),
+            }
+        }
+        _ => return Err(NOT_A_TARGET.to_owned()),
+    };
+    if prim(opcode).is_some_and(|p| p.targets_cursor(&ops)) {
+        Ok(name)
+    } else {
+        Err(NOT_A_TARGET.to_owned())
+    }
+}
+
+/// Whether the chain `e` builds one of the primitives `.on(o)` may name the object of (by
+/// name alone: `PlaySound`'s `.on(o)` is an operand of its own).
+fn targets_by_name(e: &V2Expr) -> bool {
+    let mut cur = e;
+    while let V2Expr::MethodCall { receiver, .. } = cur {
+        cur = receiver;
+    }
+    let V2Expr::Call { callee, .. } = cur else {
+        return false;
+    };
+    match callee.as_ref() {
+        V2Expr::Path(_, segs) => matches!(segs.as_slice(),
+            [noun, _] if ["PushInteraction", "GoToRelative", "Route", "Rel"].contains(&noun.as_str())),
+        V2Expr::Ident(_, n) => n == "look_towards" || n == "notify_out_of_idle",
+        _ => false,
+    }
+}
+
+/// Whether `e` is a `.on(o)` step of a primitive that acts on the cursor's object.
+fn is_on_step(e: &V2Expr, moving_fns: &BTreeSet<String>) -> bool {
+    matches!(e, V2Expr::MethodCall { method, receiver, .. }
+        if method == ON && cursor_target(receiver, moving_fns).is_ok())
+}
+
+/// The expression of `s` whose primitive a `.on(o)` step may name the object of: an expression
+/// statement's, `let _ =`'s, an `if`'s whole condition, or a `return`'s value, under `!` and
+/// `?`.
+fn target_site(s: &mut V2Stmt) -> Option<&mut V2Expr> {
+    fn under(e: &mut V2Expr) -> &mut V2Expr {
+        match e {
+            V2Expr::Unary {
+                op: crate::v2::ast::V2UnaryOp::Not,
+                inner,
+                ..
+            }
+            | V2Expr::Try { inner, .. } => under(inner),
+            other => other,
+        }
+    }
+    match s {
+        V2Stmt::Expr { expr: e, .. }
+        | V2Stmt::If { cond: e, .. }
+        | V2Stmt::Return { value: Some(e), .. } => Some(under(e)),
+        V2Stmt::Let {
+            name,
+            init,
+            tuple: None,
+            slot: None,
+            ..
+        } if name == "_" => Some(under(init)),
+        _ => None,
+    }
+}
+
+/// [`target_site`] of a shared statement.
+fn target_site_ref(s: &V2Stmt) -> Option<&V2Expr> {
+    fn under(e: &V2Expr) -> &V2Expr {
+        match e {
+            V2Expr::Unary {
+                op: crate::v2::ast::V2UnaryOp::Not,
+                inner,
+                ..
+            }
+            | V2Expr::Try { inner, .. } => under(inner),
+            other => other,
+        }
+    }
+    match s {
+        V2Stmt::Expr { expr: e, .. }
+        | V2Stmt::If { cond: e, .. }
+        | V2Stmt::Return { value: Some(e), .. } => Some(under(e)),
+        V2Stmt::Let {
+            name,
+            init,
+            tuple: None,
+            slot: None,
+            ..
+        } if name == "_" => Some(under(init)),
+        _ => None,
+    }
+}
+
+/// For the move `stack_obj = o;` right before `s`: the call at the root of the chain of `s`
+/// whose primitive acts on the cursor's object, where `s` can name `o` with `.on(o)` instead
+/// (the two statements are what that `s` desugars to): neither `o` nor the chain reads or
+/// moves the cursor, the chain names none of `handles` (which read the cursor too), and the
+/// chain has no `.on` yet.
+#[must_use]
+pub fn target_fold<'a>(
+    o: &V2Expr,
+    s: &'a V2Stmt,
+    moving_fns: &BTreeSet<String>,
+    handles: &BTreeSet<String>,
+) -> Option<&'a V2Expr> {
+    let e = target_site_ref(s)?;
+    cursor_target(e, moving_fns).ok()?;
+    if mentions_expr(o, CURSOR)
+        || moves_cursor_expr(o, moving_fns)
+        || mentions_expr(e, CURSOR)
+        || moves_cursor_expr(e, moving_fns)
+        || handles.iter().any(|h| mentions_expr(e, h))
+    {
+        return None;
+    }
+    let mut cur = e;
+    while let V2Expr::MethodCall {
+        receiver, method, ..
+    } = cur
+    {
+        if method == ON {
+            return None;
+        }
+        cur = receiver;
+    }
+    Some(cur)
+}
+
+/// Every name `members` and `bodies` bind as a cursor handle anywhere (`let o: Object`,
+/// `Some(o: Object)`, a walk's binding, a tree's `#[stack_obj]` parameter): what
+/// [`target_fold`] keeps out of a chain, without tracking scopes.
+#[must_use]
+pub fn handle_names(members: &[ObjectMember], bodies: &[&[V2Stmt]]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for m in members {
+        if let ObjectMember::Tree(t) = m
+            && let Some(i) = stack_obj_param(&t.params)
+        {
+            out.insert(t.params[i].name.clone());
+        }
+    }
+    for body in bodies {
+        walk_stmts(body, &mut |s| {
+            if let Some((_, n, _)) = handle_let(s).or_else(|| option_handle(s)) {
+                out.insert(n.to_owned());
+            }
+            if let V2Stmt::ForEach {
+                binding,
+                iter: crate::v2::ast::ForEachIter::SetToNext { .. },
+                ..
+            } = s
+            {
+                out.insert(binding.clone());
+            }
+        });
+    }
+    out
+}
+
+/// Takes the `.on(o)` step out of the chain `e`: its span, arguments and whether it had type
+/// arguments.
+fn take_on(e: &mut V2Expr) -> Option<(Span, Vec<CallArg>, bool)> {
+    match e {
+        V2Expr::MethodCall {
+            span,
+            receiver,
+            method,
+            args,
+            type_args,
+        } if method == ON => {
+            let span = *span;
+            let args = std::mem::take(args);
+            let typed = !type_args.is_empty();
+            let inner = std::mem::replace(receiver.as_mut(), V2Expr::Bool(span, false));
+            *e = inner;
+            Some((span, args, typed))
+        }
+        V2Expr::MethodCall { receiver, .. } => take_on(receiver),
+        _ => None,
+    }
+}
+
+/// Rewrites each statement of `list` (not of the lists nested in it) whose primitive names its
+/// object with `.on(o)` to `stack_obj = o;` and the statement without the step. `outer` names
+/// the handles bound around `list`; a handle (which reads the cursor) is no operand of such a
+/// primitive, as its read would come after the move.
+fn expand_cursor_targets(
+    list: &mut Vec<V2Stmt>,
+    moving_fns: &BTreeSet<String>,
+    outer: &BTreeSet<String>,
+) -> Result<()> {
+    let mut handles = outer.clone();
+    let mut out: Vec<V2Stmt> = Vec::with_capacity(list.len());
+    for mut s in std::mem::take(list) {
+        let mut moved = None;
+        if let Some(e) = target_site(&mut s)
+            && targets_by_name(e)
+            && let Some((span, args, typed)) = take_on(e)
+        {
+            let name = cursor_target(e, moving_fns).map_err(|why| Error::at(span, why))?;
+            let [arg] = args.as_slice() else {
+                return Err(Error::at(span, "'.on(o)' takes one object"));
+            };
+            if typed {
+                return Err(Error::at(span, "'.on(o)' takes no type arguments"));
+            }
+            if let Some(h) = handles.iter().find(|h| mentions_expr(e, h)) {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'{name}' reads its operands after '.on(o)' moves the cursor, so they cannot name the cursor handle '{h}': name its object with a value ('let x = {h};') first"
+                    ),
+                ));
+            }
+            if mentions_expr(&arg.value, CURSOR) || moves_cursor_expr(&arg.value, moving_fns) {
+                return Err(Error::at(
+                    arg.span,
+                    format!(
+                        "'.on(o)' moves the cursor to 'o' for '{name}': an 'o' that reads or moves the cursor is written as the move ('stack_obj = o;') before it"
+                    ),
+                ));
+            }
+            if mentions_expr(e, CURSOR) || moves_cursor_expr(e, moving_fns) || take_on(e).is_some()
+            {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'{name}' reads its operands after '.on(o)' moves the cursor, so they cannot read or move the cursor (or name another '.on')"
+                    ),
+                ));
+            }
+            moved = Some(V2Stmt::Assign {
+                span,
+                target: V2Expr::Ident(span, CURSOR.to_owned()),
+                op: V2AssignOp::Set,
+                value: arg.value.clone(),
+                pad4: None,
+            });
+        }
+        let mut stray = None;
+        for e in stmt_exprs(&s) {
+            walk_expr(e, &mut |x| {
+                if stray.is_none() && is_on_step(x, moving_fns) {
+                    stray = Some(x.span());
+                }
+            });
+        }
+        if let Some(at) = stray {
+            return Err(Error::at(
+                at,
+                "'.on(o)' moves the cursor before its whole statement: write it on the primitive of an expression statement, 'let _ =', an 'if's whole condition or a 'return's value (under '!' or '?'), or move the cursor first ('stack_obj = o;')",
+            ));
+        }
+        if let Some((_, h, _)) = handle_let(&s) {
+            handles.insert(h.to_owned());
+        }
+        if let V2Stmt::LetSome { .. } = s
+            && let Some((_, h, _)) = option_handle(&s)
+        {
+            handles.insert(h.to_owned());
+        }
+        out.extend(moved);
+        out.push(s);
+    }
+    *list = out;
+    Ok(())
+}
+
+/// Rewrites each `SetToNext` walk of `list` (not of the lists nested in it) to the step loop
+/// it stands for: `['l:] for o in SetToNext::X(..) { B }` is
+/// `stack_obj = 0; ['l:] while SetToNext::X(..).step() { let o: Object = stack_obj; B }`
+/// (`.step(&mut stack_obj)` under `#[stack_obj]`, no handle for `for _`).
+///
+/// The step finds the object after the one the cursor holds, so the body cannot move the
+/// cursor: the walk would go on from wherever it left it.
+fn expand_cursor_walks(list: &mut Vec<V2Stmt>, moving_fns: &BTreeSet<String>) -> Result<()> {
+    let is_walk = |s: &V2Stmt| {
+        matches!(
+            s,
+            V2Stmt::ForEach {
+                iter: crate::v2::ast::ForEachIter::SetToNext { .. },
+                ..
+            }
+        )
+    };
+    if !list.iter().any(is_walk) {
+        return Ok(());
+    }
+    let mut out = Vec::with_capacity(list.len() + 1);
+    for s in std::mem::take(list) {
+        let V2Stmt::ForEach {
+            span,
+            binding,
+            iter: crate::v2::ast::ForEachIter::SetToNext { chain, dest },
+            cancel_on_abort: _,
+            mut body,
+            else_body: _,
+            label,
+        } = s
+        else {
+            out.push(s);
+            continue;
+        };
+        if binding == CURSOR || binding == "self" {
+            return Err(Error::at(
+                span,
+                format!("a 'SetToNext' walk's binding cannot be named '{binding}'"),
+            ));
+        }
+        if let Some(at) = body
+            .iter()
+            .find(|s| moves_cursor(s, moving_fns))
+            .map(stmt_span)
+        {
+            return Err(Error::at(
+                at,
+                "this statement moves the cursor inside a 'SetToNext' walk, whose step goes on from the object the cursor holds: name the object with a value ('let x = stack_obj;') or walk with 'while'",
+            ));
+        }
+        let cursor = || V2Expr::Ident(span, CURSOR.to_owned());
+        let args = if dest {
+            vec![CallArg {
+                span,
+                value: V2Expr::MutRef {
+                    span,
+                    inner: Box::new(cursor()),
+                },
+            }]
+        } else {
+            Vec::new()
+        };
+        let cond = V2Expr::MethodCall {
+            span,
+            receiver: Box::new(chain),
+            method: "step".to_owned(),
+            type_args: Vec::new(),
+            args,
+        };
+        if binding != "_" {
+            body.insert(
+                0,
+                V2Stmt::Let {
+                    span,
+                    name: binding,
+                    tuple: None,
+                    ty: Some(V2Type::Object),
+                    init: cursor(),
+                    slot: None,
+                },
+            );
+        }
+        out.push(V2Stmt::Assign {
+            span,
+            target: cursor(),
+            op: V2AssignOp::Set,
+            value: V2Expr::Int(span, 0),
+            pad4: None,
+        });
+        out.push(V2Stmt::While {
+            span,
+            cond,
+            cancel_on_abort: false,
+            body,
+            label,
+        });
+    }
+    *list = out;
+    Ok(())
+}
+
 /// Rewrites the handles bound in `list` and in every list nested in it. `outer` names the
 /// handles of the enclosing lists bound before it.
 ///
@@ -955,6 +1448,8 @@ fn desugar_block(
     moving_fns: &BTreeSet<String>,
     outer: &BTreeSet<String>,
 ) -> Result<()> {
+    expand_cursor_targets(list, moving_fns, outer)?;
+    expand_cursor_walks(list, moving_fns)?;
     expand_option_handles(list, moving_fns)?;
     let mut bound = outer.clone();
     for s in list.iter_mut() {
@@ -1188,6 +1683,7 @@ pub fn moves_cursor_expr(e: &V2Expr, moving_fns: &BTreeSet<String>) -> bool {
     walk_expr(e, &mut |x| {
         found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner))
             || crate::v2::lower::node_moves_cursor_implicitly(x)
+            || is_on_step(x, moving_fns)
             || calls_one_of(x, moving_fns);
     });
     found

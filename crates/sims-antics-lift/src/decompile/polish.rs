@@ -264,6 +264,54 @@ impl Model {
         )
     }
 
+    /// Writes each `SetToNext` step loop walking the cursor (`stack_obj = 0; while
+    /// SetToNext::X(..).step() { .. }`) as the walk `for obj in SetToNext::X(..) { .. }`
+    /// (`cursor_walk`), its body's cursor reads named by the binding, kept where the object
+    /// still builds `recompiled`'s bytes (both modes; after the cursor handles, whose name
+    /// the walks share).
+    pub(super) fn cursor_walks(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("SetToNext::") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_cursor_walks(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::CURSOR_WALK)
+                    .collect()
+            },
+            // A walk nested in another's body is found once the outer one is written.
+            2,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
+    /// Writes each move of the cursor right before a primitive acting on its object
+    /// (`stack_obj = o;` and then `PushInteraction::new(..)..`) as the primitive's `.on(o)`
+    /// (`cursor_target`), kept where the object still builds `recompiled`'s bytes (both
+    /// modes; after the walks, whose `stack_obj = 0;` is not a target's).
+    pub(super) fn cursor_targets(&self, text: String, recompiled: &RecompiledFile) -> String {
+        if !text.contains("stack_obj =") {
+            return text;
+        }
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                sims_antics_lint::lint_v2_cursor_targets(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == sims_antics_lint::CURSOR_TARGET)
+                    .collect()
+            },
+            1,
+            POLISH_FINAL_GATED_BUILDS,
+        )
+    }
+
     /// Wraps raw register accesses in `unsafe { }` blocks or expressions where the object
     /// still builds `recompiled`'s bytes (both modes). Earlier passes see the unwrapped source.
     pub(super) fn quarantine_registers(&self, text: String, recompiled: &RecompiledFile) -> String {
