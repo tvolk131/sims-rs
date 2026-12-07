@@ -643,6 +643,7 @@ impl Parser {
             cursor_param: false,
             interactions: Vec::new(),
             callbacks: Vec::new(),
+            is_pub: false,
         })
     }
 

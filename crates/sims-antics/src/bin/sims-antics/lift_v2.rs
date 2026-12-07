@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// How a single-entry `lift --v2` checks its trees.
+#[derive(Default)]
+pub(super) struct LiftV2Mode {
+    /// `--behavioral`.
+    pub behavioral: bool,
+    /// `--overlay`: check each tree inside the original's asset envelope.
+    pub overlay: bool,
+    /// The file's private trees other install files run (`--install`), written `pub fn`.
+    pub external_trees: Option<BTreeSet<u16>>,
+}
+
 /// `sims-antics verify-equiv <a.iff> <b.iff>`: whole-file resource and BHAV equivalence.
 /// `sims-antics fmt [--check] [--stdout] <path...>`: canonical `.antics` v2 layout.
 /// `lift --v2`: prints the object as checked `.antics` v2 and a per-tree summary on
@@ -11,10 +22,15 @@ pub(super) fn lift_v2(
     resolved: Option<&FileArities>,
     arity_opts: &ArityOptions,
     #[cfg(feature = "install-catalog")] cached_index: Option<&sims_content::Index>,
-    behavioral: bool,
+    mode: LiftV2Mode,
     source_label: &str,
     out: &mut OutWriter<impl Write>,
 ) -> Result<(), CliError> {
+    let LiftV2Mode {
+        behavioral,
+        overlay,
+        external_trees,
+    } = mode;
     // Library arities are the same for every private caller; private ones come from the file.
     let library_arities: BTreeMap<u16, usize> = resolved
         .map(|r| {
@@ -44,6 +60,8 @@ pub(super) fn lift_v2(
         library_argless: lib_info.argless,
         library_private_callers: lib_info.private_callers,
         behavioral,
+        overlay,
+        external_trees,
         ..DecompileV2Options::default()
     };
     let report = decompile_iff_to_v2_report(iff, &options)

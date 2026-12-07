@@ -53,6 +53,7 @@ mod compile;
 mod effects;
 mod emit;
 mod exprs;
+mod fields;
 mod frames;
 mod gaps;
 mod generate;
@@ -72,6 +73,7 @@ mod params;
 mod patterns;
 mod plan;
 mod polish;
+mod public;
 mod resources;
 mod restore;
 mod rewrites;
@@ -91,9 +93,9 @@ pub use library_contexts::infer_library_contexts;
 
 use branch_units::{BranchConstKind, BranchSymbols, BranchUnit, BranchUnitKind, branch_line_units};
 use builtins::{
-    BEHAVIORAL_HEADER, assign_op_of, builtin_local, call_params, compare_op_of, create_mode_name,
-    expr_parts, expression_pad_byte, has_top_level_space, is_plain_compare, lift_live_options,
-    pads_as_cell_assignment, rewrite_bcons, unpadded,
+    BEHAVIORAL_HEADER, OVERLAY_HEADER, assign_op_of, builtin_local, call_params, compare_op_of,
+    create_mode_name, expr_parts, expression_pad_byte, has_top_level_space, is_plain_compare,
+    lift_live_options, pads_as_cell_assignment, rewrite_bcons, unpadded,
 };
 use cache::{
     CachedCompileState, RecompiledBehMeta, RecompiledFile, StringTexts, TreeCheckCache,
@@ -248,7 +250,7 @@ const OBJECT_TYPE_WORD: usize = 9;
 const DEFAULT_OBJECT_TYPE: u16 = 4;
 /// When an OBJD has no OBJf table, the VM reads its callbacks from these OBJD byte
 /// offsets, in callback order (`sims-vm` `program.rs` `DEFINITION_CALLBACKS`).
-const DEFINITION_CALLBACKS: [usize; 30] = [
+pub(crate) const DEFINITION_CALLBACKS: [usize; 30] = [
     0x56, 0x0a, 0x5e, 0x68, 0x78, 0x2a, 0x7c, 0x64, 0x9c, 0x58, 0x94, 0x60, 0x5a, 0x6a, 0x6e, 0x22,
     0x0c, 0x18, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x3c, 0x3e, 0x40, 0x42, 0x76, 0xa0,
 ];
@@ -292,6 +294,19 @@ pub struct DecompileV2Options {
     /// build. Every other check (headers, sounds, strings, object gaps, unproven callees)
     /// is unchanged. The source says so in its header.
     pub behavioral: bool,
+    /// Check trees inside the original's asset envelope ([`crate::overlay`]): each build
+    /// is overlaid on the original IFF before its resources, definitions, texts, sounds
+    /// and callback tables are compared, so the verdicts hold for what
+    /// `build --overlay <original>` writes, not for the source built alone (default
+    /// `false`). The source says so in its header.
+    pub overlay: bool,
+    /// The object's private trees that code in other files runs: by name (`Run Tree By
+    /// Name` through a table the tree's own file is searched with) or by ID from a global or
+    /// semi-global tree, e.g. from an install's reachability index
+    /// ([`crate::v2::visibility::external_trees`]). The lift writes these `pub fn`. `None`
+    /// (no install) makes every private tree nothing in the file runs `pub fn`, since
+    /// another object may run it.
+    pub external_trees: Option<BTreeSet<u16>>,
 }
 
 impl Default for DecompileV2Options {
@@ -305,6 +320,8 @@ impl Default for DecompileV2Options {
             library_private_callers: LibraryPrivateCallers::default(),
             validate: true,
             behavioral: false,
+            overlay: false,
+            external_trees: None,
         }
     }
 }

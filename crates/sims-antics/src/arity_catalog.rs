@@ -521,6 +521,9 @@ pub struct InstallArityCatalog {
     characters_mount: usize,
     /// Each index resource's file identity when its path names a regular file.
     identities: Vec<Option<FileIdentity>>,
+    /// Each owner file's private trees that code outside it runs, once asked for
+    /// ([`Self::external_trees`]).
+    external: Option<BTreeMap<usize, BTreeSet<u16>>>,
     /// Index resources whose path could not be `stat`ed for a reason other than
     /// `NotFound`, each with its error.
     unidentified: Vec<(usize, String)>,
@@ -588,6 +591,7 @@ impl InstallArityCatalog {
             owners,
             characters_mount,
             identities,
+            external: None,
             unidentified,
         })
     }
@@ -664,6 +668,59 @@ impl InstallArityCatalog {
             [one] => ResourceMatch::Unique(*one),
             _ => ResourceMatch::Ambiguous(matches),
         }
+    }
+
+    /// The private trees of the file matched as `matched` that code outside it runs
+    /// ([`crate::v2::visibility::external_trees`], over the whole install, built once):
+    /// `None` for a file that is not one index entry, or not an object file whose private
+    /// trees run.
+    pub fn external_trees(&mut self, matched: &ResourceMatch) -> Option<BTreeSet<u16>> {
+        let ResourceMatch::Unique(resource) = *matched else {
+            return None;
+        };
+        if !self.owners.contains(&resource) {
+            return None;
+        }
+        if self.external.is_none() {
+            let read = |r: usize| -> Option<Iff> {
+                let bytes = self.index.resources[r].read_with(&self.pool).ok()?;
+                Iff::parse(bytes).ok()
+            };
+            let global = read(self.catalog.global);
+            let links: BTreeMap<usize, Option<usize>> = self
+                .owners
+                .iter()
+                .map(|&o| (o, self.catalog.semi_globals.get(&o).copied().flatten()))
+                .collect();
+            let semi: BTreeMap<usize, Iff> = links
+                .values()
+                .flatten()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|r| read(r).map(|iff| (r, iff)))
+                .collect();
+            let owners: BTreeMap<usize, Iff> = links
+                .keys()
+                .filter_map(|&r| read(r).map(|iff| (r, iff)))
+                .collect();
+            let files = crate::v2::visibility::InstallFiles {
+                global: global.as_ref(),
+                semi_globals: semi.iter().map(|(&r, iff)| (r, iff)).collect(),
+                owners: owners
+                    .iter()
+                    .map(|(&r, iff)| (r, (iff, links.get(&r).copied().flatten())))
+                    .collect(),
+            };
+            self.external = Some(crate::v2::visibility::external_trees(&files));
+        }
+        Some(
+            self.external
+                .as_ref()
+                .and_then(|e| e.get(&resource))
+                .cloned()
+                .unwrap_or_default(),
+        )
     }
 
     /// Callable arities of the library at `resource`, as the VM would load it.

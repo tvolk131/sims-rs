@@ -188,7 +188,7 @@ impl Parser {
             if self.is_ident("pub") {
                 return Err(Error::at(
                     self.span(),
-                    "lifecycle hooks inside 'impl Object' cannot be 'pub'",
+                    "the methods of 'impl Object for' are not 'pub' (only an inherent 'impl Name' method is)",
                 ));
             }
             let (kw, kw_span) = self.expect_ident("'fn' inside 'impl Object'")?;

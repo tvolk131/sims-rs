@@ -233,7 +233,7 @@ impl FablePolishArgs {
     same_bytes_as(
         &behavioral,
         &[(
-            "#[bhav(id = 4300, label = \"Pick\")]\n    fn pick(&self, _p0: i16, p1: i16) {",
+            "#[bhav(id = 4300, label = \"Pick\")]\n    pub fn pick(&self, _p0: i16, p1: i16) {",
             "#[bhav(id = 4300, label = \"Pick\", args = 2)]\n    fn pick(&self) {\n#[param(1)] let p1: i16;",
         )],
     );

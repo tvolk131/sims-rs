@@ -90,7 +90,7 @@ fn closer(original: &[u8], before: &[u8], after: &[u8]) -> bool {
 
 /// A pie-string table's labels as a US English game reads them, by string index: the
 /// US English run of a localized table, every entry of a plain one.
-fn us_texts(data: &[u8]) -> Option<Vec<Vec<u8>>> {
+pub(super) fn us_texts(data: &[u8]) -> Option<Vec<Vec<u8>>> {
     use sims_formats::strings::Format;
     let table = StringTable::parse(data).ok()?;
     match table.format {
@@ -174,6 +174,27 @@ fn member_tree(text: &str, id: u16) -> Option<(usize, String)> {
     found
 }
 
+/// How `text` names library tree `id`: `module::name` from the `extern mod` block that
+/// declares it, else its number.
+fn library_path(text: &str, id: u16) -> String {
+    let mut module: Option<&str> = None;
+    let decl = format!("#[id({id})] fn ");
+    for line in text.lines() {
+        if line.starts_with("extern ") {
+            module = line.split_whitespace().skip_while(|w| *w != "mod").nth(1);
+        } else if line.starts_with('}') {
+            module = None;
+        } else if let (Some(m), Some(rest)) = (module, line.trim_start().strip_prefix(&decl))
+            && let Some(name) = rest.split('(').next()
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return format!("{m}::{name}");
+        }
+    }
+    id.to_string()
+}
+
 impl Model {
     /// The object's one interaction table as `#[interaction(..)]` attributes on its action
     /// trees (replacing its `// Interactions (TTAB)` comment), kept where every tree and
@@ -196,13 +217,13 @@ impl Model {
         text: &str,
         recompiled: &RecompiledFile,
     ) -> Option<(String, RecompiledFile)> {
-        // The file builds a table of its own only when it declares interactions.
-        let builds_table = recompiled.resources.iter().any(|((tag, _), data)| {
-            tag == b"TTAB"
-                && data
-                    .last()
-                    .and_then(|d| InteractionTable::parse(d).ok())
-                    .is_none_or(|t| !t.interactions.is_empty())
+        // The file builds a table of its own only when it declares interactions (read from
+        // its own build: an overlaid one holds the original's table).
+        let own = Iff::parse(recompiled.iff_bytes.clone()).ok()?;
+        let builds_table = own.all(b"TTAB").into_iter().any(|c| {
+            InteractionTable::parse(own.data(c))
+                .ok()
+                .is_none_or(|t| !t.interactions.is_empty())
         });
         if builds_table {
             return None;
@@ -255,8 +276,11 @@ impl Model {
         original: &InteractionTable,
         labels: &[Vec<u8>],
     ) -> Option<(String, RecompiledFile)> {
-        // Each entry's attribute, on its action tree's line.
-        let mut attrs: Vec<(usize, usize, String)> = Vec::new();
+        // Each entry's attribute, on its action tree's line (or the `impl Name` block's).
+        let mut attrs: Vec<(bool, usize, usize, String)> = Vec::new();
+        let inherent_impl = text
+            .lines()
+            .position(|l| l.starts_with("impl ") && !l.contains(" for ") && l.ends_with('{'));
         // Each entry's menu ID is its place unless the table numbers them otherwise; then
         // every entry names its own (`menu_id = N`).
         let menu_ids = original
@@ -269,8 +293,19 @@ impl Model {
             if label.chars().any(char::is_control) {
                 return None;
             }
-            let (line, _) = member_tree(text, it.action)?;
+            // An action of the object's own carries the attribute on its tree; a library
+            // action (global or semi-global) on the `impl Name` block, after them.
+            let (line, library) = match member_tree(text, it.action) {
+                Some((line, _)) => (line, None),
+                None if !PRIVATE_TREES.contains(&it.action) => {
+                    (inherent_impl?, Some(library_path(text, it.action)))
+                }
+                None => return None,
+            };
             let mut args = vec![format!("\"{}\"", v2_string_literal(label))];
+            if let Some(path) = &library {
+                args.push(format!("action = {path}"));
+            }
             if it.autonomy != 50 {
                 args.push(format!("autonomy = {}", it.autonomy));
             }
@@ -307,19 +342,21 @@ impl Model {
                     None => return None,
                 }
             }
-            attrs.push((line, i, args.join(", ")));
+            attrs.push((library.is_some(), line, i, args.join(", ")));
         }
-        // The file's order of the attributes; `index = N` on each when it is not the table's.
-        attrs.sort_by_key(|(line, i, _)| (*line, *i));
-        let indexed = attrs.iter().enumerate().any(|(n, (_, i, _))| n != *i);
+        // The compiler's order of the attributes (the trees' in the file, then the block's);
+        // `index = N` on each when it is not the table's.
+        attrs.sort_by_key(|(library, line, i, _)| (*library, *line, *i));
+        let indexed = attrs.iter().enumerate().any(|(n, (_, _, i, _))| n != *i);
         let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-        for (line, i, args) in attrs.iter().rev() {
+        for (library, line, i, args) in attrs.iter().rev() {
             let index = if indexed {
                 format!(", index = {i}")
             } else {
                 String::new()
             };
-            lines.insert(*line, format!("    #[interaction({args}{index})]"));
+            let indent = if *library { "" } else { "    " };
+            lines.insert(*line, format!("{indent}#[interaction({args}{index})]"));
         }
         // Without the comment the attributes replace.
         if let Some(at) = lines
@@ -411,6 +448,20 @@ impl Model {
                 .all(|key @ (tag, key_id)| {
                     table_key(tag, *key_id) || built.strings.get(key) == recompiled.strings.get(key)
                 });
+        // Overlaid, the table the file declares must read as the original's, which the
+        // overlay then keeps byte for byte: a re-encoded table would change the environment
+        // the object's trees are checked in.
+        let tables = |r: &BTreeMap<([u8; 4], u16), Vec<Vec<u8>>>| -> Vec<Vec<Vec<u8>>> {
+            r.iter()
+                .filter(|((tag, _), _)| tag == b"TTAB" || tag == b"TTAs")
+                .map(|(_, d)| d.clone())
+                .collect()
+        };
+        if self.overlay_base.is_some()
+            && tables(&built.resources) != tables(&self.original_resources)
+        {
+            return None;
+        }
         if !same_trees(&built.iff_bytes, &recompiled.iff_bytes)
             || built.sounds != recompiled.sounds
             || !definitions_ok
@@ -421,9 +472,17 @@ impl Model {
         {
             return None;
         }
-        // The table the file builds reads as the original's.
-        let table = InteractionTable::parse(built.resources.get(&(*b"TTAB", id))?.last()?).ok()?;
-        let texts = us_texts(built.resources.get(&(*b"TTAs", id))?.last()?)?;
+        // The table the file builds reads as the original's: the source's own build (an
+        // overlaid one holds the original's table, whatever the attributes say).
+        let own = Iff::parse(built.iff_bytes.clone()).ok()?;
+        let own_chunk = |tag: &[u8; 4]| {
+            own.chunks
+                .iter()
+                .rfind(|c| &c.tag == tag && c.id == id)
+                .map(|c| own.data(c))
+        };
+        let table = InteractionTable::parse(own_chunk(b"TTAB")?).ok()?;
+        let texts = us_texts(own_chunk(b"TTAs")?)?;
         let same = table.interactions.len() == original.interactions.len()
             && table
                 .interactions
@@ -463,7 +522,9 @@ impl Model {
         recompiled: &RecompiledFile,
     ) -> Option<(String, RecompiledFile)> {
         let original = self.original_callbacks.as_ref()?;
-        let rebuilt = recompiled.callbacks.as_ref()?;
+        // The tables the file's own build writes (an overlaid one holds the original's).
+        let own = callback_slots(&Iff::parse(recompiled.iff_bytes.clone()).ok()?)?;
+        let rebuilt = &own;
         // An entry every definition's table holds alike (the rebuilt object writes one table
         // for all of them); entries past a table's end are empty.
         let longest = original.tables.values().map(Vec::len).max()?;
@@ -548,7 +609,9 @@ impl Model {
         attrs: &[(usize, usize, String, Vec<u16>)],
     ) -> Option<(String, RecompiledFile)> {
         let original = self.original_callbacks.as_ref()?;
-        let rebuilt = recompiled.callbacks.as_ref()?;
+        // The tables of the file's own builds (an overlaid one holds the original's).
+        let own = |bytes: &[u8]| callback_slots(&Iff::parse(bytes.to_vec()).ok()?);
+        let rebuilt = &own(&recompiled.iff_bytes)?;
         let registered: BTreeSet<u16> = attrs.iter().flat_map(|a| a.3.iter().copied()).collect();
         let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
         for (line, _, attr, _) in attrs.iter().rev() {
@@ -564,7 +627,14 @@ impl Model {
             .all(|key| {
                 key.0 == *b"OBJf" || built.resources.get(key) == recompiled.resources.get(key)
             });
-        let built_callbacks = built.callbacks.as_ref()?;
+        let built_callbacks = &own(&built.iff_bytes)?;
+        // Overlaid, the tables the VM reads stay as they were.
+        if self.overlay_base.is_some()
+            && built.callbacks.as_ref().map(|c| &c.tables)
+                != recompiled.callbacks.as_ref().map(|c| &c.tables)
+        {
+            return None;
+        }
         let empty = BTreeSet::new();
         let slots_ok = built_callbacks
             .by_tree

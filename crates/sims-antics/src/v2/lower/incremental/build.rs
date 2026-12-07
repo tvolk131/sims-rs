@@ -10,7 +10,7 @@ const BUILD_MEMO_LEN: usize = 4;
 type MemoBuild = (
     String,
     String,
-    (bool, bool),
+    crate::v2::ThreadModes,
     std::result::Result<IncrementalBuilt, IncrementalBuildErr>,
 );
 

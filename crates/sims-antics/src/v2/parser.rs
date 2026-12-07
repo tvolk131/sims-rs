@@ -13,9 +13,9 @@ use crate::v2::ast::{
     InteractionDecl, LifecycleBlock, LifecycleKind, MatchArm, MatchExprArm, MatchPattern,
     MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamAssignDecl, ParamDecl, ParamType,
     ParamValue, RangeEnd, ReturnAbi, SelfReceiver, SimAccess, SlotDecl, SoundDecl, SpriteDecl,
-    StateDecl, StateInitValue, StateType, StringsDecl, TableEntryDecl, TableGuard, TemplateDecl,
-    TileDecl, TreeFrame, TreeMemberDecl, UseDecl, UseItem, V2AssignOp, V2BinOp, V2Expr, V2File,
-    V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl,
+    StateDecl, StateInitValue, StateType, StringsDecl, TableAction, TableEntryDecl, TableGuard,
+    TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, UseDecl, UseItem, V2AssignOp, V2BinOp,
+    V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl,
 };
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};

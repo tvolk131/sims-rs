@@ -114,6 +114,11 @@ pub struct ExpandedV2Object {
     /// constant-index evaluation, and block `const` substitution. Diagnostic-only metadata for
     /// `lint`; never read by lowering or compilation.
     pub(crate) self_attr_indices: BTreeSet<i64>,
+    /// The IDs of the plain `#[bhav] fn` trees that are not `pub` (no interaction or callback
+    /// entry either): no other object may run them by name. Never read by lowering or
+    /// compilation: a pack build checks by-name runs across its objects against them
+    /// ([`crate::v2::visibility`]).
+    pub(crate) private_trees: BTreeSet<u16>,
     /// The whole-condition `!(a op b)` tests of `if` / `while` whose flipped compare's
     /// opposite result no node reads, in every copy lowered: both successors overwrite the
     /// last result first ([`TreeLowerer::stmts_ignore_last_result`]), as `(line, column of

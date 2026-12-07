@@ -43,6 +43,73 @@ impl FileLinter<'_> {
         }
     }
 
+    /// `dead_code`: a private `#[bhav] fn` of an object that nothing in the file set runs:
+    /// no call or other mention of its name besides its declaration (`self.name()`, a
+    /// `guard = name`, a variant's `init: name`, a `raw` call), no string literal naming its
+    /// label (a by-name run, `RunTreeByName`, finds it exactly or ignoring ASCII case), no
+    /// `raw` word naming its ID, and no `#[interaction]`, `#[functional]` or `#[callback]`
+    /// entry. A `pub fn` is run from outside the file, so it is never dead. Only an object
+    /// that declares a `pub fn` is checked: in one that declares none (written before
+    /// visibility), any tree may be an entry point. No fix: removing a tree changes the built
+    /// file.
+    pub(super) fn dead_tree(&mut self, t: &crate::v2::ast::TreeMemberDecl) {
+        if t.is_pub || !t.interactions.is_empty() || !t.callbacks.is_empty() {
+            return;
+        }
+        let name = t.ident.as_str();
+        // A string literal (as the lexer reads it: not in a comment) naming the label,
+        // ignoring ASCII case, other than a `label = "..."` attribute value (the tree's own,
+        // or a resource's: neither runs it). A file that does not lex counts as naming it.
+        let quoted_label = |label: &str| {
+            use crate::v2::lexer::TokenKind;
+            let Ok(tokens) = crate::v2::lexer::tokenize(self.source) else {
+                return true;
+            };
+            tokens.iter().enumerate().any(|(at, tok)| {
+                let TokenKind::Str(s) = &tok.kind else {
+                    return false;
+                };
+                let attribute = at >= 2
+                    && matches!(tokens[at - 1].kind, TokenKind::Assign)
+                    && matches!(&tokens[at - 2].kind, TokenKind::Ident(k) if k == "label");
+                s.eq_ignore_ascii_case(label) && !attribute
+            })
+        };
+        // A `raw` word naming the tree's ID, in any integer spelling (`4200`, `0x1068`).
+        let raw_id = |id: u16| {
+            self.symbols.raw_words.iter().any(|w| {
+                let w = w.replace('_', "");
+                let n = match w.strip_prefix("0x").or_else(|| w.strip_prefix("0X")) {
+                    Some(hex) => i64::from_str_radix(hex, 16).ok(),
+                    None => w.parse::<i64>().ok(),
+                };
+                n == Some(i64::from(id))
+            })
+        };
+        let used = name.starts_with('_')
+            || self.symbols.field_names.contains(name)
+            || self.symbols.raw_words.contains(name)
+            || self.symbols.const_uses.get(name).is_some_and(|&n| n > 1)
+            || self.symbols.indexed_const_uses.contains_key(name)
+            || t.pinned_id.is_some_and(raw_id)
+            || quoted_label(&t.label);
+        if !used {
+            self.emit(
+                DEAD_CODE,
+                t.span,
+                format!(
+                    "`#[bhav] fn {name}` is never run: nothing in the file calls it, and it is not `pub`"
+                ),
+                Some(
+                    "declare it `pub fn` if another object runs it by name, or remove it"
+                        .to_owned(),
+                ),
+                None,
+                None,
+            );
+        }
+    }
+
     pub(super) fn unused_const(&mut self, c: &crate::v2::ast::ConstDecl) {
         if self.const_used(&c.name, false) {
             return;

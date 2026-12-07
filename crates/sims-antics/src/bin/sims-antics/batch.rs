@@ -70,6 +70,7 @@ impl<'a> BatchLiftRuntime<'a> {
         Ok(Self {
             arity_opts,
             behavioral,
+            overlay: false,
             out_root,
             globals_override,
             semi_override,
@@ -186,6 +187,34 @@ impl<'a> BatchLiftRuntime<'a> {
                 .clone()
         };
         resolve_with(&cat)
+    }
+
+    /// The input's private trees that code elsewhere in the `--install` install runs
+    /// (`None` without `--install`, or for a file that is not one of its object files).
+    #[cfg(feature = "install-catalog")]
+    fn external_trees(
+        &self,
+        input_path: &Path,
+        input_identity: Result<&FileIdentity, &str>,
+        member: Option<(&str, u64)>,
+    ) -> Option<BTreeSet<u16>> {
+        let Some(Ok(cat)) = &self.explicit_catalog else {
+            return None;
+        };
+        let identity = input_identity.ok()?;
+        let mut guard = cat.lock().expect("catalog mutex poisoned");
+        let resource = guard.resource_for(input_path, identity, member);
+        guard.external_trees(&resource)
+    }
+
+    #[cfg(not(feature = "install-catalog"))]
+    fn external_trees(
+        &self,
+        _input_path: &Path,
+        _input_identity: Result<&FileIdentity, &str>,
+        _member: Option<(&str, u64)>,
+    ) -> Option<BTreeSet<u16>> {
+        None
     }
 
     #[cfg(not(feature = "install-catalog"))]
@@ -363,6 +392,13 @@ impl<'a> BatchLiftRuntime<'a> {
                 ),
             )
         };
+        let external_trees = self.external_trees(
+            &item.src,
+            input_identity.as_ref().map_err(String::as_str),
+            far_member
+                .as_ref()
+                .map(|(name, offset)| (name.as_str(), *offset)),
+        );
         // Drop the file handle before decompiling (inode identity check is already complete).
         drop(file);
 
@@ -386,6 +422,8 @@ impl<'a> BatchLiftRuntime<'a> {
             library_argless: lib_info.argless.clone(),
             library_private_callers: lib_info.private_callers.clone(),
             behavioral: self.behavioral,
+            overlay: self.overlay,
+            external_trees,
             ..DecompileV2Options::default()
         };
         let mut report = match decompile_iff_to_v2_report(&iff, &options) {

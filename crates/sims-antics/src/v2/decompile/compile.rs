@@ -243,7 +243,7 @@ impl Model {
             crate::v2::lower::IncrementalV2Base::build_with_compile("decompiled.antics", text)
             && built.compiled.iff_bytes == expected_iff_bytes
             && let Some(base) = built.base
-            && let Ok(iff) = Iff::parse(built.compiled.iff_bytes)
+            && let Ok(iff) = self.envelope(built.compiled.iff_bytes)
         {
             let ctx = live_context(&iff, &self.library_arities, &self.library_argless);
             *self.inc_cache.borrow_mut() = Some(CachedCompileState {
@@ -258,6 +258,22 @@ impl Model {
                 callbacks: callback_slots(&iff),
             });
         }
+    }
+
+    /// The file a build's checks read: the compiled `bytes`, or their overlay on the
+    /// original ([`crate::overlay::overlay_assets`]) in an overlay lift. A build's
+    /// `iff_bytes` stay the compiled bytes, which byte-identity trials compare: the overlay
+    /// is a function of them.
+    pub(super) fn envelope(&self, bytes: Vec<u8>) -> std::result::Result<Iff, String> {
+        let bytes = match &self.overlay_base {
+            Some(base) => {
+                crate::overlay::overlay_assets(&bytes, base)
+                    .map_err(|e| format!("the overlay does not build: {}", e.message))?
+                    .iff_bytes
+            }
+            None => bytes,
+        };
+        Iff::parse(bytes).map_err(|e| format!("the compiled IFF does not parse: {e}"))
     }
 
     pub(super) fn compile_full_unchecked(
@@ -280,10 +296,12 @@ impl Model {
                     },
                 })?;
         let iff_bytes = built.compiled.iff_bytes.clone();
-        let iff = Iff::parse(built.compiled.iff_bytes).map_err(|e| Failure::Air {
-            tree: None,
-            message: format!("the compiled IFF does not parse: {e}"),
-        })?;
+        let iff = self
+            .envelope(built.compiled.iff_bytes)
+            .map_err(|message| Failure::Air {
+                tree: None,
+                message,
+            })?;
         let ctx = live_context(&iff, &self.library_arities, &self.library_argless);
         let sounds = fwav_sounds(&iff);
         let resources = resource_chunks(&iff);
@@ -328,7 +346,7 @@ impl Model {
             if !self.behavioral {
                 return RecompiledBehMeta::default();
             }
-            let Ok(iff) = Iff::parse(recompiled.iff_bytes.clone()) else {
+            let Ok(iff) = self.envelope(recompiled.iff_bytes.clone()) else {
                 return RecompiledBehMeta::default();
             };
             let arities = recompiled

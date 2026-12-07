@@ -105,7 +105,9 @@ use inputs::{
 use lift::cmd_lift;
 #[cfg(test)]
 use lift::emit_lifted_bhavs;
-use lift_v2::{lift_v2, lift_v2_library_info, print_lift_v2_report_summary, summarize_v2_report};
+use lift_v2::{
+    LiftV2Mode, lift_v2, lift_v2_library_info, print_lift_v2_report_summary, summarize_v2_report,
+};
 use verify_equiv::cmd_verify_equiv;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -260,6 +262,8 @@ type CachedInstallCatalog =
 struct BatchLiftRuntime<'a> {
     arity_opts: &'a ArityOptions,
     behavioral: bool,
+    /// `lift --v2 --overlay`: check each object overlaid on its own file.
+    overlay: bool,
     out_root: Option<(PathBuf, FileIdentity)>,
     globals_override: Option<PreloadedOverride>,
     semi_override: Option<PreloadedOverride>,

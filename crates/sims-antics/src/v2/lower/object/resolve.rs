@@ -107,6 +107,9 @@ pub(in crate::v2::lower) fn resolve_variants(
                 }
                 None => match default {
                     Some(TreeRef::Id(id)) => Ok(*id),
+                    // An overlay build's primary without the tree (its base keeps the entry
+                    // point): the variant names none either.
+                    None => Ok(0),
                     _ => Err(Error::at(
                         d.span,
                         "variant needs the primary's init/main tree ids",

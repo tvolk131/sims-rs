@@ -1113,6 +1113,8 @@ pub fn compile_pack_dir(dir: &Path) -> Result<CompiledPack> {
     let mut seen_iff_lower = BTreeSet::new();
     let mut sounds_wav: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut seen_sound_lower: BTreeMap<String, String> = BTreeMap::new();
+    // Each object's trees no other object may run by name (none for a legacy object).
+    let mut private_trees: Vec<BTreeSet<u16>> = Vec::with_capacity(manifest.objects.len());
 
     for slug in &manifest.objects {
         let iff_name = format!("{}.iff", slug.replace('-', "_"));
@@ -1121,6 +1123,7 @@ pub fn compile_pack_dir(dir: &Path) -> Result<CompiledPack> {
                 "object slug '{slug}' produces colliding IFF filename '{iff_name}'"
             )));
         }
+        let mut private = BTreeSet::new();
         let legacy_manifest_path = root_canon
             .join("objects")
             .join(slug.as_str())
@@ -1131,8 +1134,11 @@ pub fn compile_pack_dir(dir: &Path) -> Result<CompiledPack> {
             compile_object_dir(&obj_dir).map_err(|e| e.with_context(format!("object '{slug}'")))?
         } else if let Some(v2_path) = crate::v2::resolve_v2_object_path_in_pack(&root_canon, slug)?
         {
-            crate::v2::compile_v2_object_file(&v2_path, Some(&root_canon))
-                .map_err(|e| e.with_context(format!("object '{slug}'")))?
+            let (compiled, trees) =
+                crate::v2::compile_v2_object_file_with_private(&v2_path, Some(&root_canon))
+                    .map_err(|e| e.with_context(format!("object '{slug}'")))?;
+            private = trees;
+            compiled
         } else {
             let obj_dir = ensure_contained_path(dir, &root_canon, &["objects", slug.as_str()])?;
             compile_object_dir(&obj_dir).map_err(|e| e.with_context(format!("object '{slug}'")))?
@@ -1174,7 +1180,20 @@ pub fn compile_pack_dir(dir: &Path) -> Result<CompiledPack> {
             iff_name,
             object: compiled,
         });
+        private_trees.push(private);
     }
+
+    crate::v2::visibility::check_pack_visibility(
+        &objects
+            .iter()
+            .zip(&private_trees)
+            .map(|(o, private)| crate::v2::visibility::PackObject {
+                slug: &o.slug,
+                iff_bytes: &o.object.iff_bytes,
+                private,
+            })
+            .collect::<Vec<_>>(),
+    )?;
 
     let far_members: Vec<(&str, &[u8])> = objects
         .iter()
