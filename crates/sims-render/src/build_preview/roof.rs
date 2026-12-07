@@ -295,6 +295,15 @@ pub struct RoofPreviewConfig {
     /// Optional explicit storey level (`1` or `2`). When `None`, roofs are
     /// generated automatically above every enclosed storey (`1` and `2`).
     pub level: Option<i32>,
+    /// The floor shown, when the roof is drawn by the house view. With
+    /// `level` and `footprint` both `None`, only the roofs resting on
+    /// floors `1..=top_level` are drawn: 1.91's roof pass
+    /// (`0x4ad41b..0x4ad44c`) draws the house's roof layer `i + 1`
+    /// (`0x478fd7(i)` → `0x56ea21`) for `i` in `0..` the view's floor
+    /// (vtable `+0x38`, `0x4a6e0d`, view `+0x18`), so an upper storey's
+    /// roof never hangs over the lower floor it is not drawn on. `None`
+    /// draws every storey's roof.
+    pub top_level: Option<i32>,
     /// Optional explicit tile footprint. When `None`, enclosed indoor rooms
     /// are detected automatically from `lot`.
     pub footprint: Option<Vec<[i32; 2]>>,
@@ -315,6 +324,7 @@ impl Default for RoofPreviewConfig {
             pitch: RoofPitch::Medium,
             custom_slope: None,
             level: None,
+            top_level: None,
             footprint: None,
             lit: true,
         }
@@ -419,7 +429,13 @@ pub fn draw_roof_preview(
         match config.level {
             Some(1) => vec![(1, l1)],
             Some(2) => vec![(2, l2)],
-            _ => vec![(1, l1), (2, l2)],
+            _ => {
+                let top = config.top_level.map_or(2, |top| top.clamp(1, 2));
+                [(1, l1), (2, l2)]
+                    .into_iter()
+                    .filter(|&(base_level, _)| base_level <= top)
+                    .collect()
+            }
         }
     };
 

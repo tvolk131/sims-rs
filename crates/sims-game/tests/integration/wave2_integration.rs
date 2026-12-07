@@ -271,8 +271,11 @@ fn wave2_build_mode_part2_terrain_water_pool_roof_and_previews() {
     assert_eq!(game.current_roof_state().pitch, edited_state.pitch);
 
     // Camera Roof toggle draws roofs even in Live mode, and toggling it off restores baseline.
+    // The pitch and pattern presses left the Roof view on (`0x4cef10(8, 0)`
+    // at `0x529db1` and `0x529e7e`), and it is the view's own: Live Mode
+    // keeps it.
     game.set_mode(Mode::Live);
-    assert!(!game.roof_view());
+    assert!(game.roof_view());
     game.set_roof_view(true);
     let with_roof_live = game.render().color.clone();
     game.set_roof_view(false);

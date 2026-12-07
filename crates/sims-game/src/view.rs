@@ -72,6 +72,27 @@ impl View {
         self.camera != before
     }
 
+    /// Keeps the camera origin inside the lot's scroll limits
+    /// `([min_x, max_x], [min_y, max_y])`, which are in the original's
+    /// origin (`0x6f00d0`, `0x6f00d4`): `column` columns right of
+    /// [`Camera::origin`] (`crate::pick::ORIGIN_COLUMN`). This is
+    /// `0x4a81cc`'s clamp without its `(x + 1) & !3` alignment, so a scroll
+    /// inside the limits moves by exactly its own pixels, and one past them
+    /// stops on the limit. Returns whether the camera changed.
+    pub(crate) fn clamp_origin(&mut self, limits: ([i32; 2], [i32; 2]), column: i32) -> bool {
+        let ([min_x, max_x], [min_y, max_y]) = limits;
+        let before = self.camera;
+        let native_x = self.camera.origin[0].saturating_add(column);
+        // `max` before `min`, as `0x4a81cc` compares: a lot narrower than
+        // the screen has `min_x == max_x`, and an inverted pair keeps the
+        // upper limit.
+        let x = native_x.max(min_x).min(max_x).saturating_sub(column);
+        let y = self.camera.origin[1].max(min_y).min(max_y);
+        self.camera.origin = [x, y];
+        self.bound();
+        self.camera != before
+    }
+
     fn middle(&self) -> [i32; 2] {
         [self.size[0] / 2, self.size[1] / 2]
     }

@@ -75,6 +75,22 @@ impl Game {
                 self.view.bound();
                 changed || self.view.camera != before
             }
+            // `0x4a7777` (a point to the middle) clamps its target to the
+            // scroll limits (`0x4a9fa9`) and `0x4a81cc` aligns its x.
+            Move::Centre(at) if self.lot_shape.size > 0 => {
+                let goal = centred_origin(&self.lot_shape, &self.view.camera, at, viewport);
+                self.view.set_origin(goal)
+            }
+            // The arrow keys (`0x4a7888`), the edge scroll (`0x4d5160`) and
+            // the drag all end in `0x4a81cc`, which keeps the origin inside
+            // the lot's scroll limits (`0x4a9fa9`): a scroll stops at the
+            // lot's edge and owes nothing on the way back.
+            Move::Scroll(_) if self.lot_shape.size > 0 => {
+                self.view.apply_in(command, viewport, pick::ORIGIN_COLUMN);
+                let limits = scroll_limits(&self.lot_shape, &self.view.camera, viewport);
+                self.view.clamp_origin(limits, pick::ORIGIN_COLUMN);
+                self.view.camera != before
+            }
             _ => self.view.apply_in(command, viewport, pick::ORIGIN_COLUMN),
         };
         let after = self.view.camera;

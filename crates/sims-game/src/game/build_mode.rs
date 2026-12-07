@@ -451,6 +451,10 @@ impl Game {
                     self.hud.play(crate::hud::CLICK);
                 }
                 self.sync_build_roof_ui();
+                // A pitch press shows the roof (`0x529d93..0x529db1`:
+                // `0x56f0e9`, then `0x4cef10(8, 0)`), whether it changed
+                // the pitch or not.
+                self.set_roof_view(true);
             }
             BuildSubtoolAction::RoofPattern(idx) => {
                 self.cancel_buy();
@@ -480,6 +484,9 @@ impl Game {
                     } else {
                         self.hud.play(crate::hud::CLICK);
                     }
+                    // A press on a listed pattern shows the roof
+                    // (`0x529e37..0x529e7e`: `0x4cef10(8, 0)`).
+                    self.set_roof_view(true);
                 }
                 self.sync_build_roof_ui();
             }
@@ -508,6 +515,27 @@ impl Game {
         }
     }
 
+    /// The house view's roof drawing: the lot's roof pattern and pitch,
+    /// over the floors shown only.
+    pub(super) fn roof_preview_config(&self) -> RoofPreviewConfig {
+        let state = self.lot.roof_state_with_base(&self.base_roof);
+        RoofPreviewConfig {
+            pattern_name: state.pattern,
+            style: RoofStyle::Hip,
+            pitch: render_roof_pitch(state.pitch),
+            custom_slope: None,
+            level: None,
+            // 1.91 draws the roofs of the floors shown only (`0x4ad41b..
+            // 0x4ad44c`): from the ground floor, a second storey's roof is
+            // not drawn, as the second storey itself is not.
+            top_level: Some(self.view.camera.level),
+            footprint: None,
+            // Roofs are lit only at High Character Detail (`0x56f28c`).
+            lit: self.hud.controls.options.graphics.character_detail
+                == sims_ui::command::DetailLevel::High,
+        }
+    }
+
     pub(super) fn draw_roof_preview(&mut self) {
         if self.roof_catalog.is_none() {
             if let Ok(cat) = RoofCatalog::load(self.hud.install()) {
@@ -519,18 +547,7 @@ impl Game {
         let Some(catalog) = self.roof_catalog.as_ref() else {
             return;
         };
-        let state = self.lot.roof_state_with_base(&self.base_roof);
-        let config = RoofPreviewConfig {
-            pattern_name: state.pattern,
-            style: RoofStyle::Hip,
-            pitch: render_roof_pitch(state.pitch),
-            custom_slope: None,
-            level: None,
-            footprint: None,
-            // Roofs are lit only at High Character Detail (`0x56f28c`).
-            lit: self.hud.controls.options.graphics.character_detail
-                == sims_ui::command::DetailLevel::High,
-        };
+        let config = self.roof_preview_config();
         let _ = render_build::draw_roof_preview_from_catalog(
             &self.lot_shape,
             &self.view.camera,
