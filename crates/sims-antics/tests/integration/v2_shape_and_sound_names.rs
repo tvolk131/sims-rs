@@ -49,6 +49,98 @@ fn manifest(src: &str) -> ObjectManifest {
     objects.remove(0).manifest
 }
 
+/// Every shape name the two parsers took before they shared [`FurnitureShape::NAMES`], with the
+/// shape it named, written out apart from that table so a name dropped or remapped there fails.
+const PINNED_SHAPES: &[(&str, FurnitureShape)] = &[
+    ("bench", FurnitureShape::Bench),
+    ("cot", FurnitureShape::Cot),
+    ("bed", FurnitureShape::Cot),
+    ("basin", FurnitureShape::Basin),
+    ("toilet", FurnitureShape::Toilet),
+    ("sofa", FurnitureShape::Sofa),
+    ("couch", FurnitureShape::Sofa),
+    ("television", FurnitureShape::Television),
+    ("tv", FurnitureShape::Television),
+    ("bookshelf", FurnitureShape::Bookshelf),
+    ("bookcase", FurnitureShape::Bookshelf),
+    ("table", FurnitureShape::Table),
+    ("chair", FurnitureShape::Chair),
+    ("floor_lamp", FurnitureShape::FloorLamp),
+    ("lamp", FurnitureShape::FloorLamp),
+    ("trash_can", FurnitureShape::TrashCan),
+    ("trash", FurnitureShape::TrashCan),
+    ("front_door", FurnitureShape::FrontDoor),
+    ("door", FurnitureShape::FrontDoor),
+    ("mailbox", FurnitureShape::Mailbox),
+    ("double_bed", FurnitureShape::DoubleBed),
+    ("double_bed_left", FurnitureShape::DoubleBedLeft),
+    ("double_bed_right", FurnitureShape::DoubleBedRight),
+    ("fridge", FurnitureShape::Fridge),
+    ("counter", FurnitureShape::Counter),
+    ("stove", FurnitureShape::Stove),
+    ("meal_plate", FurnitureShape::MealPlate),
+    ("plate", FurnitureShape::MealPlate),
+    ("wall_phone", FurnitureShape::WallPhone),
+    ("phone", FurnitureShape::WallPhone),
+    ("shower", FurnitureShape::Shower),
+    ("mirror", FurnitureShape::Mirror),
+    ("window", FurnitureShape::Window),
+    ("houseplant", FurnitureShape::Houseplant),
+    ("plant", FurnitureShape::Houseplant),
+    ("box", FurnitureShape::Box),
+];
+
+/// Every preset name, written out apart from [`SoundPreset::NAMES`] like [`PINNED_SHAPES`].
+const PINNED_PRESETS: &[(&str, SoundPreset)] = &[
+    ("ui_click", SoundPreset::UiClick),
+    ("chime", SoundPreset::Chime),
+    ("wood_creak", SoundPreset::WoodCreak),
+    ("water_flush", SoundPreset::WaterFlush),
+    ("soft_thud", SoundPreset::SoftThud),
+    ("phone_ring", SoundPreset::PhoneRing),
+    ("phone_dial", SoundPreset::PhoneDial),
+    ("sizzle", SoundPreset::Sizzle),
+    ("shower_spray", SoundPreset::ShowerSpray),
+    ("wrench_clank", SoundPreset::WrenchClank),
+    ("stereo_music", SoundPreset::StereoMusic),
+];
+
+#[test]
+fn the_pinned_names_parse_to_their_shapes_and_presets_in_both_parsers() {
+    assert_eq!(
+        FurnitureShape::NAMES.len(),
+        PINNED_SHAPES.len(),
+        "no name added unpinned"
+    );
+    assert_eq!(
+        SoundPreset::NAMES.len(),
+        PINNED_PRESETS.len(),
+        "no name added unpinned"
+    );
+    for &(name, shape) in PINNED_SHAPES {
+        let src = obj(
+            &format!(r#"Sprite::procedural("{name}")"#),
+            r#"Sound::preset("ui_click", "names_click")"#,
+        );
+        assert_eq!(manifest(&src).sprite.shape, shape, ".antics {name}");
+        let toml = ObjectManifest::parse(&object_toml(&format!("[sprite]\nshape = \"{name}\"")))
+            .expect(name);
+        assert_eq!(toml.sprite.shape, shape, "object.toml {name}");
+    }
+    for &(name, preset) in PINNED_PRESETS {
+        let src = obj(
+            r#"Sprite::procedural("box")"#,
+            &format!(r#"Sound::preset("{name}", "names_played")"#),
+        );
+        assert_eq!(manifest(&src).sounds[0].preset, preset, ".antics {name}");
+        let toml = ObjectManifest::parse(&object_toml(&format!(
+            "[[sound]]\nid = 1\nname = \"played\"\npreset = \"{name}\""
+        )))
+        .expect(name);
+        assert_eq!(toml.sounds[0].preset, preset, "object.toml {name}");
+    }
+}
+
 #[test]
 fn every_shape_name_parses_to_its_shape() {
     for &(name, shape) in FurnitureShape::NAMES {

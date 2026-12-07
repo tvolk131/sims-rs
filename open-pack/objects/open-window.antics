@@ -44,7 +44,7 @@ impl Object for OpenCasementWindow {
             lead: true,
             interaction_group: -1,
             dgrp_id: 101,
-            shape: "wall_phone",
+            shape: "window",
         }
     ];
 

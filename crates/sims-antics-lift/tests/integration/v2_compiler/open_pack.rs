@@ -421,67 +421,84 @@ fn on_disk_open_pack_is_pure_v2_expands_all_27_objects_and_passes_safety() {
         );
     }
 
-    // 4b. The mirror, window and fern draw their own procedural shapes (each of the fern's
-    //     three states in its own colors), and the stereo's music is the `stereo_music` bar.
-    let shapes = |slug: &str| -> Vec<sims_antics::manifest::SpriteSpec> {
+    // 4b. The mirror, window and fern draw their own procedural shapes (the window's pane, the
+    //     tile on the lot, as well as its catalog master; each of the fern's three states in its
+    //     own colors), and the stereo's music is the `stereo_music` bar.
+    use sims_antics::art::FurnitureShape;
+    use sims_formats::sprite::{DrawGroup, render};
+    let manifest_of = |slug: &str| -> sims_antics::manifest::ObjectManifest {
         let file = pack_dir.join("objects").join(format!("{slug}.antics"));
         let resolved = sims_antics::v2::resolve_v2_file(&file, Some(&pack_dir))
             .unwrap_or_else(|e| panic!("{slug}: {e}"));
         let mut objects = sims_antics::v2::lower_resolved_module(&resolved)
             .unwrap_or_else(|e| panic!("{slug}: {e}"));
         assert_eq!(objects.len(), 1, "{slug}");
-        let manifest = objects.remove(0).manifest;
-        std::iter::once(manifest.sprite)
-            .chain(manifest.extra_graphics)
+        objects.remove(0).manifest
+    };
+    let compiled_iff = |slug: &str| {
+        Iff::parse(
+            v2_pack
+                .objects
+                .iter()
+                .find(|o| o.slug == slug)
+                .unwrap_or_else(|| panic!("{slug}"))
+                .object
+                .iff_bytes
+                .clone(),
+        )
+        .expect("parse iff")
+    };
+    // Every view of DGRP `id` in `iff`, drawn (pixels and palette colors), as RGBA.
+    let drawn = |iff: &Iff, id: u16| -> Vec<Vec<u8>> {
+        let dgrp = DrawGroup::parse(iff.data(iff.get(b"DGRP", id).expect("DGRP"))).expect("DGRP");
+        dgrp.views
+            .iter()
+            .map(|view| render(iff, view).expect("render").rgba)
             .collect()
     };
-    use sims_antics::art::FurnitureShape;
-    let mirror = shapes("open-mirror");
-    assert_eq!(mirror.len(), 1);
-    assert_eq!(mirror[0].shape, FurnitureShape::Mirror);
-    let window = shapes("open-window");
-    assert_eq!(window.len(), 1);
-    assert_eq!(window[0].shape, FurnitureShape::Window);
-    let fern = shapes("open-houseplant");
-    assert_eq!(fern.len(), 3, "healthy, thirsty, wilted");
-    for state in &fern {
-        assert_eq!(state.shape, FurnitureShape::Houseplant);
-        assert_eq!(state.primary_rgb, fern[0].primary_rgb, "one pot");
-        assert_eq!(state.trim_rgb, fern[0].trim_rgb, "one rim");
-    }
-    assert_ne!(
-        fern[0].accent_rgb, fern[1].accent_rgb,
-        "thirsty fronds yellow"
+    let mirror = manifest_of("open-mirror");
+    assert_eq!(mirror.sprite.shape, FurnitureShape::Mirror);
+    assert!(mirror.extra_graphics.is_empty());
+    let window = manifest_of("open-window");
+    assert_eq!(window.sprite.shape, FurnitureShape::Window);
+    assert_eq!(window.tiles.len(), 1);
+    assert_eq!(window.tiles[0].guid, 0x7F00_00C1);
+    assert_eq!(
+        window.tiles[0].shape,
+        Some(FurnitureShape::Window),
+        "the pane"
     );
-    assert_ne!(
-        fern[1].accent_rgb, fern[2].accent_rgb,
-        "wilted fronds brown"
-    );
-    assert_ne!(fern[0].accent_rgb, fern[2].accent_rgb);
-    // Each state's graphic is drawn apart: its own sprites, distinct from the others'.
-    let fern_iff = Iff::parse(
-        v2_pack
-            .objects
-            .iter()
-            .find(|o| o.slug == "open-houseplant")
-            .expect("open-houseplant")
-            .object
-            .iff_bytes
-            .clone(),
+    // The pane's graphic (DGRP 101, which its OBJD 129 names) draws what the master's does.
+    let window_iff = compiled_iff("open-window");
+    let pane_objd = sims_formats::behavior::ObjectDefinition::parse(
+        window_iff.data(window_iff.get(b"OBJD", 129).expect("the pane's OBJD")),
     )
-    .expect("parse iff");
-    let sprites: Vec<Vec<u8>> = fern_iff
-        .all(b"SPR2")
-        .map(|c| fern_iff.data(c).to_vec())
-        .collect();
-    assert!(
-        sprites.len() >= 3,
-        "a sprite set per state: {}",
-        sprites.len()
+    .expect("parse the pane's OBJD");
+    let pane_dgrp = window.tiles[0].dgrp_id.expect("the pane's DGRP");
+    assert_eq!(
+        pane_objd.graphic, pane_dgrp,
+        "the pane's OBJD names its DGRP"
     );
-    for (i, a) in sprites.iter().enumerate() {
-        for b in &sprites[..i] {
-            assert_ne!(a, b, "two of the fern's states draw the same sprites");
+    assert_eq!(drawn(&window_iff, pane_dgrp), drawn(&window_iff, 100));
+    let fern = manifest_of("open-houseplant");
+    let states: Vec<_> = std::iter::once(&fern.sprite)
+        .chain(&fern.extra_graphics)
+        .collect();
+    assert_eq!(states.len(), 3, "healthy, thirsty, wilted");
+    for state in &states {
+        assert_eq!(state.shape, FurnitureShape::Houseplant);
+        assert_eq!(state.primary_rgb, states[0].primary_rgb, "one pot");
+        assert_eq!(state.trim_rgb, states[0].trim_rgb, "one rim");
+    }
+    // Each state draws apart from the others in every view, palette colors and all.
+    let fern_iff = compiled_iff("open-houseplant");
+    let fern_views: Vec<_> = (100..103).map(|id| drawn(&fern_iff, id)).collect();
+    for (i, a) in fern_views.iter().enumerate() {
+        for (j, b) in fern_views[..i].iter().enumerate() {
+            assert_eq!(a.len(), b.len());
+            for (v, (a, b)) in a.iter().zip(b).enumerate() {
+                assert_ne!(a, b, "fern states {j} and {i} draw view {v} alike");
+            }
         }
     }
     assert_eq!(

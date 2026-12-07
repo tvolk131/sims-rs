@@ -57,9 +57,10 @@ const EAST: i16 = 2;
 /// The stereo's room impact while the music plays.
 const PLAYING_ROOM_IMPACT: i16 = 4;
 /// The sound event of a bar of the stereo's music, and the ticks a bar lasts
-/// (its main loop plays the next one as the last ends).
+/// at normal speed (42 ms a tick: its main loop plays the next one as the
+/// last ends).
 const MUSIC: &str = "open_stereo_music";
-const MUSIC_BAR_TICKS: u32 = 60;
+const MUSIC_BAR_TICKS: u32 = 48;
 
 /// Person data: Charisma and Body skill, and the word that stops motives
 /// decaying.

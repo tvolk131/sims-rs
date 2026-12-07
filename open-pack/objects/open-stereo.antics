@@ -94,9 +94,9 @@ impl Object for OpenCabinetStereo {
         self.value = 350;
     }
 
-    /// While the music is on, a bar of it plays every `MUSIC_BAR_TICKS` (the bar's two seconds,
-    /// ending on silence, so the bars run on without a seam); while it is off, the stereo looks
-    /// again a bar later.
+    /// While the music is on, a bar of it plays every `MUSIC_BAR_TICKS` (the bar's two seconds at
+    /// normal speed; it ends on silence, so the bars run on without a seam); while it is off, the
+    /// stereo looks again a bar later.
     fn run(&mut self) {
         loop {
             if self.playing {
@@ -132,8 +132,9 @@ impl OpenCabinetStereo {
     /// A bar of music: two seconds, ending on silence.
     const MUSIC: Sound = Sound::preset("stereo_music", "open_stereo_music");
 
-    /// The ticks a bar of music lasts (two seconds).
-    const MUSIC_BAR_TICKS: i16 = 60;
+    /// The ticks a bar of music lasts at normal speed: 48 ticks of 42 milliseconds, two seconds
+    /// and a hair (the bar's silent tail covers the hair).
+    const MUSIC_BAR_TICKS: i16 = 48;
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
