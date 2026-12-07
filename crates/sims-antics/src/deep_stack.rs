@@ -13,9 +13,9 @@ thread_local! {
     static ON_DEEP_STACK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` on a thread with [`DEEP_STACK`] of stack, or directly when already on one (or when
+/// Runs `f` on a thread with `DEEP_STACK` of stack, or directly when already on one (or when
 /// no such thread can be made). A panic in `f` is the caller's.
-pub(crate) fn run<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+pub fn run<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     if ON_DEEP_STACK.with(Cell::get) {
         return f();
     }

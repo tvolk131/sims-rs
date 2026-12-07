@@ -16,7 +16,7 @@ mod primitive;
 mod stmts;
 
 use names::const_operand;
-pub(crate) use names::is_reserved_ident;
+pub use names::is_reserved_ident;
 pub use names::{motive_by_name, person_field_by_name, skill_by_name};
 
 /// One function of the OBJf table, the numbering that Run Functional Tree and Find Best Object
@@ -24,7 +24,7 @@ pub use names::{motive_by_name, person_field_by_name, skill_by_name};
 /// `wanted`). The callback is the OBJf entry; its order is the OBJD fallback's
 /// (`program.rs` `DEFINITION_CALLBACKS`: entry 16 is OBJD word 6, the gardening tree).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FunctionKind {
+pub struct FunctionKind {
     /// The name `.air` and v2 `functional` / `find_best_object` / `run_functional` use.
     pub name: &'static str,
     /// The function number in the primitive's operand.
@@ -37,7 +37,7 @@ pub(crate) struct FunctionKind {
 
 /// How Find Best Object for Function scores a function's objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FunctionSearch {
+pub enum FunctionSearch {
     /// Never searched: Find Best Object gives false for this function.
     None,
     /// Scored by this object data word.
@@ -47,7 +47,7 @@ pub(crate) enum FunctionSearch {
 }
 
 /// The OBJf functions by number (sims-vm `run_functional_tree.rs` and `find_best_object.rs`).
-pub(crate) const FUNCTION_KINDS: [FunctionKind; 15] = {
+pub const FUNCTION_KINDS: [FunctionKind; 15] = {
     use FunctionSearch::{Fixed, None as Never, Score};
     const fn k(
         name: &'static str,
@@ -85,7 +85,7 @@ pub(crate) const FUNCTION_KINDS: [FunctionKind; 15] = {
 const CATEGORY_FUNCTION: u16 = 15;
 
 /// The OBJf function named `name`.
-pub(crate) fn function_kind(name: &str) -> Option<&'static FunctionKind> {
+pub fn function_kind(name: &str) -> Option<&'static FunctionKind> {
     FUNCTION_KINDS.iter().find(|k| k.name == name)
 }
 

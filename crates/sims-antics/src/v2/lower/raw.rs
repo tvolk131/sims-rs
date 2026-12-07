@@ -134,7 +134,7 @@ pub(super) fn raw_air_stmts_clobber_stack_obj(stmts: &[crate::ast::Stmt]) -> boo
 /// The frame words (`local[N]`, scope 25) a raw block may write, read from its parsed `.air`
 /// (so comments, strings, spacing and number spelling do not matter).
 #[derive(Debug, Default)]
-pub(crate) struct RawFrameWrites {
+pub struct RawFrameWrites {
     /// The block may write a frame word it does not name: it does not parse, an encoded `op`
     /// may store into a local, or a primitive names a local it may write.
     pub any: bool,
@@ -268,9 +268,9 @@ impl RawFrameWrites {
     }
 }
 
-/// The frame words a `raw { }` block may write ([`RawFrameWrites`]); text that does not parse
+/// The frame words a `raw { }` block may write (`RawFrameWrites`); text that does not parse
 /// may write any.
-pub(crate) fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
+pub fn raw_air_frame_writes(code: &str) -> RawFrameWrites {
     let mut writes = RawFrameWrites::default();
     match parse_raw_air_stmts(code) {
         Some(stmts) => writes.stmts(&stmts),

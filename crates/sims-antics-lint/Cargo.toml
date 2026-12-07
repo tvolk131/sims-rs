@@ -1,0 +1,18 @@
+[package]
+name = "sims-antics-lint"
+description = "Static lints and autofixes for `.antics` v2 sources."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sims-antics.workspace = true
+
+[dev-dependencies]
+sims-formats.workspace = true
+
+[lints]
+workspace = true

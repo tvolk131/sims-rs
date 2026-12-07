@@ -6,10 +6,12 @@
 //!
 //! Strictly in-memory: never writes any lifted representation to disk.
 
+use crate::analysis::{
+    canonicalize_primitive_operands, is_always_true_instruction, operand_pad_for,
+};
 use crate::ast::OperandPad;
 use crate::ir::BhavChunk;
 use crate::lower::{TARGET_ERROR, TARGET_FALSE, TARGET_TRUE};
-use crate::verify::{canonicalize_primitive_operands, is_always_true_instruction, operand_pad_for};
 use sims_formats::behavior::Instruction;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write;

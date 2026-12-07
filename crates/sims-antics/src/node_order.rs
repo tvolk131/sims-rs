@@ -18,20 +18,20 @@
 
 use sims_formats::behavior::Instruction;
 
+use crate::analysis::never_branches_false;
 use crate::lower::{MAX_BHAV_NODES, TARGET_ERROR, TARGET_FALSE, TARGET_TRUE};
-use crate::verify::never_branches_false;
 
 /// A branch of a node before the tree is numbered: another node, or a return
 /// (`TARGET_ERROR`, `TARGET_TRUE` or `TARGET_FALSE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Edge {
+pub enum Edge {
     Node(usize),
     Exit(u8),
 }
 
 /// One node with unnumbered branches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WideNode {
+pub struct WideNode {
     pub opcode: u16,
     pub operands: [u8; 8],
     pub on_true: Edge,
@@ -52,7 +52,7 @@ fn edge_of(b: u8, count: usize) -> Option<Edge> {
 /// `instructions` as unnumbered nodes, or `None` when a branch names a node the tree does
 /// not have or a reserved byte (`0xFB`, `0xFC`): running it faults, and renumbering could make
 /// it name a real node.
-pub(crate) fn widen(instructions: &[Instruction]) -> Option<Vec<WideNode>> {
+pub fn widen(instructions: &[Instruction]) -> Option<Vec<WideNode>> {
     let count = instructions.len();
     instructions
         .iter()
@@ -68,7 +68,7 @@ pub(crate) fn widen(instructions: &[Instruction]) -> Option<Vec<WideNode>> {
 }
 
 /// Numbers `nodes` as BHAV instructions. They must fit [`MAX_BHAV_NODES`].
-pub(crate) fn narrow(nodes: &[WideNode]) -> Vec<Instruction> {
+pub fn narrow(nodes: &[WideNode]) -> Vec<Instruction> {
     debug_assert!(nodes.len() <= MAX_BHAV_NODES);
     let byte = |e: Edge| match e {
         Edge::Node(n) => n as u8,
@@ -92,7 +92,7 @@ pub(crate) fn narrow(nodes: &[WideNode]) -> Vec<Instruction> {
 ///
 /// `Err(n)` once the nodes cannot merge into `limit` or fewer: refinement only splits classes,
 /// so `n` (more than `limit`) is a lower bound of the merged count.
-pub(crate) fn share_tails(nodes: &[WideNode], limit: usize) -> Result<Vec<WideNode>, usize> {
+pub fn share_tails(nodes: &[WideNode], limit: usize) -> Result<Vec<WideNode>, usize> {
     let count = nodes.len();
     // Class ids are given in order of each class's first node, so a node's final class id is
     // its new number.

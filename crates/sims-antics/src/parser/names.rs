@@ -12,7 +12,7 @@ pub(super) fn const_operand(value: ConstValue, span: Span) -> Result<OperandRef>
     }
 }
 
-pub(crate) fn is_reserved_ident(name: &str) -> bool {
+pub fn is_reserved_ident(name: &str) -> bool {
     matches!(
         name,
         "tree"

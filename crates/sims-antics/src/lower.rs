@@ -1,6 +1,7 @@
 //! Deterministic lowering from `.air` (Antics IR) AST (both raw exact and
 //! structured IR trees) to validated `BHAV`, `BCON`, and `STR#` chunks.
 
+use crate::analysis::{apply_operand_pad, never_branches_false};
 use crate::ast::{
     AssignOp, CallTarget, Condition, Item, LocalRef, Module, Operand, OperandRef, PrimitiveCall,
     SlotSpec, Stmt, StringRef, Target, TreeDecl,
@@ -11,7 +12,6 @@ use crate::node_order::{
     Edge, WideNode, apply_node_order, check_dead_nodes, check_node_order, insert_dead_nodes,
     narrow, share_tails,
 };
-use crate::verify::{apply_operand_pad, never_branches_false};
 use sims_formats::behavior::Instruction;
 use std::collections::{BTreeMap, BTreeSet};
 

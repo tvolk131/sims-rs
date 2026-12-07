@@ -755,13 +755,13 @@ pub(crate) const STD_PRELUDE_FNS_MODULE: &str = "std::prelude";
 pub(crate) const STD_PRELUDE_TYPE_MODULES: [&str; 2] = ["flags", "engine"];
 
 /// The built-in `std` modules, in the order an unknown-module error lists them.
-pub(crate) const STD_MODULES: [&str; 11] = [
+pub const STD_MODULES: [&str; 11] = [
     "globals", "flags", "engine", "math", "motives", "budget", "prelude", "sim", "time", "rel",
     "rng",
 ];
 
 /// The source of a built-in `std::<module>` (`use std::globals::*;`), if there is one.
-pub(crate) fn std_module_source(segs: &[String]) -> Option<&'static str> {
+pub fn std_module_source(segs: &[String]) -> Option<&'static str> {
     match segs {
         [m] if m == "globals" => Some(include_str!("std/globals.antics")),
         [m] if m == "flags" => Some(include_str!("std/flags.antics")),

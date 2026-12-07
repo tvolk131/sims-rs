@@ -3,13 +3,13 @@
 //! `const NAME[: T] = v;` inside a block names a compile-time operand (a literal, another
 //! constant, an enum path or a tuning field) for the statements after it, as Rust's `const`
 //! items inside a function do. The parser substitutes the value where the name is used when it
-//! closes the block ([`expand_block`]), so later passes never see the name. Since v2.36 a
+//! closes the block (`expand_block`), so later passes never see the name. Since v2.36 a
 //! block `const` takes no run-time `if` / `match` selector: a value chosen at run time is a
 //! `let` (or the branches written out), as in Rust.
 //!
 //! A `match` / `if` expression whose arms are compile-time operands, used directly as a
 //! builtin's operand, is split by the lowering into one statement per arm
-//! ([`split_inline_operand`]), so an operand that must be a compile-time constant (a GUID, a
+//! (`split_inline_operand`), so an operand that must be a compile-time constant (a GUID, a
 //! string index, an animation) can still vary by branch.
 //!
 //! Soundness rules for a block `const`, checked here:
@@ -188,7 +188,7 @@ fn check_region(region: &[V2Stmt], binding: &ConstBinding, n: &str) -> Result<()
     Ok(())
 }
 
-pub(super) fn stmt_span(s: &V2Stmt) -> Span {
+pub fn stmt_span(s: &V2Stmt) -> Span {
     match s {
         V2Stmt::Let { span, .. }
         | V2Stmt::LetSome { span, .. }
@@ -216,7 +216,7 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
 // ---------------------------------------------------------------------------------------------
 
 /// The expressions a statement evaluates itself (not those of nested statements).
-pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
+pub fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
     match s {
         V2Stmt::Let { init, .. }
         | V2Stmt::LetSome { init, .. }
@@ -239,7 +239,7 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
 }
 
 /// The bodies of any `|param| { ... }` closures nested in `expr` (an iterator combinator's test).
-pub(super) fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
+pub fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
     fn walk<'e>(e: &'e V2Expr, out: &mut Vec<&'e [V2Stmt]>) {
         match e {
             V2Expr::Closure { body, .. } => out.push(body),
@@ -306,7 +306,7 @@ pub(super) fn closure_bodies(expr: &V2Expr) -> Vec<&[V2Stmt]> {
 }
 
 /// The statement lists nested in a statement.
-pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
+pub fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
     match s {
         V2Stmt::LetSome { else_body, .. } => vec![else_body],
         V2Stmt::ForEach {
@@ -365,7 +365,7 @@ pub(super) fn init_blocks(init: &V2Expr) -> Vec<&[V2Stmt]> {
 }
 
 /// Whether `pred` holds for any statement of `stmts`, nested bodies included.
-pub(super) fn stmts_any(stmts: &[V2Stmt], pred: &dyn Fn(&V2Stmt) -> bool) -> bool {
+pub fn stmts_any(stmts: &[V2Stmt], pred: &dyn Fn(&V2Stmt) -> bool) -> bool {
     stmts
         .iter()
         .any(|s| pred(s) || stmt_bodies(s).into_iter().any(|b| stmts_any(b, pred)))
@@ -415,7 +415,7 @@ fn expr_mentions(e: &V2Expr, name: &str) -> bool {
 /// Calls `f` on `e` and every expression inside it, except a call's callee name. The
 /// statements of a diverging branch (`V2Expr::Block`) are not visited: they are a nested body
 /// (see [`stmt_bodies`]).
-pub(super) fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
+pub fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
     f(e);
     match e {
         V2Expr::Block { .. }

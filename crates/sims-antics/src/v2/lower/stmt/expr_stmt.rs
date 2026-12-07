@@ -521,7 +521,7 @@ impl<'a> TreeLowerer<'a> {
     /// a `#[param(N)] let`, or read in `raw { }`. Nested statement lists are checked as they are
     /// lowered.
     pub(super) fn reject_ambient_params(&self, stmt: &V2Stmt) -> Result<()> {
-        self.reject_ambient_param_exprs(&crate::v2::lint::stmt_exprs(stmt))
+        self.reject_ambient_param_exprs(&crate::v2::analysis::stmt_exprs(stmt))
     }
 
     /// [`Self::reject_ambient_params`] for expressions lowered outside a statement: an

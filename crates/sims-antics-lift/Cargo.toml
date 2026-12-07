@@ -1,0 +1,31 @@
+[package]
+name = "sims-antics-lift"
+description = "SimAntics `.iff` to `.antics` v2 decompiler, its polishing ladder, the install arity catalog and the `sims-antics` CLI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sims-antics.workspace = true
+sims-antics-lint.workspace = true
+sims-antics-verify.workspace = true
+sims-content.workspace = true
+sims-formats.workspace = true
+sims-vm.workspace = true
+
+[dev-dependencies]
+sims-core.workspace = true
+sims-sim.workspace = true
+
+# Named like the `sims-antics` library, so `cargo doc --workspace` would write its docs
+# over the library's: CI documents it on its own (`cargo doc -p sims-antics-lift --bins`).
+[[bin]]
+name = "sims-antics"
+path = "src/bin/sims-antics/main.rs"
+doc = false
+
+[lints]
+workspace = true

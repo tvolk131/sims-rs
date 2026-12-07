@@ -10,7 +10,7 @@
 //!   caller passes the object its cursor holds (`self.f(o)` with `o` a handle, a `#[stack_obj]`
 //!   parameter of its own, or `stack_obj`) and the call takes no operand for it.
 //!
-//! A handle is a name for the register, not a word of its own: [`desugar_file`] rewrites
+//! A handle is a name for the register, not a word of its own: `desugar_file` rewrites
 //! each to the cursor before lowering (`let o: Object = E;` is `stack_obj = E;`, `o` reads as
 //! `stack_obj`, and a `#[stack_obj]` parameter and its argument go), so a handle builds
 //! exactly the nodes the cursor spelling builds. The compiler owns the register while a
@@ -27,13 +27,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result, Span};
+use crate::v2::analysis::{stmt_exprs, walk_expr, walk_stmts};
 use crate::v2::ast::{
     AbiParamSlot, CallArg, ObjectMember, V2AssignOp, V2Expr, V2File, V2Item, V2Stmt, V2Type,
 };
-use crate::v2::lint::{stmt_exprs, walk_expr, walk_stmts};
 
 /// The cursor register's name.
-pub(crate) const CURSOR: &str = "stack_obj";
+pub const CURSOR: &str = "stack_obj";
 
 /// Where a callable's `#[stack_obj]` parameter sits: its position among the value parameters
 /// and their count (the argument is found from the end of the call's arguments, after any Sim
@@ -46,7 +46,7 @@ type CursorSlot = Option<(usize, usize)>;
 /// template's) and `extern mod` fns, and the file's top-level `extern mod` fns, plus the inline
 /// helpers of the file that may move the cursor.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct CursorParams {
+pub struct CursorParams {
     /// `#[bhav] fn` trees by call identifier (`self.f(..)`, `f(..)`, `Self::f(..)`,
     /// `stack_obj.f(..)`).
     trees: BTreeMap<String, CursorSlot>,
@@ -96,7 +96,7 @@ impl CursorParams {
     }
 
     /// The file's inline helpers that may move the cursor.
-    pub(crate) fn moving_fns(&self) -> &BTreeSet<String> {
+    pub fn moving_fns(&self) -> &BTreeSet<String> {
         &self.moving_fns
     }
 
@@ -361,10 +361,10 @@ pub(crate) fn params_in_source(source: &str, imported: &BTreeSet<String>) -> Cur
     }
 }
 
-/// [`params_in_source`] without the module loader, for a lint that sees one file: every name
+/// `params_in_source` without the module loader, for a lint that sees one file: every name
 /// the file imports from a module outside `std` is taken as a helper that may move the cursor
 /// (no `std` helper does), `None` when a glob of such a module may bring any name.
-pub(crate) fn params_in_unresolved_source(source: &str) -> Option<CursorParams> {
+pub fn params_in_unresolved_source(source: &str) -> Option<CursorParams> {
     let Ok(file) = crate::v2::parser::parse_v2_file(source) else {
         return Some(CursorParams::default());
     };
@@ -600,7 +600,7 @@ fn blocks_mut(s: &mut V2Stmt) -> Vec<&mut Vec<V2Stmt>> {
 }
 
 /// The statement lists nested in `s` that a handle may be bound in (closure bodies left out).
-pub(crate) fn stmt_lists(s: &V2Stmt) -> Vec<&[V2Stmt]> {
+pub fn stmt_lists(s: &V2Stmt) -> Vec<&[V2Stmt]> {
     match s {
         V2Stmt::If {
             then_body,
@@ -653,11 +653,11 @@ fn raw_word(code: &str, name: &str) -> bool {
 /// Whether `s` may move the cursor: an assignment to it, a `&mut stack_obj` destination, an
 /// object loop (which leaves the cursor where its exits put it), a builtin that moves it
 /// without naming it (`find_best_object(..)`, `CreateObject..spawn_into_stack()`, a
-/// `SetToNext` step: [`crate::v2::lower::node_moves_cursor_implicitly`]), a call of one of
+/// `SetToNext` step: `crate::v2::lower::node_moves_cursor_implicitly`), a call of one of
 /// `moving_fns` (inline helpers that do), a raw block that may write it, or a handle not yet
 /// rewritten (`let o: Object = E;`). A call of a tree
 /// never does: the callee's frame has a stack object of its own.
-pub(crate) fn moves_cursor(s: &V2Stmt, moving_fns: &BTreeSet<String>) -> bool {
+pub fn moves_cursor(s: &V2Stmt, moving_fns: &BTreeSet<String>) -> bool {
     let list = std::slice::from_ref(s);
     let mut found = false;
     walk_stmts(list, &mut |st| match st {
@@ -1000,7 +1000,7 @@ fn raw_names(list: &[V2Stmt], name: &str) -> Option<Span> {
 }
 
 /// Whether evaluating `e` may move the cursor (as [`moves_cursor`] counts).
-pub(crate) fn moves_cursor_expr(e: &V2Expr, moving_fns: &BTreeSet<String>) -> bool {
+pub fn moves_cursor_expr(e: &V2Expr, moving_fns: &BTreeSet<String>) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
         found |= matches!(x, V2Expr::MutRef { inner, .. } if is_cursor(inner))

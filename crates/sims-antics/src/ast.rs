@@ -70,8 +70,9 @@ pub struct TreeHeader {
     /// node `i` ([`crate::node_order`]).
     pub node_order: Option<Vec<u16>>,
     /// `dead_false: error`: a statement node whose instruction always branches true
-    /// (`crate::verify::never_branches_false`: an always-true primitive or Random Number) gets `false: error` (0xFD), as the
-    /// original compiler writes it, in place of `false: next`. Branches written out stay.
+    /// (`crate::analysis::never_branches_false`: an always-true primitive or Random Number) gets
+    /// `false: error` (0xFD), as the original compiler writes it, in place of `false: next`.
+    /// Branches written out stay.
     pub dead_false_error: bool,
     /// `loop_draws: break`: a loop whose body starts with a Random Number statement (a
     /// `while random(..)` loop, written `loop { random(..); .. }`) sends that draw's dead false
@@ -99,7 +100,7 @@ pub struct TreeHeader {
     /// ([`crate::node_order::DeadNode`]). The body's nodes fill the other numbers in order.
     pub dead_nodes: Vec<crate::node_order::DeadNode>,
     /// `packed: true`: the slots the compiler numbers for named `let`s share numbers where
-    /// their live ranges never meet (`crate::verify::pack_locals`), so the frame holds as
+    /// their live ranges never meet (`crate::analysis::pack_locals`), so the frame holds as
     /// many as are ever live at once. Explicit `local[N]` words, `min_locals` and every slot
     /// read before it is written keep their numbers.
     pub packed: bool,

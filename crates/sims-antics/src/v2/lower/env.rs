@@ -279,11 +279,11 @@ impl<'a> ObjectEnv<'a> {
                 }
             }
         }
-        crate::v2::lint::check_stmts_definite_init(stmts, &enums, &|f| {
+        crate::v2::analysis::check_stmts_definite_init(stmts, &enums, &|f| {
             // `std::rel`'s `try_daily(&mut x)` and its kin are told apart from user helpers:
             // they write `x` only when they return true, and never read it.
             self.lookup_fn(owner_module, f, allow_local)
-                .is_some_and(|(m, d, local)| !crate::v2::lint::is_std_rel_try(&m, &d, f, local))
+                .is_some_and(|(m, d, local)| !crate::v2::analysis::is_std_rel_try(&m, &d, f, local))
                 || (allow_local
                     && (self.trees.contains_key(f) || self.lifecycle_trees.contains_key(f)))
         })

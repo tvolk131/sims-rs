@@ -4,6 +4,9 @@
 # docs/salvage-audit.md.
 members = [
     "crates/sims-antics",
+    "crates/sims-antics-lift",
+    "crates/sims-antics-lint",
+    "crates/sims-antics-verify",
     "crates/sims-audio",
     "crates/sims-cli",
     "crates/sims-content",
@@ -38,6 +41,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sims-antics = { path = "crates/sims-antics" }
+sims-antics-lift = { path = "crates/sims-antics-lift" }
+sims-antics-lint = { path = "crates/sims-antics-lint" }
+sims-antics-verify = { path = "crates/sims-antics-verify" }
 sims-content = { path = "crates/sims-content" }
 sims-core = { path = "crates/sims-core" }
 sims-formats = { path = "crates/sims-formats" }
@@ -60,12 +66,13 @@ disallowed_types = "deny"
 # Dependencies build at opt-level 2 (`test` inherits this from `dev`;
 # CI's cache keeps them). Under `cargo test`, workspace crates build at
 # opt-level 0 except the ones listed below, whose code the tests spend
-# their time in. `sims-antics` (the `.antics` compiler) and `sims-game`
-# stay at 0: they are the two largest crates, and optimizing them added
-# far more compile time than it saved in test time. Against opt-level 1
-# for every workspace crate, on a full workspace run at `-j4`, this list
-# cut the build from 1150 to 637 CPU-seconds and added 57 to the tests'
-# 73. Debug assertions and overflow checks stay on, as in `dev`.
+# their time in. The `.antics` crates (`sims-antics`, `sims-antics-lint`,
+# `sims-antics-verify` and `sims-antics-lift`, one crate when this was
+# measured) and `sims-game` stay at 0: they are the largest code, and
+# optimizing them added far more compile time than it saved in test time.
+# Against opt-level 1 for every workspace crate, on a full workspace run at
+# `-j4`, this list cut the build from 1150 to 637 CPU-seconds and added 57
+# to the tests' 73. Debug assertions and overflow checks stay on, as in `dev`.
 [profile.dev.package."*"]
 opt-level = 2
 

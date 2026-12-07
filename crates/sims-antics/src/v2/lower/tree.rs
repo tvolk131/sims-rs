@@ -1345,7 +1345,7 @@ fn names_token(body: &str, name: &str) -> bool {
 
 /// The type of a named engine word.
 #[derive(Clone, Copy)]
-pub(crate) enum EngineWordTy {
+pub enum EngineWordTy {
     I16,
     ObjectId,
     /// A bitflags type by key (`std::flags`, or the untyped engine flags word).
@@ -1356,12 +1356,12 @@ pub(crate) enum EngineWordTy {
 
 /// A named object-data or person-data word.
 #[derive(Clone, Copy)]
-pub(crate) struct EngineWord {
-    pub(crate) index: u8,
-    pub(crate) ty: EngineWordTy,
+pub struct EngineWord {
+    pub index: u8,
+    pub ty: EngineWordTy,
     /// Whether a script may store into it. The engine traps a store of a different value
     /// into object data words 2, 3 and 11, so those are read-only by name.
-    pub(crate) writable: bool,
+    pub writable: bool,
 }
 
 impl EngineWord {
@@ -1390,7 +1390,7 @@ const PERSON_KIND_KEY: &str = "enum::std::engine::PersonKind";
 /// `self.data[15]`, read and written exactly like it. The indices and meanings are the
 /// engine's (sims-vm `placement.rs`, `placement/find.rs`, `buy.rs`, `daily.rs`, `animator.rs`,
 /// `tick.rs`, `primitives/find_best_object.rs`).
-pub(crate) const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
+pub const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     // The offset into the object's draw group (`self.graphic` named it first).
     ("graphic", word(0, EngineWordTy::I16)),
     // Facing, 0..7 in eighths of a turn clockwise from north.
@@ -1535,7 +1535,7 @@ pub(crate) const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
 /// written exactly like it. The indices are the engine's (sims-vm `outfits.rs`, `caf.rs`,
 /// `autonomy.rs`, `animate.rs`, `head.rs`, `people.rs`, `travel.rs`, `tick.rs`,
 /// `routing/slot.rs`, `routing/planner.rs`, `primitives/go_to_slot.rs`, `primitives/idle.rs`).
-pub(crate) const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
+pub const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("posture", word(0, EngineWordTy::I16)),
     // Something for the interface to show over the Sim; the Sim's tick hands it over and
     // clears it (sims-vm `tick.rs` `REQUEST`).
@@ -1640,9 +1640,9 @@ pub(super) fn definition_field(name: &str) -> Option<u8> {
         .map(|&(_, i)| i)
 }
 
-/// [`definition_field`]'s names and words, the one table lowering and the
+/// `definition_field`'s names and words, the one table lowering and the
 /// `untyped_engine_field` lint share.
-pub(crate) const DEFINITION_FIELDS: &[(&str, u8)] = &[
+pub const DEFINITION_FIELDS: &[(&str, u8)] = &[
     ("base_graphic", 3),
     ("graphic_count", 4),
     ("interaction_group", 8),

@@ -278,7 +278,7 @@ pub(super) fn lower_tree(
     Ok(chunk)
 }
 
-/// `packed: true`: the tree's named locals packed by live range ([`crate::verify::pack_locals`]).
+/// `packed: true`: the tree's named locals packed by live range ([`crate::analysis::pack_locals`]).
 /// A declared `locals: N` stays (it must hold the packed frame, `unpacked` words before
 /// packing); otherwise the frame shrinks to what the packed slots need.
 fn pack_tree_locals(
@@ -303,7 +303,7 @@ fn pack_tree_locals(
     chunk.locals = chunk
         .locals
         .max(u16::try_from(unpacked).unwrap_or(u16::MAX));
-    let packed = crate::verify::pack_locals(chunk, packable, floor).map_err(|why| {
+    let packed = crate::analysis::pack_locals(chunk, packable, floor).map_err(|why| {
         Error::at(
             tree.span,
             format!(

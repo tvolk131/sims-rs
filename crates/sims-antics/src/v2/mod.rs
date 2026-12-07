@@ -27,35 +27,22 @@
 //! result in the cursor. In Sim trees that use these operations, `self` still names the entry
 //! object and temporary cursor moves preserve the current value.
 
+pub mod analysis;
 pub mod ast;
 mod attrs;
-mod cursor;
-pub mod decompile;
+pub mod cursor;
 pub mod fmt;
 pub mod lexer;
-pub mod lint;
 pub mod loader;
 pub mod lower;
 mod mir;
 mod opt;
 pub mod parser;
 mod raw_facts;
-mod slot_params;
-mod specialize;
+pub mod specialize;
 pub mod visibility;
-mod zero_temp;
 
-pub use decompile::{
-    DecompileV2Options, DecompileV2Report, DecompiledTree, TreeCheck, TreeStyle,
-    decompile_iff_to_v2, decompile_iff_to_v2_report,
-};
 pub use fmt::{format_v2_source, is_v2_formatted};
-pub use lint::{
-    Applicability, AppliedFixPlan, LINT_RULES, LintDiagnostic, LintFix, LintFixOutcome, LintInput,
-    LintRule, MAX_FIX_PASSES, Severity, TextEdit, apply_fix_plan, apply_fix_plan_raw,
-    apply_verified_fixes, diagnostics_to_json, fix_v2_input, fix_v2_inputs, lint_v2_paths,
-    lint_v2_source, lint_v2_sources, pack_dir_of, render_diagnostic, select_non_overlapping_fixes,
-};
 pub use loader::{PackResolverConfig, ResolvedModule, resolve_v2_file, resolve_v2_source};
 pub use lower::{ExpandedV2Object, VariantSpec, lower_resolved_module};
 pub use parser::parse_v2_file;
@@ -268,12 +255,12 @@ thread_local! {
 /// RAII scope in which the v2 lowering accepts ambient `param[N]` outside `raw { }` on this
 /// thread. Only the lifter opens one, for its intermediate builds, whose text names argument
 /// words `param[N]` until its last pass names them; everything it emits is built without one.
-pub(crate) struct AmbientParamsGuard {
+pub struct AmbientParamsGuard {
     previous: bool,
 }
 
 impl AmbientParamsGuard {
-    pub(crate) fn set(allowed: bool) -> Self {
+    pub fn set(allowed: bool) -> Self {
         Self {
             previous: AMBIENT_PARAMS.with(|a| a.replace(allowed)),
         }
@@ -300,12 +287,12 @@ thread_local! {
 /// Sim`, `#[param(N)] let` and the unchecked ambient access of a signature that declares no
 /// context (`explicit_contexts`). v3.0 refuses every one of them in a user's file; only the
 /// lifter opens the scope, and its final build runs without it.
-pub(crate) struct LiftSyntaxGuard {
+pub struct LiftSyntaxGuard {
     previous: bool,
 }
 
 impl LiftSyntaxGuard {
-    pub(crate) fn set(allowed: bool) -> Self {
+    pub fn set(allowed: bool) -> Self {
         Self {
             previous: LIFT_SYNTAX.with(|a| a.replace(allowed)),
         }
@@ -341,12 +328,12 @@ thread_local! {
 /// write but zero defaults) and no `run` hook gets no generated `Init`/`Main` tree, and its
 /// definitions name none (0), because an overlay keeps the base definitions' entry points.
 /// `build --overlay` and `lift --v2 --overlay` open one; nothing else does.
-pub(crate) struct OverlayLoweringGuard {
+pub struct OverlayLoweringGuard {
     previous: bool,
 }
 
 impl OverlayLoweringGuard {
-    pub(crate) fn set(overlay: bool) -> Self {
+    pub fn set(overlay: bool) -> Self {
         Self {
             previous: OVERLAY_LOWERING.with(|a| a.replace(overlay)),
         }
@@ -392,18 +379,18 @@ thread_local! {
 
 /// RAII scope that enforces a per-thread compile budget across every v2 compile path
 /// (decompiler, locals census, and linter byte checks) during a `try_drop_callee_inherit` trial.
-pub(crate) struct TrialBudgetGuard {
+pub struct TrialBudgetGuard {
     active: bool,
 }
 
 impl TrialBudgetGuard {
-    pub(crate) fn start(budget: usize) -> Self {
+    pub fn start(budget: usize) -> Self {
         TRIAL_BUDGET.with(|b| b.set(Some(budget)));
         TRIAL_EXHAUSTED.with(|e| e.set(false));
         Self { active: true }
     }
 
-    pub(crate) fn finish(mut self) -> (usize, bool) {
+    pub fn finish(mut self) -> (usize, bool) {
         self.active = false;
         let remaining = TRIAL_BUDGET.with(|b| b.replace(None).unwrap_or(0));
         let exhausted = TRIAL_EXHAUSTED.with(|e| e.replace(false));
@@ -421,13 +408,13 @@ impl Drop for TrialBudgetGuard {
 }
 
 /// Whether the active trial budget on this thread has been exhausted.
-pub(crate) fn trial_exhausted() -> bool {
+pub fn trial_exhausted() -> bool {
     TRIAL_EXHAUSTED.with(std::cell::Cell::get)
 }
 
 /// Charges one compile against the active trial budget on this thread, returning `false`
 /// (and setting [`trial_exhausted`]) if the budget is already zero. Outside a trial, returns `true`.
-pub(crate) fn take_trial_build() -> bool {
+pub fn take_trial_build() -> bool {
     TRIAL_BUDGET.with(|b| match b.get() {
         None => true,
         Some(0) => {
@@ -447,9 +434,7 @@ pub fn compile_expanded_v2_object(expanded: ExpandedV2Object) -> Result<Compiled
 }
 
 /// Like [`compile_expanded_v2_object`], skipping WAV PCM synthesis for internal trial/lint checks.
-pub(crate) fn compile_expanded_v2_object_for_check(
-    expanded: ExpandedV2Object,
-) -> Result<CompiledObject> {
+pub fn compile_expanded_v2_object_for_check(expanded: ExpandedV2Object) -> Result<CompiledObject> {
     compile_expanded_v2_object_inner(expanded, false)
 }
 

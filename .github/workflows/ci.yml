@@ -62,17 +62,13 @@ jobs:
       - run: cargo +1.99.0 doc --locked --workspace --no-deps --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo +1.99.0 doc --locked --no-deps -p sims-antics --no-default-features
-        env:
-          RUSTDOCFLAGS: -D warnings
-      - run: cargo +1.99.0 doc --locked --no-deps -p sims-antics --no-default-features --document-private-items
-        env:
-          RUSTDOCFLAGS: -D warnings
-      # `--workspace` skips a binary named like its crate's library, so
-      # these two binaries are documented on their own (private items
-      # included, as cargo does for binaries). Cargo warns that their
-      # output collides with the library's; that warning is not fatal.
-      - run: cargo +1.99.0 doc --locked --no-deps -p sims-game -p sims-antics --bins
+      # `--workspace` skips a binary named like its crate's library, and
+      # `sims-antics` (named like the `sims-antics` library) sets `doc =
+      # false`, so these two binaries are documented on their own (private
+      # items included, as cargo does for binaries). Cargo warns that
+      # `sims-game`'s output collides with its library's; that warning is
+      # not fatal.
+      - run: cargo +1.99.0 doc --locked --no-deps -p sims-game -p sims-antics-lift --bins
         env:
           RUSTDOCFLAGS: -D warnings
 

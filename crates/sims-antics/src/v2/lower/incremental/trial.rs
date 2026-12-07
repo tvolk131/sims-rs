@@ -7,7 +7,7 @@ impl IncrementalV2Base {
     ///
     /// When `bytes_only` is `true`, skips rebuilding `iff_bytes` and `behaviors` if any dirty
     /// tree's encoded BHAV bytes differ from the base (returning [`IncrementalOutcome::DifferentBytes`]).
-    pub(crate) fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
+    pub fn try_compile(&self, trial_text: &str, bytes_only: bool) -> IncrementalOutcome {
         let mut hooks_dirty = false;
         match self.try_compile_inner(trial_text, bytes_only, &mut hooks_dirty) {
             // A trial that relowers a hook parses and lowers its units in another order than

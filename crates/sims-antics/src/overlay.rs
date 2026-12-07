@@ -37,12 +37,17 @@
 
 use crate::encode::encode_iff_with_rsmp;
 use crate::error::{Error, Result};
-use crate::v2::decompile::DEFINITION_CALLBACKS;
 use sims_formats::behavior::{InteractionTable, ObjectDefinition};
 use sims_formats::execution::{ObjectFunction, ObjectFunctions};
 use sims_formats::iff::{ChunkData, Iff};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// When an OBJD has no OBJf table, the VM reads its callbacks from these OBJD byte
+/// offsets, in callback order (`sims-vm` `program.rs` `DEFINITION_CALLBACKS`).
+pub const DEFINITION_CALLBACKS: [usize; 30] = [
+    0x56, 0x0a, 0x5e, 0x68, 0x78, 0x2a, 0x7c, 0x64, 0x9c, 0x58, 0x94, 0x60, 0x5a, 0x6a, 0x6e, 0x22,
+    0x0c, 0x18, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x3c, 0x3e, 0x40, 0x42, 0x76, 0xa0,
+];
 /// Private tree IDs (the source's trees).
 pub const PRIVATE_TREES: std::ops::RangeInclusive<u16> = 4096..=8191;
 /// Private constant table IDs (the source's `#[bcon]` tables).
