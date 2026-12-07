@@ -1480,9 +1480,19 @@ fn ensure_imported(
     store: &NeighborhoodStore,
     id: &str,
 ) -> Result<StoredNeighborhood, String> {
-    if let Some(existing) = store.load_neighborhood(id).map_err(|e| e.to_string())? {
-        return Ok(existing);
+    match store.load_neighborhood(id).map_err(|e| e.to_string())? {
+        Some(existing) => Ok(existing),
+        None => import_neighborhood(install, store, id),
     }
+}
+
+/// Imports neighborhood `id` from the install's user data into `store`,
+/// returning what the store now holds for it.
+fn import_neighborhood(
+    install: &Install,
+    store: &NeighborhoodStore,
+    id: &str,
+) -> Result<StoredNeighborhood, String> {
     let dir = install
         .file(id)
         .or_else(|_| install.file("TemplateUserData"))
