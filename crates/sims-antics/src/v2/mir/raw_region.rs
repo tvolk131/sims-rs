@@ -107,6 +107,11 @@ impl RawRegion {
             .map(Vec::as_slice)
     }
 
+    /// Whether the region reads alone ([`tokens_read_alone`]); `false` when it does not lex.
+    pub(crate) fn reads_alone(&self) -> bool {
+        self.tokens().is_some_and(tokens_read_alone)
+    }
+
     /// The `{` tokens in the region: each nests the parser at most two levels (a block, and an
     /// `else if` arm's own level).
     pub(crate) fn braces(&self) -> Option<usize> {
@@ -131,6 +136,33 @@ impl RawRegion {
         self.tokens()
             .is_none_or(|t| t.last().is_some_and(|t| t.kind == TokenKind::RBrace))
     }
+}
+
+/// Whether a raw block's `tokens` (a final end marker aside) end where `.air` reads a statement
+/// as ended, whatever comes next: its braces balance (never closing one it did not open) and it
+/// holds no tokens or ends in `;` or `}`. A raw block that does not (an operand or a label left
+/// open into the next block) is read with the whole body ([`super::nodes_stand_alone`]), as is
+/// one that does not lex alone (a comment or a string running on past it).
+pub(crate) fn tokens_read_alone(tokens: &[Token]) -> bool {
+    let tokens = match tokens.split_last() {
+        Some((last, rest)) if last.kind == TokenKind::Eof => rest,
+        _ => tokens,
+    };
+    let mut depth = 0usize;
+    for t in tokens {
+        match t.kind {
+            TokenKind::LBrace => depth += 1,
+            TokenKind::RBrace => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+        && tokens
+            .last()
+            .is_none_or(|t| matches!(t.kind, TokenKind::Semicolon | TokenKind::RBrace))
 }
 
 impl Clone for RawRegion {

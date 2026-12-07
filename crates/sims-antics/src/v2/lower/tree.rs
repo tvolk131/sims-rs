@@ -132,7 +132,7 @@ impl<'a> TreeLowerer<'a> {
             || self.inherited_entry_save)
             && self.frame_args == 0;
         let unpinned = unpin_events(self.em.events());
-        let assembled = mir::assemble(&unpinned);
+        let assembled = mir::assemble(&unpinned).filter(|nodes| mir::nodes_stand_alone(nodes));
         let body_stmts = match &assembled {
             Some(nodes) => std::borrow::Cow::Borrowed(nodes.as_slice()),
             None => std::borrow::Cow::Owned(mir::Finished::from_events(&unpinned).stmts().to_vec()),
@@ -1855,7 +1855,7 @@ mod names_token_tests {
 
     fn events(body: &str) -> Vec<crate::v2::mir::Event> {
         let mut em = Emitter::new();
-        em.raw_lines(body.lines());
+        em.raw_lines(body.lines(), true);
         em.into_events()
     }
 

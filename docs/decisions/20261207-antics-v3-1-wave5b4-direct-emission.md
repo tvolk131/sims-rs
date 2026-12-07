@@ -87,6 +87,22 @@ After 5B-3, lowering still produced each tree body as `.air` text:
   (5B-3 §7.1). `StmtForm` and `CondForm` also carry `air_whitespace`, and a body with such
   an atom is not modelled.
 
+**Blocks left open.** Raw blocks are joined by line breaks only, so `.air` reads a body's
+tokens across them. A block may leave an operand, a label or a comment open into the next one
+(`raw { temp[0] := global }` then `raw { [34]; }`). The passes read each node's tokens apart,
+so they would not see `global[34]` or the label's `:`. Two rules keep this as `.air` reads it:
+
+- A block reads alone (`tokens_read_alone`) when it lexes alone, its braces balance (never
+  closing one it did not open), and it holds no tokens or ends in `;` or `}`. A block that
+  does not is written as one region. A body holding such a region (`nodes_stand_alone`) is
+  read whole, as one region of all its lines, as the old `Text` body was.
+- A line becomes an event only if it lexes alone. A block comment or a string that runs on
+  past a line keeps the block a region.
+
+The typed builder's `else` check looks past regions of comments alone, which the parser also
+reads past. No corpus body takes the whole-body read: the `.air` and the coverage below are
+the same with and without these rules.
+
 `RawRegion` (`mir/raw_region.rs`) holds the region's text (`Arc<str>`), its tokens and its
 statements (the shape-only parse inside a tree), each read once and shared. `Stmt::Raw` is
 a MIR node: it prints its text unchanged, and the node passes treat it as opaque, reading
@@ -163,6 +179,15 @@ follows:
     one-line `if`, a dangling `}` and lines holding U+00A0 each become one region.
   - `typed_frame_reads_are_the_region_reads` (see §2.3).
 - `finish_body` tests build their bodies with the test-only `Finished::from_text`.
+- Review regressions (§7):
+  - `raw_blocks_read_across_their_boundaries` (integration). An `else:` label after an `if`,
+    past a comment-only block, is refused. Three split bodies compile to the same bytes as the
+    same `.air` in one block: a block comment over two lines with `#[slot(5)]`, a
+    `global[34]` read split over two blocks (in a sibling tree's scratch choice), and a label
+    split from its `:` after `#[slot(5)]`. Without the fixes, the first case compiles, the
+    next two give different bytes, and the last fails to compile.
+  - `raw_blocks_left_open_read_with_the_whole_body` (unit): which blocks read alone, and that
+    a body holding one that does not is read as one region.
 
 ## 4. Verification
 
@@ -198,7 +223,30 @@ trees.
 
 ### 4.3 `check-corpus --jobs 8` (release)
 
-BENCH_PLACEHOLDER
+Each figure is the best of three interleaved runs of the before (`805357914`) and after
+binaries. Other work kept the machine loaded (load average 25–97). The third round ran at
+the high end of that range, so its times are well above the first two.
+
+| Corpus | Before | After | Change |
+|---|---|---|---|
+| v78/strict4 | 15.17 s | 15.25 s | +0.5 % |
+| v78/beh4 | 20.61 s | 20.98 s | +1.8 % |
+
+After the review fixes (§7), three more interleaved rounds ran, at load average 12–27:
+
+| Corpus | Before | After | Change |
+|---|---|---|---|
+| v78/strict4 | 15.12 s | 15.53 s | +2.7 % |
+| v78/beh4 | 20.44 s | 21.07 s | +3.1 % |
+
+Both rounds are within the noise of these runs. The compile-only dump of all 2,415 files,
+which removes `check-corpus`'s other work, is flat. Best of 5 interleaved runs, at load
+average about 15: 4.21 s before, 4.27 s after. An earlier round, before the finish memo was
+keyed by a digest (§2.3), measured beh4 at 19.79 s before and 21.85 s after (+10 %).
+
+A first version of the review fix built a region and lexed every line of every raw block.
+That cost about 6 % on strict4. The check now reads the block's own `RawCode` tokens, which
+are already lexed once per text. A line is lexed alone only when it holds `/*`, `*/` or `"`.
 
 Both corpora: 1,191 files, 0 check failures, 0 failed. Warnings were 8,395 (strict4) and
 7,264 (beh4), the same as before.
@@ -212,7 +260,7 @@ All pass with `+1.99.0`:
 - `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps` for `sims-antics`,
   `sims-antics-lint`, `sims-antics-lift` and `sims-antics-verify`, with and without
   `--document-private-items`, plus `-p sims-antics-lift --bins`;
-- full tests of the four crates (TESTS_PLACEHOLDER passed);
+- full tests of the four crates (2,445 passed);
 - `python3 -B scripts/check_repository.py --history HEAD` with 0 violations.
 
 ## 5. Consequences
@@ -258,4 +306,23 @@ inside the tree's MIR.
 
 ## 7. Review
 
-REVIEW_PLACEHOLDER
+One review round (GPT-6.2 Sol, read-only) found four issues, all reproduced against
+`805357914`. All four come from one cause: the old `Text` path parsed a body's text whole, so
+`.air` read tokens across raw blocks, but the passes now read each node apart. Each issue has
+a regression test (§3).
+
+1. **A comment-only block hid an `else:`.** `if .. { .. }`, then `raw { /* spacer */ }`, then
+   `raw { else: temp[1] := 2; }` compiled, but `.air` refuses it (`expected '{'`). The
+   builder's `else` check looked only at the next node. It now skips token-empty regions.
+2. **A block comment over two lines turned off `#[slot]` placement.** Each line became an
+   instruction that does not lex alone, so placement gave up and the IFF changed. A line now
+   becomes an event only if it lexes alone (§2.2).
+3. **A `global[34]` read split over two blocks** was missed by the scan, which changed a
+   sibling tree's code. A block that does not end a statement now makes the body read whole
+   (§2.2).
+4. **A label split from its `:`** (`raw { __slot5_x_0 }` then `raw { : temp[0] := 1; }`) was
+   rewritten to `local[5]`, which is invalid `.air`. Same fix as 3.
+
+The review found no splice, mark or memo-key defect. After the fixes, the IFF, WAV and FAR
+parity in §4.1 is unchanged, and the `.air` text equals the pre-fix build's for all 2,415
+files.

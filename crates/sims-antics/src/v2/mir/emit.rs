@@ -124,9 +124,14 @@ impl Emitter {
         self.events.push(Event::Block(label.to_owned()));
     }
 
-    /// Writes a raw block's lines (trimmed, blank ones skipped): as MIR events when each is a
-    /// MIR line and they balance alone ([`raw_events`]), and as one raw region otherwise.
-    pub(crate) fn raw_lines<'a>(&mut self, lines: impl IntoIterator<Item = &'a str>) {
+    /// Writes a raw block's lines (trimmed, blank ones skipped): as MIR events when the block
+    /// reads alone (`reads_alone`, [`tokens_read_alone`] of its tokens), each line is a MIR line
+    /// and they balance alone ([`raw_events`]), and as one raw region otherwise.
+    pub(crate) fn raw_lines<'a>(
+        &mut self,
+        lines: impl IntoIterator<Item = &'a str>,
+        reads_alone: bool,
+    ) {
         let lines: Vec<&str> = lines
             .into_iter()
             .map(str::trim)
@@ -135,7 +140,7 @@ impl Emitter {
         if lines.is_empty() {
             return;
         }
-        match raw_events(&lines) {
+        match raw_events(&lines).filter(|_| reads_alone) {
             Some(events) => self.events.extend(events),
             None => self.events.push(Event::Raw(RawRegion::new(lines))),
         }
@@ -290,10 +295,17 @@ pub(crate) fn raw_events(lines: &[&str]) -> Option<Vec<Event>> {
 /// `}` line, a `while COND {` or `'label: while COND {` header, a `'label: {` header (`COND`
 /// holding no `;`, `{` or `}`, `label` an identifier), or one simple statement (exactly one
 /// `;`, at the end, and no braces); `None` for any other line, and for one holding whitespace
-/// `.air` refuses ([`air_whitespace_only`]), which only `.air`'s own read of the line keeps.
-/// Each check looks at the line with its string literals' contents removed.
+/// `.air` refuses ([`air_whitespace_only`]), which only `.air`'s own read of the line keeps,
+/// and for one that does not lex alone (a block comment or a string that runs on to the next
+/// line). Each check looks at the line with its string literals' contents removed.
 pub(crate) fn raw_line_event(line: &str) -> Option<Event> {
     if !air_whitespace_only(line) {
+        return None;
+    }
+    // Only a block comment or a string can run on past the line.
+    if (line.contains("/*") || line.contains("*/") || line.contains('"'))
+        && crate::lexer::tokenize(line).is_err()
+    {
         return None;
     }
     let s = strip_strings(line);

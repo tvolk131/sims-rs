@@ -48,14 +48,14 @@ fn emitter_writes_events_and_rewinds_to_marks() {
 #[test]
 fn raw_lines_are_events_or_one_region() {
     let mut em = Emitter::new();
-    em.raw_lines(["  if x == 1 {", "", "y := 2;", "}  "]);
+    em.raw_lines(["  if x == 1 {", "", "y := 2;", "}  "], true);
     assert!(matches!(
         em.events(),
         [Event::If(_), Event::Inst(_), Event::End]
     ));
     // A node-graph line is one statement: an instruction outside the modelled subset.
     let mut em = Emitter::new();
-    em.raw_lines(["@n0: x := 1 -> true: 1, false: 2;"]);
+    em.raw_lines(["@n0: x := 1 -> true: 1, false: 2;"], true);
     assert!(matches!(em.events(), [Event::Inst(_)]));
     assert!(!Finished::from_events(em.events()).modelled());
     for lines in [
@@ -64,12 +64,40 @@ fn raw_lines_are_events_or_one_region() {
         &["'outer:\u{a0}{", "break 'outer;", "}"],
     ] {
         let mut em = Emitter::new();
-        em.raw_lines(lines.iter().copied());
+        em.raw_lines(lines.iter().copied(), true);
         let [Event::Raw(region)] = em.events() else {
             panic!("one region: {lines:?}");
         };
         assert_eq!(region.line_count(), lines.len(), "{lines:?}");
         assert!(!Finished::from_events(em.events()).modelled(), "{lines:?}");
+    }
+}
+
+/// A raw block left open into the next (an operand, a label, a comment, an unclosed brace) is
+/// one region that does not read alone, and the body holding it is read whole; a block of
+/// comments alone, or one ending a statement, reads alone.
+#[test]
+fn raw_blocks_left_open_read_with_the_whole_body() {
+    for (lines, alone) in [
+        (&["temp[0] := global"][..], false),
+        (&["__slot5_x_0"], false),
+        (&["/* comment;"], false),
+        (&["if x == 1 {"], false),
+        (&["}", "x := 1;"], false),
+        (&["/* spacer */"], true),
+        (&["[34];"], true),
+        (&["if x == 1 { return false; }"], true),
+        (&["else: temp[1] := 2;"], true),
+    ] {
+        let mut em = Emitter::new();
+        em.inst("my.attr[0] := 1;");
+        let reads_alone = RawRegion::new(lines.iter().copied()).reads_alone();
+        assert_eq!(reads_alone, alone, "{lines:?}");
+        em.raw_lines(lines.iter().copied(), reads_alone);
+        em.inst("my.attr[1] := 2;");
+        let body = Finished::from_events(em.events());
+        let whole = matches!(body.stmts(), [Stmt::Raw(r)] if r.line_count() == lines.len() + 2);
+        assert_eq!(whole, !alone, "{lines:?}");
     }
 }
 

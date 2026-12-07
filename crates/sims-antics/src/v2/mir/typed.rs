@@ -61,10 +61,11 @@ pub(crate) struct Finished {
 }
 
 impl Finished {
-    /// The body lowering wrote as `events` ([`assemble`]). A log whose blocks do not nest is
-    /// read whole as one raw region of its lines, as `.air` reads them.
+    /// The body lowering wrote as `events` ([`assemble`]). A log whose blocks do not nest, or
+    /// whose pieces do not each read alone ([`nodes_stand_alone`]), is read whole as one raw
+    /// region of its lines, as `.air` reads them.
     pub(crate) fn from_events(events: &[Event]) -> Self {
-        match assemble(events) {
+        match assemble(events).filter(|nodes| nodes_stand_alone(nodes)) {
             Some(nodes) => Self::from_nodes(nodes),
             None => {
                 let lines: Vec<String> = events
@@ -235,6 +236,15 @@ fn nodes_modelled_by(
         Stmt::Block { label, body } => is_ident(label) && block(body),
         Stmt::Raw(_) => false,
     })
+}
+
+/// Whether each raw region of `nodes` reads alone ([`RawRegion::reads_alone`]). Raw blocks are
+/// joined by line breaks only, so one may leave a comment, an operand or a label open into the
+/// next (`raw { temp[0] := global }` then `raw { [34]; }`): `.air` reads such a body's tokens
+/// across the blocks, and the passes, which read each piece's tokens apart
+/// ([`with_body_tokens`]), would not see them. Such a body is read whole, as one raw region.
+pub(crate) fn nodes_stand_alone(nodes: &[Stmt]) -> bool {
+    !any_region(nodes, &mut |r| !r.reads_alone())
 }
 
 /// Whether `f` holds for some raw region in `nodes`.
@@ -437,7 +447,11 @@ impl Builder {
                 Stmt::Raw(region) => region.ends_with_brace(),
                 _ => false,
             };
-            let next_starts_else = match nodes.get(i + 1) {
+            // A region of comments alone reads as nothing: the parser looks past it.
+            let next = nodes[i + 1..]
+                .iter()
+                .find(|n| !matches!(n, Stmt::Raw(r) if r.tokens().is_some_and(<[_]>::is_empty)));
+            let next_starts_else = match next {
                 Some(Stmt::Inst(next)) => next.tokens()?.first().is_some_and(
                     |t| matches!(&t.kind, crate::lexer::TokenKind::Ident(w) if w == "else"),
                 ),
