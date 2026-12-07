@@ -29,9 +29,6 @@ impl<'a> Explorer<'a> {
         idx: i16,
         interner: &mut Interner,
     ) -> Result<Option<Val>, String> {
-        if scope == 10 && idx == 0 {
-            return Ok(Some(interner.sym(SymKey::StackObject(state.epoch))));
-        }
         if scope == 3 && (0..MY_DATA_WORDS).contains(&idx) && idx != MY_DATA_LOCKOUT {
             return Ok(Some(interner.sym(SymKey::MyData(state.prefix, idx))));
         }
@@ -171,7 +168,9 @@ impl<'a> Explorer<'a> {
                     _ => return Ok(None),
                 }
             };
-        let stack_object = interner.sym(SymKey::StackObject(state.epoch));
+        let stack_object = self
+            .tracked(&state, Loc::Tracked(Cell::StackObj), interner)
+            .expect("the stack object is tracked");
         let last_result = (self.opts.observe_last_result
             && (self.opts.observe_fault_last_result
                 || !self.ctx.overwrites_last_result(self.bhav.id, ins)))
@@ -243,7 +242,9 @@ impl<'a> Explorer<'a> {
         };
         let val_scope = ops[4];
         let val_idx = word_i16(ops, 6);
-        let stack_object = interner.sym(SymKey::StackObject(state.epoch));
+        let stack_object = self
+            .tracked(&state, Loc::Tracked(Cell::StackObj), interner)
+            .expect("the stack object is tracked");
         let (kind, dst_loc) = if writing {
             let Some(value) = self.safe_tracked_read(&state, val_scope, val_idx, interner)? else {
                 return Ok(None);

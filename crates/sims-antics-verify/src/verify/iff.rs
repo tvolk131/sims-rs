@@ -56,6 +56,7 @@ use library::{DEFINITION_CALLBACKS, inline_call_words, runnable_chunk_nodes, run
 pub use library::{compute_callee_temp_effects, par_map};
 pub use library::{library_private_callers_from_iff, library_temp_effects_from_iff};
 pub use live_out::compute_live_out_temps;
+use live_out::live_out_analysis;
 pub use structure::single_file_problem;
 use structure::{compare_bhav, lift, structure_problem};
 use temp_effects::{

@@ -12,6 +12,7 @@ mod common;
 #[allow(dead_code)] // Shared helpers: each test binary uses some of them.
 mod equiv_helpers;
 mod equiv_round3;
+mod frame_wins;
 mod install_roundtrip;
 mod live_equiv;
 mod live_equiv_corpus;

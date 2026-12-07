@@ -18,6 +18,33 @@ pub(super) enum Val {
 pub(super) enum Cell {
     Temp(i16),
     Attr(i16),
+    /// The running frame's stack object (scope 10, index 0; `memory.rs:478`,
+    /// `memory.rs:781`, `memory.rs:943`). Tracked only under the behavioral relation;
+    /// the strict relation keeps writing it as an opaque event. Its value at the start
+    /// of an epoch is [`SymKey::StackObject`] ([`epoch_key`]).
+    StackObj,
+}
+
+/// The symbol for `cell`'s value at the start of epoch `ep`.
+pub(super) fn epoch_key(ep: u32, cell: Cell) -> SymKey {
+    match cell {
+        Cell::StackObj => SymKey::StackObject(ep),
+        cell => SymKey::Cell(ep, cell),
+    }
+}
+
+/// Whether resolving, reading or writing operand `(scope, idx)` in `sims-vm` may use the
+/// running frame's stack object (`memory.rs:398-710`): the stack object's attributes
+/// (1, 22), data (4), temp-indexed data, slots or sprites (13, 16, 21, 27), motives (15,
+/// 17), person data (19, 31), the neighbor it names (24 via `memory.rs:282`, 32, 38),
+/// its object-array entries (35) and type attributes (37), and Global 3, which in co-op
+/// mode resolves and stores through it (`memory.rs:758-767`, `memory.rs:870-877`). Scope
+/// 10 itself is the tracked cell (index 0) or a trap.
+pub(super) fn scope_reads_stack_obj(scope: u8, idx: i16) -> bool {
+    matches!(
+        scope,
+        1 | 4 | 13 | 15 | 16 | 17 | 19 | 21 | 22 | 24 | 27 | 31 | 32 | 35 | 37 | 38
+    ) || (scope == 6 && idx == 3)
 }
 
 /// What a symbol stands for. Every key names a value that is fully determined by the
@@ -33,9 +60,10 @@ pub(super) enum SymKey {
     Cell(u32, Cell),
     /// The value an opaque read returned; `prefix` is the read event.
     EventValue(u32),
-    /// The running frame's stack object at the start of epoch `prefix`. Only an event
-    /// changes it: an `Expression` writing scope 10 is an opaque write, and every
-    /// primitive and call ends its epoch.
+    /// The running frame's stack object at the start of epoch `prefix`. Under the strict
+    /// relation only an event changes it (an `Expression` writing scope 10 is an opaque
+    /// write, and every primitive and call ends its epoch); under the behavioral relation
+    /// it is the start-of-epoch value of [`Cell::StackObj`].
     StackObject(u32),
     /// A frame slot after event `prefix` that may have written it; it was `old` before.
     FrameMaybe(u32, u8, i16, Val),

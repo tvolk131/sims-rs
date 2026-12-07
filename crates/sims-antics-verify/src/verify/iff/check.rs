@@ -56,8 +56,8 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
         }
         eff
     });
-    let live_out_by_tree: Option<BTreeMap<u16, u8>> = opts.live.behavioral.then(|| {
-        let a_map = compute_live_out_temps(
+    let live_out = opts.live.behavioral.then(|| {
+        let a = live_out_analysis(
             &iff_a,
             &trees_a,
             &arities_a,
@@ -65,7 +65,7 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
             &opts.library_private_callers,
             opts.my_attribute_count,
         );
-        let b_map = compute_live_out_temps(
+        let b = live_out_analysis(
             &iff_b,
             &trees_b,
             &arities_b,
@@ -75,12 +75,26 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
         );
         let mut merged = BTreeMap::new();
         for &id in trees_a.keys().chain(trees_b.keys()) {
-            let ma = a_map.get(&id).copied().unwrap_or(0xFF);
-            let mb = b_map.get(&id).copied().unwrap_or(0xFF);
+            let ma = a.masks.get(&id).copied().unwrap_or(0xFF);
+            let mb = b.masks.get(&id).copied().unwrap_or(0xFF);
             merged.insert(id, (ma | mb) & opts.live.live_out_temps);
         }
-        merged
+        // A private helper: a tree neither file lets any VM path enter but by a call
+        // from another of its private trees ([`super::live_out::LiveOutAnalysis`]).
+        let helpers: BTreeSet<u16> = match (&a.roots, &b.roots) {
+            (Some(ra), Some(rb)) => trees_a
+                .keys()
+                .chain(trees_b.keys())
+                .copied()
+                .filter(|&id| runs_from_own_file(id) && !ra.contains(&id) && !rb.contains(&id))
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        (merged, helpers)
     });
+    let live_out_by_tree: Option<BTreeMap<u16, u8>> =
+        live_out.as_ref().map(|(masks, _)| masks.clone());
+    let private_helpers: BTreeSet<u16> = live_out.map(|(_, helpers)| helpers).unwrap_or_default();
     let ctx = |iff: &Iff, trees: &BTreeMap<u16, BhavChunk>| LiveContext {
         dead_args: Some(common_dead.clone()),
         callee_arities: Some(arities(iff, &opts.extra_arities)),
@@ -115,6 +129,9 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
                 && !mains.contains(&id)
             {
                 o.live.allow_locals_from_zero = true;
+            }
+            if private_helpers.contains(&id) {
+                o.live.exit_last_result_dead = true;
             }
         }
         o
@@ -187,6 +204,19 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
                     ca.id
                 ));
             }
+        }
+    }
+    for &(ca, cb) in &to_check {
+        if private_helpers.contains(&ca.id) && iff_a.data(ca) != iff_b.data(cb) {
+            report.assumptions.push(format!(
+                "BHAV #{} is a private helper: its last branch result at a normal return is \
+                 not compared; assumes no external RunTreeByName (another object's or a \
+                 library's string table naming it while this object is the stack object) \
+                 runs it as an object use, and that a person's object uses match its \
+                 frames (a faulted init-visitor tree's frames are dropped without its uses, \
+                 create.rs:548, until the scheduler resets the visitor)",
+                ca.id
+            ));
         }
     }
     if !opts.live.observe_fault_last_result {

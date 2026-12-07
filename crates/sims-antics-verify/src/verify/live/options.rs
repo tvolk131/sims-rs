@@ -61,6 +61,17 @@ pub struct LiveOptions {
     /// `sims-vm/src/factory.rs:532`, `create.rs:560`, `:588`), so non-`Main` trees cannot be
     /// entered as a bottom frame. Defaults to `false`; strict mode always ignores this flag.
     pub allow_locals_from_zero: bool,
+    /// In behavioral mode (`behavioral == true`), do not compare the last branch result
+    /// at a normal exit (`Exit::True | Exit::False`), whatever `observe_last_result`
+    /// says. The whole-file checker sets it only for a private helper no VM path enters
+    /// except a call from another private tree of the file (`iff::live_out`'s entry
+    /// roots): popping such a frame releases no object use, because every use a person
+    /// holds belongs to a frame at or below the helper's caller (`object_uses.rs:135`,
+    /// `count_use` right after each push), and the return then overwrites the thread's
+    /// last result with its own value (`interpreter/step.rs:431`). Faults and the
+    /// results recorded at events are unaffected. Defaults to `false`; strict mode
+    /// always ignores this flag.
+    pub exit_last_result_dead: bool,
 }
 
 impl LiveOptions {
@@ -84,6 +95,7 @@ impl Default for LiveOptions {
             observe_fault_scratch_pointer: true,
             live_out_temps: 0xFF,
             allow_locals_from_zero: false,
+            exit_last_result_dead: false,
         }
     }
 }
