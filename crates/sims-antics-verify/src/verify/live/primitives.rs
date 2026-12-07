@@ -296,12 +296,11 @@ impl<'a> Explorer<'a> {
         // (`LiveContext::never_false_callees`).
         let never_false_call =
             self.opts.behavioral && self.ctx.never_false_call(self.bhav.id, ins.opcode);
-        let outcomes: Vec<(Option<bool>, u8)> =
-            if is_always_true_instruction(ins) || ins.opcode == 8 || never_false_call {
-                vec![(None, ins.on_true)]
-            } else {
-                vec![(Some(true), ins.on_true), (Some(false), ins.on_false)]
-            };
+        let outcomes: Vec<(Option<bool>, u8)> = if never_branches_false(ins) || never_false_call {
+            vec![(None, ins.on_true)]
+        } else {
+            vec![(Some(true), ins.on_true), (Some(false), ins.on_false)]
+        };
         let last = outcomes.len() - 1;
         let mut state = Some(state);
         for (i, (outcome, target)) in outcomes.into_iter().enumerate() {

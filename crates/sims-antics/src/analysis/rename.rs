@@ -34,7 +34,7 @@
 
 use super::context::LiveContext;
 use super::frames::{frame_dims, primitive_frame_writes};
-use super::{FrameUse, is_always_true_instruction, primitive_frame_uses, word_i16};
+use super::{FrameUse, never_branches_false, primitive_frame_uses, word_i16};
 use crate::ir::BhavChunk;
 use sims_formats::behavior::Instruction;
 
@@ -329,7 +329,7 @@ fn successor(target: u8, len: usize) -> Option<usize> {
 
 /// Whether node `ins` can take its false branch (`iff::runnable_nodes`).
 fn has_false_branch(ins: &Instruction) -> bool {
-    !(ins.opcode == 8 || is_always_true_instruction(ins))
+    !never_branches_false(ins)
 }
 
 /// How `bhav` uses its locals, or why it cannot be renamed.

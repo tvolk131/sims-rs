@@ -137,18 +137,15 @@ pub(crate) fn follows_dot(bytes: &[u8], start: usize) -> bool {
         .is_some_and(|&b| b == b'.')
 }
 
-/// Opcodes whose VM handlers read no operand (find best interaction, grab, drop, gosub found
-/// action), as v2 emits them.
-pub(crate) const OPERAND_FREE_OPS: &[&str] = &["0x0003", "0x0004", "0x0005", "0x001e"];
-
 /// Whether a (string-stripped) line can name a local slot by number, which renaming and
 /// coalescing named locals would silently retarget: a raw `op` (its operands may encode a
 /// local), or `scope(N, …)` whose scope is the locals scope (25) or not a plain literal.
 pub(crate) fn names_local_slot(stripped: &str) -> bool {
     // The operand-free primitives v2 builtins spell as raw ops name no local.
     let mut cleaned = stripped.to_owned();
-    for opcode in OPERAND_FREE_OPS {
-        cleaned = cleaned.replace(&format!("op {opcode} (0, 0, 0, 0, 0, 0, 0, 0)"), "");
+    for p in crate::prim_schema::PRIMS.iter().filter(|p| p.operand_free) {
+        let spelled = format!("op {:#06x} (0, 0, 0, 0, 0, 0, 0, 0)", p.opcode);
+        cleaned = cleaned.replace(&spelled, "");
     }
     let stripped = cleaned.as_str();
     let bytes = stripped.as_bytes();

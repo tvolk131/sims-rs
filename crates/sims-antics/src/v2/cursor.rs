@@ -35,6 +35,9 @@ use crate::v2::ast::{
 /// The cursor register's name.
 pub const CURSOR: &str = "stack_obj";
 
+/// The cursor builtin a tree or helper of its name can shadow ([`CursorParams::note_shadows`]).
+const FIND_BEST_OBJECT: &str = "find_best_object";
+
 /// Where a callable's `#[stack_obj]` parameter sits: its position among the value parameters
 /// and their count (the argument is found from the end of the call's arguments, after any Sim
 /// and context arguments). `None` for a callable without one, or for a name two scopes declare
@@ -75,6 +78,7 @@ impl CursorParams {
     /// too (to a fixed point): in a statement of the body, or in a parameter default a call
     /// that omits the argument evaluates.
     fn note_fns(&mut self, fns: &[&crate::v2::ast::FnDecl]) {
+        self.note_shadows(fns.iter().map(|f| f.name.as_str()));
         loop {
             let before = self.moving_fns.len();
             for f in fns {
@@ -110,6 +114,7 @@ impl CursorParams {
         for m in members {
             match m {
                 ObjectMember::Tree(t) => {
+                    self.note_shadows([t.ident.as_str()]);
                     let slot = stack_obj_param(&t.params).map(|i| (i, t.params.len()));
                     self.trees.insert(t.ident.clone(), slot);
                     if t.sim_binding.is_some() {
@@ -134,6 +139,15 @@ impl CursorParams {
         }
     }
 
+    /// A tree or helper named like the cursor builtin `find_best_object` takes its calls, so
+    /// a call by that name may move the cursor (as the builtin does) and is no
+    /// [`cursor_producer`].
+    fn note_shadows<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        if names.into_iter().any(|n| n == FIND_BEST_OBJECT) {
+            self.moving_fns.insert(FIND_BEST_OBJECT.to_owned());
+        }
+    }
+
     fn note_extern(&mut self, e: &crate::v2::ast::ExternModDecl) {
         for f in &e.fns {
             let slot = stack_obj_param(&f.params).map(|i| (i, f.params.len()));
@@ -150,6 +164,7 @@ impl CursorParams {
             note_slot(&mut self.externs, k.clone(), *v);
         }
         self.sim_trees.extend(other.sim_trees.iter().cloned());
+        self.note_shadows(other.moving_fns.iter().map(String::as_str));
     }
 }
 
@@ -286,13 +301,18 @@ pub(crate) fn moving_imports<'a>(
                         .filter(|n| !bound.contains(n.as_str()))
                         .cloned(),
                 );
+                // An imported helper named like the builtin shadows it (`note_shadows`).
+                if sig.names.contains(FIND_BEST_OBJECT) && !bound.contains(FIND_BEST_OBJECT) {
+                    out.insert(FIND_BEST_OBJECT.to_owned());
+                }
                 for fns in sig.templates.values() {
                     out.extend(fns.iter().cloned());
                 }
                 bound.extend(sig.names.iter().cloned());
             } else {
-                if sig.moving.contains(&item.name) {
-                    out.insert(item.alias.clone().unwrap_or_else(|| item.name.clone()));
+                let local = item.alias.as_ref().unwrap_or(&item.name);
+                if sig.moving.contains(&item.name) || local == FIND_BEST_OBJECT {
+                    out.insert(local.clone());
                 }
                 if let Some(fns) = sig.templates.get(&item.name) {
                     out.extend(fns.iter().cloned());
@@ -663,6 +683,10 @@ pub fn moves_cursor(s: &V2Stmt, moving_fns: &BTreeSet<String>) -> bool {
     walk_stmts(list, &mut |st| match st {
         V2Stmt::RawAir { code, .. } => found |= crate::v2::lower::raw_moves_cursor(code),
         V2Stmt::Assign { target, .. } if is_cursor(target) => found = true,
+        // `Some(o: Object)` leaves the object its value finds or makes in the cursor.
+        V2Stmt::LetSome { .. } | V2Stmt::IfLetSome { .. } if option_handle(st).is_some() => {
+            found = true;
+        }
         // A handle not yet rewritten: `let o: Object = E;` is `stack_obj = E;`.
         V2Stmt::Let { .. } if handle_let(st).is_some_and(|(_, _, init)| !is_cursor(init)) => {
             found = true;
@@ -759,6 +783,164 @@ fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
     }
 }
 
+/// `Some(o: Object)`, a pattern binding a cursor handle: `let Some(o: Object) = P else { .. };`
+/// or `if let Some(o: Object) = P { .. }`.
+fn option_handle(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
+    match s {
+        V2Stmt::LetSome {
+            span,
+            name,
+            tuple: None,
+            ty: Some(V2Type::Object),
+            init,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            span,
+            name,
+            tuple: None,
+            ty: Some(V2Type::Object),
+            init,
+            ..
+        } => Some((*span, name.as_str(), init)),
+        _ => None,
+    }
+}
+
+/// The condition that runs `init`, a builtin that leaves the object it finds or makes in the
+/// cursor and returns whether it did: `find_best_object(..)` as written, a
+/// `CreateObject::..spawn()` chain as `..spawn_into_stack()`.
+fn cursor_producer(
+    span: Span,
+    name: &str,
+    init: &V2Expr,
+    moving_fns: &BTreeSet<String>,
+) -> Result<V2Expr> {
+    match init {
+        V2Expr::Call {
+            callee, type_args, ..
+        } if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == FIND_BEST_OBJECT) => {
+            if moving_fns.contains(FIND_BEST_OBJECT) {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'find_best_object' here calls the tree or function of that name, not the builtin, so 'Some({name}: Object)' cannot bind it"
+                    ),
+                ));
+            }
+            if !type_args.is_empty() {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "'find_best_object::<T>' checks its pick against T and binds it as a value: write 'Some({name})', not the cursor handle 'Some({name}: Object)'"
+                    ),
+                ));
+            }
+            Ok(init.clone())
+        }
+        V2Expr::MethodCall {
+            span: mspan,
+            receiver,
+            method,
+            type_args,
+            args,
+        } if method == "spawn"
+            && crate::v2::lower::extract_builder_chain(init)
+                .is_some_and(|c| c.noun == "CreateObject") =>
+        {
+            Ok(V2Expr::MethodCall {
+                span: *mspan,
+                receiver: receiver.clone(),
+                method: "spawn_into_stack".to_owned(),
+                type_args: type_args.clone(),
+                args: args.clone(),
+            })
+        }
+        _ => Err(Error::at(
+            span,
+            format!(
+                "'Some({name}: Object)' names the object the cursor holds, so it binds 'find_best_object(..)' or 'CreateObject::..spawn()', which leave the object they find or make in the cursor"
+            ),
+        )),
+    }
+}
+
+/// Rewrites each `Some(o: Object)` pattern of `list` (not of the lists nested in it) to the
+/// condition and handle it stands for:
+/// - `let Some(o: Object) = P else { E };` is `if !P { E } let o: Object = stack_obj;`, `E`
+///   diverging;
+/// - `if let Some(o: Object) = P { T } else { F }` is
+///   `if P { let o: Object = stack_obj; T } else { F }`.
+///
+/// `P` is a builtin that leaves the object in the cursor ([`cursor_producer`]), so `o` names
+/// the cursor as any handle does and costs nothing. A `match` ending `E` must have a `_` arm
+/// to count as diverging here (the desugar sees no types).
+fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &BTreeSet<String>) -> Result<()> {
+    if !list.iter().any(|s| option_handle(s).is_some()) {
+        return Ok(());
+    }
+    let mut out = Vec::with_capacity(list.len() + 1);
+    for s in std::mem::take(list) {
+        let Some((span, name, init)) = option_handle(&s) else {
+            out.push(s);
+            continue;
+        };
+        let cond = cursor_producer(span, name, init, moving_fns)?;
+        let name = name.to_owned();
+        let handle = V2Stmt::Let {
+            span,
+            name: name.clone(),
+            tuple: None,
+            ty: Some(V2Type::Object),
+            init: V2Expr::Ident(span, CURSOR.to_owned()),
+            slot: None,
+        };
+        match s {
+            V2Stmt::LetSome { else_body, .. } => {
+                let wildcard = |_: &V2Expr, arms: &[crate::v2::ast::MatchArm]| {
+                    arms.iter()
+                        .any(|a| matches!(a.pattern, crate::v2::ast::MatchPattern::Wildcard(_)))
+                };
+                if !crate::v2::lower::stmts_diverge_with(&else_body, &wildcard) {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "'let Some({name}: Object) = ... else {{ ... }}' else-block must diverge (end with return, break, or continue)"
+                        ),
+                    ));
+                }
+                out.push(V2Stmt::If {
+                    span,
+                    cond: V2Expr::Unary {
+                        span,
+                        op: crate::v2::ast::V2UnaryOp::Not,
+                        inner: Box::new(cond),
+                    },
+                    then_body: else_body,
+                    else_body: Vec::new(),
+                });
+                out.push(handle);
+            }
+            V2Stmt::IfLetSome {
+                mut then_body,
+                else_body,
+                ..
+            } => {
+                then_body.insert(0, handle);
+                out.push(V2Stmt::If {
+                    span,
+                    cond,
+                    then_body,
+                    else_body,
+                });
+            }
+            _ => unreachable!("option_handle matches only LetSome and IfLetSome"),
+        }
+    }
+    *list = out;
+    Ok(())
+}
+
 /// Rewrites the handles bound in `list` and in every list nested in it. `outer` names the
 /// handles of the enclosing lists bound before it.
 ///
@@ -773,6 +955,7 @@ fn desugar_block(
     moving_fns: &BTreeSet<String>,
     outer: &BTreeSet<String>,
 ) -> Result<()> {
+    expand_option_handles(list, moving_fns)?;
     let mut bound = outer.clone();
     for s in list.iter_mut() {
         for b in handle_blocks_mut(s) {

@@ -33,8 +33,7 @@ pub fn never_false_trees(trees: &BTreeMap<u16, BhavChunk>) -> BTreeSet<u16> {
                 }
                 seen[node] = true;
                 let ins = &tree.instructions[node];
-                let never_false = ins.opcode == 8
-                    || is_always_true_instruction(ins)
+                let never_false = never_branches_false(ins)
                     || (runs_from_own_file(ins.opcode) && set.contains(&ins.opcode));
                 let mut edges = vec![ins.on_true];
                 if !never_false {

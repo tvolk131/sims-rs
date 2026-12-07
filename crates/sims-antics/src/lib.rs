@@ -30,6 +30,7 @@ pub mod manifest;
 pub mod node_order;
 pub mod overlay;
 pub mod parser;
+pub mod prim_schema;
 pub mod sim_pack;
 pub mod structure_lift;
 pub mod v2;

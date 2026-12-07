@@ -326,7 +326,7 @@ pub fn compute_live_out_temps(
                     let ins = &bhav.instructions[pc];
                     let ops = &ins.operands;
                     let out_true = target_live(ins.on_true, &node_in);
-                    let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+                    let always_true = never_branches_false(ins);
                     let out_false = if always_true {
                         0u8
                     } else {

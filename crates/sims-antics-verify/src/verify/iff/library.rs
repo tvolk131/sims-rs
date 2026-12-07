@@ -24,7 +24,7 @@ pub(super) fn runnable_nodes(bhav: &Behavior) -> Vec<bool> {
         runs[node] = true;
         let ins = &bhav.instructions[node];
         stack.push(usize::from(ins.on_true));
-        let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+        let always_true = never_branches_false(ins);
         if !always_true {
             stack.push(usize::from(ins.on_false));
         }
@@ -127,7 +127,7 @@ pub(super) fn runnable_chunk_nodes(bhav: &BhavChunk) -> Vec<bool> {
         runs[node] = true;
         let ins = &bhav.instructions[node];
         stack.push(usize::from(ins.on_true));
-        let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+        let always_true = never_branches_false(ins);
         if !always_true {
             stack.push(usize::from(ins.on_false));
         }

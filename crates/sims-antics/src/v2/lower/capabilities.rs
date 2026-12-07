@@ -49,6 +49,7 @@
 //! [`ExpandedV2Object::context_needs`]: super::ExpandedV2Object
 
 use super::*;
+use crate::prim_schema::Lot as PrimLot;
 
 /// The contexts one unit (tree, hook, guard, `run` handler) reads and writes, with the first
 /// source position of each for diagnostics.
@@ -113,11 +114,9 @@ pub fn primitive_contexts(opcode: u16, ops: &[u8; 8]) -> Option<(CapSet, CapSet)
             }
         }
     }
-    match opcode {
-        // Remove Object, Make New Character, Create Object.
-        18 | 19 | 42 => write.insert(Capability::Lot),
-        // Find Best Object, Set to Next.
-        14 | 31 => read.insert(Capability::Lot),
+    match crate::prim_schema::prim(opcode).map(|p| p.lot) {
+        Some(PrimLot::Writes) => write.insert(Capability::Lot),
+        Some(PrimLot::Reads) => read.insert(Capability::Lot),
         _ => {}
     }
     Some((read.union(write), write))
@@ -428,6 +427,8 @@ impl<'a> Walker<'a, '_> {
             Some(K::Int(v)) => Some(*v),
             _ => None,
         };
+        // The primitives that search (`find_best_object`, `set_to_next`) or change the lot.
+        let lot_of = |w: &str| crate::prim_schema::by_keyword(w).map_or(PrimLot::None, |p| p.lot);
         for i in 0..tokens.len() {
             let Some(K::Ident(w)) = kind(i) else {
                 continue;
@@ -436,11 +437,10 @@ impl<'a> Walker<'a, '_> {
             match w.as_str() {
                 "global" if kind(i + 1) == Some(&K::LBracket) => self.raw_scope(Some(6), span),
                 "scope" if call => self.raw_scope(int(i + 2), span),
-                "create_object" | "remove_object" | "make_new_character" if call => {
-                    self.out.needs.note(Capability::Lot, true, span);
-                }
-                "set_to_next" | "find_best_object" if call => {
-                    self.out.needs.note(Capability::Lot, false, span);
+                w if call && lot_of(w) != PrimLot::None => {
+                    self.out
+                        .needs
+                        .note(Capability::Lot, lot_of(w) == PrimLot::Writes, span);
                 }
                 "op" if kind(i + 2) == Some(&K::LParen) => {
                     // An opcode or byte spelled by a name (a raw block's `const`) is not

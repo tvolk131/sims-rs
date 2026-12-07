@@ -494,7 +494,7 @@ impl Model {
                         wave3_used: std::cell::Cell::new(false),
                         local_read: std::cell::Cell::new(false),
                         local_write: std::cell::Cell::new(false),
-                        stack_moves: sim && assigns_stack_obj(body),
+                        stack_moves: sim && sims_antics::prim_schema::stmts_write_stack_obj(body),
                         stack_for: false,
                         cur: std::cell::Cell::new(OUTSIDE_STMTS),
                         refused: std::cell::RefCell::new(BTreeSet::new()),

@@ -24,6 +24,10 @@ use sims_antics::ir::BhavChunk;
 use sims_antics::lift::{format_bhav_labeled_air_with_arities, lift_bhav};
 use sims_antics::node_order::{QuarantinedPin, TreePin, match_tree_pin_quarantined};
 use sims_antics::overlay::DEFINITION_CALLBACKS;
+use sims_antics::prim_schema::op::{
+    CREATE_OBJECT, DIALOG, EXPRESSION, GENERIC_SIMS_CALL, GET_DISTANCE_TO, PLAY_SOUND,
+    RUN_FUNCTIONAL_TREE, RUN_TREE_BY_NAME,
+};
 use sims_antics::structure_lift::{
     LiftOptions, StructuredLiftOutcome, lift_bhav_structured_copying_tails,
     lift_bhav_structured_in_node_order, lift_bhav_structured_labelled,
@@ -134,7 +138,7 @@ use model::{
 use nouns::{assign_operator, header_gap, motive_index};
 use plan::{DROP_EXTRAS, DROP_TEMPS, DROP_WAVE2, DROP_WAVE3, Level, OUTSIDE_STMTS, Plan};
 use resources::{
-    BCON_ADDRESSABLE, Callbacks, MAX_CHUNK_LABEL, NameLookup, PLAY_SOUND, TreeName, callback_slots,
+    BCON_ADDRESSABLE, Callbacks, MAX_CHUNK_LABEL, NameLookup, TreeName, callback_slots,
     definition_data, foreign_code, functional_callback, fwav_sounds, name_key, objd_attributes,
     primary_object_name, resource_chunks, runs_callbacks, variant_words,
 };
@@ -165,9 +169,9 @@ use strings::{
 use strings::{mac_string_table, plain_string_table};
 use translate::{CLEAR_MOTIVE_CHANGES, FAME, Translator, pad_bytes};
 use walk::{
-    assigned_to, assigns_stack_obj, count_stmts, direct_local, escaped_labels, for_each_core,
-    for_each_parts, hoisted_self_save, interaction_comments, is_operand, stmt_call, stmt_guids,
-    stmt_operands, stmt_span_line, type_test_locals, value_builtin_shape, walk_stmts,
+    assigned_to, count_stmts, direct_local, escaped_labels, for_each_core, for_each_parts,
+    hoisted_self_save, interaction_comments, is_operand, stmt_call, stmt_guids, stmt_operands,
+    stmt_span_line, type_test_locals, value_builtin_shape, walk_stmts,
 };
 
 /// Private BHAV IDs a decompiled object declares as its own trees.
@@ -179,8 +183,7 @@ const MAX_STATE_SLOT: i16 = 255;
 /// OBJD words holding the main and init tree IDs (after the 32-bit version).
 const OBJD_MAIN_WORD: usize = 3;
 const OBJD_INIT_WORD: usize = 41;
-/// The Run Tree By Name primitive, and the string table its names are in.
-const RUN_TREE_BY_NAME: u16 = 28;
+/// The string table Run Tree By Name's names are in.
 const TREE_NAMES_TABLE: u16 = 303;
 /// Primitives that look a tree up by a fixed name (the other `sims-vm`
 /// `Program::named_tree` callers): Create Object Instance runs `init visitor`, Go To
@@ -209,11 +212,8 @@ const FIXED_NAME_LOOKUPS: [(u16, &[&str]); 4] = [
     ),
     (47, &["CT - Grab", "CT - Put"]),
 ];
-/// Create Object Instance's operand byte and flag under which it runs `init visitor`.
-const CREATE_OBJECT: u16 = 42;
+/// Create Object Instance's operand flag under which it runs `init visitor`.
 const CREATE_FROM_RECORD: u8 = 0x04;
-/// Run Functional Tree: the stack object runs the callback a function names.
-const RUN_FUNCTIONAL_TREE: u16 = 20;
 /// Primitives whose VM work may run object callbacks (`sims-vm` `.callback(`): of the
 /// object they move, of its container, or of the target of a queued action they
 /// cancel, or the check trees Find Best Object (14) runs from the candidates' function
@@ -224,28 +224,22 @@ const RUN_FUNCTIONAL_TREE: u16 = 20;
 /// Go To Routing Slot (45), Snap (46) and Reach (47); Dialog (36) too when it builds a
 /// portrait person, and Generic Sims Call only for some routines ([`runs_callbacks`]).
 const CALLBACK_PRIMITIVES: [u16; 16] = [1, 4, 5, 9, 13, 14, 16, 17, 18, 27, 34, 42, 43, 45, 46, 47];
-const DIALOG: u16 = 36;
-/// Generic Sims Call, and the routines whose work runs no object code (`sims-vm`
+/// The Generic Sims Call routines whose work runs no object code (`sims-vm`
 /// `generic.rs` `generic_call`): 7 and 22 trap (as do routines past 43 and negative
 /// ones), 10 and 11 keep the fire list, 12 reads the tile depth, 14 sets a global, 28
 /// reads a lot's zoning, 30 and 31 read outfits, 38 reads a number string, and 41 does
 /// nothing.
-const GENERIC_SIMS_CALL: u16 = 1;
 const QUIET_GENERIC_ROUTINES: [i16; 11] = [7, 10, 11, 12, 14, 22, 28, 30, 31, 38, 41];
-/// Expression, and the operand scopes through which a primitive reads object definitions
+/// The operand scopes through which a primitive reads object definitions
 /// (`sims-vm` `memory.rs`): the stack object's words (21), the type-attribute record that
 /// definition words 92 and 93 of me (36) or the stack object (37) may name, and a
 /// neighbor's linked definition (38).
-const EXPRESSION: u16 = 2;
 const DEFINITION_SCOPES: [u8; 4] = [21, 36, 37, 38];
 /// The operand scope that reads whether the stack object's callback table names a tree.
 const CALLBACK_SCOPE: u8 = 35;
 /// The person-data scopes (`sims-vm` `memory.rs`): mine (18), the stack object's (19), and
 /// either indexed by a temp (30, 31).
 const PERSON_SCOPES: [u8; 4] = [18, 19, 30, 31];
-/// Get Distance To, which reads the object-type word of the definition of the object it
-/// measures to (`sims-vm` `distance.rs` `OBJECT_TYPE`).
-const GET_DISTANCE_TO: u16 = 11;
 /// The definition word that holds the object type (`sims-vm` `distance.rs`, `ui_effect.rs`).
 const OBJECT_TYPE_WORD: usize = 9;
 /// The object type the compiler writes when the source names none (`object_type:`).
