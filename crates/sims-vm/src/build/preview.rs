@@ -46,7 +46,6 @@ pub fn preview_water_on_world(world: &mut World, plan: &WaterPlan) {
         plan.created_water_array,
         true,
     );
-    let _ = apply_terrain_diffs(world, &plan.height_changes, &plan.grass_changes, true);
 }
 
 /// Applies a [`PoolPlan`] to a cloned [`World`] for live preview rendering.

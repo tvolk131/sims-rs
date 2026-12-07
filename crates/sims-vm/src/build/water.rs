@@ -1,4 +1,4 @@
-//! Pond masks, basins and planning water edits.
+//! Pond masks and planning water edits.
 
 use super::*;
 
@@ -52,192 +52,6 @@ pub(super) fn recompute_water_pool_masks_around(
     }
 }
 
-fn vertex_borders_water(water_buf: &[u8], active: usize, vx: usize, vy: usize) -> bool {
-    let limit = active.min(FULL_SIZE);
-    let candidates = [
-        (vx.checked_sub(1), vy.checked_sub(1)),
-        ((vx < limit).then_some(vx), vy.checked_sub(1)),
-        (vx.checked_sub(1), (vy < limit).then_some(vy)),
-        ((vx < limit).then_some(vx), (vy < limit).then_some(vy)),
-    ];
-    candidates.into_iter().any(|(tx, ty)| {
-        let (Some(tx), Some(ty)) = (tx, ty) else {
-            return false;
-        };
-        tx < limit && ty < limit && water_buf[cell_index(tx, ty)] < 16
-    })
-}
-
-fn fill_removed_pond_basin(
-    world: &World,
-    orig_heights: &[u8],
-    heights_buf: &mut [u8],
-    water_buf: &[u8],
-    active: usize,
-    candidate_vertices: &BTreeSet<(usize, usize)>,
-) {
-    let fillable: BTreeSet<(usize, usize)> = candidate_vertices
-        .iter()
-        .copied()
-        .filter(|&(vx, vy)| {
-            is_terrain_vertex_editable_inner(world, vx, vy, true, false)
-                && !vertex_borders_water(water_buf, active, vx, vy)
-        })
-        .collect();
-    if fillable.is_empty() {
-        return;
-    }
-    let mut visited = BTreeSet::new();
-    let slope = i32::from(MAX_TERRAIN_SLOPE);
-    for &seed in &fillable {
-        if visited.contains(&seed) {
-            continue;
-        }
-        let mut comp = Vec::new();
-        let mut queue = vec![seed];
-        visited.insert(seed);
-        while let Some((vx, vy)) = queue.pop() {
-            comp.push((vx, vy));
-            for (nx, ny) in [
-                (vx.checked_sub(1), Some(vy)),
-                ((vx < active).then_some(vx + 1), Some(vy)),
-                (Some(vx), vy.checked_sub(1)),
-                (Some(vx), (vy < active).then_some(vy + 1)),
-            ] {
-                let (Some(nx), Some(ny)) = (nx, ny) else {
-                    continue;
-                };
-                if fillable.contains(&(nx, ny)) && visited.insert((nx, ny)) {
-                    queue.push((nx, ny));
-                }
-            }
-        }
-        let comp_set: BTreeSet<(usize, usize)> = comp.iter().copied().collect();
-        // Collect surrounding dry bank perimeter vertices (not in this fillable
-        // component and not bordering surviving water).
-        let mut bank_vertices = BTreeSet::new();
-        for &(vx, vy) in &comp {
-            for (nx, ny) in [
-                (vx.checked_sub(1), Some(vy)),
-                ((vx < active).then_some(vx + 1), Some(vy)),
-                (Some(vx), vy.checked_sub(1)),
-                (Some(vx), (vy < active).then_some(vy + 1)),
-            ] {
-                let (Some(nx), Some(ny)) = (nx, ny) else {
-                    continue;
-                };
-                if !comp_set.contains(&(nx, ny))
-                    && !vertex_borders_water(water_buf, active, nx, ny)
-                    && read_vertex_height(orig_heights, nx, ny).is_some()
-                {
-                    bank_vertices.insert((nx, ny));
-                }
-            }
-        }
-        if bank_vertices.is_empty() {
-            continue;
-        }
-        let bank_sum: u32 = bank_vertices
-            .iter()
-            .filter_map(|&(nx, ny)| read_vertex_height(orig_heights, nx, ny).map(u32::from))
-            .sum();
-        let bank_count = bank_vertices.len() as u32;
-        let Some(bank_target) = (bank_sum + bank_count / 2).checked_div(bank_count) else {
-            continue;
-        };
-        let bank_target = bank_target as u8;
-
-        // Compute slope-feasible bounds [lo, hi] against all pinned neighbors
-        // (including protected vertices and vertices bordering surviving water).
-        let mut lo: BTreeMap<(usize, usize), i32> = BTreeMap::new();
-        let mut hi: BTreeMap<(usize, usize), i32> = BTreeMap::new();
-        for &v in &comp {
-            lo.insert(v, 0);
-            hi.insert(v, i32::from(u8::MAX));
-        }
-        for &(vx, vy) in &comp {
-            let cur = i32::from(read_vertex_height(orig_heights, vx, vy).unwrap_or(bank_target));
-            for (nx, ny) in [
-                (vx.checked_sub(1), Some(vy)),
-                ((vx < active).then_some(vx + 1), Some(vy)),
-                (Some(vx), vy.checked_sub(1)),
-                (Some(vx), (vy < active).then_some(vy + 1)),
-            ] {
-                let (Some(nx), Some(ny)) = (nx, ny) else {
-                    continue;
-                };
-                if comp_set.contains(&(nx, ny)) {
-                    continue;
-                }
-                if let Some(nh) = read_vertex_height(orig_heights, nx, ny) {
-                    let nh = i32::from(nh);
-                    let allowed = slope.max((cur - nh).abs());
-                    *lo.get_mut(&(vx, vy)).unwrap() = lo[&(vx, vy)].max(nh - allowed);
-                    *hi.get_mut(&(vx, vy)).unwrap() = hi[&(vx, vy)].min(nh + allowed);
-                }
-            }
-        }
-        let mut changed = true;
-        let mut guard = comp.len().saturating_add(1);
-        while changed && guard > 0 {
-            changed = false;
-            guard -= 1;
-            for &(vx, vy) in &comp {
-                let cur_v =
-                    i32::from(read_vertex_height(orig_heights, vx, vy).unwrap_or(bank_target));
-                let mut cur_lo = lo[&(vx, vy)];
-                let mut cur_hi = hi[&(vx, vy)];
-                for (nx, ny) in [
-                    (vx.checked_sub(1), Some(vy)),
-                    ((vx < active).then_some(vx + 1), Some(vy)),
-                    (Some(vx), vy.checked_sub(1)),
-                    (Some(vx), (vy < active).then_some(vy + 1)),
-                ] {
-                    let (Some(nx), Some(ny)) = (nx, ny) else {
-                        continue;
-                    };
-                    if !comp_set.contains(&(nx, ny)) {
-                        continue;
-                    }
-                    let cur_n =
-                        i32::from(read_vertex_height(orig_heights, nx, ny).unwrap_or(bank_target));
-                    let edge_limit = slope.max((cur_v - cur_n).abs());
-                    let nlo = lo[&(nx, ny)] - edge_limit;
-                    let nhi = hi[&(nx, ny)] + edge_limit;
-                    if nlo > cur_lo {
-                        cur_lo = nlo;
-                        lo.insert((vx, vy), nlo);
-                        changed = true;
-                    }
-                    if nhi < cur_hi {
-                        cur_hi = nhi;
-                        hi.insert((vx, vy), nhi);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        for &(vx, vy) in &comp {
-            let Some(cur) = read_vertex_height(orig_heights, vx, vy) else {
-                continue;
-            };
-            if bank_target <= cur {
-                continue;
-            }
-            let v_lo = lo[&(vx, vy)];
-            let v_hi = hi[&(vx, vy)];
-            let next = if v_lo <= v_hi {
-                i32::from(bank_target).clamp(v_lo, v_hi).clamp(0, 255) as u8
-            } else {
-                cur
-            };
-            if next > cur {
-                write_vertex_height(heights_buf, vx, vy, next);
-            }
-        }
-    }
-}
-
 pub(super) fn tile_supports_water_paint(
     world: &World,
     x: usize,
@@ -272,8 +86,56 @@ pub(super) fn tile_supports_water_remove(
     land_tile_open(world, x, y, checks.bypass) && tile_objects(world, x, y, 1).is_empty()
 }
 
+/// The lot's tile corner heights as Water reads them: `Some(None)` when the
+/// lot has no height array (every corner reads 0), `Some(Some(data))` for a
+/// full one, and `None` for one too short or of another stride, which a
+/// paint refuses as the planner refuses a malformed `Arry 10`.
+fn corner_heights(world: &World) -> Option<Option<&[u8]>> {
+    match world.arrays.get(&HEIGHTS_ARRAY) {
+        None => Some(None),
+        Some(a) if a.stride == 4 && a.data.len() >= FULL_SIZE * FULL_SIZE * 4 => {
+            Some(Some(&a.data))
+        }
+        Some(_) => None,
+    }
+}
+
+/// The four corner heights of ground tile `(x, y)` (`0x490436`) in
+/// `heights` ([`corner_heights`]), zeros when the lot has none.
+fn tile_corners(heights: Option<&[u8]>, x: usize, y: usize) -> [u8; 4] {
+    let at = cell_index(x, y) * 4;
+    heights
+        .and_then(|data| data.get(at..at + 4))
+        .and_then(|corners| corners.try_into().ok())
+        .unwrap_or([0; 4])
+}
+
+/// The reference the Water press records (`+0x44`, `0x49751e..0x4975a1`):
+/// the four corner heights of the press tile `press` when it lies inside
+/// the scene's edit bounds, and zeros otherwise. 1.91 tests the view tile
+/// strictly between the scene's bounds (`[0x6e5528]+0x70..+0x7c`), the box
+/// round the lot's turned corner tiles, so the press is inside exactly
+/// when its lot tile lies in `1..=size - 2` both ways.
+///
+/// 1.91 records it whatever the mode, but only Water paint reads it.
+pub(super) fn water_press_reference(world: &World, press: [i32; 2]) -> [u8; 4] {
+    let size = i32::from(world.size);
+    let inside = |v: i32| (1..=size - 2).contains(&v);
+    if inside(press[0]) && inside(press[1]) {
+        tile_corners(
+            corner_heights(world).flatten(),
+            press[0] as usize,
+            press[1] as usize,
+        )
+    } else {
+        [0; 4]
+    }
+}
+
 /// Plans painting or Ctrl-removing pond water tiles (`Arry 10`) with native
-/// Complete Collection 1.91 connectivity masks and basin terrain depression.
+/// Complete Collection 1.91 connectivity masks. The plan's
+/// [`WaterPlan::reference`] is that of a press on `start_tile`. Water
+/// edits only `Arry 10`, so terrain heights and grass are never changed.
 pub fn plan_water_edit(
     world: &World,
     start_tile: [i32; 2],
@@ -291,10 +153,8 @@ pub fn plan_water_edit(
 }
 
 /// [`plan_water_edit`] with `checks`, of which Water reads only the
-/// placement bypass. Every tile of the rectangle passes the tile gate
-/// ([`land_tile_open`]), and on removal the object test
-/// ([`tile_supports_water_remove`]), before the planner skips the ones the
-/// edit leaves as they are (`0x4981dc`, `0x4983e0`).
+/// placement bypass: [`plan_water_with_reference`] with the reference a
+/// press on `rect[0]` records now ([`water_press_reference`]).
 pub(super) fn plan_water(
     world: &World,
     rect: [[i32; 2]; 2],
@@ -302,12 +162,28 @@ pub(super) fn plan_water(
     prices: &ToolPrices,
     checks: LandChecks<'_>,
 ) -> WaterPlan {
-    water_drag(world, rect, mode, prices, checks).unwrap_or(WaterPlan {
+    let reference = water_press_reference(world, rect[0]);
+    plan_water_with_reference(world, rect, reference, mode, prices, checks)
+}
+
+/// [`plan_water`] with the press `reference` given. Every tile of the
+/// rectangle passes the tile gate ([`land_tile_open`]), on paint the
+/// corner test against `reference`, and on removal the object test
+/// ([`tile_supports_water_remove`]), before the planner skips the ones the
+/// edit leaves as they are (`0x4981dc`, `0x4983e0`).
+pub(super) fn plan_water_with_reference(
+    world: &World,
+    rect: [[i32; 2]; 2],
+    reference: [u8; 4],
+    mode: WaterMode,
+    prices: &ToolPrices,
+    checks: LandChecks<'_>,
+) -> WaterPlan {
+    water_drag(world, rect, reference, mode, prices, checks).unwrap_or(WaterPlan {
         mode,
         drag: rect,
+        reference,
         water_changes: Vec::new(),
-        height_changes: Vec::new(),
-        grass_changes: Vec::new(),
         created_water_array: false,
         net_cost: 0,
         valid: false,
@@ -318,7 +194,8 @@ pub(super) fn plan_water(
 /// Whether the Water validator refuses the drag `rect` outright (paint
 /// `0x498310`, remove `0x498127`), as against a drag it accepts that
 /// changes no tile, which [`plan_water`] also calls invalid. The press runs
-/// this check on its own tile and starts no drag when it refuses
+/// this check on its own tile, with the reference it records there
+/// ([`water_press_reference`]), and starts no drag when it refuses
 /// (`0x4978d4..0x4978f3`, `0x4978f8..0x497909`). Funds are not part of
 /// it: a paint's cost is the plan's `affordable`.
 pub(super) fn water_drag_refused(
@@ -327,37 +204,56 @@ pub(super) fn water_drag_refused(
     mode: WaterMode,
     checks: LandChecks<'_>,
 ) -> bool {
-    water_drag(world, rect, mode, &ToolPrices::default(), checks).is_none()
+    let reference = water_press_reference(world, rect[0]);
+    water_drag(world, rect, reference, mode, &ToolPrices::default(), checks).is_none()
 }
 
 /// Whether `plan`'s whole drag still plans as it did on `world` now, under
 /// `checks`: the validator ([`water_drag`]) accepts every tile of
-/// `plan.drag` again (the tile gate, and on removal the object test on
-/// dry tiles too), and the walk makes the same `Arry 10`, height and grass
-/// changes. The commit runs this so that a plan made earlier cannot commit
-/// over a tile of its drag it leaves as it is whose lock now refuses it
-/// without the bypass, or a removal over a tile that has since taken an
-/// object, nor over changes another edit has made stale (a basin vertex
-/// pinned at planning and free now, say).
+/// `plan.drag` again against the reference the plan recorded
+/// ([`WaterPlan::reference`], as the release's validator reads the
+/// press's `+0x44`), and the walk makes the same `Arry 10` changes. The
+/// commit runs this so that a plan made earlier cannot commit over a tile
+/// of its drag it leaves as it is whose lock now refuses it without the
+/// bypass, a paint over ground whose corners have changed since, or a
+/// removal over a tile that has since taken an object.
 pub(super) fn water_drag_still_plans(
     world: &World,
     plan: &WaterPlan,
     checks: LandChecks<'_>,
 ) -> bool {
-    water_drag(world, plan.drag, plan.mode, &ToolPrices::default(), checks).is_some_and(|fresh| {
+    water_drag(
+        world,
+        plan.drag,
+        plan.reference,
+        plan.mode,
+        &ToolPrices::default(),
+        checks,
+    )
+    .is_some_and(|fresh| {
         fresh.valid
             && fresh.water_changes == plan.water_changes
-            && fresh.height_changes == plan.height_changes
-            && fresh.grass_changes == plan.grass_changes
             && fresh.created_water_array == plan.created_water_array
     })
 }
 
 /// [`plan_water`]'s walk: `None` when the validator refuses the drag, and
 /// a plan that is not `valid` when it accepts a drag that changes nothing.
+///
+/// Paint (`0x498310`) refuses, after the rectangle's bounds:
+///
+/// 1. a `reference` that is not flat, its four heights not all the same
+///    (`0x49838e..0x4983a6`, message `0x11`);
+/// 2. for each tile, wet or dry: the tile gate ([`land_tile_open`]), then
+///    corners other than exactly `reference` (`0x49849f..0x4984cf`,
+///    message `0x11`), before the pool-byte and object tests.
+///
+/// So a pond lies on flat ground at one level. Removal (`0x498127`) reads
+/// no heights.
 fn water_drag(
     world: &World,
     rect: [[i32; 2]; 2],
+    reference: [u8; 4],
     mode: WaterMode,
     prices: &ToolPrices,
     checks: LandChecks<'_>,
@@ -367,9 +263,8 @@ fn water_drag(
     let empty = WaterPlan {
         mode,
         drag: rect,
+        reference,
         water_changes: Vec::new(),
-        height_changes: Vec::new(),
-        grass_changes: Vec::new(),
         created_water_array: false,
         net_cost: 0,
         valid: false,
@@ -392,6 +287,15 @@ fn water_drag(
     {
         return None;
     }
+    let heights = match mode {
+        WaterMode::Paint => {
+            if reference.iter().any(|&h| h != reference[0]) {
+                return None;
+            }
+            corner_heights(world)?
+        }
+        WaterMode::Remove => None,
+    };
 
     let created_water_array = !world.arrays.contains_key(&WATER_ARRAY);
     let orig_water: Vec<u8> = match world.arrays.get(&WATER_ARRAY) {
@@ -413,6 +317,9 @@ fn water_drag(
             }
             match mode {
                 WaterMode::Paint => {
+                    if tile_corners(heights, ux, uy) != reference {
+                        return None;
+                    }
                     if is_wet {
                         continue;
                     }
@@ -449,86 +356,6 @@ fn water_drag(
         }
     }
 
-    // Depress mutable basin vertices on Paint, or fill removed basin from the
-    // surrounding dry bank on Remove (while pinning protected & wet-bordering
-    // vertices).
-    let mut height_changes = Vec::new();
-    let mut grass_changes = Vec::new();
-    // The walk reads every cell of both arrays, so one shorter than the
-    // full grid counts as absent rather than panicking (a commit re-walks a
-    // plan against whatever world it is given).
-    if let Some(orig_heights) = world
-        .arrays
-        .get(&HEIGHTS_ARRAY)
-        .filter(|a| a.stride == 4 && a.data.len() >= FULL_SIZE * FULL_SIZE * 4)
-    {
-        let mut heights_buf = orig_heights.data.clone();
-        let mut candidate_vertices = BTreeSet::new();
-        for &(tx, ty) in &changed_tiles {
-            for (vx, vy) in [(tx, ty), (tx + 1, ty), (tx, ty + 1), (tx + 1, ty + 1)] {
-                candidate_vertices.insert((vx, vy));
-            }
-        }
-        match mode {
-            WaterMode::Paint => {
-                for (vx, vy) in candidate_vertices {
-                    if !is_terrain_vertex_editable_inner(world, vx, vy, true, false) {
-                        continue;
-                    }
-                    let Some(cur) = read_vertex_height(&heights_buf, vx, vy) else {
-                        continue;
-                    };
-                    let next = cur.saturating_sub(1);
-                    if next != cur && vertex_slope_ok(&heights_buf, active, vx, vy, next) {
-                        write_vertex_height(&mut heights_buf, vx, vy, next);
-                    }
-                }
-            }
-            WaterMode::Remove => {
-                fill_removed_pond_basin(
-                    world,
-                    &orig_heights.data,
-                    &mut heights_buf,
-                    &water_buf,
-                    active,
-                    &candidate_vertices,
-                );
-            }
-        }
-        let mut disturbed = Vec::new();
-        for idx in 0..(FULL_SIZE * FULL_SIZE) {
-            let off = idx * 4;
-            let b = [
-                orig_heights.data[off],
-                orig_heights.data[off + 1],
-                orig_heights.data[off + 2],
-                orig_heights.data[off + 3],
-            ];
-            let a = [
-                heights_buf[off],
-                heights_buf[off + 1],
-                heights_buf[off + 2],
-                heights_buf[off + 3],
-            ];
-            if b != a {
-                height_changes.push((idx, b, a));
-                disturbed.push(idx);
-            }
-        }
-        if let Some(orig_grass) = world
-            .arrays
-            .get(&GRASS_ARRAY)
-            .filter(|a| a.stride == 1 && a.data.len() >= FULL_SIZE * FULL_SIZE)
-        {
-            for idx in disturbed {
-                let cur = orig_grass.data[idx] as i8;
-                if cur > TERRAIN_DIRT_GRASS {
-                    grass_changes.push((idx, cur, TERRAIN_DIRT_GRASS));
-                }
-            }
-        }
-    }
-
     let count = changed_tiles.len() as i32;
     // Native `cWaterTool` (`0x497dd5..0x497dfe`) and `cWaterUndoable::Undo`
     // (`0x497aab..0x497ac4`): painting pond water charges `$15/tile`, while
@@ -541,9 +368,8 @@ fn water_drag(
     Some(WaterPlan {
         mode,
         drag: rect,
+        reference,
         water_changes,
-        height_changes,
-        grass_changes,
         created_water_array,
         net_cost,
         valid: true,

@@ -726,3 +726,85 @@ fn a_pool_or_water_commit_rechecks_the_whole_drag_under_the_lots_bypass() {
         }
     }
 }
+
+/// 1.91's Water press records its own tile's four corner heights (`+0x44`,
+/// `0x49754f..0x49758d`), and the paint validator (`0x498310`) reads that
+/// copy at the press, on each move and at the release. A pond lies on flat
+/// ground at the press tile's level, and the paint edits only `Arry 10`.
+///
+/// - A paint pressed on a sloped tile is refused at the press with the
+///   limited `UI_error`, and starts no drag.
+/// - A paint pressed on flat ground plans until its drag reaches the
+///   slope.
+/// - Once the ground under a drag moves (here the whole lot rises one
+///   step, still flat), the drag keeps its press's level, so its next move
+///   and its release paint nothing; a fresh press paints at the new level.
+#[test]
+fn a_water_paint_keeps_its_press_level_and_refuses_sloped_ground() {
+    use crate::hud::ERROR;
+    let mut game = open_pack_drawn();
+    let prices = game.hud.tool_prices(&game.assets);
+    let size = i32::from(game.lot.world().size);
+    let v = (4..size - 5)
+        .flat_map(|x| (4..size - 4).map(move |y| [x, y]))
+        .find(|&v| {
+            let plan = game.lot.plan_water_edit(
+                [v[0] - 1, v[1]],
+                [v[0] + 2, v[1]],
+                WaterMode::Paint,
+                &prices,
+            );
+            plan.valid && plan.affordable
+        })
+        .expect("four flat tiles in a row the tool can paint");
+    let (beside, next, sloped) = ([v[0] - 1, v[1]], [v[0] + 1, v[1]], [v[0] + 2, v[1]]);
+    let heights = |game: &Game| game.lot.world().arrays[&0].data.clone();
+    // Vertex `v + [2, 0]` is a corner of tiles `next` and `sloped`.
+    let raise = game
+        .lot
+        .plan_terrain_edit(sloped, sloped, TerrainMode::Raise, &prices);
+    assert!(raise.valid && game.lot.build_commit_terrain(&raise).expect("raise"));
+    let _ = Edit::Water.select(&mut game, v);
+    let fine = |t: [i32; 2]| t.map(|n| n * 16 + 8);
+    game.set_ctrl(false);
+
+    later(&mut game, 1_000);
+    assert_eq!(
+        press_and_move(&mut game, fine(sloped), fine(sloped)),
+        [Drag::Refused; 2]
+    );
+    assert_eq!(heard(&mut game), names(&[ERROR]), "the sloped press");
+    later(&mut game, 1_000);
+    assert_eq!(
+        press_and_move(&mut game, fine(beside), fine(next)),
+        [Drag::Planned(true), Drag::Planned(false)],
+        "a flat press dragged onto the slope"
+    );
+    game.build_drag = None;
+
+    let _ = heard(&mut game);
+    let ground = heights(&game);
+    let _ = game.press_build(point_on(&game, fine(v)));
+    assert_eq!(drag_state(&game), Drag::Planned(true));
+    patch_world(&mut game, |world| {
+        for h in &mut world.arrays.get_mut(&0).expect("Arry 0").data {
+            *h += 1;
+        }
+    });
+    let risen = heights(&game);
+    assert_ne!(risen, ground);
+    let release = point_on(&game, fine(beside));
+    let _ = game.hover_build(release);
+    assert_eq!(drag_state(&game), Drag::Planned(false), "the press's level");
+    let _ = game.release_build(release);
+    assert_eq!(dug_pair(&game, Edit::Water, beside), [false; 2]);
+
+    later(&mut game, 1_000);
+    let _ = game.press_build(point_on(&game, fine(v)));
+    let release = point_on(&game, fine(beside));
+    let _ = game.hover_build(release);
+    assert_eq!(drag_state(&game), Drag::Planned(true), "a fresh press");
+    let _ = game.release_build(release);
+    assert_eq!(dug_pair(&game, Edit::Water, beside), [true; 2]);
+    assert_eq!(heights(&game), risen, "Water edits only Arry 10");
+}

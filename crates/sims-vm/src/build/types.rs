@@ -335,8 +335,6 @@ pub enum BuildHistory {
     },
     Water {
         water_changes: Vec<(usize, u8, u8)>,
-        height_changes: Vec<(usize, [u8; 4], [u8; 4])>,
-        grass_changes: Vec<(usize, i8, i8)>,
         created_water_array: bool,
         net_cost: i32,
     },
@@ -438,7 +436,8 @@ pub struct TerrainPlan {
 /// Pond/Water editing mode (`BuildTool::Water` — Water Tool, `STR# 133[2]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaterMode {
-    /// Paint pond water tiles (`+$15` per tile) with basin terrain depression.
+    /// Paint pond water tiles (`+$15` per tile) on flat ground at the press
+    /// tile's level.
     Paint,
     /// Ctrl-remove pond water tiles (`$0` refund in 1.91 `0x497dd5..0x497dfe` / `0x497aab`).
     Remove,
@@ -454,9 +453,16 @@ pub struct WaterPlan {
     /// placement bypass and definitions, and refuses a plan the walk no
     /// longer accepts or no longer makes the same way.
     pub drag: [[i32; 2]; 2],
+    /// The four corner heights the press recorded (`+0x44`,
+    /// `0x49751e..0x4975a1`): the press tile's (`drag[0]`) when it lies in
+    /// the lot's edit bounds, zeros otherwise. A paint needs them flat and
+    /// every tile of the drag, wet or dry, to have exactly these corners
+    /// (`0x498310`). A drag keeps the press's reference as it grows
+    /// ([`crate::boot::Lot::plan_water_drag`]), and the commit checks the drag
+    /// against it again. Removal ignores it.
+    pub reference: [u8; 4],
+    /// `Arry 10` diffs, the only array Water edits.
     pub water_changes: Vec<(usize, u8, u8)>,
-    pub height_changes: Vec<(usize, [u8; 4], [u8; 4])>,
-    pub grass_changes: Vec<(usize, i8, i8)>,
     pub created_water_array: bool,
     pub net_cost: i32,
     pub valid: bool,

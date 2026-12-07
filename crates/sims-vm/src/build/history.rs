@@ -274,8 +274,6 @@ impl Interpreter<'_> {
             }
             BuildHistory::Water {
                 water_changes,
-                height_changes,
-                grass_changes,
                 created_water_array,
                 net_cost,
             } => {
@@ -285,18 +283,11 @@ impl Interpreter<'_> {
                     water_changes,
                     *created_water_array,
                     false,
-                ) || !terrain_diffs_match_for_history(
-                    world,
-                    height_changes,
-                    grass_changes,
-                    false,
                 ) || !water_changes_allowed(
                     world,
                     water_changes,
-                    height_changes,
                     false,
                     self.history_land_checks(),
-                    true,
                 ) {
                     return Ok(false);
                 }
@@ -307,11 +298,7 @@ impl Interpreter<'_> {
                     *created_water_array,
                     false,
                 )?;
-                apply_terrain_diffs(world, height_changes, grass_changes, false)?;
                 self.rebuild_architecture_rooms(world)?;
-                if !height_changes.is_empty() {
-                    self.heights_changed(world)?;
-                }
                 if *net_cost != 0 {
                     spend(world, ARCHITECTURE_BUDGET, -*net_cost).map_err(|trap| Fault {
                         object: 0,
@@ -500,8 +487,6 @@ impl Interpreter<'_> {
             }
             BuildHistory::Water {
                 water_changes,
-                height_changes,
-                grass_changes,
                 created_water_array,
                 net_cost,
             } => {
@@ -511,16 +496,12 @@ impl Interpreter<'_> {
                     water_changes,
                     *created_water_array,
                     true,
-                ) || !terrain_diffs_match_for_history(world, height_changes, grass_changes, true)
-                    || !water_changes_allowed(
-                        world,
-                        water_changes,
-                        height_changes,
-                        true,
-                        self.history_land_checks(),
-                        true,
-                    )
-                {
+                ) || !water_changes_allowed(
+                    world,
+                    water_changes,
+                    true,
+                    self.history_land_checks(),
+                ) {
                     return Ok(false);
                 }
                 apply_byte_array_diffs(
@@ -530,11 +511,7 @@ impl Interpreter<'_> {
                     *created_water_array,
                     true,
                 )?;
-                apply_terrain_diffs(world, height_changes, grass_changes, true)?;
                 self.rebuild_architecture_rooms(world)?;
-                if !height_changes.is_empty() {
-                    self.heights_changed(world)?;
-                }
                 if *net_cost != 0 {
                     spend(world, ARCHITECTURE_BUDGET, *net_cost).map_err(|trap| Fault {
                         object: 0,

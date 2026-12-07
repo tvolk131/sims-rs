@@ -1149,9 +1149,20 @@ impl Game {
                     let fine = self.unproject_build_fine(point);
                     let tile = [fine[0] >> 4, fine[1] >> 4];
                     *end_tile = tile;
-                    let computed =
-                        self.lot
-                            .plan_water_edit(*start_tile, *end_tile, *mode, &tool_prices);
+                    // The drag keeps the reference its press recorded.
+                    let computed = match plan {
+                        Some(press) => self.lot.plan_water_drag(
+                            press.reference,
+                            *start_tile,
+                            *end_tile,
+                            *mode,
+                            &tool_prices,
+                        ),
+                        None => {
+                            self.lot
+                                .plan_water_edit(*start_tile, *end_tile, *mode, &tool_prices)
+                        }
+                    };
                     self.water_hover_overlay = Some(WaterOverlay {
                         tool: RenderWaterTool::Pond,
                         action: if *mode == WaterMode::Remove {

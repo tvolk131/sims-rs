@@ -248,14 +248,15 @@ fn terrain_enforces_road_lock_wall_floor_object_and_stale_guards() {
 }
 
 #[test]
-fn water_pond_paint_depression_masks_guards_refund_and_undo_redo() {
+fn water_pond_paint_masks_guards_refund_and_undo_redo() {
     let (program, catalog) = empty_interpreter();
     let interp = Interpreter::new(&program, &catalog, Stream::Global);
     let prices = ToolPrices::default();
     assert_eq!(prices.water, DEFAULT_WATER_PRICE);
     assert_eq!(build_refund(prices.water), 12);
 
-    // Start at elevation 3 so pond depression is visible.
+    // Start at elevation 3: the pond lies flat at that level (1.91's Water
+    // edits only `Arry 10`).
     let mut world = synthetic_world(20, 500, 3);
     // Test optional Arry 10 creation & Undo removal.
     world.arrays.remove(&10);
@@ -264,10 +265,7 @@ fn water_pond_paint_depression_masks_guards_refund_and_undo_redo() {
     assert!(paint.valid && paint.affordable);
     assert!(paint.created_water_array);
     assert_eq!(paint.net_cost, 4 * 15);
-    assert!(
-        !paint.height_changes.is_empty(),
-        "pond should depress elevated basin"
-    );
+    assert_eq!(paint.reference, [3; 4]);
 
     let mut preview = world.clone();
     preview_water_on_world(&mut preview, &paint);
@@ -286,7 +284,7 @@ fn water_pond_paint_depression_masks_guards_refund_and_undo_redo() {
     assert_eq!(wdata[cell(6, 5)], 0x06); // W + S
     assert_eq!(wdata[cell(5, 6)], 0x09); // E + N
     assert_eq!(wdata[cell(6, 6)], 0x03); // W + N
-    assert_eq!(terrain_vertex_height(&world, 6, 6), Some(2));
+    assert_eq!(terrain_vertex_height(&world, 6, 6), Some(3));
 
     // Ctrl-remove half the pond (x=6, y=5..=6) -> 1.91 issues `$0` refund (`0x497dd5`/`0x497aab`) and masks update!
     let rem = plan_water_edit(&world, [6, 5], [6, 6], WaterMode::Remove, &prices);
@@ -307,7 +305,7 @@ fn water_pond_paint_depression_masks_guards_refund_and_undo_redo() {
     assert!(!locked_rem.valid, "locked river tile must refuse removal");
     world.arrays.get_mut(&8).unwrap().data[cell(5, 5)] &= !FLAG_LOCKED;
 
-    // Undo remove -> Undo paint -> Arry 10 removed & elevation + funds restored!
+    // Undo remove -> Undo paint -> Arry 10 removed & funds restored!
     assert!(interp.build_undo_entry(&mut world, &mut rem_hist).unwrap());
     assert_eq!(world.arrays[&10].data[cell(5, 5)], 0x0c);
     assert!(

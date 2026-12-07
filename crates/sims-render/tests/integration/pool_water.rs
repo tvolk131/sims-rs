@@ -256,8 +256,8 @@ fn build_mode_dug_pool_and_painted_pond_render_and_invalidate_cache() {
             arr.data.fill(0);
         }
     }
-    // Raise flat terrain to height 2 so pond painting can depress the interior
-    // basin vertex in Arry 0 just like Build Mode Part 2 (`0x4984cf`).
+    // Raise the whole lot, still flat, to height 2: 1.91's pond lies on flat
+    // ground at its own level (`0x498310`), so the pond below is drawn at 2.
     if let Some(heights) = opened.world.arrays.get_mut(&0) {
         heights.data.fill(2);
     }
@@ -332,8 +332,8 @@ fn build_mode_dug_pool_and_painted_pond_render_and_invalidate_cache() {
         .expect("build pool Lot")
         .with_floor_rotation(opened.rotation);
 
-    // Stage 2: independently paint a 2x2 pond in World's Arry 10 and depress
-    // the shared interior pond corner (10, 7) in Arry 0, then rebuild Lot.
+    // Stage 2: independently paint a 2x2 pond in World's Arry 10, leaving
+    // Arry 0 flat as 1.91's Water does, then rebuild Lot.
     let mut both_world = pool_world.clone();
     {
         let water_arr = both_world.arrays.get_mut(&10).expect("Arry 10 exists");
@@ -341,13 +341,8 @@ fn build_mode_dug_pool_and_painted_pond_render_and_invalidate_cache() {
             water_arr.data[Lot::cell(x, y)] = 0;
         }
         recompute_masks(&mut water_arr.data, dry_lot.size);
-        let heights = both_world.arrays.get_mut(&0).expect("Arry 0 exists");
-        // Lower shared interior vertex (10, 7) across its 4 incident tiles
-        // (matching `write_vertex_height` in `sims-vm::build`).
-        for (tx, ty, corner) in [(9, 6, 3), (10, 6, 0), (9, 7, 2), (10, 7, 1)] {
-            heights.data[Lot::cell(tx, ty) * 4 + corner] = 1;
-        }
     }
+    assert_eq!(both_world.arrays[&0].data, pool_world.arrays[&0].data);
     let both_lot = Lot::from_world(&both_world)
         .expect("build pool+pond Lot")
         .with_floor_rotation(opened.rotation);
@@ -418,7 +413,7 @@ fn build_mode_dug_pool_and_painted_pond_render_and_invalidate_cache() {
             );
             assert_eq!(cache.last_hit(), CacheHit::Full);
 
-            // Edit 2: painted pond + basin depression invalidates warmed cache.
+            // Edit 2: a pond painted on flat ground invalidates warmed cache.
             cache.draw_lot_with_preview(
                 &both_world,
                 &both_lot,

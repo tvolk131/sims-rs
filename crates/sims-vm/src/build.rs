@@ -83,9 +83,8 @@ pub use terrain::{
     plan_terrain_edit, terrain_vertex_height,
 };
 use terrain::{
-    is_locked_tile, is_terrain_vertex_editable_inner, normalize_roof_stem, read_vertex_height,
-    tile_has_any_floor, tile_has_any_wall, tile_has_non_cursor_object, vertex_slope_ok,
-    write_vertex_height,
+    is_locked_tile, is_terrain_vertex_editable_inner, normalize_roof_stem, tile_has_any_floor,
+    tile_has_any_wall, tile_has_non_cursor_object,
 };
 pub use types::{
     BuildHistory, BuildPrices, FloorDragMode, FloorPlan, PoolMode, PoolPlan, RoofPitch, RoofPlan,
@@ -137,7 +136,7 @@ const WATER_ARRAY: u16 = 10;
 pub const ROOF_META_ARRAY: u16 = 0x7266;
 
 /// Maximum orthogonal height difference between adjacent terrain vertices
-/// enforced by Terrain and Pond editing tools (matching `sims-render/src/grass.rs`
+/// enforced by the Terrain tools (matching `sims-render/src/grass.rs`
 /// `[-5, 5]` sun-shading slope table at `0x4c47f7`).
 pub const MAX_TERRAIN_SLOPE: u8 = 5;
 /// Bare dirt grass value written to `Arry 6` when terrain elevation changes

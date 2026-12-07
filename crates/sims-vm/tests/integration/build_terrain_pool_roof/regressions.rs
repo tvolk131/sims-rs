@@ -553,43 +553,31 @@ fn stale_adjacent_pool_pond_plans_rejected_and_undo_preserves_distant_edits() {
 }
 
 #[test]
-fn removing_entire_pond_fills_center_back_to_dry_bank() {
+fn painting_and_removing_a_pond_leave_the_ground_as_it_was() {
     let (program, catalog) = empty_interpreter();
     let interp = Interpreter::new(&program, &catalog, Stream::Global);
     let prices = ToolPrices::default();
     let mut world = synthetic_world(20, 500, 3);
+    let heights = |world: &World| world.arrays[&0].data.clone();
+    let flat = heights(&world);
 
-    // Paint a 2x2 pond at (5..=6, 5..=6) on flat height 3 -> all 9 vertices drop to 2.
+    // 1.91's Water edits only `Arry 10`: a 2x2 pond on flat height 3 lies at
+    // 3, and removing all of it, or half of it, leaves the heights alone.
     let paint = plan_water_edit(&world, [5, 5], [6, 6], WaterMode::Paint, &prices);
     assert!(paint.valid);
     interp
         .build_commit_water(&mut world, &paint)
         .unwrap()
         .unwrap();
-    for vx in 5..=7 {
-        for vy in 5..=7 {
-            assert_eq!(terrain_vertex_height(&world, vx, vy), Some(2));
-        }
-    }
-
-    // Ordinary Remove of all 4 tiles restores EVERY vertex including center (6, 6) to 3!
+    assert_eq!(heights(&world), flat);
     let remove_all = plan_water_edit(&world, [5, 5], [6, 6], WaterMode::Remove, &prices);
     assert!(remove_all.valid);
     interp
         .build_commit_water(&mut world, &remove_all)
         .unwrap()
         .unwrap();
-    for vx in 5..=7 {
-        for vy in 5..=7 {
-            assert_eq!(
-                terrain_vertex_height(&world, vx, vy),
-                Some(3),
-                "vertex ({vx}, {vy}) should refill back to surrounding dry bank height 3"
-            );
-        }
-    }
+    assert_eq!(heights(&world), flat);
 
-    // Partial removal pins vertices bordering surviving water at 2 while raising dry outer rim.
     let paint2 = plan_water_edit(&world, [5, 5], [6, 6], WaterMode::Paint, &prices);
     interp
         .build_commit_water(&mut world, &paint2)
@@ -600,8 +588,8 @@ fn removing_entire_pond_fills_center_back_to_dry_bank() {
         .build_commit_water(&mut world, &remove_half)
         .unwrap()
         .unwrap();
-    assert_eq!(terrain_vertex_height(&world, 6, 6), Some(2));
-    assert_eq!(terrain_vertex_height(&world, 7, 6), Some(3));
+    assert_eq!(heights(&world), flat);
+    assert!(is_water_tile(&world, 5, 5) && !is_water_tile(&world, 6, 5));
 }
 
 #[test]
@@ -747,9 +735,10 @@ fn round2_disconnected_pool_demolish_undo_multistroke_pond_fill_and_stale_mask_r
     assert!(is_pool_tile(&world, 11, 5));
     assert_eq!(world.budget.funds, funds_before_demo);
 
-    // 2. Multi-stroke pond paint lowers shared vertices from 3 -> 1; removing
-    // both tiles together refills ALL 6 vertices cleanly back to dry bank 3!
+    // 2. A second stroke beside the first pond extends it at the same flat
+    // level; removing both tiles together leaves the heights alone.
     let mut pond_world = synthetic_world(20, 1000, 3);
+    let flat = pond_world.arrays[&0].data.clone();
     let s1 = plan_water_edit(&pond_world, [5, 5], [5, 5], WaterMode::Paint, &prices);
     interp
         .build_commit_water(&mut pond_world, &s1)
@@ -760,23 +749,17 @@ fn round2_disconnected_pool_demolish_undo_multistroke_pond_fill_and_stale_mask_r
         .build_commit_water(&mut pond_world, &s2)
         .unwrap()
         .unwrap();
-    assert_eq!(terrain_vertex_height(&pond_world, 6, 5), Some(1));
-    assert_eq!(terrain_vertex_height(&pond_world, 6, 6), Some(1));
+    assert_eq!(pond_world.arrays[&10].data[cell(5, 5)], 0x08);
+    assert_eq!(pond_world.arrays[&10].data[cell(6, 5)], 0x02);
+    assert_eq!(pond_world.arrays[&0].data, flat);
     let rem_both = plan_water_edit(&pond_world, [5, 5], [6, 5], WaterMode::Remove, &prices);
     assert!(rem_both.valid);
     interp
         .build_commit_water(&mut pond_world, &rem_both)
         .unwrap()
         .unwrap();
-    for vx in 5..=7 {
-        for vy in 5..=6 {
-            assert_eq!(
-                terrain_vertex_height(&pond_world, vx, vy),
-                Some(3),
-                "multi-stroke pond vertex ({vx}, {vy}) must refill all the way back to bank height 3"
-            );
-        }
-    }
+    assert_eq!(pond_world.arrays[&0].data, flat);
+    assert!(!is_water_tile(&pond_world, 5, 5) && !is_water_tile(&pond_world, 6, 5));
 
     // 3. Fresh edit that repairs an existing stale/disconnected mask (two
     // adjacent wet tiles both at `0x00`) must succeed cleanly!
