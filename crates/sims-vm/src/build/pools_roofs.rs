@@ -199,6 +199,7 @@ pub(super) fn plan_pool(
 ) -> PoolPlan {
     pool_drag(world, rect, mode, prices, checks).unwrap_or(PoolPlan {
         mode,
+        drag: rect,
         pool_changes: Vec::new(),
         created_pool_array: false,
         net_cost: 0,
@@ -222,18 +223,41 @@ pub(super) fn pool_drag_refused(
     pool_drag(world, rect, mode, &ToolPrices::default(), checks).is_none()
 }
 
+/// Whether `plan`'s whole drag still plans as it did on `world` now, under
+/// `checks`: the validator ([`pool_drag`]) accepts every tile of
+/// `plan.drag` again (the tile gate, a dig's ground and object tests and
+/// flatness, a removal's swimmer and fixture tests), and the walk makes
+/// the same `Arry 9` changes. The commit runs this so that a plan made
+/// earlier cannot commit over a tile of its drag it leaves as it is (a dry
+/// tile of a removal, an existing pool tile of a dig) that has since locked,
+/// lost the bypass, or taken a fixture or object, nor over changes that
+/// another edit has made stale.
+pub(super) fn pool_drag_still_plans(
+    world: &World,
+    plan: &PoolPlan,
+    checks: LandChecks<'_>,
+) -> bool {
+    pool_drag(world, plan.drag, plan.mode, &ToolPrices::default(), checks).is_some_and(|fresh| {
+        fresh.valid
+            && fresh.pool_changes == plan.pool_changes
+            && fresh.created_pool_array == plan.created_pool_array
+    })
+}
+
 /// [`plan_pool`]'s walk: `None` when the validator refuses the drag, and a
 /// plan that is not `valid` when it accepts a drag that changes nothing.
 fn pool_drag(
     world: &World,
-    [start_tile, end_tile]: [[i32; 2]; 2],
+    rect: [[i32; 2]; 2],
     mode: PoolMode,
     prices: &ToolPrices,
     checks: LandChecks<'_>,
 ) -> Option<PoolPlan> {
+    let [start_tile, end_tile] = rect;
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = PoolPlan {
         mode,
+        drag: rect,
         pool_changes: Vec::new(),
         created_pool_array: false,
         net_cost: 0,
@@ -348,6 +372,7 @@ fn pool_drag(
     let affordable = net_cost <= 0 || net_cost <= available_funds(world);
     Some(PoolPlan {
         mode,
+        drag: rect,
         pool_changes,
         created_pool_array,
         net_cost,

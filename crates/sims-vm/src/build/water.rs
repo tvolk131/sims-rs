@@ -304,6 +304,7 @@ pub(super) fn plan_water(
 ) -> WaterPlan {
     water_drag(world, rect, mode, prices, checks).unwrap_or(WaterPlan {
         mode,
+        drag: rect,
         water_changes: Vec::new(),
         height_changes: Vec::new(),
         grass_changes: Vec::new(),
@@ -329,18 +330,42 @@ pub(super) fn water_drag_refused(
     water_drag(world, rect, mode, &ToolPrices::default(), checks).is_none()
 }
 
+/// Whether `plan`'s whole drag still plans as it did on `world` now, under
+/// `checks`: the validator ([`water_drag`]) accepts every tile of
+/// `plan.drag` again (the tile gate, and on removal the object test on
+/// dry tiles too), and the walk makes the same `Arry 10`, height and grass
+/// changes. The commit runs this so that a plan made earlier cannot commit
+/// over a tile of its drag it leaves as it is that has since locked, lost
+/// the bypass, or taken an object, nor over changes another edit has made
+/// stale.
+pub(super) fn water_drag_still_plans(
+    world: &World,
+    plan: &WaterPlan,
+    checks: LandChecks<'_>,
+) -> bool {
+    water_drag(world, plan.drag, plan.mode, &ToolPrices::default(), checks).is_some_and(|fresh| {
+        fresh.valid
+            && fresh.water_changes == plan.water_changes
+            && fresh.height_changes == plan.height_changes
+            && fresh.grass_changes == plan.grass_changes
+            && fresh.created_water_array == plan.created_water_array
+    })
+}
+
 /// [`plan_water`]'s walk: `None` when the validator refuses the drag, and
 /// a plan that is not `valid` when it accepts a drag that changes nothing.
 fn water_drag(
     world: &World,
-    [start_tile, end_tile]: [[i32; 2]; 2],
+    rect: [[i32; 2]; 2],
     mode: WaterMode,
     prices: &ToolPrices,
     checks: LandChecks<'_>,
 ) -> Option<WaterPlan> {
+    let [start_tile, end_tile] = rect;
     let active = usize::try_from(world.size).unwrap_or(0);
     let empty = WaterPlan {
         mode,
+        drag: rect,
         water_changes: Vec::new(),
         height_changes: Vec::new(),
         grass_changes: Vec::new(),
@@ -503,6 +528,7 @@ fn water_drag(
     let affordable = net_cost <= 0 || net_cost <= available_funds(world);
     Some(WaterPlan {
         mode,
+        drag: rect,
         water_changes,
         height_changes,
         grass_changes,

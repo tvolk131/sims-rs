@@ -304,6 +304,18 @@ impl Hud {
 
     /// Lays out the Build Mode strip (`cWinArch`) for `size` and `world`,
     /// syncing `self.build_state.page` and `tool_page` to the clamped page numbers.
+    ///
+    /// The catalog's popup card follows the pointer. When this layout puts
+    /// the card up and the last one did not, it plays `UI_whoosh`, as
+    /// `cWinCatalogPopup::Show` (`0x508387`) does when the popup was not
+    /// already up (vtable `+0x38`, `0x5083b3..0x5083e3`). cWinArch's hover
+    /// (message `0x13`, `0x529be3`) shows it, through the call at
+    /// `0x529c5e`, for four of its tool buttons and for its catalog and
+    /// subtool entries (`0x529c68..0x529ccb`); `0x529f2b` re-shows only a
+    /// card already up. A card already up only changes its entry, so
+    /// moving from one entry to the next plays nothing. Leaving
+    /// Build Mode, collapsing the panel or loading a lot puts the card
+    /// down.
     pub fn layout_build(
         &mut self,
         size: [i32; 2],
@@ -316,6 +328,7 @@ impl Hud {
             self.build_layout = BuildLayout::default();
             return;
         }
+        let card_was_shown = self.build_layout.card_shown();
         let install = &self.install;
         let catalog = self.build_catalog.get_or_insert_with(|| {
             let builtin_floors = assets.builtin_floor_ids();
@@ -343,6 +356,9 @@ impl Hud {
         );
         self.build_state.page = layout.page;
         self.build_state.tool_page = layout.tool_page;
+        if layout.card_shown() && !card_was_shown {
+            self.play(WHOOSH);
+        }
         self.build_layout = layout;
     }
 
