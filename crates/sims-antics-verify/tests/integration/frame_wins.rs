@@ -14,7 +14,7 @@ use crate::equiv_helpers::{
 use sims_antics::compile::{CompiledObject, compile_object_from_sources};
 use sims_antics::encode::encode_bhav;
 use sims_antics::ir::BhavChunk;
-use sims_antics_verify::verify::LibraryPrivateCallers;
+use sims_antics_verify::verify::{LibraryPrivateCallers, library_private_callers_from_iff};
 use sims_antics_verify::{
     IffEquivOptions, IffEquivReport, LiveOptions, ResourceVerdict, check_iff_equivalent,
 };
@@ -336,7 +336,8 @@ fn a_private_helpers_last_result_at_return_is_dead() {
         report
             .assumptions
             .iter()
-            .any(|a| a.contains("BHAV #4100 is a private helper")),
+            .any(|a| a.contains("BHAV #4100 is a private helper")
+                && a.contains("saved queued action")),
         "{:#?}",
         report.assumptions
     );
@@ -396,6 +397,50 @@ fn a_root_trees_last_result_at_return_is_still_observed() {
     assert!(
         !matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
         "an uncalled tree: {report:#?}"
+    );
+}
+
+/// An object whose definition names an interaction table its own file lacks uses the
+/// semi-global file's (`program/lookup.rs:233`), whose actions run from the object's file:
+/// a tree such a table names is an action root, even when the object's own file has only
+/// a local caller for it.
+#[test]
+fn a_semi_global_interaction_tables_action_is_a_root() {
+    // The semi-global file: one interaction table naming tree #4100 as its action.
+    let with_action = compiled("Helper");
+    let iff = Iff::parse(with_action.iff_bytes.clone()).expect("parse");
+    let ttab = iff
+        .chunks
+        .iter()
+        .find(|c| &c.tag == b"TTAB")
+        .expect("a TTAB");
+    let semi_global = write_iff(&[ChunkData {
+        tag: ttab.tag,
+        id: ttab.id,
+        flags: ttab.flags,
+        label: ttab.label.clone(),
+        data: iff.data(ttab).to_vec(),
+    }])
+    .expect("write");
+    let callers = library_private_callers_from_iff(&semi_global, false).expect("audit");
+    assert!(callers.called_private_ids.contains(&4100), "{callers:?}");
+
+    // With that audit, the helper pair is no longer equivalent.
+    let obj = compiled("Action");
+    let main = main_calling_helper();
+    let a = with_trees(&obj, &[main.clone(), helper_testing_temp()]);
+    let b = with_trees(&obj, &[main, helper_returning_true()]);
+    let mut library_private_callers = callers;
+    library_private_callers.globals_audited = true;
+    let opts = IffEquivOptions {
+        live: behavioral(),
+        library_private_callers,
+        ..IffEquivOptions::default()
+    };
+    let report = check_iff_equivalent(&a, &b, &opts).expect("check");
+    assert!(
+        !matches!(verdict(&report, 4100), ResourceVerdict::Equivalent { .. }),
+        "{report:#?}"
     );
 }
 

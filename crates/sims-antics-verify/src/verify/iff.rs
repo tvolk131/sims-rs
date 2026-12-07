@@ -78,7 +78,8 @@ pub struct LibraryPrivateCallers {
     pub globals_audited: bool,
     /// The object's semi-global library (`8192..`) was audited.
     pub semiglobal_audited: bool,
-    /// Private BHAV IDs (`4096..=8191`) called directly by any audited library tree.
+    /// Private BHAV IDs (`4096..=8191`) called directly by any audited library tree, or
+    /// named as an action or guard by a semi-global interaction table an object may use.
     pub called_private_ids: BTreeSet<u16>,
     /// Lowercased (untrimmed) tree names from `Global.iff`'s `STR# 303` table, which any
     /// `RunTreeByName` using the global string table may invoke.

@@ -212,9 +212,11 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
                 "BHAV #{} is a private helper: its last branch result at a normal return is \
                  not compared; assumes no external RunTreeByName (another object's or a \
                  library's string table naming it while this object is the stack object) \
-                 runs it as an object use, and that a person's object uses match its \
-                 frames (a faulted init-visitor tree's frames are dropped without its uses, \
-                 create.rs:548, until the scheduler resets the visitor)",
+                 runs it as an object use, that a saved queued action names an action of \
+                 this file's interaction table (Idle For Input pushes the saved tree, \
+                 idle.rs:176), and that a person's object uses match its frames (a faulted \
+                 init-visitor tree's frames are dropped without its uses, create.rs:548, \
+                 until the scheduler resets the visitor)",
                 ca.id
             ));
         }

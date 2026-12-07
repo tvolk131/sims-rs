@@ -8,9 +8,10 @@
   - **Stack object** (§2): `verify/live/{values,state,explore,bisim,difference,behavioral}.rs`
     and `verify/live.rs`.
   - **Private helper last result** (§4): `verify/iff/live_out.rs` (`live_out_analysis`,
-    `LiveOutAnalysis`), `verify/iff/check.rs`, `verify/live/options.rs`
+    `LiveOutAnalysis`), `verify/iff/check.rs`, `verify/iff/library.rs` (semi-global
+    interaction tables), `verify/live/options.rs`
     (`LiveOptions::exit_last_result_dead`) and `verify/replay.rs`.
-- **Tests:** `tests/integration/frame_wins.rs` (new, 7 tests, with a `sims-vm` differential
+- **Tests:** `tests/integration/frame_wins.rs` (new, 8 tests, with a `sims-vm` differential
   harness).
 - **Track:** Track 8 `.antics` language, lints and lifter.
 - **Builds on:**
@@ -123,8 +124,8 @@ its last branch result overwritten unread. `live_out_analysis` now returns the r
 already builds (`LiveOutAnalysis::roots`):
 
 - pinned trees: OBJf functions, TTAB actions, `STR# 303` names, `Global.iff`'s `STR# 303`
-  names, `ENGINE_NAMED_TREES`, `CT*` labels, trees library code calls and trees with no
-  local caller;
+  names, `ENGINE_NAMED_TREES`, `CT*` labels, trees library code calls, actions and guards
+  of a semi-global interaction table, and trees with no local caller;
 - Main and the guards;
 - every labelled tree, when the file runs Run Tree By Name on a table other than its own
   `STR# 303` (`open_named_call`).
@@ -141,6 +142,11 @@ Each helper whose verdict depends on the rule gets one `IffEquivReport::assumpti
 - **No external Run Tree By Name.** Another object's or a library's string table could
   name the helper while this object is the stack object (`named_tree.rs:61–135` looks the
   tree up in the stack object's file). The temps analysis already assumes this.
+- **Saved queues name current actions.** Idle For Input pushes a saved queued action's tree
+  and counts a use (`primitives/idle.rs:176–187`) after checking only the menu entry
+  (`autonomy.rs:1462`). A save from another version of the object could name a tree that
+  is no longer an action. A save made with either compared file names one of its actions,
+  which are roots.
 - **A person's uses match its frames.** `create.rs:548` clears a faulted init-visitor's
   stack without releasing its uses. The scheduler resets that visitor
   (`tick/scheduler.rs:265–296`) once it is ready with an empty stack. Until then a stale
@@ -154,6 +160,26 @@ Each helper whose verdict depends on the rule gets one `IffEquivReport::assumpti
 - `a_root_trees_last_result_at_return_is_still_observed`: not equivalent when the helper
   is the TTAB action, when Main runs Run Tree By Name on the global table, or when the
   helper has no local caller.
+- `a_semi_global_interaction_tables_action_is_a_root`: an object can inherit the
+  semi-global file's interaction table (`program/lookup.rs:233–237`), so the library audit
+  (`library_private_callers_from_iff`) counts that table's private actions and guards as
+  library calls. With it, the helper pair is no longer equivalent. Before this wave the same
+  gap let the temps analysis mask an inherited action's temps.
+
+### 4.5 What the behavioral relation leaves out
+
+Two differences a lifted tree can make were already outside the behavioral relation. The
+stack-object relaxation adds new instances of them:
+
+- **Frame storage.** A popped frame's header, stack object included, stays in frame
+  storage (`frames.rs:575`). A later frame pushed at the same offset starts its locals from
+  those words (`frames.rs:408`), so a tree reading a local it never wrote can see a dead
+  stack-object write, just as it can already see a dead local or parameter write. The
+  behavioral relation does not compare frame storage.
+- **Instruction counts.** Removing a dead write runs fewer instructions, which can change
+  whether a tick or a synchronous run exhausts its budget (`interpreter/step.rs:51`,
+  `tick/ticks.rs:37`). The behavioral relation does not compare step counts. Every dead
+  temp or local write it already elides has the same effect.
 
 ## 5. The scratch pointer stays observed
 
@@ -186,8 +212,38 @@ code a whitelist and a library scan would add, so the scratch pointer stays obse
 Read-only `sims-antics lift --v2 --batch --behavioral --jobs 4` over the 1,191-object
 manifest, before (origin/main 805357914) and after:
 
-CORPUS_TABLE
+| | Before | After | Scratch upper bound (§5) |
+|---|---:|---:|---:|
+| Trees | 26,206 | 26,206 | 26,206 |
+| Identical | 2,797 | 2,798 | 2,797 |
+| Equivalent | 23,313 | 23,312 | 23,313 |
+| Inconclusive | 95 | 95 | 95 |
+| Omitted | 1 | 1 | 1 |
+| Different | 0 | 0 | 0 |
+| Raw statements in idiomatic trees | 1,329 | 1,303 | 1,327 |
+| Raw trees | 4 | 4 | 4 |
+
+All 1,191 objects lift with no failures and no counterexamples. The after run changes 13
+objects, removing 26 raw statements. The largest gains are the pet socials (6 each), the
+awnings (2 each), the NPC socials and a studio-lot controller (2 each), and four fences or
+arches (1 each). One tabloid tree moves from equivalent to identical. The 95 inconclusive
+trees did not move: every one of them runs code outside the file (library trees, callbacks
+or callback tables), which this wave does not model.
 
 ## 7. Review
 
-SOL_REVIEW
+One GPT-6.2 Sol soundness audit of the change against `sims-vm` reported four findings,
+each reproduced with a probe:
+
+1. **A popped stack object read through a later frame's unwritten local.** Out of the
+   relation (§4.5, frame storage). Documented.
+2. **An inherited semi-global interaction table naming a private tree as its action.**
+   Fixed: the library audit counts those actions and guards (§4.4). Regression test:
+   `a_semi_global_interaction_tables_action_is_a_root`.
+3. **A saved queued action naming a tree that is not a current action.** Made an explicit
+   assumption on each helper line (§4.3). The test checks the line names it.
+4. **A dead stack-object write changing whether a run exhausts its budget.** Out of the
+   relation (§4.5, instruction counts). Documented.
+
+The audit found no reader of the stack object missing from `scope_reads_stack_obj` or the
+event snapshots, no missing havoc, and no strict-mode change.
