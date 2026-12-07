@@ -41,6 +41,7 @@ const DANCES: usize = 4;
 const DANCES_TOGETHER: usize = 5;
 const DANCER_PRESENT: usize = 6;
 const PARTNER_PRESENT: usize = 7;
+const SESSION: usize = 8;
 /// The steps of a whole dance.
 const MAX_STEPS: i16 = 24;
 
@@ -156,6 +157,13 @@ fn tiles_apart(game: &Game, a: u16, b: u16) -> f64 {
 fn tile_of(game: &Game, id: u16) -> ([i32; 2], i32) {
     let p = game.lot().world().objects[&id].position;
     ([p[0].div_euclid(16), p[1].div_euclid(16)], p[2])
+}
+
+/// Sets attribute `index` of `object` to `value`.
+fn set_attr(game: &mut Game, object: u16, index: usize, value: i16) {
+    patch_world(game, |world| {
+        world.objects.get_mut(&object).unwrap().attributes[index] = value;
+    });
 }
 
 /// Sets `motives` on each of `sims`.
@@ -365,7 +373,23 @@ fn a_wall_mirror_is_bought_and_trains_charisma_and_freshens_a_sim_up() {
     assert_eq!(motive(&game, me, FUN), 2.0 * f32::from(MAX_LINES));
     assert_eq!(motive(&game, me, ENERGY), 90.0 - f32::from(MAX_LINES));
 
+    // A speech whose speaker's Hunger slips near critical partway through
+    // a stretch: that stretch counts for nothing, and the speech stops.
+    rested(&mut game, &[me]);
+    let uid = start(&mut game, me, mirror, PRACTICE_SPEECH);
+    run_until(&mut game, 1_000, |g| attr(g, mirror, LINES) >= 1);
+    run_until(&mut game, 5, |_| false);
+    let (charisma, fun) = (person(&game, me, CHARISMA), motive(&game, me, FUN));
+    let lines = attr(&game, mirror, LINES);
+    set_motives(&mut game, &[me], &[(HUNGER, -85.0)]);
+    finish(&mut game, me, uid, 100);
+    assert_eq!(attr(&game, mirror, LINES), lines, "no stretch more");
+    assert_eq!(person(&game, me, CHARISMA), charisma, "no Charisma for it");
+    assert_eq!(motive(&game, me, FUN), fun, "nor Fun");
+    assert_eq!(attr(&game, mirror, MIRROR_OCCUPIED), 0);
+
     // A freshen-up.
+    rested(&mut game, &[me]);
     set_motives(&mut game, &[me], &[(HYGIENE, 10.0), (COMFORT, 20.0)]);
     let uid = start(&mut game, me, mirror, FRESHEN_UP);
     run_until(&mut game, 1_000, |g| attr(g, mirror, FRESHEN_CYCLES) >= 1);
@@ -524,4 +548,39 @@ fn a_stereo_is_bought_and_two_sims_dance_together() {
     );
     assert_eq!(attr(&game, stereo, PLAYING), 1, "the music plays on");
     assert!(offered(&mut game, me, stereo, TURN_OFF));
+}
+
+/// A Sim sets off to join a dance; before it arrives, that dance gives way
+/// to another (here, the session number moves on under it): it joins
+/// neither, and gains nothing.
+#[test]
+fn a_partner_does_not_join_a_dance_that_gave_way_to_another_on_the_way() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    let stereo = buy_stereo(&mut game);
+    rested(&mut game, &[me, other]);
+    for sim in [me, other] {
+        set_person(&mut game, sim, BODY, 0);
+    }
+    let dancer = start(&mut game, me, stereo, DANCE);
+    run_until(&mut game, 1_000, |g| attr(g, stereo, DANCER_PRESENT) == 1);
+    let partner = start(&mut game, other, stereo, JOIN_DANCE);
+    assert_eq!(attr(&game, stereo, PARTNER_PRESENT), 0, "still on the way");
+    let session = attr(&game, stereo, SESSION);
+    set_attr(&mut game, stereo, SESSION, session + 1);
+    let mut arrived = false;
+    run_until(&mut game, 1_000, |g| {
+        arrived |= attr(g, stereo, PARTNER_PRESENT) == 1;
+        active(g, other).uid != partner
+    });
+    assert_ne!(active(&game, other).uid, partner, "the partner gives up");
+    assert!(!arrived, "it never danced along");
+    assert_eq!(attr(&game, stereo, PARTNER_JOINED), 0, "the spot is free");
+    assert_eq!(person(&game, other, BODY), 0, "no Body");
+    assert_eq!(motive(&game, other, SOCIAL), 0.0, "no Social");
+    assert_eq!(active(&game, me).uid, dancer, "the dancer dances on");
+    assert!(
+        offered(&mut game, other, stereo, JOIN_DANCE),
+        "the dance on now can still be joined"
+    );
 }

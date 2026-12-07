@@ -4,9 +4,10 @@
 # offered to a Sim clear of critical Hunger, Bladder and Energy (on its own, only to one whose
 # needs are well met and that wants Fun), puts the music on if it is off, and each step trains
 # Body, adds Fun and costs a point of Energy and of Hygiene, adding Social while a partner dances
-# along. Join Dance is offered only while a dance is on (its starter dancing at the stereo), to a
-# Sim other than its starter, with the partner's spot free, and the partner stops when that dance
-# ends. Neither runs a Sim into a critical need.
+# along; no step takes Hygiene to -80 (and on its own a Sim dances only with Hygiene above -30).
+# Join Dance is offered only while a dance is on (its starter dancing at the stereo), to a Sim
+# other than its starter, with the partner's spot free; the partner joins only the dance it set
+# off for, and stops when that dance ends. Neither runs a Sim into a critical need.
 #
 # The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
 # the entries run once the Sim has arrived are tested as trees, as the Sim. A whole dance (24
@@ -148,6 +149,20 @@ given = { sim = { motives = { energy = -79 } } }
 expect = { result = false }
 
 [[test]]
+name = "Dance is offered to a Sim whose Hygiene is low but not near critical"
+guard = "Dance"
+params = [0]
+given = { sim = { motives = { hygiene = -78 } } }
+expect = { result = true }
+
+[[test]]
+name = "Dance is refused to a Sim whose first step would take Hygiene to -80"
+guard = "Dance"
+params = [0]
+given = { sim = { motives = { hygiene = -79 } } }
+expect = { result = false }
+
+[[test]]
 name = "a Sim dances on its own when it wants Fun"
 guard = "Dance"
 params = [1]
@@ -167,6 +182,20 @@ guard = "Dance"
 params = [1]
 given = { sim = { motives = { energy = -29 } } }
 expect = { result = false }
+
+[[test]]
+name = "nor dances on its own once its Hygiene runs low"
+guard = "Dance"
+params = [1]
+given = { sim = { motives = { hygiene = -29 } } }
+expect = { result = false }
+
+[[test]]
+name = "but does with Hygiene just above that"
+guard = "Dance"
+params = [1]
+given = { sim = { motives = { hygiene = -28 } } }
+expect = { result = true }
 
 [[test]]
 name = "Join Dance is not offered with no dance on"
@@ -232,6 +261,20 @@ given = { attrs = { playing = 1, occupied = 1, dancer_present = 1, dancer = 999 
 expect = { result = false }
 
 [[test]]
+name = "nor joins one on its own once its Hygiene runs low"
+guard = "Join Dance"
+params = [1]
+given = { attrs = { playing = 1, occupied = 1, dancer_present = 1, dancer = 999 }, sim = { motives = { hygiene = -29 } } }
+expect = { result = false }
+
+[[test]]
+name = "Join Dance is refused to a Sim whose first step would take Hygiene to -80"
+guard = "Join Dance"
+params = [0]
+given = { attrs = { playing = 1, occupied = 1, dancer_present = 1, dancer = 999 }, sim = { motives = { hygiene = -79 } } }
+expect = { result = false }
+
+[[test]]
 name = "Dance gives up cleanly when no route reaches the stereo, and leaves the music off"
 interaction = "Dance"
 expect = { attrs = { occupied = 0, playing = 0, steps = 0, dances = 0, dancer_present = 0 }, data = { 7 = 0 }, sim = { motives = { fun = 0, energy = 0 }, skills = { body = 0 } }, sounds = [] }
@@ -261,13 +304,13 @@ given = { attrs = { playing = 1 }, data = { 7 = 4 }, sim = { priority = 50, moti
 expect = { result = true, attrs = { playing = 1, steps = 1 }, data = { 7 = 4 }, sounds = ["open_stereo_beat"] }
 
 [[test]]
-name = "a partner dancing along adds Social to each step, and the dance counts as one danced together"
+name = "a partner dancing along adds Social to each step; a partner's marker left from an earlier dance with the same number (the count wrapped) does not count this one as danced together"
 tree = "dance_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { attrs = { partner_joined = 1, partner_present = 1, session = 6, partner_session = 7 }, sim = { priority = 50, motives = { energy = -76 } } }
-expect = { result = true, attrs = { steps = 3, dances = 1, dances_together = 1, session = 7 }, sim = { motives = { social = 6, fun = 9 }, skills = { body = 15 } } }
+given = { attrs = { partner_joined = 1, partner_present = 1, session = 30000, partner_session = 1 }, sim = { priority = 50, motives = { energy = -76 } } }
+expect = { result = true, attrs = { steps = 3, dances = 1, dances_together = 0, session = 1, partner_session = 0 }, sim = { motives = { social = 6, fun = 9 }, skills = { body = 15 } } }
 
 [[test]]
 name = "a partner who holds the spot but has not reached the stereo adds no Social"
@@ -287,13 +330,31 @@ given = { attrs = { session = 30000, dancer = 999 }, sim = { priority = 0 } }
 expect = { result = true, attrs = { session = 1, dancer = 1, dancer_present = 0 } }
 
 [[test]]
-name = "Body stops at 1000, and Hygiene at -100"
+name = "Body stops at 1000"
 tree = "dance_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { sim = { priority = 50, motives = { energy = -78, hygiene = -100 }, skills = { body = 998 } } }
-expect = { result = true, attrs = { steps = 1 }, sim = { motives = { energy = -79, hygiene = -100 }, skills = { body = 1000 } } }
+given = { sim = { priority = 50, motives = { energy = -78 }, skills = { body = 998 } } }
+expect = { result = true, attrs = { steps = 1 }, sim = { motives = { energy = -79 }, skills = { body = 1000 } } }
+
+[[test]]
+name = "a sweaty dancer stops before a step would take its Hygiene to -80"
+tree = "dance_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { hygiene = -77 } } }
+expect = { result = true, attrs = { steps = 2, dances = 1 }, sim = { motives = { hygiene = -79, energy = -2, fun = 6 }, skills = { body = 10 } }, turns = 25 }
+
+[[test]]
+name = "a sweaty partner stops before a step would take its Hygiene to -80"
+tree = "join_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { playing = 1, occupied = 1, dancer_present = 1, partner_joined = 1 }, sim = { priority = 50, motives = { hygiene = -78 } } }
+expect = { result = true, attrs = { partner_present = 0 }, sim = { motives = { hygiene = -79, social = 2 }, skills = { body = 5 } }, turns = 13 }
 
 [[test]]
 name = "a dance called off before its first step does not count, though the music is on"

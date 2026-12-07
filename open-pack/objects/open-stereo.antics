@@ -12,6 +12,23 @@ use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_str
 use std::engine::RefreshMode;
 use std::math::{max, min};
 
+/// No step of a dance takes a dancer's Hygiene to this or below ([`fit_to_dance`]), and on its
+/// own a Sim takes up dancing only with Hygiene above `AUTONOMOUS_DANCE_HYGIENE_FLOOR`.
+const DANCE_HYGIENE_FLOOR = -80;
+const AUTONOMOUS_DANCE_HYGIENE_FLOOR = -30;
+
+/// Whether the Sim is fit for a step of a dance: fit for a stretch of a hobby
+/// ([`fit_for_hobby`]), and Hygiene still above `DANCE_HYGIENE_FLOOR`
+/// (`AUTONOMOUS_DANCE_HYGIENE_FLOOR` for a dance it chose itself) once the step's point of
+/// Hygiene is paid. The guards and the dance loops ask the same, before and after each step.
+fn fit_to_dance(sim: &mut Sim, is_autonomous: bool = false) -> bool {
+    let mut floor: i16 = DANCE_HYGIENE_FLOOR;
+    if is_autonomous {
+        floor = AUTONOMOUS_DANCE_HYGIENE_FLOOR;
+    }
+    fit_for_hobby(sim, is_autonomous) && sim.motive.hygiene - 1 > floor
+}
+
 struct OpenCabinetStereo {
     occupied: bool,
     partner_joined: bool,
@@ -165,14 +182,14 @@ impl OpenCabinetStereo {
             return false;
         }
         // The Sim's needs grew pressing on the way.
-        if !fit_for_hobby(sim) {
+        if !fit_to_dance(sim) {
             return false;
         }
         self.dance_here(sim);
     }
 
     /// Puts the music on if it is off, then dances step after step until the dance runs its
-    /// course, the Sim is called away, or a need nears critical ([`fit_for_hobby`], before and
+    /// course, the Sim is called away, or a need nears critical ([`fit_to_dance`], before and
     /// after each step; a step in which a need slipped there counts for nothing). A step danced
     /// while a partner dances along adds Social. A dance of at least one step counts, and one
     /// danced to its end finishes on a flourish. The music plays on afterwards.
@@ -189,16 +206,19 @@ impl OpenCabinetStereo {
         play_sound(BEAT);
         self.session = self.session % MAX_TALLY + 1;
         self.dancer = sim.id;
+        // No partner has joined this dance yet (a marker left from an earlier dance with the same
+        // number, after the count wrapped, would otherwise count it as one danced together).
+        self.partner_session = 0;
         self.dancer_present = true;
         // The dance's steps, shown on the stereo as each one ends.
         let mut steps: i16 = 0;
         self.steps = steps;
         while steps < MAX_STEPS cancel_on_abort {
-            if !fit_for_hobby(sim) {
+            if !fit_to_dance(sim) {
                 break;
             }
             sleep(STEP_TICKS);
-            if !fit_for_hobby(sim) {
+            if !fit_to_dance(sim) {
                 break;
             }
             steps += 1;
@@ -234,7 +254,7 @@ impl OpenCabinetStereo {
 
     /// A Sim fit for a step (on its own, one whose needs are well met and that wants Fun).
     fn can_dance(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if !fit_for_hobby(sim, is_autonomous) {
+        if !fit_to_dance(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
@@ -243,11 +263,14 @@ impl OpenCabinetStereo {
     #[interaction("Join Dance", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], lock = self.partner_joined, guard = Self::can_join_dance)]
     fn join_dance(&mut self, sim: &mut Sim) {
         self.partner_present = false;
+        // The dance the Sim sets off to join: it joins that one or none.
+        let session = self.session;
         if !approach_near(sim) {
             return false;
         }
-        // The dance ended, or the Sim's needs grew pressing, on the way.
-        if !self.dance_on() || !fit_for_hobby(sim) {
+        // The dance ended (even if another started since), or the Sim's needs grew pressing, on
+        // the way.
+        if !self.dance_on() || self.session != session || !fit_to_dance(sim) {
             return false;
         }
         self.join_here(sim);
@@ -255,7 +278,7 @@ impl OpenCabinetStereo {
 
     /// Dances along with the dance at the stereo: each step trains Body and adds Fun and Social,
     /// until that dance ends (its starter stops, even if another dance starts at once), the
-    /// partner is called away, or a need nears critical ([`fit_for_hobby`]).
+    /// partner is called away, or a need nears critical ([`fit_to_dance`]).
     #[bhav(id = 4283)]
     fn join_here(&mut self, sim: &mut Sim) {
         play_sound(BEAT);
@@ -263,11 +286,11 @@ impl OpenCabinetStereo {
         self.partner_present = true;
         self.partner_session = session;
         for _ in 0..MAX_STEPS cancel_on_abort {
-            if !self.dance_on() || self.session != session || !fit_for_hobby(sim) {
+            if !self.dance_on() || self.session != session || !fit_to_dance(sim) {
                 break;
             }
             sleep(STEP_TICKS);
-            if !self.dance_on() || self.session != session || !fit_for_hobby(sim) {
+            if !self.dance_on() || self.session != session || !fit_to_dance(sim) {
                 break;
             }
             self.step(sim);
@@ -279,7 +302,7 @@ impl OpenCabinetStereo {
     /// A dance on at the stereo that the Sim did not start itself, and a Sim fit for a step (on
     /// its own, one whose needs are well met and that wants company).
     fn can_join_dance(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if !self.dance_on() || sim.id == self.dancer || !fit_for_hobby(sim, is_autonomous) {
+        if !self.dance_on() || sim.id == self.dancer || !fit_to_dance(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.social < MAX_AUTONOMOUS_SOCIAL
