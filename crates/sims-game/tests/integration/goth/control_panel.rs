@@ -1150,7 +1150,23 @@ fn report_card_superstar_panel_and_help_balloons() {
     // Reopen balloon and press empty lot directly: balloon closes + WHOOSH + redraw.
     game.press(center(need_rect));
     game.render();
+    assert!(
+        game.panel()
+            .iter()
+            .any(|i| matches!(i.kind, Kind::Balloon(_)))
+    );
     let _ = game.take_sounds();
+    assert!(game.under([10, 10]).is_none(), "[10, 10] is empty floor");
+    let markers = |game: &Game| {
+        game.lot()
+            .world()
+            .objects
+            .iter()
+            .filter(|(_, o)| o.guid == sims_vm::FLOOR_MARKER)
+            .map(|(&id, _)| id)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = markers(&game);
     let outcome = game.press([10, 10]);
     assert!(outcome.redraw);
     assert!(game.take_sounds().contains(&SoundEvent::Play {
@@ -1163,6 +1179,23 @@ fn report_card_superstar_panel_and_help_balloons() {
             .panel()
             .iter()
             .any(|i| matches!(i.kind, Kind::Balloon(_)))
+    );
+    // The press goes on to the lot as a floor press (`0x48cbec`): with a
+    // person selected it puts down a Go Here marker and opens its pie menu.
+    // While that menu is open it takes the next press (`0x5eb3d1`), so it is
+    // closed with no pick, which removes the marker (`0x48d310`).
+    let placed: Vec<u16> = markers(&game).difference(&before).copied().collect();
+    assert_eq!(placed.len(), 1, "the floor press put down one marker");
+    assert_eq!(
+        game.menu().map(|m| m.object),
+        Some(placed[0]),
+        "the open pie menu is the marker's"
+    );
+    assert!(game.close_menu());
+    assert_eq!(
+        markers(&game),
+        before,
+        "a menu closed with no pick removes its marker"
     );
     // Reopen balloon and press a clickable lot object: balloon dismisses + WHOOSH
     // and the object's pie menu opens.
