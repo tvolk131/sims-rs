@@ -145,7 +145,7 @@ pub(super) fn carry_visit_friend_counts(
 ///   clobbering either side.
 pub(super) fn merge_destination_into_latest_neighborhood(
     baseline: &DepartureBaseline,
-    baseline_family_flags: Option<&BTreeMap<i32, u32>>,
+    baseline_family_flags: &BTreeMap<i32, u32>,
     latest: &StoredNeighborhood,
     dest_world: &World,
     session: &TravelSession,
@@ -500,18 +500,16 @@ pub(super) fn merge_destination_into_latest_neighborhood(
     // cleared bit 3 relative to the departure baseline (`1 -> 0`), so neither
     // a missing destination row nor a concurrent writer's bit-3 update in
     // `latest` is ever erased.
-    if let Some(base_flags_map) = baseline_family_flags {
-        for (&id, fam) in &mut merged.families {
-            let Some(&dest_flags) = dest_world.family_flags.get(&i32::from(id)) else {
-                continue;
-            };
-            let base_bit3 = base_flags_map
-                .get(&i32::from(id))
-                .is_some_and(|&f| f & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3 != 0);
-            let dest_bit3 = dest_flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3 != 0;
-            if base_bit3 && !dest_bit3 {
-                fam.flags &= !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
-            }
+    for (&id, fam) in &mut merged.families {
+        let Some(&dest_flags) = dest_world.family_flags.get(&i32::from(id)) else {
+            continue;
+        };
+        let base_bit3 = baseline_family_flags
+            .get(&i32::from(id))
+            .is_some_and(|&f| f & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3 != 0);
+        let dest_bit3 = dest_flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3 != 0;
+        if base_bit3 && !dest_bit3 {
+            fam.flags &= !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
         }
     }
 

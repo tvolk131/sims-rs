@@ -481,12 +481,11 @@ pub(super) fn travel_on(
         funds,
         &states,
         saved,
-        true,
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
         departure_inputs.host_clock,
         Some(departure_inputs.game()),
-        Some(&departure_types),
+        &departure_types,
     )?;
 
     // The MagiCoins the next lot holds, from the merged neighborhood the
@@ -518,14 +517,13 @@ pub(super) fn travel_on(
         baseline: DepartureBaseline::from_stored(&stored, fence.1 + 1, session.home_family),
         departure_snapshots: states,
         frozen_home_bytes: without_persisted_rows(&persisted.frozen_home_bytes, &outfits)?,
-        version: TRAVEL_ENVELOPE_VERSION,
-        arrival: Some(arrival),
+        arrival,
         departure_tokens: saved.to_vec(),
         // The home lot is the departure's, frozen with its caller's tail.
         departure_tail: persisted.departure_tail,
         departure_inputs: Some(departure_inputs),
-        instance_types: Some(departure_types),
-        baseline_family_flags: Some(stored_family_flags(&stored)),
+        instance_types: departure_types,
+        baseline_family_flags: stored_family_flags(&stored),
         origin_is_residential,
     })?;
     let visited = visited_lot_without_rows(

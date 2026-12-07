@@ -666,8 +666,8 @@ pub(super) fn reconcile_frozen_home_lot(
         // The game's instance lists, before the indicators are made again
         // (a replacement is appended to its type's list after the lot's
         // own, as the factory appends it). The frozen home's own lists are
-        // the same game's, made before the trip: kept, for a trip from
-        // before envelope version 9 that did not carry them.
+        // the same game's, made before the trip: kept when no lists are
+        // given (an aborted trip, which never left).
         if let Some(types) = instance_types {
             world.reread_instance_lists(types.iter().copied(), &orphaned_home);
         }

@@ -3,6 +3,7 @@
 use super::arrival::arrival_clears_lot;
 use super::departure::arrival_time;
 use super::eligibility::is_adult_human;
+use super::envelope::TRAVEL_ENVELOPE_VERSION;
 use super::frozen_home::{frame_owner_resource, frozen_tail_calls_routine_32, is_placed_on_lot};
 use super::merge::{
     carry_visit_friend_counts, count_stored_family_friends, inventory_map, relationship_map,
@@ -157,16 +158,6 @@ fn fixture_world_and_nh() -> (World, StoredNeighborhood) {
         revision: 0,
     };
     (world, stored)
-}
-
-/// `envelope` written again as `version` would have written it (no
-/// arrival family before 4, no departure tokens before 5).
-fn as_version(envelope: &[u8], version: u32) -> Vec<u8> {
-    let mut record = decode_travel_envelope(envelope).unwrap();
-    record.version = version;
-    let bytes = encode_travel_envelope(&record).unwrap();
-    assert_eq!(decode_travel_envelope(&bytes).unwrap().version, version);
-    bytes
 }
 
 /// A store with the install's UserData neighborhood, removed when the
@@ -455,8 +446,7 @@ fn assert_household_gone(
     assert!(again.world.residents().is_empty());
 }
 
-/// Writes the trip's envelope again as `change` leaves it, as an older
-/// build may have written it.
+/// Writes the trip's envelope again as `change` leaves it.
 fn rewrite_envelope(
     store: &NeighborhoodStore,
     house: u32,

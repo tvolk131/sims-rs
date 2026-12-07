@@ -130,9 +130,9 @@ pub use edit::{open_destination_for_edit, open_destination_for_edit_with_cache};
 pub use eligibility::validate_travel_plan;
 use eligibility::{OBJECT_ROOM, PERSON_AWAY_BADGE, PartyRules, validate_plan};
 use envelope::{
-    COMPANION_TOKEN_ENVELOPE_VERSION, DepartureBaseline, LiveTravelerSnapshot,
-    PersistedTravelRecord, TRAVEL_ENVELOPE_VERSION, alloc_trip_id, decode_travel_envelope,
-    encode_travel_envelope, is_travel_envelope, stored_family_flags, trip_binding_tag,
+    DepartureBaseline, LiveTravelerSnapshot, PersistedTravelRecord, alloc_trip_id,
+    decode_travel_envelope, encode_travel_envelope, is_travel_envelope, stored_family_flags,
+    trip_binding_tag,
 };
 use frozen_home::reconcile_frozen_home_lot;
 pub(crate) use frozen_home::{DeferredJoiners, reconcile_deferred_joiners};

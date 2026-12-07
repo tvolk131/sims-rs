@@ -609,7 +609,7 @@ fn three_way_merge_preserves_unrelated_writes_and_rejects_conflicts() {
     );
     let merged = merge_destination_into_latest_neighborhood(
         &baseline,
-        Some(&base_family_flags),
+        &base_family_flags,
         &latest,
         &dest_world,
         &session,
@@ -627,7 +627,7 @@ fn three_way_merge_preserves_unrelated_writes_and_rejects_conflicts() {
     base_family_flags.insert(0, sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3);
     let merged_cleared = merge_destination_into_latest_neighborhood(
         &baseline,
-        Some(&base_family_flags),
+        &base_family_flags,
         &latest,
         &dest_world,
         &session,
@@ -673,7 +673,7 @@ fn three_way_merge_preserves_unrelated_writes_and_rejects_conflicts() {
     assert!(matches!(
         merge_destination_into_latest_neighborhood(
             &baseline,
-            None,
+            &BTreeMap::new(),
             &core_conflict,
             &dest_world,
             &session,
@@ -689,7 +689,7 @@ fn three_way_merge_preserves_unrelated_writes_and_rejects_conflicts() {
     assert!(matches!(
         merge_destination_into_latest_neighborhood(
             &baseline,
-            None,
+            &BTreeMap::new(),
             &inv_conflict,
             &dest_world,
             &session,
@@ -723,7 +723,7 @@ fn three_way_merge_preserves_unrelated_writes_and_rejects_conflicts() {
     assert!(matches!(
         merge_destination_into_latest_neighborhood(
             &baseline,
-            None,
+            &BTreeMap::new(),
             &slot_conflict,
             &slot_dest_world,
             &session,
@@ -835,89 +835,4 @@ fn deleted_frozen_home_visitor_is_purged_on_return_and_abort() {
     for _ in 0..20 {
         home_after.step().unwrap();
     }
-}
-
-/// A trip written before departures left a date's companion token
-/// (envelope version 1) is still read, and aborting it leaves the
-/// leader's kind-1 tokens as they are: that departure wrote none, so a
-/// token there was the leader's own.
-#[test]
-fn aborting_a_version_1_date_keeps_the_leaders_token() {
-    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
-        return;
-    };
-    let db_path = std::env::temp_dir().join(format!(
-        "sims-vm-travel-v1-abort-{}.redb",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
-    struct Guard(PathBuf);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let _guard = Guard(db_path.clone());
-
-    let store = NeighborhoodStore::open(&db_path).unwrap();
-    store
-        .import_directory("UserData", &root.join("UserData"), 0xff)
-        .unwrap();
-    let nh = store.load_neighborhood("UserData").unwrap().unwrap();
-    let goth_members = nh.family_in(5).unwrap().1.members.clone();
-    let mortimer_guid = goth_members[0];
-    let companion_guid = nh
-        .neighbors
-        .iter()
-        .flatten()
-        .find(|n| {
-            !goth_members.contains(&n.guid)
-                && n.person_data.len() > PERSON_KIND
-                && n.person_data[61] != 0
-                && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
-        })
-        .expect("a non-Goth adult")
-        .guid;
-    let mut goth =
-        crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
-    let mortimer_nid = goth.world.neighbors.first_of(mortimer_guid).unwrap().id;
-    let date_req = TravelRequest::downtown_date(21, mortimer_guid, companion_guid);
-    depart_to_destination(&root, &store, "UserData", &mut goth, &date_req).unwrap();
-
-    let leader_tokens = |stored: &StoredNeighborhood| {
-        stored
-            .inventories
-            .iter()
-            .flatten()
-            .filter(|i| i.neighbor == mortimer_nid)
-            .flat_map(|i| &i.items)
-            .filter(|t| t.kind == COMPANION_TOKEN_KIND && t.guid == companion_guid)
-            .count()
-    };
-    // Rewrite the trip as a version 1 envelope, keeping the token as if
-    // the leader had held it before the trip.
-    let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
-    assert_eq!(leader_tokens(&snapshot.neighborhood), 1);
-    let envelope = snapshot.saved_lot.clone().unwrap();
-    assert_eq!(envelope[4..8], TRAVEL_ENVELOPE_VERSION.to_le_bytes());
-    let envelope = as_version(&envelope, 1);
-    store
-        .save_lot_and_neighborhood_checked(
-            "UserData",
-            5,
-            None,
-            &envelope,
-            &snapshot.neighborhood,
-            &[],
-        )
-        .unwrap()
-        .unwrap();
-
-    abort_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
-    let after = store.load_neighborhood("UserData").unwrap().unwrap();
-    assert_eq!(
-        leader_tokens(&after),
-        1,
-        "the abort took the leader's own token"
-    );
 }

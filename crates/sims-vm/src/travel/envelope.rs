@@ -1,4 +1,4 @@
-//! The active-trip envelope (`TRVL`): what a trip persists in the home lot's row while the household is away, its versions, and its encoding.
+//! The active-trip envelope (`TRVL`): what a trip persists in the home lot's row while the household is away, its version, and its encoding.
 
 use super::*;
 
@@ -9,98 +9,37 @@ use super::*;
 /// with `secondary_house` AND prevents `lifecycle::enter_lot` from opening or
 /// overwriting the frozen home lot while the trip is active.
 const TRAVEL_ENVELOPE_MAGIC: &[u8; 4] = b"TRVL";
-/// The version new envelopes are written with.
+/// The one envelope version this build writes and reads; any other is
+/// refused. After the header, the layout is the postcard payload
+/// ([`PersistedTravelRecord`]'s serialized fields) followed by, in order:
 ///
-/// - Version 2: a date's departure left the companion's token in the
-///   leader's inventory ([`write_companion_token`]), which an abort takes
-///   back. Version 1 envelopes, from before, are still read; their
-///   departure wrote no token, so an abort leaves the leader's tokens alone.
-/// - Version 3: the baseline's made types are in the order made, with the
-///   layout unchanged. A build that keeps them by GUID refuses it, rather
-///   than reading it and writing it back in GUID order
-///   (`docs/decisions/20261123-made-types-order-format-bumps.md`).
-/// - Version 4: the payload is followed by the trip's [`ArrivalFamily`],
-///   which decides the family the destination's game holds. A build that
-///   does not know it refuses the trip. Versions 1 to 3 are still read, and
-///   their arrival family is worked out ([`ArrivalFamily::derived`]).
-/// - Version 5: the arrival family is followed by whether the departure
-///   left saved-state tokens (kind 2) in the travelers' inventories
-///   ([`PersistedTravelRecord::departure_tokens`], the neighbor ids whose
-///   inventories got them). Versions 1 to 4 are
-///   still read, and their departure left none.
-/// - Version 6: the departure tokens are followed by the GUID of the
-///   person whose frozen stack holds the rest of the tree that asked for
-///   the trip ([`PersistedTravelRecord::departure_tail`]). Versions 1 to 5
-///   are still read, and their trip home does that tail's work.
-/// - Version 7: the departure tail is followed by what the departure's
-///   arrival was built from in the running game
-///   ([`PersistedTravelRecord::departure_inputs`]: the host clock, the C
-///   runtime's stream and the skeleton files read), so a resumed trip
-///   rebuilds the arrival the departure made. They are `None` once a
-///   resume found the neighborhood changed since the leg. Versions 1 to 6
-///   are still read, and their resume starts the game thread afresh, as
-///   before.
-/// - Version 8: the arrival inputs are followed by the avatar registry's
-///   state the arrival was built with ([`AvatarCaches`]) and the game's
-///   action serial, `None` when the inputs are. A version 7 trip's resume
-///   keeps the arrival lot's own registry state and serial, as before.
-/// - Version 9: the avatar state is followed by the types whose instance
-///   lists the game had made on the lot the leg left
-///   ([`PersistedTravelRecord::instance_types`]), in key order, each once.
-///   Unlike the inputs, a resume after the neighborhood changed keeps
-///   them. A version 8 trip's resume gives the arrival lot the lists its
-///   own load makes, as before.
-/// - Version 10: the instance list types are followed by each traveler
-///   snapshot's live outfit attachment metadata (`PersonOutfitMeta`:
-///   `initialized`, attachment `order`, and canonical winning `catalog`) and
-///   `AvatarCaches::suit_catalogs`. A version 9 trip's resume keeps order 0
-///   and empty catalog maps, as before.
-/// - Version 11: the outfit metadata is followed by each family's `FAMI`
-///   flags at departure (`PersistedTravelRecord::baseline_family_flags`), in
-///   family-id order, each once. A version 2..=10 trip's resume upgrades the
-///   envelope to version 11 with the current neighborhood's family flags.
-/// - Version 12: the family flags are followed by whether this trip leg
-///   departed from a residential lot (`PersistedTravelRecord::origin_is_residential`,
-///   `true` on home departures and `false` on onward destination-to-destination
-///   legs) so resuming an interrupted leg selects the exact native travel splash
-///   variant (`0x441f49` vs `0x441f58`). Versions 1..=11 default to `true`.
+/// 1. the trip's [`ArrivalFamily`];
+/// 2. the neighbor ids whose inventories the departure left saved-state
+///    tokens (kind 2) in ([`PersistedTravelRecord::departure_tokens`]);
+/// 3. the GUID of the person whose frozen stack holds the rest of the tree
+///    that asked for the trip ([`PersistedTravelRecord::departure_tail`]);
+/// 4. what the leg's arrival was built from in the running game
+///    ([`PersistedTravelRecord::departure_inputs`], `None` once a resume
+///    found the neighborhood changed since the leg);
+/// 5. the avatar registry's state and the game's action serial that go with
+///    those inputs ([`ArrivalInputs::avatar`], present exactly when the
+///    inputs are);
+/// 6. the types whose instance lists the game had made on the lot the leg
+///    left ([`PersistedTravelRecord::instance_types`]), in key order, each
+///    once;
+/// 7. each traveler snapshot's live outfit attachment metadata
+///    (`PersonOutfitMeta`) and the avatar state's
+///    `AvatarCaches::suit_catalogs`;
+/// 8. each family's `FAMI` flags at the start of the leg
+///    ([`PersistedTravelRecord::baseline_family_flags`]), in family-id
+///    order, each once;
+/// 9. whether the leg departed from a residential lot
+///    ([`PersistedTravelRecord::origin_is_residential`]).
+///
+/// Items 5, 6 and 8 are written as postcard `Option`s; every trip this build
+/// writes fills them (5 whenever the inputs are present), and an envelope
+/// that leaves one out is refused as corrupt.
 pub(super) const TRAVEL_ENVELOPE_VERSION: u32 = 12;
-/// The oldest envelope version still read; the payload is the same.
-const OLDEST_TRAVEL_ENVELOPE_VERSION: u32 = 1;
-/// The first version whose date departure wrote the companion's token.
-pub(super) const COMPANION_TOKEN_ENVELOPE_VERSION: u32 = 2;
-/// The first version whose baseline keeps made types in the order made. An
-/// older one reads them back in GUID order, as its build wrote them.
-const MADE_ORDER_ENVELOPE_VERSION: u32 = 3;
-/// The first version that records the trip's [`ArrivalFamily`].
-const ARRIVAL_FAMILY_ENVELOPE_VERSION: u32 = 4;
-/// The first envelope version that records whether the departure left the
-/// travelers' saved-state tokens (kind 2) in their inventories, as Generic
-/// Sims Call 17 writes them (0x45a22d). The trip home and an aborted trip
-/// take them back out only when it did.
-const TRIP_TOKEN_ENVELOPE_VERSION: u32 = 5;
-/// The first envelope version that records the person whose frozen stack
-/// holds the asking tree's tail ([`PersistedTravelRecord::departure_tail`]).
-const TRIP_TAIL_ENVELOPE_VERSION: u32 = 6;
-/// The first envelope version that records the arrival's inputs from the
-/// running game ([`PersistedTravelRecord::departure_inputs`]).
-const ARRIVAL_INPUTS_ENVELOPE_VERSION: u32 = 7;
-/// The first envelope version that records the avatar registry's state
-/// with the arrival inputs ([`ArrivalInputs::avatar`]).
-const AVATAR_CACHES_ENVELOPE_VERSION: u32 = 8;
-/// The first envelope version that records the game's instance list types
-/// ([`PersistedTravelRecord::instance_types`]).
-const INSTANCE_LISTS_ENVELOPE_VERSION: u32 = 9;
-/// The first envelope version that records traveler live outfit metadata
-/// (`PersonOutfitMeta`) and runtime-loaded `.ndx` suit catalog locations
-/// (`AvatarCaches::suit_catalogs`).
-const OUTFIT_META_ENVELOPE_VERSION: u32 = 10;
-/// The first envelope version that records each family's `FAMI` flags alongside
-/// the leg's merge baseline ([`PersistedTravelRecord::baseline_family_flags`]).
-const FAMILY_FLAGS_ENVELOPE_VERSION: u32 = 11;
-/// The first envelope version that records whether this leg departed from a
-/// residential lot ([`PersistedTravelRecord::origin_is_residential`]).
-const ORIGIN_ENVELOPE_VERSION: u32 = 12;
 
 static NEXT_TRIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -169,17 +108,12 @@ pub(super) struct PersistedTravelRecord {
     pub(super) baseline: DepartureBaseline,
     pub(super) departure_snapshots: Vec<LiveTravelerSnapshot>,
     pub(super) frozen_home_bytes: Vec<u8>,
-    /// The envelope version the trip was written with (not in the
-    /// payload; the header holds it). A trip written again keeps it.
-    #[serde(skip)]
-    pub(super) version: u32,
-    /// The trip's arrival family, written after the payload from version 4
-    /// on; `None` for an older trip.
-    #[serde(skip)]
-    pub(super) arrival: Option<ArrivalFamily>,
+    /// The trip's arrival family, written after the payload.
+    #[serde(skip, default = "arrival_placeholder")]
+    pub(super) arrival: ArrivalFamily,
     /// The neighbor ids whose inventories the departure left saved-state
     /// tokens (kind 2) in (routine 17, 0x45a22d), written after the arrival
-    /// family from version 5 on; empty for an older trip. A trip's return
+    /// family. A trip's return
     /// or abort takes kind-2 tokens out of these only, so a traveler routine
     /// 17 did not save (a trip that wrote none, or a companion that was not
     /// on the lot) keeps the ones it already held.
@@ -187,40 +121,43 @@ pub(super) struct PersistedTravelRecord {
     pub(super) departure_tokens: Vec<i16>,
     /// The GUID of the person whose frozen stack holds the rest of the tree
     /// that asked for the trip (Generic Sims Call 17 in a frame, see
-    /// [`World::trip_request_tail`]), written after the departure tokens
-    /// from version 6 on; `None` for a trip an API asked for, or an older
-    /// trip. Its trip home leaves the saved-state tokens to that tail.
+    /// [`World::trip_request_tail`]), written after the departure tokens;
+    /// `None` for a trip an API asked for. Its trip home leaves the
+    /// saved-state tokens to that tail.
     #[serde(skip)]
     pub(super) departure_tail: Option<u32>,
     /// What the leg's arrival was built from in the running game (the lot
-    /// it left), written after the departure tail from version 7 on;
-    /// `None` for an older trip, or for one resumed after the
-    /// neighborhood changed. A resume builds the arrival from them only
+    /// it left), written after the departure tail; `None` for a trip
+    /// resumed after the neighborhood changed. A resume builds the arrival from them only
     /// while the neighborhood is still at the revision the leg committed
     /// (`baseline.revision`): the destination is then as the leg read it,
     /// and so the arrival is the one the leg made. After any other commit
     /// (an edit to the destination, say) the resume starts the game thread
-    /// afresh, as for an older trip, and records `None`, so a later resume
+    /// afresh and records `None`, so a later resume
     /// rebuilds the same arrival.
     #[serde(skip)]
     pub(super) departure_inputs: Option<ArrivalInputs>,
     /// The types whose instance lists the game had made on the lot the leg
-    /// left ([`instance_types`]), written after the avatar state from
-    /// version 9 on; `None` for an older trip. Unlike
+    /// left ([`instance_types`]), written after the avatar state. Unlike
     /// [`PersistedTravelRecord::departure_inputs`], a resume after the
     /// neighborhood changed keeps them: they are the game's, whatever the
     /// destination now holds.
     #[serde(skip)]
-    pub(super) instance_types: Option<BTreeSet<u32>>,
+    pub(super) instance_types: BTreeSet<u32>,
     /// Each family's `FAMI` flags at the start of this leg (matching
-    /// [`Self::baseline`]), written after the outfit metadata from
-    /// version 11 on; `None` for an older envelope.
+    /// [`Self::baseline`]), written after the outfit metadata.
     #[serde(skip)]
-    pub(super) baseline_family_flags: Option<BTreeMap<i32, u32>>,
+    pub(super) baseline_family_flags: BTreeMap<i32, u32>,
     /// Whether this trip leg departed from a residential lot (`true`) or from
-    /// another travel destination (`false`), written from version 12 on.
+    /// another travel destination (`false`), written last.
     #[serde(skip)]
     pub(super) origin_is_residential: bool,
+}
+
+/// What the payload's read leaves in [`PersistedTravelRecord::arrival`]
+/// until the tail after it is read.
+fn arrival_placeholder() -> ArrivalFamily {
+    ArrivalFamily::Group
 }
 
 pub(super) fn stored_family_flags(stored: &StoredNeighborhood) -> BTreeMap<i32, u32> {
@@ -233,30 +170,15 @@ pub(super) fn stored_family_flags(stored: &StoredNeighborhood) -> BTreeMap<i32, 
 
 impl PersistedTravelRecord {
     /// The trip's arrival family: [`ArrivalFamily::Group`] where 0x4f1ae9
-    /// makes no arrival, whatever was recorded; else the recorded one, or
-    /// for a trip from before version 4 the one [`ArrivalFamily::derived`]
-    /// works out from the household's members (`household`). `zoning` is
-    /// the neighborhood's lot zoning.
-    pub(super) fn arrival_family(
-        &self,
-        household: &[u32],
-        zoning: &BTreeMap<i16, i32>,
-    ) -> ArrivalFamily {
+    /// makes no arrival, whatever was recorded; else the recorded one.
+    /// `zoning` is the neighborhood's lot zoning.
+    pub(super) fn arrival_family(&self, zoning: &BTreeMap<i16, i32>) -> ArrivalFamily {
         let (destination, house) = (self.session.destination, self.session.destination_house);
-        if !has_native_arrival(destination, house, zoning) {
-            return ArrivalFamily::Group;
+        if has_native_arrival(destination, house, zoning) {
+            self.arrival
+        } else {
+            ArrivalFamily::Group
         }
-        self.arrival.unwrap_or_else(|| {
-            let travelers: Vec<u32> = self.session.travelers.iter().map(|t| t.guid).collect();
-            ArrivalFamily::derived(
-                destination,
-                house,
-                zoning,
-                self.is_date,
-                &travelers,
-                household,
-            )
-        })
     }
 }
 
@@ -321,87 +243,56 @@ pub(super) fn is_travel_envelope(bytes: &[u8]) -> bool {
 pub(super) fn encode_travel_envelope(
     record: &PersistedTravelRecord,
 ) -> Result<Vec<u8>, TravelError> {
-    let payload = postcard::to_allocvec(record)
-        .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-    let mut out = Vec::with_capacity(9 + payload.len());
+    fn put<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<(), TravelError> {
+        let bytes = postcard::to_allocvec(value)
+            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
+        out.extend_from_slice(&bytes);
+        Ok(())
+    }
+    let mut out = Vec::new();
     out.extend_from_slice(TRAVEL_ENVELOPE_MAGIC);
-    out.extend_from_slice(&record.version.to_le_bytes());
-    out.extend_from_slice(&payload);
-    if record.version >= ARRIVAL_FAMILY_ENVELOPE_VERSION {
-        let arrival = record.arrival.ok_or_else(|| {
-            TravelError::Lot(format!(
-                "a version {} travel envelope needs the trip's arrival family",
-                record.version
-            ))
-        })?;
-        let tail = postcard::to_allocvec(&arrival)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= TRIP_TOKEN_ENVELOPE_VERSION {
-        let tail = postcard::to_allocvec(&record.departure_tokens)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= TRIP_TAIL_ENVELOPE_VERSION {
-        let tail = postcard::to_allocvec(&record.departure_tail)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= ARRIVAL_INPUTS_ENVELOPE_VERSION {
-        let tail = postcard::to_allocvec(&record.departure_inputs)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= AVATAR_CACHES_ENVELOPE_VERSION {
-        let avatar = record.departure_inputs.as_ref().and_then(|inputs| {
-            inputs
-                .avatar
-                .as_ref()
-                .map(|avatar| (avatar, inputs.action_serial))
-        });
-        let tail = postcard::to_allocvec(&avatar)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= INSTANCE_LISTS_ENVELOPE_VERSION {
-        let types: Option<Vec<u32>> = record
-            .instance_types
-            .as_ref()
-            .map(|types| types.iter().copied().collect());
-        let tail = postcard::to_allocvec(&types)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= OUTFIT_META_ENVELOPE_VERSION {
-        let outfit_metas: Vec<Option<sims_sim::PersonOutfitMeta>> = record
-            .departure_snapshots
-            .iter()
-            .map(|snap| snap.outfit.as_ref().map(PersonOutfit::meta))
-            .collect();
-        let suit_catalogs = record
-            .departure_inputs
-            .as_ref()
-            .and_then(|inputs| inputs.avatar.as_ref().map(|avatar| &avatar.suit_catalogs));
-        let tail = postcard::to_allocvec(&(outfit_metas, suit_catalogs))
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= FAMILY_FLAGS_ENVELOPE_VERSION {
-        let flags: Option<Vec<(i32, u32)>> = record
-            .baseline_family_flags
-            .as_ref()
-            .map(|flags| flags.iter().map(|(&id, &f)| (id, f)).collect());
-        let tail = postcard::to_allocvec(&flags)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
-    if record.version >= ORIGIN_ENVELOPE_VERSION {
-        let tail = postcard::to_allocvec(&record.origin_is_residential)
-            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
-        out.extend_from_slice(&tail);
-    }
+    out.extend_from_slice(&TRAVEL_ENVELOPE_VERSION.to_le_bytes());
+    put(&mut out, record)?;
+    put(&mut out, &record.arrival)?;
+    put(&mut out, &record.departure_tokens)?;
+    put(&mut out, &record.departure_tail)?;
+    put(&mut out, &record.departure_inputs)?;
+    let avatar = record
+        .departure_inputs
+        .as_ref()
+        .map(|inputs| (&inputs.avatar, Some(inputs.action_serial)));
+    put(&mut out, &avatar)?;
+    let types: Vec<u32> = record.instance_types.iter().copied().collect();
+    put(&mut out, &Some(types))?;
+    let outfit_metas: Vec<Option<sims_sim::PersonOutfitMeta>> = record
+        .departure_snapshots
+        .iter()
+        .map(|snap| snap.outfit.as_ref().map(PersonOutfit::meta))
+        .collect();
+    let suit_catalogs = record
+        .departure_inputs
+        .as_ref()
+        .map(|inputs| &inputs.avatar.suit_catalogs);
+    put(&mut out, &(outfit_metas, suit_catalogs))?;
+    let flags: Vec<(i32, u32)> = record
+        .baseline_family_flags
+        .iter()
+        .map(|(&id, &f)| (id, f))
+        .collect();
+    put(&mut out, &Some(flags))?;
+    put(&mut out, &record.origin_is_residential)?;
     Ok(out)
+}
+
+fn corrupt(what: impl std::fmt::Display) -> TravelError {
+    TravelError::SessionMismatch(format!("corrupt travel envelope: {what}"))
+}
+
+/// Takes the next postcard value from `rest`, advancing it.
+fn take<'a, T: Deserialize<'a>>(rest: &mut &'a [u8]) -> Result<T, TravelError> {
+    let (value, after) = postcard::take_from_bytes::<T>(rest).map_err(corrupt)?;
+    *rest = after;
+    Ok(value)
 }
 
 pub(super) fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelError> {
@@ -411,152 +302,66 @@ pub(super) fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelReco
         ));
     }
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-    if !(OLDEST_TRAVEL_ENVELOPE_VERSION..=TRAVEL_ENVELOPE_VERSION).contains(&version) {
+    if version != TRAVEL_ENVELOPE_VERSION {
         return Err(TravelError::SessionMismatch(format!(
-            "unsupported travel envelope version {version} (expected \
-             {OLDEST_TRAVEL_ENVELOPE_VERSION} to {TRAVEL_ENVELOPE_VERSION})"
+            "unsupported travel envelope version {version} (expected {TRAVEL_ENVELOPE_VERSION})"
         )));
     }
-    let (mut record, mut rest) = postcard::take_from_bytes::<PersistedTravelRecord>(&bytes[8..])
-        .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-    if version >= ARRIVAL_FAMILY_ENVELOPE_VERSION {
-        let (arrival, after) = postcard::take_from_bytes::<ArrivalFamily>(rest)
-            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        record.arrival = Some(arrival);
-        rest = after;
+    let mut rest = &bytes[8..];
+    let mut record: PersistedTravelRecord = take(&mut rest)?;
+    record.arrival = take(&mut rest)?;
+    record.departure_tokens = take(&mut rest)?;
+    record.departure_tail = take(&mut rest)?;
+    let mut inputs: Option<ArrivalInputs> = take(&mut rest)?;
+    let avatar: Option<(AvatarCaches, Option<i32>)> = take(&mut rest)?;
+    match (&mut inputs, avatar) {
+        (Some(inputs), Some((avatar, Some(serial)))) => {
+            inputs.avatar = avatar;
+            inputs.action_serial = serial;
+        }
+        (None, None) => {}
+        _ => return Err(corrupt("avatar state does not match the arrival inputs")),
     }
-    if version >= TRIP_TOKEN_ENVELOPE_VERSION {
-        let (departure_tokens, after) = postcard::take_from_bytes::<Vec<i16>>(rest)
-            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        record.departure_tokens = departure_tokens;
-        rest = after;
+    record.departure_inputs = inputs;
+    let types: Option<Vec<u32>> = take(&mut rest)?;
+    let types = types.ok_or_else(|| corrupt("missing instance list types"))?;
+    // Written in key order, each type once: anything else was not written
+    // by this build, and is refused rather than read as a set.
+    if !types.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err(corrupt("instance list types out of order"));
     }
-    if version >= TRIP_TAIL_ENVELOPE_VERSION {
-        let (departure_tail, after) = postcard::take_from_bytes::<Option<u32>>(rest)
-            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        record.departure_tail = departure_tail;
-        rest = after;
+    record.instance_types = BTreeSet::from_iter(types);
+    let (outfit_metas, suit_catalogs): (
+        Vec<Option<sims_sim::PersonOutfitMeta>>,
+        Option<BTreeMap<String, String>>,
+    ) = take(&mut rest)?;
+    if outfit_metas.len() != record.departure_snapshots.len() {
+        return Err(corrupt("outfit metadata count mismatch"));
     }
-    if version >= ARRIVAL_INPUTS_ENVELOPE_VERSION {
-        let (inputs, after) = postcard::take_from_bytes::<Option<ArrivalInputs>>(rest)
-            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        record.departure_inputs = inputs;
-        rest = after;
-    }
-    if version >= AVATAR_CACHES_ENVELOPE_VERSION {
-        let (avatar, after) = postcard::take_from_bytes::<Option<(AvatarCaches, Option<i32>)>>(
-            rest,
-        )
-        .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        match (&mut record.departure_inputs, avatar) {
-            (Some(inputs), avatar) => {
-                (inputs.avatar, inputs.action_serial) =
-                    avatar.map_or((None, None), |(a, s)| (Some(a), s));
-            }
+    for (snap, meta) in record.departure_snapshots.iter_mut().zip(outfit_metas) {
+        match (&mut snap.outfit, meta) {
+            (Some(outfit), Some(meta)) => outfit.apply_meta(&meta),
             (None, None) => {}
-            (None, Some(_)) => {
-                return Err(TravelError::SessionMismatch(
-                    "corrupt travel envelope: avatar state without arrival inputs".into(),
-                ));
-            }
-        }
-        rest = after;
-    }
-    if version >= INSTANCE_LISTS_ENVELOPE_VERSION {
-        let (types, after) = postcard::take_from_bytes::<Option<Vec<u32>>>(rest)
-            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        // Written in key order, each type once: anything else was not
-        // written by this build, and is refused rather than read as a set.
-        if let Some(types) = &types
-            && !types.windows(2).all(|pair| pair[0] < pair[1])
-        {
-            return Err(TravelError::SessionMismatch(
-                "corrupt travel envelope: instance list types out of order".into(),
-            ));
-        }
-        record.instance_types = types.map(BTreeSet::from_iter);
-        rest = after;
-    }
-    if version >= OUTFIT_META_ENVELOPE_VERSION {
-        let ((outfit_metas, suit_catalogs), after) = postcard::take_from_bytes::<(
-            Vec<Option<sims_sim::PersonOutfitMeta>>,
-            Option<BTreeMap<String, String>>,
-        )>(rest)
-        .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        if outfit_metas.len() != record.departure_snapshots.len() {
-            return Err(TravelError::SessionMismatch(
-                "corrupt travel envelope: outfit metadata count mismatch".into(),
-            ));
-        }
-        for (snap, meta) in record.departure_snapshots.iter_mut().zip(outfit_metas) {
-            match (&mut snap.outfit, meta) {
-                (Some(outfit), Some(meta)) => outfit.apply_meta(&meta),
-                (None, None) => {}
-                _ => {
-                    return Err(TravelError::SessionMismatch(
-                        "corrupt travel envelope: outfit metadata presence mismatch".into(),
-                    ));
-                }
-            }
-        }
-        match (
-            record
-                .departure_inputs
-                .as_mut()
-                .and_then(|inputs| inputs.avatar.as_mut()),
-            suit_catalogs,
-        ) {
-            (Some(avatar), Some(catalogs)) => avatar.suit_catalogs = catalogs.into(),
-            (None, None) => {}
-            _ => {
-                return Err(TravelError::SessionMismatch(
-                    "corrupt travel envelope: avatar suit catalog metadata mismatch".into(),
-                ));
-            }
-        }
-        rest = after;
-    } else {
-        for snap in &mut record.departure_snapshots {
-            if let Some(outfit) = &mut snap.outfit {
-                outfit.next_attachment_order = outfit.next_attachment_order.max(1);
-            }
+            _ => return Err(corrupt("outfit metadata presence mismatch")),
         }
     }
-    if version >= FAMILY_FLAGS_ENVELOPE_VERSION {
-        let (flags, after) = postcard::take_from_bytes::<Option<Vec<(i32, u32)>>>(rest)
-            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        if let Some(flags) = &flags
-            && !flags.windows(2).all(|pair| pair[0].0 < pair[1].0)
-        {
-            return Err(TravelError::SessionMismatch(
-                "corrupt travel envelope: family flags out of order".into(),
-            ));
-        }
-        record.baseline_family_flags = flags.map(BTreeMap::from_iter);
-        rest = after;
+    match (record.departure_inputs.as_mut(), suit_catalogs) {
+        (Some(inputs), Some(catalogs)) => inputs.avatar.suit_catalogs = catalogs.into(),
+        (None, None) => {}
+        _ => return Err(corrupt("avatar suit catalog metadata mismatch")),
     }
-    if version >= ORIGIN_ENVELOPE_VERSION {
-        let (origin_is_residential, after) = postcard::take_from_bytes::<bool>(rest)
-            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
-        record.origin_is_residential = origin_is_residential;
-        rest = after;
-    } else {
-        record.origin_is_residential = true;
+    let flags: Option<Vec<(i32, u32)>> = take(&mut rest)?;
+    let flags = flags.ok_or_else(|| corrupt("missing baseline family flags"))?;
+    if !flags.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return Err(corrupt("family flags out of order"));
     }
+    record.baseline_family_flags = BTreeMap::from_iter(flags);
+    record.origin_is_residential = take(&mut rest)?;
     if !rest.is_empty() {
-        return Err(TravelError::SessionMismatch(format!(
-            "corrupt travel envelope: {} trailing byte(s)",
-            rest.len()
-        )));
+        return Err(corrupt(format_args!("{} trailing byte(s)", rest.len())));
     }
     if record.trip_id == 0 || record.trip_id != record.session.trip_id {
-        return Err(TravelError::SessionMismatch(
-            "corrupt travel envelope: inconsistent trip_id".into(),
-        ));
+        return Err(corrupt("inconsistent trip_id"));
     }
-    if version < MADE_ORDER_ENVELOPE_VERSION {
-        record.baseline.made_characters.made.sort_by_guid();
-    }
-    record.version = version;
     Ok(record)
 }

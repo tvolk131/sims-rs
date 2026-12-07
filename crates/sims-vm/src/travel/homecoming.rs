@@ -305,17 +305,10 @@ pub(super) fn return_home(
             session.trip_id, persisted.trip_id
         )));
     }
-    let household = home_snapshot
-        .neighborhood
-        .families
-        .get(&session.home_family)
-        .map(|f| f.members.clone())
-        .unwrap_or_default();
-    let expected_family =
-        match persisted.arrival_family(&household, &home_snapshot.neighborhood.zoning) {
-            ArrivalFamily::Solo => 0,
-            ArrivalFamily::Family | ArrivalFamily::Group => session.home_family,
-        };
+    let expected_family = match persisted.arrival_family(&home_snapshot.neighborhood.zoning) {
+        ArrivalFamily::Solo => 0,
+        ArrivalFamily::Family | ArrivalFamily::Group => session.home_family,
+    };
     if destination_lot.load.family != expected_family {
         return Err(TravelError::SessionMismatch(format!(
             "destination lot active family is {}, the trip's arrival holds family {}",
@@ -610,7 +603,6 @@ pub(super) fn return_home(
     // arrived: its token goes back with the trip, as an abort's does, so
     // the leader's next trip does not bring it along.
     if persisted.is_date
-        && persisted.version >= COMPANION_TOKEN_ENVELOPE_VERSION
         && let [leader, companion] = auth_session.travelers.as_slice()
         && companion.destination_object_id == 0
         && !resolved_by_index.contains_key(&1)
@@ -709,7 +701,7 @@ pub(super) fn return_home(
 
     let mut updated_stored = merge_destination_into_latest_neighborhood(
         &persisted.baseline,
-        persisted.baseline_family_flags.as_ref(),
+        &persisted.baseline_family_flags,
         &home_snapshot.neighborhood,
         &dest_saved.world,
         auth_session,

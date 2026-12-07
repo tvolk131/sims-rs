@@ -169,13 +169,7 @@ fn resume_active_trip_in(
         persisted.session.home_family,
     );
 
-    let household = home_snapshot
-        .neighborhood
-        .families
-        .get(&persisted.session.home_family)
-        .map(|f| f.members.clone())
-        .unwrap_or_default();
-    let arrival = persisted.arrival_family(&household, &home_snapshot.neighborhood.zoning);
+    let arrival = persisted.arrival_family(&home_snapshot.neighborhood.zoning);
 
     let runtime = StoreRuntime::load(
         base,
@@ -200,18 +194,17 @@ fn resume_active_trip_in(
         persisted.session.funds_at_arrival,
         &persisted.departure_snapshots,
         &persisted.departure_tokens,
-        persisted.version >= COMPANION_TOKEN_ENVELOPE_VERSION,
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
-        // The leg's own inputs, from version 7 on and while nothing was
-        // committed since; otherwise the game thread starts afresh.
+        // The leg's own inputs, while nothing was committed since;
+        // otherwise the game thread starts afresh.
         persisted
             .departure_inputs
             .as_ref()
             .and_then(|inputs| inputs.host_clock),
         persisted.departure_inputs.as_ref().map(ArrivalInputs::game),
-        // The game's instance lists, from version 9 on, even then.
-        persisted.instance_types.as_ref(),
+        // The game's instance lists, even then.
+        &persisted.instance_types,
     )?;
 
     persisted.trip_id = new_trip_id;
@@ -223,13 +216,7 @@ fn resume_active_trip_in(
         home_snapshot.neighborhood.revision + 1,
         persisted.session.home_family,
     );
-    persisted.baseline_family_flags = Some(stored_family_flags(&home_snapshot.neighborhood));
-    if persisted.version >= COMPANION_TOKEN_ENVELOPE_VERSION
-        && persisted.version < TRAVEL_ENVELOPE_VERSION
-    {
-        persisted.arrival.get_or_insert(arrival);
-        persisted.version = TRAVEL_ENVELOPE_VERSION;
-    }
+    persisted.baseline_family_flags = stored_family_flags(&home_snapshot.neighborhood);
     let envelope_bytes = encode_travel_envelope(&persisted)?;
 
     let (committed_instance, committed_revision) = match store.save_lot_and_neighborhood_checked(
@@ -425,12 +412,11 @@ fn abort_active_trip_in(
         }
     }
     // A date's departure left the companion's token in the leader's
-    // inventory ([`write_companion_token`], envelopes from version 2). An
+    // inventory ([`write_companion_token`]). An
     // aborted trip never reaches the arrival marker that takes it, so it
     // goes back with the trip, as a hotel key the trip granted does;
     // otherwise the leader's next trip would bring the companion along.
     if persisted.is_date
-        && persisted.version >= COMPANION_TOKEN_ENVELOPE_VERSION
         && let [leader, companion] = auth_session.travelers.as_slice()
     {
         clear_stored_inventory_token(

@@ -509,11 +509,11 @@ fn post_purge_tail_invalidation_persists_joiner_token_cleanup_across_reload() {
 }
 
 #[test]
-fn resuming_v10_trip_upgrades_envelope_and_persists_family_flags_baseline() {
+fn resuming_a_trip_persists_the_family_flags_baseline_for_the_return_merge() {
     let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
         return;
     };
-    let (store, _guard) = live_store(&root, "travel-v10-resume-flag-merge");
+    let (store, _guard) = live_store(&root, "travel-resume-flag-merge");
     let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
     let (home_family_id, home_family_rec) = nh.family_in(5).unwrap();
     let leader_guid = home_family_rec.members[0];
@@ -541,32 +541,26 @@ fn resuming_v10_trip_upgrades_envelope_and_persists_family_flags_baseline() {
     )
     .unwrap();
 
-    // Downgrade the persisted envelope to v10 (which keeps outfit metadata
-    // but omits `baseline_family_flags`).
     let snap = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
-    let v10_bytes = as_version(snap.saved_lot.as_deref().unwrap(), 10);
-    let v10_record = decode_travel_envelope(&v10_bytes).unwrap();
-    assert!(v10_record.baseline_family_flags.is_none());
-    let v10_outfit = v10_record.departure_snapshots[0].outfit.clone();
-    store
-        .save_lot_and_neighborhood_checked("UserData", 5, None, &v10_bytes, &snap.neighborhood, &[])
-        .unwrap()
-        .unwrap();
+    let departed = decode_travel_envelope(snap.saved_lot.as_deref().unwrap()).unwrap();
+    let departed_outfit = departed.departure_snapshots[0].outfit.clone();
 
-    // Resuming the v10 trip must upgrade the stored envelope to v11 with
-    // the current per-leg `baseline_family_flags` while preserving v10
-    // outfit metadata.
+    // Resuming the trip writes the resumed leg's `baseline_family_flags`
+    // (the neighborhood's at the resume) and keeps the outfit metadata.
     let mut resumed =
         resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
     let after_resume_snap = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
-    let upgraded = decode_travel_envelope(after_resume_snap.saved_lot.as_deref().unwrap()).unwrap();
-    assert_eq!(upgraded.version, TRAVEL_ENVELOPE_VERSION);
-    assert!(upgraded.baseline_family_flags.is_some());
-    assert_eq!(upgraded.departure_snapshots[0].outfit, v10_outfit);
+    let rewritten =
+        decode_travel_envelope(after_resume_snap.saved_lot.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        rewritten.baseline_family_flags,
+        stored_family_flags(&after_resume_snap.neighborhood)
+    );
+    assert_eq!(rewritten.departure_snapshots[0].outfit, departed_outfit);
 
     // On the destination lot:
     // - Explicitly clear family 0's bit 3 (1 -> 0) so the concurrent merge
-    //   must propagate that clear using the upgraded v11 baseline.
+    //   must propagate that clear using the resumed leg's baseline.
     // - Remove `other_family_id` from `dest_world.family_flags` to verify a
     //   missing destination row is never treated as an explicit clear.
     *resumed
@@ -602,7 +596,7 @@ fn resuming_v10_trip_upgrades_envelope_and_persists_family_flags_baseline() {
     assert_eq!(
         committed.families[&0].flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
         0,
-        "v10 resume upgraded to v11 must propagate explicit family 0 bit-3 clear on concurrent merge"
+        "a resumed trip must propagate an explicit family 0 bit-3 clear on concurrent merge"
     );
     assert_ne!(
         committed.families[&other_family_id].flags

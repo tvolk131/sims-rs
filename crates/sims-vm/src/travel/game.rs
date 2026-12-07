@@ -6,21 +6,17 @@ use super::*;
 /// the game thread's state, not the lot's. The C runtime's random stream
 /// goes on, the skeleton and appearance files read stay read
 /// (`World::skeleton_files`), and so do the avatar registry's lazy
-/// catalog state ([`AvatarCaches`]) and the action serial (0x6e4904),
-/// when known.
+/// catalog state ([`AvatarCaches`]) and the action serial (0x6e4904).
 #[derive(Clone)]
 pub(crate) struct GameThread<'a> {
     pub(crate) crt: CrtRng,
     pub(crate) skeleton_files: &'a BTreeSet<String>,
-    /// `None` for a trip resumed from an envelope older than version 8,
-    /// whose arrival kept the lot's own registry state.
-    pub(crate) avatar: Option<Cow<'a, AvatarCaches>>,
-    /// The game's action serial; `None` (an envelope older than version
-    /// 8) keeps the one the lot's own read raised. The numbers a lot
+    pub(crate) avatar: Cow<'a, AvatarCaches>,
+    /// The game's action serial. The numbers a lot
     /// gives its actions go on from the lot before's: the Downtown leg
     /// numbers the date's kiss 134, not 12 (`goth-downtown-date-outfit-
     /// 20261127`, seg2t).
-    pub(crate) action_serial: Option<i32>,
+    pub(crate) action_serial: i32,
 }
 
 /// The types whose instance lists `world`'s game has made (Set To Next
@@ -53,8 +49,8 @@ impl<'a> GameThread<'a> {
         Self {
             crt: world.crt_rng,
             skeleton_files: &world.skeleton_files,
-            avatar: Some(Cow::Owned(AvatarCaches::of(world))),
-            action_serial: Some(world.action_serial),
+            avatar: Cow::Owned(AvatarCaches::of(world)),
+            action_serial: world.action_serial,
         }
     }
 
@@ -67,13 +63,9 @@ impl<'a> GameThread<'a> {
         world
             .skeleton_files
             .extend(self.skeleton_files.iter().cloned());
-        if let Some(avatar) = &self.avatar {
-            avatar.carry_into(world);
-        }
-        if let Some(serial) = self.action_serial {
-            world.action_serial = serial;
-            crate::objects::raise_action_serial(world, stripped);
-        }
+        self.avatar.carry_into(world);
+        world.action_serial = self.action_serial;
+        crate::objects::raise_action_serial(world, stripped);
     }
 }
 
@@ -128,8 +120,8 @@ impl HeldGame {
         GameThread {
             crt: world.crt_rng,
             skeleton_files: &self.skeleton_files,
-            avatar: Some(Cow::Borrowed(&self.avatar)),
-            action_serial: Some(self.action_serial),
+            avatar: Cow::Borrowed(&self.avatar),
+            action_serial: self.action_serial,
         }
         .carry_into(world, &[]);
         carry_instance_lists(world, &self.instance_types, &[]);
@@ -219,13 +211,12 @@ pub(super) struct ArrivalInputs {
     pub(super) host_clock: Option<u32>,
     pub(super) crt: CrtRng,
     pub(super) skeleton_files: BTreeSet<String>,
-    /// Written after the inputs from envelope version 8 on; `None` for an
-    /// older trip.
+    /// Written after the inputs in the envelope.
     #[serde(skip)]
-    pub(super) avatar: Option<AvatarCaches>,
-    /// Written with [`ArrivalInputs::avatar`]; `None` for an older trip.
+    pub(super) avatar: AvatarCaches,
+    /// Written with [`ArrivalInputs::avatar`].
     #[serde(skip)]
-    pub(super) action_serial: Option<i32>,
+    pub(super) action_serial: i32,
 }
 
 impl ArrivalInputs {
@@ -235,8 +226,8 @@ impl ArrivalInputs {
             host_clock: lot.host_clock,
             crt: lot.world.crt_rng,
             skeleton_files: lot.world.skeleton_files.clone(),
-            avatar: Some(AvatarCaches::of(&lot.world)),
-            action_serial: Some(lot.world.action_serial),
+            avatar: AvatarCaches::of(&lot.world),
+            action_serial: lot.world.action_serial,
         }
     }
 
@@ -244,7 +235,7 @@ impl ArrivalInputs {
         GameThread {
             crt: self.crt,
             skeleton_files: &self.skeleton_files,
-            avatar: self.avatar.as_ref().map(Cow::Borrowed),
+            avatar: Cow::Borrowed(&self.avatar),
             action_serial: self.action_serial,
         }
     }

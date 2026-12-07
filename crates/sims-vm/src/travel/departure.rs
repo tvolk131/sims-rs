@@ -764,12 +764,11 @@ fn depart(
         funds_at_arrival,
         &snapshots,
         &departure_tokens,
-        true,
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
         departure_inputs.host_clock,
         Some(departure_inputs.game()),
-        Some(&departure_types),
+        &departure_types,
     )?;
 
     let mut session = TravelSession {
@@ -802,7 +801,7 @@ fn depart(
     // frozen home lot while the household is away.
     let frozen_home_bytes = frozen_home.encode();
     let baseline = DepartureBaseline::from_stored(&staged_stored, origin.revision + 1, home_family);
-    let baseline_family_flags = Some(stored_family_flags(&staged_stored));
+    let baseline_family_flags = stored_family_flags(&staged_stored);
     let envelope_bytes = encode_travel_envelope(&PersistedTravelRecord {
         trip_id,
         is_date,
@@ -811,12 +810,11 @@ fn depart(
         baseline,
         departure_snapshots: snapshots,
         frozen_home_bytes,
-        version: TRAVEL_ENVELOPE_VERSION,
-        arrival: Some(arrival),
+        arrival,
         departure_tokens,
         departure_tail,
         departure_inputs: Some(departure_inputs),
-        instance_types: Some(departure_types),
+        instance_types: departure_types,
         baseline_family_flags,
         origin_is_residential: true,
     })?;

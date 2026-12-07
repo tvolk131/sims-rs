@@ -77,9 +77,9 @@ pub(super) fn load_destination_world(
         // a lot never edited: the C runtime's stream goes on from the lot
         // left behind, and a lot that is not residential takes its streams
         // from the host clock when a reading is given. A resume gives the
-        // leg's recorded inputs (envelope version 7) or, for an older trip,
-        // none; opened for an edit or such a resume, the snapshot keeps its
-        // own.
+        // leg's recorded inputs or, when something was committed since the
+        // leg, none; opened for an edit or such a resume, the snapshot keeps
+        // its own.
         // The saved people the load strips: deleted, or without a
         // neighborhood record. A load strips them before it reads, so
         // their actions raise nothing and they draw nothing; the strip
@@ -218,8 +218,8 @@ pub(super) fn load_destination_world(
     let mut world = World::empty();
     // The C runtime's generator is the game thread's, not the lot's: the
     // load goes on from where the lot left behind left it. Without one
-    // (an edit, or a trip resumed from before envelope version 7), the
-    // port starts it afresh.
+    // (an edit, or a trip resumed after a commit dropped the leg's
+    // inputs), the port starts it afresh.
     world.crt_rng = game.as_ref().map_or(CrtRng::from_state(1), |game| game.crt);
     let mut load = LoadReport::default();
 
@@ -514,12 +514,11 @@ pub(super) fn boot_destination_lot(
     arrival_funds: i32,
     snapshots: &[LiveTravelerSnapshot],
     departure_tokens: &[i16],
-    companion_from_token: bool,
     saved_lot: Option<&[u8]>,
     base_house: Option<Vec<u8>>,
     host_clock: Option<u32>,
     game: Option<GameThread<'_>>,
-    instance_types: Option<&BTreeSet<u32>>,
+    instance_types: &BTreeSet<u32>,
 ) -> Result<(Lot, Vec<TravelerRecord>), TravelError> {
     let StoreRuntime {
         install,
@@ -583,7 +582,7 @@ pub(super) fn boot_destination_lot(
         base_house,
         host_clock,
         game,
-        instance_types,
+        Some(instance_types),
     )?;
     if arrival_clears_lot(dest_house, &stored.zoning) {
         let interpreter = Interpreter {
@@ -763,13 +762,9 @@ pub(super) fn boot_destination_lot(
             // A date's companion is not made here when the leader holds its
             // kind-1 token: the middle ped marker's Generic Sims Call 19
             // makes it from that token (EP3 PedMarkers tree 0x100e, node 11),
-            // and the trip home finds it by its GUID. A version 1 trip's
-            // departure wrote no token (any the leader holds was its own),
-            // so its companion is made here, with the date links, as that
-            // build did.
+            // and the trip home finds it by its GUID.
             if let Some(snap) = snap
                 && is_date
-                && companion_from_token
                 && snap.guid != leader_guid
                 && leader_neighbor.is_some_and(|nid| {
                     neighbor_token_count(&world, nid, COMPANION_TOKEN_KIND, snap.guid) > 0
@@ -960,8 +955,8 @@ pub(super) fn boot_destination_lot(
 
         // A date's links (person word 77) are the middle ped marker's: the
         // companion's names the leader, the leader's the companion, negated
-        // (EP3 PedMarkers tree 0x100e). A companion made here (a version 1
-        // trip, above) gets the mutual links that build wrote.
+        // (EP3 PedMarkers tree 0x100e). A companion made here (the leader
+        // held no companion token, above) gets the same mutual links.
         if is_date
             && let [a, b] = records.as_slice()
             && a.destination_object_id != 0
