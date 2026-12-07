@@ -531,12 +531,12 @@ fn open_pack_two_packs_isolate_save_slots_and_custom_archive_names_boot() {
     )
     .unwrap();
 
-    // The key is versioned: v3 since the pack's Sims walk to what they use, so a
-    // lot saved from an earlier pack (other trees and frames) is never restored
-    // into this one.
+    // The key is versioned: v4 since the pack's objects set their Buy Mode
+    // words, so a lot saved from an earlier pack (another loaded world) is
+    // never restored into this one, nor overwritten by it.
     let slot = open_pack_save_slot(Path::new("/tmp/a"), "b", 1);
-    assert!(slot.starts_with("open-pack:v3:"), "{slot}");
-    assert_eq!(slot.len(), "open-pack:v3:".len() + 64, "{slot}");
+    assert!(slot.starts_with("open-pack:v4:"), "{slot}");
+    assert_eq!(slot.len(), "open-pack:v4:".len() + 64, "{slot}");
 
     // Unambiguous length-prefixed encoding prevents delimiter collisions like
     // (`/tmp/a`, `b:c`) vs (`/tmp/a:b`, `c`) and preserves raw non-UTF-8 path bytes.

@@ -298,3 +298,46 @@ fn every_starter_object_goes_back_where_it_stood() {
     }
     assert!(game.errors().is_empty(), "{:?}", game.errors());
 }
+
+/// Every starter object sells back with the cheat off for its full catalog
+/// price, as the same object bought from the catalog does the same day: its
+/// Init writes the price (data word 41) that only a purchase would.
+#[test]
+fn every_starter_object_sells_back_for_its_catalog_price() {
+    let mut game = open_pack_game();
+    let price_of = |guid: u32| match guid {
+        WALL_PHONE => Some(WALL_PHONE_PRICE),
+        g if g == DOUBLE_BED_TILES[0] => Some(680),
+        g => BUYABLE.iter().find(|&&(b, _)| b == g).map(|&(_, p)| p),
+    };
+    let starter: Vec<(u16, u32, i32)> = game
+        .lot()
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.person.is_none())
+        .filter_map(|(&id, o)| price_of(o.guid).map(|price| (id, o.guid, price)))
+        .collect();
+    assert_eq!(starter.len(), 19, "{starter:?}");
+    for (id, guid, price) in starter {
+        let before = funds(&game);
+        let held = game
+            .lot_mut()
+            .buy_pick_up(id)
+            .expect("buy_pick_up")
+            .unwrap_or_else(|| panic!("{guid:#x} is free to pick up"));
+        assert!(
+            game.lot_mut().buy_sell(&held).expect("buy_sell"),
+            "{guid:#x} sells"
+        );
+        assert_eq!(funds(&game) - before, price, "{guid:#x}'s refund");
+    }
+    // The same as a sofa bought and sold back the same day.
+    let before = funds(&game);
+    let sofa = buy_at(&mut game, 0x7F00_0051, 420, [10, 44]);
+    let held = game.lot_mut().buy_pick_up(sofa).expect("buy_pick_up");
+    let held = held.expect("the bought sofa is free to pick up");
+    assert!(game.lot_mut().buy_sell(&held).expect("buy_sell"));
+    assert_eq!(funds(&game), before);
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}

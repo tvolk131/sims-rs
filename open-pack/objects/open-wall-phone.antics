@@ -61,6 +61,9 @@ impl Object for OpenWallPhone {
         self.wall_placement = WallPlacement::NeedsWallBehind;
         self.rotation_step = 2;
         self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 95;
     }
 }
 

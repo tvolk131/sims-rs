@@ -40,6 +40,9 @@ impl Object for OpenFloorLamp {
         self.placement = Placement::Floor | Placement::Terrain;
         self.rotation_step = 2;
         self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 110;
         // A light source: the room count adds its light to the room's lamp light, and with
         // light mode 1 it casts a local light (floor pools, light on Sims) while its light is
         // not 0. Light sources set the mode once and never change it: switching off sets

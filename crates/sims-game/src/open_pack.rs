@@ -86,25 +86,27 @@ pub(crate) struct StagedOpenPack {
 /// staging directory) so multiple standalone packs sharing one `--saves` file
 /// can never collide or overwrite one another.
 ///
-/// The key's version is v3 since the pack's Sims walk to what they use: a lot
-/// saved from an earlier pack has other trees and frames, so it is not carried
-/// over (it keeps its own slot, which the upgraded pack never reads).
+/// The key's version is v4 since the pack's objects set their Buy Mode words
+/// (placement, rotation, buy flags; the starter phone hangs facing west): a
+/// lot saved from an earlier pack loads a different world, so it is not
+/// carried over (it keeps its own slot, which the upgraded pack never reads
+/// or overwrites). v3 began when the pack's Sims walked to what they use.
 pub fn open_pack_save_slot(pack_dir: &Path, pack_name: &str, lot_number: i32) -> String {
     let canonical = std::fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
     let path_bytes = canonical.as_os_str().as_encoded_bytes();
     let name_bytes = pack_name.trim().as_bytes();
     let mut payload = Vec::with_capacity(
-        b"sims-rs:open-pack-slot:v3\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
+        b"sims-rs:open-pack-slot:v4\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
     );
-    payload.extend_from_slice(b"sims-rs:open-pack-slot:v3\0");
+    payload.extend_from_slice(b"sims-rs:open-pack-slot:v4\0");
     payload.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(path_bytes);
     payload.extend_from_slice(&(name_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(&lot_number.to_le_bytes());
     let digest = sha256_bytes(&payload);
-    let mut hex = String::with_capacity("open-pack:v3:".len() + 64);
-    hex.push_str("open-pack:v3:");
+    let mut hex = String::with_capacity("open-pack:v4:".len() + 64);
+    hex.push_str("open-pack:v4:");
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{byte:02x}");

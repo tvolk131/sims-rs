@@ -45,6 +45,9 @@ impl Object for OpenStreetMailbox {
         self.placement = Placement::Floor | Placement::Terrain;
         self.rotation_step = 2;
         self.buy_flags = BuyFlags::CanPickUp | BuyFlags::CanSell;
+        // What it sells back for: its catalog price (`PRICE`), which a purchase writes after Init
+        // and the starter house's objects would otherwise lack.
+        self.value = 50;
         if self.unpaid_bills > 0 {
             self.room_impact = UNPAID_ROOM_IMPACT;
         }

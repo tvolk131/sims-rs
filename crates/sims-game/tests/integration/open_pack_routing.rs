@@ -538,6 +538,62 @@ fn a_second_meal_is_served_beside_the_cook_when_the_counter_top_is_taken() {
     assert_eq!(game.lot().world().budget.funds, funds - 2 * MEAL_COST);
 }
 
+/// A plate left on the counter top does not pin the counter down: with the
+/// cheat off, the counter is picked up with the plate on it, and both go
+/// back down together (a plate may be picked up, though never sold).
+#[test]
+fn a_counter_with_a_plate_on_it_is_picked_up_with_the_plate() {
+    let mut game = open_pack_game();
+    let fridge = object_id(&game, FRIDGE);
+    let counter = object_id(&game, COUNTER);
+    assert!(order(&mut game, fridge, "Cook Meal"));
+    run_until(&mut game, 2_000, |g| {
+        attr(g, fridge, FRIDGE_MEALS_COOKED) == 1
+    });
+    let plate = attr(&game, fridge, FRIDGE_LAST_PLATE) as u16;
+    // Nobody eats it: the plate is left dirty on the counter top.
+    patch_world(&mut game, |world| {
+        world.objects.get_mut(&plate).unwrap().attributes[PLATE_FULL] = 0;
+    });
+    let on_counter = |g: &Game| {
+        g.lot().world().objects[&counter]
+            .slots
+            .iter()
+            .any(|s| s.object as u16 == plate)
+    };
+    assert!(on_counter(&game), "the plate is on the counter top");
+    let home = game.lot().world().objects[&counter].position;
+    assert!(!game.lot().move_objects(), "the cheat is off");
+    let mut cursor = game
+        .lot_mut()
+        .buy_pick_up(counter)
+        .expect("buy_pick_up")
+        .expect("the counter is free to pick up");
+    let at = [
+        home[0].div_euclid(16) * 16 + 8,
+        home[1].div_euclid(16) * 16 + 8,
+    ];
+    assert!(
+        game.lot_mut()
+            .buy_move(&mut cursor, at, home[2])
+            .expect("buy_move"),
+        "the counter goes back onto its tile"
+    );
+    let placed = game.lot_mut().buy_commit(&cursor).expect("commit");
+    assert_eq!(placed, counter);
+    assert!(on_counter(&game), "the plate came along");
+    let held = game
+        .lot_mut()
+        .buy_pick_up(counter)
+        .expect("buy_pick_up")
+        .expect("picked up again");
+    assert!(
+        !game.lot_mut().buy_sell(&held).expect("buy_sell"),
+        "a counter with a plate on it is not sold"
+    );
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
 /// A Go Here the Sim's full queue refuses leaves nothing to own its marker,
 /// so the marker is taken away at once; the markers of the Go Heres it took
 /// stay for their actions.

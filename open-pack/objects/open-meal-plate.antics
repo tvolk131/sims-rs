@@ -37,6 +37,9 @@ impl Object for OpenMealPlate {
         // The floor, or a counter top the counter plates it on.
         self.allowed_heights = Height::Floor | Height::Counter | Height::NonStandard;
         self.placement = Placement::Floor | Placement::Terrain;
+        // Buy Mode may pick it up (so a counter with a plate on it moves, the plate along), but
+        // never sells it: a meal is not in the catalog.
+        self.buy_flags = BuyFlags::CanPickUp;
     }
 }
 
