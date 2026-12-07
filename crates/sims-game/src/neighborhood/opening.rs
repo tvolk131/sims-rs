@@ -24,7 +24,12 @@ impl NeighborhoodShell {
         let slot = slot.clamp(MIN_NEIGHBORHOOD, MAX_NEIGHBORHOOD);
         let kind = default_map_kind(&install, slot);
         let neighborhood_id = neighborhood_id_for_slot(slot);
-        let stored = ensure_imported(&install, &store, &neighborhood_id).map_err(hinted)?;
+        // Only the store's own record takes the hint: an import that fails
+        // on the install's files would fail the same way with a fresh file.
+        store
+            .load_neighborhood(&neighborhood_id)
+            .map_err(|e| hinted(e.to_string()))?;
+        let stored = ensure_imported(&install, &store, &neighborhood_id)?;
         let _ = store.set_active_neighborhood(&neighborhood_id);
         let user_dir = resolve_user_dir(&install, slot)?;
         let pool = Arc::new(ArchivePool::new());

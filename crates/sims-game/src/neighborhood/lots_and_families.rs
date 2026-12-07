@@ -279,15 +279,30 @@ impl NeighborhoodShell {
             .map_err(|err| save_file_hint::with_save_file_hint(err, &self.saves_path))
     }
 
+    /// Whether lot `house`'s saved record starts with the travel envelope's
+    /// magic (`TRVL`).
+    fn holds_travel_envelope(&self, house: u32) -> bool {
+        self.store
+            .load_saved_lot(&self.neighborhood_id, house)
+            .ok()
+            .flatten()
+            .is_some_and(|bytes| bytes.starts_with(b"TRVL"))
+    }
+
     fn enter_lot_unhinted(&mut self, house: u32) -> Result<(), String> {
         // Crash recovery: if `house` has an active persisted travel trip,
         // resume it into the destination lot instead of treating the `TRVL`
         // envelope as a raw `Saved` lot.
-        if let Ok(Some(_)) =
-            vm_travel::inspect_active_trip(&self.store, &self.neighborhood_id, house)
-        {
-            self.resume_active_trip(house)?;
-            return Ok(());
+        match vm_travel::inspect_active_trip(&self.store, &self.neighborhood_id, house) {
+            Ok(Some(_)) => {
+                self.resume_active_trip(house)?;
+                return Ok(());
+            }
+            // A travel envelope that does not decode (another version, or
+            // corrupt) says so itself: read as a `Saved` lot, its magic
+            // would only be reported as a lot format mismatch.
+            Err(err) if self.holds_travel_envelope(house) => return Err(err.to_string()),
+            Ok(None) | Err(_) => {}
         }
         self.start_load_audio();
         self.present_loading_step(LoadingKind::Lot, Some(format!("Lot {house}")), 0.2);

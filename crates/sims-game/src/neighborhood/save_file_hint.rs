@@ -20,7 +20,9 @@ const HINT_START: &str = " (save file: ";
 /// - `"unsupported save format {found} in {slot} ... (expected ...)"`
 ///   (autosaves), `"unsupported travel envelope version {found}
 ///   (expected ...)"`, `"... unsupported version {found}"`, and the other
-///   `unsupported ... format` refusals.
+///   `unsupported ... format` refusals;
+/// - `"Manual upgrade required. Expected file format version ..."` (the
+///   database file itself, from an older build).
 ///
 /// A corrupt payload, a stale neighborhood instance and a missing record do
 /// not match: they are not about the format version.
@@ -29,6 +31,7 @@ fn is_incompatible_format(err: &str) -> bool {
     let names_format = err.contains("format") || err.contains("version");
     names_format
         && (err.contains("unsupported")
+            || err.contains("upgrade required")
             || (err.contains(", expected ") && !err.contains("corrupt")))
 }
 
@@ -79,6 +82,7 @@ mod tests {
             "unsupported travel envelope version 3 (expected 4)",
             "save inputs: unsupported version 2",
             "lot/12: unsupported lot thumbnail format 1 (expected 2)",
+            "snapshot store: Manual upgrade required. Expected file format version 3, but file is version 2",
         ] {
             let out = hinted(err);
             assert!(out.starts_with(err), "{err}: the words stay: {out}");
@@ -95,6 +99,7 @@ mod tests {
             "stale neighborhood instance for \"1\": expected 0x1, current 0x2",
             "neighborhood \"1\" changed while opening lot 12; please try again",
             "snapshot store: Database already open",
+            "corrupt travel envelope: Hit the end of buffer, expected more data",
         ] {
             assert_eq!(hinted(err), err);
         }

@@ -77,11 +77,20 @@ appends `(save file: <path>; ... start fresh with --saves <new file>.)`
 when the text reads as a refused format or version. The store's own
 words stay first and unchanged. It wraps:
 
-- `NeighborhoodShell::open`: the store's open and the neighborhood import.
-  The launcher prints the error on stderr.
+- `NeighborhoodShell::open`: the store's open and its read of the stored
+  neighborhood record. The launcher prints the error on stderr. A failed
+  import from the install's files gets no hint, because a fresh file would
+  fail the same way.
 - `enter_lot`. The click handler's note and the Save Manager banner show
   the error.
 - `resume_active_trip`.
+
+`enter_lot` used to drop the travel inspection's error and decode the lot
+as a `Saved` lot. A travel envelope that does not decode then showed up
+only as a lot format mismatch on its `TRVL` magic. Now, when the lot's
+record starts with `TRVL`, `enter_lot` returns the envelope's own error.
+For another envelope version, that error takes the hint. For a corrupt
+envelope of the current version, it does not.
 
 The hint is added once, so `enter_lot` resuming a trip does not repeat
 it.
@@ -91,7 +100,9 @@ the shell sees it. Every wording the stores use today matches:
 
 - `"{record}: format N, expected M"`;
 - `"save format N with world format W, expected ..."`;
-- `"unsupported ... format|version ..."`.
+- `"unsupported ... format|version ..."`;
+- the database's own `"Manual upgrade required. Expected file format
+  version ..."`.
 
 A corrupt payload, a stale instance and a missing record do not match.
 
@@ -120,6 +131,10 @@ A corrupt payload, a stale instance and a missing record do not match.
 - `neighborhood_shell::saves_and_exports::a_lot_saved_in_another_format_names_the_save_file_on_entry`
   (installed). A saved lot with an older layout header refuses
   `enter_lot`, and the error names the `--saves` file.
+- `neighborhood_shell::saves_and_exports::a_travel_envelope_that_does_not_decode_refuses_entry_in_its_own_words`
+  (installed). Envelope version 0 refuses with its own words and the hint.
+  A corrupt envelope of the current version refuses as corrupt, with no
+  hint. Before the change, both read as a lot format mismatch.
 
 ## Residuals
 
