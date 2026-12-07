@@ -229,6 +229,7 @@ impl Hud {
             self.menu.is_some() && self.dialog.is_none() && self.controls.pointer != Some(point);
         let mut dragged = false;
         if let Some(channel) = self.dragging_slider
+            && !self.stale_options_press(&Command::SetVolume { channel, step: 0 })
             && let Some(rect) = hud::slider_rect(&self.items, channel)
         {
             let step = options::slider_value_at(rect, point[0]);
@@ -819,16 +820,20 @@ impl Hud {
                 return None;
             }
         }
-        if self
-            .saves_button_rect
-            .is_some_and(|r| r.contains(point[0], point[1]))
+        // The Saves and Co-op buttons sit on the expanded Options strip:
+        // laid out before `F10` or a mode change, they are gone.
+        if self.options_strip_shown()
+            && self
+                .saves_button_rect
+                .is_some_and(|r| r.contains(point[0], point[1]))
         {
             self.pressed_saves_button = true;
             return None;
         }
-        if self
-            .coop_button_rect
-            .is_some_and(|r| r.contains(point[0], point[1]))
+        if self.options_strip_shown()
+            && self
+                .coop_button_rect
+                .is_some_and(|r| r.contains(point[0], point[1]))
         {
             self.pressed_coop_button = true;
             return None;
@@ -897,7 +902,11 @@ impl Hud {
         {
             return Some(command);
         }
-        if let Some((channel, _)) = hud::slider_at(&self.items, point) {
+        // A Sound slider laid out before `F10`, a mode change or a tab
+        // change is gone: its press captures no drag ([`Hud::stale_options_press`]).
+        if let Some((channel, _)) = hud::slider_at(&self.items, point)
+            && !self.stale_options_press(&Command::SetVolume { channel, step: 0 })
+        {
             self.dragging_slider = Some(channel);
         }
         // What the button itself sounds at the press (`0x5e4478`), before
@@ -933,6 +942,12 @@ impl Hud {
                 }
             }
         };
+        // An Options control laid out before the strip collapsed (`F10`),
+        // the mode changed or another tab opened is no longer there: its
+        // press neither clicks nor acts.
+        if self.stale_options_press(&command) {
+            return None;
+        }
         self.pressed_relation_sign = None;
         let mut help_snapshot = None;
         let mut pressed_relation = None;
@@ -971,16 +986,6 @@ impl Hud {
             Command::SelectInventoryItem(_)
                 if !self.controls.takes_help_press()
                     || self.controls.panel != Some(UiPanel::Gifts) =>
-            {
-                return None;
-            }
-            // An Options help label laid out before the strip collapsed
-            // (`F10`), the mode changed or another tab opened is no longer
-            // there: its press neither clicks nor opens a balloon.
-            Command::OptionsHelp(help)
-                if self.controls.mode != Mode::Options
-                    || !self.controls.expanded
-                    || self.controls.options.tab != Some(options_help_tab(help)) =>
             {
                 return None;
             }
@@ -1194,6 +1199,28 @@ impl Hud {
         changed
     }
 
+    /// Whether `command` comes from an Options control that is no longer
+    /// laid out: the whole panel shows only expanded in Options mode, so a
+    /// press laid out before the strip collapsed (`F10`) or the mode changed
+    /// is stale, and a subpanel control is stale once another tab (or none)
+    /// is open. A stale control's press neither clicks nor acts, and a
+    /// stale slider captures no drag.
+    ///
+    /// A control captured at a press that was not stale goes stale the same
+    /// way before its release: its drag and release then act no more.
+    pub(super) fn stale_options_press(&self, command: &Command) -> bool {
+        let Some(tab) = options_control_tab(command) else {
+            return false;
+        };
+        !self.options_strip_shown() || tab.is_some_and(|tab| self.controls.options.tab != Some(tab))
+    }
+
+    /// Whether the Options panel is shown: Options mode, the strip
+    /// expanded.
+    pub(super) fn options_strip_shown(&self) -> bool {
+        self.controls.mode == Mode::Options && self.controls.expanded
+    }
+
     fn play_button_sound(&mut self, sound: Option<ButtonSound>) {
         match sound {
             Some(ButtonSound::Click) => self.play(CLICK),
@@ -1297,27 +1324,57 @@ pub(super) fn button_sound(item: &Item) -> Option<ButtonSound> {
     }
 }
 
-/// The Options tab whose subpanel lays out `help`'s label: the Graphics
-/// labels at `0x514578` and `0x514867`, the Sound rows at `0x515067`, and
-/// the Play labels and Reset Tutorial at `0x5155c3` and `0x515b88`.
-fn options_help_tab(help: sims_ui::command::OptionsHelp) -> sims_ui::command::OptionsTab {
-    use sims_ui::command::{OptionsHelp as H, OptionsTab};
-    match help {
-        H::AntiAlias
-        | H::Shadows
-        | H::Lighting
-        | H::InterfaceEffects
-        | H::TerrainDetail
-        | H::CharacterDetail => OptionsTab::Graphics,
-        H::Fx | H::Music | H::Vox => OptionsTab::Sound,
-        H::AutoCentering
-        | H::FreeWill
-        | H::EdgeScrolling
-        | H::SimInBackground
-        | H::ResetTutorial
-        | H::QuickTips
-        | H::AutoSnapshot
-        | H::LivePip
-        | H::ExportHtml => OptionsTab::Play,
-    }
+/// Where the Options panel (`cWinOptions`) lays out the control that
+/// sends `command`:
+/// - `None`: not an Options control;
+/// - `Some(None)`: on the panel whatever tab is open, as the top-row
+///   Neighborhood, Save and Quit buttons (`0x514101..0x514235`) and the
+///   three tab buttons (`0x514236..0x514374`) are;
+/// - `Some(Some(tab))`: only on `tab`'s subpanel. Graphics lays out the
+///   checkboxes, detail radios and their labels (`0x514578`, `0x514867`),
+///   Sound the volume sliders and their rows (`0x515067`), and Play its
+///   checkboxes, labels and Reset Tutorial (`0x5155c3`, `0x515939..0x515a59`,
+///   `0x515b88`).
+fn options_control_tab(command: &Command) -> Option<Option<sims_ui::command::OptionsTab>> {
+    use sims_ui::command::{OptionsAction as A, OptionsHelp as H, OptionsTab, OptionsToggle as T};
+    Some(match *command {
+        Command::OpenOptionsTab(_)
+        | Command::OptionsAction(A::Neighborhood | A::Save | A::Quit) => None,
+        Command::OptionsAction(A::TutorialReset) => Some(OptionsTab::Play),
+        Command::SetDetail { .. }
+        | Command::ToggleOption(T::AntiAlias | T::Shadows | T::Lighting | T::InterfaceEffects)
+        | Command::OptionsHelp(
+            H::AntiAlias
+            | H::Shadows
+            | H::Lighting
+            | H::InterfaceEffects
+            | H::TerrainDetail
+            | H::CharacterDetail,
+        ) => Some(OptionsTab::Graphics),
+        Command::SetVolume { .. } | Command::OptionsHelp(H::Fx | H::Music | H::Vox) => {
+            Some(OptionsTab::Sound)
+        }
+        Command::ToggleOption(
+            T::AutoCentering
+            | T::FreeWill
+            | T::EdgeScrolling
+            | T::SimInBackground
+            | T::QuickTips
+            | T::AutoSnapshot
+            | T::LivePip
+            | T::ExportHtml,
+        )
+        | Command::OptionsHelp(
+            H::AutoCentering
+            | H::FreeWill
+            | H::EdgeScrolling
+            | H::SimInBackground
+            | H::ResetTutorial
+            | H::QuickTips
+            | H::AutoSnapshot
+            | H::LivePip
+            | H::ExportHtml,
+        ) => Some(OptionsTab::Play),
+        _ => return None,
+    })
 }

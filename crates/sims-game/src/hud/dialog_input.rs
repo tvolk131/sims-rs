@@ -295,10 +295,11 @@ impl Hud {
             return (false, false);
         }
         self.pressed_saves_button = false;
-        let activated = point.is_some_and(|[x, y]| {
-            self.saves_button_rect
-                .is_some_and(|rect| rect.contains(x, y))
-        });
+        let activated = self.options_strip_shown()
+            && point.is_some_and(|[x, y]| {
+                self.saves_button_rect
+                    .is_some_and(|rect| rect.contains(x, y))
+            });
         if activated {
             self.play(CLICK);
         }
@@ -317,10 +318,11 @@ impl Hud {
             return (false, false);
         }
         self.pressed_coop_button = false;
-        let activated = point.is_some_and(|[x, y]| {
-            self.coop_button_rect
-                .is_some_and(|rect| rect.contains(x, y))
-        });
+        let activated = self.options_strip_shown()
+            && point.is_some_and(|[x, y]| {
+                self.coop_button_rect
+                    .is_some_and(|rect| rect.contains(x, y))
+            });
         if activated {
             self.play(CLICK);
         }
@@ -494,6 +496,9 @@ impl Hud {
         let Some(channel) = self.dragging_slider else {
             return false;
         };
+        if self.stale_options_press(&Command::SetVolume { channel, step: 0 }) {
+            return false;
+        }
         let Some(rect) = hud::slider_rect(&self.items, channel) else {
             return false;
         };
@@ -508,7 +513,12 @@ impl Hud {
         let Some(channel) = self.dragging_slider.take() else {
             return false;
         };
-        if let (Some([x, _]), Some(rect)) = (point, hud::slider_rect(&self.items, channel)) {
+        // A slider gone since its press (`F10`, a mode or tab change)
+        // sets nothing at the release.
+        let stale = self.stale_options_press(&Command::SetVolume { channel, step: 0 });
+        if !stale
+            && let (Some([x, _]), Some(rect)) = (point, hud::slider_rect(&self.items, channel))
+        {
             let step = options::slider_value_at(rect, x);
             self.controls.options.sound.set(channel, step);
         }
@@ -587,6 +597,11 @@ impl Hud {
         let Some(action) = self.pressed_options_action.take() else {
             return (false, None);
         };
+        // A button gone since its press (`F10`, a mode change, or another
+        // tab for Reset Tutorial) is let go without acting.
+        if self.stale_options_press(&Command::OptionsAction(action)) {
+            return (true, None);
+        }
         let Some([x, y]) = point else {
             return (true, None);
         };
