@@ -50,8 +50,8 @@ impl FableBell {
         &lifted,
         &[
             "fn ring(&self, sim: &mut Sim)",
-            "chime_4301(sim)",
-            "fn chime_4301(me: &mut Actor)",
+            "chime(sim)",
+            "fn chime(me: &mut Actor)",
             "tone(me)",
             "fn tone(me: &mut Actor)",
         ],

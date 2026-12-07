@@ -154,16 +154,21 @@ fn select_an_outsider(game: &mut Game) -> (u16, u16) {
     (outsider, resident)
 }
 
-/// Opens the pie of an object (not a person) on the drawn lot through a
-/// press and release, and returns where.
+/// The open pack's window pane, which has no interactions and so no pie.
+const OPEN_WINDOW_PANE: u32 = 0x7F00_00C1;
+
+/// Opens the pie of an object (not a person, nor a window) on the drawn lot
+/// through a press and release, and returns where.
 fn open_an_object_pie(game: &mut Game) -> [i32; 2] {
     game.render();
     let point = (40..440)
         .step_by(8)
         .flat_map(|y| (40..760).step_by(8).map(move |x| [x, y]))
         .find(|&pt| {
-            game.under(pt)
-                .is_some_and(|id| game.lot.world().objects[&id].person.is_none())
+            game.under(pt).is_some_and(|id| {
+                let object = &game.lot.world().objects[&id];
+                object.person.is_none() && object.guid != OPEN_WINDOW_PANE
+            })
         })
         .expect("an object on the open-pack lot");
     let _ = game.press(point);

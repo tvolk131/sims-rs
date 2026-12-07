@@ -568,10 +568,7 @@ fn an_open_pie_takes_tab_and_space_before_the_lot_hotkeys() {
         let point = (40..440)
             .step_by(8)
             .flat_map(|y| (40..760).step_by(8).map(move |x| [x, y]))
-            .find(|&pt| {
-                game.under(pt)
-                    .is_some_and(|id| game.lot().world().objects[&id].person.is_none())
-            })
+            .find(|&pt| game.under(pt).is_some_and(|id| has_a_pie(game, id)))
             .expect("an object on the open-pack lot");
         let _ = game.press(point);
         let _ = game.release(point);
@@ -706,10 +703,7 @@ fn n_selects_the_next_sim_and_only_a_first_key_down_does() {
         let point = (40..440)
             .step_by(8)
             .flat_map(|y| (40..760).step_by(8).map(move |x| [x, y]))
-            .find(|&pt| {
-                game.under(pt)
-                    .is_some_and(|id| game.lot().world().objects[&id].person.is_none())
-            })
+            .find(|&pt| game.under(pt).is_some_and(|id| has_a_pie(game, id)))
             .expect("an object on the open-pack lot");
         let _ = game.press(point);
         let _ = game.release(point);
@@ -748,10 +742,7 @@ fn an_open_pie_keeps_every_other_key_from_the_lot() {
         let point = (40..440)
             .step_by(8)
             .flat_map(|y| (40..760).step_by(8).map(move |x| [x, y]))
-            .find(|&pt| {
-                game.under(pt)
-                    .is_some_and(|id| game.lot().world().objects[&id].person.is_none())
-            })
+            .find(|&pt| game.under(pt).is_some_and(|id| has_a_pie(game, id)))
             .expect("an object on the open-pack lot");
         let _ = game.press(point);
         let _ = game.release(point);
@@ -957,4 +948,13 @@ fn a_held_escapes_repeats_act_only_on_an_open_pie() {
     assert!(escape_acts(false, true));
     assert!(escape_acts(true, true));
     assert!(!escape_acts(true, false));
+}
+
+/// The open pack's window pane, which has no interactions and so no pie.
+const OPEN_WINDOW_PANE: u32 = 0x7F00_00C1;
+
+/// Whether `id` is an object with a pie: not a person, nor a window.
+fn has_a_pie(game: &sims_game::Game, id: u16) -> bool {
+    let object = &game.lot().world().objects[&id];
+    object.person.is_none() && object.guid != OPEN_WINDOW_PANE
 }

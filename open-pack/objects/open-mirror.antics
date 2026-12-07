@@ -32,7 +32,7 @@ impl Object for OpenHallMirror {
     const PRICE: u16 = 180;
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room oval glass in a birch frame: rehearse a speech for Fun and Charisma, or straighten up for a quick lift in Hygiene and Comfort.";
-    const SPRITE: Sprite = Sprite::procedural("wall_phone", #C8D8E4, #EEF4F8, #8A6E4A);
+    const SPRITE: Sprite = Sprite::procedural("mirror", #C8D8E4, #EEF4F8, #8A6E4A);
 
     fn init(&mut self) {
         // Buy Mode: it hangs at the floor level, on a floor or on bare ground, with a wall (not a

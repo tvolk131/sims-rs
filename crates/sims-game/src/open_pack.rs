@@ -86,11 +86,13 @@ pub(crate) struct StagedOpenPack {
 /// staging directory) so multiple standalone packs sharing one `--saves` file
 /// can never collide or overwrite one another.
 ///
-/// The key's version is v6 since the starter house has windows on its outside
-/// walls (in a window's wall style) and a houseplant in its living room: a lot
-/// saved from an earlier pack loads a different world, so it is not carried
-/// over (it keeps its own slot, which the upgraded pack never reads or
-/// overwrites). v5 began when the starter house's doorways kept their walls
+/// The key's version is v7 since the stereo's main loop plays its music (a
+/// saved thread resumes at a node of its tree, and the stereo's `Main` tree
+/// has new nodes): a lot saved from an earlier pack would resume in different
+/// code, so it is not carried over (it keeps its own slot, which the upgraded
+/// pack never reads or overwrites). v6 began when the starter house got windows
+/// on its outside walls (in a window's wall style) and a houseplant in its
+/// living room, v5 when the starter house's doorways kept their walls
 /// and held archways (its four rooms rooms of their own, indoors, and the
 /// front door on the porch), v4 when the pack's
 /// objects set their Buy Mode words (placement, rotation, buy flags; the
@@ -101,17 +103,17 @@ pub fn open_pack_save_slot(pack_dir: &Path, pack_name: &str, lot_number: i32) ->
     let path_bytes = canonical.as_os_str().as_encoded_bytes();
     let name_bytes = pack_name.trim().as_bytes();
     let mut payload = Vec::with_capacity(
-        b"sims-rs:open-pack-slot:v6\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
+        b"sims-rs:open-pack-slot:v7\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
     );
-    payload.extend_from_slice(b"sims-rs:open-pack-slot:v6\0");
+    payload.extend_from_slice(b"sims-rs:open-pack-slot:v7\0");
     payload.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(path_bytes);
     payload.extend_from_slice(&(name_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(&lot_number.to_le_bytes());
     let digest = sha256_bytes(&payload);
-    let mut hex = String::with_capacity("open-pack:v6:".len() + 64);
-    hex.push_str("open-pack:v6:");
+    let mut hex = String::with_capacity("open-pack:v7:".len() + 64);
+    hex.push_str("open-pack:v7:");
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{byte:02x}");

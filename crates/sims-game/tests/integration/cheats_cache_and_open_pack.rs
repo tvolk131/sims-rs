@@ -531,12 +531,12 @@ fn open_pack_two_packs_isolate_save_slots_and_custom_archive_names_boot() {
     )
     .unwrap();
 
-    // The key is versioned: v5 since the starter house's doorways keep their
-    // walls and hold archways, so a lot saved from an earlier pack (another
-    // loaded world) is never restored into this one, nor overwritten by it.
+    // The key is versioned: v7 since the stereo's main loop plays its music,
+    // so a lot saved from an earlier pack (whose threads would resume in
+    // different code) is never restored into this one, nor overwritten by it.
     let slot = open_pack_save_slot(Path::new("/tmp/a"), "b", 1);
-    assert!(slot.starts_with("open-pack:v6:"), "{slot}");
-    assert_eq!(slot.len(), "open-pack:v6:".len() + 64, "{slot}");
+    assert!(slot.starts_with("open-pack:v7:"), "{slot}");
+    assert_eq!(slot.len(), "open-pack:v7:".len() + 64, "{slot}");
 
     // Unambiguous length-prefixed encoding prevents delimiter collisions like
     // (`/tmp/a`, `b:c`) vs (`/tmp/a:b`, `c`) and preserves raw non-UTF-8 path bytes.

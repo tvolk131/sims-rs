@@ -375,6 +375,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_27_objects_and_passes_safety() {
                 "open_stereo_switch",
                 "open_stereo_beat",
                 "open_stereo_finale",
+                "open_stereo_music",
             ],
         ),
         ("open-archway", 0x7F00_00B0, "Open Archway", &[3, 3, 3], &[]),
@@ -419,6 +420,94 @@ fn on_disk_open_pack_is_pure_v2_expands_all_27_objects_and_passes_safety() {
             "FWAV names mismatch for {slug}"
         );
     }
+
+    // 4b. The mirror, window and fern draw their own procedural shapes (the window's pane, the
+    //     tile on the lot, as well as its catalog master; each of the fern's three states in its
+    //     own colors), and the stereo's music is the `stereo_music` bar.
+    use sims_antics::art::FurnitureShape;
+    use sims_formats::sprite::{DrawGroup, render};
+    let manifest_of = |slug: &str| -> sims_antics::manifest::ObjectManifest {
+        let file = pack_dir.join("objects").join(format!("{slug}.antics"));
+        let resolved = sims_antics::v2::resolve_v2_file(&file, Some(&pack_dir))
+            .unwrap_or_else(|e| panic!("{slug}: {e}"));
+        let mut objects = sims_antics::v2::lower_resolved_module(&resolved)
+            .unwrap_or_else(|e| panic!("{slug}: {e}"));
+        assert_eq!(objects.len(), 1, "{slug}");
+        objects.remove(0).manifest
+    };
+    let compiled_iff = |slug: &str| {
+        Iff::parse(
+            v2_pack
+                .objects
+                .iter()
+                .find(|o| o.slug == slug)
+                .unwrap_or_else(|| panic!("{slug}"))
+                .object
+                .iff_bytes
+                .clone(),
+        )
+        .expect("parse iff")
+    };
+    // Every view of DGRP `id` in `iff`, drawn (pixels and palette colors), as RGBA.
+    let drawn = |iff: &Iff, id: u16| -> Vec<Vec<u8>> {
+        let dgrp = DrawGroup::parse(iff.data(iff.get(b"DGRP", id).expect("DGRP"))).expect("DGRP");
+        dgrp.views
+            .iter()
+            .map(|view| render(iff, view).expect("render").rgba)
+            .collect()
+    };
+    let mirror = manifest_of("open-mirror");
+    assert_eq!(mirror.sprite.shape, FurnitureShape::Mirror);
+    assert!(mirror.extra_graphics.is_empty());
+    let window = manifest_of("open-window");
+    assert_eq!(window.sprite.shape, FurnitureShape::Window);
+    assert_eq!(window.tiles.len(), 1);
+    assert_eq!(window.tiles[0].guid, 0x7F00_00C1);
+    assert_eq!(
+        window.tiles[0].shape,
+        Some(FurnitureShape::Window),
+        "the pane"
+    );
+    // The pane's graphic (DGRP 101, which its OBJD 129 names) draws what the master's does.
+    let window_iff = compiled_iff("open-window");
+    let pane_objd = sims_formats::behavior::ObjectDefinition::parse(
+        window_iff.data(window_iff.get(b"OBJD", 129).expect("the pane's OBJD")),
+    )
+    .expect("parse the pane's OBJD");
+    let pane_dgrp = window.tiles[0].dgrp_id.expect("the pane's DGRP");
+    assert_eq!(
+        pane_objd.graphic, pane_dgrp,
+        "the pane's OBJD names its DGRP"
+    );
+    assert_eq!(drawn(&window_iff, pane_dgrp), drawn(&window_iff, 100));
+    let fern = manifest_of("open-houseplant");
+    let states: Vec<_> = std::iter::once(&fern.sprite)
+        .chain(&fern.extra_graphics)
+        .collect();
+    assert_eq!(states.len(), 3, "healthy, thirsty, wilted");
+    for state in &states {
+        assert_eq!(state.shape, FurnitureShape::Houseplant);
+        assert_eq!(state.primary_rgb, states[0].primary_rgb, "one pot");
+        assert_eq!(state.trim_rgb, states[0].trim_rgb, "one rim");
+    }
+    // Each state draws apart from the others in every view, palette colors and all.
+    let fern_iff = compiled_iff("open-houseplant");
+    let fern_views: Vec<_> = (100..103).map(|id| drawn(&fern_iff, id)).collect();
+    for (i, a) in fern_views.iter().enumerate() {
+        for (j, b) in fern_views[..i].iter().enumerate() {
+            assert_eq!(a.len(), b.len());
+            for (v, (a, b)) in a.iter().zip(b).enumerate() {
+                assert_ne!(a, b, "fern states {j} and {i} draw view {v} alike");
+            }
+        }
+    }
+    assert_eq!(
+        v2_pack.sounds_wav.get("open_stereo_music"),
+        Some(&sims_antics::audio::synthesize_preset(
+            sims_antics::audio::SoundPreset::StereoMusic
+        )),
+        "the stereo's music is a bar of stereo_music"
+    );
 
     // 5. Verify Floor Lamp boots with graphic 0 (lit, data[0] == 0 for v0.3.0 save hash parity)
     //    and switches to graphic 1 when turned off, back to 0 when turned on.

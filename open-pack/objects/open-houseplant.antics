@@ -4,9 +4,8 @@
 // thirsty. Each state shows its own graphic and room impact (data word 7), which the room score
 // adds up.
 //
-// Its sprites are placeholders: the houseplant shape (`FurnitureShape::Houseplant`, a pot with
-// fronds) has no `.antics` name yet, so each state draws the pedal bin's shape in its own colors
-// (green, then yellowing, then brown).
+// Each state draws the houseplant shape (a terracotta pot with fronds) in its own colors: green
+// fronds, then yellowing, then brown.
 
 use crate::common::helpers::approach_near;
 use std::engine::RefreshMode;
@@ -35,9 +34,9 @@ impl Object for OpenPottedFern {
     const CATEGORY: Category = Category::Decorative;
     const DESCRIPTION: &str = "A clean-room fern in a terracotta pot: it brightens a room while it thrives, and droops if nobody waters it.";
     const GRAPHICS: &[Sprite] = &[
-        Sprite::procedural("trash_can", #B8643E, #4E9A48, #8C4A2C),
-        Sprite::procedural("trash_can", #B8643E, #A4A848, #8C4A2C),
-        Sprite::procedural("trash_can", #B8643E, #8A6E3A, #8C4A2C),
+        Sprite::procedural("houseplant", #B8643E, #4E9A48, #8C4A2C),
+        Sprite::procedural("houseplant", #B8643E, #A4A848, #8C4A2C),
+        Sprite::procedural("houseplant", #B8643E, #8A6E3A, #8C4A2C),
     ];
 
     fn init(&mut self) {

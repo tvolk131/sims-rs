@@ -33,6 +33,48 @@ pub enum SoundPreset {
     StereoMusic,
 }
 
+impl SoundPreset {
+    /// Every preset's name in `.antics` (`Sound::preset("name", ..)`) and in an `object.toml`
+    /// (`preset = "name"`).
+    pub const NAMES: &[(&str, SoundPreset)] = &[
+        ("ui_click", SoundPreset::UiClick),
+        ("chime", SoundPreset::Chime),
+        ("wood_creak", SoundPreset::WoodCreak),
+        ("water_flush", SoundPreset::WaterFlush),
+        ("soft_thud", SoundPreset::SoftThud),
+        ("phone_ring", SoundPreset::PhoneRing),
+        ("phone_dial", SoundPreset::PhoneDial),
+        ("sizzle", SoundPreset::Sizzle),
+        ("shower_spray", SoundPreset::ShowerSpray),
+        ("wrench_clank", SoundPreset::WrenchClank),
+        ("stereo_music", SoundPreset::StereoMusic),
+    ];
+
+    /// The preset a name in [`SoundPreset::NAMES`] stands for.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<SoundPreset> {
+        Self::NAMES
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|&(_, preset)| preset)
+    }
+
+    /// The preset's name in [`SoundPreset::NAMES`].
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(_, preset)| *preset == self)
+            .map_or("", |&(name, _)| name)
+    }
+
+    /// Every name in [`SoundPreset::NAMES`], comma-separated, for an error naming the choices.
+    #[must_use]
+    pub fn valid_names() -> String {
+        crate::art::join_names(Self::NAMES)
+    }
+}
+
 /// Custom parametric tone/noise synthesizer specification.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SynthSpec {
@@ -383,6 +425,55 @@ pub fn encode_pcm16_wav(sample_rate: u32, samples: &[i16]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every preset, in declaration order.
+    const ALL_PRESETS: [SoundPreset; 11] = [
+        SoundPreset::UiClick,
+        SoundPreset::Chime,
+        SoundPreset::WoodCreak,
+        SoundPreset::WaterFlush,
+        SoundPreset::SoftThud,
+        SoundPreset::PhoneRing,
+        SoundPreset::PhoneDial,
+        SoundPreset::Sizzle,
+        SoundPreset::ShowerSpray,
+        SoundPreset::WrenchClank,
+        SoundPreset::StereoMusic,
+    ];
+
+    /// A preset's place in [`ALL_PRESETS`]: a new preset fails to compile here until it is
+    /// listed.
+    fn preset_index(preset: SoundPreset) -> usize {
+        match preset {
+            SoundPreset::UiClick => 0,
+            SoundPreset::Chime => 1,
+            SoundPreset::WoodCreak => 2,
+            SoundPreset::WaterFlush => 3,
+            SoundPreset::SoftThud => 4,
+            SoundPreset::PhoneRing => 5,
+            SoundPreset::PhoneDial => 6,
+            SoundPreset::Sizzle => 7,
+            SoundPreset::ShowerSpray => 8,
+            SoundPreset::WrenchClank => 9,
+            SoundPreset::StereoMusic => 10,
+        }
+    }
+
+    #[test]
+    fn every_preset_has_a_name_that_names_it() {
+        assert_eq!(SoundPreset::NAMES.len(), ALL_PRESETS.len(), "one name each");
+        for (i, &preset) in ALL_PRESETS.iter().enumerate() {
+            assert_eq!(preset_index(preset), i, "{preset:?}");
+            let name = preset.name();
+            assert!(!name.is_empty(), "{preset:?} has a name");
+            assert_eq!(SoundPreset::from_name(name), Some(preset), "{name}");
+        }
+        assert_eq!(
+            SoundPreset::from_name("stereo_music"),
+            Some(SoundPreset::StereoMusic)
+        );
+        assert_eq!(SoundPreset::from_name("stereo_jazz"), None);
+    }
 
     /// The 16-bit samples of a synthesized WAV.
     fn samples(wav: &[u8]) -> Vec<i16> {

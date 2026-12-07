@@ -805,48 +805,27 @@ fn is_meta_field_name(name: &str) -> bool {
 }
 
 pub(crate) fn parse_furniture_shape(name: &str, span: Span) -> Result<FurnitureShape> {
-    match name {
-        "bench" => Ok(FurnitureShape::Bench),
-        "cot" | "bed" => Ok(FurnitureShape::Cot),
-        "basin" => Ok(FurnitureShape::Basin),
-        "toilet" => Ok(FurnitureShape::Toilet),
-        "sofa" | "couch" => Ok(FurnitureShape::Sofa),
-        "television" | "tv" => Ok(FurnitureShape::Television),
-        "bookshelf" | "bookcase" => Ok(FurnitureShape::Bookshelf),
-        "table" => Ok(FurnitureShape::Table),
-        "chair" => Ok(FurnitureShape::Chair),
-        "floor_lamp" | "lamp" => Ok(FurnitureShape::FloorLamp),
-        "trash_can" | "trash" => Ok(FurnitureShape::TrashCan),
-        "front_door" | "door" => Ok(FurnitureShape::FrontDoor),
-        "mailbox" => Ok(FurnitureShape::Mailbox),
-        "double_bed" => Ok(FurnitureShape::DoubleBed),
-        "double_bed_left" => Ok(FurnitureShape::DoubleBedLeft),
-        "double_bed_right" => Ok(FurnitureShape::DoubleBedRight),
-        "fridge" => Ok(FurnitureShape::Fridge),
-        "counter" => Ok(FurnitureShape::Counter),
-        "stove" => Ok(FurnitureShape::Stove),
-        "meal_plate" | "plate" => Ok(FurnitureShape::MealPlate),
-        "wall_phone" | "phone" => Ok(FurnitureShape::WallPhone),
-        "shower" => Ok(FurnitureShape::Shower),
-        "box" => Ok(FurnitureShape::Box),
-        other => Err(Error::at(span, format!("unknown sprite shape '{other}'"))),
-    }
+    FurnitureShape::from_name(name).ok_or_else(|| {
+        Error::at(
+            span,
+            format!(
+                "unknown sprite shape '{name}' (expected one of: {})",
+                FurnitureShape::valid_names()
+            ),
+        )
+    })
 }
 
 pub(crate) fn parse_sound_preset(name: &str, span: Span) -> Result<SoundPreset> {
-    match name {
-        "ui_click" => Ok(SoundPreset::UiClick),
-        "chime" => Ok(SoundPreset::Chime),
-        "wood_creak" => Ok(SoundPreset::WoodCreak),
-        "water_flush" => Ok(SoundPreset::WaterFlush),
-        "soft_thud" => Ok(SoundPreset::SoftThud),
-        "phone_ring" => Ok(SoundPreset::PhoneRing),
-        "phone_dial" => Ok(SoundPreset::PhoneDial),
-        "sizzle" => Ok(SoundPreset::Sizzle),
-        "shower_spray" => Ok(SoundPreset::ShowerSpray),
-        "wrench_clank" => Ok(SoundPreset::WrenchClank),
-        other => Err(Error::at(span, format!("unknown sound preset '{other}'"))),
-    }
+    SoundPreset::from_name(name).ok_or_else(|| {
+        Error::at(
+            span,
+            format!(
+                "unknown sound preset '{name}' (expected one of: {})",
+                SoundPreset::valid_names()
+            ),
+        )
+    })
 }
 
 /// An expression statement `expr` as `return expr;`.
