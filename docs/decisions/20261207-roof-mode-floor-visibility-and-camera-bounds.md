@@ -100,6 +100,21 @@ pass through it.
   itself matches.
 - **Startup centring and `--view-centre` are not clamped.** They stay
   bit-exact. The Goths' opening view is inside the limits (tested).
+- **A window resize does not clamp.** `View::resize` keeps the middle of the
+  screen on the same lot point, which can leave the origin outside the new
+  limits (a taller window raises `min_y` by the whole height change, and the
+  origin moves by half). The next scroll clamps both axes, as `0x4a81cc` does,
+  so a horizontal press can also move the view vertically then. No resize
+  path calling `0x4a81cc` was found among its callers, and 1.91 runs at fixed
+  screen sizes, so this is left as it is.
+- **Arrow-key glide.** `0x4a7888` clamps the new target and queues a glide
+  toward it, so a second quick press retargets from the glide's endpoint.
+  The port applies each 64 px step at once. This difference is older than
+  this change and is unchanged by it.
+- **Centring starts from the original's origin.** `centred_origin` (also
+  used by the Special Effect picture-in-picture) now adds
+  `pick::ORIGIN_COLUMN` before computing `0x4a7777`'s target. Before, the
+  alignment rounded a value one column left and could land 4 px short.
 - **Follow-camera tracking.** The tracker objects (vtable `0x671e10`,
   `0x586e9a`, and `0x592a83`) clear the roof flag (`0x4b1459(0, 0)`) when
   they change floor or recentre a person who leaves the middle half of the
@@ -117,8 +132,8 @@ pass through it.
   - Scrolls of 50,000 px in four directions × three zooms × four rotations, on
     the open pack and the Goths' lot. Each stops on the limit, a repeat
     scroll does nothing, and a 64 px scroll back moves at once.
-  - Scrolls inside the limits move by exactly their pixels, and centring clamps
-    and aligns.
+  - Scrolls inside the limits move by exactly their pixels. Centring clamps
+    and aligns, and inside the limits it rounds the original's origin.
   - The Roof transitions: the floor stays, Floor Up/Down keep Roof, Home/End do
     nothing, a wall button leaves Roof, and pitch and pattern presses turn it on.
   - Goths, floor 1/2 × Down/Cutaway/Up/Roof. On floor 1 the Roof frame differs

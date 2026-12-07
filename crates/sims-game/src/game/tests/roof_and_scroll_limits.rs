@@ -57,9 +57,10 @@ fn assert_scrolls_stop_at_the_limits(game: &mut Game) {
             assert!(game.apply(Move::ZoomOut));
         }
         for _ in 0..zoom_ins {
-            game.apply(Move::ZoomIn);
+            assert!(game.apply(Move::ZoomIn));
         }
         let zoom = game.view.camera.zoom;
+        assert_eq!(zoom, [Zoom::Far, Zoom::Medium, Zoom::Near][zoom_ins]);
         for rotation in 0..4u8 {
             assert_eq!(game.view.camera.rotation, rotation);
             seen.push((zoom, rotation));
@@ -91,7 +92,7 @@ fn assert_scrolls_stop_at_the_limits(game: &mut Game) {
             assert!(game.apply(Move::Rotate(true)));
         }
     }
-    assert!(seen.len() >= 8, "{seen:?}");
+    assert_eq!(seen.len(), 12, "{seen:?}");
 }
 
 #[test]
@@ -126,6 +127,29 @@ fn centring_a_point_clamps_to_the_scroll_limits() {
     assert!(game.apply(Move::Centre([viewport[0] + 40_000, viewport[1] + 40_000])));
     let at = native_origin(&game);
     assert_eq!(at, [(lx[0] + 1) & !3, ly[0]]);
+}
+
+/// `0x4a7777` starts from the original's origin, one column right of the
+/// port's, so a centre well inside the limits rounds that value: from
+/// native x 400 with the middle at x 400, centring on x 397 aims at 403,
+/// which `(x + 1) & !3` takes to 404 (from the port's 399 it would be 400).
+#[test]
+fn centring_inside_the_limits_aligns_the_originals_origin() {
+    let mut game = open_pack_drawn();
+    let viewport = viewport(&game);
+    let middle = [viewport[0] / 2, viewport[1] / 2];
+    let (lx, ly) = limits(&game);
+    assert!(lx[1] - lx[0] > 64 && ly[1] - ly[0] > 64, "{lx:?} {ly:?}");
+    // A native x of 4k inside the limits, with room to spare.
+    let x = (lx[0] + 16) & !3;
+    let y = ly[0] + 16;
+    game.view.camera.origin = [x - pick::ORIGIN_COLUMN, y];
+    assert!(game.apply(Move::Centre([middle[0] - 3, middle[1] - 5])));
+    assert_eq!(native_origin(&game), [x + 4, y + 5]);
+    // And one that rounds down: x + 1 → x + 2 → aligned back to x.
+    game.view.camera.origin = [x - pick::ORIGIN_COLUMN, y];
+    game.apply(Move::Centre([middle[0] - 1, middle[1]]));
+    assert_eq!(native_origin(&game), [x, y]);
 }
 
 #[test]

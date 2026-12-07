@@ -24,7 +24,12 @@ pub(super) fn centred_origin(
     view_size: [i32; 2],
 ) -> [i32; 2] {
     let middle = [view_size[0] / 2, view_size[1] / 2];
-    let origin = camera.origin;
+    // 0x4a7777 starts from the original's origin, one column right of
+    // `Camera::origin`, so the alignment below rounds the same value.
+    let origin = [
+        camera.origin[0].saturating_add(pick::ORIGIN_COLUMN),
+        camera.origin[1],
+    ];
     let target = [
         origin[0].saturating_add(middle[0].saturating_sub(at[0])),
         origin[1].saturating_add(middle[1].saturating_sub(at[1])),
