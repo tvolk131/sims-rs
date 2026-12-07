@@ -1,0 +1,159 @@
+// Open Studio Easel (0x7F00_00A0) — a canvas painted a stretch at a time, which trains Creativity
+// and lifts Fun for a little Energy, keeps its progress when the painter is called away, and,
+// once finished, sells for more the more creative the Sim who finished it.
+
+use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_stretch};
+use std::math::min;
+
+struct OpenStudioEasel {
+    occupied: bool,
+    /// The canvas's progress, from 0 (blank) to `CANVAS_GOAL` (finished).
+    progress: i16,
+    finished: bool,
+    /// The finished canvas's quality: its painter's Creativity tier when it was finished, 0 to 5.
+    quality: i16,
+    /// The last sitting's stretches.
+    strokes: i16,
+    paintings_sold: i16,
+    /// The last painting's price.
+    last_sale: i16,
+}
+
+impl Default for OpenStudioEasel {
+    fn default() -> Self {
+        Self {
+            occupied: false,
+            progress: 0,
+            finished: false,
+            quality: 0,
+            strokes: 0,
+            paintings_sold: 0,
+            last_sale: 0,
+        }
+    }
+}
+
+impl Object for OpenStudioEasel {
+    const NAME: &str = "Open Studio Easel";
+    const GUID: u32 = 0x7F00_00A0;
+    const PRICE: u16 = 250;
+    const CATEGORY: Category = Category::Misc;
+    const DESCRIPTION: &str = "A clean-room pine easel and a fresh canvas: paint for Fun and Creativity, pick up where you left off, and sell the finished piece (a practised hand fetches more).";
+    const SPRITE: Sprite = Sprite::procedural("floor_lamp", #E8DFC8, #C0504A, #7A5232);
+}
+
+impl OpenStudioEasel {
+    /// Ticks per stretch of painting.
+    const STROKE_TICKS: i16 = 12;
+    /// Progress a finished canvas needs, and a stretch's progress: `BASE_STROKE`, and a point more
+    /// for every `CREATIVITY_PER_STROKE` points of the painter's Creativity.
+    const CANVAS_GOAL: i16 = 200;
+    const BASE_STROKE: i16 = 5;
+    const CREATIVITY_PER_STROKE: i16 = 200;
+    /// What a stretch gives: Creativity (a skill runs to 1000) and Fun.
+    const CREATIVITY_STEP: i16 = 5;
+    const FUN_STEP: i16 = 3;
+    /// On its own, a Sim paints only with less Fun than this.
+    const MAX_AUTONOMOUS_FUN: i16 = 70;
+    /// A painting's price: `BASE_PRICE`, and `TIER_BONUS` for each tier of its quality (a tier
+    /// being `CREATIVITY_PER_TIER` points of Creativity), into the budget's first income row.
+    const BASE_PRICE: i16 = 40;
+    const TIER_BONUS: i16 = 25;
+    const CREATIVITY_PER_TIER: i16 = 200;
+    const SALE_CATEGORY: i16 = 1;
+    /// The easel's tallies stop here rather than wrap.
+    const MAX_TALLY: i16 = 30000;
+
+    const BRUSH: Sound = Sound::preset("ui_click", "open_easel_brush");
+    const FINISHED: Sound = Sound::preset("chime", "open_easel_finished");
+    const SALE: Sound = Sound::preset("chime", "open_easel_sale");
+
+    const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
+
+    #[interaction("Paint", autonomy = 45, advertises = [fun +50 (min: 0)], lock = self.occupied, guard = Self::can_paint)]
+    fn paint(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        // The Sim's needs grew pressing on the way: it leaves the canvas for later.
+        if self.finished || !fit_for_hobby(sim) {
+            return false;
+        }
+        self.paint_here(sim);
+    }
+
+    /// Paints stretch after stretch until the canvas is finished, the Sim is called away, or a
+    /// need nears critical ([`fit_for_hobby`]: checked before each stretch, and after it, when a
+    /// stretch in which a need slipped there counts for nothing). Progress is kept stretch by
+    /// stretch, so a sitting cut short leaves the canvas where it got to. The Sim who finishes
+    /// it signs it with its Creativity tier, which sets its price.
+    #[bhav(id = 4250)]
+    fn paint_here(&mut self, sim: &mut Sim) {
+        play_sound(BRUSH);
+        let step = sim.skill[Skill::Creativity] / CREATIVITY_PER_STROKE + BASE_STROKE;
+        // The sitting's stretches, shown on the easel as each one ends.
+        let mut strokes: i16 = 0;
+        self.strokes = strokes;
+        while self.progress < CANVAS_GOAL cancel_on_abort {
+            if !fit_for_hobby(sim) {
+                break;
+            }
+            sleep(STROKE_TICKS);
+            if !fit_for_hobby(sim) {
+                break;
+            }
+            self.progress = min(self.progress + step, CANVAS_GOAL);
+            strokes += 1;
+            self.strokes = strokes;
+            gain_skill(sim, Skill::Creativity, CREATIVITY_STEP);
+            hobby_stretch(sim, FUN_STEP);
+        }
+        if self.progress >= CANVAS_GOAL {
+            self.finished = true;
+            self.quality = sim.skill[Skill::Creativity] / CREATIVITY_PER_TIER;
+            play_sound(FINISHED);
+        }
+    }
+
+    /// A canvas still to finish, and a Sim fit for a stretch of it (on its own, one whose needs
+    /// are well met and that wants Fun).
+    fn can_paint(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
+        if self.finished || !fit_for_hobby(sim, is_autonomous) {
+            return false;
+        }
+        !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
+    }
+
+    #[interaction("Sell Painting", autonomy = 0, lock = self.occupied, guard = Self::can_sell_painting)]
+    fn sell_painting(&mut self, sim: &mut Sim) {
+        if !approach_near(sim) {
+            return false;
+        }
+        if !self.finished {
+            return false;
+        }
+        self.sell_here(sim);
+    }
+
+    /// Sells the finished canvas, standing at the easel: the household is paid its price, a
+    /// blank canvas goes up, and the player is told the price.
+    #[bhav(id = 4251)]
+    fn sell_here(&mut self, sim: &mut Sim) {
+        let price = BASE_PRICE + self.quality * TIER_BONUS;
+        credit_funds(price, SALE_CATEGORY);
+        self.last_sale = price;
+        self.paintings_sold = min(self.paintings_sold + 1, MAX_TALLY);
+        self.progress = 0;
+        self.finished = false;
+        self.quality = 0;
+        play_sound(SALE);
+        Dialog::ok(
+            "Open Studio Easel",
+            "The painting sold to a neighborhood gallery for $$Local:0. A blank canvas is up on the easel.",
+        ).inform().icon_mode(1).show();
+    }
+
+    fn can_sell_painting(&self, sim: &Sim) -> bool {
+        self.finished
+    }
+}

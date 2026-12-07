@@ -1,0 +1,200 @@
+# Live sims-vm unit tests for the Open Chess Table (`sims-antics test`): Play Chess is offered to
+# a Sim clear of critical Hunger, Bladder and Energy (on its own, only to one whose needs are well
+# met and that wants Fun); each move trains Logic, adds Fun and costs a point of Energy, and adds
+# Social while a challenger sits across; Join Chess is offered only while a game is on and the
+# challenger's seat is free, and the challenger gets up when the game ends. Neither runs a Sim
+# into a critical need.
+#
+# The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
+# the entries run once the Sim has arrived are tested as trees, as the Sim. A whole game (30
+# moves of 10 ticks) runs past the runner's 60 turns, so the cases here end it with a tired Sim;
+# `crates/sims-game/tests/integration/open_pack_hobbies.rs` plays whole games on the lot.
+
+[subject]
+antics = "../objects/open-chess-table.antics"
+pack = ".."
+
+[sim]
+motives = { fun = 0 }
+
+[[test]]
+name = "Play Chess is offered at a free table"
+guard = "Play Chess"
+params = [0]
+expect = { result = true }
+
+[[test]]
+name = "Play Chess is refused while a game is on"
+guard = "Play Chess"
+params = [0]
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Play Chess is offered to a Sim whose needs are low but not critical"
+guard = "Play Chess"
+params = [0]
+given = { sim = { motives = { hunger = -79, bladder = -79, energy = -78 } } }
+expect = { result = true }
+
+[[test]]
+name = "Play Chess is refused to a Sim near critical Hunger"
+guard = "Play Chess"
+params = [0]
+given = { sim = { motives = { hunger = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Play Chess is refused to a Sim near critical Bladder"
+guard = "Play Chess"
+params = [0]
+given = { sim = { motives = { bladder = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "Play Chess is refused to a Sim whose first move would take Energy to -80"
+guard = "Play Chess"
+params = [0]
+given = { sim = { motives = { energy = -79 } } }
+expect = { result = false }
+
+[[test]]
+name = "a Sim plays on its own when it wants Fun"
+guard = "Play Chess"
+params = [1]
+given = { sim = { motives = { fun = 69, hunger = -29, bladder = -29, energy = -28 } } }
+expect = { result = true }
+
+[[test]]
+name = "but not with Fun to spare"
+guard = "Play Chess"
+params = [1]
+given = { sim = { motives = { fun = 70 } } }
+expect = { result = false }
+
+[[test]]
+name = "nor once a need runs low"
+guard = "Play Chess"
+params = [1]
+given = { sim = { motives = { bladder = -30 } } }
+expect = { result = false }
+
+[[test]]
+name = "Join Chess is not offered with no game on"
+guard = "Join Chess"
+params = [0]
+expect = { result = false }
+
+[[test]]
+name = "Join Chess is offered while a game is on"
+guard = "Join Chess"
+params = [0]
+given = { attrs = { occupied = 1 } }
+expect = { result = true }
+
+[[test]]
+name = "Join Chess is refused once a challenger sits across"
+guard = "Join Chess"
+params = [0]
+given = { attrs = { occupied = 1, challenger_seated = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Join Chess is refused to a Sim near critical Hunger"
+guard = "Join Chess"
+params = [0]
+given = { attrs = { occupied = 1 }, sim = { motives = { hunger = -80 } } }
+expect = { result = false }
+
+[[test]]
+name = "a lonely Sim joins a game on its own"
+guard = "Join Chess"
+params = [1]
+given = { attrs = { occupied = 1 }, sim = { motives = { social = 79, fun = 100 } } }
+expect = { result = true }
+
+[[test]]
+name = "but not with Social to spare"
+guard = "Join Chess"
+params = [1]
+given = { attrs = { occupied = 1 }, sim = { motives = { social = 80 } } }
+expect = { result = false }
+
+[[test]]
+name = "nor joins one once a need runs low"
+guard = "Join Chess"
+params = [1]
+given = { attrs = { occupied = 1 }, sim = { motives = { energy = -29 } } }
+expect = { result = false }
+
+[[test]]
+name = "Play Chess gives up cleanly when no route reaches the table"
+interaction = "Play Chess"
+expect = { attrs = { occupied = 0, moves = 0, games_played = 0 }, sim = { motives = { fun = 0, energy = 0 }, skills = { logic = 0 } }, sounds = [] }
+
+[[test]]
+name = "Join Chess gives up cleanly when no route reaches the table"
+interaction = "Join Chess"
+given = { attrs = { occupied = 1 } }
+expect = { attrs = { occupied = 1, challenger_seated = 0 }, sim = { motives = { social = 0 }, skills = { logic = 0 } }, sounds = [] }
+
+[[test]]
+name = "each move trains Logic and adds Fun, and a tired player stops before a move would take its Energy to -80"
+tree = "play_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { games_played = 4 }, sim = { priority = 50, motives = { energy = -76 } } }
+expect = { result = true, attrs = { moves = 3, games_played = 5, games_with_challenger = 0 }, sim = { motives = { energy = -79, fun = 9, social = 0 }, skills = { logic = 18 } }, sounds = ["open_chess_move"], turns = 31 }
+
+[[test]]
+name = "a challenger across the table adds Social to each move"
+tree = "play_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { challenger_seated = 1 }, sim = { priority = 50, motives = { energy = -76 } } }
+expect = { result = true, attrs = { moves = 3, games_played = 1, games_with_challenger = 1 }, sim = { motives = { social = 6, fun = 9 }, skills = { logic = 18 } } }
+
+[[test]]
+name = "Logic stops at 1000"
+tree = "play_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { sim = { priority = 50, motives = { energy = -78 }, skills = { logic = 998 } } }
+expect = { result = true, attrs = { moves = 1 }, sim = { motives = { energy = -79 }, skills = { logic = 1000 } } }
+
+[[test]]
+name = "a game called off before its first move does not count"
+tree = "play_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { games_played = 4 }, sim = { priority = 0 } }
+expect = { result = true, attrs = { moves = 0, games_played = 4 }, sim = { motives = { fun = 0, energy = 0 }, skills = { logic = 0 } }, sounds = ["open_chess_move"] }
+
+[[test]]
+name = "a challenger trains Logic and gains Fun and Social while the game is on"
+tree = "challenge_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { occupied = 1, challenger_seated = 1 }, sim = { priority = 50, motives = { energy = -76 } } }
+expect = { result = true, sim = { motives = { energy = -79, fun = 9, social = 6 }, skills = { logic = 18 } }, sounds = ["open_chess_move"], turns = 31 }
+
+[[test]]
+name = "a challenger gets up at once when no game is on"
+tree = "challenge_here"
+me = "sim"
+stack_obj = "object"
+turns = 60
+given = { attrs = { challenger_seated = 1 }, sim = { priority = 50 } }
+expect = { result = true, sim = { motives = { energy = 0, fun = 0, social = 0 }, skills = { logic = 0 } }, turns = 1 }
+
+[[test]]
+name = "a challenger called away stops at once"
+tree = "challenge_here"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { occupied = 1, challenger_seated = 1 }, sim = { priority = 0 } }
+expect = { result = true, sim = { motives = { social = 0 }, skills = { logic = 0 } } }

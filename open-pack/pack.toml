@@ -25,4 +25,6 @@ objects = [
     "open-trash-can",
     "open-front-door",
     "open-mailbox",
+    "open-easel",
+    "open-chess-table",
 ]
