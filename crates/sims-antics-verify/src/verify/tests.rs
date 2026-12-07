@@ -7,3 +7,4 @@ mod equivalence;
 mod rounds;
 mod wave1;
 mod wave2;
+mod wave5a;

@@ -13,6 +13,7 @@ mod common;
 mod equiv_helpers;
 mod equiv_round3;
 mod install_roundtrip;
+mod live_equiv;
 mod live_equiv_corpus;
 mod open_objects_vm;
 mod structure_lift;

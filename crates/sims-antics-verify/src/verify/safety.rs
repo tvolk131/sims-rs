@@ -24,8 +24,33 @@ pub fn verify_pack_safety(pack: &CompiledPack) -> Result<PackSafetyReport> {
     })
 }
 
+/// [`verify_object_safety`], also running every lock proof's exact (unsliced) exploration so
+/// [`LockProofStats::full_states`] measures what the relevance slice saves. Same verdicts.
+pub fn verify_object_safety_measuring_locks(obj: &CompiledObject) -> Result<SafetyReport> {
+    verify_iff_safety_with(&obj.name, obj.guid, &obj.iff_bytes, LockProofMode::Measure)
+}
+
 /// Verifies a raw compiled object `.iff` payload.
 pub fn verify_iff_safety(name: &str, guid: u32, iff_bytes: &[u8]) -> Result<SafetyReport> {
+    verify_iff_safety_with(name, guid, iff_bytes, LockProofMode::Sliced)
+}
+
+pub(super) fn verify_iff_safety_with(
+    name: &str,
+    guid: u32,
+    iff_bytes: &[u8],
+    lock_mode: LockProofMode,
+) -> Result<SafetyReport> {
+    let (model, violations) = build_object_model(name, iff_bytes)?;
+    verify_model_safety(model, guid, lock_mode, violations)
+}
+
+/// Parses an object's `.iff` payload into the model the safety checks run on, with the
+/// violations its chunks already raise.
+pub(super) fn build_object_model(
+    name: &str,
+    iff_bytes: &[u8],
+) -> Result<(ObjectModel, Vec<SafetyViolation>)> {
     let iff = Iff::parse(iff_bytes.to_vec())?;
     let mut model = ObjectModel {
         name: name.to_owned(),
@@ -194,7 +219,15 @@ pub fn verify_iff_safety(name: &str, guid: u32, iff_bytes: &[u8]) -> Result<Safe
             _ => {}
         }
     }
+    Ok((model, violations))
+}
 
+fn verify_model_safety(
+    model: ObjectModel,
+    guid: u32,
+    lock_mode: LockProofMode,
+    mut violations: Vec<SafetyViolation>,
+) -> Result<SafetyReport> {
     // 1. Validate OBJD / OBJf / TTAB / DGRP cross-resource references.
     verify_resource_links(&model, &mut violations);
 
@@ -223,7 +256,8 @@ pub fn verify_iff_safety(name: &str, guid: u32, iff_bytes: &[u8]) -> Result<Safe
     }
 
     // 3. Symbolic Lock & Cancel-Safety Invariant Prover across all TTAB interactions.
-    let locks_verified = verify_object_locks(&model, &mut violations);
+    let mut lock_proofs = Vec::new();
+    let locks_verified = verify_object_locks(&model, lock_mode, &mut violations, &mut lock_proofs);
 
     Ok(SafetyReport {
         object_name: model.name,
@@ -231,6 +265,7 @@ pub fn verify_iff_safety(name: &str, guid: u32, iff_bytes: &[u8]) -> Result<Safe
         trees_checked: model.behaviors.len(),
         locks_verified,
         violations,
+        lock_proofs,
     })
 }
 
