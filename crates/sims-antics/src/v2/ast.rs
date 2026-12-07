@@ -1,5 +1,6 @@
 //! Abstract syntax tree for the high-level `.antics` v2 authoring language.
 
+pub use super::raw_code::RawCode;
 use crate::art::FurnitureShape;
 use crate::audio::SoundPreset;
 use crate::error::Span;
@@ -1195,7 +1196,7 @@ pub enum V2Stmt {
     },
     RawAir {
         span: Span,
-        code: String,
+        code: RawCode,
     },
     /// `let name: Type;` — declares a local without initializing it.
     LetUninit {

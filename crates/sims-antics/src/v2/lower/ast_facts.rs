@@ -1586,17 +1586,17 @@ pub(crate) fn node_moves_cursor_implicitly(expr: &V2Expr) -> bool {
 }
 
 /// Whether a `raw { .. }` block may write the cursor (for cursor handles).
-pub(crate) fn raw_moves_cursor(code: &str) -> bool {
+pub(crate) fn raw_moves_cursor(code: &crate::v2::ast::RawCode) -> bool {
     super::raw::raw_air_may_clobber_stack_obj(code)
 }
 
 /// Whether a `raw { .. }` block defines a jump label (another raw block may branch to), or
 /// does not parse (for cursor handles: a save the compiler puts before it could be skipped).
-pub fn raw_defines_label(code: &str) -> bool {
-    match super::raw::parse_raw_air_stmts(code) {
+pub fn raw_defines_label(code: &crate::v2::ast::RawCode) -> bool {
+    match code.stmts() {
         Some(stmts) => {
             let mut labels = BTreeSet::new();
-            super::raw::collect_raw_air_labels(&stmts, &mut labels);
+            super::raw::collect_raw_air_labels(stmts, &mut labels);
             !labels.is_empty()
         }
         None => true,
@@ -1605,7 +1605,7 @@ pub fn raw_defines_label(code: &str) -> bool {
 
 /// Whether raw `.air` code branches to a node by number (`-> true: 2`, a `Node` or `Raw`
 /// target), or cannot be read: a branch that may land anywhere in the tree.
-pub fn raw_jumps_by_number(code: &str) -> bool {
+pub fn raw_jumps_by_number(code: &crate::v2::ast::RawCode) -> bool {
     use crate::ast::{Branches, Stmt, Target};
     fn by_number(b: &Branches) -> bool {
         [&b.on_true, &b.on_false]
@@ -1632,7 +1632,7 @@ pub fn raw_jumps_by_number(code: &str) -> bool {
             _ => false,
         })
     }
-    super::raw::parse_raw_air_stmts(code).is_none_or(|stmts| walk(&stmts))
+    code.stmts().is_none_or(walk)
 }
 
 /// Whether a `SetToNext::...step(...)` builder chain steps `stack_obj`: it does when `.step()`

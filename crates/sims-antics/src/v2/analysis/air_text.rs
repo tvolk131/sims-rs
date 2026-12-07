@@ -482,17 +482,15 @@ pub fn let_source_name(air: &str) -> Option<&str> {
 /// Handles `@label`, bare `label:` / `-> true: label`, `raw(N)`, and numeric node targets;
 /// falls back conservatively to `has_unresolved_jump = true` if parsing fails on raw code that
 /// contains `->` or `goto`.
-pub(super) fn analyze_raw_air_jumps(code: &str) -> (Vec<String>, Vec<String>, bool) {
-    use crate::ast::{Item as AirItem, Stmt as AirStmt, Target as AirTarget};
+pub(super) fn analyze_raw_air_jumps(
+    code: &crate::v2::ast::RawCode,
+) -> (Vec<String>, Vec<String>, bool) {
+    use crate::ast::{Stmt as AirStmt, Target as AirTarget};
 
-    let wrapped = format!("tree 4096 \"__raw_init_check\" {{\n{code}\n}}\n");
-    let Ok(module) = crate::parser::parse_module(&wrapped) else {
+    let Some(body) = code.stmts() else {
         let clean = air_code_only(code);
         let conservative = clean.contains("->") || clean.contains("goto");
         return (Vec::new(), Vec::new(), conservative);
-    };
-    let Some(AirItem::Tree(tree)) = module.items.first() else {
-        return (Vec::new(), Vec::new(), false);
     };
     let mut defined: BTreeSet<String> = BTreeSet::new();
     let mut refs: Vec<String> = Vec::new();
@@ -553,7 +551,7 @@ pub(super) fn analyze_raw_air_jumps(code: &str) -> (Vec<String>, Vec<String>, bo
         }
     }
 
-    walk_air(&tree.body, &mut defined, &mut refs, &mut has_unresolved);
+    walk_air(body, &mut defined, &mut refs, &mut has_unresolved);
     let external: Vec<String> = refs.into_iter().filter(|l| !defined.contains(l)).collect();
     (defined.into_iter().collect(), external, has_unresolved)
 }

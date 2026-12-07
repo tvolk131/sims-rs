@@ -2,7 +2,9 @@
 //! that must treat raw code specially (const-binding regions, `for … else`, text liveness) ask
 //! here, so comments, strings, spacing and line breaks cannot mislead them.
 
-use crate::ast::{Branches, Condition, Item, PrimitiveCall, Stmt, Target};
+use crate::ast::{Branches, Condition, PrimitiveCall, Stmt, Target};
+use crate::v2::ast::RawCode;
+use crate::v2::raw_code::tree_body;
 
 /// Opcodes of the primitives that format text, which reads frame locals by number
 /// (`$Local:N`): Dialog (36) and Add/Change Action String (50).
@@ -63,26 +65,22 @@ impl RawFacts {
 
 /// The facts of raw `code`. `prelude` holds the `const` declarations of the names it uses; with
 /// none, names where integers belong parse as 0 (the shape is right, the values are not).
-pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
-    let wrapped = format!(
-        "tree 4096 \"__raw_facts\" {{\n{}{code}\n}}\n",
-        prelude.unwrap_or("")
-    );
+pub(crate) fn raw_facts(code: &RawCode, prelude: Option<&str>) -> RawFacts {
     // A strict parse needs every name declared. When it fails (a local another raw block
     // declares, or code the `.air` compiler rejects later), the shape-only parse reads the
     // structure, with an undeclared name where an integer belongs read as 0. The one fact such
     // a value decides is a raw opcode, so an opcode spelled by a name counts as formatting text.
-    let strict = prelude.and_then(|_| crate::parser::parse_module_shared(&wrapped).ok());
+    let strict = prelude.and_then(|prelude| code.parse_after(prelude).ok());
     let exact = strict.is_some();
-    let parsed = strict.or_else(|| crate::parser::parse_module_lenient_shared(&wrapped).ok());
-    match parsed.as_deref().and_then(|m| m.items.first()) {
-        Some(Item::Tree(t)) => {
+    let parsed = strict.or_else(|| code.lenient_after(prelude.unwrap_or("")).ok());
+    match parsed.as_deref().and_then(tree_body) {
+        Some(body) => {
             let mut facts = RawFacts::default();
-            scan(&t.body, 0, &mut Vec::new(), &mut facts);
+            scan(body, 0, &mut Vec::new(), &mut facts);
             facts.formats_text |= !exact && opcode_by_name(prelude.unwrap_or(""), code);
             facts
         }
-        _ => {
+        None => {
             // The `.air` compiler reports the error. Until then only a loop exit is read from
             // the tokens: without a `break`, a `continue` or a branch (`->`, which may name a
             // node by number) the block cannot leave the loop it sits in. A shape-only parse
@@ -94,7 +92,7 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
                 jumps_to_outer_label: false,
                 ..RawFacts::all()
             };
-            if let Ok(tokens) = crate::lexer::tokenize_shared(code) {
+            if let Ok(tokens) = code.tokens() {
                 use crate::lexer::TokenKind as T;
                 let has = |pred: &dyn Fn(&T) -> bool| tokens.iter().any(|t| pred(&t.kind));
                 facts.breaks_enclosing_loop =
@@ -121,20 +119,18 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
 
 /// A raw opcode spelled by a name that neither the prelude nor the block declares as a constant
 /// (`op K (..)`, which the shape-only parse reads as 0), or code that does not lex.
-fn opcode_by_name(prelude: &str, code: &str) -> bool {
+fn opcode_by_name(prelude: &str, code: &RawCode) -> bool {
     use crate::lexer::TokenKind as T;
-    let (Ok(declared), Ok(tokens)) = (
-        crate::lexer::tokenize_shared(&format!("{prelude}\n{code}")),
-        crate::lexer::tokenize_shared(code),
-    ) else {
+    let (Ok(declared), Ok(tokens)) = (crate::lexer::tokenize(prelude), code.tokens()) else {
         return true;
     };
-    let is_const = |name: &str| {
-        declared.windows(2).any(|w| {
+    let declares = |tokens: &[crate::lexer::Token], name: &str| {
+        tokens.windows(2).any(|w| {
             matches!(&w[0].kind, T::Ident(kw) if kw == "const")
                 && matches!(&w[1].kind, T::Ident(n) if n == name)
         })
     };
+    let is_const = |name: &str| declares(&declared, name) || declares(tokens, name);
     tokens.windows(2).any(|w| {
         matches!(&w[0].kind, T::Ident(op) if op == "op")
             && matches!(&w[1].kind, T::Ident(name) if !is_const(name))
@@ -235,43 +231,53 @@ fn prim_formats_text(prim: &PrimitiveCall) -> bool {
 #[cfg(test)]
 mod tests {
     use super::raw_facts;
+    use crate::v2::ast::RawCode;
 
     #[test]
     fn facts_follow_the_parse_not_the_text() {
-        let f = raw_facts("// let x; break; dialog(\ntemp[0] := 1; /* @a: */", None);
+        let f = raw_facts(
+            &RawCode::from("// let x; break; dialog(\ntemp[0] := 1; /* @a: */"),
+            None,
+        );
         assert!(!f.declares_local && !f.exits_enclosing_loop() && !f.defines_label);
         assert!(!f.formats_text && !f.positional_target);
-        let f = raw_facts("while true { temp[0] := 1; break; }", None);
+        let f = raw_facts(&RawCode::from("while true { temp[0] := 1; break; }"), None);
         assert!(!f.exits_enclosing_loop());
-        let f = raw_facts("if temp[0] == 1 { continue; }", None);
+        let f = raw_facts(&RawCode::from("if temp[0] == 1 { continue; }"), None);
         assert!(f.exits_enclosing_loop());
-        let f = raw_facts("action_string (301, 1);", None);
+        let f = raw_facts(&RawCode::from("action_string (301, 1);"), None);
         assert!(f.formats_text);
-        let f = raw_facts("op 50 (0, 0, 0, 0, 0, 0, 0, 0);", None);
+        let f = raw_facts(&RawCode::from("op 50 (0, 0, 0, 0, 0, 0, 0, 0);"), None);
         assert!(f.formats_text);
         let f = raw_facts(
-            "random(temp[0], 2) ->\n true: 3, false: done;\n done: local x;",
+            &RawCode::from("random(temp[0], 2) ->\n true: 3, false: done;\n done: local x;"),
             None,
         );
         assert!(f.positional_target && f.defines_label && f.declares_local);
-        let f = raw_facts("temp[0] := K; animate(clip: K, table: 0, events: 0);", None);
+        let f = raw_facts(
+            &RawCode::from("temp[0] := K; animate(clip: K, table: 0, events: 0);"),
+            None,
+        );
         assert!(!f.positional_target, "a lenient parse reads constants as 0");
         assert!(
-            raw_facts("temp[0] :=", None).defines_label,
+            raw_facts(&RawCode::from("temp[0] :="), None).defines_label,
             "unparsed code has every fact"
         );
-        let f = raw_facts("op TextOp (45, 1, 0, 0, 1, 0, 0, 0);", Some(""));
+        let f = raw_facts(
+            &RawCode::from("op TextOp (45, 1, 0, 0, 1, 0, 0, 0);"),
+            Some(""),
+        );
         assert!(
             f.formats_text,
             "an opcode spelled by an undeclared name may format text"
         );
         let f = raw_facts(
-            "op TextOp (45, 1, 0, 0, 1, 0, 0, 0);",
+            &RawCode::from("op TextOp (45, 1, 0, 0, 1, 0, 0, 0);"),
             Some("const TextOp = 45;\n"),
         );
         assert!(!f.formats_text, "a declared opcode is read");
         let f = raw_facts(
-            "op TextOp (45, 1, 0, 0, 1, 0, 0, 0); temp[0] := bcon[Missing:0];",
+            &RawCode::from("op TextOp (45, 1, 0, 0, 1, 0, 0, 0); temp[0] := bcon[Missing:0];"),
             Some("const TextOp = 45;\n"),
         );
         assert!(

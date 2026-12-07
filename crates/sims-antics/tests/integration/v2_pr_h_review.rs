@@ -1,7 +1,7 @@
 //! `.antics` v2 PR H: regressions found by review. Each test pins one soundness rule. All sources
 //! are synthetic.
 
-use crate::v2_helpers::{expand, expect_err_named};
+use crate::v2_helpers::{expand, expect_err_named, try_compile};
 use sims_antics::{PackResolverConfig, compile_v2_source};
 
 /// Tree 4300's nodes as `(opcode, operands, true exit, false exit)`, and its local count.
@@ -1242,4 +1242,23 @@ fn raw_constants_belong_to_one_block() {
         raw { temp[2] := 3; }
     }"#,
     );
+}
+
+// ---------------------------------------------------------------------------
+// Wave 5B-3 review
+// ---------------------------------------------------------------------------
+
+/// A raw block's whitespace is `.air`'s: a space the `.air` lexer refuses (U+00A0, a form
+/// feed) is an error, even where the body's MIR read would trim it away.
+#[test]
+fn raw_blocks_refuse_whitespace_air_refuses() {
+    let src = |gap: &str| {
+        obj(&format!(
+            "    #[bhav(id = 4300)] fn a(&mut self, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {{\n        raw {{\n            'outer:{gap}{{\n                temp[0] := 1;\n                break 'outer;\n            }}\n            temp[1] := 2;\n        }}\n    }}"
+        ))
+    };
+    assert!(try_compile(&src(" ")).is_ok(), "{}", src(" "));
+    for gap in ["\u{a0}", " \u{c}"] {
+        assert!(try_compile(&src(gap)).is_err(), "{gap:?} must be refused");
+    }
 }

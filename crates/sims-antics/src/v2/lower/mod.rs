@@ -63,8 +63,8 @@ mod stmt;
 mod tree;
 mod trees;
 
-pub use self::air_module::AirModule;
 use self::air_module::AirTrees;
+pub use self::air_module::{AirModule, AirTreeFrame};
 use self::air_text::*;
 use self::air_tree::{AirTree, HeaderField, TreeHead};
 use self::ast_facts::*;

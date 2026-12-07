@@ -154,7 +154,7 @@ pub(crate) fn finish_body(out: String, facts: &FrameFacts<'_>) -> Finished {
 }
 
 /// Runs the backend passes over one lowered tree body: on its MIR nodes, and on its text where
-/// it is outside the MIR subset or a pass keeps its own layout (see [`Finished`]).
+/// it is outside the MIR subset (see [`Finished`]).
 fn finish_body_uncached(out: String, facts: &FrameFacts<'_>) -> Finished {
     let body = finish_frame(Finished::from_text(out), facts);
     // The raw blocks' constants, which no pass before this one reads.
@@ -184,8 +184,8 @@ fn finish_body_uncached(out: String, facts: &FrameFacts<'_>) -> Finished {
                 None => body,
             }
         }
-        // Placement edits the text in place, keeping its layout.
-        Finished::Laid { text, .. } | Finished::Text(text) => {
+        // A body outside the MIR is placed on its text.
+        Finished::Text(text) => {
             let placed =
                 assign_frame_slots(text, facts.pinned_locals, facts.raw_declared, facts.packed);
             if placed == *text {
@@ -278,8 +278,8 @@ fn finish_frame(out: Finished, facts: &FrameFacts<'_>) -> Finished {
     }
 }
 
-/// [`drop_unread_entry_save`] on a finished body: on its nodes when they are its printed form,
-/// and on its own text (whose layout the drop keeps) otherwise.
+/// [`drop_unread_entry_save`] on a finished body: on its nodes, or on its text outside the
+/// MIR.
 fn drop_entry_save(
     body: &Finished,
     unmoved: &dyn Fn(Body<'_>, Body<'_>) -> bool,
@@ -289,7 +289,7 @@ fn drop_entry_save(
         Finished::Mir(nodes) => {
             drop_unread_entry_save_nodes(nodes, unmoved, ranges).map(Finished::from_nodes)
         }
-        Finished::Laid { text, .. } | Finished::Text(text) => {
+        Finished::Text(text) => {
             drop_unread_entry_save(text, unmoved, ranges).map(Finished::from_text)
         }
     }

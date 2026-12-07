@@ -101,10 +101,14 @@ impl<'a> TreeLowerer<'a> {
     ///
     /// One name must mean one value in a tree: an inlined helper's raw code may see another
     /// module's constants.
-    pub(super) fn collect_raw_consts(&mut self, code: &str, span: Span) -> Result<String> {
+    pub(super) fn collect_raw_consts(
+        &mut self,
+        code: &crate::v2::ast::RawCode,
+        span: Span,
+    ) -> Result<String> {
         use crate::lexer::TokenKind;
         // Code that does not lex is reported by the `.air` compiler.
-        let Ok(tokens) = crate::lexer::tokenize_shared(code) else {
+        let Ok(tokens) = code.tokens() else {
             return Ok(String::new());
         };
         // Discarded code (a dead branch) emits nothing, so it declares nothing in the tree.
@@ -131,7 +135,7 @@ impl<'a> TreeLowerer<'a> {
                 }
             })
             .collect();
-        self.own_raw_consts(&tokens, &own_consts, code, span)?;
+        self.own_raw_consts(tokens, &own_consts, code, span)?;
         let mut found: Vec<(String, String)> = Vec::new();
         for (i, tok) in tokens.iter().enumerate() {
             let TokenKind::Ident(word) = &tok.kind else {

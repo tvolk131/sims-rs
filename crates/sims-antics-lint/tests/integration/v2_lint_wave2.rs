@@ -647,6 +647,21 @@ fn an_allow_inside_raw_code_is_judged() {
     assert_eq!(d.line, line_of(&source, "temp[0] := 1") - 1);
 }
 
+/// `frame_headroom` names the slots a raw block uses by number, a primitive's `local: N`
+/// slots included (`scope(25, 12)` is `local[12]`): the frame is the one the compiler
+/// allocates.
+#[test]
+fn frame_headroom_names_a_primitives_raw_slots() {
+    let source = tree("        raw { temp[0] := scope(25, 12); }");
+    let d = one(&source, "frame_headroom");
+    assert!(
+        d.message
+            .contains("uses 13 locals: 13 raw slot(s) up to `local[12]` before the named locals"),
+        "{}",
+        d.message
+    );
+}
+
 // --- unreachable_code ----------------------------------------------------------------------
 
 #[test]

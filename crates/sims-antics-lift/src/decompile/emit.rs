@@ -195,50 +195,6 @@ pub(super) fn write_raw_block(out: &mut Out, lines: &[String]) {
     out.line("}");
 }
 
-/// The value a body that is just `return true;` or `return false;` returns.
-/// Whether `text` is one call, `path(args)` (`globals::f(1)`, `sim.debit_funds(5)`), so
-/// that `text?` applies `?` to the call. A bitflags test (`x.is_empty()`) reads oddly with
-/// `?` and is left alone.
-/// `.air` text with the `locals:` count left out of every tree header
-/// (`tree ID "label" (.., locals: N, ..) {`), and the count each header declared.
-pub(super) fn without_locals(air: &str) -> (String, BTreeMap<u16, u16>) {
-    let mut out = String::with_capacity(air.len());
-    let mut declared = BTreeMap::new();
-    for line in air.split_inclusive('\n') {
-        let header = line
-            .trim_start()
-            .strip_prefix("tree ")
-            .and_then(|rest| rest.split_once(' '))
-            .and_then(|(id, _)| id.parse::<u16>().ok())
-            .and_then(|id| Some((id, line.rfind(" (")?)))
-            .and_then(|(id, open)| {
-                let head = &line[open..];
-                let start = head.find("locals: ")?;
-                let digits = head[start + 8..]
-                    .find(|c: char| !c.is_ascii_digit())
-                    .unwrap_or(head.len() - start - 8);
-                let end = start + 8 + digits;
-                declared.insert(id, head[start + 8..end].parse::<u16>().ok()?);
-                // The field with its separator: `, locals: N` or `locals: N, `.
-                let (cut_start, cut_end) = if head[..start].ends_with(", ") {
-                    (start - 2, end)
-                } else if head[end..].starts_with(", ") {
-                    (start, end + 2)
-                } else {
-                    (start, end)
-                };
-                Some(format!(
-                    "{}{}{}",
-                    &line[..open],
-                    &head[..cut_start],
-                    &head[cut_end..]
-                ))
-            });
-        out.push_str(header.as_deref().unwrap_or(line));
-    }
-    (out, declared)
-}
-
 /// Whether a tree's text steps `stack_obj` itself outside its `raw { }` blocks, as the
 /// compiler's `explicit_stack_obj` counts (`ExplicitStackOps` with its default settings,
 /// `crates/sims-antics/src/v2/lower/ast_facts.rs`): a Set To Next builder stepping the cursor,

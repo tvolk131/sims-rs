@@ -486,6 +486,7 @@ impl FileLinter<'_> {
                 code.push_str(c);
                 code.push('\n');
             }
+            let code = sims_antics::v2::ast::RawCode::from(code);
             (raw_parse(&prelude, &code), starts)
         });
         for (k, e, first) in failed {
@@ -527,10 +528,14 @@ impl FileLinter<'_> {
     /// The `const` lines lowering puts before a `raw` block's code, and their names: each
     /// constant of the object or file (`NAME`, `TABLE.entry`) the code names and does not
     /// declare itself, less (with `locals`) the `.air` locals the tree's raw blocks declare.
-    fn raw_prelude(&self, code: &str, locals: bool) -> (String, BTreeSet<String>) {
+    fn raw_prelude(
+        &self,
+        code: &sims_antics::v2::ast::RawCode,
+        locals: bool,
+    ) -> (String, BTreeSet<String>) {
         let mut prelude = String::new();
         let mut declared = BTreeSet::new();
-        let Ok(tokens) = sims_antics::lexer::tokenize(code) else {
+        let Ok(tokens) = code.tokens() else {
             return (prelude, declared);
         };
         use sims_antics::lexer::TokenKind as K;

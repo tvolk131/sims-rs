@@ -685,7 +685,7 @@ impl<'a> TreeLowerer<'a> {
     /// each saved local it writes, by `.air` name or by frame word (`local[N]`, `scope(25, N)`,
     /// a `#[slot(N)]` name), and of every saved local when it may write a word it does not
     /// name ([`raw_air_frame_writes`]).
-    pub(super) fn forget_saved_self_in_raw(&mut self, code: &str) {
+    pub(super) fn forget_saved_self_in_raw(&mut self, code: &crate::v2::ast::RawCode) {
         let writes = raw_air_frame_writes(code);
         if writes.any {
             self.retain_saved_self(|_| false);

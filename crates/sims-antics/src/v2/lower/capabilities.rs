@@ -413,10 +413,10 @@ impl<'a> Walker<'a, '_> {
 
     /// A `raw { .. }` block: it may write the runner and whatever its `.air` names (see the
     /// module docs). An operand of a context counts as a write.
-    fn raw(&mut self, code: &str, span: Span) {
-        use crate::lexer::{TokenKind as K, tokenize_shared as tokenize};
+    fn raw(&mut self, code: &crate::v2::ast::RawCode, span: Span) {
+        use crate::lexer::TokenKind as K;
         self.runner_write(span);
-        let Ok(tokens) = tokenize(code) else {
+        let Ok(tokens) = code.tokens() else {
             // The `.air` compiler refuses it; until then it may reach anything.
             for cap in Capability::ALL {
                 self.out.needs.note(cap, true, span);
