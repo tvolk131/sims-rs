@@ -1,4 +1,4 @@
-//! Round trips and decoding of the current format, and the tests for formats 12 and 14 to 18.
+//! Round trips and decoding of the current format.
 
 use super::*;
 
@@ -177,7 +177,7 @@ fn saved_round_trip_preserves_unencoded_portrait_sets() {
 }
 
 #[test]
-fn format_12_keeps_a_pending_trip_request_and_11_migrates_to_none() {
+fn saved_keeps_a_pending_trip_request() {
     let mut world = World::empty();
     let trip = sims_sim::TripRequest {
         house: 22,
@@ -197,7 +197,7 @@ fn format_12_keeps_a_pending_trip_request_and_11_migrates_to_none() {
     saved.trip_request_tail = Some(tail);
     let hash = saved.world.hash();
 
-    let back = Saved::decode_strict(&saved.encode()).unwrap();
+    let back = Saved::decode(&saved.encode()).unwrap();
     assert_eq!(back.trip_request.as_ref(), Some(&trip));
     assert_eq!(back.trip_request_tail, Some(tail));
     assert_eq!(back.world.trip_request.as_ref(), Some(&trip));
@@ -211,80 +211,16 @@ fn format_12_keeps_a_pending_trip_request_and_11_migrates_to_none() {
     // A trip's own save drops the request it carries out.
     let mut dropped = back.clone();
     dropped.drop_trip_request();
-    let again = Saved::decode_strict(&dropped.encode()).unwrap();
+    let again = Saved::decode(&dropped.encode()).unwrap();
     assert_eq!((again.trip_request, again.trip_request_tail), (None, None));
     assert_eq!(
         (again.world.trip_request, again.world.trip_request_tail),
         (None, None)
     );
-
-    // A layout-11 record (the same fields less the two) migrates with none.
-    let v11 = SavedV11 {
-        world: saved.world.clone(),
-        ticks: saved.ticks,
-        start: saved.start,
-        answers: saved.answers.clone(),
-        fresh: saved.fresh.clone(),
-        view_rotation: saved.view_rotation,
-        answered: saved.answered,
-        house: saved.house,
-        family: saved.family,
-        loaded: saved.loaded,
-        view_centre: saved.view_centre,
-        floor_rotation: saved.floor_rotation,
-        replay_view: saved.replay_view,
-        last_dialog_text: saved.last_dialog_text.clone(),
-        character_names: saved.character_names.clone(),
-        lot_name: saved.lot_name.clone(),
-        lot_description: saved.lot_description.clone(),
-        deletion_epoch: saved.deletion_epoch,
-        generated_portrait_2002: saved.generated_portrait_2002.clone(),
-        made_portrait_head: saved.made_portrait_head.clone(),
-        ambiguous_portraits: saved.ambiguous_portraits.clone(),
-        loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
-        loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
-        loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
-        made_outfits: saved.made_outfits.clone().into_inner(),
-        person_outfits: saved.person_outfits.clone().into(),
-        scratch_ptr_set: saved.scratch_ptr_set.clone(),
-        scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
-        scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
-        scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
-        runtime_added_suits: saved.runtime_added_suits.clone(),
-        suit_scan_cache: saved
-            .suit_scan_cache
-            .clone()
-            .map(sims_sim::CowBox::into_inner),
-        special_panels: saved.special_panels.clone(),
-        special_panel_responses: saved.special_panel_responses.clone(),
-        family_flags: saved.family_flags.clone(),
-        indicator_queues: saved.indicator_queues.clone(),
-    };
-    let mut raw_v11 = Vec::new();
-    raw_v11.extend_from_slice(&11u32.to_le_bytes());
-    raw_v11.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
-    raw_v11.extend_from_slice(&postcard::to_allocvec(&v11).unwrap());
-    let (from11, rep) = Saved::decode_with_report(&raw_v11).unwrap();
-    assert_eq!(
-        (rep.original_version, rep.final_version, rep.steps_applied),
-        (11, FORMAT, 7)
-    );
-    assert_eq!(
-        (from11.trip_request, from11.trip_request_tail),
-        (None, None)
-    );
-    assert_eq!(
-        (&from11.world.trip_request, from11.world.trip_request_tail),
-        (&None, None),
-        "the world's own request goes too"
-    );
-    assert_eq!(from11.world.hash(), hash);
-    // A truncated layout-11 body is refused, not read as layout 12.
-    assert!(Saved::decode(&raw_v11[..raw_v11.len() - 1]).is_err());
 }
 
 #[test]
-fn format_14_keeps_each_dialogs_text_and_13_gives_a_waiting_one_the_last() {
+fn saved_keeps_each_dialogs_text() {
     // Two text-entry dialogs answered with their button (status 2),
     // one that only informs, and one still shown.
     let record = |caller, flags, status| sims_sim::Dialog {
@@ -308,7 +244,7 @@ fn format_14_keeps_each_dialogs_text_and_13_gives_a_waiting_one_the_last() {
     saved.last_dialog_text = "read before".to_owned();
     let hash = saved.world.hash();
 
-    let back = Saved::decode_strict(&saved.encode()).unwrap();
+    let back = Saved::decode(&saved.encode()).unwrap();
     assert_eq!(back.dialog_texts, saved.dialog_texts);
     assert_eq!(back.world.dialogs.texts, saved.dialog_texts);
     assert_eq!(back.last_dialog_text, "read before");
@@ -319,77 +255,12 @@ fn format_14_keeps_each_dialogs_text_and_13_gives_a_waiting_one_the_last() {
     );
     // A world spliced in without its texts forgets the lot's: its
     // records that hold one read an empty text.
-    let mut forgot = Saved::decode_strict(&saved.encode()).unwrap();
+    let mut forgot = Saved::decode(&saved.encode()).unwrap();
     forgot.forget_dialog_texts();
-    let forgot = Saved::decode_strict(&forgot.encode()).unwrap();
+    let forgot = Saved::decode(&forgot.encode()).unwrap();
     assert!(forgot.dialog_texts.is_empty());
     assert!(forgot.world.dialogs.texts.is_empty());
     assert_eq!(forgot.world.hash(), hash);
-
-    // A layout-13 record kept one text, the lot's: each record still
-    // waiting for its caller gets it, as its caller would have read.
-    let v13 = SavedV13 {
-        world: saved.world.clone(),
-        ticks: saved.ticks,
-        start: saved.start,
-        answers: saved.answers.clone(),
-        fresh: saved.fresh.clone(),
-        view_rotation: saved.view_rotation,
-        answered: saved.answered,
-        house: saved.house,
-        family: saved.family,
-        loaded: saved.loaded,
-        view_centre: saved.view_centre,
-        floor_rotation: saved.floor_rotation,
-        replay_view: saved.replay_view,
-        last_dialog_text: saved.last_dialog_text.clone(),
-        character_names: saved.character_names.clone(),
-        lot_name: saved.lot_name.clone(),
-        lot_description: saved.lot_description.clone(),
-        deletion_epoch: saved.deletion_epoch,
-        generated_portrait_2002: saved.generated_portrait_2002.clone(),
-        made_portrait_head: saved.made_portrait_head.clone(),
-        ambiguous_portraits: saved.ambiguous_portraits.clone(),
-        loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
-        loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
-        loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
-        made_outfits: saved.made_outfits.clone().into_inner(),
-        person_outfits: saved.person_outfits.clone().into(),
-        scratch_ptr_set: saved.scratch_ptr_set.clone(),
-        scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
-        scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
-        scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
-        runtime_added_suits: saved.runtime_added_suits.clone(),
-        suit_scan_cache: saved
-            .suit_scan_cache
-            .clone()
-            .map(sims_sim::CowBox::into_inner),
-        special_panels: saved.special_panels.clone(),
-        special_panel_responses: saved.special_panel_responses.clone(),
-        family_flags: saved.family_flags.clone(),
-        indicator_queues: saved.indicator_queues.clone(),
-        trip_request: saved.trip_request.clone(),
-        trip_request_tail: saved.trip_request_tail,
-        highest_freed: saved.highest_freed,
-    };
-    let mut raw_v13 = Vec::new();
-    raw_v13.extend_from_slice(&13u32.to_le_bytes());
-    raw_v13.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
-    raw_v13.extend_from_slice(&postcard::to_allocvec(&v13).unwrap());
-    let (from13, rep) = Saved::decode_with_report(&raw_v13).unwrap();
-    assert_eq!(
-        (rep.original_version, rep.final_version, rep.steps_applied),
-        (13, FORMAT, 5)
-    );
-    let last = BTreeMap::from([
-        (10, vec!["read before".to_owned()]),
-        (11, vec!["read before".to_owned()]),
-    ]);
-    assert_eq!(from13.dialog_texts, last);
-    assert_eq!(from13.world.dialogs.texts, last);
-    assert_eq!(from13.world.hash(), hash);
-    // A truncated layout-13 body is refused, not read as layout 14.
-    assert!(Saved::decode(&raw_v13[..raw_v13.len() - 1]).is_err());
 }
 
 #[test]
@@ -407,14 +278,11 @@ fn decode_rejects_reserved_u16_max_object_id() {
     let bad = bare_saved(world);
     let bytes = bad.encode();
     assert!(matches!(Saved::decode(&bytes), Err(SaveError::Format(_))));
-    assert!(matches!(
-        Saved::decode_strict(&bytes),
-        Err(SaveError::Format(_))
-    ));
+    assert!(matches!(Saved::decode(&bytes), Err(SaveError::Format(_))));
 }
 
 #[test]
-fn format_15_round_trips_outfit_meta_and_migrates_v14() {
+fn saved_round_trips_outfit_meta() {
     let mut world = World::empty();
     let mut outfit = PersonOutfit::new();
     let o1 = outfit.next_order();
@@ -455,70 +323,10 @@ fn format_15_round_trips_outfit_meta_and_migrates_v14() {
         decoded.world().loaded_indexed_suit_catalogs,
         world.loaded_indexed_suit_catalogs
     );
-
-    let v14 = SavedV14 {
-        world: saved.world.clone(),
-        ticks: saved.ticks,
-        start: saved.start,
-        answers: saved.answers.clone(),
-        fresh: saved.fresh.clone(),
-        view_rotation: saved.view_rotation,
-        answered: saved.answered,
-        house: saved.house,
-        family: saved.family,
-        loaded: saved.loaded,
-        view_centre: saved.view_centre,
-        floor_rotation: saved.floor_rotation,
-        replay_view: saved.replay_view,
-        last_dialog_text: saved.last_dialog_text.clone(),
-        character_names: saved.character_names.clone(),
-        lot_name: saved.lot_name.clone(),
-        lot_description: saved.lot_description.clone(),
-        deletion_epoch: saved.deletion_epoch,
-        generated_portrait_2002: saved.generated_portrait_2002.clone(),
-        made_portrait_head: saved.made_portrait_head.clone(),
-        ambiguous_portraits: saved.ambiguous_portraits.clone(),
-        loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
-        loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
-        loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
-        made_outfits: saved.made_outfits.clone().into_inner(),
-        person_outfits: saved.person_outfits.clone().into(),
-        scratch_ptr_set: saved.scratch_ptr_set.clone(),
-        scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
-        scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
-        scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
-        runtime_added_suits: saved.runtime_added_suits.clone(),
-        suit_scan_cache: saved
-            .suit_scan_cache
-            .clone()
-            .map(sims_sim::CowBox::into_inner),
-        special_panels: saved.special_panels.clone(),
-        special_panel_responses: saved.special_panel_responses.clone(),
-        family_flags: saved.family_flags.clone(),
-        indicator_queues: saved.indicator_queues.clone(),
-        trip_request: saved.trip_request.clone(),
-        trip_request_tail: saved.trip_request_tail,
-        highest_freed: saved.highest_freed,
-        dialog_texts: saved.dialog_texts.clone(),
-    };
-    let mut raw_v14 = Vec::new();
-    raw_v14.extend_from_slice(&14u32.to_le_bytes());
-    raw_v14.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
-    raw_v14.extend_from_slice(&postcard::to_allocvec(&v14).unwrap());
-    let (from14, rep) = Saved::decode_with_report(&raw_v14).unwrap();
-    assert_eq!(
-        (rep.original_version, rep.final_version, rep.steps_applied),
-        (14, FORMAT, 4)
-    );
-    let migrated = &from14.world().person_outfits[&7];
-    assert_eq!(migrated.head.as_ref().unwrap().order, 0);
-    assert_eq!(migrated.head.as_ref().unwrap().catalog, None);
-    assert_eq!(migrated.next_attachment_order, 1);
-    assert!(from14.world().loaded_indexed_suit_catalogs.is_empty());
 }
 
 #[test]
-fn format_16_round_trips_animator_offsets_and_migrates_v15() {
+fn saved_round_trips_animator_offsets() {
     let mut world = World::empty();
     let mut animator = sims_sim::animator::LOADED;
     animator.position = [32.0, 48.0, 2.0].map(sims_core::F32::from_f32);
@@ -528,9 +336,8 @@ fn format_16_round_trips_animator_offsets_and_migrates_v15() {
     let saved = bare_saved(world.clone());
     let hash = saved.world.hash();
 
-    let decoded = Saved::decode_strict(&saved.encode()).unwrap();
+    let decoded = Saved::decode(&saved.encode()).unwrap();
     assert_eq!(decoded.world().animators[&7].offset, animator.offset);
-    assert!(!decoded.needs_legacy_animator_offsets());
     assert_eq!(decoded.world().hash(), hash);
 
     // Editing or removing an animator before `encode` derives offsets live
@@ -538,7 +345,7 @@ fn format_16_round_trips_animator_offsets_and_migrates_v15() {
     let mut edited = decoded.clone();
     let updated_offset = [8.0, 0.0, 0.0].map(sims_core::F32::from_f32);
     edited.world.animators.get_mut(&7).unwrap().offset = updated_offset;
-    let redecoded = Saved::decode_strict(&edited.encode()).unwrap();
+    let redecoded = Saved::decode(&edited.encode()).unwrap();
     assert_eq!(redecoded.world().animators[&7].offset, updated_offset);
     assert_eq!(
         redecoded.animator_offsets.as_ref().unwrap().get(&7),
@@ -546,7 +353,7 @@ fn format_16_round_trips_animator_offsets_and_migrates_v15() {
     );
     let mut removed = redecoded.clone();
     removed.world.animators.remove(&7);
-    let after_remove = Saved::decode_strict(&removed.encode()).unwrap();
+    let after_remove = Saved::decode(&removed.encode()).unwrap();
     assert!(after_remove.animator_offsets.as_ref().unwrap().is_empty());
 
     // Typed world replacement (`with_world`) derives offsets from the
@@ -559,91 +366,32 @@ fn format_16_round_trips_animator_offsets_and_migrates_v15() {
     other_world.animators.insert(7, other_anim.clone());
     let replaced = decoded.with_world(other_world.clone());
     assert_eq!(replaced.world().animators[&7].offset, other_anim.offset);
-    let replaced_rt = Saved::decode_strict(&replaced.encode()).unwrap();
+    let replaced_rt = Saved::decode(&replaced.encode()).unwrap();
     assert_eq!(replaced_rt.world().animators[&7].offset, other_anim.offset);
 
     // WorldSnapshot-style replacement (all zero offsets) clears base offsets.
     let mut snap_world = other_world;
     snap_world.animators.get_mut(&7).unwrap().offset = [sims_core::F32::ZERO; 3];
     let snap_replaced = decoded.with_world(snap_world);
-    let snap_rt = Saved::decode_strict(&snap_replaced.encode()).unwrap();
+    let snap_rt = Saved::decode(&snap_replaced.encode()).unwrap();
     assert_eq!(
         snap_rt.world().animators[&7].offset,
         [sims_core::F32::ZERO; 3]
     );
     assert!(snap_rt.animator_offsets.as_ref().unwrap().is_empty());
 
-    let v15 = SavedV15 {
-        world: saved.world.clone(),
-        ticks: saved.ticks,
-        start: saved.start,
-        answers: saved.answers.clone(),
-        fresh: saved.fresh.clone(),
-        view_rotation: saved.view_rotation,
-        answered: saved.answered,
-        house: saved.house,
-        family: saved.family,
-        loaded: saved.loaded,
-        view_centre: saved.view_centre,
-        floor_rotation: saved.floor_rotation,
-        replay_view: saved.replay_view,
-        last_dialog_text: saved.last_dialog_text.clone(),
-        character_names: saved.character_names.clone(),
-        lot_name: saved.lot_name.clone(),
-        lot_description: saved.lot_description.clone(),
-        deletion_epoch: saved.deletion_epoch,
-        generated_portrait_2002: saved.generated_portrait_2002.clone(),
-        made_portrait_head: saved.made_portrait_head.clone(),
-        ambiguous_portraits: saved.ambiguous_portraits.clone(),
-        loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
-        loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
-        loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
-        made_outfits: saved.made_outfits.clone().into_inner(),
-        person_outfits: saved.person_outfits.clone().into(),
-        scratch_ptr_set: saved.scratch_ptr_set.clone(),
-        scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
-        scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
-        scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
-        runtime_added_suits: saved.runtime_added_suits.clone(),
-        suit_scan_cache: saved
-            .suit_scan_cache
-            .clone()
-            .map(sims_sim::CowBox::into_inner),
-        special_panels: saved.special_panels.clone(),
-        special_panel_responses: saved.special_panel_responses.clone(),
-        family_flags: saved.family_flags.clone(),
-        indicator_queues: saved.indicator_queues.clone(),
-        trip_request: saved.trip_request.clone(),
-        trip_request_tail: saved.trip_request_tail,
-        highest_freed: saved.highest_freed,
-        dialog_texts: saved.dialog_texts.clone(),
-        loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone().into_inner(),
-        person_outfit_meta: saved.person_outfit_meta.clone(),
-    };
-    let mut raw_v15 = Vec::new();
-    raw_v15.extend_from_slice(&15u32.to_le_bytes());
-    raw_v15.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
-    raw_v15.extend_from_slice(&postcard::to_allocvec(&v15).unwrap());
-    let (from15, rep) = Saved::decode_with_report(&raw_v15).unwrap();
-    assert_eq!(
-        (rep.original_version, rep.final_version, rep.steps_applied),
-        (15, FORMAT, 3)
-    );
-    assert!(from15.needs_legacy_animator_offsets());
-    assert_eq!(from15.deferred_joiners, None);
-    assert_eq!(
-        from15.world().animators[&7].offset,
-        [sims_core::F32::ZERO; 3]
-    );
-    // Re-encoding a migrated pre-v16 save before lot restore preserves the
-    // legacy marker so catalog-backed restore can still reconstruct offsets.
-    let reencoded_from15 = Saved::decode_strict(&from15.encode()).unwrap();
-    assert!(reencoded_from15.needs_legacy_animator_offsets());
-    assert!(Saved::decode(&raw_v15[..raw_v15.len() - 1]).is_err());
+    // A record without its offsets (an earlier build's marker) is refused.
+    let mut unmarked = decoded.clone();
+    unmarked.animator_offsets = None;
+    let mut bytes = FORMAT.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+    bytes.extend(postcard::to_allocvec(&unmarked).unwrap());
+    let error = Saved::decode(&bytes).unwrap_err().to_string();
+    assert!(error.contains("lacks its animator offsets"), "{error}");
 }
 
 #[test]
-fn format_17_keeps_deferred_joiners_and_16_migrates_to_none() {
+fn saved_keeps_deferred_joiners() {
     let mut world = World::empty();
     let mut animator = sims_sim::animator::LOADED;
     animator.position = [32.0, 48.0, 2.0].map(sims_core::F32::from_f32);
@@ -659,15 +407,10 @@ fn format_17_keeps_deferred_joiners_and_16_migrates_to_none() {
     };
     saved.deferred_joiners = Some(pending.clone());
     let bytes = saved.encode();
-    let (decoded, rep) = Saved::decode_with_report(&bytes).unwrap();
-    assert_eq!(
-        (rep.original_version, rep.final_version, rep.steps_applied),
-        (FORMAT, FORMAT, 0)
-    );
+    let decoded = Saved::decode(&bytes).unwrap();
     assert_eq!(decoded.deferred_joiners, Some(pending.clone()));
     assert!(decoded.has_deferred_joiners());
     assert_eq!(decoded.world().animators[&7].offset, animator.offset);
-    assert!(!decoded.needs_legacy_animator_offsets());
 
     // In-place world edits (`with_world`) keep `deferred_joiners`, while
     // world-only imports clear it via `forget_deferred_joiners`.
@@ -676,79 +419,12 @@ fn format_17_keeps_deferred_joiners_and_16_migrates_to_none() {
     let mut imported = edited.clone();
     imported.forget_deferred_joiners();
     assert!(!imported.has_deferred_joiners());
-    let imported_rt = Saved::decode_strict(&imported.encode()).unwrap();
+    let imported_rt = Saved::decode(&imported.encode()).unwrap();
     assert_eq!(imported_rt.deferred_joiners, None);
-
-    let v16 = SavedV16 {
-        world: saved.world.clone(),
-        ticks: saved.ticks,
-        start: saved.start,
-        answers: saved.answers.clone(),
-        fresh: saved.fresh.clone(),
-        view_rotation: saved.view_rotation,
-        answered: saved.answered,
-        house: saved.house,
-        family: saved.family,
-        loaded: saved.loaded,
-        view_centre: saved.view_centre,
-        floor_rotation: saved.floor_rotation,
-        replay_view: saved.replay_view,
-        last_dialog_text: saved.last_dialog_text.clone(),
-        character_names: saved.character_names.clone(),
-        lot_name: saved.lot_name.clone(),
-        lot_description: saved.lot_description.clone(),
-        deletion_epoch: saved.deletion_epoch,
-        generated_portrait_2002: saved.generated_portrait_2002.clone(),
-        made_portrait_head: saved.made_portrait_head.clone(),
-        ambiguous_portraits: saved.ambiguous_portraits.clone(),
-        loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
-        loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
-        loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
-        made_outfits: saved.made_outfits.clone().into_inner(),
-        person_outfits: saved.person_outfits.clone().into(),
-        scratch_ptr_set: saved.scratch_ptr_set.clone(),
-        scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
-        scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
-        scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
-        runtime_added_suits: saved.runtime_added_suits.clone(),
-        suit_scan_cache: saved
-            .suit_scan_cache
-            .clone()
-            .map(sims_sim::CowBox::into_inner),
-        special_panels: saved.special_panels.clone(),
-        special_panel_responses: saved.special_panel_responses.clone(),
-        family_flags: saved.family_flags.clone(),
-        indicator_queues: saved.indicator_queues.clone(),
-        trip_request: saved.trip_request.clone(),
-        trip_request_tail: saved.trip_request_tail,
-        highest_freed: saved.highest_freed,
-        dialog_texts: saved.dialog_texts.clone(),
-        loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone().into_inner(),
-        person_outfit_meta: saved.person_outfit_meta.clone(),
-        animator_offsets: Some(collect_animator_offsets(&saved.world)),
-    };
-    let mut raw_v16 = Vec::new();
-    raw_v16.extend_from_slice(&16u32.to_le_bytes());
-    raw_v16.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
-    raw_v16.extend_from_slice(&postcard::to_allocvec(&v16).unwrap());
-    let (from16, rep16) = Saved::decode_with_report(&raw_v16).unwrap();
-    assert_eq!(
-        (
-            rep16.original_version,
-            rep16.final_version,
-            rep16.steps_applied
-        ),
-        (16, FORMAT, 2)
-    );
-    assert_eq!(from16.deferred_joiners, None);
-    assert_eq!(from16.deferred_offline_sync, None);
-    assert_eq!(from16.world().animators[&7].offset, animator.offset);
-    assert!(!from16.needs_legacy_animator_offsets());
-    assert!(Saved::decode(&raw_v16[..raw_v16.len() - 1]).is_err());
 }
 
 #[test]
-fn format_18_keeps_deferred_offline_sync_and_17_migrates_to_none() {
+fn saved_keeps_deferred_offline_sync() {
     let mut saved = bare_saved(World::empty());
     let pending = crate::boot::DeferredOfflineSync {
         manual_pause: true,
@@ -756,82 +432,13 @@ fn format_18_keeps_deferred_offline_sync_and_17_migrates_to_none() {
     };
     saved.deferred_offline_sync = Some(pending);
     let bytes = saved.encode();
-    let (decoded, rep) = Saved::decode_with_report(&bytes).unwrap();
-    assert_eq!(
-        (rep.original_version, rep.final_version, rep.steps_applied),
-        (FORMAT, FORMAT, 0)
-    );
+    let decoded = Saved::decode(&bytes).unwrap();
     assert_eq!(decoded.deferred_offline_sync, Some(pending));
 
     let edited = decoded.with_world(decoded.world().clone());
     assert_eq!(edited.deferred_offline_sync, Some(pending));
     let mut imported = edited.clone();
     imported.forget_deferred_offline_sync();
-    let imported_rt = Saved::decode_strict(&imported.encode()).unwrap();
+    let imported_rt = Saved::decode(&imported.encode()).unwrap();
     assert_eq!(imported_rt.deferred_offline_sync, None);
-
-    let v17 = SavedV17 {
-        world: saved.world.clone(),
-        ticks: saved.ticks,
-        start: saved.start,
-        answers: saved.answers.clone(),
-        fresh: saved.fresh.clone(),
-        view_rotation: saved.view_rotation,
-        answered: saved.answered,
-        house: saved.house,
-        family: saved.family,
-        loaded: saved.loaded,
-        view_centre: saved.view_centre,
-        floor_rotation: saved.floor_rotation,
-        replay_view: saved.replay_view,
-        last_dialog_text: saved.last_dialog_text.clone(),
-        character_names: saved.character_names.clone(),
-        lot_name: saved.lot_name.clone(),
-        lot_description: saved.lot_description.clone(),
-        deletion_epoch: saved.deletion_epoch,
-        generated_portrait_2002: saved.generated_portrait_2002.clone(),
-        made_portrait_head: saved.made_portrait_head.clone(),
-        ambiguous_portraits: saved.ambiguous_portraits.clone(),
-        loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone().into_inner(),
-        loaded_indexed_suits: saved.loaded_indexed_suits.clone().into_inner(),
-        loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone().into_inner(),
-        made_outfits: saved.made_outfits.clone().into_inner(),
-        person_outfits: saved.person_outfits.clone().into(),
-        scratch_ptr_set: saved.scratch_ptr_set.clone(),
-        scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
-        scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
-        scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
-        runtime_added_suits: saved.runtime_added_suits.clone(),
-        suit_scan_cache: saved
-            .suit_scan_cache
-            .clone()
-            .map(sims_sim::CowBox::into_inner),
-        special_panels: saved.special_panels.clone(),
-        special_panel_responses: saved.special_panel_responses.clone(),
-        family_flags: saved.family_flags.clone(),
-        indicator_queues: saved.indicator_queues.clone(),
-        trip_request: saved.trip_request.clone(),
-        trip_request_tail: saved.trip_request_tail,
-        highest_freed: saved.highest_freed,
-        dialog_texts: saved.dialog_texts.clone(),
-        loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone().into_inner(),
-        person_outfit_meta: saved.person_outfit_meta.clone(),
-        animator_offsets: Some(collect_animator_offsets(&saved.world)),
-        deferred_joiners: saved.deferred_joiners.clone(),
-    };
-    let mut raw_v17 = Vec::new();
-    raw_v17.extend_from_slice(&17u32.to_le_bytes());
-    raw_v17.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
-    raw_v17.extend_from_slice(&postcard::to_allocvec(&v17).unwrap());
-    let (from17, rep17) = Saved::decode_with_report(&raw_v17).unwrap();
-    assert_eq!(
-        (
-            rep17.original_version,
-            rep17.final_version,
-            rep17.steps_applied
-        ),
-        (17, FORMAT, 1)
-    );
-    assert_eq!(from17.deferred_offline_sync, None);
-    assert!(Saved::decode(&raw_v17[..raw_v17.len() - 1]).is_err());
 }

@@ -1,5 +1,5 @@
 //! Lot thumbnails: checked CRUD, fencing, corruption, purging,
-//! compression and the older format.
+//! compression and refusing other formats.
 
 use super::*;
 
@@ -281,19 +281,19 @@ fn lot_thumbnails_checked_crud_fencing_corruption_and_purge() {
 }
 
 #[test]
-fn lot_thumbnail_v2_roundtrip_compression_and_v1_backwards_compatibility() {
+fn lot_thumbnail_roundtrip_compression_and_other_formats_refused() {
     use redb::ReadableDatabase;
     use sha2::{Digest, Sha256};
-    use sims_sim::{StoredLotThumbnail, ThumbnailSurface565};
+    use sims_sim::{LOT_THUMBNAIL_FORMAT, StoredLotThumbnail, ThumbnailSurface565};
 
-    let db = TempDb::new("thumb_v1_v2_compat");
+    let db = TempDb::new("thumb_compression_formats");
     let store = NeighborhoodStore::open(&db.0).unwrap();
     store
         .save_neighborhood("NH1", &sample_neighborhood("NH1"))
         .unwrap();
     let nh1 = store.load_neighborhood("NH1").unwrap().unwrap();
 
-    // 128x96 RGB565 thumbnail with magenta 0xf81f color key (3-byte varint in V1).
+    // 128x96 RGB565 thumbnail with magenta 0xf81f color key.
     let mut pixels = Vec::with_capacity(128 * 96);
     for y in 0..96u16 {
         for x in 0..128u16 {
@@ -307,8 +307,8 @@ fn lot_thumbnail_v2_roundtrip_compression_and_v1_backwards_compatibility() {
     let normal = ThumbnailSurface565::new(128, 96, pixels.clone()).unwrap();
     let roofs_off = ThumbnailSurface565::new(128, 96, pixels).unwrap();
     let thumb = StoredLotThumbnail {
-        normal: normal.clone(),
-        roofs_off: Some(roofs_off.clone()),
+        normal,
+        roofs_off: Some(roofs_off),
     };
     store
         .save_lot_thumbnail_checked("NH1", nh1.instance_id, 5, &thumb)
@@ -323,59 +323,47 @@ fn lot_thumbnail_v2_roundtrip_compression_and_v1_backwards_compatibility() {
     const THUMB_TABLE: redb::TableDefinition<(&str, u32), &[u8]> =
         redb::TableDefinition::new("neighborhood_lot_thumbnails");
 
-    #[derive(serde::Serialize)]
-    struct LegacyThumbV1 {
-        neighborhood_id: String,
-        lot_id: u32,
-        normal: ThumbnailSurface565,
-        roofs_off: Option<ThumbnailSurface565>,
-    }
-    let v1_body = postcard::to_allocvec(&LegacyThumbV1 {
-        neighborhood_id: "NH1".into(),
-        lot_id: 6,
-        normal,
-        roofs_off: Some(roofs_off),
-    })
-    .unwrap();
-    let mut h = Sha256::new();
-    h.update(b"sims-sim:lot-thumbnail:v1");
-    h.update(1u32.to_le_bytes());
-    h.update(&v1_body);
-    let mut v1_framed = Vec::new();
-    v1_framed.extend_from_slice(b"THMB");
-    v1_framed.extend_from_slice(&1u32.to_le_bytes());
-    v1_framed.extend_from_slice(&h.finalize());
-    v1_framed.extend_from_slice(&v1_body);
-
+    // Both surfaces are 2 bytes per pixel raw; the record is far smaller.
     let raw_db = redb::Database::open(&db.0).unwrap();
-    let v2_len = {
+    let raw = {
         let r = raw_db.begin_read().unwrap();
         let t = r.open_table(THUMB_TABLE).unwrap();
-        t.get(("NH1", 5)).unwrap().unwrap().value().len()
+        t.get(("NH1", 5)).unwrap().unwrap().value().to_vec()
     };
+    let raw_pixel_bytes = 2 * 128 * 96 * 2;
     assert!(
-        v2_len * 4 < v1_framed.len(),
-        "expected V2 ({v2_len} B) to be >4x smaller than V1 ({} B)",
-        v1_framed.len()
+        raw.len() * 4 < raw_pixel_bytes,
+        "expected the record ({} B) to be >4x smaller than its pixels ({raw_pixel_bytes} B)",
+        raw.len()
     );
+    // The same record re-signed as an older format is refused.
+    let older = LOT_THUMBNAIL_FORMAT - 1;
+    let body = &raw[40..];
+    let mut h = Sha256::new();
+    h.update(b"sims-sim:lot-thumbnail:v1");
+    h.update(older.to_le_bytes());
+    h.update(body);
+    let mut older_framed = b"THMB".to_vec();
+    older_framed.extend_from_slice(&older.to_le_bytes());
+    older_framed.extend_from_slice(&h.finalize());
+    older_framed.extend_from_slice(body);
     {
         let w = raw_db.begin_write().unwrap();
         {
             let mut t = w.open_table(THUMB_TABLE).unwrap();
-            t.insert(("NH1", 6), v1_framed.as_slice()).unwrap();
+            t.insert(("NH1", 5), older_framed.as_slice()).unwrap();
         }
         w.commit().unwrap();
     }
     drop(raw_db);
 
     let store = NeighborhoodStore::open(&db.0).unwrap();
-    assert_eq!(
-        store.load_lot_thumbnail("NH1", 5).unwrap().as_ref(),
-        Some(&thumb)
-    );
-    assert_eq!(
-        store.load_lot_thumbnail("NH1", 6).unwrap().as_ref(),
-        Some(&thumb)
+    let error = store.load_lot_thumbnail("NH1", 5).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!(
+            "unsupported lot thumbnail format {older} (expected {LOT_THUMBNAIL_FORMAT})"
+        )),
+        "{error}"
     );
     drop(store);
 

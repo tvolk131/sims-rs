@@ -27,7 +27,6 @@
 //!   [`World`] snapshot (~4.25 µs) and hand off encoding, hashing, and REDB
 //!   commits to a background worker thread with zero borrows.
 
-use crate::migration::decode_postcard_exact;
 use crate::neighborhood_store::{NEIGHBORHOODS as NEIGHBORHOODS_TABLE, StoredNeighborhood};
 use crate::{Error, World};
 use flate2::Compression;
@@ -70,24 +69,16 @@ const RECORD_HASH_DOMAIN: &[u8] = b"sims-sim:autosave-record:v1";
 /// 32-byte record SHA-256.
 const RECORD_HEADER_LEN: usize = 4 + 4 + 32;
 
-/// Upper bound on decompressed V2 autosave payload size (128 MiB) to guard
+/// Upper bound on decompressed autosave payload size (128 MiB) to guard
 /// against malformed compressed payloads.
 const MAX_AUTOSAVE_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
 
-/// Earliest supported autosave record format version.
-pub const AUTOSAVE_MIN_FORMAT: u32 = 1;
-
-/// Current autosave record format version (V2: deflate-compressed payload with
-/// split metadata header for fast metadata-only listing; V3: V2's layout,
-/// whose [`SavePayloadKind::WorldSnapshot`] payloads keep the made person
-/// types in the order made, so a V2 build refuses them rather than saving
-/// them back by GUID. An older record's world reads them back by GUID:
-/// [`LoadedSave::decode_world`]).
-pub const AUTOSAVE_FORMAT: u32 = 3;
-
-/// The first autosave record format whose world snapshots keep the made
-/// person types in the order made ([`crate::characters::MadeTypes`]).
-pub const AUTOSAVE_MADE_ORDER_FORMAT: u32 = 3;
+/// Autosave record format version: a metadata header for fast metadata-only
+/// listing followed by the deflate-compressed payload, whose
+/// [`SavePayloadKind::WorldSnapshot`] payloads are [`World::encode_snapshot`]'s
+/// (indicator refreshes and animator offsets required). Only this version is
+/// read; a record of any other version is refused, never migrated.
+pub const AUTOSAVE_FORMAT: u32 = 4;
 
 /// Default maximum number of rotating autosave slots kept per
 /// `(neighborhood_id, lot_id)`.

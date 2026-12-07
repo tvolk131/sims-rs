@@ -793,11 +793,11 @@ fn validated_commits_pruning_and_fallback_reject_malformed_payloads() {
 }
 
 #[test]
-fn autosave_v2_compression_v1_compat_and_fast_metadata_listing() {
+fn autosave_compression_refuses_other_formats_and_lists_metadata_fast() {
     use redb::ReadableDatabase;
     use sha2::{Digest, Sha256};
 
-    let db = TempDb::new("autosave_v1_v2_meta");
+    let db = TempDb::new("autosave_compression_meta");
     let store = AutosaveStore::open(&db.0).unwrap();
 
     // Repetitive 64 KiB payload representing a realistic serialized Saved lot.
@@ -808,104 +808,77 @@ fn autosave_v2_compression_v1_compat_and_fast_metadata_listing() {
     }
     let expected_sha: [u8; 32] = Sha256::digest(&payload).into();
 
-    let v2_meta = store
+    let meta = store
         .save_manual(
             "UserData",
             5,
             9001,
             Some(1_700_000_000),
-            "Goth V2",
+            "Goth",
             SavePayload::saved_lot(payload.clone()),
         )
         .unwrap();
-    assert_eq!(v2_meta.format_version, AUTOSAVE_FORMAT);
-    assert_eq!(v2_meta.payload_len, payload.len());
-    assert_eq!(v2_meta.payload_sha256, expected_sha);
+    assert_eq!(meta.format_version, AUTOSAVE_FORMAT);
+    assert_eq!(meta.payload_len, payload.len());
+    assert_eq!(meta.payload_sha256, expected_sha);
 
-    let loaded_v2 = store.load_manual("UserData", 5).unwrap();
-    assert_eq!(loaded_v2.payload, payload);
-    assert_eq!(loaded_v2.metadata, v2_meta);
+    let loaded = store.load_manual("UserData", 5).unwrap();
+    assert_eq!(loaded.payload, payload);
+    assert_eq!(loaded.metadata, meta);
     drop(store);
 
-    // Inject a genuine V1 uncompressed autosave record at Autosave(1) and verify
-    // V2 size is dramatically smaller while V1 still decodes bit-identically.
     const MANUAL_TABLE: redb::TableDefinition<(&str, u32), &[u8]> =
         redb::TableDefinition::new("autosave_manual");
     const RING_TABLE: redb::TableDefinition<(&str, u32, u64), &[u8]> =
         redb::TableDefinition::new("autosave_ring");
 
-    #[derive(serde::Serialize)]
-    struct LegacyAutosaveV1 {
-        slot: SaveSlot,
-        neighborhood_id: String,
-        lot_id: u32,
-        sim_tick: u64,
-        saved_at_unix_secs: Option<u64>,
-        label: String,
-        payload_kind: SavePayloadKind,
-        payload_sha256: [u8; 32],
-        payload: Vec<u8>,
-    }
-    let v1_body = postcard::to_allocvec(&LegacyAutosaveV1 {
-        slot: SaveSlot::Autosave(1),
-        neighborhood_id: "UserData".into(),
-        lot_id: 5,
-        sim_tick: 8000,
-        saved_at_unix_secs: Some(1_699_999_000),
-        label: "Goth V1".into(),
-        payload_kind: SavePayloadKind::SavedLot,
-        payload_sha256: expected_sha,
-        payload: payload.clone(),
-    })
-    .unwrap();
-    let mut h = Sha256::new();
-    h.update(b"sims-sim:autosave-record:v1");
-    h.update(1u32.to_le_bytes());
-    h.update(&v1_body);
-    let mut v1_framed = Vec::new();
-    v1_framed.extend_from_slice(b"SAVG");
-    v1_framed.extend_from_slice(&1u32.to_le_bytes());
-    v1_framed.extend_from_slice(&h.finalize());
-    v1_framed.extend_from_slice(&v1_body);
-
     let raw_db = redb::Database::open(&db.0).unwrap();
-    let v2_len = {
+    let raw = {
         let r = raw_db.begin_read().unwrap();
         let t = r.open_table(MANUAL_TABLE).unwrap();
-        t.get(("UserData", 5)).unwrap().unwrap().value().len()
+        t.get(("UserData", 5)).unwrap().unwrap().value().to_vec()
     };
     assert!(
-        v2_len * 4 < v1_framed.len(),
-        "expected V2 ({v2_len} B) to be >4x smaller than V1 ({} B)",
-        v1_framed.len()
+        raw.len() * 4 < payload.len(),
+        "expected the record ({} B) to be >4x smaller than its payload ({} B)",
+        raw.len(),
+        payload.len()
     );
+
+    // The same record, re-signed as the previous format, sits at Autosave(1).
+    let older = AUTOSAVE_FORMAT - 1;
+    let body = &raw[40..];
+    let mut h = Sha256::new();
+    h.update(b"sims-sim:autosave-record:v1");
+    h.update(older.to_le_bytes());
+    h.update(body);
+    let mut older_framed = b"SAVG".to_vec();
+    older_framed.extend_from_slice(&older.to_le_bytes());
+    older_framed.extend_from_slice(&h.finalize());
+    older_framed.extend_from_slice(body);
     {
         let w = raw_db.begin_write().unwrap();
         {
             let mut rt = w.open_table(RING_TABLE).unwrap();
-            rt.insert(("UserData", 5, 1), v1_framed.as_slice()).unwrap();
+            rt.insert(("UserData", 5, 1), older_framed.as_slice())
+                .unwrap();
         }
         w.commit().unwrap();
     }
     drop(raw_db);
 
     let store = AutosaveStore::open(&db.0).unwrap();
-    // Fast metadata-only listing sees both V2 manual and V1 autosave cleanly.
+    // Fast metadata-only listing reads the current record and flags the older one.
     let meta_list = store.list_saves_metadata("UserData", 5).unwrap();
     assert_eq!(meta_list.len(), 2);
-    assert_eq!(meta_list[0].metadata(), Some(&v2_meta));
-    let v1_meta = meta_list[1].metadata().expect("V1 metadata intact");
-    assert_eq!(v1_meta.format_version, 1);
-    assert_eq!(v1_meta.label, "Goth V1");
-    assert_eq!(v1_meta.payload_len, payload.len());
-    assert_eq!(v1_meta.payload_sha256, expected_sha);
+    assert_eq!(meta_list[0].metadata(), Some(&meta));
+    assert!(meta_list[1].metadata().is_none());
 
-    // Full V1 load restores exact payload bytes.
-    let loaded_v1 = store
-        .load_save("UserData", 5, SaveSlot::Autosave(1))
-        .unwrap();
-    assert_eq!(loaded_v1.payload, payload);
-    assert_eq!(loaded_v1.metadata.format_version, 1);
+    assert!(matches!(
+        store.load_save("UserData", 5, SaveSlot::Autosave(1)),
+        Err(SaveError::UnsupportedVersion { found, expected, .. })
+            if found == older && expected == AUTOSAVE_FORMAT
+    ));
 }
 
 #[test]
@@ -949,14 +922,14 @@ fn autosave_v2_rejects_oversized_writes_trailing_deflate_bytes_and_bad_payload_s
     const MANUAL_TABLE: redb::TableDefinition<(&str, u32), &[u8]> =
         redb::TableDefinition::new("autosave_manual");
 
-    let sign_v2 = |body: &[u8]| -> Vec<u8> {
+    let sign = |body: &[u8]| -> Vec<u8> {
         let mut h = Sha256::new();
         h.update(b"sims-sim:autosave-record:v1");
-        h.update(2u32.to_le_bytes());
+        h.update(AUTOSAVE_FORMAT.to_le_bytes());
         h.update(body);
         let mut framed = Vec::with_capacity(40 + body.len());
         framed.extend_from_slice(b"SAVG");
-        framed.extend_from_slice(&2u32.to_le_bytes());
+        framed.extend_from_slice(&AUTOSAVE_FORMAT.to_le_bytes());
         framed.extend_from_slice(&h.finalize());
         framed.extend_from_slice(body);
         framed
@@ -988,7 +961,7 @@ fn autosave_v2_rejects_oversized_writes_trailing_deflate_bytes_and_bad_payload_s
     // (a) Append trailing junk bytes after valid compressed stream + re-sign.
     let mut trailing_body = valid_raw[40..].to_vec();
     trailing_body.extend_from_slice(b"JUNK");
-    let trailing_framed = sign_v2(&trailing_body);
+    let trailing_framed = sign(&trailing_body);
     {
         let w = raw_db.begin_write().unwrap();
         {
@@ -1015,7 +988,7 @@ fn autosave_v2_rejects_oversized_writes_trailing_deflate_bytes_and_bad_payload_s
         .position(|w| w == expected_sha)
         .expect("payload_sha256 in V2 header");
     bad_sha_body[pos] ^= 0xff;
-    let bad_sha_framed = sign_v2(&bad_sha_body);
+    let bad_sha_framed = sign(&bad_sha_body);
     {
         let raw_db = redb::Database::open(&db.0).unwrap();
         let w = raw_db.begin_write().unwrap();
@@ -1035,7 +1008,7 @@ fn autosave_v2_rejects_oversized_writes_trailing_deflate_bytes_and_bad_payload_s
 }
 
 #[test]
-fn validated_with_sha256_fast_path_supplies_exact_digest_across_v2_and_v1() {
+fn validated_with_sha256_fast_path_supplies_exact_digest() {
     use sha2::{Digest, Sha256};
     use std::cell::RefCell;
 
@@ -1143,19 +1116,10 @@ fn validated_with_sha256_fast_path_supplies_exact_digest_across_v2_and_v1() {
     assert_eq!(fallback.skipped_corrupt.len(), 1);
 }
 
-/// A world snapshot record keeps the made person types in the order made
-/// from record format 3 on; a format-2 record (a build that kept them by
-/// GUID) reads them back by GUID. A format-2 build refuses format 3.
+/// A world snapshot record keeps the made person types in the order made.
 #[test]
 fn world_snapshot_records_keep_made_types_in_the_order_made() {
-    use sha2::{Digest, Sha256};
-    use sims_sim::AUTOSAVE_MADE_ORDER_FORMAT;
     use sims_sim::characters::Character;
-
-    const MANUAL_TABLE: redb::TableDefinition<(&str, u32), &[u8]> =
-        redb::TableDefinition::new("autosave_manual");
-    assert_eq!(AUTOSAVE_FORMAT, 3);
-    assert_eq!(AUTOSAVE_MADE_ORDER_FORMAT, 3);
 
     let made = |guid: u32, file: i32| {
         (
@@ -1185,45 +1149,10 @@ fn world_snapshot_records_keep_made_types_in_the_order_made() {
             SavePayload::from_world(world),
         )
         .unwrap();
-    assert_eq!(meta.format_version, 3);
+    assert_eq!(meta.format_version, AUTOSAVE_FORMAT);
     let loaded = store.load_manual("UserData", 5).unwrap();
     assert_eq!(
         keys(&loaded.decode_world().unwrap()),
         [0x0005_7000, 0x0005_1000]
-    );
-    drop(store);
-
-    // The same record as format 2 wrote it.
-    let raw_db = redb::Database::open(&db.0).unwrap();
-    let raw = {
-        let r = raw_db.begin_read().unwrap();
-        let t = r.open_table(MANUAL_TABLE).unwrap();
-        t.get(("UserData", 5)).unwrap().unwrap().value().to_vec()
-    };
-    let body = &raw[40..];
-    let mut h = Sha256::new();
-    h.update(b"sims-sim:autosave-record:v1");
-    h.update(2u32.to_le_bytes());
-    h.update(body);
-    let mut v2 = b"SAVG".to_vec();
-    v2.extend_from_slice(&2u32.to_le_bytes());
-    v2.extend_from_slice(&h.finalize());
-    v2.extend_from_slice(body);
-    {
-        let w = raw_db.begin_write().unwrap();
-        {
-            let mut t = w.open_table(MANUAL_TABLE).unwrap();
-            t.insert(("UserData", 5), v2.as_slice()).unwrap();
-        }
-        w.commit().unwrap();
-    }
-    drop(raw_db);
-
-    let store = AutosaveStore::open(&db.0).unwrap();
-    let loaded = store.load_manual("UserData", 5).unwrap();
-    assert_eq!(loaded.metadata.format_version, 2);
-    assert_eq!(
-        keys(&loaded.decode_world().unwrap()),
-        [0x0005_1000, 0x0005_7000]
     );
 }

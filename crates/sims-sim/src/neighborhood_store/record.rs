@@ -2,14 +2,9 @@
 
 use super::*;
 
-/// Current [`StoredNeighborhood`] schema version. Older versions
-/// (`NEIGHBORHOOD_MIN_FORMAT..NEIGHBORHOOD_FORMAT`) are upgraded deterministically
-/// via [`crate::migration::NEIGHBORHOOD_MIGRATIONS`] (format 2 added
-/// `instance_id` and `deleted_characters`; format 3 added `deletion_epoch` and
-/// `deleted_at_epoch`; format 4 added `family_surnames`; format 5 keeps
-/// `made_characters` in the order made, in format 4's layout, so a format-4
-/// build refuses it; format 6 holds family 0 as the original reads it,
-/// without a member list, in format 5's layout).
+/// Current [`StoredNeighborhood`] schema version. Only this version is read;
+/// a record of any other version is refused, never migrated. Bump it in the
+/// commit that changes the record's fields or what they mean.
 pub const NEIGHBORHOOD_FORMAT: u32 = 6;
 
 /// Default `"architecture value multiplier"` from `Global.far` `FCNS #4`
@@ -308,29 +303,13 @@ impl StoredNeighborhood {
         out
     }
 
-    /// Decodes bytes written by [`StoredNeighborhood::encode`] (or an older
-    /// supported schema version `1..=NEIGHBORHOOD_FORMAT`), applying registered
-    /// forward migrations deterministically in memory.
+    /// Decodes bytes written by [`StoredNeighborhood::encode`], refusing any
+    /// format other than [`NEIGHBORHOOD_FORMAT`], truncated payloads, and
+    /// trailing bytes.
     pub fn decode(name: &str, bytes: &[u8]) -> Result<Self> {
-        Self::decode_with_report(name, bytes)
-            .map(|(neighborhood, _)| neighborhood)
+        split_versioned(name, bytes, NEIGHBORHOOD_FORMAT)
+            .and_then(|body| decode_postcard_exact(name, NEIGHBORHOOD_FORMAT, body))
             .map_err(|error| Error::Snapshot(error.to_string()))
-    }
-
-    /// Decodes bytes from any supported schema version (`1..=NEIGHBORHOOD_FORMAT`)
-    /// and returns both the migrated [`StoredNeighborhood`] and its
-    /// [`MigrationReport`], or a structured [`MigrationError`].
-    pub fn decode_with_report(
-        name: &str,
-        bytes: &[u8],
-    ) -> std::result::Result<(Self, MigrationReport), MigrationError> {
-        decode_neighborhood_with_report(name, bytes)
-    }
-
-    /// Decodes bytes strictly at [`NEIGHBORHOOD_FORMAT`] without running
-    /// forward migrations for older schema versions.
-    pub fn decode_strict(name: &str, bytes: &[u8]) -> std::result::Result<Self, MigrationError> {
-        decode_neighborhood_strict(name, bytes)
     }
 
     /// Writes back live simulation neighborhood state from `world` into this

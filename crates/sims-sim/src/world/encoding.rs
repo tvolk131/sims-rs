@@ -27,8 +27,7 @@ impl World {
     /// node holds a scale other than the identity, the body scales
     /// ([`World::body_scales`]). The canonical encoding comes first
     /// and unchanged, so [`World::decode`], which reads it and stops, still
-    /// reads the payload, as an older build does. A world with every body at
-    /// the identity encodes as it did before the scales were kept.
+    /// reads the payload.
     pub fn encode_snapshot(&self) -> Vec<u8> {
         let mut bytes = self.encode();
         let queues =
@@ -50,75 +49,43 @@ impl World {
         bytes
     }
 
-    /// Reads [`World::encode_snapshot`]'s payload. A payload with nothing
-    /// after the world (one saved before the refreshes were kept) has none
-    /// pending and empty star pools: a caller that plays the world on
-    /// takes its pools from where its stars stand, through
-    /// [`World::decode_snapshot_parts`].
+    /// Reads [`World::encode_snapshot`]'s payload: the world, with its pending
+    /// indicator refreshes and star pools ([`World::indicator_queues`]), its
+    /// stored animator placement offsets applied to matching animators, and
+    /// any body scales ([`World::body_scales`]) of its people. A payload
+    /// missing the refreshes or the offsets, and bytes after the last part,
+    /// are refused.
     pub fn decode_snapshot(bytes: &[u8]) -> Result<Self> {
-        let (mut world, queues, _) = Self::decode_snapshot_parts(bytes)?;
-        world.indicator_queues = queues.unwrap_or_default();
-        Ok(world)
-    }
-
-    /// [`World::decode_snapshot`]'s parts: the world (with any decoded
-    /// animator placement offsets already applied to matching animators, any
-    /// body scales ([`World::body_scales`]) of its people, and
-    /// no pending indicator refreshes), the payload's own refreshes and star
-    /// pools (`None` for a payload saved before they were kept), and the
-    /// payload's stored animator offsets (`None` for an older payload saved
-    /// before offsets were persisted, `Some(map)` for a current snapshot where
-    /// an empty map means explicitly all-zero offsets).
-    #[allow(clippy::type_complexity)]
-    pub fn decode_snapshot_parts(
-        bytes: &[u8],
-    ) -> Result<(
-        Self,
-        Option<IndicatorQueues>,
-        Option<BTreeMap<u16, [sims_core::F32; 3]>>,
-    )> {
         let (mut world, rest): (Self, _) =
             postcard::take_from_bytes(bytes).map_err(|e| Error::Snapshot(e.to_string()))?;
-        let (queues, animator_offsets) = if rest.is_empty() {
-            (None, None)
-        } else {
-            let (queues, rest) = postcard::take_from_bytes::<IndicatorQueues>(rest)
-                .map_err(|e| Error::Snapshot(format!("indicator refreshes: {e}")))?;
-            if rest.is_empty() {
-                (Some(queues), None)
-            } else {
-                let (mut offsets, rest) =
-                    postcard::take_from_bytes::<BTreeMap<u16, [sims_core::F32; 3]>>(rest)
-                        .map_err(|e| Error::Snapshot(format!("animator offsets: {e}")))?;
-                if !rest.is_empty() {
-                    let (scales, rest) = crate::body_scale::take_body_scales(rest)
-                        .map_err(|e| Error::Snapshot(format!("body scales: {e}")))?;
-                    if !rest.is_empty() {
-                        return Err(Error::Snapshot(format!(
-                            "{} bytes after the body scales",
-                            rest.len()
-                        )));
-                    }
-                    world
-                        .check_body_scales(&scales)
-                        .map_err(|e| Error::Snapshot(format!("body scales: {e}")))?;
-                    world.body_scales = scales;
-                }
-                offsets.retain(|id, &mut offset| {
-                    if offset != [sims_core::F32::ZERO; 3]
-                        && let Some(animator) = world.animators.get_mut(id)
-                    {
-                        animator.offset = offset;
-                        true
-                    } else {
-                        false
-                    }
-                });
-                (Some(queues), Some(offsets))
+        let (queues, rest) = postcard::take_from_bytes::<IndicatorQueues>(rest)
+            .map_err(|e| Error::Snapshot(format!("indicator refreshes: {e}")))?;
+        let (offsets, rest) = postcard::take_from_bytes::<BTreeMap<u16, [sims_core::F32; 3]>>(rest)
+            .map_err(|e| Error::Snapshot(format!("animator offsets: {e}")))?;
+        if !rest.is_empty() {
+            let (scales, rest) = crate::body_scale::take_body_scales(rest)
+                .map_err(|e| Error::Snapshot(format!("body scales: {e}")))?;
+            if !rest.is_empty() {
+                return Err(Error::Snapshot(format!(
+                    "{} bytes after the body scales",
+                    rest.len()
+                )));
             }
-        };
+            world
+                .check_body_scales(&scales)
+                .map_err(|e| Error::Snapshot(format!("body scales: {e}")))?;
+            world.body_scales = scales;
+        }
+        for (id, offset) in offsets {
+            if offset != [sims_core::F32::ZERO; 3]
+                && let Some(animator) = world.animators.get_mut(&id)
+            {
+                animator.offset = offset;
+            }
+        }
+        world.indicator_queues = queues;
         world.mark_all_frame_storage_dirty();
-        Ok((world, queues, animator_offsets))
+        Ok(world)
     }
 
     /// Marks every existing [`Self::frame_storage`] entry dirty so each object

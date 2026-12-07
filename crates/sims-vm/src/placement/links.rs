@@ -58,29 +58,6 @@ pub(crate) fn on_lot(position: [i32; 2]) -> bool {
     inside(position[0]) && inside(position[1])
 }
 
-/// The star pools of a world saved before they were kept (`Saved`
-/// format 10 and older): where the port then took them from. A star
-/// marker held by an object is in use; one off the lot and held by none
-/// is available, the first in the registration order last, as that one
-/// was handed out next.
-pub(crate) fn adopted_star_pools(world: &World) -> sims_sim::IndicatorQueues {
-    let mut pools = sims_sim::IndicatorQueues::default();
-    for &id in world.order.iter().rev() {
-        let Some(obj) = world.objects.get(&id) else {
-            continue;
-        };
-        if obj.guid != STAR_MARKER {
-            continue;
-        }
-        if obj.data.get(data::CONTAINER).copied().unwrap_or(0) != 0 {
-            pools.stars_in_use.push(id);
-        } else if !on_lot([obj.position[0], obj.position[1]]) {
-            pools.available_stars.push(id);
-        }
-    }
-    pools
-}
-
 /// Whether a point is off the lot's inner tiles (0x422632): either
 /// coordinate's tile, as a signed byte, below 1 or not below the lot's
 /// size less 1.

@@ -89,8 +89,8 @@ pub(crate) mod tests;
 mod turn;
 
 pub(crate) use links::{
-    LEVEL_GRIDS, adopted_star_pools, capture, container, head, off_lot, on_lot, relink_after_reset,
-    unlink_for_reset, unlink_off_lot,
+    LEVEL_GRIDS, capture, container, head, off_lot, on_lot, relink_after_reset, unlink_for_reset,
+    unlink_off_lot,
 };
 use links::{
     capture_raw, datum, missing, position, read_head, registered, relink, set_datum, slot, tile,

@@ -578,8 +578,7 @@ fn music_volume(shell: &NeighborhoodShell) -> u8 {
 
 /// Options are saved in the saves file's own folder, which a saves file
 /// differing only in extension does not share, and load from there when
-/// a lot opens. A `<saves stem>.options.iff` an older build saved is
-/// loaded until then.
+/// a lot opens.
 #[test]
 fn options_are_saved_in_the_saves_files_own_folder() {
     let Some(root) = install_root() else {
@@ -610,15 +609,7 @@ fn options_are_saved_in_the_saves_files_own_folder() {
         "another saves file does not share them"
     );
     drop(shell);
-    let mut shell = open_shell(root.clone(), &dir);
+    let mut shell = open_shell(root, &dir);
     shell.enter_lot(HOME).expect("enter the house again");
     assert_eq!(music_volume(&shell), changed, "the saved Options load");
-    drop(shell);
-
-    // An older build's sibling file loads for a saves file without its own.
-    let old = TempDir::new("sims-game-options-sibling");
-    std::fs::copy(&saved, old.join("saves.options.iff")).expect("the old file");
-    let mut shell = open_shell(root, &old);
-    shell.enter_lot(HOME).expect("enter the house");
-    assert_eq!(music_volume(&shell), changed, "the old file loads");
 }

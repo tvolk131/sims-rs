@@ -50,12 +50,7 @@ pub(super) fn load_destination_world(
                 saved.house
             )));
         }
-        let needs_legacy_offsets = saved.needs_legacy_animator_offsets();
         let mut world = saved.world;
-        if needs_legacy_offsets {
-            Interpreter::new(program, catalog, Stream::Lot)
-                .backfill_legacy_animator_offsets(&mut world);
-        }
         // The arrival reads the lot's file, whose clear erases the
         // registry's table (`Interpreter::clear`).
         world.empty_table();

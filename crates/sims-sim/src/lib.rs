@@ -31,7 +31,6 @@ pub mod grass;
 pub mod hash_flavor;
 pub mod head;
 pub mod load;
-pub mod migration;
 pub mod motives;
 pub mod neighborhood_save;
 pub mod neighborhood_store;
@@ -43,38 +42,34 @@ pub mod rooms;
 pub mod route;
 mod snapshot;
 pub mod speed;
+pub mod versioned;
 mod world;
 
 pub use album_store::{
-    ALBUM_FORMAT, ALBUM_MIN_FORMAT, AlbumError, AlbumFamilyToken, AlbumImage, AlbumPhoto,
-    AlbumPhotoSummary, MAX_ALBUM_CAPTION_CHARS, MAX_ALBUM_ENTRIES, MAX_ALBUM_INDEX_ENCODED_BYTES,
-    MAX_ALBUM_PHOTO_DIM, MAX_ALBUM_PHOTO_ENCODED_BYTES, MAX_ALBUM_PHOTO_PIXELS,
-    MAX_ALBUM_TITLE_CHARS, MAX_BULK_ALBUM_PIXEL_BYTES, NewAlbumPhoto, PhotoAlbumStore,
+    ALBUM_FORMAT, AlbumError, AlbumFamilyToken, AlbumImage, AlbumPhoto, AlbumPhotoSummary,
+    MAX_ALBUM_CAPTION_CHARS, MAX_ALBUM_ENTRIES, MAX_ALBUM_INDEX_ENCODED_BYTES, MAX_ALBUM_PHOTO_DIM,
+    MAX_ALBUM_PHOTO_ENCODED_BYTES, MAX_ALBUM_PHOTO_PIXELS, MAX_ALBUM_TITLE_CHARS,
+    MAX_BULK_ALBUM_PIXEL_BYTES, NewAlbumPhoto, PhotoAlbumStore,
 };
 pub use autosave::{
-    AUTOSAVE_FORMAT, AUTOSAVE_MADE_ORDER_FORMAT, AUTOSAVE_MIN_FORMAT, AutosavePolicy,
-    AutosaveStore, DEFAULT_MAX_AUTOSAVES, LoadedSave, RecoveryLoad, SaveError, SaveJob,
-    SaveMetadata, SavePayload, SavePayloadKind, SaveSlot, SaveSlotEntry, SaveTarget,
+    AUTOSAVE_FORMAT, AutosavePolicy, AutosaveStore, DEFAULT_MAX_AUTOSAVES, LoadedSave,
+    RecoveryLoad, SaveError, SaveJob, SaveMetadata, SavePayload, SavePayloadKind, SaveSlot,
+    SaveSlotEntry, SaveTarget,
 };
 pub use cow::{CowBox, CowKey, CowMap};
 pub use error::Error;
 pub use hash_flavor::{Sha256Flavor, hash_postcard};
-pub use migration::{
-    MigratedBytes, MigratedRecord, MigrationError, MigrationRegistry, MigrationReport,
-    MigrationStep, NEIGHBORHOOD_MIGRATIONS, NEIGHBORHOOD_MIN_FORMAT, NeighborhoodSchemaStatus,
-    StoreMigrationError, StoreMigrationReport, StoredNeighborhoodV1, StoredNeighborhoodV2,
-    StoredNeighborhoodV3, decode_postcard_exact,
-};
 pub use neighborhood_store::{
     CheckedCommitError, DEFAULT_ARCH_VALUE_MULTIPLIER, DEFAULT_LAYOUT_HISTORY_FILL,
     DEFAULT_LOT_THUMBNAILS_MAX_BYTES, DEFAULT_NEW_FAMILY_START_HOUR, ExportSnapshot,
     FAMILY_FLAG_BIT_3, FAMILY_FLAG_HAS_CATEGORY_1, FAMILY_FLAG_HAS_CATEGORY_9,
-    FAMILY_FLAG_NEW_MOVE_IN, ImportSummary, LOT_THUMBNAIL_FORMAT, LOT_THUMBNAIL_MIN_FORMAT,
-    LotSnapshot, MAX_LOT_THUMBNAIL_DIM, MAX_LOT_THUMBNAIL_ENCODED_BYTES, MAX_LOT_THUMBNAIL_PIXELS,
+    FAMILY_FLAG_NEW_MOVE_IN, ImportSummary, LOT_THUMBNAIL_FORMAT, LotSnapshot,
+    MAX_LOT_THUMBNAIL_DIM, MAX_LOT_THUMBNAIL_ENCODED_BYTES, MAX_LOT_THUMBNAIL_PIXELS,
     NEIGHBORHOOD_FORMAT, NeighborhoodStore, StoredLotThumbnail, StoredNeighborhood,
     ThumbnailSurface565, family_net_worth, lot_total_value,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, ReadOnlySnapshots, Snapshots};
+pub use versioned::{RecordError, decode_postcard_exact};
 pub use world::{
     ADVERTISEMENTS, Advertisement, BoundSlot, BoundSlotMeta, Budget, Dialog, Dialogs, FULL_SIZE,
     FrameStorage, Headline, HouseUsage, IndicatorQueues, MagicHistory, NeighborhoodRequest,

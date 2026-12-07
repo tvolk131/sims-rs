@@ -51,14 +51,6 @@ impl NeighborhoodShell {
         self.lot_generation
     }
 
-    pub fn migration_report(&self) -> Option<&StoreMigrationReport> {
-        self.migration_report.as_ref()
-    }
-
-    pub fn migration_error(&self) -> Option<&str> {
-        self.migration_error.as_deref()
-    }
-
     pub fn autosave_worker(&self) -> &AutosaveWorker {
         &self.autosave_worker
     }

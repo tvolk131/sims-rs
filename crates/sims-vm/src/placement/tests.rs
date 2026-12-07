@@ -1,54 +1,6 @@
-//! Test helpers for placement and the star pools.
+//! Placement tests.
 
 use super::*;
-
-/// An object for the star-pool tests: `held_by` is its container
-/// (`data::CONTAINER`).
-pub(crate) fn pool_object(
-    id: u16,
-    guid: u32,
-    position: [i32; 3],
-    held_by: i16,
-) -> sims_sim::Object {
-    let mut data = vec![0; 128];
-    data[data::CONTAINER] = held_by;
-    sims_sim::Object {
-        id,
-        guid,
-        position,
-        temps: Default::default(),
-        data,
-        ..crate::test_support::blank_object()
-    }
-}
-
-/// A world saved before the star pools were kept: its stars go into
-/// the pools where the port took them from. Held ones are in use;
-/// free ones off the lot are available, the first registered last,
-/// as the port handed that one out next. A star on the lot held by
-/// none, and any other object, is in neither.
-#[test]
-fn a_world_saved_without_star_pools_adopts_its_stars() {
-    let object = pool_object;
-    let off = [-16, -16, 1];
-    let on = [40, 40, 1];
-    let mut world = World::empty();
-    for o in [
-        object(4, STAR_MARKER, off, 0),
-        object(5, STAR_MARKER, on, 9),
-        object(6, STAR_MARKER, off, 0),
-        object(7, STAR_MARKER, on, 0),
-        object(8, 0x1234, off, 0),
-        object(9, STAR_MARKER, on, 3),
-    ] {
-        world.order.push(o.id);
-        world.objects.insert(o.id, o);
-    }
-    let pools = adopted_star_pools(&world);
-    assert_eq!(pools.available_stars, [6, 4]);
-    assert_eq!(pools.stars_in_use, [9, 5]);
-    assert!(pools.stars.is_empty() && pools.dates.is_empty() && !pools.dirty);
-}
 
 #[test]
 fn portrait_start_checks_rotated_bounds_falls_back_and_unrotates() {
