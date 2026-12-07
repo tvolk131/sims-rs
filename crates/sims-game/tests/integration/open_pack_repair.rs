@@ -39,6 +39,8 @@ const SHOWER_BROKEN: usize = 2;
 /// a leaking stall give.
 const ROOM_IMPACT: usize = 7;
 const TV_BROKEN_IMPACT: i16 = -5;
+/// Object data: the room the object stands in.
+const OBJECT_ROOM: usize = 29;
 const SHOWER_LEAK_IMPACT: i16 = -10;
 
 /// Person data: Mechanical skill, and the word that stops motives decaying.
@@ -175,6 +177,34 @@ fn break_tv(game: &mut Game, tv: u16) {
     });
 }
 
+/// How many times `room` lists the tile `id` stands on (the partition may
+/// reach a tile more than once, and the original counts what stands on it
+/// each time).
+fn listed(game: &Game, room: &sims_sim::rooms::Room, id: u16) -> i32 {
+    let p = game.lot().world().objects[&id].position;
+    let at = [p[0].div_euclid(16), p[1].div_euclid(16), p[2]];
+    let count = room
+        .tiles
+        .iter()
+        .filter(|t| [i32::from(t[0]), i32::from(t[1]), i32::from(t[2])] == at)
+        .count();
+    assert!(count > 0, "the room lists the tile of object {id}");
+    count as i32
+}
+
+/// Room `room` once its count of object room impacts reads `impact` (the
+/// lot recounts a marked room before it draws a frame, every 30 ticks
+/// here).
+#[track_caller]
+fn counted_room(game: &mut Game, room: i16, impact: i32) -> sims_sim::rooms::Room {
+    run_until(game, 90, |g| {
+        g.lot().world().rooms.rooms[&room].impact == impact
+    });
+    let now = game.lot().world().rooms.rooms[&room].clone();
+    assert_eq!(now.impact, impact, "room {room} counts {impact}");
+    now
+}
+
 /// Runs ticks until `done` holds (at most `limit`), failing on an error or
 /// a stop; returns how many ran.
 #[track_caller]
@@ -215,6 +245,13 @@ fn a_worn_out_tv_breaks_and_a_routed_repair_makes_it_watchable_again() {
     patch_world(&mut game, |world| {
         world.objects.get_mut(&tv).unwrap().attributes[TV_WEAR] = TV_WEAR_LIMIT - 1;
     });
+    // The set's room is indoors, where what a broken set takes away counts.
+    let room = data(&game, tv, OBJECT_ROOM);
+    assert!(room > 0, "the set stands in a room, not {room}");
+    run_until(&mut game, 31, |_| false);
+    let working = game.lot().world().rooms.rooms[&room].clone();
+    assert!(!working.outdoors, "the living room is indoors");
+    let listed = listed(&game, &working, tv);
     rested(&mut game, &[me, other]);
     set_motives(&mut game, &[me], &[(FUN, 80.0)]);
     let uid = start(&mut game, me, tv, WATCH_TV);
@@ -223,6 +260,17 @@ fn a_worn_out_tv_breaks_and_a_routed_repair_makes_it_watchable_again() {
     assert_eq!(attr(&game, tv, TV_BROKEN), 1, "the sixth sitting breaks it");
     assert!(attr(&game, tv, TV_WATCH_CYCLES) > 0, "the sitting ran");
     assert_eq!(data(&game, tv, ROOM_IMPACT), TV_BROKEN_IMPACT);
+    let static_room = counted_room(
+        &mut game,
+        room,
+        working.impact + i32::from(TV_BROKEN_IMPACT) * listed,
+    );
+    assert!(
+        static_room.score.to_f32() < working.score.to_f32(),
+        "the static drags the room's score down: {:?} → {:?}",
+        working.score,
+        static_room.score
+    );
 
     // Broken: not watched, but repaired.
     set_motives(&mut game, &[me], &[(FUN, 0.0)]);
@@ -275,15 +323,23 @@ fn a_worn_out_tv_breaks_and_a_routed_repair_makes_it_watchable_again() {
         "a novice's twelve stretches"
     );
     assert_eq!(data(&game, tv, ROOM_IMPACT), 0, "the static is gone");
+    let fixed_room = counted_room(&mut game, room, working.impact);
+    assert!(
+        fixed_room.score.to_f32() > static_room.score.to_f32(),
+        "and the room's score recovers: {:?} → {:?}",
+        static_room.score,
+        fixed_room.score
+    );
     assert_eq!(person(&game, me, MECHANICAL), 20, "Mechanical is trained");
     let after = |m| motive(&game, me, m);
     assert_eq!(
         [after(ENERGY), after(HYGIENE), after(COMFORT)],
-        // Hygiene and Comfort are written back whole, dropping a fraction.
+        // Hygiene and Comfort are read whole (rounded to the nearest, half
+        // to even) and written back whole, so a fraction is dropped.
         [
             energy - 24.0,
-            hygiene.trunc() - 12.0,
-            comfort.trunc() - 12.0
+            hygiene.round_ties_even() - 12.0,
+            comfort.round_ties_even() - 12.0
         ],
         "a novice's stretch costs two Energy, one Hygiene and one Comfort"
     );

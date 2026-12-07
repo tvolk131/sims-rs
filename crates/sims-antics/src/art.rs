@@ -40,6 +40,9 @@ pub enum FurnitureShape {
     MealPlate,
     WallPhone,
     Shower,
+    /// A wall-hung mirror: a wooden frame (trim) around beveled glass (primary) with streaks of
+    /// reflected light (accent), on the wall behind its tile like [`FurnitureShape::WallPhone`].
+    Mirror,
 }
 
 /// An axis-aligned 3D box in normalized tile space (`x, y in [-0.5, 0.5]`, `z >= 0`).
@@ -633,6 +636,53 @@ fn shape_geometry(
                 min: [-0.26, 0.18, 0.58],
                 max: [-0.14, 0.34, 0.68],
                 base_rgb: trim,
+            },
+        ],
+        FurnitureShape::Mirror => vec![
+            // Wooden back frame against the wall
+            IsoBox {
+                min: [-0.27, 0.40, 0.50],
+                max: [0.27, 0.46, 1.22],
+                base_rgb: trim,
+            },
+            // Carved crest along the top and a narrow ledge along the bottom
+            IsoBox {
+                min: [-0.31, 0.38, 1.20],
+                max: [0.31, 0.46, 1.28],
+                base_rgb: trim,
+            },
+            IsoBox {
+                min: [-0.31, 0.36, 0.46],
+                max: [0.31, 0.46, 0.52],
+                base_rgb: trim,
+            },
+            // Bevel: the glass's ground edge, a shade darker than its face
+            IsoBox {
+                min: [-0.23, 0.37, 0.55],
+                max: [0.23, 0.40, 1.18],
+                base_rgb: shade(primary, 3, 4),
+            },
+            // Glass face
+            IsoBox {
+                min: [-0.20, 0.36, 0.58],
+                max: [0.20, 0.37, 1.15],
+                base_rgb: primary,
+            },
+            // Reflections: a long streak and a short one, stepped up the glass on a slant
+            IsoBox {
+                min: [-0.15, 0.355, 0.88],
+                max: [-0.10, 0.36, 1.10],
+                base_rgb: accent,
+            },
+            IsoBox {
+                min: [-0.09, 0.355, 0.76],
+                max: [-0.04, 0.36, 1.02],
+                base_rgb: accent,
+            },
+            IsoBox {
+                min: [0.05, 0.355, 0.64],
+                max: [0.08, 0.36, 0.80],
+                base_rgb: accent,
             },
         ],
         FurnitureShape::Shower => vec![
@@ -1234,6 +1284,63 @@ fn fill_triangle(
                     };
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mirror_hangs_on_the_wall_framed_around_beveled_glass() {
+        let (glass, light, wood) = ([200, 216, 228], [238, 244, 248], [138, 110, 74]);
+        let boxes = shape_geometry(FurnitureShape::Mirror, glass, light, wood);
+        // Wall-hung: nothing reaches the floor or the front of the tile, everything is against
+        // the wall behind it (+y), like the wall phone.
+        for b in &boxes {
+            assert!(b.min[2] >= 0.4, "off the floor: {b:?}");
+            assert!(b.min[1] >= 0.35 && b.max[1] <= 0.46, "on the wall: {b:?}");
+        }
+        let with = |rgb: [u8; 3]| boxes.iter().filter(move |b| b.base_rgb == rgb);
+        // The glass face sits inside its bevel, which sits inside the frame.
+        let face = with(glass).next().expect("a glass face");
+        let bevel = with(shade(glass, 3, 4)).next().expect("a bevel");
+        let frame = with(wood).next().expect("a frame");
+        let inside = |a: &IsoBox, b: &IsoBox| {
+            (0..3)
+                .step_by(2)
+                .all(|i| a.min[i] > b.min[i] && a.max[i] < b.max[i])
+        };
+        assert!(inside(face, bevel) && inside(bevel, frame));
+        // In front of the wall: the glass nearer the room than its bevel, the bevel than the
+        // frame, and the reflections on the glass.
+        assert!(face.min[1] < bevel.min[1] && bevel.min[1] < frame.min[1]);
+        let streaks: Vec<_> = with(light).collect();
+        assert!(streaks.len() >= 2, "streaks of reflected light");
+        for streak in streaks {
+            assert!(streak.max[1] <= face.min[1], "on the glass: {streak:?}");
+            assert!(inside(streak, face), "within it: {streak:?}");
+        }
+    }
+
+    #[test]
+    fn the_mirror_renders_in_every_view() {
+        let spec = SpriteSpec {
+            shape: FurnitureShape::Mirror,
+            primary_rgb: [200, 216, 228],
+            accent_rgb: [238, 244, 248],
+            trim_rgb: [138, 110, 74],
+        };
+        let sprites = generate_furniture_sprites(&spec, 100, 100, 100, "Mirror");
+        assert_eq!(
+            sprites.spr2.frames.len(),
+            12,
+            "four rotations at three zooms"
+        );
+        for (i, frame) in sprites.spr2.frames.iter().enumerate() {
+            let opaque = frame.pixels.iter().filter(|p| p.alpha > 0).count();
+            assert!(opaque > 20, "view {i} draws the mirror ({opaque} pixels)");
         }
     }
 }

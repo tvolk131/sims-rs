@@ -151,13 +151,18 @@ fn run_until(game: &mut Game, limit: u32, mut done: impl FnMut(&Game) -> bool) -
 #[track_caller]
 fn put_marker(game: &mut Game, fits: impl Fn([i32; 2]) -> bool) -> (u16, [i32; 2]) {
     game.render();
+    // Markers already down (another Sim's walk) are not this press's.
+    let before = markers(game);
     for y in (60..480).step_by(23) {
         for x in (40..760).step_by(29) {
             if game.under([x, y]).is_some() {
                 continue;
             }
             click(game, [x, y]);
-            let placed = markers(game);
+            let placed: Vec<u16> = markers(game)
+                .into_iter()
+                .filter(|m| !before.contains(m))
+                .collect();
             if let (Some(menu), [marker]) = (game.menu(), placed.as_slice()) {
                 assert_eq!(menu.object, *marker, "the menu is the marker's");
                 let at = position(game, *marker);
@@ -166,8 +171,9 @@ fn put_marker(game: &mut Game, fits: impl Fn([i32; 2]) -> bool) -> (u16, [i32; 2
                 }
             }
             game.close_menu();
-            assert!(
-                markers(game).is_empty(),
+            assert_eq!(
+                markers(game),
+                before,
                 "a menu closed with no pick removes its marker"
             );
         }
@@ -634,4 +640,189 @@ fn a_go_here_the_full_queue_refuses_takes_its_marker_away() {
         return;
     }
     panic!("the queue never filled");
+}
+
+/// The open pack's doorway archway: its lead tile and the tile across the
+/// wall from it.
+const ARCHWAY_LEAD: u32 = 0x7F00_00B1;
+const ARCHWAY_FAR: u32 = 0x7F00_00B2;
+/// Object data word 29: the room an object stands in.
+const ROOM: usize = 29;
+
+/// A tile's centre, as fine lot coordinates.
+fn centre(tile: [i32; 2]) -> [i32; 2] {
+    tile.map(|n| n * 16 + 8)
+}
+
+/// The room of tile `tile` on the ground floor.
+fn room_of(game: &Game, tile: [i32; 2]) -> i16 {
+    let [x, y] = centre(tile);
+    game.lot()
+        .world()
+        .room_at([x, y, 1])
+        .expect("the lot's rooms")
+}
+
+/// The starter house's four rooms are rooms of their own and indoors (the
+/// walls of their doorways stand, and an archway in each is the way
+/// through), the front porch is outdoors, and a Sim walks from room to room
+/// and out onto the porch and back through the archways.
+#[test]
+fn the_starter_house_rooms_are_indoors_and_a_sim_walks_between_them() {
+    let mut game = open_pack_game();
+    // A tile in each, by `starter-house.toml`.
+    let living = [26, 27];
+    let kitchen = [32, 27];
+    let bedroom = [25, 20];
+    let bathroom = [31, 21];
+    let porch = [27, 32];
+    let indoor = [living, kitchen, bedroom, bathroom];
+    let rooms: Vec<i16> = indoor.iter().map(|&t| room_of(&game, t)).collect();
+    let world = game.lot().world();
+    for (tile, room) in indoor.iter().zip(&rooms) {
+        assert!(*room > 0, "{tile:?} is in room {room}");
+        let info = &world.rooms.rooms[room];
+        assert!(!info.outdoors, "room {room} at {tile:?} is indoors");
+    }
+    let distinct: std::collections::BTreeSet<_> = rooms.iter().collect();
+    assert_eq!(distinct.len(), 4, "four rooms, not one: {rooms:?}");
+    let porch_room = room_of(&game, porch);
+    assert!(
+        world.rooms.rooms[&porch_room].outdoors,
+        "the porch (room {porch_room}) is outdoors"
+    );
+
+    // An archway in each of the four doorways, a tile on either side.
+    let mut crossings = std::collections::BTreeSet::new();
+    for (&id, object) in &world.objects {
+        if object.guid != ARCHWAY_LEAD {
+            continue;
+        }
+        let far = world
+            .objects
+            .values()
+            .find(|o| {
+                o.guid == ARCHWAY_FAR && o.data[ROOM] != object.data[ROOM] && {
+                    let ([ax, ay], [bx, by]) = (
+                        [object.position[0] / 16, object.position[1] / 16],
+                        [o.position[0] / 16, o.position[1] / 16],
+                    );
+                    (ax - bx).abs() + (ay - by).abs() == 1
+                }
+            })
+            .unwrap_or_else(|| panic!("archway {id} has its far tile across the wall"));
+        let pair = (
+            object.data[ROOM].min(far.data[ROOM]),
+            object.data[ROOM].max(far.data[ROOM]),
+        );
+        crossings.insert(pair);
+    }
+    let [l, k, b, w] = [rooms[0], rooms[1], rooms[2], rooms[3]];
+    let expected: std::collections::BTreeSet<_> = [(l, k), (b, l), (b, w), (porch_room, l)]
+        .into_iter()
+        .map(|(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    assert_eq!(crossings, expected, "the doorways join the rooms");
+
+    // A walk through every room, out to the porch and back in.
+    let sim = game.local_selected_sim().expect("a selected Sim");
+    for tile in [kitchen, bathroom, bedroom, porch, living] {
+        let end = go_here(&mut game, |at| tiles_apart(at, centre(tile)) < 1.5);
+        let reached = [end[0] / 16, end[1] / 16];
+        assert_eq!(
+            room_of(&game, reached),
+            room_of(&game, tile),
+            "the Sim walked to {tile:?}'s room"
+        );
+        assert_eq!(
+            game.lot().world().objects[&sim].data[ROOM],
+            room_of(&game, tile),
+            "and its room word says so"
+        );
+    }
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
+}
+
+/// Build Mode takes an archway out with its wall, as it does a door: a
+/// demolition across a doorway sells the archway (its two tiles carry the
+/// delete flag and stand against the wall's sides), and a wall drawn over
+/// the doorway sells it too.
+#[test]
+fn build_mode_sells_an_archway_with_its_wall() {
+    use sims_vm::{BuildPrices, WallDragMode, WallStyle};
+    let game = open_pack_game();
+    let lot = game.lot();
+    let archway = |x: i32, y: i32| {
+        *lot.world()
+            .objects
+            .iter()
+            .find(|(_, o)| {
+                o.guid == ARCHWAY_FAR && [o.position[0] / 16, o.position[1] / 16] == [x, y]
+            })
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| panic!("an archway's far tile on ({x}, {y})"))
+    };
+    // The kitchen doorway (the west wall of (30, 27)) and the bedroom one
+    // (the north wall of (25, 24)).
+    for (corners, far) in [
+        ([[30, 27], [30, 28]], archway(30, 27)),
+        ([[25, 24], [26, 24]], archway(25, 24)),
+    ] {
+        for mode in [WallDragMode::Demolish, WallDragMode::Build] {
+            let plan = lot.plan_wall_drag(
+                corners,
+                1,
+                WallStyle::Standard,
+                mode,
+                &BuildPrices::default(),
+            );
+            assert!(plan.valid, "{mode:?} over {corners:?}: {plan:?}");
+            let lead = lot.world().objects[&far]
+                .multipart
+                .as_ref()
+                .map(|m| m.parent);
+            assert_eq!(
+                plan.removed_objects.len(),
+                1,
+                "{mode:?} over {corners:?} sells the archway: {plan:?} (far tile {far}, lead {lead:?})"
+            );
+        }
+    }
+}
+
+/// Two Sims sent through the same archway at once both get there, one
+/// crossing just behind the other. (Sims on the move do not block each
+/// other's step across; the archway's wait for a Sim standing still on the
+/// far threshold has no test, as nothing in play parks one there.)
+#[test]
+fn two_sims_sent_through_one_archway_both_get_there() {
+    let mut game = open_pack_game();
+    let first = game.local_selected_sim().expect("a selected Sim");
+    let kitchen = room_of(&game, [32, 27]);
+    let in_kitchen =
+        |[x, y]: [i32; 2]| (31..35).contains(&(x / 16)) && (24..30).contains(&(y / 16));
+    put_marker(&mut game, in_kitchen);
+    pick(&mut game, "Go Here");
+    assert!(game.select_next_sim());
+    let second = game.local_selected_sim().expect("a second Sim");
+    assert_ne!(first, second);
+    put_marker(&mut game, in_kitchen);
+    pick(&mut game, "Go Here");
+    assert_eq!(markers(&game).len(), 2, "both walks on");
+    // Each Sim's walk ends in the kitchen (once there, it may wander off
+    // on its own).
+    let mut arrived = [false; 2];
+    run_until(&mut game, 2_000, |g| {
+        let placed = markers(g);
+        for (n, sim) in [first, second].into_iter().enumerate() {
+            let [x, y] = position(g, sim);
+            if room_of(g, [x / 16, y / 16]) == kitchen {
+                arrived[n] = true;
+            }
+        }
+        placed.is_empty()
+    });
+    assert!(markers(&game).is_empty(), "both walks ended");
+    assert_eq!(arrived, [true; 2], "both Sims got into the kitchen");
+    assert!(game.errors().is_empty(), "{:?}", game.errors());
 }

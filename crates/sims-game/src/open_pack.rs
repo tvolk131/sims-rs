@@ -12,7 +12,7 @@ use sims_antics::encode::{
     encode_bhav, encode_iff_with_rsmp, encode_legacy_spr, encode_objd, encode_objf, encode_palt,
     encode_spr2, encode_string_table, encode_ttab,
 };
-use sims_antics::house::StarterSimSpec;
+use sims_antics::house::{DOORWAY_WALL_STYLE, StarterSimSpec};
 use sims_antics::ir::{
     IFF_CONVERTED_FLAG, LegacySprChunk, LegacySprFrame, ObjdSpec, ObjfChunk, PaltChunk, Spr2Chunk,
     Spr2Frame, Spr2Pixel, StringEntry, StringFormat, StringTableChunk, TtabChunk,
@@ -86,27 +86,30 @@ pub(crate) struct StagedOpenPack {
 /// staging directory) so multiple standalone packs sharing one `--saves` file
 /// can never collide or overwrite one another.
 ///
-/// The key's version is v4 since the pack's objects set their Buy Mode words
-/// (placement, rotation, buy flags; the starter phone hangs facing west): a
-/// lot saved from an earlier pack loads a different world, so it is not
-/// carried over (it keeps its own slot, which the upgraded pack never reads
-/// or overwrites). v3 began when the pack's Sims walked to what they use.
+/// The key's version is v5 since the starter house's doorways keep their walls
+/// and hold archways (its four rooms are rooms of their own, indoors, and the
+/// front door stands on the porch): a lot saved from an earlier pack loads a
+/// different world, so it is not carried over (it keeps its own slot, which
+/// the upgraded pack never reads or overwrites). v4 began when the pack's
+/// objects set their Buy Mode words (placement, rotation, buy flags; the
+/// starter phone hangs facing west), v3 when the pack's Sims walked to what
+/// they use.
 pub fn open_pack_save_slot(pack_dir: &Path, pack_name: &str, lot_number: i32) -> String {
     let canonical = std::fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
     let path_bytes = canonical.as_os_str().as_encoded_bytes();
     let name_bytes = pack_name.trim().as_bytes();
     let mut payload = Vec::with_capacity(
-        b"sims-rs:open-pack-slot:v4\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
+        b"sims-rs:open-pack-slot:v5\0".len() + 8 + path_bytes.len() + 8 + name_bytes.len() + 4,
     );
-    payload.extend_from_slice(b"sims-rs:open-pack-slot:v4\0");
+    payload.extend_from_slice(b"sims-rs:open-pack-slot:v5\0");
     payload.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(path_bytes);
     payload.extend_from_slice(&(name_bytes.len() as u64).to_le_bytes());
     payload.extend_from_slice(name_bytes);
     payload.extend_from_slice(&lot_number.to_le_bytes());
     let digest = sha256_bytes(&payload);
-    let mut hex = String::with_capacity("open-pack:v4:".len() + 64);
-    hex.push_str("open-pack:v4:");
+    let mut hex = String::with_capacity("open-pack:v5:".len() + 64);
+    hex.push_str("open-pack:v5:");
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{byte:02x}");
@@ -1230,9 +1233,11 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
         data: encode_palt(&palt).map_err(|e| e.to_string())?,
     }];
 
-    // Shape masks: style 1 (standard wall) and style 2 (fence/half) and style 9 (diagonal cap),
-    // both standing (`cut = false`) and cutaway (`cut = true`), across all 3 zooms.
-    for style in [1u16, 2, 9] {
+    // Shape masks: style 1 (standard wall), style 2 (fence/half), style 3 (a door's wall: the
+    // starter house's doorways, a standard wall with a round-topped archway through its middle)
+    // and style 9 (diagonal cap), both standing (`cut = false`) and cutaway (`cut = true`),
+    // across all 3 zooms.
+    for style in [1u16, 2, 3, 9] {
         for cut in [false, true] {
             for (zoom_idx, (w, h)) in [(16u16, 48u16), (32, 96), (64, 192)]
                 .into_iter()
@@ -1267,8 +1272,16 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
                                 (bot, bot.saturating_sub(wall_h))
                             }
                         };
-                        for y in y_top..=y_bottom.min(height - 1) {
-                            pixels[y * width + x] = Some(1);
+                        let opening = if style == DOORWAY_WALL_STYLE && frame_idx < 2 {
+                            archway_opening(x, width, height.saturating_sub(slope_h))
+                        } else {
+                            0
+                        };
+                        let y_bottom = y_bottom.min(height - 1);
+                        for y in y_top..=y_bottom {
+                            if y_bottom - y >= opening {
+                                pixels[y * width + x] = Some(1);
+                            }
                         }
                     }
                     frames.push(LegacySprFrame {
@@ -1351,6 +1364,21 @@ fn build_clean_room_base_walls_iff() -> Result<Vec<u8>, String> {
     }
 
     encode_iff_with_rsmp(&chunks).map_err(|e| e.to_string())
+}
+
+/// How many pixels up from a wall column's foot the archway of a doorway's wall (style 3) leaves
+/// open, for column `x` of a `width`-wide edge whose standing wall is `wall_h` pixels tall: the
+/// middle half of the edge, three quarters of the wall high, its top rounded into a half circle.
+fn archway_opening(x: usize, width: usize, wall_h: usize) -> usize {
+    let (left, right) = (width / 4, width - width / 4);
+    if x < left || x >= right {
+        return 0;
+    }
+    let half = (right - left) as f32 / 2.0;
+    let from_middle = (x as f32 + 0.5 - (left as f32 + half)) / half;
+    let rise = (1.0 - from_middle * from_middle).max(0.0).sqrt();
+    let jambs = wall_h as f32 * 0.75 - half;
+    (jambs + rise * half).round().max(0.0) as usize
 }
 
 /// Generates a clean-room procedural 35×41 portrait bitmap for a starter Sim

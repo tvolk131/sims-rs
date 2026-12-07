@@ -24,7 +24,7 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
     let before_far_bytes = std::fs::read(&far_path).expect("read far before");
     let before_fridge_bytes = std::fs::read(&fridge_path).expect("read fridge before");
 
-    // 1. `lift <open-pack.far> --list` lists all 24 `.iff` entries in sorted order.
+    // 1. `lift <open-pack.far> --list` lists all 25 `.iff` entries in sorted order.
     let list_far = Command::new(cli_bin())
         .current_dir(&cwd)
         .args(["lift"])
@@ -43,8 +43,8 @@ fn lift_far_list_filter_entry_structured_verify_and_raw() {
         .collect();
     assert_eq!(
         far_lines.len(),
-        24,
-        "expected 24 IFF entries: {far_lines:?}"
+        25,
+        "expected 25 IFF entries: {far_lines:?}"
     );
     let mut sorted_lines = far_lines.clone();
     sorted_lines.sort();

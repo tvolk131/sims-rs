@@ -724,6 +724,7 @@ fn parse_furniture_shape(name: &str, field: &str) -> Result<FurnitureShape> {
         "meal_plate" | "plate" => Ok(FurnitureShape::MealPlate),
         "wall_phone" | "phone" => Ok(FurnitureShape::WallPhone),
         "shower" => Ok(FurnitureShape::Shower),
+        "mirror" => Ok(FurnitureShape::Mirror),
         "box" => Ok(FurnitureShape::Box),
         other => Err(Error::new(format!("unknown {field} '{other}'"))),
     }
@@ -944,6 +945,7 @@ impl ObjectManifest {
                     Some("sizzle") => SoundPreset::Sizzle,
                     Some("shower_spray") => SoundPreset::ShowerSpray,
                     Some("wrench_clank") => SoundPreset::WrenchClank,
+                    Some("stereo_music") => SoundPreset::StereoMusic,
                     Some(other) => {
                         return Err(Error::new(format!("unknown [[sound]].preset '{other}'")));
                     }

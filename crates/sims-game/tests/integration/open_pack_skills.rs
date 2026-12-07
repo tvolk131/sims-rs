@@ -45,12 +45,13 @@ const SESSION: usize = 8;
 /// The steps of a whole dance.
 const MAX_STEPS: i16 = 24;
 
-/// Object data: facing (in eighths of a turn clockwise from north), and
-/// the room impact the room score counts (`open-stereo.test.toml` checks
-/// the count of a placed room; the starter house's lot counts as one room
-/// outdoors, where only what takes away counts).
+/// Object data: facing (in eighths of a turn clockwise from north), the
+/// room impact the room score counts (the starter house's living room is a
+/// room of its own, indoors, so the music counts in its score), and the
+/// room the object stands in.
 const FACING: usize = 1;
 const ROOM_IMPACT: usize = 7;
+const OBJECT_ROOM: usize = 29;
 const EAST: i16 = 2;
 /// The stereo's room impact while the music plays.
 const PLAYING_ROOM_IMPACT: i16 = 4;
@@ -442,10 +443,41 @@ fn a_stereo_is_bought_and_its_music_goes_on_and_off() {
     );
 
     rested(&mut game, &[me, other]);
+    // The living room is a room of its own, indoors, and the stereo's room
+    // impact counts in its score.
+    let room = data(&game, stereo, OBJECT_ROOM);
+    assert!(room > 0, "the stereo stands in a room, not {room}");
+    // A frame's recount first (the stereo just bought and put down).
+    run_until(&mut game, 31, |_| false);
+    let before = game.lot().world().rooms.rooms[&room].impact;
+
+    let silent = living_room(&mut game, room, before);
+    assert!(!silent.outdoors, "the living room is indoors");
     let uid = start(&mut game, me, stereo, TURN_ON);
     finish(&mut game, me, uid, 1_000);
     assert_eq!(attr(&game, stereo, PLAYING), 1, "the music is on");
     assert_eq!(data(&game, stereo, ROOM_IMPACT), PLAYING_ROOM_IMPACT);
+    // The music counts in the room, once for each time the room lists the
+    // stereo's tile (the partition may reach a tile more than once, and the
+    // original counts it each time).
+    let ([x, y], level) = tile_of(&game, stereo);
+    let listed = silent
+        .tiles
+        .iter()
+        .filter(|t| [i32::from(t[0]), i32::from(t[1]), i32::from(t[2])] == [x, y, level])
+        .count();
+    assert!(listed > 0, "the room lists the stereo's tile");
+    let playing = living_room(
+        &mut game,
+        room,
+        silent.impact + i32::from(PLAYING_ROOM_IMPACT) * listed as i32,
+    );
+    assert!(
+        playing.score.to_f32() > silent.score.to_f32(),
+        "the living room's score rises with the music: {:?} → {:?}",
+        silent.score,
+        playing.score
+    );
     let apart = tiles_apart(&game, me, stereo);
     assert!(
         apart <= 2.0,
@@ -458,7 +490,28 @@ fn a_stereo_is_bought_and_its_music_goes_on_and_off() {
     finish(&mut game, me, uid, 1_000);
     assert_eq!(attr(&game, stereo, PLAYING), 0, "the music is off");
     assert_eq!(data(&game, stereo, ROOM_IMPACT), 0);
+    // And no longer counts once it stops.
+    let off = living_room(&mut game, room, silent.impact);
+    assert!(
+        off.score.to_f32() < playing.score.to_f32(),
+        "the score falls back: {:?} → {:?}",
+        playing.score,
+        off.score
+    );
     assert!(offered(&mut game, me, stereo, TURN_ON));
+}
+
+/// Room `room` of the lot once its count of object room impacts reads
+/// `impact` (the lot recounts a marked room before it draws a frame, every 30
+/// ticks here; the room's light may mark it again at once, so waiting for it
+/// to be unmarked is no test).
+#[track_caller]
+fn living_room(game: &mut Game, room: i16, impact: i32) -> sims_sim::rooms::Room {
+    let counted = |g: &Game| g.lot().world().rooms.rooms[&room].impact == impact;
+    run_until(game, 90, counted);
+    let now = game.lot().world().rooms.rooms[&room].clone();
+    assert_eq!(now.impact, impact, "room {room} counts {impact}");
+    now
 }
 
 /// One Sim dances at a silent stereo (which puts the music on); the other
@@ -474,6 +527,9 @@ fn a_stereo_is_bought_and_two_sims_dance_together() {
     for sim in [me, other] {
         set_person(&mut game, sim, BODY, 0);
     }
+    // The other Sim is held still, wanting nothing (no social of its own
+    // with the dancer on its way), until it is sent to join.
+    set_motives(&mut game, &[other], &[(FUN, 100.0), (SOCIAL, 100.0)]);
 
     let dancer = start(&mut game, me, stereo, DANCE);
     assert_eq!(attr(&game, stereo, STEREO_OCCUPIED), 1);
@@ -500,6 +556,7 @@ fn a_stereo_is_bought_and_two_sims_dance_together() {
         offered(&mut game, other, stereo, JOIN_DANCE),
         "a dance to join"
     );
+    set_motives(&mut game, &[other], &[(FUN, 0.0), (SOCIAL, 0.0)]);
     let partner = start(&mut game, other, stereo, JOIN_DANCE);
     assert_eq!(attr(&game, stereo, PARTNER_JOINED), 1);
     // Neither gains Social while the partner walks over.
@@ -562,8 +619,11 @@ fn a_partner_does_not_join_a_dance_that_gave_way_to_another_on_the_way() {
     for sim in [me, other] {
         set_person(&mut game, sim, BODY, 0);
     }
+    // Held still until it is sent to join, as above.
+    set_motives(&mut game, &[other], &[(FUN, 100.0), (SOCIAL, 100.0)]);
     let dancer = start(&mut game, me, stereo, DANCE);
     run_until(&mut game, 1_000, |g| attr(g, stereo, DANCER_PRESENT) == 1);
+    set_motives(&mut game, &[other], &[(FUN, 0.0), (SOCIAL, 0.0)]);
     let partner = start(&mut game, other, stereo, JOIN_DANCE);
     assert_eq!(attr(&game, stereo, PARTNER_PRESENT), 0, "still on the way");
     let session = attr(&game, stereo, SESSION);

@@ -212,8 +212,11 @@ fn start(game: &mut Game, sim: u16, target: u16, menu: u32) -> i32 {
     uid
 }
 
-/// The starter house's living room, inside its walls, in tiles.
-const LIVING_ROOM: ([i32; 2], [i32; 2]) = ([23, 25], [28, 29]);
+/// The starter house's living room and bedroom, inside their walls (a tile
+/// in from each, so a whole ring of tiles around a spot is in the room), in
+/// tiles. The living room comes first; with its doorways' archways in it,
+/// a second bought hobby finds its spot in the bedroom.
+const ROOMS: [([i32; 2], [i32; 2]); 2] = [([23, 25], [28, 29]), ([23, 19], [27, 22])];
 
 /// Whether nothing but a person stands on tile `[x, y]` of the ground
 /// floor.
@@ -227,18 +230,20 @@ fn tile_free(game: &Game, x: i32, y: i32) -> bool {
 }
 
 /// Buys `guid` from the Buy catalog and places it in the starter house's
-/// living room in ordinary Buy Mode (the `move_objects` cheat off), on the
-/// first tile that is free with every tile beside it free too (so a Sim
-/// reaches it from any side); checks the household paid `price` for it and
-/// returns it.
+/// living room (or else its bedroom, [`ROOMS`]) in ordinary Buy Mode (the
+/// `move_objects` cheat off), on the first tile that is free with every
+/// tile beside it free too (so a Sim reaches it from any side); checks the
+/// household paid `price` for it and returns it.
 #[track_caller]
 fn buy(game: &mut Game, guid: u32, price: i32) -> u16 {
     let before = funds(game);
-    let ([x0, y0], [x1, y1]) = LIVING_ROOM;
-    let tile = (y0..=y1)
-        .flat_map(|y| (x0..=x1).map(move |x| [x, y]))
+    let tile = ROOMS
+        .iter()
+        .flat_map(|&([x0, y0], [x1, y1])| {
+            (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| [x, y]))
+        })
         .find(|&[x, y]| (-1..=1).all(|dx| (-1..=1).all(|dy| tile_free(game, x + dx, y + dy))))
-        .expect("a free spot in the living room");
+        .expect("a free spot in the living room or the bedroom");
     assert!(!game.lot().move_objects(), "the cheat is off");
     let mut cursor = game
         .lot_mut()
@@ -433,6 +438,9 @@ fn a_chess_table_is_bought_and_two_sims_play_a_game_together() {
         set_person(&mut game, sim, NO_MOTIVE_DECAY, 1);
         set_person(&mut game, sim, LOGIC, 0);
     }
+    // The other Sim is held still, wanting nothing (no social of its own
+    // with the starter on its way), until it is sent to join.
+    set_motives(&mut game, &[other], &[(FUN, 100.0), (SOCIAL, 100.0)]);
     let host = start(&mut game, me, table, PLAY_CHESS);
     assert_eq!(attr(&game, table, TABLE_OCCUPIED), 1);
     assert!(
@@ -456,6 +464,7 @@ fn a_chess_table_is_bought_and_two_sims_play_a_game_together() {
         offered(&mut game, other, table, JOIN_CHESS),
         "a game to join"
     );
+    set_motives(&mut game, &[other], &[(FUN, 0.0), (SOCIAL, 0.0)]);
     let challenger = start(&mut game, other, table, JOIN_CHESS);
     assert_eq!(attr(&game, table, CHALLENGER_SEATED), 1);
     // Neither gains Social while the challenger walks over.

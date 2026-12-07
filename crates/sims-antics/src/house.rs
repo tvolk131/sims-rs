@@ -602,12 +602,46 @@ pub enum DoorwaySide {
     North,
 }
 
+/// Wall style a doorway with an [`StarterDoorwaySpec::object`] gives its segment: a door's
+/// (the engine counts it among the styles a Sim may route across, it still bounds the rooms on
+/// either side and keeps the outdoors out, and a cutaway draws no stub for it).
+pub const DOORWAY_WALL_STYLE: u16 = 3;
+
 /// One traversable wall opening punched through a room boundary.
+///
+/// Without an `object` the wall segment is removed, which joins the rooms on either side into
+/// one (and an opening to the outside makes them all outdoors). With one, the segment stays, in
+/// [`DOORWAY_WALL_STYLE`], and the object (a two-tile door: its lead tile on the west or north
+/// side of the wall, its second tile one tile on, across the wall) is placed in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StarterDoorwaySpec {
     pub x: usize,
     pub y: usize,
     pub side: DoorwaySide,
+    /// The door object's slug, if the doorway has one.
+    pub object: Option<String>,
+}
+
+impl StarterDoorwaySpec {
+    /// Where the doorway's object goes: its lead tile on the far side of the wall from `(x, y)`
+    /// (west or north of it), turned so its second tile is `(x, y)`.
+    pub fn placement(&self) -> Option<StarterPlacementSpec> {
+        let object_slug = self.object.clone()?;
+        let (x, y) = (self.x as i32, self.y as i32);
+        let (x, y, direction) = match self.side {
+            // A door tile one tile on at facing 6 is one tile east.
+            DoorwaySide::West => (x - 1, y, 6),
+            // At facing 0 it is one tile south.
+            DoorwaySide::North => (x, y - 1, 0),
+        };
+        Some(StarterPlacementSpec {
+            object_slug,
+            x,
+            y,
+            level: 1,
+            direction,
+        })
+    }
 }
 
 /// Parsed `starter-house.toml` manifest.
@@ -714,7 +748,26 @@ impl StarterHouseManifest {
                         )));
                     }
                 };
-                doorways.push(StarterDoorwaySpec { x, y, side });
+                let object = match t.get("object") {
+                    None => None,
+                    Some(TomlValue::String(slug)) => Some(slug.clone()),
+                    Some(_) => {
+                        return Err(Error::new(format!(
+                            "[[doorway]] ({x}, {y}).object must be an object's name"
+                        )));
+                    }
+                };
+                if object.is_some()
+                    && match side {
+                        DoorwaySide::West => x == 0,
+                        DoorwaySide::North => y == 0,
+                    }
+                {
+                    return Err(Error::new(format!(
+                        "[[doorway]] ({x}, {y}) has no tile across its wall for its object"
+                    )));
+                }
+                doorways.push(StarterDoorwaySpec { x, y, side, object });
             }
         }
 
@@ -960,10 +1013,58 @@ pub fn build_starter_house_iff(
         }
     };
 
+    let set_style = |grid: &mut [u8], x: usize, y: usize, side: DoorwaySide| {
+        let c = (x * SIZE + y) * 14;
+        let (bit, at) = match side {
+            DoorwaySide::West => (1, c + 2),
+            DoorwaySide::North => (2, c + 4),
+        };
+        if grid[c] & bit == 0 {
+            return Err(Error::new(format!(
+                "[[doorway]] ({x}, {y}) with an object needs a wall on its {} side",
+                match side {
+                    DoorwaySide::West => "west",
+                    DoorwaySide::North => "north",
+                }
+            )));
+        }
+        grid[at..at + 2].copy_from_slice(&DOORWAY_WALL_STYLE.to_le_bytes());
+        Ok(())
+    };
+
+    let mut door_placements = Vec::new();
     for dw in &manifest.doorways {
-        match dw.side {
-            DoorwaySide::West => clear_wall_west(&mut ground_walls, dw.x, dw.y),
-            DoorwaySide::North => clear_wall_north(&mut ground_walls, dw.x, dw.y),
+        match (dw.placement(), dw.side) {
+            (Some(placement), side) => {
+                // A doorway's object is a two-tile door: its lead tile, and
+                // one more one tile on (south at facing 0), which stand on
+                // either side of the wall once placed.
+                let info = catalog.get(&placement.object_slug).ok_or_else(|| {
+                    Error::new(format!(
+                        "starter-house.toml references unknown object '{}'",
+                        placement.object_slug
+                    ))
+                })?;
+                let two_tile_door = match info.tiles.as_slice() {
+                    [lead, far] | [far, lead] if lead.is_lead && !far.is_lead => {
+                        let [dx, dy, dz] =
+                            std::array::from_fn(|n| far.group[n].wrapping_sub(lead.group[n]));
+                        [dx, dy, dz] == [0, 1, 0]
+                    }
+                    _ => false,
+                };
+                if !two_tile_door {
+                    return Err(Error::new(format!(
+                        "[[doorway]] ({}, {}) object '{}' is not a two-tile door (a lead tile \
+                         and one more one tile on)",
+                        dw.x, dw.y, placement.object_slug
+                    )));
+                }
+                set_style(&mut ground_walls, dw.x, dw.y, side)?;
+                door_placements.push(placement);
+            }
+            (None, DoorwaySide::West) => clear_wall_west(&mut ground_walls, dw.x, dw.y),
+            (None, DoorwaySide::North) => clear_wall_north(&mut ground_walls, dw.x, dw.y),
         }
     }
 
@@ -990,7 +1091,7 @@ pub fn build_starter_house_iff(
     let mut next_obj_id = 1u16;
     let mut objects_value: i32 = 0;
 
-    for pl in &manifest.placements {
+    for pl in manifest.placements.iter().chain(&door_placements) {
         let info = catalog.get(&pl.object_slug).ok_or_else(|| {
             Error::new(format!(
                 "starter-house.toml references unknown object '{}'",
@@ -1850,5 +1951,196 @@ fn req_rgb(t: &BTreeMap<String, TomlValue>, key: &str) -> Result<[u8; 3]> {
             Ok(rgb)
         }
         _ => Err(Error::new(format!("missing or invalid [r, g, b] '{key}'"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sims_formats::iff::Iff;
+    use sims_formats::lot::Array;
+
+    /// A one-room house (tiles 20..26 by 20..26) with a wall across it at
+    /// x = 23, and `doorways` appended.
+    fn house(doorways: &str) -> String {
+        format!(
+            "[house]\nname = \"Test House\"\n\n\
+             [[room]]\nname = \"West\"\nx0 = 20\ny0 = 20\nx1 = 23\ny1 = 26\n\n\
+             [[room]]\nname = \"East\"\nx0 = 23\ny0 = 20\nx1 = 26\ny1 = 26\n\n\
+             {doorways}"
+        )
+    }
+
+    /// A two-tile door: a lead tile and one more one tile on (south at facing 0).
+    fn catalog() -> BTreeMap<String, PlacedObjectInfo> {
+        let tile = |name: &str, guid, group, is_lead| PlacedTileInfo {
+            name: name.to_owned(),
+            guid,
+            attributes: 0,
+            group,
+            is_lead,
+        };
+        let object = |slug: &str, tiles| {
+            (
+                slug.to_owned(),
+                PlacedObjectInfo {
+                    slug: slug.to_owned(),
+                    name: slug.to_owned(),
+                    price: 0,
+                    is_multipart: true,
+                    tiles,
+                },
+            )
+        };
+        BTreeMap::from([
+            object(
+                "door",
+                vec![
+                    tile("Near", 0x7F00_1001, [0, 0, 0], true),
+                    tile("Far", 0x7F00_1002, [0, 1, 0], false),
+                ],
+            ),
+            // One tile: nothing to stand across the wall.
+            object("stool", vec![tile("Stool", 0x7F00_1003, [0, 0, 0], true)]),
+            // Two tiles side by side: the second would stand along the wall.
+            object(
+                "bench",
+                vec![
+                    tile("Left", 0x7F00_1004, [0, 0, 0], true),
+                    tile("Right", 0x7F00_1005, [1, 0, 0], false),
+                ],
+            ),
+        ])
+    }
+
+    fn surfaces() -> CompiledSurfaces {
+        CompiledSurfaces {
+            floors: BTreeMap::new(),
+            walls: BTreeMap::new(),
+            floor_specs: Vec::new(),
+            wall_specs: Vec::new(),
+        }
+    }
+
+    /// The ground floor's wall array of a built house.
+    fn walls(manifest: &StarterHouseManifest) -> Result<Array> {
+        let iff = Iff::parse(build_starter_house_iff(manifest, &surfaces(), &catalog())?)
+            .expect("a valid IFF");
+        let chunk = iff.get(b"Arry", 12).expect("the ground walls");
+        Ok(Array::parse(iff.data(chunk)).expect("a valid array"))
+    }
+
+    #[test]
+    fn a_doorway_with_an_object_parses_and_places_it_across_the_wall() {
+        let manifest = StarterHouseManifest::parse(&house(
+            "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = \"door\"\n\n\
+             [[doorway]]\nx = 21\ny = 23\nside = \"north\"\n",
+        ))
+        .expect("a valid manifest");
+        let [west, north] = &manifest.doorways[..] else {
+            panic!("two doorways: {:?}", manifest.doorways);
+        };
+        assert_eq!(west.object.as_deref(), Some("door"));
+        assert_eq!(north.object, None);
+        // Facing 6 turns the door's second tile one tile east, onto (23, 22).
+        assert_eq!(
+            west.placement(),
+            Some(StarterPlacementSpec {
+                object_slug: "door".to_owned(),
+                x: 22,
+                y: 22,
+                level: 1,
+                direction: 6,
+            })
+        );
+        assert_eq!(north.placement(), None);
+        let north_door = StarterDoorwaySpec {
+            object: Some("door".to_owned()),
+            ..north.clone()
+        };
+        // Facing 0 leaves it one tile south, on (21, 23).
+        assert_eq!(
+            north_door.placement(),
+            Some(StarterPlacementSpec {
+                object_slug: "door".to_owned(),
+                x: 21,
+                y: 22,
+                level: 1,
+                direction: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_doorway_with_an_object_keeps_its_wall_in_the_door_style() {
+        let manifest = StarterHouseManifest::parse(&house(
+            "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = \"door\"\n\n\
+             [[doorway]]\nx = 23\ny = 24\nside = \"west\"\n",
+        ))
+        .expect("a valid manifest");
+        let walls = walls(&manifest).expect("the house builds");
+        let cell = |x, y| walls.cell(x, y).expect("a cell");
+        // The door's segment stays, a door's style; a plain doorway's is gone.
+        assert_eq!(cell(23, 22)[0] & 1, 1, "the wall stays");
+        assert_eq!(
+            u16::from_le_bytes([cell(23, 22)[2], cell(23, 22)[3]]),
+            DOORWAY_WALL_STYLE
+        );
+        assert_eq!(cell(23, 24)[0] & 1, 0, "the plain doorway's wall is gone");
+        // Any other segment of the wall keeps the room's style.
+        assert_eq!(cell(23, 23)[0] & 1, 1);
+        assert_eq!(u16::from_le_bytes([cell(23, 23)[2], cell(23, 23)[3]]), 1);
+    }
+
+    #[test]
+    fn a_doorway_object_needs_a_wall_and_a_tile_across_it() {
+        let no_tile = StarterHouseManifest::parse(&house(
+            "[[doorway]]\nx = 0\ny = 22\nside = \"west\"\nobject = \"door\"\n",
+        ))
+        .expect_err("no tile west of x = 0");
+        assert!(
+            no_tile.message.contains("no tile across its wall"),
+            "{no_tile:?}"
+        );
+        let no_wall = StarterHouseManifest::parse(&house(
+            "[[doorway]]\nx = 22\ny = 22\nside = \"west\"\nobject = \"door\"\n",
+        ))
+        .expect("a valid manifest");
+        let error = walls(&no_wall).expect_err("no wall at x = 22");
+        assert!(
+            error.message.contains("needs a wall on its west side"),
+            "{error:?}"
+        );
+        let unknown = StarterHouseManifest::parse(&house(
+            "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = \"gate\"\n",
+        ))
+        .expect("a valid manifest");
+        let error = walls(&unknown).expect_err("no such object");
+        assert!(error.message.contains("unknown object 'gate'"), "{error:?}");
+    }
+
+    #[test]
+    fn a_doorway_object_is_named_and_is_a_two_tile_door() {
+        let unnamed = StarterHouseManifest::parse(&house(
+            "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = 7\n",
+        ))
+        .expect_err("an object that is not a name");
+        assert!(
+            unnamed.message.contains("object must be an object's name"),
+            "{unnamed:?}"
+        );
+        for slug in ["stool", "bench"] {
+            let manifest = StarterHouseManifest::parse(&house(&format!(
+                "[[doorway]]\nx = 23\ny = 22\nside = \"west\"\nobject = \"{slug}\"\n"
+            )))
+            .expect("a valid manifest");
+            let error = walls(&manifest).expect_err("not a door");
+            assert!(
+                error
+                    .message
+                    .contains(&format!("object '{slug}' is not a two-tile door")),
+                "{error:?}"
+            );
+        }
     }
 }

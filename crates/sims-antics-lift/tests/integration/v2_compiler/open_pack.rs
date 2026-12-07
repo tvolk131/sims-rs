@@ -65,11 +65,11 @@ fn run_routed_body(vm: &mut V2VmFixture, target: u16, label: &str, body: u16) {
 }
 
 // ===========================================================================
-// 6. On-Disk `open-pack/` v2 Migration, Zero-`object.toml`, & 24/24 Expand Gate
+// 6. On-Disk `open-pack/` v2 Migration, Zero-`object.toml`, & 25/25 Expand Gate
 // ===========================================================================
 
 #[test]
-fn on_disk_open_pack_is_pure_v2_expands_all_24_objects_and_passes_safety() {
+fn on_disk_open_pack_is_pure_v2_expands_all_25_objects_and_passes_safety() {
     let pack_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -121,10 +121,10 @@ fn on_disk_open_pack_is_pure_v2_expands_all_24_objects_and_passes_safety() {
     }
 
     // 2. Both `compile_v2_pack_dir` and `compile_pack_dir` produce bit-identical output
-    //    and pass `verify_pack_safety` with 0 violations across all 24 objects.
+    //    and pass `verify_pack_safety` with 0 violations across all 25 objects.
     let v2_pack = compile_v2_pack_dir(&pack_dir).expect("compile_v2_pack_dir(open-pack)");
     let std_pack = sims_antics::compile_pack_dir(&pack_dir).expect("compile_pack_dir(open-pack)");
-    assert_eq!(v2_pack.objects.len(), 24);
+    assert_eq!(v2_pack.objects.len(), 25);
     assert_eq!(v2_pack.far_bytes, std_pack.far_bytes);
     assert_eq!(v2_pack.sounds_wav, std_pack.sounds_wav);
 
@@ -135,7 +135,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_24_objects_and_passes_safety() {
         safety.objects
     );
 
-    // 3. Every one of the 24 objects expands cleanly via both `expand_v2_to_air` and
+    // 3. Every one of the 25 objects expands cleanly via both `expand_v2_to_air` and
     //    `sims-antics expand <file> --pack open-pack` into valid `.air` that passes `compile_air`.
     for entry in &v2_pack.objects {
         let obj_path = pack_dir
@@ -179,7 +179,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_24_objects_and_passes_safety() {
     }
 
     // 4. Verify explicit legacy metadata expectations (GUID, CTSS name, SLOT kinds, FWAV names)
-    //    across all 24 objects, plus open-floor-lamp default graphic 0 = lit / graphic 1 = off.
+    //    across all 25 objects, plus open-floor-lamp default graphic 0 = lit / graphic 1 = off.
     type ExpectedMeta = (
         &'static str,
         u32,
@@ -377,6 +377,7 @@ fn on_disk_open_pack_is_pure_v2_expands_all_24_objects_and_passes_safety() {
                 "open_stereo_finale",
             ],
         ),
+        ("open-archway", 0x7F00_00B0, "Open Archway", &[3, 3, 3], &[]),
     ];
     assert_eq!(expected_meta.len(), v2_pack.objects.len());
     for &(slug, guid, name, slot_kinds, wav_names) in expected_meta {

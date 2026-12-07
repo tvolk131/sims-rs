@@ -147,7 +147,18 @@ fn table(state: State) -> Vec<(Target, Vec<String>)> {
     let expand = || names(&[CLICK, WHOOSH]);
     let silent = Vec::new;
     let expanded = !matches!(state, State::Mode(_, false));
+    let floor_up =
+        if state == State::Mode(Mode::Build, true) || state == State::Mode(Mode::Build, false) {
+            // Build Mode lets the view go up over the starter house's closed
+            // rooms, which can hold an upper floor.
+            (C(Command::Camera(Camera::FloorUp)), click())
+        } else {
+            // On the only floor, outside Build Mode, it is disabled like Zoom
+            // Out.
+            (D(id::FLOOR_UP), names(&[ERROR]))
+        };
     let mut rows = vec![
+        floor_up,
         // The cluster (`+0xd8..+0x114`, handler `0x53a2c3`): C1.
         (C(Command::Camera(Camera::RotateRight)), click()),
         (C(Command::Camera(Camera::RotateLeft)), click()),
@@ -170,10 +181,9 @@ fn table(state: State) -> Vec<(Target, Vec<String>)> {
             ))),
             click(),
         ),
-        // Zoomed all the way out and on the only floor, these two are
-        // disabled: event 8 (`0x5e4486`).
+        // Zoomed all the way out, Zoom Out is disabled: event 8
+        // (`0x5e4486`).
         (D(id::ZOOM_OUT), names(&[ERROR])),
-        (D(id::FLOOR_UP), names(&[ERROR])),
         // Mask 0: pause, the speeds and help make no button sound.
         (C(Command::TogglePause), silent()),
         (C(Command::SetSpeed(Speed::Normal)), silent()),
@@ -244,7 +254,9 @@ fn table(state: State) -> Vec<(Target, Vec<String>)> {
             } else {
                 names(&[CLICK, CLICK])
             };
-            for sim in [21, 22] {
+            // The open pack's two Sims, loaded after its 20 pieces of
+            // furniture and its doorways' four two-tile archways.
+            for sim in [29, 30] {
                 rows.push((C(Command::Select { sim }), portrait.clone()));
             }
             for panel in [
