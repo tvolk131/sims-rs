@@ -38,6 +38,9 @@ const CHALLENGER_SEATED: usize = 1;
 const MOVES: usize = 2;
 const GAMES_PLAYED: usize = 3;
 const GAMES_WITH_CHALLENGER: usize = 4;
+const HOST_SEATED: usize = 5;
+const CHALLENGER_PRESENT: usize = 6;
+const GAME_NUMBER: usize = 7;
 /// The moves of a whole game.
 const MAX_MOVES: i16 = 30;
 
@@ -218,8 +221,8 @@ fn tile_free(game: &Game, x: i32, y: i32) -> bool {
     !game.lot().world().objects.values().any(|o| {
         o.person.is_none()
             && o.position[2] == 1
-            && i32::from(o.position[0]).div_euclid(16) == x
-            && i32::from(o.position[1]).div_euclid(16) == y
+            && o.position[0].div_euclid(16) == x
+            && o.position[1].div_euclid(16) == y
     })
 }
 
@@ -363,11 +366,11 @@ fn an_easel_is_bought_painted_resumed_and_its_canvas_sold_for_creativity() {
     assert_eq!(person(&game, me, CREATIVITY), 190 + resumed * 5);
     assert!(!offered(&mut game, me, easel, PAINT), "a finished canvas");
 
-    // Sold, for $40 and $25 for its tier.
-    sell_painting(&mut game, me, easel, 65);
+    // Sold, for $40 and $20 for its tier.
+    sell_painting(&mut game, me, easel, 60);
 
     // A master's canvas: the last stretches of one, by a Sim at 1000
-    // Creativity, sell for $40 and $25 a tier for five tiers.
+    // Creativity, sell for $40 and $20 a tier for five tiers.
     rested(&mut game, &[me]);
     set_person(&mut game, me, CREATIVITY, 1000);
     set_attr(&mut game, easel, PROGRESS, CANVAS_GOAL - 20);
@@ -384,7 +387,7 @@ fn an_easel_is_bought_painted_resumed_and_its_canvas_sold_for_creativity() {
         1000,
         "Creativity stops at 1000"
     );
-    sell_painting(&mut game, me, easel, 165);
+    sell_painting(&mut game, me, easel, 140);
 }
 
 /// A Sim near a critical need is not offered painting or chess, and is
@@ -440,13 +443,34 @@ fn a_chess_table_is_bought_and_two_sims_play_a_game_together() {
         !offered(&mut game, other, table, PLAY_CHESS),
         "one game at a time"
     );
+    // The starter holds the table from the moment it sets off, but the game
+    // is on only once it sits down to it.
+    assert_eq!(attr(&game, table, HOST_SEATED), 0, "still on the way");
+    assert!(
+        !offered(&mut game, other, table, JOIN_CHESS),
+        "no game on until its starter reaches the table"
+    );
+    run_until(&mut game, 1_000, |g| attr(g, table, HOST_SEATED) == 1);
+    assert_eq!(attr(&game, table, HOST_SEATED), 1, "the game is on");
+    assert!(
+        !offered(&mut game, me, table, JOIN_CHESS),
+        "the starter does not play the other side of its own game"
+    );
     assert!(
         offered(&mut game, other, table, JOIN_CHESS),
         "a game to join"
     );
     let challenger = start(&mut game, other, table, JOIN_CHESS);
     assert_eq!(attr(&game, table, CHALLENGER_SEATED), 1);
+    // Neither gains Social while the challenger walks over.
+    assert_eq!(
+        attr(&game, table, CHALLENGER_PRESENT),
+        0,
+        "still on the way"
+    );
+    assert_eq!(motive(&game, me, SOCIAL), 0.0, "no company yet");
     run_until(&mut game, 1_000, |g| person(g, other, LOGIC) > 0);
+    assert_eq!(attr(&game, table, CHALLENGER_PRESENT), 1, "at the board");
     let apart = tiles_apart(&game, other, table);
     assert!(apart <= 2.0, "at the table, not {apart} tiles off");
     assert!(
@@ -489,5 +513,50 @@ fn a_chess_table_is_bought_and_two_sims_play_a_game_together() {
     assert!(
         motive(&game, me, ENERGY) <= 90.0 - f32::from(MAX_MOVES),
         "each move tires the starter"
+    );
+}
+
+/// A challenger plays the game it sat down to: when that game ends and
+/// another starts at once (here, its number moves on under the challenger),
+/// the challenger gets up rather than carry on into a game it never joined,
+/// and the starter plays on alone without Social.
+#[test]
+fn a_chess_challenger_gets_up_when_the_game_it_joined_gives_way_to_another() {
+    let mut game = open_pack_game();
+    let (me, other) = household(&game);
+    let table = buy(&mut game, CHESS_TABLE, CHESS_TABLE_PRICE);
+    rested(&mut game, &[me, other]);
+    for sim in [me, other] {
+        set_person(&mut game, sim, NO_MOTIVE_DECAY, 1);
+    }
+    let host = start(&mut game, me, table, PLAY_CHESS);
+    run_until(&mut game, 1_000, |g| attr(g, table, HOST_SEATED) == 1);
+    let challenger = start(&mut game, other, table, JOIN_CHESS);
+    run_until(&mut game, 1_000, |g| {
+        attr(g, table, CHALLENGER_PRESENT) == 1 && person(g, other, LOGIC) > 0
+    });
+    assert_eq!(attr(&game, table, CHALLENGER_PRESENT), 1, "at the board");
+
+    let number = attr(&game, table, GAME_NUMBER);
+    assert!(number > 0, "the game on the table is numbered");
+    set_attr(&mut game, table, GAME_NUMBER, number + 1);
+    run_until(&mut game, 100, |g| active(g, other).uid != challenger);
+    assert_ne!(
+        active(&game, other).uid,
+        challenger,
+        "the challenger gets up from a game it did not join"
+    );
+    assert_eq!(attr(&game, table, CHALLENGER_SEATED), 0);
+    assert_eq!(attr(&game, table, CHALLENGER_PRESENT), 0);
+    assert_eq!(active(&game, me).uid, host, "the starter plays on");
+
+    let social = motive(&game, me, SOCIAL);
+    let moves = attr(&game, table, MOVES);
+    run_until(&mut game, 500, |g| attr(g, table, MOVES) >= moves + 2);
+    assert!(attr(&game, table, MOVES) >= moves + 2, "moves go on");
+    assert_eq!(
+        motive(&game, me, SOCIAL),
+        social,
+        "no Social with no one across the table"
     );
 }

@@ -44,7 +44,7 @@ impl Object for OpenStudioEasel {
 
 impl OpenStudioEasel {
     /// Ticks per stretch of painting.
-    const STROKE_TICKS: i16 = 12;
+    const STROKE_TICKS: i16 = 25;
     /// Progress a finished canvas needs, and a stretch's progress: `BASE_STROKE`, and a point more
     /// for every `CREATIVITY_PER_STROKE` points of the painter's Creativity.
     const CANVAS_GOAL: i16 = 200;
@@ -58,7 +58,7 @@ impl OpenStudioEasel {
     /// A painting's price: `BASE_PRICE`, and `TIER_BONUS` for each tier of its quality (a tier
     /// being `CREATIVITY_PER_TIER` points of Creativity), into the budget's first income row.
     const BASE_PRICE: i16 = 40;
-    const TIER_BONUS: i16 = 25;
+    const TIER_BONUS: i16 = 20;
     const CREATIVITY_PER_TIER: i16 = 200;
     const SALE_CATEGORY: i16 = 1;
     /// The easel's tallies stop here rather than wrap.
@@ -139,6 +139,8 @@ impl OpenStudioEasel {
     /// blank canvas goes up, and the player is told the price.
     #[bhav(id = 4251)]
     fn sell_here(&mut self, sim: &mut Sim) {
+        // The price the dialog shows as `$$Local:0`.
+        #[slot(0)]
         let price = BASE_PRICE + self.quality * TIER_BONUS;
         credit_funds(price, SALE_CATEGORY);
         self.last_sale = price;

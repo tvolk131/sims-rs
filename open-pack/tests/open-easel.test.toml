@@ -3,7 +3,7 @@
 # to one whose needs are well met and that wants Fun); each stretch trains Creativity, adds Fun,
 # costs a point of Energy and advances the canvas by more the more creative the painter; progress
 # survives a sitting cut short; the Sim who finishes the canvas sets its quality; and Sell
-# Painting pays $40 and $25 a quality tier into the budget, blanks the canvas and says the price.
+# Painting pays $40 and $20 a quality tier into the budget, blanks the canvas and says the price.
 #
 # The runner's Sim has no route, so each entry's walk fails and the entry gives up; the bodies
 # the entries run once the Sim has arrived are tested as trees, as the Sim.
@@ -117,8 +117,8 @@ tree = "paint_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { attrs = { progress = 185 }, sim = { priority = 50, skills = { creativity = 190 } } }
-expect = { result = true, attrs = { progress = 200, finished = 1, quality = 1, strokes = 3 }, sim = { motives = { fun = 9, energy = -3 }, skills = { creativity = 205 } }, sounds = ["open_easel_brush", "open_easel_finished"], turns = 37 }
+given = { attrs = { progress = 190 }, sim = { priority = 50, skills = { creativity = 190 } } }
+expect = { result = true, attrs = { progress = 200, finished = 1, quality = 1, strokes = 2 }, sim = { motives = { fun = 6, energy = -2 }, skills = { creativity = 200 } }, sounds = ["open_easel_brush", "open_easel_finished"], turns = 51 }
 
 [[test]]
 name = "a creative painter works faster and signs a better canvas"
@@ -126,8 +126,8 @@ tree = "paint_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { attrs = { progress = 176 }, sim = { priority = 50, skills = { creativity = 600 } } }
-expect = { result = true, attrs = { progress = 200, finished = 1, quality = 3, strokes = 3 }, sim = { motives = { fun = 9, energy = -3 }, skills = { creativity = 615 } } }
+given = { attrs = { progress = 184 }, sim = { priority = 50, skills = { creativity = 600 } } }
+expect = { result = true, attrs = { progress = 200, finished = 1, quality = 3, strokes = 2 }, sim = { motives = { fun = 6, energy = -2 }, skills = { creativity = 610 } } }
 
 [[test]]
 name = "Creativity stops at 1000"
@@ -144,8 +144,8 @@ tree = "paint_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { attrs = { progress = 187 }, sim = { priority = 50 } }
-expect = { result = true, attrs = { progress = 200, finished = 1, quality = 0, strokes = 3 }, sim = { motives = { fun = 9, energy = -3 }, skills = { creativity = 15 } } }
+given = { attrs = { progress = 191 }, sim = { priority = 50 } }
+expect = { result = true, attrs = { progress = 200, finished = 1, quality = 0, strokes = 2 }, sim = { motives = { fun = 6, energy = -2 }, skills = { creativity = 10 } } }
 
 [[test]]
 name = "a sitting called off keeps the canvas as it was"
@@ -161,8 +161,8 @@ tree = "paint_here"
 me = "sim"
 stack_obj = "object"
 turns = 60
-given = { attrs = { progress = 100 }, sim = { priority = 50, motives = { energy = -76 } } }
-expect = { result = true, attrs = { progress = 115, finished = 0, strokes = 3 }, sim = { motives = { energy = -79, fun = 9 }, skills = { creativity = 15 } }, sounds = ["open_easel_brush"] }
+given = { attrs = { progress = 100 }, sim = { priority = 50, motives = { energy = -77 } } }
+expect = { result = true, attrs = { progress = 110, finished = 0, strokes = 2 }, sim = { motives = { energy = -79, fun = 6 }, skills = { creativity = 10 } }, sounds = ["open_easel_brush"] }
 
 [[test]]
 name = "Sell Painting is not offered for a canvas still to finish"
@@ -197,17 +197,17 @@ given = { funds = 100, attrs = { progress = 200, finished = 1, quality = 0 } }
 expect = { result = true, funds = 140, attrs = { progress = 0, finished = 0, quality = 0, paintings_sold = 1, last_sale = 40 }, dialogs = ["ok"], sounds = ["open_easel_sale"] }
 
 [[test]]
-name = "a tier-3 painting sells for $115"
+name = "a tier-3 painting sells for $100"
 tree = "sell_here"
 me = "sim"
 stack_obj = "object"
 given = { funds = 100, attrs = { progress = 200, finished = 1, quality = 3, paintings_sold = 2 } }
-expect = { result = true, funds = 215, attrs = { progress = 0, finished = 0, quality = 0, paintings_sold = 3, last_sale = 115 }, dialogs = ["ok"] }
+expect = { result = true, funds = 200, attrs = { progress = 0, finished = 0, quality = 0, paintings_sold = 3, last_sale = 100 }, dialogs = ["ok"] }
 
 [[test]]
-name = "a master's painting sells for $165"
+name = "a master's painting sells for $140"
 tree = "sell_here"
 me = "sim"
 stack_obj = "object"
 given = { funds = 0, attrs = { progress = 200, finished = 1, quality = 5 } }
-expect = { result = true, funds = 165, attrs = { last_sale = 165 } }
+expect = { result = true, funds = 140, attrs = { last_sale = 140 } }
