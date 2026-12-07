@@ -39,10 +39,8 @@ mod mir;
 mod opt;
 pub mod parser;
 mod raw_facts;
-pub mod slot_params;
 pub mod specialize;
 pub mod visibility;
-pub mod zero_temp;
 
 pub use fmt::{format_v2_source, is_v2_formatted};
 pub use loader::{PackResolverConfig, ResolvedModule, resolve_v2_file, resolve_v2_source};

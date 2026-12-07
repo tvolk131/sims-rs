@@ -241,9 +241,10 @@ pub(super) fn without_locals(air: &str) -> (String, BTreeMap<u16, u16>) {
 
 /// Whether a tree's text steps `stack_obj` itself outside its `raw { }` blocks, as the
 /// compiler's `explicit_stack_obj` counts (`ExplicitStackOps` with its default settings,
-/// `src/v2/lower/ast_facts.rs`): a Set To Next builder stepping the cursor, a Create Object
-/// spawning into it, a Find Best Object outside `let Some(..)`, or a Make New Character.
-/// Such a tree runs a `for` loop over the lot on a local of its own, not on `stack_obj`.
+/// `crates/sims-antics/src/v2/lower/ast_facts.rs`): a Set To Next builder stepping the cursor,
+/// a Create Object spawning into it, a Find Best Object outside `let Some(..)`, or a Make New
+/// Character. Such a tree runs a `for` loop over the lot on a local of its own, not on
+/// `stack_obj`.
 /// Attributes, comments and string literals are skipped (a label may hold any text).
 pub(super) fn steps_stack_obj(text: &str) -> bool {
     let mut raw_depth = 0usize;

@@ -74,7 +74,7 @@ pub fn builtin_temp_arg_rewrites_with_cache(
                 });
                 continue;
             }
-            let Some(chain) = crate::v2::lower::extract_builder_chain(call_expr) else {
+            let Some(chain) = sims_antics::v2::lower::extract_builder_chain(call_expr) else {
                 continue;
             };
             let Some(dot_start) = idx.method_dot_start(chain.terminal_span) else {
@@ -140,7 +140,7 @@ pub fn builtin_temp_arg_rewrites_with_cache(
                         Some(V2Expr::Path(_, segs))
                             if segs.len() == 2 && segs[0] == "InventoryOp" =>
                         {
-                            match crate::v2::analysis::std_engine_value(
+                            match sims_antics::v2::analysis::std_engine_value(
                                 "engine",
                                 "InventoryOp",
                                 &segs[1],

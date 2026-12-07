@@ -27,13 +27,16 @@ compiler crate instead of the reverse dependency:
   initialization, the `std::engine` tables, and the raw `.air` text and flow helpers.
 
 The verifier's `verify` module re-exports the items that moved, so they keep their
-`sims_antics_verify::verify::` paths.
+`sims_antics_verify::verify::` paths. Code that only one downstream crate runs lives in that
+crate: the zero-`temp` passes (`zero_temp`) in `sims-antics-lift`, the constant slot
+parameters (`slot_params`) and draw sites in `sims-antics-lint`, and the live checker's
+`LiveOptions` in `sims-antics-verify`.
 
 The `install-catalog` and `vm-replay` Cargo features are gone, along with every
 `#[cfg(not(feature = ...))]` fallback. They existed only so that a compiler-only build could
 leave out `sims-vm`. The crate boundary does that now: `sims-antics` and `sims-antics-lint`
 never depend on `sims-vm`, and the `dependency_weight` integration test checks this with
-`cargo tree`. Without the features:
+`cargo tree`, dev-dependencies included. Without the features:
 
 - `verify` always replays a counterexample.
 - `lift --install` always reads the catalog.
@@ -41,8 +44,9 @@ never depend on `sims-vm`, and the `dependency_weight` integration test checks t
 
 CI dropped its two `--no-default-features` rustdoc steps.
 
-Each crate's integration tests are one test binary, as before. A test sits in the lowest
-crate that has everything it calls. The shared helpers (`common`, `v2_helpers`,
+Each crate's integration tests are one test binary, as before. A test module sits in the
+lowest crate that has everything it calls, so a module whose tests mostly call the verifier
+stays in `sims-antics-lift` when one of them runs the `sims-antics` binary (`live_equiv`). The shared helpers (`common`, `v2_helpers`,
 `equiv_helpers`) are layered with `#[path]`: a crate's helper file includes the upstream
 crate's file and adds its own helpers, so no helper is copied. The `structure_lift`
 round trips that prove the recompiled tree equivalent are `sims-antics-verify` integration

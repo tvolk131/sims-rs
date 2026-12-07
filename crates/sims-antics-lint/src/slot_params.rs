@@ -8,9 +8,9 @@
 //! write its body makes; a labelled block's end joins its writes too). A use reads the word's
 //! value where it runs.
 
-use crate::error::Span;
-use crate::v2::ast::{MatchPattern, V2AssignOp, V2Expr, V2Stmt, V2UnaryOp};
-use crate::v2::specialize::{stmt_bodies, stmt_exprs, visit_expr};
+use sims_antics::error::Span;
+use sims_antics::v2::ast::{MatchPattern, V2AssignOp, V2Expr, V2Stmt, V2UnaryOp};
+use sims_antics::v2::specialize::{stmt_bodies, stmt_exprs, visit_expr};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One word's folds: each use written by its constant, and the writes that go with them
@@ -308,7 +308,7 @@ impl Walk<'_> {
                 {
                     self.facts
                         .const_writes
-                        .push(crate::v2::specialize::stmt_span(s));
+                        .push(sims_antics::v2::specialize::stmt_span(s));
                     return Some(Some(k));
                 }
                 // A compound assignment reads the word too.

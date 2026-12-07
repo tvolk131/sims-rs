@@ -169,7 +169,7 @@ pub(super) fn expr_temp_read_mask_env(e: &V2Expr, env: &BehBlockEnv<'_>) -> u8 {
             args,
             ..
         } => {
-            if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+            if let Some(chain) = sims_antics::v2::lower::extract_builder_chain(e) {
                 let chain_arg_reads = || {
                     let mut mask = chain
                         .ctor_args
@@ -337,7 +337,7 @@ pub(super) fn distance_to_written_temp(expr: &V2Expr) -> Option<u8> {
     {
         return Some(0);
     }
-    if let Some(chain) = crate::v2::lower::extract_builder_chain(expr)
+    if let Some(chain) = sims_antics::v2::lower::extract_builder_chain(expr)
         && chain.noun == "Distance"
     {
         return match chain
@@ -627,7 +627,7 @@ fn body_has_let(stmts: &[V2Stmt]) -> bool {
         | V2Stmt::Block { body, .. }
         | V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. } => body_has_let(body),
-        V2Stmt::Expr { expr, .. } => crate::v2::specialize::closure_bodies(expr)
+        V2Stmt::Expr { expr, .. } => sims_antics::v2::specialize::closure_bodies(expr)
             .into_iter()
             .any(body_has_let),
         V2Stmt::ForEach {
@@ -642,8 +642,8 @@ fn body_has_let(stmts: &[V2Stmt]) -> bool {
 /// invariant (`args > 0 || locals > 0`, or non-`Main` tree with `allow_locals_from_zero`)
 /// and is allowed by the BHAV format.
 pub(super) fn tree_can_add_local(
-    params: &[crate::v2::ast::AbiParam],
-    frame: Option<&crate::v2::ast::TreeFrame>,
+    params: &[sims_antics::v2::ast::AbiParam],
+    frame: Option<&sims_antics::v2::ast::TreeFrame>,
     body: &[V2Stmt],
     allow_from_zero: bool,
 ) -> bool {

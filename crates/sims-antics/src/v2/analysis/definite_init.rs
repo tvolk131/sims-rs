@@ -21,7 +21,7 @@ pub const REL_TRY_HELPERS: [&str; 4] = [
 /// - **Body:** The module's name alone does not make it the built-in one (a pack's resolver
 ///   may supply a module of that name), so `decl` must be the built-in declaration itself,
 ///   whose body is the one `try_get` chain the out semantics rest on.
-pub fn is_std_rel_try(module: &str, decl: &FnDecl, name: &str, local: bool) -> bool {
+pub(crate) fn is_std_rel_try(module: &str, decl: &FnDecl, name: &str, local: bool) -> bool {
     !local
         && module == "std::rel"
         && decl.name == name

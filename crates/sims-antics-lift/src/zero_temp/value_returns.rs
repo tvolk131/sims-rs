@@ -26,7 +26,7 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
             {
                 return true;
             }
-            if let Some(chain) = crate::v2::lower::extract_builder_chain(call)
+            if let Some(chain) = sims_antics::v2::lower::extract_builder_chain(call)
                 && matches!(
                     (chain.noun, chain.terminal),
                     ("Rel", "get" | "try_get") | ("Distance", "into")
@@ -37,7 +37,7 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
             {
                 return true;
             }
-            crate::v2::specialize::closure_bodies(expr)
+            sims_antics::v2::specialize::closure_bodies(expr)
                 .into_iter()
                 .any(|b| body_writes_temp_k(b, ret_k))
         }
@@ -181,7 +181,7 @@ fn analyze_private_ret_temp_k(
                         }
                     }
                     V2Stmt::Expr { expr, .. } => {
-                        for b in crate::v2::specialize::closure_bodies(expr) {
+                        for b in sims_antics::v2::specialize::closure_bodies(expr) {
                             if !self.walk(b, false) {
                                 return false;
                             }
@@ -601,7 +601,7 @@ fn tuple_return_body(idx: &SourceIndex, body: &[V2Stmt]) -> Option<(Vec<u8>, Vec
                     return None;
                 }
                 _ => {
-                    for nested in crate::v2::specialize::stmt_bodies(stmt) {
+                    for nested in sims_antics::v2::specialize::stmt_bodies(stmt) {
                         walk(idx, nested, temps, edits)?;
                     }
                 }
@@ -622,9 +622,9 @@ fn tuple_return_body(idx: &SourceIndex, body: &[V2Stmt]) -> Option<(Vec<u8>, Vec
 
 /// Checks that the false arm has no explicit or implicit reads of the return temps.
 fn reads_tuple_on_failure(stmts: &[V2Stmt], mask: u8) -> bool {
-    crate::v2::specialize::stmts_any(stmts, &|s| {
+    sims_antics::v2::specialize::stmts_any(stmts, &|s| {
         matches!(s, V2Stmt::RawAir { .. })
-            || crate::v2::specialize::stmt_exprs(s)
+            || sims_antics::v2::specialize::stmt_exprs(s)
                 .into_iter()
                 .any(|e| expr_temp_read_mask(e) & mask != 0)
     })

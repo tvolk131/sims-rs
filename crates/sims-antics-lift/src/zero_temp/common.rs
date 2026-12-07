@@ -239,7 +239,7 @@ pub(super) fn expr_temp_read_mask(e: &V2Expr) -> u8 {
             args,
             ..
         } => {
-            if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+            if let Some(chain) = sims_antics::v2::lower::extract_builder_chain(e) {
                 if is_temp_independent_builder(chain.noun) {
                     let mut mask = chain
                         .ctor_args
@@ -363,7 +363,7 @@ pub(super) fn for_each_stmt_list<'a>(file: &'a V2File, mut f: impl FnMut(&'a [V2
                 | V2Stmt::WithLock { body, .. }
                 | V2Stmt::Defer { body, .. } => walk(body, f),
                 V2Stmt::Expr { expr, .. } => {
-                    for b in crate::v2::specialize::closure_bodies(expr) {
+                    for b in sims_antics::v2::specialize::closure_bodies(expr) {
                         walk(b, f);
                     }
                 }

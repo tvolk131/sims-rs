@@ -188,7 +188,7 @@ fn check_region(region: &[V2Stmt], binding: &ConstBinding, n: &str) -> Result<()
     Ok(())
 }
 
-pub(super) fn stmt_span(s: &V2Stmt) -> Span {
+pub fn stmt_span(s: &V2Stmt) -> Span {
     match s {
         V2Stmt::Let { span, .. }
         | V2Stmt::LetSome { span, .. }
@@ -216,7 +216,7 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
 // ---------------------------------------------------------------------------------------------
 
 /// The expressions a statement evaluates itself (not those of nested statements).
-pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
+pub fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
     match s {
         V2Stmt::Let { init, .. }
         | V2Stmt::LetSome { init, .. }
@@ -365,7 +365,7 @@ pub(super) fn init_blocks(init: &V2Expr) -> Vec<&[V2Stmt]> {
 }
 
 /// Whether `pred` holds for any statement of `stmts`, nested bodies included.
-pub(super) fn stmts_any(stmts: &[V2Stmt], pred: &dyn Fn(&V2Stmt) -> bool) -> bool {
+pub fn stmts_any(stmts: &[V2Stmt], pred: &dyn Fn(&V2Stmt) -> bool) -> bool {
     stmts
         .iter()
         .any(|s| pred(s) || stmt_bodies(s).into_iter().any(|b| stmts_any(b, pred)))
@@ -415,7 +415,7 @@ fn expr_mentions(e: &V2Expr, name: &str) -> bool {
 /// Calls `f` on `e` and every expression inside it, except a call's callee name. The
 /// statements of a diverging branch (`V2Expr::Block`) are not visited: they are a nested body
 /// (see [`stmt_bodies`]).
-pub(super) fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
+pub fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
     f(e);
     match e {
         V2Expr::Block { .. }

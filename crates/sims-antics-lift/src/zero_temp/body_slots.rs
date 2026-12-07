@@ -228,7 +228,7 @@ impl BodySlotUsage {
                 args,
                 ..
             } => {
-                if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+                if let Some(chain) = sims_antics::v2::lower::extract_builder_chain(e) {
                     if chain.noun == "Anim" {
                         self.has_sleep_or_animate = true;
                     }

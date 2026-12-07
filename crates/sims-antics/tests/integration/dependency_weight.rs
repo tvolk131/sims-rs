@@ -1,5 +1,6 @@
-//! The compiler and the linter must not pull in the VM or the networking and storage crates
-//! it depends on; only `sims-antics-verify` and `sims-antics-lift` do
+//! The compiler and the linter, tests included, must not pull in the VM, the simulation or
+//! the networking and storage crates they depend on; only `sims-antics-verify` and
+//! `sims-antics-lift` do
 //! (`docs/decisions/20261206-sims-antics-crate-split.md`).
 
 use std::process::Command;
@@ -17,7 +18,7 @@ fn compiler_and_linter_skip_the_vm_and_networking() {
             "-p",
             "sims-antics-lint",
             "-e",
-            "normal",
+            "normal,dev",
             "--prefix",
             "none",
         ])
@@ -35,7 +36,7 @@ fn compiler_and_linter_skip_the_vm_and_networking() {
             let name = line.split_whitespace().next().unwrap_or_default();
             matches!(
                 name,
-                "sims-vm" | "sims-content" | "sims-net" | "iroh" | "tokio" | "redb"
+                "sims-vm" | "sims-sim" | "sims-content" | "sims-net" | "iroh" | "tokio" | "redb"
             )
         })
         .collect();

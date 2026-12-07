@@ -295,7 +295,7 @@ pub fn apply_operand_pad(
 
 /// The `pad` clause that turns `canon` (an encoding the named form spells) into `raw`,
 /// preferring `pad 0xNN`. `None` when `raw` reads differently or equals `canon`.
-pub fn operand_pad_for(opcode: u16, canon: [u8; 8], raw: [u8; 8]) -> Option<OperandPad> {
+pub(crate) fn operand_pad_for(opcode: u16, canon: [u8; 8], raw: [u8; 8]) -> Option<OperandPad> {
     let first = (0..8).find(|&i| raw[i] != canon[i])?;
     let fill = OperandPad::Fill(raw[first]);
     if apply_operand_pad(opcode, canon, &fill).ok() == Some(raw) {

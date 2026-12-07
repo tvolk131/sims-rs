@@ -8,7 +8,7 @@ impl Model {
     /// behavioral modes). Every rewrite/group is accepted only when the file compiles to the exact
     /// same IFF bytes as `recompiled` and adds no lint warning.
     pub(super) fn polish_zero_temp(&self, mut text: String, recompiled: &RecompiledFile) -> String {
-        use sims_antics::v2::zero_temp::{
+        use crate::zero_temp::{
             TextRewrite, ZeroTempCache, builtin_temp_arg_rewrites_with_cache,
             distance_and_if_expr_rewrites_with_cache, existing_param_call_arg_rewrites_with_cache,
             extern_temp_param_groups_with_cache, private_param_groups_with_cache,
@@ -342,7 +342,7 @@ impl Model {
         if !self.behavioral || !text.contains("temp[") {
             return (text, recompiled, checks);
         }
-        let mut zt_cache = sims_antics::v2::zero_temp::ZeroTempCache::default();
+        let mut zt_cache = crate::zero_temp::ZeroTempCache::default();
         // Up to 2 passes so newly dead/promoted temp ranges unlock cascading folds.
         for _ in 0..2 {
             if !text.contains("temp[") {
@@ -365,9 +365,9 @@ impl Model {
         text: String,
         (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
         cache: &mut TreeCheckCache,
-        zt_cache: &mut sims_antics::v2::zero_temp::ZeroTempCache,
+        zt_cache: &mut crate::zero_temp::ZeroTempCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>, bool) {
-        use sims_antics::v2::zero_temp::{BehavioralTempEdit, behavioral_temp_edits_with_cache};
+        use crate::zero_temp::{BehavioralTempEdit, behavioral_temp_edits_with_cache};
         use sims_antics_lint::lint_v2_source;
         if !self.behavioral || !text.contains("temp[") {
             return (text, recompiled, checks, false);

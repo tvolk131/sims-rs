@@ -39,7 +39,7 @@ pub fn is_always_true_instruction(ins: &Instruction) -> bool {
 /// `Ok(true)` on every path that does not trap). Random stays out of
 /// [`is_always_true_instruction`] because the checkers model its draw on their own; this is
 /// the predicate the compiler's `dead_false = error` and the lift's pins use.
-pub fn never_branches_false(ins: &Instruction) -> bool {
+pub(crate) fn never_branches_false(ins: &Instruction) -> bool {
     ins.opcode == 8 || is_always_true_instruction(ins)
 }
 

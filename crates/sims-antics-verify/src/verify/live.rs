@@ -83,6 +83,7 @@ mod difference;
 mod explore;
 mod expressions;
 mod interner;
+mod options;
 mod paths;
 mod primitives;
 mod routes;
@@ -94,13 +95,14 @@ pub use check::check_bhav_live_equivalent;
 use check::{concrete, satisfies, witnesses};
 use conditions::{Atom, Feasibility, decide, eq_atom, feasibility, flag_bit, range_of};
 pub(crate) use context::overwrites_last_result_first;
-pub use context::{GUARANTEED_ATTRIBUTES, LiveContext, LiveOptions};
+pub use context::{GUARANTEED_ATTRIBUTES, LiveContext};
 use describe::{
     describe_args, describe_kind, describe_node, format_cond, format_nodes, is_primitive, is_read,
     same_shape, trace_steps,
 };
 use difference::first_difference;
 use interner::{BY_VALUE, EventKind, FrameVal, PrefixNode};
+pub use options::LiveOptions;
 use paths::{Exit, Loc, Step};
 use primitives::mk_op;
 use routes::{Difference, can_differ, decisive_difference};

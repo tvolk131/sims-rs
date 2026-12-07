@@ -170,7 +170,7 @@ impl FileLinter<'_> {
 
     /// `constant_slot_param`: a slot-parameter use (`Route::to_param(i)`, `Snap::to_param(i)`,
     /// or `to(x)` of an argument word) that only `param[i] = K;` reaches
-    /// ([`sims_antics::v2::slot_params::constant_slot_params`]), which names slot `K` as
+    /// ([`crate::slot_params::constant_slot_params`]), which names slot `K` as
     /// `Route::to(K)` / `Snap::to(K)` does. Advisory, with no fix: the literal slot is
     /// another operand mode, so the tree changes. A behavioral lift is offered each word's
     /// uses as one candidate, with the word's `param[i] = K;` writes gone when nothing else
@@ -220,12 +220,9 @@ impl FileLinter<'_> {
             },
             _ => false,
         };
-        for fold in sims_antics::v2::slot_params::constant_slot_params(
-            body,
-            &names,
-            &self.slot_names,
-            &user_call,
-        ) {
+        for fold in
+            crate::slot_params::constant_slot_params(body, &names, &self.slot_names, &user_call)
+        {
             let mut edits = Vec::new();
             let mut whole = true;
             for &(span, k) in &fold.sites {

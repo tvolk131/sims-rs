@@ -23,5 +23,6 @@ pub mod flow;
 pub use ast_walk::{
     flipped as flipped_comparison, print_expr as print_lint_expr, stmt_exprs, walk_expr, walk_stmts,
 };
-pub use definite_init::{check_stmts_definite_init, first_unassigned_read, is_std_rel_try};
+pub(crate) use definite_init::is_std_rel_try;
+pub use definite_init::{check_stmts_definite_init, first_unassigned_read};
 pub use engine::std_engine_value;

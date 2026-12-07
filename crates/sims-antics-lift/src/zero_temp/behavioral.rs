@@ -35,7 +35,7 @@ pub(super) fn match_relationship_read_expr(
     idx: &SourceIndex,
     expr: &V2Expr,
 ) -> Option<(u8, Range<usize>, bool)> {
-    let chain = crate::v2::lower::extract_builder_chain(expr)?;
+    let chain = sims_antics::v2::lower::extract_builder_chain(expr)?;
     if chain.noun != "Rel" || !matches!(chain.terminal, "get" | "try_get") {
         return None;
     }
@@ -63,7 +63,7 @@ pub(super) fn match_relationship_write_stmt(
         V2Expr::Try { inner, .. } => inner.as_ref(),
         other => other,
     };
-    let chain = crate::v2::lower::extract_builder_chain(call)?;
+    let chain = sims_antics::v2::lower::extract_builder_chain(call)?;
     if chain.noun != "Rel" || !matches!(chain.terminal, "set" | "try_set") {
         return None;
     }

@@ -107,7 +107,7 @@ pub(super) fn stmt_blocks_temp_promo(
                     args,
                     ..
                 } => {
-                    if let Some(chain) = crate::v2::lower::extract_builder_chain(e) {
+                    if let Some(chain) = sims_antics::v2::lower::extract_builder_chain(e) {
                         let builder_blocked = if is_temp_independent_builder(chain.noun) {
                             false
                         } else if chain.noun == "Headline" {

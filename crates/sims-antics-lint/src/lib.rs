@@ -46,6 +46,7 @@ mod control;
 mod cursor_handle;
 mod decls;
 mod directives;
+mod draw_sites;
 mod engine;
 mod entry;
 mod fields;
@@ -72,6 +73,7 @@ mod quarantine;
 mod random_value;
 mod range_loop;
 mod same_exit;
+mod slot_params;
 use quarantine::raw_register_place;
 mod raw_forms;
 mod raw_native;
@@ -107,6 +109,7 @@ use consts::{
 };
 pub use definite_init::{check_stmts_definite_init, first_unassigned_read};
 use directives::{Directives, stale_allows, unsuppressible_note};
+use draw_sites::{DrawSites, draw_sites};
 use engine::{data_flags, std_glob_fns};
 pub use entry::lint_v2_ast_only;
 pub use entry::{
@@ -137,9 +140,9 @@ pub use fixes::{
     fix_v2_inputs, select_non_overlapping_fixes,
 };
 use flow::{
-    DrawSites, addr, draw_sites, ends_list, jumps_out_of_loop, jumps_to, nested_lists,
-    raw_balanced, raw_defines_label, raw_guesses, raw_locals, raw_own_consts, raw_parse,
-    spells_jump_to, stmt_leaves, stmt_names_temp, temp_mentions, temp_unread_until_written,
+    addr, ends_list, jumps_out_of_loop, jumps_to, nested_lists, raw_balanced, raw_defines_label,
+    raw_guesses, raw_locals, raw_own_consts, raw_parse, spells_jump_to, stmt_leaves,
+    stmt_names_temp, temp_mentions, temp_unread_until_written,
 };
 use layout::{
     PinSite, apply_fixes, brace_pairs, groups_built_whole, layout_pins, lift_fixes, pin_sites,
@@ -148,7 +151,7 @@ use layout::{
 pub use manual_while::find_loop_head_while_edit;
 pub use render::{diagnostics_to_json, render_diagnostic};
 use sims_antics::v2::analysis::definite_init::REL_TRY_HELPERS;
-pub use sims_antics::v2::analysis::engine::{std_engine_name, std_engine_types, std_engine_value};
+pub use sims_antics::v2::analysis::engine::{std_engine_name, std_engine_value};
 use sims_antics::v2::analysis::flow::jumps_out;
 use sims_antics::v2::analysis::{air_text, ast_walk, definite_init, flow};
 use symbols::{RetKind, Symbols, declares, fresh_word, option_temp, ret_kind, value_reads};
@@ -925,7 +928,7 @@ struct FileLinter<'a> {
     /// Rewrites only a behavioral lift may apply ([`lint_v2_behavioral_idioms`]): they build
     /// different bytes, so `lint` never reports them.
     behavioral: Vec<LintDiagnostic>,
-    /// In the body being linted, where each local a draw may fill is named ([`draw_sites`]).
+    /// In the body being linted, where each local a draw may fill is named ([`draw_sites()`]).
     draw_sites: DrawSites,
     /// The body has a `raw { }` block, which may name a local [`Self::draw_sites`] does not
     /// place.

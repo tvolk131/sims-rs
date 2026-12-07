@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 /// The types `std::flags` and `std::engine` declare: (module, type) -> each value or bit
 /// and its name.
-pub type StdEngineTypes = BTreeMap<(&'static str, String), Vec<(i64, String)>>;
+type StdEngineTypes = BTreeMap<(&'static str, String), Vec<(i64, String)>>;
 
 /// [`StdEngineTypes`], read from the `std` sources.
-pub fn std_engine_types() -> &'static StdEngineTypes {
+fn std_engine_types() -> &'static StdEngineTypes {
     static TYPES: std::sync::OnceLock<StdEngineTypes> = std::sync::OnceLock::new();
     TYPES.get_or_init(|| {
         let mut out = BTreeMap::new();

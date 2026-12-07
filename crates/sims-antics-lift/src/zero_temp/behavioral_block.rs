@@ -713,7 +713,8 @@ pub(super) fn collect_behavioral_block_edits(
                         && let Some(rparen_start) = idx.tok_start(rparen)
                     {
                         Some((rparen_start, false))
-                    } else if let Some(chain) = crate::v2::lower::extract_builder_chain(call_expr)
+                    } else if let Some(chain) =
+                        sims_antics::v2::lower::extract_builder_chain(call_expr)
                         && chain.noun == "RunTreeByName"
                         && chain.terminal == "run"
                         && !chain.modifiers.iter().any(|&(m, _, _, _)| m == "args")
@@ -1079,7 +1080,7 @@ pub(super) fn collect_behavioral_block_edits(
                 );
             }
             V2Stmt::Expr { expr, .. } => {
-                for b in crate::v2::specialize::closure_bodies(expr) {
+                for b in sims_antics::v2::specialize::closure_bodies(expr) {
                     collect_behavioral_block_edits(
                         idx,
                         b,

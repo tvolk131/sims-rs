@@ -28,13 +28,13 @@
 //!      `stack_obj = x;` hoisting across temp staging before a call, out-of-order builtin
 //!      `args: [...]` folding, and dead all-literal positional `pass_temps` call folding.
 
-use crate::error::Span;
-use crate::v2::ast::{
+use sims_antics::error::Span;
+use sims_antics::v2::ast::{
     AbiParamSlot, CallArg, ExternFrame, ExternModDecl, ForEachIter, GuardBody, ObjectMember,
     ReturnAbi, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2UnaryOp,
 };
-use crate::v2::lexer::{Token, TokenKind as K, tokenize};
-use crate::v2::parser::parse_v2_file;
+use sims_antics::v2::lexer::{Token, TokenKind as K, tokenize};
+use sims_antics::v2::parser::parse_v2_file;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
