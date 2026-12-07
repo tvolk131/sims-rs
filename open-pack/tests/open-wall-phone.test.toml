@@ -1,7 +1,11 @@
 # Live sims-vm unit tests for the Open Wall Phone: the service menu and grocery orders (dialog
-# answers, funds, and the fridge a delivery restocks), and a friend's call. Every entry walks to
-# the phone first; the runner's Sim has no route there, so the walks are tested as clean
-# refusals and the work as the trees that run once the Sim stands at the phone.
+# answers, funds, and the fridge a delivery restocks), a friend's call, and the calls that sign a
+# Sim on at the Lanternway Repair Co-op and off again. Every entry walks to the phone first; the
+# runner's Sim has no route there, so the walks are tested as clean refusals and the work as the
+# trees that run once the Sim stands at the phone.
+#
+# The Sim's job is its own attributes (`common/work.antics`): 0 its tier (0 = no job), 1 the
+# shifts finished at that tier, 2 the day of its last finished shift plus one.
 
 [subject]
 antics = "../objects/open-wall-phone.antics"
@@ -130,3 +134,77 @@ expect = { result = true, attrs = { friend_calls = 1 }, sim = { motives = { soci
 name = "Call a Friend gives up cleanly when no route reaches the phone"
 interaction = "Call a Friend"
 expect = { attrs = { friend_calls = 0, occupied = 0 }, sounds = [], sim = { motives = { social = 0 } } }
+
+[[test]]
+name = "a Sim with no job may look for work"
+guard = "Find Work"
+expect = { result = true }
+
+[[test]]
+name = "an employed Sim is not offered Find Work"
+guard = "Find Work"
+given = { sim = { attrs = { 0 = 1 } } }
+expect = { result = false }
+
+[[test]]
+name = "Find Work is not offered while the line is busy"
+guard = "Find Work"
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "signing on starts the Sim at the first tier and tells the player the pay"
+tree = "sign_on"
+me = "sim"
+stack_obj = "object"
+turns = 5
+given = { sim = { attrs = { 1 = 7, 2 = 4 } } }
+expect = { result = true, attrs = { last_outcome = 7, completed_calls = 1 }, dialogs = ["ok"], sounds = ["open_phone_dial", "open_phone_confirm"], sim = { attrs = { 0 = 1, 1 = 0, 2 = 4 } } }
+
+[[test]]
+name = "Find Work gives up cleanly when no route reaches the phone"
+interaction = "Find Work"
+expect = { attrs = { last_outcome = 0, completed_calls = 0, occupied = 0 }, dialogs = [], sounds = [], sim = { attrs = { 0 = 0 } } }
+
+[[test]]
+name = "a Sim with no job has nothing to quit"
+guard = "Quit Work"
+expect = { result = false }
+
+[[test]]
+name = "an employed Sim may quit"
+guard = "Quit Work"
+given = { sim = { attrs = { 0 = 2 } } }
+expect = { result = true }
+
+[[test]]
+name = "Quit Work is not offered while the line is busy"
+guard = "Quit Work"
+given = { attrs = { occupied = 1 }, sim = { attrs = { 0 = 2 } } }
+expect = { result = false }
+
+[[test]]
+name = "quitting clears the tier and shifts but keeps today's shift counted"
+tree = "resign"
+me = "sim"
+stack_obj = "object"
+turns = 10
+answers = [1]
+given = { sim = { attrs = { 0 = 2, 1 = 2, 2 = 4 } } }
+expect = { result = true, attrs = { last_outcome = 8, completed_calls = 1 }, dialogs = ["yes_no"], sounds = ["open_phone_dial", "open_phone_confirm"], sim = { attrs = { 0 = 0, 1 = 0, 2 = 4 } } }
+
+[[test]]
+name = "staying on keeps the job as it was"
+tree = "resign"
+me = "sim"
+stack_obj = "object"
+turns = 10
+answers = [2]
+given = { sim = { attrs = { 0 = 2, 1 = 2, 2 = 4 } } }
+expect = { result = true, attrs = { last_outcome = 4, completed_calls = 0 }, dialogs = ["yes_no"], sounds = ["open_phone_dial"], sim = { attrs = { 0 = 2, 1 = 2, 2 = 4 } } }
+
+[[test]]
+name = "Quit Work gives up cleanly when no route reaches the phone"
+interaction = "Quit Work"
+given = { sim = { attrs = { 0 = 2, 1 = 1 } } }
+expect = { attrs = { last_outcome = 0, completed_calls = 0, occupied = 0 }, dialogs = [], sounds = [], sim = { attrs = { 0 = 2, 1 = 1 } } }

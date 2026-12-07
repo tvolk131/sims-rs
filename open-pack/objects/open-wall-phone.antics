@@ -1,8 +1,13 @@
 // Open Wall Phone (0x7F00_0030) — the household's line: a service menu and grocery orders the
-// player places (both wait on a choice dialog, so neither is taken on a Sim's own), and a long,
-// unhurried call to a friend that a lonely Sim makes by itself.
+// player places (both wait on a choice dialog, so neither is taken on a Sim's own), a long,
+// unhurried call to a friend that a lonely Sim makes by itself, and the calls that sign a Sim on
+// at the Lanternway Repair Co-op and off again (the player's to make: a job is worked through the
+// front door).
 
 use crate::common::helpers::approach;
+use crate::common::work::is_employed;
+use crate::common::work::leave_job;
+use crate::common::work::take_job;
 use crate::objects::open_fridge::OpenFrostFridge;
 use std::math::min;
 
@@ -14,6 +19,8 @@ enum CallOutcome {
     Cancelled = 4,
     InsufficientFunds = 5,
     FriendCall = 6,
+    JobTaken = 7,
+    JobLeft = 8,
 }
 
 struct OpenWallPhone {
@@ -39,7 +46,7 @@ impl Object for OpenWallPhone {
     const GUID: u32 = 0x7F00_0030;
     const PRICE: u16 = 95;
     const CATEGORY: Category = Category::Electronics;
-    const DESCRIPTION: &str = "A clean-room wall telephone with interactive choice dialogs for neighbor calls, grocery delivery, and community info.";
+    const DESCRIPTION: &str = "A clean-room wall telephone with interactive choice dialogs for neighbor calls, grocery delivery, and community info, plus the call that signs a Sim on for work.";
     const SPRITE: Sprite = Sprite::procedural("wall_phone", #36485C, #D4DAE0, #222A34);
 }
 
@@ -199,5 +206,64 @@ impl OpenWallPhone {
         self.last_outcome = CallOutcome::FriendCall;
         self.friend_calls += 1;
         self.completed_calls += 1;
+    }
+
+    #[interaction("Find Work", autonomy = 0, lock = self.occupied, guard = Self::can_find_work)]
+    fn find_work(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.sign_on(sim);
+    }
+
+    fn can_find_work(&self, sim: &mut Sim) -> bool {
+        !is_employed(sim)
+    }
+
+    /// Calls the co-op, standing at the phone: the Sim starts as a Co-op Helper, and the player is
+    /// told the pay.
+    #[bhav(id = 4203)]
+    fn sign_on(&mut self, sim: &mut Sim) {
+        play_sound(DIAL);
+        take_job(sim);
+        play_sound(CONFIRM);
+        self.last_outcome = CallOutcome::JobTaken;
+        self.completed_calls += 1;
+        Dialog::ok(
+            "Lanternway Repair Co-op",
+            "Welcome aboard! You start as a Co-op Helper (tier 1), paid $60 a shift. Head out the front door once a day to work.",
+        ).inform().icon_mode(1).show();
+    }
+
+    #[interaction("Quit Work", autonomy = 0, lock = self.occupied, guard = Self::can_quit_work)]
+    fn quit_work(&mut self, sim: &mut Sim) {
+        if !approach(sim) {
+            return false;
+        }
+        self.resign(sim);
+    }
+
+    fn can_quit_work(&self, sim: &mut Sim) -> bool {
+        is_employed(sim)
+    }
+
+    /// Asks before quitting, standing at the phone: quitting loses the Sim's tier and shifts.
+    #[bhav(id = 4204)]
+    fn resign(&mut self, sim: &mut Sim) {
+        play_sound(DIAL);
+        match Dialog::yes_no(
+            "Lanternway Repair Co-op",
+            "Leave the co-op? Your tier and the shifts toward your next promotion will be lost.",
+        ).buttons(("Quit", "Stay")).icon_mode(1).show() {
+            Yes => {
+                leave_job(sim);
+                play_sound(CONFIRM);
+                self.last_outcome = CallOutcome::JobLeft;
+                self.completed_calls += 1;
+            }
+            No => {
+                self.last_outcome = CallOutcome::Cancelled;
+            }
+        }
     }
 }

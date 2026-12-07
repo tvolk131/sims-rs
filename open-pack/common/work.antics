@@ -1,0 +1,84 @@
+// Clean-room employment for `open-pack/`: a Sim's place at the Lanternway Repair Co-op, signed
+// for on the wall phone and worked through the front door. The record lives in the Sim's own
+// object attributes, which nothing else on the lot uses. The engine's career words (person data
+// 56 and 57) are left alone: the engine reads them for career workwear, the career panel and the
+// ride to work.
+
+use std::math::max;
+use std::math::min;
+
+/// The Sim's attribute holding its tier at the co-op: 0 while it has no job, else 1 to
+/// `TOP_TIER`.
+const TIER_ATTR = 0;
+/// The Sim's attribute counting the shifts it has finished at its current tier.
+const SHIFTS_ATTR = 1;
+/// The Sim's attribute holding the day (`world.days_played`) of its last finished shift, plus
+/// one, so 0 means it never finished one.
+const LAST_SHIFT_ATTR = 2;
+
+/// The highest tier: Workshop Lead.
+const TOP_TIER = 3;
+
+/// A Sim with Hunger, Bladder or Energy at or below this is too worn out to work: it is not sent
+/// out, and a shift it is on ends there, unpaid.
+const WORK_NEED_FLOOR = -50;
+
+/// The Sim's tier at the co-op: 0 while it has no job.
+pub fn job_tier(sim: &mut Sim) -> i16 {
+    sim.attr[TIER_ATTR]
+}
+
+/// Whether the Sim works at the co-op.
+pub fn is_employed(sim: &mut Sim) -> bool {
+    sim.attr[TIER_ATTR] > 0
+}
+
+/// Signs the Sim on at the first tier, with no shifts counted.
+pub fn take_job(sim: &mut Sim) {
+    sim.attr[TIER_ATTR] = 1;
+    sim.attr[SHIFTS_ATTR] = 0;
+}
+
+/// Ends the Sim's job: its tier and shifts are gone. The day of its last shift stays, so quitting
+/// and signing on again does not buy a second shift that day.
+pub fn leave_job(sim: &mut Sim) {
+    sim.attr[TIER_ATTR] = 0;
+    sim.attr[SHIFTS_ATTR] = 0;
+}
+
+/// Whether the Sim already finished a shift today.
+pub fn worked_today(sim: &mut Sim, today: i16) -> bool {
+    sim.attr[LAST_SHIFT_ATTR] == today + 1
+}
+
+/// Counts a finished shift today.
+pub fn record_shift(sim: &mut Sim, today: i16) {
+    sim.attr[LAST_SHIFT_ATTR] = today + 1;
+    sim.attr[SHIFTS_ATTR] = min(sim.attr[SHIFTS_ATTR] + 1, 1000);
+}
+
+/// Whether the Sim's Hunger, Bladder and Energy are all above `floor`.
+pub fn fit_for_work(sim: &mut Sim, floor: i16 = WORK_NEED_FLOOR) -> bool {
+    sim.motive.hunger > floor && sim.motive.bladder > floor && sim.motive.energy > floor
+}
+
+/// Lowers `sim`'s `motive` by `amount`, never below the motive minimum.
+pub fn drain_motive(sim: &mut Sim, motive: Motive, amount: i16) {
+    sim.motive[motive] = max(sim.motive[motive] - amount, -100);
+}
+
+/// Moves the Sim up a tier (never past `TOP_TIER`), with its shift count starting over.
+pub fn promote(sim: &mut Sim) {
+    sim.attr[TIER_ATTR] = min(sim.attr[TIER_ATTR] + 1, TOP_TIER);
+    sim.attr[SHIFTS_ATTR] = 0;
+}
+
+/// The shifts the Sim has finished at its current tier.
+pub fn shifts_at_tier(sim: &mut Sim) -> i16 {
+    sim.attr[SHIFTS_ATTR]
+}
+
+/// Whether `tier` is the top one.
+pub fn is_top_tier(tier: i16) -> bool {
+    tier >= TOP_TIER
+}
