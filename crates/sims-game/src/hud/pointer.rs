@@ -61,6 +61,12 @@ impl Hud {
         &self.items
     }
 
+    /// The laid-out panel, for tests that place an item the fixture lacks.
+    #[cfg(test)]
+    pub(crate) fn items_mut(&mut self) -> &mut Vec<Item> {
+        &mut self.items
+    }
+
     /// The first name of people of type `guid`, from their file.
     pub fn name(&self, guid: u32) -> Option<&str> {
         self.faces.name(guid)
@@ -959,6 +965,15 @@ impl Hud {
                 help_snapshot = Some(snapshot);
                 command
             }
+            // An inventory item laid out before the strip collapsed (`F10`),
+            // the mode changed or another panel opened is no longer there:
+            // its press neither clicks nor selects.
+            Command::SelectInventoryItem(_)
+                if !self.controls.takes_help_press()
+                    || self.controls.panel != Some(UiPanel::Gifts) =>
+            {
+                return None;
+            }
             // A mode button laid out before its mode was locked (a lot
             // opened for editing, or a visit, since the last redraw) acts
             // as the disabled button it now is: it plays `UI_error`
@@ -1148,7 +1163,7 @@ impl Hud {
 /// (event 1) when it is enabled, `UI_error` (event 8) when it is not, each
 /// only if its sound mask (`+0x150`) has the bit (`0x5e4855`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ButtonSound {
+pub(super) enum ButtonSound {
     Click,
     Error,
 }
@@ -1195,7 +1210,7 @@ fn camera_button_enabled(button: CameraButton, state: &CameraState) -> bool {
 /// command the press finds names the item. Marking a button changes no
 /// hit, since a button takes presses with or without a command. A slider
 /// answers with its volume step, so a press on one finds nothing.
-fn pressed_item(items: &[Item], point: [i32; 2]) -> Option<&Item> {
+pub(super) fn pressed_item(items: &[Item], point: [i32; 2]) -> Option<&Item> {
     let marked: Vec<Item> = items
         .iter()
         .enumerate()
@@ -1222,11 +1237,24 @@ fn pressed_item(items: &[Item], point: [i32; 2]) -> Option<&Item> {
 /// - the live panel's gadget, list and page buttons, and the portraits
 ///   (`0x5189e5`), whose press also selects with a click of its own
 ///   (`0x4cfa51`);
-/// - the Options panel's tabs, actions, checkboxes and radios.
+/// - the Options panel's tabs, actions, checkboxes and radios;
+/// - every help balloon's trigger and every inventory item. Their classes
+///   all derive from `cTSWinBtn`, keep its mask and are never disabled.
+///   `cWinMotive` (the needs), `cWinPersonality` (the traits),
+///   `cWinInterest`, `cWinRelationship` and `cWinGift` (the inventory)
+///   press through `0x50e854`, which only calls `0x5e4478`. The report
+///   card, the job's skills and gadgets, the pet skills and the fame
+///   controls are `cFlashyBtn` (`0x52c60d`), or `cPerformanceBtn` for the
+///   performance. The sign (`0x519df1`) and the house labels
+///   (`0x52df1e`) are plain `cTSWinBtn`s.
 ///
 /// The pause, speed and help buttons clear their mask
-/// (`0x538d23..0x538fd7`), so they make no button sound at all.
-fn button_sound(item: &Item) -> Option<ButtonSound> {
+/// (`0x538d23..0x538fd7`), so they make no button sound at all. A Sound
+/// volume slider is a `cTSWinSlider` (vtable `0x6758d4`), which is no
+/// `cTSWinBtn`. Its press, drag and release (`0x5f6245`, `0x5f62ef`,
+/// `0x5f6294`) and the Options panel's answer (`0x516624..0x5166ab`)
+/// call no sound, so it is silent.
+pub(super) fn button_sound(item: &Item) -> Option<ButtonSound> {
     use sims_ui::hud::id;
     let enabled = if item.command.is_some() {
         ButtonSound::Click
@@ -1242,6 +1270,13 @@ fn button_sound(item: &Item) -> Option<ButtonSound> {
             Some(enabled)
         }
         hud::Kind::Area if item.command == Some(Command::OpenBudget) => Some(ButtonSound::Click),
+        _ if matches!(
+            item.command,
+            Some(Command::Help(_) | Command::SelectInventoryItem(_))
+        ) =>
+        {
+            Some(ButtonSound::Click)
+        }
         _ => None,
     }
 }

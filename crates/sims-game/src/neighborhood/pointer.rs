@@ -72,9 +72,14 @@ impl NeighborhoodShell {
                         &self.nbhd_state,
                         &self.chrome_art,
                     );
+                    // A held bar press keeps the pointer's moves too, as
+                    // the travel bar's does: no lot hovers until it is
+                    // released (#807).
                     (
                         btn != prev_btn,
-                        btn.is_some() || point[1] < sims_ui::neighborhood::BAR_HEIGHT,
+                        btn.is_some()
+                            || self.chrome.pressed().is_some()
+                            || point[1] < sims_ui::neighborhood::BAR_HEIGHT,
                     )
                 };
                 let next_lot = if over_bar {
@@ -117,6 +122,42 @@ impl NeighborhoodShell {
         }
     }
 
+    /// Forgets the hovered lot, its card and its highlight, as a move
+    /// onto the bar does. A press the bar takes holds the pointer's moves
+    /// (`0x5da9e3`), so a lot hovered before it (a press with no move
+    /// first) does not stay lit through the drag.
+    fn drop_lot_hover(&mut self) {
+        let prev_lot = self.hovered_lot_id.take();
+        if prev_lot.is_some() {
+            self.hovered_lot_since_us = None;
+            self.hover_card_shown_for = None;
+            self.nbhd_state.hovered_lot = None;
+            self.update_hover_fade(prev_lot, None);
+        }
+    }
+
+    /// Whether a modal over the map takes the pointer.
+    pub(super) fn modal_open(&self) -> bool {
+        self.save_manager.is_open()
+            || self.album_dialog.is_open()
+            || self.travel_dialog_state.is_some()
+            || self.coop_lobby.is_open()
+            || self.import_picker.is_open()
+            || self.credits.is_some()
+            || self.dialog.is_some()
+    }
+
+    /// A modal that opened while a bar held a press takes that press's
+    /// release, so the bars let it go here. Otherwise the press would keep
+    /// every lot from hovering once the modal closed (#807).
+    fn let_bars_go_under_modal(&mut self) {
+        if self.modal_open() {
+            self.chrome.clear_pointer();
+            self.travel_chrome.clear_pointer();
+            self.pressed_lot_id = None;
+        }
+    }
+
     pub fn leave(&mut self) -> bool {
         self.pointer = None;
         if let Some(credits) = &mut self.credits {
@@ -127,14 +168,7 @@ impl NeighborhoodShell {
         let _ = self.save_manager.clear_hover();
         let _ = self.album_dialog.clear_hover();
         let _ = self.coop_lobby.clear_hover();
-        if self.save_manager.is_open()
-            || self.album_dialog.is_open()
-            || self.travel_dialog_state.is_some()
-            || self.coop_lobby.is_open()
-            || self.import_picker.is_open()
-            || self.credits.is_some()
-            || self.dialog.is_some()
-        {
+        if self.modal_open() {
             return true;
         }
         if let ActiveScreen::Lot(session) = &mut self.screen {
@@ -397,12 +431,14 @@ impl NeighborhoodShell {
                         TravelPress::Missed => {}
                         TravelPress::Held => {
                             self.pressed_lot_id = None;
+                            self.drop_lot_hover();
                             return ShellOutcome::redraw();
                         }
                         // Magic Town's Bulldoze and Move In act on mouse-down
                         // (`0x551e49`, `0x5e4506`).
                         TravelPress::Activated(cmd) => {
                             self.pressed_lot_id = None;
+                            self.drop_lot_hover();
                             let outcome = self.handle_travel_command(cmd);
                             // A press that left the map (the family bin) drops
                             // the capture: its release lands elsewhere.
@@ -445,7 +481,9 @@ impl NeighborhoodShell {
                     &self.nbhd_state,
                     &self.chrome_art,
                 ) {
+                    // The pointer is over the bar, on a button or not.
                     self.pressed_lot_id = None;
+                    self.drop_lot_hover();
                     if let Some(name) =
                         ui_sounds::bar_press(self.chrome.hovered(), &self.nbhd_state)
                     {
@@ -557,6 +595,7 @@ impl NeighborhoodShell {
 
     pub fn release(&mut self, point: [i32; 2]) -> ShellOutcome {
         self.pointer = Some(point);
+        self.let_bars_go_under_modal();
         let frame_size = self.frame_size_u32();
         if self.save_manager.is_open() {
             let cmd = self.save_manager_snapshot.as_ref().and_then(|snap| {
@@ -730,6 +769,7 @@ impl NeighborhoodShell {
     }
 
     pub fn release_outside(&mut self) -> ShellOutcome {
+        self.let_bars_go_under_modal();
         if let Some(credits) = &mut self.credits {
             credits.release(None);
         }

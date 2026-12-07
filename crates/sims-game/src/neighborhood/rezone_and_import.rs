@@ -620,7 +620,7 @@ impl NeighborhoodShell {
             });
             entries.insert(id, fam);
         }
-        self.clear_hover_state();
+        self.release_bar_pointer();
         self.import_picker_entries = entries;
         self.import_picker_snapshot = Some(ShopSnapshot {
             kind: ShopKind::DowntownBoutique(WardrobeCategory::Everyday),
@@ -878,7 +878,7 @@ impl NeighborhoodShell {
         let lines =
             sims_ui::credits::load_lines(&self.install, US_ENGLISH, self.install.expansions.0)
                 .unwrap_or_default();
-        self.clear_hover_state();
+        self.release_bar_pointer();
         let ok = self.dialogs.ok();
         let font = self.save_manager_art.font(sims_ui::credits::FONT);
         let mut credits =

@@ -394,7 +394,7 @@ impl NeighborhoodShell {
             lot_label,
             active_error,
         );
-        self.clear_hover_state();
+        self.release_bar_pointer();
         if let ActiveScreen::Lot(session) = &mut self.screen {
             session.game.close_camera_strip();
         }

@@ -654,3 +654,96 @@ fn the_build_version_notice_reads_the_installs_misc_strings() {
     assert_eq!(title, "Build Version");
     assert_eq!(product.as_deref(), Some("The Sims Complete Collection"));
 }
+
+/// Every help balloon trigger and inventory item is a `cTSWinBtn`
+/// subclass with the default mask 9 that is never disabled, so a press
+/// on one clicks (`0x5e44a8`). The Sound volume sliders are
+/// `cTSWinSlider`s, which call no sound (#765).
+#[test]
+fn help_triggers_and_inventory_items_click_and_the_sliders_are_silent() {
+    use pointer::{ButtonSound, button_sound, pressed_item};
+    use sims_ui::balloon::{Help, JobGadget};
+    use sims_ui::command::{Command, VolumeChannel};
+    use sims_ui::household::InventoryEntry;
+    use sims_ui::hud::{Item, Kind};
+    let panel = Rect::new(0, 0, 400, 100);
+    let at = |kind: Kind, command: Option<Command>| Item {
+        rect: Rect::new(10, 10, 50, 20),
+        kind,
+        command,
+    };
+    let helps = [
+        (
+            Kind::Area,
+            Help::Need {
+                pet: false,
+                index: 0,
+            },
+        ),
+        (
+            Kind::Area,
+            Help::Need {
+                pet: true,
+                index: 7,
+            },
+        ),
+        (Kind::Sign { sign: 3, panel }, Help::Sign(3)),
+        (
+            Kind::TraitLabel {
+                index: 2,
+                panel,
+                language: 0,
+            },
+            Help::Trait(2),
+        ),
+        (Kind::Area, Help::ReportCard),
+        (
+            Kind::Area,
+            Help::PetSkill {
+                cat: true,
+                index: 1,
+            },
+        ),
+        (Kind::Area, Help::FameSkill(5)),
+        (Kind::Area, Help::FameLevel(4)),
+        (Kind::Area, Help::FameFriends),
+        (Kind::Area, Help::JobSkill(0)),
+        (Kind::Area, Help::JobGadget(JobGadget::Performance)),
+        (Kind::Area, Help::Interest(18)),
+        (Kind::Area, Help::Relation(0)),
+        (Kind::HouseLabel { index: 8, panel }, Help::House(8)),
+    ];
+    for (kind, help) in helps {
+        let item = at(kind, Some(Command::Help(help)));
+        assert_eq!(button_sound(&item), Some(ButtonSound::Click), "{help:?}");
+        let items = [item];
+        let pressed = pressed_item(&items, [20, 20]).expect("the trigger takes the press");
+        assert_eq!(button_sound(pressed), Some(ButtonSound::Click), "{help:?}");
+    }
+    let gift = at(
+        Kind::InventoryItem {
+            entry: InventoryEntry {
+                kind: 0,
+                guid: 7,
+                count: 1,
+                name: String::new(),
+            },
+            selected: false,
+        },
+        Some(Command::SelectInventoryItem(Some(7))),
+    );
+    assert_eq!(button_sound(&gift), Some(ButtonSound::Click));
+
+    // The slider's press finds no button at all.
+    let slider = [at(
+        Kind::Slider {
+            channel: VolumeChannel::Music,
+            value: 5,
+        },
+        None,
+    )];
+    assert_eq!(pressed_item(&slider, [20, 20]), None);
+    assert_eq!(button_sound(&slider[0]), None);
+    // An area with nothing to ask for is no button.
+    assert_eq!(button_sound(&at(Kind::Area, None)), None);
+}
