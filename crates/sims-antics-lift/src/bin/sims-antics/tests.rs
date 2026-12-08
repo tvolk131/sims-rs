@@ -747,11 +747,11 @@ impl Probe {
             "{}",
             run.stdout
         );
-        // The reason, then the names, as `cargo test` lists them.
+        // Each failure's block with its reason, then the names, as `cargo test` lists them.
         let failures = run.stdout.split("\nfailures:\n").collect::<Vec<_>>();
         assert_eq!(failures.len(), 3, "{}", run.stdout);
         assert!(
-            failures[1].starts_with(&format!("    {id}: ")),
+            failures[1].starts_with(&format!("\n---- {id} ----\n    ")),
             "{}",
             run.stdout
         );
@@ -885,7 +885,7 @@ impl Probe {
         );
         assert!(
             run.stdout.contains(&format!(
-                "{{\"file\":{},\"name\":\"pass_unit\",\"id\":{},\"kind\":\"inline\",\"should_panic\":false,\"passed\":true,\"reason\":null,\"steps\":",
+                "{{\"file\":{},\"name\":\"pass_unit\",\"id\":{},\"kind\":\"inline\",\"should_panic\":false,\"passed\":true,\"reason\":null,\"failures\":[],\"steps\":",
                 json_str(&sanitize_path_display(&file)),
                 json_str(&format!("{}::pass_unit", sanitize_path_display(&file)))
             )),
@@ -894,6 +894,12 @@ impl Probe {
         );
         assert!(run.stdout.contains("\"name\":\"fail_assert\""));
         assert!(run.stdout.contains("\"passed\":false,\"reason\":\""));
+        assert!(
+            run.stdout
+                .contains("\"reason\":null,\"failures\":[],\"steps\":"),
+            "{}",
+            run.stdout
+        );
         assert!(run.stdout.ends_with(
             "\"errors\":[],\"summary\":{\"total\":4,\"passed\":3,\"failed\":1,\"filtered_out\":0,\"errors\":0,\"ok\":false}}\n"
         ), "{}", run.stdout);

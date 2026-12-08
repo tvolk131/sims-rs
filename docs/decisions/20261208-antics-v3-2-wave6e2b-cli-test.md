@@ -57,7 +57,9 @@ that starts with `-` is written `--filter=<substr>`.
 
 The output follows `cargo test`: `running N tests`, one `test <id> ... ok|FAILED` line each,
 with `    ASSUME: ...` under a test whose pass rests on an assumption. A failed run then lists
-the failed tests twice under `failures:`, once with the reason and once by name. The run ends
+the failed tests twice under `failures:`: first as a `---- <id> ----` block with one indented
+line per mismatch (a `.test.toml` case prints each field's expected and actual value on its
+own line), then by name. The run ends
 with `test result: ok|FAILED. P passed; F failed; K filtered out`, plus
 `; E file(s) could not run` when some file could not be read, built or run. Those files are
 printed as `error: <file>: <message>`.
@@ -81,13 +83,14 @@ such as an unknown flag, is still printed to stderr alone, as `cargo` prints one
 ```json
 {"version":1,"mode":"run",
  "tests":[{"file":"…","name":"…","id":"…","kind":"inline"|"toml","should_panic":false,
-           "passed":true,"reason":null,"steps":0,"turns":13,"assumptions":[]}],
+           "passed":true,"reason":null,"failures":[],"steps":0,"turns":13,"assumptions":[]}],
  "errors":[{"file":"…","kind":"inline"|"toml","message":"…"}],
  "summary":{"total":1,"passed":1,"failed":0,"filtered_out":0,"errors":0,"ok":true}}
 ```
 
 `steps` and `turns` are `null` for a `.test.toml` case. A case's `reason` joins its mismatch
-lines with `; `. With `--list`, `mode` is `"list"`, a test has only `file`, `name`, `id`,
+lines with `; `, and `failures` lists them one per entry (an inline test's single reason, or
+`[]` when it passed). With `--list`, `mode` is `"list"`, a test has only `file`, `name`, `id`,
 `kind` and `should_panic`, and the summary has `listed`, `filtered_out`, `errors` and `ok`.
 Strings escape `"`, `\` and every control character (C0, DEL and C1).
 

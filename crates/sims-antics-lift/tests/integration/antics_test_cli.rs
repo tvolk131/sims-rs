@@ -41,7 +41,9 @@ fn test_rejects_unknown_flags() {
 fn usage_lists_test() {
     let out = sims_antics(&["--help"]);
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("sims-antics test <file.test.toml|dir...>"),
+        String::from_utf8_lossy(&out.stderr).contains(
+            "sims-antics test [--filter <substr>|--filter=<substr>] [--list] [--json] <file.antics|file.test.toml|dir...>"
+        ),
         "{out:?}"
     );
 }

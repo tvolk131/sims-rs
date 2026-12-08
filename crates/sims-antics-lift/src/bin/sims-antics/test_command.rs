@@ -388,8 +388,12 @@ struct TestResult {
     kind: Kind,
     should_panic: bool,
     passed: bool,
-    /// Why it failed, one line; `None` when it passed.
+    /// Why it failed, one line (a `.test.toml` case's mismatches joined with `; `); `None`
+    /// when it passed.
     reason: Option<String>,
+    /// Why it failed, one line per mismatch (`field: expected X, got Y`, as the `.test.toml`
+    /// runner reports them; an inline test has one); empty when it passed.
+    failures: Vec<String>,
     /// Instructions an inline test that runs as the object ran; `None` for a toml case.
     steps: Option<usize>,
     /// Lot updates an inline `sim` test took; `None` for a toml case.
@@ -414,6 +418,11 @@ impl TestResult {
             } else {
                 Some(o.reason.clone().unwrap_or_else(|| "failed".to_owned()))
             },
+            failures: if o.passed {
+                Vec::new()
+            } else {
+                vec![o.reason.clone().unwrap_or_else(|| "failed".to_owned())]
+            },
             steps: Some(o.steps),
             turns: Some(o.turns),
             assumptions: o.assumptions.clone(),
@@ -432,6 +441,7 @@ impl TestResult {
             } else {
                 Some(c.failures.join("; "))
             },
+            failures: c.failures.clone(),
             steps: None,
             turns: None,
             assumptions: c.assumptions.clone(),
@@ -638,14 +648,15 @@ pub(super) fn run_test_command<W: Write, E: Write>(
     } else {
         let failures: Vec<&TestResult> = results.iter().filter(|r| !r.passed).collect();
         if !failures.is_empty() {
+            // As `cargo test`: each failure's block, then the names.
             out.writeln_str("")?;
             out.writeln_str("failures:")?;
             for r in &failures {
-                out.writeln_str(&format!(
-                    "    {}: {}",
-                    sanitize_single_line(&r.id()),
-                    sanitize_single_line(r.reason.as_deref().unwrap_or("failed"))
-                ))?;
+                out.writeln_str("")?;
+                out.writeln_str(&format!("---- {} ----", sanitize_single_line(&r.id())))?;
+                for line in &r.failures {
+                    out.writeln_str(&format!("    {}", sanitize_single_line(line)))?;
+                }
             }
             out.writeln_str("")?;
             out.writeln_str("failures:")?;
@@ -762,7 +773,7 @@ fn run_json(results: &[TestResult], errors: &[FileError], filtered_out: usize, o
         .map(|r| {
             let assumptions: Vec<String> = r.assumptions.iter().map(|a| json_str(a)).collect();
             format!(
-                "{{\"file\":{},\"name\":{},\"id\":{},\"kind\":{},\"should_panic\":{},\"passed\":{},\"reason\":{},\"steps\":{},\"turns\":{},\"assumptions\":[{}]}}",
+                "{{\"file\":{},\"name\":{},\"id\":{},\"kind\":{},\"should_panic\":{},\"passed\":{},\"reason\":{},\"failures\":[{}],\"steps\":{},\"turns\":{},\"assumptions\":[{}]}}",
                 json_str(&r.file),
                 json_str(&r.name),
                 json_str(&r.id()),
@@ -770,6 +781,7 @@ fn run_json(results: &[TestResult], errors: &[FileError], filtered_out: usize, o
                 r.should_panic,
                 r.passed,
                 r.reason.as_deref().map_or_else(|| "null".to_owned(), json_str),
+                r.failures.iter().map(|f| json_str(f)).collect::<Vec<_>>().join(","),
                 opt_num(r.steps.map(|s| s as u64)),
                 opt_num(r.turns.map(u64::from)),
                 assumptions.join(",")

@@ -661,7 +661,10 @@ expect = { attrs = { out = 1 }, funds = 30 }
             assert!(out.status.success(), "{text}\n{out:?}");
             assert!(!text.contains("FAIL"), "{text}");
             let summary = text.lines().last().unwrap_or_default();
-            assert_eq!(summary, "18 passed, 0 failed", "{text}");
+            assert_eq!(
+                summary, "test result: ok. 18 passed; 0 failed; 0 filtered out",
+                "{text}"
+            );
         }
     }
 }
