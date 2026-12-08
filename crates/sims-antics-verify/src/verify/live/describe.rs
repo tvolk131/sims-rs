@@ -28,16 +28,14 @@ pub(super) fn is_primitive(node: &&PrefixNode) -> bool {
 }
 
 pub(super) fn is_read(node: &&PrefixNode) -> bool {
-    matches!(
-        node,
-        PrefixNode::Event(
-            _,
-            LiveEvent {
-                kind: EventKind::Read { .. },
-                ..
-            }
-        )
-    )
+    matches!(node, PrefixNode::Event(_, LiveEvent { kind, .. }) if is_read_kind(kind))
+}
+
+/// Whether `kind` is a read: an `Expression` read of an untracked operand, or the
+/// behavioral check that the running object is a person ([`EventKind::RequirePerson`]).
+/// Either may fault but changes nothing.
+pub(super) fn is_read_kind(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Read { .. } | EventKind::RequirePerson)
 }
 
 pub(super) fn same_shape(a: &EventKind, b: &EventKind) -> bool {
@@ -95,6 +93,7 @@ pub(super) fn same_shape(a: &EventKind, b: &EventKind) -> bool {
                 ..
             },
         ) => oa == ob && sa == sb && ia == ib,
+        (EventKind::RequirePerson, EventKind::RequirePerson) => true,
         (EventKind::RandomDraw { range: ra }, EventKind::RandomDraw { range: rb }) => ra == rb,
         (
             EventKind::DistanceTo {
@@ -160,6 +159,7 @@ pub(super) fn describe_kind(kind: &EventKind, interner: &Interner) -> String {
             Some(v) => format!("read scope {scope}[param {}]", interner.describe(*v)),
             None => format!("read scope {scope}[{idx}]"),
         },
+        EventKind::RequirePerson => "require me to be a person (scope 18)".to_owned(),
         EventKind::Write { op, scope, idx, .. } => format!("write op{op} scope {scope}[{idx}]"),
         EventKind::RandomDraw { range } => match range {
             RandomRange::Tracked(v) => format!("random({})", interner.describe(*v)),

@@ -100,7 +100,7 @@ pub(crate) use context::overwrites_last_result_first;
 pub use context::{GUARANTEED_ATTRIBUTES, LiveContext};
 use describe::{
     describe_args, describe_kind, describe_node, format_cond, format_nodes, is_primitive, is_read,
-    same_shape, trace_steps,
+    is_read_kind, same_shape, trace_steps,
 };
 use difference::first_difference;
 use interner::{BY_VALUE, EventKind, FrameVal, PrefixNode};
@@ -177,6 +177,50 @@ pub(super) const COOP_GLOBAL: i16 = 3;
 /// The data word whose resolution wakes the object (`memory.rs:22`, `LOCKOUT`, and
 /// `memory.rs:137`): reading it stays an event.
 pub(super) const MY_DATA_LOCKOUT: i16 = 25;
+
+/// Under the behavioral relation, reading the running object's person data words
+/// `0..MY_PERSON_WORDS` (scope 18) fails only when the object is not a person, except
+/// [`UNKNOWN_PERSON_WORD`], and changes nothing. So the first read on a path is one
+/// [`EventKind::RequirePerson`] event, whatever the word, which may fault; once a path
+/// has passed it ([`PathState::me_is_person`]), every read of these words is
+/// [`SymKey::MyPerson`], keyed by the last event as [`MY_DATA_WORDS`] are
+/// (`docs/decisions/20261207-antics-v3-1-wave5d3-me-is-person.md`).
+///
+/// - `sims-vm` resolves scope 18 index `i` with `person(me, i)` (`memory.rs:416`,
+///   `memory.rs:500`): the running object (which exists), then `object.person`, or
+///   native error 0x1c when it has none, then `i < 256` and `i < person.data.len()`.
+///   Resolving with read intent has no side effect: only data word 25 wakes an object,
+///   and only person words with write intent queue anything (`memory.rs:136`,
+///   `memory.rs:146`, `memory.rs:156`).
+/// - Every person holds at least 80 words: a save holds 80 (before version 0x47) or
+///   256 (`sims-formats/src/saved_objects.rs:225`), and building the object from it
+///   grows them to 256 (`objects.rs:684`); the factory makes 256 (`factory.rs:697`).
+///   Only test fixtures make fewer. Words 80 to 255 stay events.
+/// - Reading `Cell::Person` is a plain array read (`memory.rs:754`), except a word in
+///   `world.routing.unknown_words`, which fails (`memory.rs:748`).
+/// - No code clears `object.person` or shrinks its words (Routine 15 replaces them with
+///   a copy of the same length, `primitives/generic.rs:1104`), so a path that has seen
+///   the running object be a person keeps it one. A value may change at any event: an
+///   `Expression` that writes scope 18 is an opaque write event, and primitives and calls
+///   are events.
+/// - Only an `Expression` read (`Machine::read`, read intent, `memory.rs:962`) takes this
+///   path. A primitive operand naming a person word stays opaque: Relationship resolves
+///   its value operand with write intent (`primitives/relationship.rs:179`), which queues
+///   indicators or releases portraits for words 68, 74, 77, 81 and 84.
+///
+/// These hold for worlds `sims-vm` builds; a hand-built or decoded world with fewer than
+/// 80 person words, or another word in `unknown_words`, is outside the model, as a world
+/// with fewer than [`MY_DATA_WORDS`] data words is.
+pub(super) const MY_PERSON_WORDS: i16 = 80;
+
+/// The one person data word `sims-vm` may mark unknown: Go To Routing Slot inserts
+/// `(person, 37)` into `world.routing.unknown_words` (`routing/slot.rs:1257`, from
+/// 0x45c418), and reading a word in that set fails (`memory.rs:748`). So reading word
+/// 37 stays an [`EventKind::Read`] event that names the word and may fault. Its value is
+/// still [`SymKey::MyPerson`]: reading it again with no event in between
+/// ([`PathState::unknown_word_read`]) is pure, since only an event can change it or
+/// the set.
+pub(super) const UNKNOWN_PERSON_WORD: i16 = 37;
 
 /// How far past the end of its scope a frame operand falls (`idx - count`; negative for
 /// an index below zero).
@@ -320,6 +364,7 @@ impl Interner {
                 SymKey::Drawn(p) => format!("random@event{p}"),
                 SymKey::MyData(p, i) => format!("my.data[{i}]@event{p}"),
                 SymKey::Global(p, i) => format!("global[{i}]@event{p}"),
+                SymKey::MyPerson(p, i) => format!("me.person[{i}]@event{p}"),
                 SymKey::CutClass(p, k) => format!("class{k}@cut{p}"),
                 SymKey::Op(..) if depth >= 3 => format!("t{id}"),
                 SymKey::Op(op, a, b) => format!(
@@ -525,6 +570,12 @@ struct PathState {
     nodes: Vec<u8>,
     /// The node running now and the state before it ran (`None` before the first).
     at: Option<FaultPoint>,
+    /// Under the behavioral relation, whether this path has passed an event that fails
+    /// unless the running object is a person ([`MY_PERSON_WORDS`]).
+    me_is_person: bool,
+    /// The event that last read [`UNKNOWN_PERSON_WORD`]: while it is still the last
+    /// event (`prefix`), reading the word again is pure.
+    unknown_word_read: Option<u32>,
 }
 
 impl PathState {
@@ -550,6 +601,8 @@ impl PathState {
             steps: self.steps,
             nodes,
             at: self.at.clone(),
+            me_is_person: self.me_is_person,
+            unknown_word_read: self.unknown_word_read,
         }
     }
 }

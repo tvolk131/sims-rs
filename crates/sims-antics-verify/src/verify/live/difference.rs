@@ -312,7 +312,7 @@ fn event_difference(
             ));
         }
         (x, y) if !same_shape(x, y) => {
-            if matches!(x, EventKind::Read { .. }) || matches!(y, EventKind::Read { .. }) {
+            if is_read_kind(x) || is_read_kind(y) {
                 return Difference::Possible(format!(
                     "traces differ in a memory read at {at}: A {} vs B {}",
                     describe_kind(x, interner),

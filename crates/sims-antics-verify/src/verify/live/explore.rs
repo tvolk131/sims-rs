@@ -71,6 +71,8 @@ impl<'a> Explorer<'a> {
             steps: 0,
             nodes: Vec::new(),
             at: None,
+            me_is_person: false,
+            unknown_word_read: None,
         }
     }
 

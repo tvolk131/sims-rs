@@ -17,6 +17,7 @@ mod frame_wins;
 mod install_roundtrip;
 mod live_equiv;
 mod live_equiv_corpus;
+mod me_is_person;
 mod open_objects_vm;
 mod structure_lift;
 #[allow(dead_code)] // Shared helpers: each test binary uses some of them.

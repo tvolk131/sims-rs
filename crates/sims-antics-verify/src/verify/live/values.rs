@@ -75,6 +75,9 @@ pub(super) enum SymKey {
     /// Global `idx` after the event that ends at `prefix`, under the behavioral relation
     /// ([`PURE_GLOBALS`]).
     Global(u32, i16),
+    /// The running object's person data word `idx` after the event that ends at
+    /// `prefix`, under the behavioral relation ([`MY_PERSON_WORDS`]).
+    MyPerson(u32, i16),
     /// An arithmetic `Expression` operator applied to two values.
     Op(u8, Val, Val),
     /// Equivalence class `k` of the product state that cut `prefix` starts

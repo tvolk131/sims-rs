@@ -48,6 +48,8 @@ struct ProductState {
     unwritten: (Vec<bool>, Vec<bool>),
     scratch: (Scratch, Scratch),
     last_result: (Option<bool>, Option<bool>),
+    /// Whether each side has seen the running object be a person ([`MY_PERSON_WORDS`]).
+    me_is_person: (bool, bool),
 }
 
 /// Per pair of nodes: visits so far, and each slot's literal if every visit had the same.
@@ -215,6 +217,13 @@ impl Explorer<'_> {
             steps: 0,
             nodes: Vec::new(),
             at: None,
+            me_is_person: if side_b {
+                ps.me_is_person.1
+            } else {
+                ps.me_is_person.0
+            },
+            // The cut is a new event history, so no read of word 37 is the last event.
+            unknown_word_read: None,
         }
     }
 }
@@ -290,6 +299,7 @@ fn abstraction(
         unwritten: (sa.unwritten.clone(), sb.unwritten.clone()),
         scratch: (sa.scratch, sb.scratch),
         last_result: (sa.last_result, sb.last_result),
+        me_is_person: (sa.me_is_person, sb.me_is_person),
     }
 }
 

@@ -83,6 +83,70 @@ impl<'a> Explorer<'a> {
             .collect()
     }
 
+    /// Whether `(scope, idx)` is one of the running object's person data words the
+    /// behavioral relation models ([`MY_PERSON_WORDS`]).
+    fn my_person_word(&self, scope: u8, idx: i16) -> bool {
+        self.opts.behavioral && scope == 18 && (0..MY_PERSON_WORDS).contains(&idx)
+    }
+
+    /// The value of person data word `(scope, idx)` when reading it is pure on this path
+    /// ([`MY_PERSON_WORDS`]): the path has seen the running object be a person, and for
+    /// [`UNKNOWN_PERSON_WORD`], the last event read that word.
+    pub(super) fn pure_my_person(
+        &self,
+        state: &PathState,
+        scope: u8,
+        idx: i16,
+        interner: &mut Interner,
+    ) -> Option<Val> {
+        let pure = self.my_person_word(scope, idx)
+            && state.me_is_person
+            && (idx != UNKNOWN_PERSON_WORD || state.unknown_word_read == Some(state.prefix));
+        pure.then(|| interner.sym(SymKey::MyPerson(state.prefix, idx)))
+    }
+
+    /// Reads person data word `(scope, idx)` under the behavioral relation
+    /// ([`MY_PERSON_WORDS`]), or `None` for any other operand. Unless the read is pure
+    /// ([`Self::pure_my_person`]), it records the event that may fail first, leaving a
+    /// faulting path in `out`: [`EventKind::RequirePerson`], or for
+    /// [`UNKNOWN_PERSON_WORD`] a read event that names the word.
+    fn read_my_person(
+        &self,
+        state: &mut PathState,
+        scope: u8,
+        idx: i16,
+        out: &mut Vec<Step>,
+        interner: &mut Interner,
+    ) -> Option<Val> {
+        if !self.my_person_word(scope, idx) {
+            return None;
+        }
+        if let Some(v) = self.pure_my_person(state, scope, idx, interner) {
+            return Some(v);
+        }
+        let unknown = idx == UNKNOWN_PERSON_WORD;
+        let kind = if unknown {
+            EventKind::Read {
+                scope,
+                idx,
+                indirect: None,
+            }
+        } else {
+            EventKind::RequirePerson
+        };
+        // A person data word read observes no temp (`scope_reads_temps`) and no
+        // scratch-pointer state.
+        let prefix = self.record_with_temps(state, kind, Vec::new(), None, false, 0, interner);
+        state.prefix = prefix;
+        self.may_fault(state, prefix, out, interner);
+        // Either event fails when the running object is not a person (`memory.rs:421`).
+        state.me_is_person = true;
+        if unknown {
+            state.unknown_word_read = Some(prefix);
+        }
+        Some(interner.sym(SymKey::MyPerson(prefix, idx)))
+    }
+
     /// Whether reading `(scope, idx)` is a pure read of a global under the behavioral
     /// relation ([`PURE_GLOBALS`]).
     pub(super) fn pure_global(&self, scope: u8, idx: i16) -> bool {
@@ -254,6 +318,7 @@ impl<'a> Explorer<'a> {
             EventKind::Read { scope, idx, .. } | EventKind::Write { scope, idx, .. } => {
                 scope_reads_stack_obj(*scope, *idx)
             }
+            EventKind::RequirePerson => false,
             _ => true,
         };
         let (store, scratch) = self.snapshot_with(state, effective_mask, stack_obj, interner);
@@ -298,6 +363,9 @@ impl<'a> Explorer<'a> {
         if self.pure_global(scope, idx) {
             // See `PURE_GLOBALS`: never fails, changes nothing, and only events write it.
             return Ok(Ok(interner.sym(SymKey::Global(state.prefix, idx))));
+        }
+        if let Some(v) = self.read_my_person(state, scope, idx, out, interner) {
+            return Ok(Ok(v));
         }
         let loc = self.locate(state, scope, idx)?;
         if let Loc::Trap(code) = loc {
