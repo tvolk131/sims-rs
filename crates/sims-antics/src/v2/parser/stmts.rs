@@ -125,6 +125,28 @@ impl Parser {
     /// or a raw block) and the block's `}` (or the tree's `dead_nodes` footer) follows. A statement block holding only a bare expression was
     /// refused (`expected ';'`), so no statement block parses differently.
     fn at_unsafe_tail(&self) -> bool {
+        self.unsafe_expr_close().is_some_and(|k| {
+            // The block's `}`, or the tree's `dead_nodes { .. }` footer.
+            let next = &self.peek_at(k + 1).kind;
+            *next == TokenKind::RBrace
+                || (self.dead_nodes_depth == Some(self.depth)
+                    && matches!(next, TokenKind::Ident(w) if w == "dead_nodes")
+                    && self.peek_at(k + 2).kind == TokenKind::LBrace)
+        })
+    }
+
+    /// `unsafe { expr }?;`: an expression statement whose `unsafe { }` holds one expression
+    /// (as [`Self::at_unsafe_tail`] reads it) and is followed by `?` (v3.2 Wave 6G-1, for
+    /// `unsafe { call_with_temps!(self.f(sim)) }?;`). A statement block followed by `?` was
+    /// refused, so no statement block parses differently.
+    fn at_unsafe_try(&self) -> bool {
+        self.unsafe_expr_close()
+            .is_some_and(|k| self.peek_at(k + 1).kind == TokenKind::Question)
+    }
+
+    /// At `unsafe {`, the offset of its `}` when the braces hold one expression: no `;`
+    /// directly inside, and no statement keyword or raw block opening them.
+    fn unsafe_expr_close(&self) -> Option<usize> {
         let opens_stmt = match &self.peek_at(2).kind {
             // `panic!` / `assert!` open a statement; `panic` / `assert` alone are names.
             TokenKind::Ident(kw)
@@ -162,7 +184,7 @@ impl Parser {
             _ => false,
         };
         if opens_stmt {
-            return false;
+            return None;
         }
         let mut depth = 0usize;
         let mut k = 1;
@@ -172,16 +194,11 @@ impl Parser {
                 TokenKind::RBrace => {
                     depth -= 1;
                     if depth == 0 {
-                        // The block's `}`, or the tree's `dead_nodes { .. }` footer.
-                        let next = &self.peek_at(k + 1).kind;
-                        return *next == TokenKind::RBrace
-                            || (self.dead_nodes_depth == Some(self.depth)
-                                && matches!(next, TokenKind::Ident(w) if w == "dead_nodes")
-                                && self.peek_at(k + 2).kind == TokenKind::LBrace);
+                        return Some(k);
                     }
                 }
-                TokenKind::Semicolon if depth == 1 => return false,
-                TokenKind::Eof => return false,
+                TokenKind::Semicolon if depth == 1 => return None,
+                TokenKind::Eof => return None,
                 _ => {}
             }
             k += 1;
@@ -354,7 +371,11 @@ impl Parser {
                 "with" if matches!(&self.peek_at(1).kind, TokenKind::Ident(w) if w == "lock") => {
                     return Err(Error::at(span, WITH_LOCK_REMOVED));
                 }
-                "unsafe" if self.peek_at(1).kind == TokenKind::LBrace && !self.at_unsafe_tail() => {
+                "unsafe"
+                    if self.peek_at(1).kind == TokenKind::LBrace
+                        && !self.at_unsafe_tail()
+                        && !self.at_unsafe_try() =>
+                {
                     self.bump();
                     self.unsafe_depth += 1;
                     let body = self.parse_block();

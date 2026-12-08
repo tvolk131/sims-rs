@@ -747,6 +747,12 @@ impl<'a> TreeLowerer<'a> {
                         "unknown identifier 'error' (the error exit is 'panic!();')",
                     ));
                 }
+                if name == crate::v2::temp_args::WITH_TEMPS {
+                    return Err(Error::at(
+                        *span,
+                        "'call_with_temps!(..)' calls a tree or an 'extern mod' fn with the caller's temps as its arguments: write it around that call alone",
+                    ));
+                }
                 if name == crate::v2::temp_args::STAGED {
                     return Err(Error::at(
                         *span,

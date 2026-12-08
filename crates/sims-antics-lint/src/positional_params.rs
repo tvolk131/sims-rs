@@ -4,6 +4,7 @@
 use super::*;
 use sims_antics::v2::ast::{AbiParamSlot, TreeMemberDecl};
 use sims_antics::v2::lexer::TokenKind as K;
+use sims_antics::v2::temp_args::CALL_WITH_TEMPS;
 
 impl FileLinter<'_> {
     /// `prefer_positional_param`: a `#[bhav] fn` with no parameters of its own (a `sim: Sim`
@@ -218,6 +219,10 @@ impl FileLinter<'_> {
             {
                 continue;
             }
+            // `call_with_temps!(self.f(..))` passes the caller's temps already.
+            if self.in_call_with_temps(k) {
+                continue;
+            }
             let (close, pass) = if sim {
                 (k + 3, ", temps")
             } else {
@@ -292,6 +297,28 @@ impl FileLinter<'_> {
             out.truncate(1);
         }
         Some(out)
+    }
+
+    /// Whether the call whose name is token `at` is the one `call_with_temps!(..)` wraps: its
+    /// path (`self.f`, `f`, `m::f`) opens right after `call_with_temps ! (`, past any more
+    /// `(` (`call_with_temps!((self.f()))`).
+    fn in_call_with_temps(&self, at: usize) -> bool {
+        let mut k = at;
+        while k >= 2
+            && matches!(self.tokens[k - 1].kind, K::Dot | K::ColonColon)
+            && matches!(self.tokens[k - 2].kind, K::Ident(_))
+        {
+            k -= 2;
+        }
+        if k == 0 || self.tokens[k - 1].kind != K::LParen {
+            return false;
+        }
+        while k >= 1 && self.tokens[k - 1].kind == K::LParen {
+            k -= 1;
+        }
+        k >= 2
+            && self.tokens[k - 1].kind == K::Bang
+            && matches!(&self.tokens[k - 2].kind, K::Ident(w) if w == CALL_WITH_TEMPS)
     }
 
     /// Whether the top-level `{` at `open` opens an `impl` block.

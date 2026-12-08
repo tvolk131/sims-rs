@@ -55,6 +55,7 @@ impl<'a> TreeLowerer<'a> {
 
     pub(super) fn lower_stmt(&mut self, stmt: &V2Stmt) -> Result<()> {
         self.reject_ambient_params(stmt)?;
+        self.check_with_temps_callees(stmt)?;
         // `f(..).is_some()` / `.is_none()` lower as the conditions `f(..)` / `!f(..)`.
         if let Some(rewritten) = self.rewrite_option_tests(stmt)? {
             return self.lower_stmt(&rewritten);

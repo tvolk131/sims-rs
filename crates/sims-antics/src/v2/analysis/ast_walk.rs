@@ -215,6 +215,18 @@ pub fn print_expr(e: &V2Expr) -> Option<String> {
         }
         Some(out.join(", "))
     };
+    // `call_with_temps!(f(..))`: the call without its marker, in the macro.
+    if crate::v2::temp_args::is_call_with_temps(e) {
+        let mut call = e.clone();
+        if let V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. } = &mut call {
+            args.pop();
+        }
+        return Some(format!(
+            "{}!({})",
+            crate::v2::temp_args::CALL_WITH_TEMPS,
+            print_expr(&call)?
+        ));
+    }
     Some(match e {
         V2Expr::Int(_, v) => v.to_string(),
         V2Expr::Bool(_, b) => b.to_string(),

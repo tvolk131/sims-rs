@@ -422,6 +422,31 @@ impl<'a> TreeLowerer<'a> {
             args = self.strip_context_args(sig, args, span)?;
         }
 
+        // `call_with_temps!(f(..))` (see `crate::v2::temp_args::CALL_WITH_TEMPS`): the call
+        // names its Sim, contexts and `#[stack_obj]` cursor (the cursor desugar took that one
+        // out) and no argument word; its pass-through is `f(temps)`'s, checks and node alike.
+        if let Some(last) = args.last()
+            && is_with_temps(&last.value)
+        {
+            if let Some(extra) = args.iter().find(|a| !is_with_temps(&a.value)) {
+                if self.is_temps_pass_through(&extra.value) {
+                    return Err(Error::at(
+                        extra.span,
+                        "'call_with_temps!(..)' already passes the caller's temps: drop the call's 'temps' argument",
+                    ));
+                }
+                return Err(Error::at(
+                    extra.span,
+                    format!(
+                        "'call_with_temps!(..)' passes the caller's temps as {}'s arguments, so the call names no argument word of its own (only its Sim, context and '#[stack_obj]' arguments): stage the word in its temp first ('temp[N] = ..;') or call it with its arguments",
+                        sig.display
+                    ),
+                ));
+            }
+            check_temps_pass_through(sig, self.env, span, "'call_with_temps!(..)'")?;
+            return Ok(format!("call {}(temps)", sig.id));
+        }
+
         // `f(temps)` passes the caller's temps through as the arguments, whatever the callee's
         // parameters: the native `call ID(temps)` with nothing staged and no locals copied. The
         // callee reads its positional parameters from `temp[0]..` and each `#[temp(N)]` one from
@@ -443,7 +468,7 @@ impl<'a> TreeLowerer<'a> {
         if let [arg] = args
             && self.is_temps_pass_through(&arg.value)
         {
-            check_temps_pass_through(sig, self.env, span)?;
+            check_temps_pass_through(sig, self.env, span, "'(temps)'")?;
             return Ok(format!("call {}(temps)", sig.id));
         }
 
@@ -664,6 +689,66 @@ impl<'a> TreeLowerer<'a> {
         })
     }
 
+    /// Refuses a `call_with_temps!(..)` in `stmt`'s own expressions (not its nested bodies,
+    /// which are lowered as statements of their own) around anything but a call of a tree
+    /// (`#[bhav]`, hook, interaction, functional) or of an `extern mod` fn: an inline helper's
+    /// body is inlined with its arguments bound by value, and a builtin, builder or primitive
+    /// takes its operands by value, so none has the temps to read.
+    pub(super) fn check_with_temps_callees(&self, stmt: &V2Stmt) -> Result<()> {
+        self.check_with_temps_callee_exprs(&crate::v2::analysis::stmt_exprs(stmt))
+    }
+
+    /// [`Self::check_with_temps_callees`] for expressions lowered outside a statement: an
+    /// inline helper's tail test, an expression-bodied guard, a helper's default argument.
+    pub(in crate::v2::lower) fn check_with_temps_callee_exprs(
+        &self,
+        exprs: &[&V2Expr],
+    ) -> Result<()> {
+        for &e in exprs {
+            let mut calls: Vec<V2Expr> = Vec::new();
+            crate::v2::specialize::visit_expr(e, &mut |x| {
+                if crate::v2::temp_args::is_call_with_temps(x) {
+                    calls.push(x.clone());
+                }
+            });
+            for call in &calls {
+                let (span, name, tree) = match call {
+                    V2Expr::Call { span, callee, .. } => (
+                        *span,
+                        crate::v2::analysis::print_lint_expr(callee).unwrap_or_default(),
+                        self.resolve_callable(callee, *span)?.is_some(),
+                    ),
+                    V2Expr::MethodCall {
+                        span,
+                        receiver,
+                        method,
+                        ..
+                    } => (
+                        *span,
+                        format!(
+                            "{}.{method}",
+                            crate::v2::analysis::print_lint_expr(receiver).unwrap_or_default()
+                        ),
+                        !is_self_builtin_method(method)
+                            && self
+                                .resolve_method_callable(receiver, method, *span)?
+                                .is_some(),
+                    ),
+                    _ => unreachable!("is_call_with_temps matched a call"),
+                };
+                if !tree {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "'call_with_temps!(..)' calls a tree ('#[bhav]', a hook, an interaction or a functional) or an 'extern mod' fn with the caller's temps as its arguments, and '{name}' is neither: an inline helper, builtin, builder or primitive takes its arguments by value"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `expr` is the `temps` of a pass-through call `f(temps)`: the bare word `temps`,
     /// naming no binding, no `const` item and no object parameter.
     pub(super) fn is_temps_pass_through(&self, expr: &V2Expr) -> bool {
@@ -771,8 +856,12 @@ impl<'a> TreeLowerer<'a> {
             })
     }
 
-    /// Whether `arg` can be staged in place: a literal, or a bare `temp[k]` (`k < 8`). Neither
-    /// can fault or run code, and the second is read where it is stored.
+    /// Whether `arg` can be staged in place: a literal, a bare `temp[k]` (`k < 8`), a tree
+    /// local (a `let` of this frame, not a temp binding), a parameter word (`param[N]`, by its
+    /// name), or a compile-time constant that lowers to a literal (a `const` item, an enum
+    /// variant, a bitflags constant, or one cast `as i16`). None can fault or run code (an
+    /// object's attribute, a BCON entry read at run time and a computed value are refused),
+    /// and a temp is read where it is stored.
     pub(super) fn stages_in_place(&self, arg: &V2Expr) -> bool {
         match arg {
             V2Expr::Int(..) | V2Expr::Bool(..) => true,
@@ -785,16 +874,39 @@ impl<'a> TreeLowerer<'a> {
                 matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "temp" && self.lookup_var(b).is_none())
                     && matches!(index.as_ref(), V2Expr::Int(_, k) if (0..8).contains(k))
             }
+            V2Expr::Ident(_, n) => match self.lookup_var(n) {
+                Some(Binding::Local { air_name, .. }) => !reads_temps(air_name),
+                Some(Binding::BhavParam { .. }) => true,
+                Some(_) => self.const_word(arg),
+                None => self.const_item(n).is_some_and(|v| i16::try_from(v).is_ok()),
+            },
+            V2Expr::Path(..) => self.const_word(arg),
+            // `Mode::Work as i16`: the cast stores its constant's word.
+            V2Expr::Unary {
+                op: V2UnaryOp::AsI16,
+                inner,
+                ..
+            } => self.const_word(inner),
             _ => false,
         }
+    }
+
+    /// Whether `arg` is a constant enum variant or bitflags value, or a `const` operand that
+    /// lowers to a literal (never a BCON entry, which is read at run time and may fault).
+    fn const_word(&self, arg: &V2Expr) -> bool {
+        matches!(self.try_eval_any_const_enum(arg), Ok(Some(_)))
+            || matches!(self.try_eval_any_const_bitflag(arg), Ok(Some(_)))
+            || self.try_const_bool_arg(arg).is_some()
+            || matches!(self.try_const_i16_air_operand(arg), Ok(Some((air, _))) if air.parse::<i16>().is_ok())
     }
 
     /// Stores call operands into their temps, each `(dst, src)` as `temp[dst] := src`, in
     /// parameter order.
     ///
     /// The copying form (`in_place` false) emits every store as written; its operands were
-    /// snapshotted already. In place, every `src` is a literal or a bare `temp[k]`, which reads
-    /// the value it had before any of the stores: before a store overwrites a temp a later store
+    /// snapshotted already. In place, every `src` is a literal, a constant, a frame word or a
+    /// bare `temp[k]` ([`Self::stages_in_place`]); only a temp may change as the stores run,
+    /// and each reads the value it had before any of them: before a store overwrites a temp a later store
     /// still reads (`f(temp[1], temp[0])`), that temp is saved into a fresh local, which the
     /// later store reads instead. A store of a temp into itself is dropped, except the last
     /// store: it is the staging's final Expression, whose result and scratch pointer the callee
@@ -1427,6 +1539,12 @@ impl<'a> TreeLowerer<'a> {
     }
 }
 
+/// Whether `e` is the pass-through marker `call_with_temps!(..)` left as the call's last
+/// argument.
+fn is_with_temps(e: &V2Expr) -> bool {
+    crate::v2::temp_args::is_with_temps_marker(e)
+}
+
 /// Whether `e` is the pass-through `temps` a `temps(v0, ..)` form left.
 fn is_staged(e: &V2Expr) -> bool {
     matches!(e, V2Expr::Ident(_, n) if n == crate::v2::temp_args::STAGED)
@@ -1437,13 +1555,18 @@ fn is_staged(e: &V2Expr) -> bool {
 /// ([`takes_any_word`]), by this declaration or any other of the same tree. Declarations are
 /// trusted (the compiler cannot see a global's or semi-global's tree), so one that alone says
 /// `i16` passes; one that disagrees with another of the same tree is refused here.
-fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> Result<()> {
+fn check_temps_pass_through(
+    sig: &CallableSig,
+    env: &ObjectEnv,
+    span: Span,
+    form: &str,
+) -> Result<()> {
     let width = sig.frame_args.max(env.widest_declared_frame(sig.id));
     if let Some(n) = width.filter(|&n| n > 8) {
         return Err(Error::at(
             span,
             format!(
-                "'(temps)' passes the 8 temps, and {} reads {n} argument words",
+                "{form} passes the 8 temps, and {} reads {n} argument words",
                 sig.display
             ),
         ));
@@ -1453,7 +1576,7 @@ fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> R
             return Err(Error::at(
                 span,
                 format!(
-                    "'(temps)' cannot pass the temps to {}: its parameter '{}' is a '{}', which not every word is (pass the arguments by name)",
+                    "{form} cannot pass the temps to {}: its parameter '{}' is a '{}', which not every word is (pass the arguments by name)",
                     sig.display,
                     p.name,
                     env.display_value_type(&p.ty)
@@ -1465,7 +1588,7 @@ fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> R
         return Err(Error::at(
             span,
             format!(
-                "'(temps)' cannot pass the temps to {}: '{other}' declares the same tree {} with parameter '{param}' a '{ty}', which not every word is (pass the arguments by name)",
+                "{form} cannot pass the temps to {}: '{other}' declares the same tree {} with parameter '{param}' a '{ty}', which not every word is (pass the arguments by name)",
                 sig.display, sig.id
             ),
         ));

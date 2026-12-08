@@ -578,6 +578,11 @@ impl Parser {
                         tok.span,
                         "'panic!()' is not a value: it is a statement ('panic!();') or a diverging branch ('else { panic!() }', '_ => panic!(),')",
                     )),
+                    crate::v2::temp_args::CALL_WITH_TEMPS
+                        if self.peek().kind == TokenKind::Bang =>
+                    {
+                        self.parse_call_with_temps(tok.span)
+                    }
                     "unsafe"
                         if self.peek().kind == TokenKind::LBrace
                             && self.bare_unsafe_at != Some(start) =>
@@ -640,6 +645,71 @@ impl Parser {
                 format!("expected expression, found {other:?}"),
             )),
         }
+    }
+
+    /// `call_with_temps!(<call>)`, its name already read: the call with the pass-through
+    /// marker ([`crate::v2::temp_args::WITH_TEMPS`]) as its last argument. Only inside
+    /// `unsafe { }`, and only around a call that passes no `temps` of its own.
+    fn parse_call_with_temps(&mut self, span: Span) -> Result<V2Expr> {
+        use crate::v2::temp_args::{is_staged_temps, is_with_temps_marker, with_temps_marker};
+        if self.unsafe_depth == 0 {
+            return Err(Error::at(
+                span,
+                "'call_with_temps!(..)' is only allowed inside 'unsafe { }': it passes the caller's raw 'temp[0]'..'temp[7]' as the callee's arguments, bypassing its parameter list",
+            ));
+        }
+        self.expect(&TokenKind::Bang, "'!'")?;
+        self.expect(&TokenKind::LParen, "'(' after 'call_with_temps!'")?;
+        // Refused by token: the compile parse erases an `unsafe { }` wrapper, and the call
+        // would pass in one parse and not in another.
+        if matches!(&self.peek().kind, TokenKind::Ident(w) if w == "unsafe") {
+            return Err(Error::at(
+                self.span(),
+                "'call_with_temps!(..)' takes the call itself, already inside its own 'unsafe { }': write 'unsafe { call_with_temps!(g::f()) }'",
+            ));
+        }
+        self.enter_nesting(span)?;
+        let inner = self.parse_expr();
+        self.leave_nesting();
+        let mut inner = inner?;
+        if self.peek().kind != TokenKind::RParen {
+            return Err(Error::at(
+                self.span(),
+                "'call_with_temps!(..)' takes one call ('call_with_temps!(self.f(sim))'), and nothing after it",
+            ));
+        }
+        self.bump();
+        let args = match &mut inner {
+            V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. } => args,
+            V2Expr::Try { span: at, .. } => {
+                return Err(Error::at(
+                    *at,
+                    "'?' goes after 'call_with_temps!(..)', not inside it: 'call_with_temps!(self.f(sim))?'",
+                ));
+            }
+            other => {
+                return Err(Error::at(
+                    other.span(),
+                    "'call_with_temps!(..)' takes a call of a tree or an 'extern mod' fn ('call_with_temps!(self.f(sim))', 'call_with_temps!(g::f())'), not another expression",
+                ));
+            }
+        };
+        if args.iter().any(|a| is_with_temps_marker(&a.value)) {
+            return Err(Error::at(
+                span,
+                "'call_with_temps!(..)' is written once around a call",
+            ));
+        }
+        // A bare `temps` may be a binding (a Sim handle, a cursor handle): lowering tells it
+        // from the pass-through once the Sim and cursor arguments are taken out.
+        if let Some(a) = args.iter().find(|a| is_staged_temps(&a.value)) {
+            return Err(Error::at(
+                a.span,
+                "'call_with_temps!(..)' already passes the caller's temps: drop the call's 'temps' argument",
+            ));
+        }
+        args.push(with_temps_marker(span));
+        Ok(inner)
     }
 
     fn parse_paren_or_tuple_expr(&mut self, span: Span) -> Result<V2Expr> {

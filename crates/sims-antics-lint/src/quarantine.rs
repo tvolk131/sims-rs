@@ -5,9 +5,12 @@
 //! `raw { }`.
 
 use super::*;
+use sims_antics::v2::temp_args::is_with_temps_marker;
 
 /// The raw register or index `x` names, as the place a finding quotes: `temp[N]` / `temp`,
-/// `local[N]`, `param[N]`, `stack_obj`, `<base>.person[N]` / `<base>.data[N]`. `bound` says
+/// `local[N]`, `param[N]`, `stack_obj`, `<base>.person[N]` / `<base>.data[N]`, and the
+/// marker argument of `call_with_temps!(..)`, which passes `temp[0]`..`temp[7]` whole (the
+/// parser takes it only inside `unsafe { }`, so its block is never needless). `bound` says
 /// whether a name is bound in the body (a bound `temp`, `local` or `param` read bare is the
 /// binding; indexed, `temp[N]` is always the register, and `local[N]` / `param[N]` are the
 /// register unless the body binds the name).
@@ -17,6 +20,9 @@ pub(super) fn raw_register_place(
 ) -> Option<(&'static str, String)> {
     match x {
         V2Expr::Ident(_, n) if n == "stack_obj" => Some((RAW_STACK_OBJ, "stack_obj".to_owned())),
+        x if is_with_temps_marker(x) => {
+            Some((DIRECT_TEMP_ACCESS, "call_with_temps!(..)".to_owned()))
+        }
         V2Expr::Ident(_, n) if n == "temp" && !bound("temp") => {
             Some((DIRECT_TEMP_ACCESS, "temp".to_owned()))
         }
