@@ -1,4 +1,4 @@
-//! `.antics` cursor soundness after #555: `with lock` on a stack object's cell across a cursor
+//! `.antics` cursor soundness after #555: a `Mutex<()>` guard on a stack object's cell across a cursor
 //! move, and in-place stores into such a cell whose operand may move the cursor. All sources
 //! and names are synthetic. See `docs/decisions/20261130-antics-cursor-soundness.md`.
 
@@ -28,7 +28,7 @@ const STEP: &str = "SetToNext::guid(0x7F40_0911).step(&mut p)";
 /// `change(o)` (moves it and returns 9).
 fn object(items: &str) -> String {
     format!(
-        "use std::flags::*;\n\nstruct V29Cursor {{\n    n: i16,\n    m: i16,\n    busy: bool,\n}}\n\nimpl Default for V29Cursor {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n            busy: false,\n        }}\n    }}\n}}\n\nimpl Object for V29Cursor {{\n    const NAME: &str = \"V2.9 Cursor\";\n    const GUID: u32 = 0x7F40_0911;\n}}\n\nimpl V29Cursor {{\n    fn mv(o: ObjectId) {{\n        stack_obj = o;\n    }}\n\n    fn change(o: ObjectId) -> i16 {{\n        stack_obj = o;\n        return 9;\n    }}\n\n{items}\n}}\n"
+        "use std::flags::*;\n\nstruct V29Cursor {{\n    n: i16,\n    m: i16,\n    busy: Mutex<()>,\n}}\n\nimpl Default for V29Cursor {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for V29Cursor {{\n    const NAME: &str = \"V2.9 Cursor\";\n    const GUID: u32 = 0x7F40_0911;\n}}\n\nimpl V29Cursor {{\n    fn mv(o: ObjectId) {{\n        stack_obj = o;\n    }}\n\n    fn change(o: ObjectId) -> i16 {{\n        stack_obj = o;\n        return 9;\n    }}\n\n{items}\n}}\n"
     )
 }
 
@@ -67,14 +67,22 @@ const UNLOCK: &str = "pre = stack_obj; stack_obj = lock; stack_obj.attr[2] = 0; 
 mod locks {
     use super::*;
 
+    /// The guard's take of `busy` (attribute 2), written out: `exit` leaves when it is held.
+    fn take(exit: &str) -> String {
+        format!("if stack_obj.attr[2] != 0 {{ {exit} }} stack_obj.attr[2] = 1;")
+    }
+
     /// A body that moves the cursor (in a helper or directly) unlocks the object it locked.
     #[test]
     fn a_move_in_the_body_unlocks_the_locked_object() {
         for body in ["mv(other);", "stack_obj = other;"] {
             same_tree(
-                &format!("{SIM} {{ with lock(self.busy) {{ {body} temp[0] = 1; }} }}"),
                 &format!(
-                    "{SIM} {{ stack_obj.attr[2] = 1; let lock = stack_obj; {body} temp[0] = 1; let mut pre: ObjectId; {UNLOCK} }}"
+                    "{SIM} {{ let Some(_g) = self.busy.try_lock() else {{ return; }}; {body} temp[0] = 1; }}"
+                ),
+                &format!(
+                    "{SIM} {{ {} let lock = stack_obj; {body} temp[0] = 1; let mut pre: ObjectId; {UNLOCK} }}",
+                    take("return;")
                 ),
             );
         }
@@ -85,18 +93,20 @@ mod locks {
     fn every_exit_unlocks_the_locked_object() {
         same_tree(
             &format!(
-                "{SIM} -> bool {{ with lock(self.busy) {{ stack_obj = other; if temp[1] > 0 {{ return false; }} temp[0] = 1; }} return true; }}"
+                "{SIM} -> bool {{ 'b: {{ let Some(_g) = self.busy.try_lock() else {{ return false; }}; stack_obj = other; if temp[1] > 0 {{ return false; }} temp[0] = 1; }} return true; }}"
             ),
             &format!(
-                "{SIM} -> bool {{ stack_obj.attr[2] = 1; let lock = stack_obj; stack_obj = other; let mut pre: ObjectId; if temp[1] > 0 {{ {UNLOCK} return false; }} temp[0] = 1; {UNLOCK} return true; }}"
+                "{SIM} -> bool {{ {} let lock = stack_obj; stack_obj = other; let mut pre: ObjectId; if temp[1] > 0 {{ {UNLOCK} return false; }} temp[0] = 1; {UNLOCK} return true; }}",
+                take("return false;")
             ),
         );
         same_tree(
             &format!(
-                "{SIM} {{ while temp[2] < 3 {{ with lock(self.busy) {{ stack_obj = other; if temp[1] > 0 {{ break; }} if temp[3] > 0 {{ continue; }} temp[0] = 1; }} temp[2] += 1; }} }}"
+                "{SIM} {{ 'l: while temp[2] < 3 {{ 'b: {{ let Some(_g) = self.busy.try_lock() else {{ break 'l; }}; stack_obj = other; if temp[1] > 0 {{ break 'l; }} if temp[3] > 0 {{ continue 'l; }} temp[0] = 1; }} temp[2] += 1; }} }}"
             ),
             &format!(
-                "{SIM} {{ while temp[2] < 3 {{ stack_obj.attr[2] = 1; let lock = stack_obj; stack_obj = other; let mut pre: ObjectId; if temp[1] > 0 {{ {UNLOCK} break; }} if temp[3] > 0 {{ {UNLOCK} continue; }} temp[0] = 1; {UNLOCK} temp[2] += 1; }} }}"
+                "{SIM} {{ 'l: while temp[2] < 3 {{ {} let lock = stack_obj; stack_obj = other; let mut pre: ObjectId; if temp[1] > 0 {{ {UNLOCK} break 'l; }} if temp[3] > 0 {{ {UNLOCK} continue 'l; }} temp[0] = 1; {UNLOCK} temp[2] += 1; }} }}",
+                take("break 'l;")
             ),
         );
     }
@@ -106,34 +116,39 @@ mod locks {
     fn a_cursor_alias_in_the_body_is_a_move() {
         same_tree(
             &format!(
-                "    fn inner(&mut self, q: &mut ObjectId, o: ObjectId) {{ with lock(self.busy) {{ *q = o; }} }}\n{SIM} {{ self.inner(&mut stack_obj, other); }}"
+                "    fn inner(&mut self, q: &mut ObjectId, o: ObjectId) {{ if let Some(_g) = self.busy.try_lock() {{ *q = o; }} }}\n{SIM} {{ self.inner(&mut stack_obj, other); }}"
             ),
             &format!(
-                "{SIM} {{ let mut o = other; stack_obj.attr[2] = 1; let lock = stack_obj; stack_obj = o; o = stack_obj; stack_obj = lock; stack_obj.attr[2] = 0; stack_obj = o; }}"
+                "{SIM} {{ let mut o = other; if stack_obj.attr[2] == 0 {{ stack_obj.attr[2] = 1; let lock = stack_obj; stack_obj = o; o = stack_obj; stack_obj = lock; stack_obj.attr[2] = 0; stack_obj = o; }} }}"
             ),
         );
     }
 
     /// Moves the lowering puts back (a foreign read) and bodies that do not move the cursor
-    /// keep the plain lock.
+    /// keep the plain unlock.
     #[test]
-    fn a_body_that_leaves_the_cursor_keeps_the_plain_lock() {
+    fn a_body_that_leaves_the_cursor_keeps_the_plain_unlock() {
         for body in ["let k = other.attr[0]; temp[0] = k;", "temp[0] = 1;"] {
             same_tree(
-                &format!("{SIM} {{ with lock(self.busy) {{ {body} }} }}"),
-                &format!("{SIM} {{ stack_obj.attr[2] = 1; {body} stack_obj.attr[2] = 0; }}"),
+                &format!(
+                    "{SIM} {{ let Some(_g) = self.busy.try_lock() else {{ return; }}; {body} }}"
+                ),
+                &format!(
+                    "{SIM} {{ {} {body} stack_obj.attr[2] = 0; }}",
+                    take("return;")
+                ),
             );
         }
     }
 
-    /// Locking the cell again after a move is still re-entrant, as before.
+    /// Taking the mutex again after a move is still refused, as before.
     #[test]
-    fn a_nested_lock_of_the_cell_is_re_entrant() {
+    fn a_nested_take_of_the_mutex_is_refused() {
         expect_err(
             &object(
-                "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        with lock(self.busy) {\n            stack_obj = other;\n            with lock(self.busy) {\n                temp[0] = 1;\n            }\n        }\n    }",
+                "    #[bhav(id = 4200)] fn t(&mut self, actor: &mut Sim, other: ObjectId) {\n        let Some(_g) = self.busy.try_lock() else {\n            return;\n        };\n        stack_obj = other;\n        let Some(_h) = self.busy.try_lock() else {\n            return;\n        };\n        temp[0] = 1;\n    }",
             ),
-            "re-entrant 'with lock(...)'",
+            "this mutex is already locked by a guard in scope",
         );
     }
 
@@ -144,7 +159,7 @@ mod locks {
         run_specs(
             "lock",
             &object(
-                "    #[bhav(id = 4200)] fn go(&mut self, actor: &mut Sim) {\n        with lock(self.busy) {\n            self.n = 5;\n            mv(actor);\n        }\n        self.m = 7;\n    }",
+                "    #[bhav(id = 4200)] fn go(&mut self, actor: &mut Sim) {\n        'b: {\n            let Some(_g) = self.busy.try_lock() else {\n                return;\n            };\n            self.n = 5;\n            mv(actor);\n        }\n        self.m = 7;\n    }",
             ),
             r#"[[test]]
 name = "unlocks the object it locked"
@@ -272,22 +287,23 @@ mod object_loops {
         );
     }
 
-    /// On `sims-vm`: a Sim's tree moves the cursor to the Sim and locks the Sim's word around
-    /// an object loop. The unlock clears the Sim's word and leaves the object's alone.
+    /// On `sims-vm`: a Sim's tree moves the cursor to the Sim and takes the Sim's word around
+    /// an object loop. The loop runs, and the unlock clears the Sim's word and leaves the
+    /// object's alone.
     #[test]
     fn runs_unlocking_the_cell_locked_before_the_loop() {
         run_specs(
             "loop",
             &object(
-                "    #[bhav(id = 4200)] fn go(&mut self, actor: &mut Sim, lot: &Lot) {\n        mv(actor);\n        with lock(self.busy) {\n            for p in objects_of::<Self>() {\n                p.m = 2;\n            }\n        }\n    }",
+                "    #[bhav(id = 4200)] fn go(&mut self, actor: &mut Sim, lot: &Lot) {\n        mv(actor);\n        let Some(_g) = self.busy.try_lock() else {\n            return;\n        };\n        for p in objects_of::<Self>() {\n            p.m = 2;\n        }\n    }",
             ),
             r#"[[test]]
 name = "unlocks the Sim it locked"
 tree = "go"
 me = "sim"
 stack_obj = "object"
-given = { attrs = { busy = 1 }, sim = { attrs = { 2 = 3 } } }
-expect = { attrs = { busy = 1 }, sim = { attrs = { 2 = 0 } } }
+given = { attrs = { busy = 1, m = 0 }, sim = { attrs = { 2 = 0 } } }
+expect = { attrs = { busy = 1, m = 2 }, sim = { attrs = { 2 = 0 } } }
 "#,
         );
     }

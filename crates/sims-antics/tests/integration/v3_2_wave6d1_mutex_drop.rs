@@ -473,9 +473,9 @@ fn a_defuse_in_a_branch_that_returns_needs_no_flag() {
 }
 
 #[test]
-fn guards_and_defer_drop_in_one_last_first_order() {
+fn guards_drop_in_one_last_first_order() {
     let lines = t_lines(&obj(
-        "let _a = on_drop(|| { self.n = 1; }); defer { self.n = 2; } let _b = self.occupied.try_lock()?; self.n = 7;",
+        "let _a = on_drop(|| { self.n = 1; }); let _c = on_drop(|| { self.n = 2; }); let _b = self.occupied.try_lock()?; self.n = 7;",
     ));
     let tail: Vec<&str> = lines
         .iter()
@@ -584,7 +584,10 @@ fn nothing_leaves_an_on_drop_closure() {
         ("assert!(self.n > 0);", "'assert!' cannot leave"),
         ("panic!();", "'panic!()' cannot leave"),
         ("raw { idle(1); }", "'raw { .. }' is not allowed"),
-        ("defer { self.n = 1; }", "'defer' is not allowed"),
+        (
+            "let _h = on_drop(|| { self.n = 1; });",
+            "a guard cannot be taken",
+        ),
         (
             "let _h = self.occupied.try_lock()?;",
             "a guard cannot be taken",
@@ -860,9 +863,9 @@ fn a_nested_release_whose_block_can_jump_out_is_refused() {
 }
 
 #[test]
-fn a_release_leaves_later_defers_to_the_scope_end() {
+fn a_release_leaves_later_guards_to_the_scope_end() {
     let lines = t_lines(&obj(
-        "let g = self.occupied.try_lock()?; defer { self.n = 1; } drop(g); self.n = 2;",
+        "let g = self.occupied.try_lock()?; let _c = on_drop(|| { self.n = 1; }); drop(g); self.n = 2;",
     ));
     let tail: Vec<&str> = lines
         .iter()
@@ -881,7 +884,7 @@ fn a_release_leaves_later_defers_to_the_scope_end() {
         "{lines:?}"
     );
     let lines = t_lines(&obj(
-        "let g = on_drop(|| { self.n = 3; }); defer { self.n = 1; } g.defuse(); self.n = 2;",
+        "let g = on_drop(|| { self.n = 3; }); let _c = on_drop(|| { self.n = 1; }); g.defuse(); self.n = 2;",
     ));
     assert_eq!(
         lines,
@@ -891,10 +894,10 @@ fn a_release_leaves_later_defers_to_the_scope_end() {
 }
 
 #[test]
-fn a_defer_after_a_defused_guard_initializes_nothing_early() {
+fn an_on_drop_after_a_defused_guard_initializes_nothing_early() {
     expect_err(
         &obj(
-            "let x: i16; let g = on_drop(|| { self.n = 3; }); defer { x = 1; } g.defuse(); self.n = x;",
+            "let x: i16; let g = on_drop(|| { self.n = 3; }); let _c = on_drop(|| { x = 1; }); g.defuse(); self.n = x;",
         ),
         "may be read before it is initialized",
     );
@@ -977,16 +980,80 @@ fn a_mutex_drop_keeps_a_temp_binding() {
     .expect("an unlock writes only the mutex word");
 }
 
-/// An `on_drop` closure, like a `defer` block, runs after the cursor may have moved, so it
-/// cannot name a cursor handle; each keeps its own message.
+/// An `on_drop` closure runs after the cursor may have moved, so it cannot name a cursor
+/// handle.
 #[test]
 fn an_on_drop_closure_cannot_name_a_cursor_handle() {
     expect_err(
         &obj("let o: Object = self.id; let _g = on_drop(|| { o.attr[0] = 1; }); stack_obj = 7;"),
         "an 'on_drop' closure runs as its scope ends, after the cursor may have moved, so it cannot name cursor handle 'o'",
     );
+}
+
+/// The removed `#[interaction(.., lock = ..)]`, `with lock(..) { .. }` and `defer { .. }`
+/// each fail to parse, with an error that names the `Mutex<()>` / `on_drop` form to write.
+#[test]
+fn the_removed_lock_and_defer_forms_name_their_replacements() {
     expect_err(
-        &obj("let o: Object = self.id; defer { o.attr[0] = 1; } stack_obj = 7;"),
-        "a 'defer' block runs as its block ends",
+        &obj("with lock(self.occupied) { self.n = 1; }"),
+        "'with lock(..) { .. }' was removed: make the field a 'Mutex<()>'",
     );
+    expect_err(
+        &obj("defer { self.n = 1; } self.n = 2;"),
+        "'defer { .. }' was removed: bind an 'on_drop' guard",
+    );
+    expect_err(
+        &obj("let _g = on_drop(|| { defer { self.n = 1; } });"),
+        "'defer { .. }' was removed",
+    );
+    let src = obj("self.n = 1;").replace(
+        "    #[bhav(id = 4301)]\n    fn poke",
+        "    #[interaction(\"Sit\", lock = self.occupied)]\n    fn sit(&mut self, sim: &mut Sim) {}\n\n    #[bhav(id = 4301)]\n    fn poke",
+    );
+    assert!(src.contains("lock = self.occupied"), "{src}");
+    expect_err(
+        &src,
+        "'#[interaction(.., lock = ..)]' was removed: make the field a 'Mutex<()>'",
+    );
+    // Neither word is reserved: only the removed statement shapes are refused.
+    try_compile(&obj(
+        "let with: i16 = 1; let defer: i16 = with; self.n = defer;",
+    ))
+    .expect("'with' and 'defer' stay plain names");
+    // Nor as an `unsafe { .. }` block's tail value.
+    try_compile(&obj(
+        "let with: i16 = 1; let defer: i16 = 2; self.n = unsafe { defer } + unsafe { with + 1 };",
+    ))
+    .expect("an unsafe block's tail can name 'with' and 'defer'");
+}
+
+/// A lock is taken only on a declared `Mutex<T>` field: an unknown field, a plain word and a
+/// foreign object's indexed word each fail where they are taken.
+#[test]
+fn a_try_lock_needs_a_declared_mutex_field() {
+    let foreign = "let Some(other) = find_best_object(prep) else { return; }; ";
+    for (body, want) in [
+        (
+            "let Some(_g) = self.missing.try_lock() else { return; }; self.n = 1;".to_owned(),
+            "unknown object state or field 'self.missing'",
+        ),
+        (
+            "let Some(_g) = self.n.try_lock() else { return; }; self.n = 1;".to_owned(),
+            "'.try_lock()' needs a 'Mutex<()>' or 'Mutex<ObjectId>' field, found 'i16'",
+        ),
+        (
+            format!(
+                "{foreign}let Some(_g) = other.attr[0].try_lock() else {{ return; }}; sleep(1);"
+            ),
+            "'.try_lock()' needs a 'Mutex<()>' or 'Mutex<ObjectId>' field, found 'i16'",
+        ),
+        (
+            format!(
+                "{foreign}let Some(_g) = other.occupied.try_lock() else {{ return; }}; sleep(1);"
+            ),
+            "unknown field 'other.occupied' on an object handle",
+        ),
+    ] {
+        expect_err(&obj_with_params("lot: &Lot", "", &body), want);
+    }
 }

@@ -226,7 +226,6 @@ pub(super) fn string_entry_name(text: &str, n: usize, used: &mut BTreeSet<String
         "break",
         "continue",
         "raw",
-        "defer",
         "sound",
         "object",
         "mod",

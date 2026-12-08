@@ -1,6 +1,6 @@
 //! v2.25: a `for` over a literal range that runs at least once counts bottom-tested (the
 //! step is the loop's last node), with Rust's `for` semantics kept: the binding is read-only,
-//! `continue` (labelled too) runs the body's `defer`s then the step, and a range whose bound
+//! `continue` (labelled too) runs the body's `on_drop`s then the step, and a range whose bound
 //! would leave `i16` keeps the edge-safe form.
 
 use super::*;
@@ -67,9 +67,9 @@ impl Object for InvertedLoops {
             self.e += i;
         }
         for i in 0..3 {
-            defer {
+            let _c = on_drop(|| {
                 self.f += 1;
-            }
+            });
             if i == 1 {
                 continue;
             }
@@ -125,7 +125,7 @@ fn literal_for_loops_count_bottom_tested_and_run_live() {
     assert_eq!(
         attr(5),
         3,
-        "a defer runs on every pass, a continued one too"
+        "an on_drop runs on every pass, a continued one too"
     );
     assert_eq!(attr(6), 2, "the continued pass skips the rest of the body");
     assert_eq!(
@@ -163,9 +163,9 @@ fn literal_for_loops_count_bottom_tested_and_run_live() {
     ] {
         assert!(air.contains(needle), "missing:\n{needle}\n---\n{air}");
     }
-    // `continue` runs the `defer`, then the step, then leaves through the test.
-    let defer_continue = "if __v_i_0 == 1 {\n            my.attr[5] += 1;\n            if !__v_i_0 inc_lt 3 {\n                break;\n            }\n            continue;";
-    assert!(air.contains(defer_continue), "{air}");
+    // `continue` runs the `on_drop`, then the step, then leaves through the test.
+    let on_drop_continue = "if __v_i_0 == 1 {\n            my.attr[5] += 1;\n            if !__v_i_0 inc_lt 3 {\n                break;\n            }\n            continue;";
+    assert!(air.contains(on_drop_continue), "{air}");
 }
 
 /// A `#[temp(N)]` counter indexes a temp-indexed scope (scope 27, a stack object's sprite

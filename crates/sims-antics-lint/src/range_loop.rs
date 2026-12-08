@@ -257,18 +257,16 @@ fn uses_in(list: &[V2Stmt], name: &str) -> usize {
 }
 
 /// Whether `list` writes `counter` (an assignment or a `&mut` of it), holds a `continue`
-/// (which skips the hand-written step but not `for`'s) or raw code, or starts a `defer` of
-/// its own scope (which runs after the hand-written step but before `for`'s).
+/// (which skips the hand-written step but not `for`'s) or raw code, or takes a guard of
+/// its own scope (whose drop runs after the hand-written step but before `for`'s).
 fn body_refused(list: &[V2Stmt], counter: &Counter) -> bool {
     let is_counter = |e: &V2Expr| match counter {
         Counter::Local(name) => is_ident(e, name),
         Counter::Temp(n) => may_be_temp(e, *n),
     };
-    // A `defer` at the top of the body runs after the hand-written step, but before `for`'s.
-    // A guard's drop at the end of the body does too.
-    let mut refused = list
-        .iter()
-        .any(|s| matches!(s, V2Stmt::Defer { .. } | V2Stmt::Guard { .. }));
+    // A guard's drop at the end of the body runs after the hand-written step, but before
+    // `for`'s.
+    let mut refused = list.iter().any(|s| matches!(s, V2Stmt::Guard { .. }));
     walk_stmts(list, &mut |s| match s {
         V2Stmt::Continue { .. } | V2Stmt::RawAir { .. } => refused = true,
         V2Stmt::Assign { target, .. } if is_counter(target) => refused = true,
@@ -337,17 +335,17 @@ fn first_temp_use(list: &[V2Stmt], n: i64) -> Option<TempUse> {
     None
 }
 
-/// Whether something after the loop `f` may read `temp[n]` before writing it: a `defer`
-/// registered before it (in its list or one around it), the rest of its list, then of each
+/// Whether something after the loop `f` may read `temp[n]` before writing it: a guard
+/// taken before it (in its list or one around it), the rest of its list, then of each
 /// list around it; an enclosing loop's own test and body (from the top, its next run) come
 /// before what follows that loop (which a test other than `true` may reach too), a `break` or
 /// `continue` (or a labelled one in the loop's body) may leave past a write, and an
-/// enclosing `defer` may run anywhere.
+/// enclosing `on_drop` closure may run anywhere.
 fn temp_read_after(f: &Found<'_>, n: i64) -> bool {
-    // A `defer` registered before the loop, in its list or one around it, runs after it.
+    // A guard taken before the loop, in its list or one around it, drops after it.
     let deferred_read = |before: &[V2Stmt]| {
         before.iter().any(|s| {
-            matches!(s, V2Stmt::Defer { .. } | V2Stmt::Guard { .. })
+            matches!(s, V2Stmt::Guard { .. })
                 && (any_expr(std::slice::from_ref(s), &mut |x| may_be_temp(x, n)) || {
                     let mut raw = false;
                     walk_stmts(std::slice::from_ref(s), &mut |x| {
@@ -372,9 +370,8 @@ fn temp_read_after(f: &Found<'_>, n: i64) -> bool {
     for &(list, at) in f.outer.iter().rev() {
         let s = &list[at];
         match s {
-            // An `on_drop` closure runs as its scope ends, as a `defer` does.
-            V2Stmt::Defer { .. }
-            | V2Stmt::Guard {
+            // An `on_drop` closure runs as its scope ends.
+            V2Stmt::Guard {
                 init: GuardInit::OnDrop { .. },
                 ..
             } => return true,

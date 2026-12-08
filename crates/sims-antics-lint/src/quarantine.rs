@@ -91,7 +91,7 @@ impl FileLinter<'_> {
 
     /// `unused_unsafe`: an `unsafe { }` block whose statements name no raw register (or one
     /// inside another `unsafe { }`, which already covers it). The fix drops `unsafe {` and its
-    /// `}` when the block declares nothing whose scope it ends and runs no `defer` at its end:
+    /// `}` when the block declares nothing whose scope it ends and drops no guard at its end:
     /// the statements lower as they did inside it (`--fix` keeps it where the bytes match).
     pub(super) fn unused_unsafe(&mut self, s: &V2Stmt) {
         let V2Stmt::Block {
@@ -119,13 +119,12 @@ impl FileLinter<'_> {
                 V2Stmt::Let { .. }
                     | V2Stmt::LetSome { .. }
                     | V2Stmt::LetUninit { .. }
-                    | V2Stmt::Defer { .. }
                     | V2Stmt::Guard { .. }
             )
         }) || self.binds_const(self.unsafe_braces(*span));
         let fix = (!declares).then(|| self.unwrap_unsafe_fix(*span)).flatten();
         let help = if declares {
-            "the block ends the scope of what it declares (or runs a `defer` or a guard's drop at its `}`): move those out, then drop `unsafe {` and its `}`".to_owned()
+            "the block ends the scope of what it declares (or drops a guard at its `}`): move those out, then drop `unsafe {` and its `}`".to_owned()
         } else {
             "drop `unsafe {` and its `}`; the statements build the same nodes unwrapped".to_owned()
         };
@@ -560,8 +559,7 @@ impl FileLinter<'_> {
             | V2Stmt::IfLetSome { .. }
             | V2Stmt::Match { .. }
             | V2Stmt::Block { .. }
-            | V2Stmt::Guard { .. }
-            | V2Stmt::WithLock { .. } => stmt_blocks(s)
+            | V2Stmt::Guard { .. } => stmt_blocks(s)
                 .into_iter()
                 .any(|b| b.last().is_some_and(|l| self.holds_tail(l))),
             V2Stmt::Return {
@@ -624,8 +622,6 @@ impl FileLinter<'_> {
         let block_stmt = matches!(
             s,
             V2Stmt::IfLetSome { .. }
-                | V2Stmt::WithLock { .. }
-                | V2Stmt::Defer { .. }
                 | V2Stmt::While { .. }
                 | V2Stmt::ForEach { .. }
                 | V2Stmt::Block { .. }

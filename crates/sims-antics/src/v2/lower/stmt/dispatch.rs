@@ -494,85 +494,6 @@ impl<'a> TreeLowerer<'a> {
                 }
                 self.emit_lvalue_assign(&lval, *op, &val_air)
             }
-            V2Stmt::WithLock {
-                span,
-                lock_expr,
-                body,
-            } => {
-                self.check_place_mutable(lock_expr, *span, "lock a field on 'self'")?;
-                let lval = self.resolve_lvalue(lock_expr)?;
-                if *lval.value_type() != ValueType::Bool {
-                    return Err(Error::at(
-                        *span,
-                        "with lock(...) requires a bool state or &mut bool target",
-                    ));
-                }
-                if self.held_locks.iter().any(|h| self.same_lock(h, &lval)) {
-                    return Err(Error::at(
-                        *span,
-                        "re-entrant 'with lock(...)' on an already-locked target in the same scope chain",
-                    ));
-                }
-                self.emit_lvalue_assign(&lval, V2AssignOp::Set, "1")?;
-                // A lock on a cell of the stack object is released on the object it was taken
-                // on: when the body may leave the cursor elsewhere, the lock holds that object
-                // (a snapshot of the cursor), and every exit unlocks through it.
-                let lval = match Self::stack_cell_store(&lval) {
-                    Some(cell) if self.stmts_may_move_cursor(body) => {
-                        let snap = self.fresh("lock_obj");
-                        self.emit_let(&snap, "stack_obj");
-                        self.stack_cell_refs.push(snap.clone());
-                        LValue::ForeignCell {
-                            obj_air: snap,
-                            cell: cell.to_owned(),
-                            setup: None,
-                            ty: lval.value_type().clone(),
-                        }
-                    }
-                    _ => lval,
-                };
-                self.held_locks.push(lval.clone());
-                self.push_scope(ScopeFrame {
-                    cleanups: vec![CleanupAction::Unlock(lval)],
-                    is_loop_body: false,
-                    is_fn_root: false,
-                    is_air_while: false,
-                    owner_defer_id: self.current_defer_id,
-                    cancel_flag: None,
-                    restore_stack_on_break: false,
-                    continue_step: None,
-                    ..ScopeFrame::block()
-                });
-                let prev_next = self.next_ignores_last_result;
-                self.next_ignores_last_result = false;
-                let res = self.lower_stmts(body);
-                self.next_ignores_last_result = prev_next;
-                let pop_res = if stmts_always_return(
-                    body,
-                    self.env,
-                    &self.owner_module,
-                    self.in_object_scope,
-                ) {
-                    self.pop_scope_discard_cleanups();
-                    Ok(())
-                } else {
-                    self.pop_scope_and_run_cleanups()
-                };
-                res.and(pop_res)
-            }
-            V2Stmt::Defer { span, body } => {
-                if self.in_defer() {
-                    return Err(Error::at(
-                        *span,
-                        "nested 'defer' inside another 'defer' block is not allowed",
-                    ));
-                }
-                let action = self.defer_action(body.clone());
-                if let Some(frame) = self.cleanup_scopes.last_mut() {
-                    frame.cleanups.push(action);
-                }
-                Ok(())
-            }
             V2Stmt::Guard {
                 span,
                 name,
@@ -598,10 +519,10 @@ impl<'a> TreeLowerer<'a> {
                         "'cancel_on_abort' requires a Sim interaction context (not available in init/main)",
                     ));
                 }
-                if *cancel_on_abort && self.in_defer() {
+                if *cancel_on_abort && self.in_glue() {
                     return Err(Error::at(
                         *span,
-                        "'cancel_on_abort' is not allowed inside a 'defer' block",
+                        "'cancel_on_abort' is not allowed inside an 'on_drop' closure",
                     ));
                 }
                 let folded = self
@@ -662,7 +583,7 @@ impl<'a> TreeLowerer<'a> {
                         is_loop_body: true,
                         is_fn_root: false,
                         is_air_while: true,
-                        owner_defer_id: self.current_defer_id,
+                        owner_glue_id: self.current_glue_id,
                         cancel_flag: cancel_flag.clone(),
                         restore_stack_on_break: false,
                         continue_step: None,
@@ -714,7 +635,7 @@ impl<'a> TreeLowerer<'a> {
                         is_loop_body: true,
                         is_fn_root: false,
                         is_air_while: true,
-                        owner_defer_id: self.current_defer_id,
+                        owner_glue_id: self.current_glue_id,
                         cancel_flag: cancel_flag.clone(),
                         restore_stack_on_break: false,
                         continue_step: None,
@@ -806,7 +727,7 @@ impl<'a> TreeLowerer<'a> {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
                             is_air_while: true,
-                            owner_defer_id: this.current_defer_id,
+                            owner_glue_id: this.current_glue_id,
                             jump: jump.clone(),
                             ..ScopeFrame::block()
                         });
@@ -899,10 +820,10 @@ impl<'a> TreeLowerer<'a> {
                             "'cancel_on_abort' requires a Sim interaction context (not available in init/main)",
                         ));
                     }
-                    if *cancel_on_abort && self.in_defer() {
+                    if *cancel_on_abort && self.in_glue() {
                         return Err(Error::at(
                             *span,
-                            "'cancel_on_abort' is not allowed inside a 'defer' block",
+                            "'cancel_on_abort' is not allowed inside an 'on_drop' closure",
                         ));
                     }
                     if binding == "_"
@@ -941,7 +862,7 @@ impl<'a> TreeLowerer<'a> {
                     ForEachIter::ObjectsByGuid(_) | ForEachIter::LotSims | ForEachIter::LotObjects
                 ) && !self.explicit_stack_obj
                     && self.active_inline_fn.is_none()
-                    && !self.in_defer()
+                    && !self.in_glue()
                     && !self.has_active_cleanups()
                     && (else_body.is_none() || else_diverges)
                     && body.iter().all(|s| self.cursor_stmt_ok(s, binding));
@@ -1085,7 +1006,7 @@ impl<'a> TreeLowerer<'a> {
                     is_loop_body: true,
                     is_fn_root: false,
                     is_air_while: true,
-                    owner_defer_id: self.current_defer_id,
+                    owner_glue_id: self.current_glue_id,
                     cancel_flag: None,
                     restore_stack_on_break: restore_on_break,
                     continue_step: None,
@@ -1156,7 +1077,7 @@ impl<'a> TreeLowerer<'a> {
                         this.push_scope(ScopeFrame {
                             is_loop_body: true,
                             is_air_while: true,
-                            owner_defer_id: this.current_defer_id,
+                            owner_glue_id: this.current_glue_id,
                             jump: jump.clone(),
                             ..ScopeFrame::block()
                         });
@@ -1438,7 +1359,7 @@ impl<'a> TreeLowerer<'a> {
                     self.open_block(air);
                 }
                 self.push_scope(ScopeFrame {
-                    owner_defer_id: self.current_defer_id,
+                    owner_glue_id: self.current_glue_id,
                     jump,
                     is_label_block: !*is_unsafe,
                     break_ignores_last_result: self.next_ignores_last_result,
@@ -1493,10 +1414,10 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 if let Some(active_fn) = self.active_inline_fn.clone() {
-                    if active_fn.owner_defer_id != self.current_defer_id {
+                    if active_fn.owner_glue_id != self.current_glue_id {
                         return Err(Error::at(
                             *span,
-                            "'return' cannot exit out of a 'defer' block",
+                            "'return' cannot exit out of an 'on_drop' closure",
                         ));
                     }
                     let ret_val = match active_fn.target {
@@ -1580,10 +1501,10 @@ impl<'a> TreeLowerer<'a> {
                     self.emit(mir::Inst::brk(None));
                     return Ok(());
                 }
-                if self.in_defer() {
+                if self.in_glue() {
                     return Err(Error::at(
                         *span,
-                        "'return' cannot exit out of a 'defer' block",
+                        "'return' cannot exit out of an 'on_drop' closure",
                     ));
                 }
 
@@ -1694,11 +1615,11 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
             V2Stmt::ReturnError { span, via } => {
-                if self.in_defer() {
+                if self.in_glue() {
                     let what = via.spelling();
                     return Err(Error::at(
                         *span,
-                        format!("'{what}' cannot exit out of a 'defer' block"),
+                        format!("'{what}' cannot exit out of an 'on_drop' closure"),
                     ));
                 }
                 // Exits the whole BHAV (even from an inlined helper), so every active cleanup runs.
@@ -1748,10 +1669,10 @@ impl<'a> TreeLowerer<'a> {
                         return Err(Error::at(*span, RAW_WITH_PIN));
                     }
                 }
-                if self.in_defer() {
+                if self.in_glue() {
                     return Err(Error::at(
                         *span,
-                        "'raw { ... }' is not allowed inside a 'defer' block",
+                        "'raw { ... }' is not allowed inside an 'on_drop' closure",
                     ));
                 }
                 if self.checking_discarded == 0 {

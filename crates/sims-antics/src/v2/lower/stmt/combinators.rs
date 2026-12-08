@@ -253,9 +253,6 @@ fn retarget_jumps(
                 retarget_jumps(else_body, names, nested, out);
             }
             V2Stmt::LetSome { else_body, .. } => retarget_jumps(else_body, names, nested, out),
-            V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
-                retarget_jumps(body, names, nested, out);
-            }
             V2Stmt::Guard { init, body, .. } => {
                 for b in init.bodies_mut() {
                     retarget_jumps(b, names, nested, out);

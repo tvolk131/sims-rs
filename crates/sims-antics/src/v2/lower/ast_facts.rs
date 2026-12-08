@@ -95,16 +95,7 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
                 || expr_borrows_ident_in(target, target_name, w)
                 || expr_borrows_ident_in(value, target_name, w)
         }
-        V2Stmt::WithLock {
-            lock_expr, body, ..
-        } => {
-            matches!(lock_expr, V2Expr::Ident(_, n) if n == target_name)
-                || expr_borrows_ident_in(lock_expr, target_name, w)
-                || stmts_mutate_or_borrow_ident_in(body, target_name, w)
-        }
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
-            stmts_mutate_or_borrow_ident_in(body, target_name, w)
-        }
+        V2Stmt::Block { body, .. } => stmts_mutate_or_borrow_ident_in(body, target_name, w),
         V2Stmt::Guard { init, body, .. } => {
             init.exprs()
                 .into_iter()
@@ -207,14 +198,7 @@ pub(super) fn stmts_write_unshadowed(stmts: &[V2Stmt], name: &str, w: &[&str]) -
                 ..
             } => reads(cond) || inner(then_body) || inner(else_body),
             V2Stmt::While { cond, body, .. } => reads(cond) || inner(body),
-            V2Stmt::WithLock {
-                lock_expr, body, ..
-            } => {
-                matches!(lock_expr, V2Expr::Ident(_, n) if n == name)
-                    || reads(lock_expr)
-                    || inner(body)
-            }
-            V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => inner(body),
+            V2Stmt::Block { body, .. } => inner(body),
             // A guard's name is never a value, so it shadows nothing anyone reads.
             V2Stmt::Guard { init, body, .. } => {
                 init.exprs().into_iter().any(reads)
@@ -465,7 +449,6 @@ pub(crate) fn stmts_diverge_with(
                 && exhaustive(scrutinee, arms)
                 && arms.iter().all(|a| stmts_diverge_with(&a.body, exhaustive))
         }
-        Some(V2Stmt::WithLock { body, .. }) => stmts_diverge_with(body, exhaustive),
         // The `else` of `let Some(g) = m.try_lock() else { .. }` diverges, and `?` takes the
         // error exit: the guard's scope decides. An `if let` also runs its `else` arm.
         Some(V2Stmt::Guard { init, body, .. }) => {
@@ -548,7 +531,6 @@ fn loop_body_breaks_unlabelled(stmts: &[V2Stmt]) -> bool {
             ..
         } => loop_body_breaks(then_body) || loop_body_breaks(else_body),
         V2Stmt::Match { arms, .. } => arms.iter().any(|a| loop_body_breaks(&a.body)),
-        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => loop_body_breaks(body),
         V2Stmt::Guard { .. } => super::specialize::stmt_bodies(s)
             .into_iter()
             .any(loop_body_breaks),
@@ -581,7 +563,6 @@ fn stmts_exit_loop_unlabelled(stmts: &[V2Stmt]) -> bool {
             ..
         } => stmts_exit_loop(then_body) || stmts_exit_loop(else_body),
         V2Stmt::Match { arms, .. } => arms.iter().any(|a| stmts_exit_loop(&a.body)),
-        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => stmts_exit_loop(body),
         V2Stmt::Guard { .. } => super::specialize::stmt_bodies(s)
             .into_iter()
             .any(stmts_exit_loop),
@@ -601,9 +582,7 @@ fn stmts_exit_loop_unlabelled(stmts: &[V2Stmt]) -> bool {
 pub(super) fn stmts_raw_pin_loop_layout(stmts: &[V2Stmt], in_nested: bool) -> bool {
     let pins = |b: &[V2Stmt]| stmts_raw_pin_loop_layout(b, in_nested);
     stmts.iter().any(|s| match s {
-        V2Stmt::Block { body, .. } | V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
-            pins(body)
-        }
+        V2Stmt::Block { body, .. } => pins(body),
         V2Stmt::Guard { .. } => super::specialize::stmt_bodies(s).into_iter().any(pins),
         V2Stmt::While { body, .. } => stmts_raw_pin_loop_layout(body, true),
         V2Stmt::If {
@@ -644,10 +623,7 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
         // The error exit counts too, as it always has (a helper with `panic!()` or `?` in
         // its prefix keeps the return-flag form).
         V2Stmt::Return { .. } | V2Stmt::ReturnError { .. } => true,
-        V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. }
-        | V2Stmt::Block { body, .. }
-        | V2Stmt::While { body, .. } => stmts_have_return(body),
+        V2Stmt::Block { body, .. } | V2Stmt::While { body, .. } => stmts_have_return(body),
         // `?` on `try_lock()` takes the error exit, as `?` on a call does.
         V2Stmt::Guard {
             init:
@@ -712,9 +688,7 @@ pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
             ..
         } => stmts_return_through_loop(then_body) || stmts_return_through_loop(else_body),
         V2Stmt::Match { arms, .. } => arms.iter().any(|a| stmts_return_through_loop(&a.body)),
-        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
-            stmts_return_through_loop(body)
-        }
+        V2Stmt::Block { body, .. } => stmts_return_through_loop(body),
         V2Stmt::Guard { .. } => super::specialize::stmt_bodies(stmt)
             .into_iter()
             .any(stmts_return_through_loop),
@@ -857,7 +831,7 @@ pub(super) fn stmts_preserve_helper_cell(
         V2Stmt::Match {
             scrutinee, arms, ..
         } => expr_ok(scrutinee) && arms.iter().all(|a| preserves(&a.body)),
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => preserves(body),
+        V2Stmt::Block { body, .. } => preserves(body),
         V2Stmt::Return { value, .. } => value.as_ref().is_none_or(expr_ok),
         // A `#[param(n)]` name is the frame's argument word, not a helper local: a helper that
         // names the cell's word (or any word, for a pure helper) may write it through the
@@ -967,11 +941,6 @@ pub(super) fn stmts_always_return(
                 {
                     return true;
                 }
-            }
-            V2Stmt::WithLock { body, .. }
-                if stmts_always_return(body, env, owner_module, allow_local) =>
-            {
-                return true;
             }
             // When the mutex is held, `let .. else` runs its diverging `else`, `?` takes the
             // error exit and `if let` its `else` arm; when free, the guard's scope runs.
@@ -1087,20 +1056,7 @@ pub(super) fn stmts_may_clobber_stack_obj(
                     depth,
                 )
         }
-        V2Stmt::WithLock {
-            lock_expr, body, ..
-        } => {
-            expr_may_clobber_stack_obj(lock_expr, env, owner_mod, allow_local_fns, sim_name, depth)
-                || stmts_may_clobber_stack_obj(
-                    body,
-                    env,
-                    owner_mod,
-                    allow_local_fns,
-                    sim_name,
-                    depth,
-                )
-        }
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+        V2Stmt::Block { body, .. } => {
             stmts_may_clobber_stack_obj(body, env, owner_mod, allow_local_fns, sim_name, depth)
         }
         V2Stmt::Guard { init, .. } => {

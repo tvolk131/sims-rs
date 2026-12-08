@@ -66,8 +66,8 @@ pub(super) fn collect_guard_mutexes(bhav: &Behavior) -> BTreeSet<LockKey> {
 /// the word (stores anything but `0` in it). Whatever the held branch does before it leaves,
 /// clearing the word included, is left to the proof. A word counts when the tree reaches a gate
 /// from its entry and every take of the word lies behind one: no path from the entry reaches a
-/// take without passing a gate. A tree that can take the word untested (the legacy `lock =` /
-/// `with lock` shape, whose later tests are about its own lock) asks for no held proof.
+/// take without passing a gate. A tree that can take the word untested (a raw store, whose
+/// later tests are about its own take) asks for no held proof.
 pub(super) fn collect_entry_tests(bhav: &Behavior) -> BTreeSet<i16> {
     let n = bhav.instructions.len();
     let candidates: BTreeSet<i16> = bhav

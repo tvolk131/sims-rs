@@ -37,8 +37,8 @@
 //!   branches before a pass-through call are named by their bindings;
 //! * `temp[N]` spelled out (it is the name), another `#[temp(N)]` binding (except as the
 //!   live range's last statement), a rebinding of the name, a closure or a diverging
-//!   `{ .. }` branch naming it, a raw block naming it, a raw jump label, and any `defer` (it
-//!   runs at its scope's end, on every path leaving it).
+//!   `{ .. }` branch naming it, a raw block naming it, a raw jump label, and any `on_drop`
+//!   guard (its closure runs at its scope's end, on every path leaving it).
 //!
 //! A tree some entry may reach past a binding's store takes none (`refuse_skipped_stores`,
 //! run by the cursor desugar): one whose raw code branches to a node by number, and an
@@ -580,14 +580,6 @@ fn refuse_in_range(s: &V2Stmt, name: &str, k: u8, last: bool) -> Result<()> {
                     ));
                 }
             }
-            V2Stmt::Defer { span, .. } => {
-                err = Some(Error::at(
-                    *span,
-                    format!(
-                        "a 'defer' block cannot sit in the range of the '#[temp({k})]' binding '{name}': it runs at its scope's end, on every path leaving it, where it may write the register"
-                    ),
-                ));
-            }
             V2Stmt::Guard {
                 span,
                 init: GuardInit::OnDrop { .. },
@@ -1002,21 +994,13 @@ impl Flow<'_> {
                 }
                 Ok(true)
             }
-            V2Stmt::RawAir { .. } | V2Stmt::Defer { .. } => Ok(false),
+            V2Stmt::RawAir { .. } => Ok(false),
             // A `MutexGuard`'s glue writes only its mutex word; an `on_drop` guard is refused
             // in the range up front. `drop(g)` may run an `on_drop` closure here, whose calls
             // may write the register.
             V2Stmt::Guard { .. } => self.guard(s, holds),
             // `defuse()` runs nothing, and a `MutexGuard`'s `drop` only stores to its word.
             V2Stmt::Release { defuse, mutex, .. } => Ok(holds && (*defuse || *mutex)),
-            V2Stmt::WithLock {
-                lock_expr, body, ..
-            } => {
-                let fx = Effect::of(&[lock_expr], name);
-                self.head(&fx, holds)?;
-                self.block(body, false)?;
-                Ok(false)
-            }
             V2Stmt::Block { label, body, .. } => {
                 let label = (!label.is_empty()).then(|| label.clone());
                 self.frames.push(Frame {

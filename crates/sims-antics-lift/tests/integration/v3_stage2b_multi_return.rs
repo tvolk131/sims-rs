@@ -55,7 +55,7 @@ fn tuple_syntax_formats_and_round_trips() {
 }
 
 #[test]
-fn aliasing_and_defer_match_pre_storage_snapshots() {
+fn aliasing_and_on_drop_match_pre_storage_snapshots() {
     let prefix = "#[bhav(id = 4301)]";
     for (typed, manual) in [
         (
@@ -63,11 +63,11 @@ fn aliasing_and_defer_match_pre_storage_snapshots() {
             "let a = temp[5]; let b = temp[2] + 1; temp[2] = a; temp[5] = b; return true;",
         ),
         (
-            "defer { temp[2] = 19; self.word = 7; } return Some((temp[2], temp[5]));",
+            "let _c = on_drop(|| { temp[2] = 19; self.word = 7; }); return Some((temp[2], temp[5]));",
             "let a = temp[2]; let b = temp[5]; temp[2] = 19; self.word = 7; temp[2] = a; temp[5] = b; return true;",
         ),
         (
-            "defer { self.word = 7; } return None;",
+            "let _c = on_drop(|| { self.word = 7; }); return None;",
             "self.word = 7; return false;",
         ),
     ] {

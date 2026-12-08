@@ -839,9 +839,9 @@ fn unsupported_for_iterators_and_combinators_produce_crisp_diagnostics() {
             "'cancel_on_abort' requires a Sim interaction context",
         ),
         (
-            "cancel_on_abort_in_defer",
-            inter("defer { for _ in 0..2 cancel_on_abort { self.n += 1; } }"),
-            "'cancel_on_abort' is not allowed inside a 'defer' block",
+            "cancel_on_abort_in_on_drop",
+            inter("let _c = on_drop(|| { for _ in 0..2 cancel_on_abort { self.n += 1; } });"),
+            "'cancel_on_abort' is not allowed inside an 'on_drop' closure",
         ),
         (
             "non_i16_bound",

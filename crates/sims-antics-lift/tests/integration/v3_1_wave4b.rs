@@ -439,12 +439,12 @@ fn a_temp_binding_is_refused_where_a_write_it_does_not_spell_may_change_it() {
             )),
             "is read after a call of the same statement",
         ),
-        // A deferred block runs at its scope's end, after the store it follows.
+        // An `on_drop` closure runs at its scope's end, after the store it follows.
         (
             act(
-                "        #[temp(0)]\n        let mut x = 7;\n        'done: {\n            defer {\n                temp[0 + 0] = 99;\n            }\n            x = 8;\n            break 'done;\n        }\n        self.level = x;\n        true\n",
+                "        #[temp(0)]\n        let mut x = 7;\n        'done: {\n            let _c = on_drop(|| {\n                temp[0 + 0] = 99;\n            });\n            x = 8;\n            break 'done;\n        }\n        self.level = x;\n        true\n",
             ),
-            "a 'defer' block cannot sit in the range",
+            "an 'on_drop' guard cannot sit in the range",
         ),
         // A helper's `&mut` parameter may be the caller's temp.
         (

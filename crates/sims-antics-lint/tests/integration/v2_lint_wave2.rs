@@ -902,9 +902,9 @@ fn escaped_labels_find_their_own_frame() {
 }
 
 #[test]
-fn a_defer_body_runs_after_the_assignments_that_follow_it() {
+fn an_on_drop_closure_runs_after_the_assignments_that_follow_it() {
     let source = tree(
-        "        let x: ObjectId;\n        defer { SetToNext::person().step(&mut x); }\n        x = 0;",
+        "        let x: ObjectId;\n        let _c = on_drop(|| { SetToNext::person().step(&mut x); });\n        x = 0;",
     );
     none(&source, "uninitialized_local_read");
 }

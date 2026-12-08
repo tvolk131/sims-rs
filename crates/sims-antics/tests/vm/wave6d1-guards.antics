@@ -106,23 +106,23 @@ impl Bench {
     }
 
     #[bhav(id = 4310)]
-    fn t_drop_defer(&mut self, sim: &mut Sim) {
+    fn t_drop_before_on_drop(&mut self, sim: &mut Sim) {
         let g = self.occupied.try_lock()?;
-        defer {
+        let _c = on_drop(|| {
             self.n = 1;
-        }
+        });
         drop(g);
         self.n = 2;
     }
 
     #[bhav(id = 4311)]
-    fn t_defuse_defer(&mut self, sim: &mut Sim) {
+    fn t_defuse_before_on_drop(&mut self, sim: &mut Sim) {
         let g = on_drop(|| {
             self.n = 3;
         });
-        defer {
+        let _c = on_drop(|| {
             self.n = 1;
-        }
+        });
         g.defuse();
         self.n = 2;
     }

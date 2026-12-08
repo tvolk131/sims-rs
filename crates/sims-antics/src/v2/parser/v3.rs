@@ -37,6 +37,10 @@ pub(super) struct CallbackAttr {
     guard: Option<GuardRef>,
 }
 
+/// `#[interaction(.., lock = self.field)]` is gone (v3.2 Wave 6D-2B): a `Mutex<()>` field
+/// and its guard say the same.
+const LOCK_ARG_REMOVED: &str = "'#[interaction(.., lock = ..)]' was removed: make the field a 'Mutex<()>', take it in the action ('let Some(_guard) = self.occupied.try_lock() else { return false; };') and test '!self.occupied.is_locked()' in the guard";
+
 /// The arguments of `#[interaction("Label", key = value, ..)]`.
 #[derive(Debug, Clone)]
 pub(super) struct InteractionAttr {
@@ -50,7 +54,6 @@ pub(super) struct InteractionAttr {
     joining_index: i32,
     menu_id: Option<(Span, u16)>,
     advertises: Vec<AdvertiseDecl>,
-    lock: Option<(Span, String)>,
     guard: Option<GuardRef>,
     id: Option<(Span, u16)>,
     guard_id: Option<(Span, u16)>,
@@ -257,7 +260,6 @@ impl Parser {
             joining_index: -1,
             menu_id: None,
             advertises: Vec::new(),
-            lock: None,
             guard: None,
             id: None,
             guard_id: None,
@@ -290,21 +292,7 @@ impl Parser {
                         }
                     }
                 }
-                "lock" => {
-                    let lspan = self.span();
-                    let (base, bspan) = self.expect_ident("'self'")?;
-                    if base != "self" {
-                        return Err(Error::at(
-                            bspan,
-                            format!(
-                                "'lock' must name a bool field of 'self' (e.g. 'lock = self.occupied'), found '{base}'"
-                            ),
-                        ));
-                    }
-                    self.expect(&TokenKind::Dot, "'.'")?;
-                    let (field, _) = self.expect_ident("field name")?;
-                    attr.lock = Some((lspan, field));
-                }
+                "lock" => return Err(Error::at(kspan, LOCK_ARG_REMOVED)),
                 "guard" => attr.guard = Some(guard_ref(self)?),
                 "id" => attr.id = Some((kspan, self.expect_u16("BHAV id")?)),
                 "guard_id" => attr.guard_id = Some((kspan, self.expect_u16("guard BHAV id")?)),
@@ -1019,7 +1007,6 @@ impl Parser {
                         joining_index: a.joining_index,
                         menu_id: a.menu_id,
                         advertises: a.advertises,
-                        lock: a.lock,
                         guard: None,
                         run_receiver,
                         sim_binding: sim_binding.clone(),
@@ -1560,7 +1547,6 @@ fn callback_entry(a: MethodAttr) -> Result<CallbackEntryDecl> {
 
 fn table_entry(a: InteractionAttr) -> Result<TableEntryDecl> {
     for (what, span) in [
-        ("lock", a.lock.as_ref().map(|l| l.0)),
         ("id", a.id.map(|i| i.0)),
         ("guard_id", a.guard_id.map(|i| i.0)),
     ] {

@@ -488,11 +488,6 @@ impl MutEnforcement {{
             "cannot mutate 'self'",
         ),
         (
-            "with_lock",
-            "with lock(self.busy) { temp[0] = 1; }",
-            "cannot lock a field on 'self'",
-        ),
-        (
             "raw_block",
             "raw { temp[0] := 1; }",
             "cannot use 'raw { ... }'",
@@ -1098,7 +1093,7 @@ fn round1_review_regressions_exhaustive() {
     );
 
     // 3. Receiverless associated helper preserves caller's `&self` restriction (including raw,
-    //    free_raw, and defer).
+    //    free_raw, and on_drop).
     let assoc_relay_cases = [
         (
             "assoc_raw",
@@ -1113,8 +1108,8 @@ fn round1_review_regressions_exhaustive() {
             "cannot use 'raw { ... }'",
         ),
         (
-            "assoc_defer_me",
-            "fn relay() { defer { me.attr[0] = 9; } temp[0] = 1; }",
+            "assoc_on_drop_me",
+            "fn relay() { let _c = on_drop(|| { me.attr[0] = 9; }); temp[0] = 1; }",
             "relay();",
             "cannot mutate 'self'",
         ),

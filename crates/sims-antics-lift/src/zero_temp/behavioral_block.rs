@@ -1069,16 +1069,6 @@ pub(super) fn collect_behavioral_block_edits(
                 };
                 collect_behavioral_block_edits(idx, body, bctx, env, used_tmp_names, edits);
             }
-            V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
-                collect_behavioral_block_edits(
-                    idx,
-                    body,
-                    LiveCtx::for_tree(ctx.exit_live, ctx.return_temps),
-                    env,
-                    used_tmp_names,
-                    edits,
-                );
-            }
             V2Stmt::Expr { expr, .. } => {
                 for b in sims_antics::v2::specialize::closure_bodies(expr) {
                     collect_behavioral_block_edits(

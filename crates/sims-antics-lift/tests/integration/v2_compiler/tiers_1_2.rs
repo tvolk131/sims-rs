@@ -1,4 +1,4 @@
-//! Tiers 1 and 2: compact slots, lock clauses, templates, value returns, skills and diagnostics.
+//! Tiers 1 and 2: compact slots, mutex guards, templates, value returns, skills and diagnostics.
 
 use super::*;
 use crate::common::{wrap_object, wrap_probe, wrap_probe_with, wrap_tree, wrap_tree_with};
@@ -155,22 +155,13 @@ impl CompactDefaultsProbe {
 }
 
 #[test]
-fn tiers_1_2_declarative_lock_clause_guard_and_unlock_on_all_paths() {
+fn tiers_1_2_mutex_lock_guard_and_unlock_on_all_paths() {
     let cfg = PackResolverConfig::default();
-    let src = r#"struct DeclarativeLockProbe {
-    occupied: bool,
+    let src = r#"#[derive(Default)]
+struct DeclarativeLockProbe {
+    occupied: Mutex<()>,
     completed: i16,
     fail_early: bool,
-}
-
-impl Default for DeclarativeLockProbe {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-            completed: 0,
-            fail_early: false,
-        }
-    }
 }
 
 impl Object for DeclarativeLockProbe {
@@ -179,9 +170,12 @@ impl Object for DeclarativeLockProbe {
 }
 
 impl DeclarativeLockProbe {
-    // 1. No explicit guard -> auto-generates `!self.occupied`
-    #[interaction("Lock Only", lock = self.occupied)]
+    // 1. A guard of the lock alone
+    #[interaction("Lock Only", guard = Self::can_lock_only)]
     fn lock_only(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
         if self.fail_early {
             return false;
         }
@@ -191,33 +185,49 @@ impl DeclarativeLockProbe {
         }
     }
 
-    // 2. Expression guard -> conjoins `!self.occupied && sim.motive.energy < 80`
-    #[interaction("Lock And Guard", lock = self.occupied, guard = Self::can_lock_and_guard)]
+    fn can_lock_only(&self, sim: &Sim) -> bool {
+        !self.occupied.is_locked()
+    }
+
+    // 2. An expression guard: `!self.occupied.is_locked() && sim.motive.energy < 80`
+    #[interaction("Lock And Guard", guard = Self::can_lock_and_guard)]
     fn lock_and_guard(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
         self.completed += 10;
     }
 
     fn can_lock_and_guard(&self, sim: &Sim) -> bool {
-        sim.motive.energy < 80
+        !self.occupied.is_locked() && sim.motive.energy < 80
     }
 
-    // 3. Redundant leading `!self.occupied` in guard -> deduplicated cleanly
-    #[interaction("Lock Redundant Guard", lock = self.occupied, guard = Self::can_lock_redundant_guard)]
-    fn lock_redundant_guard(&mut self, sim: &mut Sim) {
+    // 3. The lock test after the other one
+    #[interaction("Lock Later Guard", guard = Self::can_lock_later_guard)]
+    fn lock_later_guard(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
         self.completed += 100;
     }
 
-    fn can_lock_redundant_guard(&self, sim: &Sim) -> bool {
-        !self.occupied && sim.motive.energy < 80
+    fn can_lock_later_guard(&self, sim: &Sim) -> bool {
+        sim.motive.energy < 80 && !self.occupied.is_locked()
     }
 
-    // 4. Block guard -> prepends `if self.occupied { return false; }`
-    #[interaction("Lock Block Guard", lock = self.occupied, guard = Self::can_lock_block_guard)]
+    // 4. A block guard: `if self.occupied.is_locked() { return false; }` first
+    #[interaction("Lock Block Guard", guard = Self::can_lock_block_guard)]
     fn lock_block_guard(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
         self.completed += 1000;
     }
 
     fn can_lock_block_guard(&self, sim: &Sim) -> bool {
+        if self.occupied.is_locked() {
+            return false;
+        }
         if sim.motive.energy >= 80 {
             return false;
         }
@@ -226,17 +236,10 @@ impl DeclarativeLockProbe {
 }
 "#;
     let compiled = compile_v2_source("lock_probe.antics", src, &cfg).expect("compile lock probe");
-    // A redundant leading `!self.occupied` in the guard is deduplicated: the guard tree matches
-    // the one the lock conjoins onto a plain `energy < 80`.
-    let guard = |label: &str| {
-        let tree = compiled.behaviors.values().find(|b| b.label == label);
-        format!("{:?}", tree.expect(label).instructions)
-    };
-    assert_eq!(guard("Can_LockRedundantGuard"), guard("Can_LockAndGuard"));
     let report = verify_object_safety(&compiled).expect("verify lock probe");
     assert!(
         report.is_ok(),
-        "declarative lock interactions must pass safety: {:?}",
+        "mutex lock interactions must pass safety: {:?}",
         report.violations
     );
 
@@ -275,7 +278,7 @@ impl DeclarativeLockProbe {
     let entries2_busy = interp.pie_menu(&mut vm.world, sim2_id, oid).unwrap();
     assert!(
         entries2_busy.is_empty(),
-        "all 4 lock: interactions must hide while occupied, got {}",
+        "all 4 locking interactions must hide while occupied, got {}",
         entries2_busy.len()
     );
 
@@ -351,11 +354,14 @@ pub trait SmartGadget: Object {
     }
 
     fn can_power_off(&self, sim: &Sim) -> bool {
-        self.power && !self.occupied
+        self.power && !self.occupied.is_locked()
     }
 
-    #[interaction("Inspect", autonomy = 10, lock = self.occupied)]
+    #[interaction("Inspect", autonomy = 10)]
     fn inspect(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
         add_bonus(sim, BOOST);
     }
 }
@@ -371,7 +377,7 @@ fn record_hook(counter: &mut i16) {
 }
 
 struct CustomLamp {
-    occupied: bool,
+    occupied: Mutex<()>,
     power: bool,
     hook_calls: i16,
 }
@@ -379,7 +385,6 @@ struct CustomLamp {
 impl Default for CustomLamp {
     fn default() -> Self {
         Self {
-            occupied: false,
             power: Self::INITIAL_POWER,
             hook_calls: 0,
         }
@@ -409,19 +414,25 @@ impl SmartGadget for CustomLamp {
     }
 
     // Override inherited "Inspect" interaction in-place!
-    #[interaction("Inspect", autonomy = 15, lock = self.occupied)]
+    #[interaction("Inspect", autonomy = 15)]
     fn inspect(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
         self.hook_calls += 10;
     }
 
     // Add a new object-specific interaction!
-    #[interaction("Pulse", autonomy = 25, lock = self.occupied, guard = Self::can_pulse)]
+    #[interaction("Pulse", autonomy = 25, guard = Self::can_pulse)]
     fn pulse(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
         sim.motive.fun += 30;
     }
 
     fn can_pulse(&self, sim: &Sim) -> bool {
-        self.power
+        !self.occupied.is_locked() && self.power
     }
 }
 "#;
@@ -483,11 +494,11 @@ pub fn count_cycles(limit: i16, ticks: i16 = 2) -> i16 {
     return done;
 }
 
-pub fn return_before_defer(val: &mut i16) -> i16 {
+pub fn return_before_cleanup(val: &mut i16) -> i16 {
     *val = 42;
-    defer {
+    let _c = on_drop(|| {
         *val = 99;
-    }
+    });
     return *val;
 }
 
@@ -499,7 +510,7 @@ struct FnI16AndNamedArgsProbe {
     r4: i16,
     r5: i16,
     r6: i16,
-    defer_target: i16,
+    cleanup_target: i16,
 }
 
 impl Default for FnI16AndNamedArgsProbe {
@@ -512,7 +523,7 @@ impl Default for FnI16AndNamedArgsProbe {
             r4: 0,
             r5: 0,
             r6: 0,
-            defer_target: 0,
+            cleanup_target: 0,
         }
     }
 }
@@ -548,8 +559,8 @@ impl FnI16AndNamedArgsProbe {
         // Hygiene: caller local named `default_step` must NOT hijack callee's default param `default_step = 7`!
         let default_step: i16 = 500;
         self.r5 = use_param_default(10) + (default_step - 500);
-        // Return expression evaluated BEFORE defer mutates `*val`!
-        self.r6 = return_before_defer(&mut self.defer_target);
+        // Return expression evaluated BEFORE the on_drop closure mutates `*val`!
+        self.r6 = return_before_cleanup(&mut self.cleanup_target);
     }
 
     #[interaction("Test Cancel Count")]
@@ -575,8 +586,16 @@ impl FnI16AndNamedArgsProbe {
         17,
         "default param hygiene: 10 + 7 = 17"
     );
-    assert_eq!(vm.obj_attr(oid, 6), 42, "return captured before defer ran");
-    assert_eq!(vm.obj_attr(oid, 7), 99, "defer ran after capturing return");
+    assert_eq!(
+        vm.obj_attr(oid, 6),
+        42,
+        "return captured before on_drop ran"
+    );
+    assert_eq!(
+        vm.obj_attr(oid, 7),
+        99,
+        "on_drop ran after capturing return"
+    );
 
     // Full run returns 4 cycles; canceling after 1 yield returns 0 completed cycles (aborted during first sleep).
     vm.run_interaction(oid, "Test Cancel Count", None);
@@ -643,50 +662,18 @@ fn tiers_1_2_error_diagnostics() {
 
     let cases: &[(&str, &str, &str)] = &[
         (
-            "lock_non_bool",
+            "lock_clause_removed",
             wrap_probe(
-                &["count: i16 = 0"],
+                &["busy: Mutex<()>"],
                 "",
                 r#"
-    #[interaction("Go", lock = self.count)]
+    #[interaction("Go", lock = self.busy)]
     fn go(&mut self, sim: &mut Sim) {
         sleep(1);
     }
 "#,
             ),
-            "requires a bool state",
-        ),
-        (
-            "lock_unknown",
-            wrap_tree(
-                r#"#[interaction("Go", lock = self.missing)] fn go(&mut self, sim: &mut Sim)"#,
-                "sleep(1);",
-            ),
-            "unknown state 'missing'",
-        ),
-        (
-            "lock_not_self",
-            wrap_tree(
-                r#"#[interaction("Go", lock = sim.occupied)] fn go(&mut self, sim: &mut Sim)"#,
-                "sleep(1);",
-            ),
-            "'lock' must name a bool field of 'self'",
-        ),
-        (
-            "lock_reentrant",
-            wrap_probe(
-                &["busy: bool = false"],
-                "",
-                r#"
-    #[interaction("Go", lock = self.busy)]
-    fn go(&mut self, sim: &mut Sim) {
-        with lock(self.busy) {
-            sleep(1);
-        }
-    }
-"#,
-            ),
-            "re-entrant",
+            "'#[interaction(.., lock = ..)]' was removed",
         ),
         (
             "dup_named_arg",

@@ -822,7 +822,7 @@ impl<'a> TreeLowerer<'a> {
         }
         let (ticks_air, _) = self.lower_value_expr(&args[0].value)?;
         self.sleep_span.get_or_insert(span);
-        let cancel = if self.in_defer() {
+        let cancel = if self.in_glue() {
             None
         } else {
             self.enclosing_cancel_flag()

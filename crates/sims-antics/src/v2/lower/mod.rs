@@ -2,7 +2,7 @@
 //!
 //! Performs template expansion, parameter validation, state-to-attribute allocation,
 //! context safety (`self` vs `sim`), automatic `stack_obj` preservation, hygienic
-//! helper inlining with `&mut` references, `with lock(...)`, LIFO `defer { ... }`,
+//! helper inlining with `&mut` references, `Mutex<T>` / `on_drop` guards (scope-exit drop),
 //! `for _ in 0..N cancel_on_abort`, and short-circuit boolean/return lowering.
 
 use crate::error::{Error, Result, Span};
@@ -923,8 +923,10 @@ impl LValue {
 
 #[derive(Debug, Clone)]
 enum CleanupAction {
+    /// A `MutexGuard`'s glue: store 0 to the mutex word.
     Unlock(LValue),
-    Defer {
+    /// An `on_drop` guard's glue: `body`, lowered with the bindings in scope at the guard.
+    Glue {
         owner_module: String,
         in_object_scope: bool,
         self_receiver: SelfReceiver,
@@ -936,8 +938,8 @@ enum CleanupAction {
 }
 
 /// The guard (`try_lock`'s `MutexGuard`, `on_drop`'s `ScopeGuard`) whose scope a
-/// [`ScopeFrame`] is: its frame's first cleanup is the guard's drop glue (a `defer` later in
-/// the scope's top level adds its own after it).
+/// [`ScopeFrame`] is: its frame's first cleanup is the guard's drop glue (a guard later in
+/// the scope opens a scope of its own).
 #[derive(Debug, Clone)]
 struct GuardFrame {
     name: String,
@@ -960,9 +962,9 @@ struct ScopeFrame {
     /// `true` when this frame corresponds to an emitted `.air` `while` loop
     /// (`while`, `loop`, `for`, or wrapped inline helper `while true`).
     is_air_while: bool,
-    /// Active `defer` token when this scope was entered (used to distinguish loop breaks inside
-    /// a defer-local loop from breaks attempting to escape out of a `defer` block).
-    owner_defer_id: Option<usize>,
+    /// Active glue token when this scope was entered (used to distinguish loop breaks inside
+    /// a glue-local loop from breaks attempting to escape out of an `on_drop` closure).
+    owner_glue_id: Option<usize>,
     cancel_flag: Option<String>,
     /// A falling-through `for ... else` handles the exhaustion edge separately, so a
     /// source `break` restores the entry stack object on its own edge.
@@ -1031,7 +1033,7 @@ impl ScopeFrame {
             is_loop_body: false,
             is_fn_root: false,
             is_air_while: false,
-            owner_defer_id: None,
+            owner_glue_id: None,
             cancel_flag: None,
             restore_stack_on_break: false,
             continue_step: None,
@@ -1072,9 +1074,9 @@ struct ActiveInlineFn {
     ret_flag: Option<String>,
     target: InlineReturnTarget,
     ret_kind: FnReturnKind,
-    /// Active `defer` token when this helper was entered (returns matching `current_defer_id`
-    /// exit only this helper frame, whereas mismatched returns would escape an enclosing `defer`).
-    owner_defer_id: Option<usize>,
+    /// Active glue token when this helper was entered (returns matching `current_glue_id`
+    /// exit only this helper frame, whereas mismatched returns would escape an enclosing glue).
+    owner_glue_id: Option<usize>,
 }
 
 struct PreparedFunctional {
@@ -1158,7 +1160,7 @@ enum HelperCell {
 }
 
 /// One lowering of a source declaration: the source call sites of the inlined helpers around
-/// it, the defer instance, and its (line, column) (see `TreeLowerer::seen_decls`).
+/// it, the glue instance, and its (line, column) (see `TreeLowerer::seen_decls`).
 type DeclInstance = (Vec<(usize, usize)>, Option<usize>, (usize, usize));
 
 /// A raw block: its module, source line, column and code (see `TreeLowerer::own_raw_consts`).
@@ -1249,7 +1251,7 @@ struct TreeLowerer<'a> {
     next_id: usize,
     var_scopes: Vec<BTreeMap<String, Binding>>,
     cleanup_scopes: Vec<ScopeFrame>,
-    /// Locks currently held at this point in lowering (including during `defer` execution
+    /// Locks currently held at this point in lowering (including during glue execution
     /// until the lock's own `Unlock` cleanup executes).
     held_locks: Vec<LValue>,
     /// While set, [`TreeLowerer::resolve_lvalue`] gives a `Mutex<T>` field's word (for
@@ -1261,10 +1263,10 @@ struct TreeLowerer<'a> {
     guard_span: Option<Span>,
     raw_edge_span: Option<Span>,
     /// The snapshots of `stack_obj` that borrowed stack cells were rebased on (see
-    /// `bind_helper_arg_value`): such a cell is still the stack cell for `with lock`.
+    /// `bind_helper_arg_value`): such a cell is still the stack cell for a `Mutex` guard.
     stack_cell_refs: Vec<String>,
-    defer_generation: usize,
-    current_defer_id: Option<usize>,
+    glue_generation: usize,
+    current_glue_id: Option<usize>,
     inline_call_stack: Vec<String>,
     inline_expansions: usize,
     active_inline_fn: Option<ActiveInlineFn>,
@@ -1310,7 +1312,7 @@ struct TreeLowerer<'a> {
     /// The innermost statement being lowered (the origin of the locals it declares).
     stmt_span: Option<Span>,
     /// Declarations lowered so far, by lowering instance (the inline-helper instances and the
-    /// defer instance around them) and source span. Lowering one source declaration twice in
+    /// glue instance around them) and source span. Lowering one source declaration twice in
     /// the same instance means it was copied (a const binding's region), and each copy has its
     /// own frame word: `dup_decl` records the first, which a tree that formats text refuses.
     seen_decls: BTreeSet<DeclInstance>,

@@ -827,10 +827,7 @@ fn blocks_mut(s: &mut V2Stmt) -> Vec<&mut Vec<V2Stmt>> {
             else_body,
             ..
         } => vec![then_body, else_body],
-        V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. }
-        | V2Stmt::While { body, .. }
-        | V2Stmt::Block { body, .. } => vec![body],
+        V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => vec![body],
         V2Stmt::ForEach {
             body, else_body, ..
         } => {
@@ -864,10 +861,7 @@ pub fn stmt_lists(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             else_body,
             ..
         } => vec![then_body, else_body],
-        V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. }
-        | V2Stmt::While { body, .. }
-        | V2Stmt::Block { body, .. } => vec![body],
+        V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => vec![body],
         V2Stmt::ForEach {
             body, else_body, ..
         } => std::iter::once(body.as_slice())
@@ -1862,16 +1856,11 @@ fn allocate_handle(
             ),
         ));
     }
-    if let Some((at, on_drop)) = deferred_use(rest, &name) {
-        let what = if on_drop {
-            "an 'on_drop' closure runs as its scope ends"
-        } else {
-            "a 'defer' block runs as its block ends"
-        };
+    if let Some(at) = deferred_use(rest, &name) {
         return Err(Error::at(
             at,
             format!(
-                "{what}, after the cursor may have moved, so it cannot name cursor handle '{name}': bind a handle inside it"
+                "an 'on_drop' closure runs as its scope ends, after the cursor may have moved, so it cannot name cursor handle '{name}': bind a handle inside it"
             ),
         ));
     }
@@ -2044,14 +2033,6 @@ impl Scope<'_> {
         // Raw code may jump out of any statement (`break`, `continue`, a label) where the
         // analysis cannot follow it.
         if raw_in(std::slice::from_ref(s)).is_some() {
-            return None;
-        }
-        // A `defer` runs as its list ends, not where it is registered.
-        let mut shell = s.clone();
-        if blocks_mut(&mut shell).into_iter().any(|b| {
-            b.iter()
-                .any(|d| matches!(d, V2Stmt::Defer { .. }) && self.effects(d).moves)
-        }) {
             return None;
         }
         let head = self.head(s);
@@ -2261,25 +2242,19 @@ fn mentions_expr(e: &V2Expr, name: &str) -> bool {
     found
 }
 
-/// A `defer` block or an `on_drop` closure in `list` (nested statements included) naming
-/// `name`: either runs as a scope ends, after the cursor may have moved. The flag is `true`
-/// for an `on_drop` closure.
-fn deferred_use(list: &[V2Stmt], name: &str) -> Option<(Span, bool)> {
+/// An `on_drop` closure in `list` (nested statements included) naming `name`: it runs as
+/// its guard's scope ends, after the cursor may have moved.
+fn deferred_use(list: &[V2Stmt], name: &str) -> Option<Span> {
     let mut at = None;
     walk_stmts(list, &mut |s| {
-        let found = match s {
-            V2Stmt::Defer { span, body } => Some((*span, body, false)),
-            V2Stmt::Guard {
-                span,
-                init: crate::v2::ast::GuardInit::OnDrop { body },
-                ..
-            } => Some((*span, body, true)),
-            _ => None,
-        };
-        if let Some((span, body, on_drop)) = found
+        if let V2Stmt::Guard {
+            span,
+            init: crate::v2::ast::GuardInit::OnDrop { body },
+            ..
+        } = s
             && body.iter().any(|b| mentions(b, name))
         {
-            at = at.or(Some((span, on_drop)));
+            at = at.or(Some(*span));
         }
     });
     at
@@ -2373,7 +2348,6 @@ pub(crate) fn stmt_exprs_mut(s: &mut V2Stmt) -> Vec<&mut V2Expr> {
         | V2Stmt::LetSome { init, .. }
         | V2Stmt::IfLetSome { init, .. } => vec![init],
         V2Stmt::Assign { target, value, .. } => vec![target, value],
-        V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
         V2Stmt::Guard { init, .. } => init.exprs_mut(),
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
         V2Stmt::ForEach { iter, .. } => iter.exprs_mut(),

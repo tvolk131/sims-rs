@@ -1526,13 +1526,13 @@ fn round6_review_p1_and_p2_regressions() {
         "one-branch if-let-some write before break must not suppress uninitialized_local_read"
     );
 
-    // R6-P2-2b: conditional write inside `defer` before `break` must NOT mark `break` covered.
+    // R6-P2-2b: conditional write inside `on_drop` before `break` must NOT mark `break` covered.
     assert!(
         lint_has_uninit(
             "",
-            "        let x: i16;\n        for _o in lot.objects() {\n            defer {\n                if ready {\n                    x = 1;\n                }\n            }\n            break;\n        } else {\n            x = 2;\n        }\n        x > 0"
+            "        let x: i16;\n        for _o in lot.objects() {\n            let _c = on_drop(|| {\n                if ready {\n                    x = 1;\n                }\n            });\n            break;\n        } else {\n            x = 2;\n        }\n        x > 0"
         ),
-        "conditional write inside defer before break must not suppress uninitialized_local_read"
+        "conditional write inside on_drop before break must not suppress uninitialized_local_read"
     );
 
     // R6-P2-3: conditional write followed by unconditional write in a match arm still counts as
@@ -1658,10 +1658,10 @@ fn round7_review_p1_and_p2_regressions() {
     );
     let _ = compile_ok(full_i16_range_match_else_safe);
 
-    // R7-P2-1: Unconditional deferred write covers `break` in `for ... else` (so reading `x`
-    // after the loop is initialized), while an uninitialized deferred read before a deferred
+    // R7-P2-1: Unconditional on_drop write covers `break` in `for ... else` (so reading `x`
+    // after the loop is initialized), while an uninitialized read in an `on_drop` before its
     // write is NOT masked by the later write (hard definite-init soundness).
-    let defer_write_covers_break = wrap_probe(
+    let on_drop_write_covers_break = wrap_probe(
         &["v: i16 = 0"],
         "const PRICE: u16 = 1;",
         r#"
@@ -1669,12 +1669,12 @@ fn round7_review_p1_and_p2_regressions() {
     fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
         for _o in lot.objects() {
-            defer {
+            let _c = on_drop(|| {
                 x = 1;
                 if ready {
                     self.v = x;
                 }
-            }
+            });
             if ready {
                 x = 2;
             }
@@ -1686,14 +1686,14 @@ fn round7_review_p1_and_p2_regressions() {
     }
 "#,
     );
-    let _ = compile_ok(defer_write_covers_break);
-    let diags = lint_v2_source(defer_write_covers_break, "r7_defer.antics").expect("lint ok");
+    let _ = compile_ok(on_drop_write_covers_break);
+    let diags = lint_v2_source(on_drop_write_covers_break, "r7_on_drop.antics").expect("lint ok");
     assert!(
         !diags.iter().any(|d| d.rule == "uninitialized_local_read"),
-        "deferred unconditional write must cover break: {diags:?}"
+        "on_drop unconditional write must cover break: {diags:?}"
     );
 
-    let defer_read_before_write = wrap_probe(
+    let on_drop_read_before_write = wrap_probe(
         &["v: i16 = 0"],
         "const PRICE: u16 = 1;",
         r#"
@@ -1701,12 +1701,12 @@ fn round7_review_p1_and_p2_regressions() {
     fn probe(&mut self, sim: &mut Sim, lot: &Lot, ready: bool) -> bool {
         let x: i16;
         for _o in lot.objects() {
-            defer {
+            let _c = on_drop(|| {
                 if ready {
                     self.v = x;
                 }
                 x = 1;
-            }
+            });
             if ready {
                 x = 2;
             }
@@ -1718,7 +1718,7 @@ fn round7_review_p1_and_p2_regressions() {
     }
 "#,
     );
-    let err = compile_err(defer_read_before_write);
-    // uninitialized deferred read before deferred write must be rejected
+    let err = compile_err(on_drop_read_before_write);
+    // uninitialized on_drop read before on_drop write must be rejected
     assert_contains_all(&err, &["may be read before it is initialized"]);
 }

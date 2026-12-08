@@ -480,9 +480,9 @@ impl InteropReview {
 
     #[bhav(id = 4211, label = "Use Read")]
     fn use_read(&mut self, sim: &mut Sim, x: i16) -> Result {
-        defer {
+        let _c = on_drop(|| {
             self.cleaned += 1;
-        }
+        });
         let v = self.read(sim, x)?;
         self.got = v;
     }
@@ -491,9 +491,9 @@ impl InteropReview {
     #[bhav(id = 4212, label = "Try Err")]
     fn try_err(&mut self, sim: &mut Sim) -> bool {
         let error = true;
-        defer {
+        let _c = on_drop(|| {
             self.cleaned2 += 1;
-        }
+        });
         (self.n > 100)?;
         return false;
     }
@@ -526,12 +526,12 @@ fn maxis_interop_review_regressions_run_live() {
     );
 
     // `return None;` in a `Result<T>` tree takes the false exit, so the caller's `?` runs the
-    // caller's own `defer` before exiting through the error branch.
+    // caller's own `on_drop` before exiting through the error branch.
     let err = vm
         .try_run_tree(o, 4211, 0)
         .expect_err("read(0)? must exit via error");
     assert!(format!("{err:?}").contains("ErrorBranch"), "{err:?}");
-    assert_eq!(vm.obj_attr(o, 4), 1, "caller defer ran on '?' failure");
+    assert_eq!(vm.obj_attr(o, 4), 1, "caller on_drop ran on '?' failure");
     assert_eq!(vm.obj_attr(o, 5), 0);
     assert!(vm.try_run_tree(o, 4211, 7).expect("success path"));
     assert_eq!(vm.obj_attr(o, 4), 2);
@@ -545,7 +545,7 @@ fn maxis_interop_review_regressions_run_live() {
         .try_run_tree(o, 4212, 0)
         .expect_err("'cond?' with a local 'error' must still exit via error");
     assert!(format!("{err:?}").contains("ErrorBranch"), "{err:?}");
-    assert_eq!(vm.obj_attr(o, 7), 1, "defer ran before the error exit");
+    assert_eq!(vm.obj_attr(o, 7), 1, "on_drop ran before the error exit");
 
     // Rebinding the Sim name turns `actor.count` into a foreign read that swaps stack_obj, so the
     // tree must save its own object first and write through the saved handle.
@@ -688,12 +688,12 @@ fn maxis_interop_negative_diagnostics() {
         "must return on all control-flow paths",
     );
     expect_err(
-        "try_defer.antics",
+        "try_on_drop.antics",
         &obj_hooks(
-            "    fn init(&mut self) { defer { m::f()?; } }\n",
+            "    fn init(&mut self) { let _c = on_drop(|| { m::f()?; }); }\n",
             "    extern mod m { #[id(256)] fn f() -> Result; }",
         ),
-        "cannot exit out of a 'defer' block",
+        "'?' cannot leave an 'on_drop' closure",
     );
     expect_err(
         "bcon_addr.antics",
@@ -721,9 +721,12 @@ fn maxis_interop_negative_diagnostics() {
         "requires an explicit initializer",
     );
     expect_err(
-        "const_try_defer.antics",
-        &obj_hooks("    fn init(&mut self) { defer { true?; } }\n", ""),
-        "cannot exit out of a 'defer' block",
+        "const_try_on_drop.antics",
+        &obj_hooks(
+            "    fn init(&mut self) { let _c = on_drop(|| { true?; }); }\n",
+            "",
+        ),
+        "'?' cannot leave an 'on_drop' closure",
     );
     expect_err(
         "many_params.antics",

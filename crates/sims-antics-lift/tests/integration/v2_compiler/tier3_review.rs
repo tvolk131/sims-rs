@@ -265,18 +265,18 @@ fn tier3_sol_r1_p1_dialog_flags_temp_preservation_and_255_cap_in_vm() {
     let cfg = PackResolverConfig::default();
     let src = r#"struct DialogEdge {
     saved_in_arm: i16,
-    saved_in_defer: i16,
+    saved_in_cleanup: i16,
     flags_dispatch: i16,
-    loop_defers: i16,
+    loop_cleanups: i16,
 }
 
 impl Default for DialogEdge {
     fn default() -> Self {
         Self {
             saved_in_arm: 0,
-            saved_in_defer: 0,
+            saved_in_cleanup: 0,
             flags_dispatch: 0,
-            loop_defers: 0,
+            loop_cleanups: 0,
         }
     }
 }
@@ -290,9 +290,9 @@ impl DialogEdge {
     #[interaction("Implicit Temp0")]
     fn implicit_temp0(&mut self, sim: &mut Sim) {
         temp[0] = 77;
-        defer {
-            self.saved_in_defer = temp[0];
-        }
+        let _c = on_drop(|| {
+            self.saved_in_cleanup = temp[0];
+        });
         match Dialog::yes_no_cancel("Pick", "Choose").buttons(("One", "Two", "Three")).show() {
             Button1 => {
                 self.saved_in_arm = temp[0];
@@ -322,12 +322,12 @@ impl DialogEdge {
         }
     }
 
-    #[interaction("Loop Defer Break")]
-    fn loop_defer_break(&mut self, sim: &mut Sim) {
+    #[interaction("Loop Cleanup Break")]
+    fn loop_cleanup_break(&mut self, sim: &mut Sim) {
         for _ in 0..3 {
-            defer {
-                self.loop_defers += 1;
-            }
+            let _c = on_drop(|| {
+                self.loop_cleanups += 1;
+            });
             match Dialog::yes_no("Loop", "Break?").buttons(("Stop", "More")).show() {
                 Yes => {
                     break;
@@ -342,7 +342,7 @@ impl DialogEdge {
     let mut vm = V2VmFixture::from_objects(&[&obj], 100);
     let oid = vm.spawn(0x7F52_0020, 4, 4);
 
-    // Implicit 3-way match preserves temp[0] == 77 across ALL 3 answers and inside `defer`!
+    // Implicit 3-way match preserves temp[0] == 77 across ALL 3 answers and inside `on_drop`!
     for answer in [2u8, 3u8, 4u8] {
         vm.run_interaction_with_dialog(oid, "Implicit Temp0", answer);
         assert_eq!(
@@ -353,7 +353,7 @@ impl DialogEdge {
         assert_eq!(
             vm.obj_attr(oid, 1),
             77,
-            "temp[0] must remain 77 inside defer for answer {answer}"
+            "temp[0] must remain 77 inside on_drop for answer {answer}"
         );
     }
 
@@ -363,8 +363,8 @@ impl DialogEdge {
     vm.run_interaction_with_dialog(oid, "Explicit Flags Temp1", 4);
     assert_eq!(vm.obj_attr(oid, 2), 3);
 
-    // `match dialog` arm with `defer` + `break` inside a loop runs defer cleanly and exits after 1 iteration!
-    vm.run_interaction_with_dialog(oid, "Loop Defer Break", 2);
+    // `match dialog` arm with `on_drop` + `break` inside a loop runs it cleanly and exits after 1 iteration!
+    vm.run_interaction_with_dialog(oid, "Loop Cleanup Break", 2);
     assert_eq!(vm.obj_attr(oid, 3), 1);
 
     // 255 explicit entries (including empty placeholder + numeric ref) succeed; 256th auto-interned fails!

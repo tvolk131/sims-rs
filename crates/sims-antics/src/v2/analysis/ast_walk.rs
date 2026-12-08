@@ -15,7 +15,6 @@ pub fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
             vec![init]
         }
         V2Stmt::Assign { target, value, .. } => vec![target, value],
-        V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
         V2Stmt::Guard { init, .. } => init.exprs(),
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
         V2Stmt::ForEach { iter, .. } => iter.exprs(),
@@ -39,10 +38,7 @@ pub fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
             out.extend([then_body.as_slice(), else_body.as_slice()]);
             out
         }
-        V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. }
-        | V2Stmt::While { body, .. }
-        | V2Stmt::Block { body, .. } => vec![body],
+        V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => vec![body],
         V2Stmt::Guard { init, body, .. } => {
             let mut out = init.bodies();
             out.push(body);

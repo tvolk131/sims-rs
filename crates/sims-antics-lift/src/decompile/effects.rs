@@ -49,10 +49,7 @@ pub(super) fn emitted_body_always_returns(body_lines: &[String]) -> bool {
                     ..
                 } => has_jump_to(then_body, label) || has_jump_to(else_body, label),
                 V2Stmt::Match { arms, .. } => arms.iter().any(|a| has_jump_to(&a.body, label)),
-                V2Stmt::While { body, .. }
-                | V2Stmt::Block { body, .. }
-                | V2Stmt::WithLock { body, .. }
-                | V2Stmt::Defer { body, .. } => has_jump_to(body, label),
+                V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => has_jump_to(body, label),
                 V2Stmt::ForEach {
                     body, else_body, ..
                 } => {
@@ -80,9 +77,7 @@ pub(super) fn emitted_body_always_returns(body_lines: &[String]) -> bool {
                 V2Stmt::Match { arms, .. } => {
                     arms.iter().any(|a| has_any_break(&a.body, own_label))
                 }
-                V2Stmt::Block { body, .. } | V2Stmt::WithLock { body, .. } => {
-                    has_any_break(body, own_label)
-                }
+                V2Stmt::Block { body, .. } => has_any_break(body, own_label),
                 V2Stmt::While { body, .. } | V2Stmt::ForEach { body, .. } => {
                     own_label.is_some_and(|l| has_jump_to(body, l))
                 }
@@ -120,7 +115,6 @@ pub(super) fn emitted_body_always_returns(body_lines: &[String]) -> bool {
                         return true;
                     }
                 }
-                V2Stmt::WithLock { body, .. } if stmts_ret(body) => return true,
                 V2Stmt::Block { label, body, .. }
                     if !has_jump_to(body, label) && stmts_ret(body) =>
                 {
@@ -618,27 +612,6 @@ pub(super) fn analyze_emitted_tree(
                         mutates_me = true;
                     }
                     if w == "remove_object"
-                        && !prev_is_dot
-                        && !prev_is_colon2
-                        && matches!(kind(i + 1), Some(K::LParen))
-                    {
-                        if is_self_root(
-                            i + 2,
-                            stack_obj_may_be_self,
-                            &self_alias_vars,
-                            &self_alias_raw_locals,
-                            &self_alias_raw_temps,
-                        ) {
-                            mutates_self = true;
-                        }
-                        if is_ident(i + 2, "me") {
-                            mutates_me = true;
-                        }
-                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
-                            mutates_stack_obj = true;
-                        }
-                    }
-                    if w == "lock"
                         && !prev_is_dot
                         && !prev_is_colon2
                         && matches!(kind(i + 1), Some(K::LParen))

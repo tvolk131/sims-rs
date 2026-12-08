@@ -178,11 +178,11 @@ fn stack_obj_review_cases_keep_the_self_save() {
         self.n = 2;
     }
 
-    #[bhav(id = 4302, label = "Cancel Defer")]
-    fn cancel_defer(&mut self, sim: &mut Sim) {
-        defer {
+    #[bhav(id = 4302, label = "Cancel Cleanup")]
+    fn cancel_cleanup(&mut self, sim: &mut Sim) {
+        let _c = on_drop(|| {
             self.n = 7;
-        }
+        });
         while true cancel_on_abort {
             sleep(1);
         }
@@ -202,7 +202,7 @@ fn stack_obj_review_cases_keep_the_self_save() {
         &src.replace("set_obj(&mut stack_obj);", "stack_obj = 0;"),
         4301,
     );
-    // A cancelled loop falls through to the deferred block and the tree's own return.
+    // A cancelled loop falls through to the `on_drop` closure and the tree's own return.
     let cancel = &obj.behaviors[&4302].instructions;
     let last = cancel.len() - 1;
     assert_eq!((cancel[last].on_true, cancel[last].on_false), (254, 254));

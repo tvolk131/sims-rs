@@ -53,8 +53,8 @@ impl<'a> TreeLowerer<'a> {
             guard_span: None,
             raw_edge_span: None,
             stack_cell_refs: Vec::new(),
-            defer_generation: 0,
-            current_defer_id: None,
+            glue_generation: 0,
+            current_glue_id: None,
             inline_call_stack: Vec::new(),
             inline_expansions: 0,
             active_inline_fn: None,
@@ -108,8 +108,8 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    pub(super) fn in_defer(&self) -> bool {
-        self.current_defer_id.is_some()
+    pub(super) fn in_glue(&self) -> bool {
+        self.current_glue_id.is_some()
     }
 
     pub(super) fn finish(mut self) -> Result<mir::Finished> {
@@ -521,7 +521,7 @@ impl<'a> TreeLowerer<'a> {
             && let Some(old) = top.insert(name.clone(), binding)
             && matches!(&old, Binding::Local { air_name, .. } if air_name.starts_with("__slot"))
         {
-            // A `defer` registered before the shadowing still uses the old `#[slot]` variable,
+            // An `on_drop` closure registered before the shadowing still uses the old `#[slot]` variable,
             // so its frame word stays taken until the scope ends. The key is no identifier, so
             // only the slot conflict check in `local_air_name` sees it.
             let mut k = 0;
@@ -960,7 +960,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// Enforces `&self` read-only protection (and records `context = inherit` effects) for any
-    /// write, borrow, or lock targeting a place (`target = ...`, `&mut target`, `with lock(target)`).
+    /// write, borrow, or lock targeting a place (`target = ...`, `&mut target`, `target.try_lock()`).
     pub(super) fn check_place_mutable(
         &mut self,
         target: &V2Expr,
@@ -1316,7 +1316,7 @@ impl<'a> TreeLowerer<'a> {
         self.inline_call_sites.truncate(depth);
         let key = (
             self.inline_call_sites.clone(),
-            self.current_defer_id,
+            self.current_glue_id,
             (span.line, span.column),
         );
         if !self.seen_decls.insert(key) {

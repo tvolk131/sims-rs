@@ -166,12 +166,12 @@ fn an_in_place_store_reads_only_omitted_defaults() {
     );
 }
 
-/// A `defer` in a branch runs as the branch ends, not where it is registered: a branch whose
-/// `defer` moves the cursor is not looked into (review finding).
+/// An `on_drop` in a branch runs as the branch ends, not where it is registered: a branch whose
+/// `on_drop` moves the cursor is not looked into (review finding).
 #[test]
-fn a_branch_with_a_moving_defer_is_refused() {
+fn a_branch_with_a_moving_on_drop_is_refused() {
     let err = compile_err(&act(
-        "        let o: Object = self.id;\n        if self.glow == 1 {\n            defer {\n                stack_obj = 7;\n            }\n            o.attr[1] = 1;\n        }\n        o.attr[2] = 2;\n",
+        "        let o: Object = self.id;\n        if self.glow == 1 {\n            let _c = on_drop(|| {\n                stack_obj = 7;\n            });\n            o.attr[1] = 1;\n        }\n        o.attr[2] = 2;\n",
     ));
     assert!(err.contains("moves the cursor while it uses 'o'"), "{err}");
 }

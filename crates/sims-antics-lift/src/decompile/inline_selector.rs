@@ -21,12 +21,7 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
     for body in bodies {
         for l in *body {
             let trimmed = l.trim_start();
-            let is_defer = trimmed.starts_with("defer")
-                && trimmed
-                    .as_bytes()
-                    .get(5)
-                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'{');
-            if is_defer || trimmed.starts_with("#[") || trimmed.starts_with("const ") {
+            if trimmed.starts_with("#[") || trimmed.starts_with("const ") {
                 return None;
             }
             if !l.starts_with(' ') && trimmed.starts_with("let ") {
@@ -236,7 +231,7 @@ fn inline_selector_body(
         || !complete
         || matches!(
             word,
-            "if" | "while" | "loop" | "for" | "match" | "else" | "with" | "defer" | "unsafe"
+            "if" | "while" | "loop" | "for" | "match" | "else" | "unsafe"
         )
     {
         return None;

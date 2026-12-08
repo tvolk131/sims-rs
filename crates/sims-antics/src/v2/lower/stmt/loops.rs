@@ -250,7 +250,7 @@ impl<'a> TreeLowerer<'a> {
             is_loop_body: true,
             is_fn_root: false,
             is_air_while: true,
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             cancel_flag: cancel_flag.clone(),
             restore_stack_on_break: false,
             continue_step: Some(ContinueStep::Counter(counter.clone())),
@@ -302,7 +302,7 @@ impl<'a> TreeLowerer<'a> {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
                     is_air_while: true,
-                    owner_defer_id: this.current_defer_id,
+                    owner_glue_id: this.current_glue_id,
                     jump: jump.clone(),
                     ..ScopeFrame::block()
                 });
@@ -534,7 +534,7 @@ impl<'a> TreeLowerer<'a> {
             is_loop_body: true,
             is_fn_root: false,
             is_air_while: true,
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             cancel_flag: cancel_flag.clone(),
             restore_stack_on_break: false,
             continue_step: edge_step.clone(),
@@ -624,7 +624,7 @@ impl<'a> TreeLowerer<'a> {
                 this.push_scope(ScopeFrame {
                     is_loop_body: true,
                     is_air_while: true,
-                    owner_defer_id: this.current_defer_id,
+                    owner_glue_id: this.current_glue_id,
                     jump: jump.clone(),
                     ..ScopeFrame::block()
                 });

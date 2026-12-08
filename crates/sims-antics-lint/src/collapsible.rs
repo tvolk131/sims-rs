@@ -246,7 +246,7 @@ impl FileLinter<'_> {
         }
         let jump = guard_jump(&then_body[0])?;
         if matches!(jump, GuardJump::Break(_) | GuardJump::Continue(_))
-            && (self.body_has_defer || self.in_block > 0)
+            && (self.body_has_glue || self.in_block > 0)
         {
             return None;
         }

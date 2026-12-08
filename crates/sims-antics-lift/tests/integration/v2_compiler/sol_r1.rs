@@ -21,13 +21,11 @@ pub fn call_module_private(out: &mut i16) {
     private_tag(out);
 }
 
-pub fn nested_sleep_helper(sim: &mut Sim, inner_lock: &mut bool, after_sleep: &mut i16) {
-    with lock(*inner_lock) {
-        for _ in 0..2 {
-            sleep(2);
-            *after_sleep += 1;
-            sim.motive.fun += 1;
-        }
+pub fn nested_sleep_helper(sim: &mut Sim, after_sleep: &mut i16) {
+    for _ in 0..2 {
+        sleep(2);
+        *after_sleep += 1;
+        sim.motive.fun += 1;
     }
 }
 
@@ -49,9 +47,9 @@ pub fn mutate_handle_and_attr(handle: &mut ObjectId, attr_ref: &mut i16) {
 pub trait InitBase: Object {
     fn init(&mut self) {
         let x = 1;
-        defer {
+        let _c = on_drop(|| {
             self.init_trace += 10;
-        }
+        });
     }
 }
 "#
@@ -98,14 +96,14 @@ use r1_pack::tpl::InitBase;
 
 struct R1Probe {
     init_trace: i16,
-    outer_lock: bool, // attr[1]
-    inner_lock: bool, // attr[2]
+    outer_lock: Mutex<()>, // attr[1]
+    inner_lock: Mutex<()>, // attr[2]
     after_sleep: i16, // attr[3]
     while_count: i16, // attr[4]
     src_val: i16, // attr[5]
     arith_res: i16, // attr[6]
     mod_tag: i16, // attr[7]
-    defer_ran: i16, // attr[8]
+    cleanup_ran: i16, // attr[8]
     func_loops: i16, // attr[9]
     counter: i16, // attr[10]
 }
@@ -114,14 +112,12 @@ impl Default for R1Probe {
     fn default() -> Self {
         Self {
             init_trace: 0,
-            outer_lock: false,
-            inner_lock: false,
             after_sleep: 0,
             while_count: 0,
             src_val: 77,
             arith_res: 0,
             mod_tag: 0,
-            defer_ran: 0,
+            cleanup_ran: 0,
             func_loops: 0,
             counter: 10,
         }
@@ -135,12 +131,12 @@ impl Object for R1Probe {
     const DESCRIPTION: &str = "Exercises Sol R1 lowering fixes in live sims-vm.";
     const SPRITE: Sprite = Sprite::procedural("box", #446688, #6688AA, #223344);
 
-    // Object init has its own `let x` and top-level `defer` (P1-6).
+    // Object init has its own `let x` and top-level `on_drop` (P1-6).
     fn init(&mut self) {
         let x = 2;
-        defer {
+        let _c = on_drop(|| {
             self.init_trace += 1;
-        }
+        });
     }
 }
 
@@ -209,23 +205,32 @@ impl InitBase for R1Probe {
         return true;
     }
 
-    // P1-4 & P1-5: cancel_on_abort inside nested helper + sleeping defer!
+    // P1-4 & P1-5: cancel_on_abort inside nested helper + sleeping on_drop!
     #[interaction("Cancel Nested Helper", guard = Self::can_cancel_nested_helper)]
     fn cancel_nested_helper(&mut self, sim: &mut Sim) {
         for _ in 0..3 cancel_on_abort {
-            with lock(self.outer_lock) {
-                defer {
-                    sleep(1);
-                    self.defer_ran += 1;
-                }
-                nested_sleep_helper(sim, &mut self.inner_lock, &mut self.after_sleep);
-            }
+            let Some(_outer) = self.outer_lock.try_lock() else {
+                return false;
+            };
+            let _c = on_drop(|| {
+                sleep(1);
+                self.cleanup_ran += 1;
+            });
+            self.nested_sleep(sim);
         }
         return true;
     }
 
+    // The helper owns the inner lock: a cancel inside its sleep releases it too.
+    fn nested_sleep(&mut self, sim: &mut Sim) {
+        let Some(_inner) = self.inner_lock.try_lock() else {
+            return;
+        };
+        nested_sleep_helper(sim, &mut self.after_sleep);
+    }
+
     fn can_cancel_nested_helper(&self, sim: &Sim) -> bool {
-        !self.outer_lock && !self.inner_lock
+        !self.outer_lock.is_locked() && !self.inner_lock.is_locked()
     }
 
     // P1-9 check via expanded `.air`: `route_to(route_b)` must emit routing ordinal 1 (not slot index 2).
@@ -254,11 +259,11 @@ impl InitBase for R1Probe {
     let target_id = vm.spawn(0x7F30_0002, 3, 3);
     let probe_id = vm.spawn(0x7F30_0001, 5, 3);
 
-    // P1-6: template init defer (+10) + object init defer (+1) = 11!
+    // P1-6: template init on_drop (+10) + object init on_drop (+1) = 11!
     assert_eq!(
         vm.obj_attr(probe_id, 0),
         11,
-        "init top-level defers must run for both template and object"
+        "init top-level on_drop closures must run for both template and object"
     );
 
     // Run Core Probes
@@ -299,7 +304,8 @@ impl InitBase for R1Probe {
         "P2-1: &mut foreign.attr[1] must stay bound to original target after handle reassignment"
     );
 
-    // Cancel Nested Helper on yield 1 (inside `nested_sleep_helper` -> `repeat 2` -> `sleep(2)`):
+    // Cancel Nested Helper on yield 1 (inside `nested_sleep` -> `nested_sleep_helper` -> `repeat 2`
+    // -> `sleep(2)`):
     vm.run_interaction(probe_id, "Cancel Nested Helper", Some(1));
     assert_eq!(
         vm.obj_attr(probe_id, 1),
@@ -309,7 +315,7 @@ impl InitBase for R1Probe {
     assert_eq!(
         vm.obj_attr(probe_id, 2),
         0,
-        "P1-4: inner_lock inside helper must be released on cancel"
+        "P1-4: the inner_lock the helper holds must be released on cancel"
     );
     assert_eq!(
         vm.obj_attr(probe_id, 3),
@@ -319,7 +325,7 @@ impl InitBase for R1Probe {
     assert_eq!(
         vm.obj_attr(probe_id, 8),
         1,
-        "P1-5: sleeping defer must run once on cancel without compiler stack overflow"
+        "P1-5: sleeping on_drop must run once on cancel without compiler stack overflow"
     );
 }
 
@@ -353,7 +359,7 @@ fn sol_r1_safety_validation_and_cli_regressions() {
     .expect_err("container slot must be rejected in route_to");
     assert!(err.message.contains("not a routing slot"), "{err}");
 
-    // P2-2: bool assigned to ObjectId / i16 indexed as foreign object / foreign attr in with lock
+    // P2-2: bool assigned to ObjectId / i16 indexed as foreign object
     let err = compile_v2_source(
         "bad_oid.antics",
         wrap_tree(
@@ -382,25 +388,6 @@ fn sol_r1_safety_validation_and_cli_regressions() {
     )
     .expect_err("indexing i16 as foreign object must be rejected");
     assert!(err.message.contains("expected ObjectId"), "{err}");
-
-    let err = compile_v2_source(
-        "bad_lock.antics",
-        wrap_tree(
-            r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim, lot: &Lot)"#,
-            r#"
-        let Some(other) = find_best_object(prep) else {
-            return false;
-        };
-        with lock(other.attr[0]) {
-            sleep(1);
-        }
-        return true;
-"#,
-        ),
-        &empty_cfg,
-    )
-    .expect_err("with lock on foreign i16 attr must be rejected");
-    assert!(err.message.contains("bool state"), "{err}");
 
     // P2-3: missing return in `-> bool` helper
     let err = compile_v2_source(
@@ -436,65 +423,74 @@ fn sol_r1_safety_validation_and_cli_regressions() {
     compile_v2_source("init_parts.antics", init_parts_src, &empty_cfg)
         .expect("self.parts() in init must compile");
 
-    // P2-5: re-entrant `with lock` rejected
+    // P2-5: a re-entrant lock is rejected
     let err = compile_v2_source(
         "reentrant_lock.antics",
         wrap_probe(
-            &["occupied: bool = false"],
+            &["occupied: Mutex<()>"],
             "",
             r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            with lock(self.occupied) {
-                sleep(1);
-            }
-        }
+        let Some(_a) = self.occupied.try_lock() else {
+            return false;
+        };
+        let Some(_b) = self.occupied.try_lock() else {
+            return false;
+        };
+        sleep(1);
         return true;
     }
 "#,
         ),
         &empty_cfg,
     )
-    .expect_err("re-entrant with lock must be rejected");
-    assert!(err.message.contains("re-entrant"), "{err}");
+    .expect_err("a re-entrant lock must be rejected");
+    assert!(
+        err.message.contains("already locked by a guard in scope"),
+        "{err}"
+    );
 
-    // P2-6: `raw` control-flow escape under `with lock` and `raw` inside `defer` rejected
+    // P2-6: `raw` control-flow escape under a held lock and `raw` inside `on_drop` rejected
     let err = compile_v2_source(
         "raw_escape.antics",
         wrap_probe(
-            &["occupied: bool = false"],
+            &["occupied: Mutex<()>"],
             "",
             r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            raw { return true; }
-        }
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        raw { return true; }
         return true;
     }
 "#,
         ),
         &empty_cfg,
     )
-    .expect_err("raw return under with lock must be rejected");
+    .expect_err("raw return under a held lock must be rejected");
     assert!(err.message.contains("cannot contain 'return'"), "{err}");
 
     let err = compile_v2_source(
-        "raw_defer.antics",
+        "raw_on_drop.antics",
         wrap_tree(
             r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
             r#"
-        defer {
+        let _c = on_drop(|| {
             raw { my.attr[0] := 1; }
-        }
+        });
         return true;
 "#,
         ),
         &empty_cfg,
     )
-    .expect_err("raw inside defer must be rejected");
-    assert_contains_all(&err.message, &["not allowed inside a 'defer'"]);
+    .expect_err("raw inside on_drop must be rejected");
+    assert_contains_all(
+        &err.message,
+        &["'raw { .. }' is not allowed in an 'on_drop' closure"],
+    );
 
     // P2-7: `raw` block with `#` and `/* } */` comments containing unmatched braces compiles cleanly!
     compile_v2_source(

@@ -128,7 +128,7 @@ impl FileLinter<'_> {
         // same exit, so the whole statement goes, from the end of the one before it.
         let edit = if inner.trim() == "return;"
             && Some(*span) == self.void_tail
-            && !self.body_has_defer
+            && !self.body_has_glue
             && !self.in_template
         {
             let Some(prev) = at.checked_sub(1).and_then(|p| self.offset(toks[p].span)) else {

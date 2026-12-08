@@ -22,9 +22,9 @@ fn sol_r2_regressions() {
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         for _ in 0..2 cancel_on_abort {
-            defer {
+            let _c = on_drop(|| {
                 self.count += 1;
-            }
+            });
             stop();
         }
         return true;
@@ -36,88 +36,43 @@ fn sol_r2_regressions() {
     .expect_err("break inside helper with no helper-local loop must fail");
     assert!(err.message.contains("'break' outside of a loop"), "{err}");
 
-    // R2 P1-2: re-entrant `with lock(self.busy)` inside `defer` registered under `with lock(self.busy)` must fail!
-    let err = compile_v2_source(
-        "r2_p1_2.antics",
-        wrap_probe(
-            &["busy: bool = false"],
-            "",
-            r#"
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        with lock(self.busy) {
-            defer {
-                with lock(self.busy) {}
-                sleep(1);
-            }
-        }
-        return true;
-    }
-"#,
-        ),
-        &empty_cfg,
-    )
-    .expect_err("re-entrant lock inside defer while outer lock is still held must fail");
-    assert!(err.message.contains("re-entrant"), "{err}");
-
-    // Non-overlapping `defer { with lock(self.busy) {} }` registered OUTSIDE `with lock(self.busy)` is allowed!
-    compile_v2_source(
-        "r2_p1_2_ok.antics",
-        wrap_probe(
-            &["busy: bool = false"],
-            "",
-            r#"
-    #[interaction("Go")]
-    fn go(&mut self, sim: &mut Sim) {
-        defer {
-            with lock(self.busy) {}
-        }
-        with lock(self.busy) {
-            sleep(1);
-        }
-        return true;
-    }
-"#,
-        ),
-        &empty_cfg,
-    )
-    .expect("defer outside lock runs after unlock and may reacquire lock");
-
-    // R2 P1-3: `raw` block with explicit branch targets (`-> true: true, false: true`) or unbranched `call` under `with lock` must fail!
+    // R2 P1-3: `raw` block with explicit branch targets (`-> true: true, false: true`) or unbranched `call` under a held lock must fail!
     let err = compile_v2_source(
         "r2_p1_3_branch.antics",
         wrap_probe(
-            &["busy: bool = false"],
+            &["busy: Mutex<()>"],
             "",
             r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
-        with lock(self.busy) {
-            raw { random(temp[0], 1) -> true: true, false: true; }
-        }
+        let Some(_g) = self.busy.try_lock() else {
+            return false;
+        };
+        raw { random(temp[0], 1) -> true: true, false: true; }
         return true;
     }
 "#,
         ),
         &empty_cfg,
     )
-    .expect_err("raw branch exiting tree under with lock must fail");
+    .expect_err("raw branch exiting tree under a held lock must fail");
     assert!(err.message.contains("cannot branch"), "{err}");
 
     let err = compile_v2_source(
         "r2_p1_3_call.antics",
-        wrap_probe(&["busy: bool = false"], "", r#"
+        wrap_probe(&["busy: Mutex<()>"], "", r#"
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim, lot: &mut Lot, world: &mut World, neighborhood: &mut Neighborhood, advert: &mut Advert) {
-        with lock(self.busy) {
-            raw { call 4096(); }
-        }
+        let Some(_g) = self.busy.try_lock() else {
+            return false;
+        };
+        raw { call 4096(); }
         return true;
     }
 "#),
         &empty_cfg,
     )
-    .expect_err("raw unbranched call under with lock must fail");
+    .expect_err("raw unbranched call under a held lock must fail");
     assert!(err.message.contains("unbranched subroutine call"), "{err}");
 
     // R2 P1-4: same-module `fn tag()` + `fn bridge() { tag(); }` + object-local `fn tag() { bridge(); }` must NOT report false recursion!
@@ -384,7 +339,7 @@ fn macos_system_symlink_paths_work_while_user_symlinks_remain_rejected() {
     let obj_path = pack_dir.join("objects/demo.antics");
     std::fs::write(
         &obj_path,
-        "struct MacDemo {\n    busy: bool,\n}\n\nimpl Default for MacDemo {\n    fn default() -> Self {\n        Self {\n            busy: false,\n        }\n    }\n}\n\nimpl Object for MacDemo {\n    const NAME: &str = \"Mac Demo\";\n    const GUID: u32 = 0x7F33_0001;\n}\n\nimpl MacDemo {\n    #[interaction(\"Ping\", guard = Self::can_ping)]\n    fn ping(&mut self, sim: &mut Sim) {\n        with lock(self.busy) {\n            sleep(1);\n        }\n        return true;\n    }\n\n    fn can_ping(&self, sim: &Sim) -> bool {\n        !self.busy\n    }\n}\n",
+        "#[derive(Default)]\nstruct MacDemo {\n    busy: Mutex<()>,\n}\n\nimpl Object for MacDemo {\n    const NAME: &str = \"Mac Demo\";\n    const GUID: u32 = 0x7F33_0001;\n}\n\nimpl MacDemo {\n    #[interaction(\"Ping\", guard = Self::can_ping)]\n    fn ping(&mut self, sim: &mut Sim) {\n        let Some(_g) = self.busy.try_lock() else {\n            return false;\n        };\n        sleep(1);\n        return true;\n    }\n\n    fn can_ping(&self, sim: &Sim) -> bool {\n        !self.busy.is_locked()\n    }\n}\n",
     )
     .expect("write demo.antics");
 

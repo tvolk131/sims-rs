@@ -4,7 +4,7 @@
 //!
 //! Architectural layers:
 //! - **`.antics` v2 ([`v2`]):** High-level Rust-flavored object authoring language
-//!   (`use`, `pub fn`, `pub template`, `object`, `with lock`, `defer`, `repeat cancel_on_abort`).
+//!   (`use`, `pub fn`, `pub template`, `object`, `Mutex<T>` + `on_drop` guards, `repeat cancel_on_abort`).
 //! - **`.air` (Antics IR):** Explicit low-level textual IR ([`lexer`], [`parser`], [`ast`],
 //!   [`lower`], [`lift`], [`structure_lift`], `verify`) with 100% lossless round-trip and
 //!   formal trace-equivalence proofs.

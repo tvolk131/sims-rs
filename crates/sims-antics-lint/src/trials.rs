@@ -446,7 +446,7 @@ pub(super) struct UnwrapTrial {
 /// How many [`UnwrapTrial`]s a file builds.
 const UNWRAP_BUDGET: usize = 8;
 
-/// The `unused_label` help for a block with no `defer`, until its unwrapping is built.
+/// The `unused_label` help for a block that drops no guard, until its unwrapping is built.
 pub(super) fn unwrap_unproven_help(label: &str, declares: bool) -> String {
     let why = if declares {
         "the block ends the scope of what it declares (`let`, `const`), and unwrapping it"

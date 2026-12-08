@@ -8,12 +8,13 @@ impl FileLinter<'_> {
     /// where the file builds the same bytes without it. A plain `fn`'s is reported with a
     /// `MaybeIncorrect` fix, since it builds wherever it is inlined. Left alone:
     /// - a `no_trailing_return` or `empty` frame, where the build adds no return of its own;
-    /// - a body with a `defer`, whose exits run the deferred code where they are written;
+    /// - a body with a guard (`try_lock`, `on_drop`), whose exits run its drop where they are
+    ///   written;
     /// - a `return;` right after a `raw { }` block (a body ending in one keeps its layout);
     /// - a template's body, which builds only in the objects that take it.
     pub(super) fn needless_return(&mut self, body: &[V2Stmt], frame: Option<&TreeFrame>) {
         if frame.is_some_and(|f| f.no_trailing_return || f.empty)
-            || self.body_has_defer
+            || self.body_has_glue
             || self.in_template
         {
             return;

@@ -16,8 +16,15 @@ const UNUSED_LABEL: &str = "unused_label";
 /// `unused_decl` speaks only of locals).
 fn obj(members: &str) -> String {
     format!(
-        "struct SynthProbe {{\n    n: i16,\n    m: i16,\n    busy: bool,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n            busy: false,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0880;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n    #[bhav] fn uses(&mut self) {{\n        if self.busy {{\n            self.n = self.m;\n        }}\n    }}\n\n{members}\n}}\n"
+        "struct SynthProbe {{\n    n: i16,\n    m: i16,\n    busy: Mutex<()>,\n}}\n\nimpl Default for SynthProbe {{\n    fn default() -> Self {{\n        Self {{\n            n: 0,\n            m: 0,\n        }}\n    }}\n}}\n\nimpl Object for SynthProbe {{\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E00_0880;\n    const PRICE: u16 = 1;\n}}\n\nimpl SynthProbe {{\n    #[bhav] fn uses(&mut self) {{\n        if self.busy.is_locked() {{\n            self.n = self.m;\n        }}\n    }}\n\n{members}\n}}\n"
     )
+}
+
+/// `#[bhav] fn probe` with a Sim argument (`sim`), running `body`.
+fn sim_probe(body: &str) -> String {
+    obj(&format!(
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {{\n{body}\n    }}"
+    ))
 }
 
 /// `#[bhav] fn probe` running `body`.
@@ -342,10 +349,10 @@ fn an_unused_block_label_proposes_unwrapping_only_when_safe() {
 #[test]
 fn a_label_named_by_any_nested_jump_is_used() {
     for body in [
-        // In an `if`, a `match` arm, a lock, an inner loop and an inner block.
+        // In an `if`, a `match` arm, a guard's scope, an inner loop and an inner block.
         "'l: loop {\n            idle(1);\n            if self.n > 2 {\n                break 'l;\n            }\n        }",
         "'l: loop {\n            idle(1);\n            match self.n {\n                1 => {\n                    break 'l;\n                }\n                _ => {}\n            }\n        }",
-        "'b: {\n            with lock(self.busy) {\n                if self.n == 0 {\n                    break 'b;\n                }\n                self.m = 5;\n            }\n        }",
+        "'b: {\n            let Some(_g) = self.busy.try_lock() else {\n                return;\n            };\n            if self.n == 0 {\n                break 'b;\n            }\n            self.m = 5;\n        }",
         "'l: for i in 0..3 {\n            loop {\n                if self.n > i {\n                    continue 'l;\n                }\n                break;\n            }\n        }",
         "'l: for _ in 0..3 {\n            'b: {\n                if self.n > 1 {\n                    break 'l;\n                }\n                if self.m > 1 {\n                    break 'b;\n                }\n                self.n += 1;\n            }\n        }",
         "'l: while self.n < 9 {\n            self.n += 1;\n            let v = if self.m > 0 { self.m } else { break 'l; };\n            self.m = v;\n        }",
@@ -375,7 +382,7 @@ fn unused_label_takes_an_allow_and_a_needless_one_is_stale() {
 
 #[test]
 fn a_bool_return_inside_a_labelled_block_folds_to_the_same_bytes() {
-    // `return` inside `'b: { .. }` lowers as it does outside: the block holds no `defer`.
+    // `return` inside `'b: { .. }` lowers as it does outside: the block holds no guard.
     let flagged = "if stack_obj.run_functional_with_icon(4) {
                 return true;
             }
@@ -439,23 +446,23 @@ fn block_help(source: &str) -> String {
 }
 
 #[test]
-fn a_block_that_runs_a_defer_is_never_proposed_for_unwrapping() {
-    // Unwrapped, the `defer` would run after `self.m = 2;`, at the tree's end.
+fn a_block_that_drops_a_guard_is_never_proposed_for_unwrapping() {
+    // Unwrapped, the `on_drop` closure would run after `self.m = 2;`, at the tree's end.
     let source = tree(
         "        'b: {
-            defer {
+            let _c1 = on_drop(|| {
                 self.m = 0;
-            }
+            });
             self.n = 1;
         }
         self.m = 2;",
     );
     let help = block_help(&source);
-    assert!(help.starts_with("the block runs its `defer`"), "{help}");
+    assert!(help.starts_with("the block drops its guard"), "{help}");
     let unwrapped = tree(
-        "        defer {
+        "        let _c2 = on_drop(|| {
             self.m = 0;
-        }
+        });
         self.n = 1;
         self.m = 2;",
     );
@@ -472,15 +479,15 @@ fn unwrapping_is_proposed_only_when_it_builds_the_same_bytes() {
 
 #[test]
 fn a_same_spelled_label_in_a_nested_scope_hides_the_outer_one() {
-    // The `break 'b;` in the `defer` names the block inside it: the outer `'b` is unused,
+    // The `break 'b;` in the `on_drop` closure names the block inside it: the outer `'b` is unused,
     // and every path through it returns.
     let source = tree(
         "        'b: {
-            defer {
+            let _c3 = on_drop(|| {
                 'b: {
                     break 'b;
                 }
-            }
+            });
             return;
         }
         self.m = 2;",
@@ -502,13 +509,13 @@ fn a_same_spelled_label_in_a_nested_scope_hides_the_outer_one() {
 }
 
 #[test]
-fn a_defer_left_by_a_jump_writes_before_the_read_after_it() {
+fn an_on_drop_left_by_a_jump_writes_before_the_read_after_it() {
     let source = tree(
         "        let x: i16;
         'c: {
-            defer {
+            let _c4 = on_drop(|| {
                 x = 1;
-            }
+            });
             break 'c;
         }
         self.n = x;",
@@ -580,15 +587,15 @@ fn deeply_nested_diverging_branches_lint_in_linear_time() {
 
 #[test]
 fn a_loop_label_a_nested_scope_spells_again_is_not_proposed_for_removal() {
-    // The `defer`'s `break 'l;` names its own block, yet lowering keeps the loop's label.
+    // The `on_drop` closure's `break 'l;` names its own block, yet lowering keeps the loop's label.
     let source = tree(
         "        'l: loop {
-            defer {
+            let _c5 = on_drop(|| {
                 'l: {
                     break 'l;
                 }
                 self.m = 3;
-            }
+            });
             self.n = 1;
             break;
         }",
@@ -637,21 +644,21 @@ fn a_raw_edge_keeps_the_code_after_a_leaving_statement_live() {
 }
 
 #[test]
-fn a_defer_runs_when_its_scope_ends_not_where_it_stands() {
+fn an_on_drop_runs_when_its_scope_ends_not_where_it_stands() {
     let source = tree(
         "        let x: i16;
         'b: {
-            defer {
+            let _c6 = on_drop(|| {
                 x = 1;
-            }
+            });
             self.n = x;
             break 'b;
         }",
     );
     one(&source, "uninitialized_local_read", "x;");
-    // The `defer` runs after the restore.
+    // The closure runs after the restore.
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        stack_obj = sim;\n        'b: {\n            defer {\n                self.n = 1;\n            }\n            stack_obj = self;\n            break 'b;\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        stack_obj = sim;\n        'b: {\n            let _c7 = on_drop(|| {\n                self.n = 1;\n            });\n            stack_obj = self;\n            break 'b;\n        }\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -758,22 +765,22 @@ fn a_clobber_goes_on_past_a_block_only_on_its_straight_exit() {
     ] {
         none(&sim(body), "stack_obj_clobber_after_self");
     }
-    // A `defer` restoring the handle runs before the block's only exit.
+    // An `on_drop` restoring the handle runs before the block's only exit.
     let source = sim("        let saved = stack_obj;
         'b: {
-            defer {
+            let _c8 = on_drop(|| {
                 stack_obj = saved;
-            }
+            });
             stack_obj = sim;
             break 'b;
         }
         self.n = 1;");
     none(&source, "stack_obj_clobber_after_self");
-    // A `defer` of the body runs after the reassignment: its `self` is the other object.
+    // An `on_drop` of the body runs after the reassignment: its `self` is the other object.
     let source = sim("        stack_obj = sim;
-        defer {
+        let _c9 = on_drop(|| {
             self.n = 1;
-        }");
+        });");
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
 
@@ -787,16 +794,18 @@ fn a_raw_edge_keeps_a_clobber_inside_a_block() {
 }
 
 #[test]
-fn a_lock_whose_body_leaves_leaves() {
-    // `with lock` always runs its body: the read after it is dead, and the `defer` runs on
-    // the `break 'b;` before the read after the block.
+fn a_guard_whose_every_path_leaves_leaves() {
+    // Both arms of the `if let` leave: the read after it is dead, and the `on_drop` closure
+    // runs on the `break 'b;` before the read after the block.
     let source = tree(
         "        let x: i16;
         'b: {
-            defer {
+            let _c10 = on_drop(|| {
                 x = 1;
-            }
-            with lock(self.busy) {
+            });
+            if let Some(_g) = self.busy.try_lock() {
+                break 'b;
+            } else {
                 break 'b;
             }
             self.m = x;
@@ -808,14 +817,14 @@ fn a_lock_whose_body_leaves_leaves() {
 }
 
 #[test]
-fn a_defer_that_runs_on_a_return_writes_nothing_read_after_it() {
+fn an_on_drop_that_runs_on_a_return_writes_nothing_read_after_it() {
     let source = tree(
         "        let x: i16;
         'b: {
             if temp[0] == 1 {
-                defer {
+                let _c11 = on_drop(|| {
                     x = 1;
-                }
+                });
                 return;
             }
         }
@@ -839,19 +848,67 @@ fn allowed_blocks_do_not_take_the_unwrap_budget() {
 }
 
 #[test]
-fn a_defer_restores_with_the_handle_it_was_registered_with() {
+fn an_on_drop_restores_with_the_handle_it_was_registered_with() {
     // The cleanup names the first `saved`, which holds this object's handle; the later
     // `let saved` shadows it only for what follows.
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let saved = stack_obj;\n        defer {\n            stack_obj = saved;\n            self.n = 1;\n        }\n        let saved = sim;\n        stack_obj = saved;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let saved = stack_obj;\n        let _c12 = on_drop(|| {\n            stack_obj = saved;\n            self.n = 1;\n        });\n        let saved = sim;\n        stack_obj = saved;\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
 
 #[test]
-fn a_defer_after_an_endless_loop_is_not_checked_in_the_loop_state() {
+fn an_on_drop_sees_a_handle_reassigned_after_it_was_registered() {
+    // Unlike a shadowing `let`, an assignment changes the binding the closure names.
+    let source = sim_probe(
+        "        let mut saved = stack_obj;\n        let _g = on_drop(|| {\n            stack_obj = saved;\n            self.n = 2;\n        });\n        saved = sim;",
+    );
+    one(&source, "stack_obj_clobber_after_self", "self.n = 2");
+}
+
+#[test]
+fn a_release_in_a_branch_runs_or_forgets_the_closure_on_that_path() {
+    // `drop(g)` on a returning branch runs the closure there: its clobber reaches the `self`
+    // after it.
+    let source = sim_probe(
+        "        let g = on_drop(|| {\n            stack_obj = sim;\n        });\n        if temp[0] == 1 {\n            drop(g);\n            self.n = 2;\n            return;\n        }",
+    );
+    one(&source, "stack_obj_clobber_after_self", "self.n = 2");
+    // Every path forgets the closure: it never runs.
+    let source = sim_probe(
+        "        let g = on_drop(|| {\n            stack_obj = sim;\n            self.n = 1;\n        });\n        if temp[0] == 1 {\n            g.defuse();\n            return;\n        } else {\n            g.defuse();\n            return;\n        }",
+    );
+    none(&source, "stack_obj_clobber_after_self");
+    // One path returns before the release: the closure runs there.
+    let source = sim_probe(
+        "        let g = on_drop(|| {\n            stack_obj = sim;\n            self.n = 1;\n        });\n        if temp[1] == 1 {\n            return;\n        }\n        if temp[0] == 1 {\n            g.defuse();\n            return;\n        } else {\n            g.defuse();\n            return;\n        }",
+    );
+    one(&source, "stack_obj_clobber_after_self", "self.n = 1");
+}
+
+#[test]
+fn a_lock_scope_goes_on_with_the_pending_cleanups() {
+    // A `drop(g)` in a lock's scope runs the closure before the `self` after it.
+    let source = sim_probe(
+        "        let g = on_drop(|| {\n            stack_obj = sim;\n        });\n        let Some(_l) = self.busy.try_lock() else {\n            return;\n        };\n        drop(g);\n        self.n = 2;",
+    );
+    one(&source, "stack_obj_clobber_after_self", "self.n = 2");
+    // The cursor the lock's scope leaves is the one the closure runs with.
+    let source = sim_probe(
+        "        let _c = on_drop(|| {\n            self.n = 1;\n        });\n        let Some(_l) = self.busy.try_lock() else {\n            return;\n        };\n        stack_obj = sim;",
+    );
+    one(&source, "stack_obj_clobber_after_self", "self.n = 1");
+    // A restore at the scope's end puts this object back first.
+    let source = sim_probe(
+        "        let _c = on_drop(|| {\n            self.n = 1;\n        });\n        let Some(_l) = self.busy.try_lock() else {\n            return;\n        };\n        stack_obj = sim;\n        stack_obj = self;",
+    );
+    none(&source, "stack_obj_clobber_after_self");
+}
+
+#[test]
+fn an_on_drop_after_an_endless_loop_is_not_checked_in_the_loop_state() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        defer {\n            self.n = 1;\n        }\n        stack_obj = sim;\n        loop {\n            idle(1);\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let _c13 = on_drop(|| {\n            self.n = 1;\n        });\n        stack_obj = sim;\n        loop {\n            idle(1);\n        }\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -865,30 +922,14 @@ fn a_handle_store_on_a_returning_branch_does_not_reach_past_it() {
 }
 
 #[test]
-fn a_lock_sets_its_local_without_reading_it() {
-    let source = tree(
-        "        let locked: bool;
-        'b: {
-            with lock(locked) {
-                self.n = 1;
-            }
-        }
-        if locked {
-            self.n = 2;
-        }",
-    );
-    none(&source, "uninitialized_local_read");
-}
-
-#[test]
 fn a_cleanup_leaves_its_state_to_the_next_cleanup_and_past_a_block() {
     // Cleanups run last first: the later one clobbers before the earlier one's `self`.
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let _c14 = on_drop(|| {\n            self.n = 1;\n        });\n        let _c15 = on_drop(|| {\n            stack_obj = sim;\n        });\n    }",
     );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        'b: {\n            defer {\n                stack_obj = sim;\n            }\n            break 'b;\n        }\n        self.n = 1;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        'b: {\n            let _c16 = on_drop(|| {\n                stack_obj = sim;\n            });\n            break 'b;\n        }\n        self.n = 1;\n    }",
     );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
@@ -898,12 +939,13 @@ fn a_cleanup_on_a_locked_return_writes_nothing_read_after_it() {
     let source = tree(
         "        let x: i16;
         if temp[0] == 1 {
-            defer {
+            let _c17 = on_drop(|| {
                 x = 1;
-            }
-            with lock(self.busy) {
+            });
+            let Some(_g) = self.busy.try_lock() else {
                 return;
-            }
+            };
+            return;
         }
         self.n = x;",
     );
@@ -931,7 +973,7 @@ fn a_handle_saved_before_a_break_reaches_past_the_loop() {
 #[test]
 fn cleanups_that_may_never_run_hand_no_state_to_each_other() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n        loop {\n            idle(1);\n        }\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let _c18 = on_drop(|| {\n            self.n = 1;\n        });\n        let _c19 = on_drop(|| {\n            stack_obj = sim;\n        });\n        loop {\n            idle(1);\n        }\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -943,12 +985,12 @@ fn a_tree_that_keeps_its_entry_object_has_no_clobber() {
     for body in [
         "            stack_obj = sim;
             self.n = 1;",
-        "            defer {
+        "            let _c20 = on_drop(|| {
                 self.n = 1;
-            }
-            defer {
+            });
+            let _c21 = on_drop(|| {
                 stack_obj = sim;
-            }",
+            });",
     ] {
         let source = obj(&format!(
             "    #[bhav] fn probe(&mut self, sim: &mut Sim, lot: &Lot) {{\n        if find_best_object(cook) {{\n{body}\n        }}\n    }}"
@@ -962,15 +1004,16 @@ fn a_loop_own_break_does_not_keep_a_cleanup_write_on_a_return() {
     let source = tree(
         "        let x: i16;
         if temp[0] == 1 {
-            defer {
+            let _c22 = on_drop(|| {
                 x = 1;
-            }
-            with lock(self.busy) {
-                for _ in 0..1 {
-                    break;
-                }
+            });
+            let Some(_g) = self.busy.try_lock() else {
                 return;
+            };
+            for _ in 0..1 {
+                break;
             }
+            return;
         }
         self.n = x;",
     );
@@ -981,11 +1024,14 @@ fn a_loop_own_break_does_not_keep_a_cleanup_write_on_a_return() {
 fn a_cleanup_shadowing_the_local_does_not_write_it() {
     let source = tree(
         "        let x: i16;
-        with lock(self.busy) {
-            defer {
+        's: {
+            let Some(_g) = self.busy.try_lock() else {
+                return;
+            };
+            let _c23 = on_drop(|| {
                 let x = 1;
                 self.n = x - 1;
-            }
+            });
         }
         self.m = x;",
     );
@@ -994,14 +1040,14 @@ fn a_cleanup_shadowing_the_local_does_not_write_it() {
 
 #[test]
 fn an_earlier_jump_out_keeps_a_cleanup_write() {
-    // `break 'out;` leaves the block and runs its `defer`, though the statement that ends the
+    // `break 'out;` leaves the block and runs its `on_drop` closure, though the statement that ends the
     // block's list only returns.
     let source = tree(
         "        let x: i16;
         'out: {
-            defer {
+            let _c24 = on_drop(|| {
                 x = 1;
-            }
+            });
             if temp[0] == 1 {
                 break 'out;
             }
@@ -1024,8 +1070,11 @@ fn a_shadowing_let_initializer_writes_the_outer_local() {
     // The initializer's diverging branch assigns the outer `x` before the new one binds.
     let source = tree(
         "        let x: i16;
-        with lock(self.busy) {
-            defer {
+        's: {
+            let Some(_g) = self.busy.try_lock() else {
+                return;
+            };
+            let _c25 = on_drop(|| {
                 'c: {
                     let x = if temp[0] == 1 {
                         x = 1;
@@ -1035,7 +1084,7 @@ fn a_shadowing_let_initializer_writes_the_outer_local() {
                     };
                     self.n = x - 1;
                 }
-            }
+            });
         }
         self.m = x;",
     );

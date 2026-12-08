@@ -340,7 +340,7 @@ impl<'a> TreeLowerer<'a> {
     /// or in what lowering adds, may `break` / `continue` an enclosing loop.
     pub(in crate::v2::lower) fn single_pass_loop_ok(&self, bodies: &[ArmBody<'_>]) -> bool {
         self.active_inline_fn.is_none()
-            && !self.in_defer()
+            && !self.in_glue()
             && self.enclosing_cancel_flag().is_none()
             && !bodies.iter().any(|&b| arm_exits_loop(b))
     }
@@ -371,7 +371,7 @@ impl<'a> TreeLowerer<'a> {
         let has_else = !matches!(else_body, ArmBody::Stmts(s) if s.is_empty());
         let looped = op == V2BinOp::Or || has_else;
         if looped && !self.single_pass_loop_ok(&[then_body, else_body]) {
-            // `if a || b || .. { break/continue; }` (with no `else`, outside `defer` / inline /
+            // `if a || b || .. { break/continue; }` (with no `else`, outside guard glue / inline /
             // cancel-flag wrappers) cannot wrap `break`/`continue` in a synthetic `while true`,
             // so lower each leaf directly to `if leaf { <jump> }` with zero extra nodes or locals
             // whenever `last_result` matches the `__cond != 0` fallback on every observable path.
@@ -381,7 +381,7 @@ impl<'a> TreeLowerer<'a> {
                 && !has_else
                 && result.is_none()
                 && self.active_inline_fn.is_none()
-                && !self.in_defer()
+                && !self.in_glue()
                 && self.enclosing_cancel_flag().is_none()
                 && self.cleanup_scopes.iter().all(|f| f.cleanups.is_empty())
                 && let ArmBody::Stmts(

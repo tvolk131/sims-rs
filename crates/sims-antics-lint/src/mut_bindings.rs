@@ -12,7 +12,7 @@
 //! changes the built bytes. Both stand aside where the source cannot tell: a `raw { }` block
 //! that names the binding or addresses `local[N]`, a write to a frame word by number
 //! (`local[N]`, `param[N]`, and `temp[N]` for a `#[temp]` binding) that may be the binding's
-//! own, a raw edge that may land anywhere, a closure or `defer` that assigns it, and a second
+//! own, a raw edge that may land anywhere, a closure or `on_drop` that assigns it, and a second
 //! binding of the same name in its scope (in a diverging branch too).
 
 use super::*;
@@ -156,12 +156,6 @@ impl MutFlow<'_> {
                 }
                 state
             }
-            V2Stmt::Defer { body, .. } => {
-                if writes_anywhere(body, name) {
-                    self.unknown = true;
-                }
-                state
-            }
             V2Stmt::If {
                 cond,
                 then_body,
@@ -200,15 +194,15 @@ impl MutFlow<'_> {
                 arms.iter()
                     .fold(state, |acc, arm| join(acc, self.list(&arm.body, state)))
             }
-            V2Stmt::WithLock {
-                lock_expr, body, ..
-            } => {
-                self.expr(lock_expr, state);
-                self.list(body, state)
-            }
-            // A guard is the `if` / block it means.
+            // A guard is the `if` / block it means; an `on_drop` closure runs at a scope exit
+            // the walk does not place.
             V2Stmt::Guard { .. } => match s.guard_view() {
-                Some(view) => self.list(&view, state),
+                Some(view) => {
+                    if view.glue.is_some_and(|g| writes_anywhere(&g, name)) {
+                        self.unknown = true;
+                    }
+                    self.list(std::slice::from_ref(&view.stmt), state)
+                }
                 None => state,
             },
             V2Stmt::Block { label, body, .. } => {

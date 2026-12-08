@@ -88,7 +88,7 @@ mod panic_macro {
         exits("last statement of the tree", "self.n = 2; panic!();");
         exits(
             "after cleanups",
-            "defer { self.n = 0; } if self.n == 1 { panic!(); } self.n = 2;",
+            "let _c = on_drop(|| { self.n = 0; }); if self.n == 1 { panic!(); } self.n = 2;",
         );
     }
 
@@ -187,7 +187,7 @@ impl Polish {{
     }
 
     #[test]
-    fn rejects_arguments_defer_and_value_position() {
+    fn rejects_arguments_on_drop_and_value_position() {
         for args in ["1", "\"oops\"", "self.n"] {
             expect_err_named(
                 "args.antics",
@@ -196,9 +196,9 @@ impl Polish {{
             );
         }
         expect_err_named(
-            "defer.antics",
-            &sim_obj("", "", "defer { panic!(); } self.n = 1;"),
-            "'panic!()' cannot exit out of a 'defer' block",
+            "on_drop.antics",
+            &sim_obj("", "", "let _c = on_drop(|| { panic!(); }); self.n = 1;"),
+            "'panic!()' cannot leave an 'on_drop' closure",
         );
         expect_err_named(
             "value.antics",
