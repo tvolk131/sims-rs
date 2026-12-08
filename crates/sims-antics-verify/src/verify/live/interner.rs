@@ -37,6 +37,11 @@ pub(super) enum EventKind {
         idx: i16,
         indirect: Option<Val>,
     },
+    /// Behavioral-mode check that the running object is a person, made by the first read
+    /// of one of its person data words `0..MY_PERSON_WORDS` other than word 37 on a path
+    /// ([`MY_PERSON_WORDS`]). It fails with native error 0x1c exactly when the object is
+    /// not a person, whichever word is read, and changes nothing.
+    RequirePerson,
     /// An `Expression` that writes an untracked operand (or a mutating compare on one).
     Write {
         op: u8,
