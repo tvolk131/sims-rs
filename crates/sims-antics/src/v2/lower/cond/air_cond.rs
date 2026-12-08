@@ -70,7 +70,7 @@ impl<'a> TreeLowerer<'a> {
                     && !self.user_callable_named(callee, *cspan)?
                 {
                     let cmp = self.format_padded_compare(args, *cspan)?;
-                    return Ok(Some(mir::Cond::negate(&cmp)));
+                    return Ok(Some(mir::Cond::negate(cmp)));
                 }
                 if let Some(neg) = self.try_lower_negated_simple_air_cond(inner)? {
                     return Ok(Some(neg));
@@ -151,9 +151,7 @@ impl<'a> TreeLowerer<'a> {
                                 .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                                 .is_none() =>
                         {
-                            return Ok(Some(mir::Cond::from(
-                                self.format_padded_compare(args, *span)?,
-                            )));
+                            return Ok(Some(self.format_padded_compare(args, *span)?));
                         }
                         // Find Best Object's own node: true leaves the found object in
                         // `stack_obj`, false leaves `stack_obj` as it was (`sims-vm`
@@ -165,7 +163,7 @@ impl<'a> TreeLowerer<'a> {
                                 .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                                 .is_none() =>
                         {
-                            let prim = self.parse_find_best_object(&[], args, *span)?.prim_air;
+                            let prim = self.parse_find_best_object(&[], args, *span)?.prim;
                             self.cursor_moved_here = true;
                             self.stack_obj_may_be_self = true;
                             return Ok(Some(mir::Cond::from(prim)));
@@ -178,18 +176,10 @@ impl<'a> TreeLowerer<'a> {
                         && self.helper_returns_condition(&fn_mod, &fn_decl, is_local)
                         && self.has_single_inline_tail_return(&fn_decl)
                     {
-                        let (text, _) = self
-                            .inline_helper_call_mode(
-                                &fn_mod,
-                                &fn_decl,
-                                is_local,
-                                args,
-                                *span,
-                                InlineCallMode::TailCondition,
-                                false,
-                            )?
-                            .expect("tail bool helpers return a condition");
-                        return Ok(Some(mir::Cond::from(text)));
+                        let test = self.inline_tail_condition(
+                            &fn_mod, &fn_decl, is_local, args, *span, false,
+                        )?;
+                        return Ok(Some(test));
                     }
                     if self
                         .env
@@ -201,6 +191,9 @@ impl<'a> TreeLowerer<'a> {
                                 *span,
                                 crate::v2::lower::stmt::RANDOM_NEVER_FAILS,
                             ));
+                        }
+                        if let Some(test) = self.format_step_test(fname, args, *span)? {
+                            return Ok(Some(test));
                         }
                         return Ok(self
                             .format_prim_builtin(fname, args, *span)?
@@ -317,18 +310,10 @@ impl<'a> TreeLowerer<'a> {
                     if self.helper_returns_condition(&fn_mod, &fn_decl, is_local)
                         && self.has_single_inline_tail_return(&fn_decl)
                     {
-                        let (text, _) = self
-                            .inline_helper_call_mode(
-                                &fn_mod,
-                                &fn_decl,
-                                is_local,
-                                args,
-                                *span,
-                                InlineCallMode::TailCondition,
-                                true,
-                            )?
-                            .expect("tail bool helpers return a condition");
-                        return Ok(Some(mir::Cond::from(text)));
+                        let test = self.inline_tail_condition(
+                            &fn_mod, &fn_decl, is_local, args, *span, true,
+                        )?;
+                        return Ok(Some(test));
                     }
                     return Ok(None);
                 }
@@ -429,9 +414,7 @@ impl<'a> TreeLowerer<'a> {
                 && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "expr")
                 && !self.user_callable_named(callee, *span)? =>
             {
-                Ok(Some(mir::Cond::from(
-                    self.format_padded_compare_as(args, *span, true)?,
-                )))
+                Ok(Some(self.format_padded_compare_as(args, *span, true)?))
             }
             V2Expr::Call { .. } => {
                 if let Some(pos) = self.try_lower_simple_air_cond(expr)? {

@@ -46,15 +46,17 @@ impl<V: Clone> TextMemo<V> {
         let bytes = key.len() + weight(&value) + 64;
         if bytes <= self.budget {
             let mut map = self.map.write().unwrap_or_else(PoisonError::into_inner);
-            // Another thread may have stored the key since the read: keep its entry rather
-            // than count this one against the budget (and start over for nothing).
-            if !map.0.contains_key(key) {
-                if map.1 + bytes > self.budget {
-                    *map = (BTreeMap::new(), 0);
-                }
-                map.0.insert(key.into(), value.clone());
-                map.1 += bytes;
+            // Another thread may have stored the key since the read: keep and return its
+            // entry rather than count this one against the budget (and start over for
+            // nothing), so every caller shares one value per key.
+            if let Some(stored) = map.0.get(key) {
+                return stored.clone();
             }
+            if map.1 + bytes > self.budget {
+                *map = (BTreeMap::new(), 0);
+            }
+            map.0.insert(key.into(), value.clone());
+            map.1 += bytes;
         }
         value
     }
@@ -91,5 +93,22 @@ mod tests {
         assert_eq!(computed.get(), 2);
         assert_eq!(get("a", 9), 1, "'a' is still held");
         assert_eq!(computed.get(), 2);
+    }
+
+    /// A caller whose key another caller stored meanwhile gets the stored value, not its own:
+    /// one shared value per key (an `Arc` of lazily read facts is read once).
+    #[test]
+    fn a_key_stored_meanwhile_returns_the_stored_value() {
+        let memo = TextMemo::<Arc<u32>>::new(1 << 10);
+        let inner = std::cell::OnceCell::new();
+        let outer = memo.get_or(
+            "k",
+            || {
+                let _ = inner.set(memo.get_or("k", || Arc::new(1), |_| 0));
+                Arc::new(1)
+            },
+            |_| 0,
+        );
+        assert!(Arc::ptr_eq(&outer, inner.get().expect("stored")));
     }
 }

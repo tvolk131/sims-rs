@@ -178,14 +178,14 @@ pub(crate) fn forward_entry_save(nodes: &mut [Stmt]) {
 pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, String>) -> bool {
     // `Err` when a primitive names the save other than as a labelled value operand: it may be
     // a local-slot operand (`icon:`, `local:`, Push Interaction's `object:`, ...) or a destination, so forwarding stops.
-    let renamed = |text: &str| -> Result<Option<String>, ()> {
+    let renamed = |text: &str| -> Result<bool, ()> {
         if !idents(text).iter().any(|id| map.contains_key(*id)) {
-            return Ok(None);
+            return Ok(false);
         }
         if !value_operands_only(text, map) {
             return Err(());
         }
-        Ok(Some(rename_idents(text, map)))
+        Ok(true)
     };
     for n in nodes.iter_mut() {
         match n {
@@ -200,8 +200,8 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                     return false;
                 }
                 match renamed(l) {
-                    Ok(Some(r)) => *l = Inst::new(r),
-                    Ok(None) => {}
+                    Ok(true) => *l = l.rename(map),
+                    Ok(false) => {}
                     Err(()) => return false,
                 }
                 if may_write_stack_obj(l) {
@@ -212,8 +212,8 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                 let mut kept = true;
                 for (cond, body) in arms.iter_mut() {
                     match renamed(cond) {
-                        Ok(Some(r)) => *cond = Cond::new(r),
-                        Ok(None) => {}
+                        Ok(true) => *cond = cond.rename(map),
+                        Ok(false) => {}
                         Err(()) => return false,
                     }
                     if may_write_stack_obj(cond) {
@@ -235,8 +235,8 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                 }
                 if let Some(c) = cond {
                     match renamed(c) {
-                        Ok(Some(r)) => *c = Cond::new(r),
-                        Ok(None) => {}
+                        Ok(true) => *c = c.rename(map),
+                        Ok(false) => {}
                         Err(()) => return false,
                     }
                 }

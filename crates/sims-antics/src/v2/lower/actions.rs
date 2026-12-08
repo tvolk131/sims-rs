@@ -180,10 +180,11 @@ impl<'a> TreeLowerer<'a> {
         } else {
             StackRestore::Unmoved
         };
+        let prim = Call::new("run_functional_tree").arg(kind_name.as_str());
         let prim = if change_icon {
-            format!("run_functional_tree({kind_name}, change_icon: true)")
+            prim.key("change_icon", true)
         } else {
-            format!("run_functional_tree({kind_name})")
+            prim
         };
         Ok(PreparedFunctional {
             prim,
@@ -207,13 +208,13 @@ impl<'a> TreeLowerer<'a> {
             ..
         } = self.prepare_run_functional(receiver, args, span, change_icon)?;
         if let Some(dst) = result_local {
-            self.open_if(&prim);
+            self.open_if(prim);
             self.emit_store(dst, ":=", "1");
             self.open_else();
             self.emit_store(dst, ":=", "0");
             self.close();
         } else {
-            self.emit_call(&prim);
+            self.emit_call(prim);
         }
         self.emit_stack_restore(&saved_stack_obj);
         Ok(())
@@ -308,7 +309,7 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
 
-        self.open_if(mir::Cond::negate(&prim));
+        self.open_if(mir::Cond::negate(prim));
         self.emit_stack_restore(&saved_stack_obj);
         self.push_scope(ScopeFrame::block());
         let r = self.lower_stmts(else_body);
@@ -444,7 +445,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// `play_sound(sound [, target])`: positional sound playback (for flags or pad bytes, use
     /// `PlaySound::new(sound)...play()`).
-    pub(super) fn format_play_sound(&self, args: &[CallArg], span: Span) -> Result<(String, bool)> {
+    pub(super) fn format_play_sound(&self, args: &[CallArg], span: Span) -> Result<(Call, bool)> {
         let (sound, target) = match args {
             [s] => (s, None),
             [s, t] => (s, Some(t)),
@@ -461,8 +462,12 @@ impl<'a> TreeLowerer<'a> {
             Some(t) => self.sound_target_is_stack_obj("play_sound", &t.value)?,
             None => matches!(self.tree_ctx, TreeContext::SimOnObject { .. }),
         };
-        let target_air = if on_stack { "stack_obj" } else { "false" };
-        Ok((format!("play_sound({sound_id}, {target_air})"), on_self))
+        let target = if on_stack {
+            Opnd::stack_obj()
+        } else {
+            Opnd::from(false)
+        };
+        Ok((Call::new("play_sound").arg(sound_id).arg(target), on_self))
     }
 
     /// Whether a sound primitive's target is the stack object (its flag) rather than `me`.
@@ -486,7 +491,7 @@ impl<'a> TreeLowerer<'a> {
         target.is_none_or(|arg| matches!(&arg.value, V2Expr::Ident(_, n) if self.is_self_ident(n)))
     }
 
-    pub(super) fn format_stop_all_sounds(&self, args: &[CallArg]) -> Result<(String, bool)> {
+    pub(super) fn format_stop_all_sounds(&self, args: &[CallArg]) -> Result<(Call, bool)> {
         let target = match args {
             [] => None,
             [t] => Some(t),
@@ -502,7 +507,7 @@ impl<'a> TreeLowerer<'a> {
             None => matches!(self.tree_ctx, TreeContext::SimOnObject { .. }),
         };
         Ok((
-            format!("stop_all_sounds({use_stack})"),
+            Call::new("stop_all_sounds").arg(use_stack),
             self.sound_targets_self(target),
         ))
     }
@@ -516,7 +521,7 @@ impl<'a> TreeLowerer<'a> {
         type_args: &[V2Type],
         args: &[CallArg],
         span: Span,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         if !type_args.is_empty() {
             return Err(Error::at(
                 span,
@@ -540,7 +545,7 @@ impl<'a> TreeLowerer<'a> {
         span: Span,
         test_only: bool,
         income: bool,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         let prim = match (test_only, income) {
             (true, _) => "can_afford",
             (false, true) => "credit_funds",
@@ -561,15 +566,16 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, &format!("{prim} category"), 0, 255)?,
             None => 0,
         };
-        let mut out = format!("alter_budget({amount_air}, category: {category}");
+        let mut call = Call::new("alter_budget")
+            .arg(amount_air)
+            .key("category", category);
         if test_only {
-            out.push_str(", test_only: true");
+            call = call.key("test_only", true);
         }
         if income {
-            out.push_str(", income: true");
+            call = call.key("income", true);
         }
-        out.push(')');
-        Ok(out)
+        Ok(call)
     }
 
     pub(super) fn parse_find_best_object(
@@ -659,14 +665,15 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        let prim_air = match flags_opt {
-            Some(f) => format!("find_best_object({kind_name}, flags: {f})"),
-            None => format!("find_best_object({kind_name})"),
+        let prim = Call::new("find_best_object").arg(kind_name.as_str());
+        let prim = match flags_opt {
+            Some(f) => prim.key("flags", f),
+            None => prim,
         };
         Ok(FindBestObjectPlan {
             kind_name: kind_name.clone(),
             flags,
-            prim_air,
+            prim,
             typed_schema,
         })
     }
@@ -697,7 +704,7 @@ impl<'a> TreeLowerer<'a> {
         prim: &str,
         target: &V2Expr,
         options: &[CallArg],
-    ) -> Result<String> {
+    ) -> Result<Call> {
         let flags = self.remove_object_flags(prim, options)?;
         let other = || {
             Error::at(
@@ -752,11 +759,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             return Err(other());
         };
-        Ok(if flags == 0 {
-            format!("remove_object({air})")
-        } else {
-            format!("remove_object({air}, flags: {flags})")
-        })
+        Ok(remove_object(air, flags))
     }
 
     /// The method form: `target.remove(..)`.
@@ -766,7 +769,7 @@ impl<'a> TreeLowerer<'a> {
         type_args: &[V2Type],
         options: &[CallArg],
         span: Span,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         if !type_args.is_empty() {
             return Err(Error::at(
                 span,
@@ -781,7 +784,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         args: &[CallArg],
         span: Span,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         let Some((target, options)) = args.split_first() else {
             return Err(Error::at(
                 span,
@@ -879,7 +882,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         args: &[CallArg],
         span: Span,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         let [motive, delta_arg_expr, stop_at] = args else {
             return Err(Error::at(
                 span,
@@ -896,6 +899,19 @@ impl<'a> TreeLowerer<'a> {
             snap
         };
         let (stop, _) = self.lower_value_expr(&stop_at.value)?;
-        Ok(format!("set_motive_change({m}, {delta_arg}, {stop})"))
+        Ok(Call::new("set_motive_change")
+            .arg(m)
+            .arg(delta_arg)
+            .arg(stop))
+    }
+}
+
+/// `remove_object(target)`, with `flags: N` where any are set.
+pub(super) fn remove_object(target: &str, flags: u8) -> Call {
+    let call = Call::new("remove_object").arg(target);
+    if flags == 0 {
+        call
+    } else {
+        call.key("flags", flags)
     }
 }

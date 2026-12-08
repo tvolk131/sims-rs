@@ -45,7 +45,11 @@ impl<'a> TreeLowerer<'a> {
                  not a local variable or 'stack_obj'",
             )),
             Some(_) => {
-                self.inst(format!("expr({body}) pad {byte:#04x};"));
+                self.emit_call(
+                    Call::new("expr")
+                        .arg(Opnd::Raw(body.into()))
+                        .pad(Pad::Fill(byte)),
+                );
                 Ok(())
             }
             None => Err(Error::at(
@@ -262,7 +266,7 @@ impl<'a> TreeLowerer<'a> {
                 mir::Opnd::Int(0),
             ));
             self.emit_store(flag, ":=", "1");
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
             self.close();
         }
         self.next_ignores_last_result = true;
@@ -546,7 +550,7 @@ impl<'a> TreeLowerer<'a> {
                 mir::Opnd::Int(0),
             ));
             self.emit_store(flag, ":=", "1");
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
             self.close();
         }
         // A `#[temp]` counter is a read-only operand, not a frame local: a helper it is passed

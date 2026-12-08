@@ -10,7 +10,7 @@ impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn format_create_object_builder(
         &self,
         chain: &BuilderChain<'_>,
-    ) -> Result<(String, ValueType)> {
+    ) -> Result<(Call, ValueType)> {
         let (is_typed, guid, result_ty) = match chain.ctor {
             "typed" => {
                 expect_arity(
@@ -159,8 +159,8 @@ impl<'a> TreeLowerer<'a> {
         }
 
         let reads_local = matches!(mode.as_str(), "local_pos" | "turned" | "8" | "9");
-        let local_text = match (reads_local, local) {
-            (true, Some((_, air))) => format!(", local: {air}"),
+        let local = match (reads_local, local) {
+            (true, Some((_, air))) => Some(air),
             (true, None) => {
                 return Err(Error::at(
                     chain.terminal_span,
@@ -173,7 +173,7 @@ impl<'a> TreeLowerer<'a> {
                     format!("CreateObject mode '{mode}' does not read '.local()'"),
                 ));
             }
-            (false, None) => String::new(),
+            (false, None) => None,
         };
         if is_typed && (flags & 0x04) != 0 {
             return Err(Error::at(
@@ -181,8 +181,15 @@ impl<'a> TreeLowerer<'a> {
                 "CreateObject::typed::<T>() cannot set FROM_RECORD flag (0x04), which overrides T's GUID from a neighbor record at runtime; use CreateObject::new(0).flags(CreateFlags::FromRecord)",
             ));
         }
+        let call = Call::new("create_object")
+            .arg(Opnd::hex(guid, 8))
+            .key("mode", mode)
+            .key("flags", Opnd::hex(flags, 2));
         Ok((
-            format!("create_object({guid:#010x}, mode: {mode}, flags: {flags:#04x}{local_text})"),
+            match local {
+                Some(air) => call.key("local", air),
+                None => call,
+            },
             result_ty,
         ))
     }
@@ -194,7 +201,7 @@ impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn format_play_sound_builder(
         &self,
         chain: &BuilderChain<'_>,
-    ) -> Result<(String, bool)> {
+    ) -> Result<(Call, bool)> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "PlaySound")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -262,18 +269,19 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
         }
-        let pad_suffix = format_pad_suffix(&mut pads);
         let on_self = self.sound_targets_self(target_arg);
         let on_stack = match target_arg {
             Some(t) => self.sound_target_is_stack_obj("PlaySound", &t.value)?,
             None => matches!(self.tree_ctx, TreeContext::SimOnObject { .. }),
         };
         let Some(f) = flags_arg else {
-            let target = if on_stack { "stack_obj" } else { "false" };
-            return Ok((
-                format!("play_sound({sound_id}, {target}){pad_suffix}"),
-                on_self,
-            ));
+            let target = if on_stack {
+                Opnd::stack_obj()
+            } else {
+                Opnd::from(false)
+            };
+            let call = Call::new("play_sound").arg(sound_id).arg(target);
+            return Ok((call.pad(Pad::Bytes(pads)), on_self));
         };
         let flags = self.eval_builtin_int(&f.value, "PlaySound flags", 0, 255)?;
         if flags & 0x02 != 0 {
@@ -289,10 +297,8 @@ impl<'a> TreeLowerer<'a> {
                 "PlaySound flags 0xFD with the stack object as target encode as 0xFF, which the VM plays on the running object",
             ));
         }
-        Ok((
-            format!("play_sound({sound_id}, flags: {flags}){pad_suffix}"),
-            on_self,
-        ))
+        let call = Call::new("play_sound").arg(sound_id).key("flags", flags);
+        Ok((call.pad(Pad::Bytes(pads)), on_self))
     }
 
     pub(super) fn collect_pad_modifier(

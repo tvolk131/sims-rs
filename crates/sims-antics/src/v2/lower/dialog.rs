@@ -185,7 +185,7 @@ impl<'a> TreeLowerer<'a> {
 
         let dlg_air = self.format_dialog_builder_with_extra(chain, override_kind, extra_temp)?;
         let body0 = arm_bodies[0].unwrap();
-        self.open_if(&dlg_air);
+        self.open_if(dlg_air);
         self.push_scope(ScopeFrame::block());
         let r0 = self.lower_stmts(body0);
         let p0 = if stmts_always_return(body0, self.env, &self.owner_module, self.in_object_scope) {
@@ -278,11 +278,11 @@ impl<'a> TreeLowerer<'a> {
         expr: &V2Expr,
         field: &str,
         span: Span,
-    ) -> Result<String> {
+    ) -> Result<Opnd> {
         match expr {
             V2Expr::Str(sspan, text) => {
                 let interned = self.env.dialog_strings.borrow_mut().intern(text, *sspan)?;
-                Ok(format!("{field}: str.{interned}"))
+                Ok(Opnd::Raw(format!("str.{interned}").into()))
             }
             V2Expr::Index { base, index, .. } => {
                 let V2Expr::Ident(tspan, tname) = base.as_ref() else {
@@ -326,7 +326,7 @@ impl<'a> TreeLowerer<'a> {
                         ),
                     ));
                 };
-                Ok(format!("{field}: str.{ename}"))
+                Ok(Opnd::Raw(format!("str.{ename}").into()))
             }
             V2Expr::Ident(ispan, sname) => Err(Error::at(
                 *ispan,
@@ -334,7 +334,7 @@ impl<'a> TreeLowerer<'a> {
                     "unknown string reference '{sname}' (pass an inline string literal \"...\", a table index like 'DIALOG[0]', or a 1-based integer index)"
                 ),
             )),
-            V2Expr::Int(_, n) => Ok(format!("{field}: {n}")),
+            V2Expr::Int(_, n) => Ok(Opnd::int(*n)),
             _ => Err(Error::at(span, format!("invalid dialog {field}"))),
         }
     }

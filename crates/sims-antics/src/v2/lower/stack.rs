@@ -132,7 +132,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// Emits a statement whose target selector is the entry object (`self`) rather than the
     /// current cursor. In a Sim tree the primitive can only select it through `stack_obj`.
-    pub(super) fn emit_on_self(&mut self, prim: String) {
+    pub(super) fn emit_on_self(&mut self, prim: Call) {
         let target = self.self_stack_target();
         let saved = if target != "stack_obj" {
             let saved = self.save_stack_obj_for_move();
@@ -141,7 +141,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             None
         };
-        self.emit_call(&prim);
+        self.emit_call(prim);
         if let Some(saved) = saved {
             self.emit_restore_stack_obj(Some(&saved));
         }

@@ -39,7 +39,7 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    pub(super) fn format_route_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_route_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Route")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -120,22 +120,21 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "Route flags", 0, 255)?,
             None => 0,
         };
-        let mut out = format!("route_to({slot_idx}");
+        let mut call = Call::new("route_to").arg(slot_idx);
         if flags != 0 {
-            out.push_str(&format!(", flags: {flags}"));
+            call = call.key("flags", flags);
         }
         if source != 1 {
-            out.push_str(&format!(", source: {source}"));
+            call = call.key("source", source);
         }
-        out.push(')');
-        Ok(out)
+        Ok(call)
     }
 
     // -------------------------------------------------------------------------
     // 3. Snap
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_snap_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_snap_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Snap")?;
         reject_type_args(chain.terminal_type_args, chain.terminal_span, "Snap::run()")?;
         if chain.terminal != "run" {
@@ -235,22 +234,21 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "Snap flags", 0, 255)?,
             None => 0,
         };
-        let mut out = format!("snap({slot_idx}");
+        let mut call = Call::new("snap").arg(slot_idx);
         if flags != 0 {
-            out.push_str(&format!(", flags: {flags}"));
+            call = call.key("flags", flags);
         }
         if mode != 3 {
-            out.push_str(&format!(", mode: {mode}"));
+            call = call.key("mode", mode);
         }
-        out.push(')');
-        Ok(out)
+        Ok(call)
     }
 
     // -------------------------------------------------------------------------
     // 4. GoToRelative
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_go_to_relative_builder(&self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_go_to_relative_builder(&self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "GoToRelative")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -352,8 +350,9 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "GoToRelative options", 0, 255)?,
             None => 0,
         };
-        Ok(format!(
-            "go_to_relative(location: {location}, facing: {facing}, options: {options})"
-        ))
+        Ok(Call::new("go_to_relative")
+            .key("location", location)
+            .key("facing", facing)
+            .key("options", options))
     }
 }

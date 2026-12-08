@@ -10,7 +10,7 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn format_find_location_builder(
         &mut self,
         chain: &BuilderChain<'_>,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "FindLocation")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -87,19 +87,23 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "FindLocation flags", 0, 255)?,
             None => 0,
         };
-        let mut parts = vec![format!("mode: {mode}"), format!("flags: {flags}")];
-        if let Some(a) = local_arg {
-            let loc = self.builtin_local_arg(&a.value, "FindLocation::local()")?;
-            parts.push(format!("local: {loc}"));
-        }
-        Ok(format!("find_location({})", parts.join(", ")))
+        let call = Call::new("find_location")
+            .key("mode", mode)
+            .key("flags", flags);
+        Ok(match local_arg {
+            Some(a) => call.key(
+                "local",
+                self.builtin_local_arg(&a.value, "FindLocation::local()")?,
+            ),
+            None => call,
+        })
     }
 
     // -------------------------------------------------------------------------
     // 17. Reach
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_reach_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_reach_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Reach")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -164,7 +168,7 @@ impl<'a> TreeLowerer<'a> {
             }
         }
         let mode = self.eval_builtin_int(&mode_arg.value, "Reach mode", -32768, 32767)?;
-        let mut parts = vec![format!("mode: {mode}"), format!("moves: {moves}")];
+        let mut call = Call::new("reach").key("mode", mode).key("moves", moves);
         match (mode == 1, slot_arg) {
             (true, Some(a)) => {
                 let Some(idx) = self.builtin_param_index(&a.value)? else {
@@ -173,7 +177,7 @@ impl<'a> TreeLowerer<'a> {
                         "Reach::slot() expects a tree parameter (a parameter variable or 'param[N]')",
                     ));
                 };
-                parts.push(format!("param: {idx}"));
+                call = call.key("param", idx);
             }
             (true, None) => {
                 return Err(Error::at(
@@ -186,14 +190,14 @@ impl<'a> TreeLowerer<'a> {
             }
             (false, None) => {}
         }
-        Ok(format!("reach({})", parts.join(", ")))
+        Ok(call)
     }
 
     // -------------------------------------------------------------------------
     // 18. Breakpoint
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_breakpoint_builder(&self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_breakpoint_builder(&self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Breakpoint")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -218,7 +222,7 @@ impl<'a> TreeLowerer<'a> {
         let base = match chain.ctor {
             "new" => {
                 expect_arity(chain.ctor_args, 0, chain.ctor_span, "Breakpoint::new()")?;
-                "breakpoint()".to_owned()
+                Call::new("breakpoint")
             }
             "invalid_scope" => {
                 let [scope_arg, index_arg] = expect_arity(
@@ -238,7 +242,9 @@ impl<'a> TreeLowerer<'a> {
                 )?;
                 let index =
                     self.eval_builtin_int(&index_arg.value, "Breakpoint index", -32768, 32767)?;
-                format!("breakpoint(invalid_scope: {scope:#06x}, index: {index})")
+                Call::new("breakpoint")
+                    .key("invalid_scope", Opnd::hex(scope as u64, 4))
+                    .key("index", index)
             }
             other => {
                 return Err(Error::at(
@@ -264,8 +270,7 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
         }
-        let pad_suffix = format_pad_suffix(&mut pads);
-        Ok(format!("{base}{pad_suffix}"))
+        Ok(base.pad(Pad::Bytes(pads)))
     }
 
     // -------------------------------------------------------------------------

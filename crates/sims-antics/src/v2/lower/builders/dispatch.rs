@@ -103,14 +103,14 @@ impl<'a> TreeLowerer<'a> {
             )),
             ("PlaySound", "play") => {
                 let (prim, on_self) = self.format_play_sound_builder(&chain)?;
-                self.emit_sound_prim(&prim, on_self, chain.terminal_span)?;
+                self.emit_sound_prim(prim, on_self, chain.terminal_span)?;
                 Ok(true)
             }
             _ => {
                 let Some(prim) = self.format_builder_prim_inner(&chain)? else {
                     return Ok(false);
                 };
-                self.emit_call(&prim);
+                self.emit_call(prim);
                 Ok(true)
             }
         }
@@ -126,7 +126,7 @@ impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn format_builder_prim(
         &mut self,
         expr: &V2Expr,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Call>> {
         let Some(chain) = self.extract_unshadowed_builder(expr) else {
             return Ok(None);
         };
@@ -143,7 +143,7 @@ impl<'a> TreeLowerer<'a> {
         self.format_builder_prim_inner(&chain)
     }
 
-    fn format_builder_prim_inner(&mut self, chain: &BuilderChain<'_>) -> Result<Option<String>> {
+    fn format_builder_prim_inner(&mut self, chain: &BuilderChain<'_>) -> Result<Option<Call>> {
         match chain.noun {
             "Anim" => match chain.terminal {
                 "step" => {
@@ -248,7 +248,7 @@ impl<'a> TreeLowerer<'a> {
             ("PlaySound", "play") => {
                 let (prim, on_self) = self.format_play_sound_builder(&chain)?;
                 Ok(Some((
-                    self.lower_sound_prim_value(&prim, on_self, chain.terminal_span)?,
+                    self.lower_sound_prim_value(prim, on_self, chain.terminal_span)?,
                     ValueType::Bool,
                 )))
             }
@@ -258,7 +258,7 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let dst = self.fresh("prim");
                 self.emit_decl(&dst);
-                self.open_if(&prim);
+                self.open_if(prim);
                 self.emit_store(&dst, ":=", "1");
                 self.open_else();
                 self.emit_store(&dst, ":=", "0");

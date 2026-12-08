@@ -320,7 +320,7 @@ impl<'a> TreeLowerer<'a> {
         if let Some(saved) = restore_stack {
             self.emit_loop_stack_restore(saved);
         }
-        self.inst("break;");
+        self.emit(mir::Inst::brk(None));
         self.close();
         Ok(())
     }

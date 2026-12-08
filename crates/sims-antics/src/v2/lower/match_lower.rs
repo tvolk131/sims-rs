@@ -724,7 +724,7 @@ impl<'a> TreeLowerer<'a> {
                     );
                     let rest_stack_self = self.stack_obj_may_be_self;
                     let rest_cursor_moved = self.cursor_moved_here;
-                    self.inst("break;");
+                    self.emit(mir::Inst::brk(None));
                     for _ in &tests {
                         self.close();
                     }
@@ -734,7 +734,7 @@ impl<'a> TreeLowerer<'a> {
                     let r = self.lower_match_arm(case.body, result);
                     let case_stack_self = self.stack_obj_may_be_self;
                     let case_cursor_moved = self.cursor_moved_here;
-                    self.inst("break;");
+                    self.emit(mir::Inst::brk(None));
                     self.close();
                     self.close_match_chain(extra_closes);
                     self.stack_obj_may_be_self =

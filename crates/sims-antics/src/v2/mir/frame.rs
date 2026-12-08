@@ -685,7 +685,7 @@ pub(crate) fn out_operand_write_with(
         }
         "relationship" => {
             let i = keyed("value")?;
-            let flags = match call.key("flags") {
+            let flags = match call.keyed_arg("flags") {
                 Some(f) => f.literal()?,
                 None => 0,
             };
@@ -970,21 +970,19 @@ pub(crate) fn rewrite(nodes: &mut Vec<Stmt>, rename: &BTreeMap<String, String>) 
                     && let Some(to) = rename.get(name)
                 {
                     if let Some(init) = init {
-                        out.push(Stmt::Inst(Inst::new(format!(
-                            "{to} := {};",
-                            rename_idents(init, rename)
-                        ))));
+                        let init = Opnd::of(&rename_idents(init, rename));
+                        out.push(Stmt::Inst(Inst::set(Opnd::of(to), init)));
                     }
                     continue;
                 }
-                out.push(Stmt::Inst(Inst::new(rename_idents(&l, rename))));
+                out.push(Stmt::Inst(l.rename(rename)));
             }
             Stmt::If {
                 mut arms,
                 mut else_body,
             } => {
                 for (cond, body) in &mut arms {
-                    *cond = Cond::new(rename_idents(cond, rename));
+                    *cond = cond.rename(rename);
                     rewrite(body, rename);
                 }
                 if let Some(body) = &mut else_body {
@@ -1000,7 +998,7 @@ pub(crate) fn rewrite(nodes: &mut Vec<Stmt>, rename: &BTreeMap<String, String>) 
                 rewrite(&mut body, rename);
                 out.push(Stmt::While {
                     label,
-                    cond: cond.map(|c| Cond::new(rename_idents(&c, rename))),
+                    cond: cond.map(|c| c.rename(rename)),
                     body,
                 });
             }

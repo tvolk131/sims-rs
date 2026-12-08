@@ -1716,7 +1716,7 @@ pub(super) fn lower_object_with(
         ctx.lower_stmts(&func.decl.body)?;
         if !stmts_always_return(&func.decl.body, &env, &func.owner_module, true) {
             ctx.emit_all_cleanups()?;
-            ctx.inst("return true;");
+            ctx.emit(mir::Inst::ret(mir::Ret::True));
         }
         // The header declares the declared parameters, or every `param[n]` word the body
         // names, whichever is more (the engine's frame has four).
@@ -1973,7 +1973,7 @@ pub(super) fn lower_object_with(
         ctx.lower_stmts(&effective_run_body)?;
         if !stmts_always_return(&effective_run_body, &env, &inter.owner_module, true) {
             ctx.emit_all_cleanups()?;
-            ctx.inst("return true;");
+            ctx.emit(mir::Inst::ret(mir::Ret::True));
         }
         let mut header = Vec::new();
         ctx.push_frame_floor(&mut header);

@@ -681,7 +681,7 @@ impl<'a> TreeLowerer<'a> {
                             mir::Opnd::Int(0),
                         ));
                         self.emit_store(flag, ":=", "1");
-                        self.inst("break;");
+                        self.emit(mir::Inst::brk(None));
                         self.close();
                     }
                     self.next_ignores_last_result = continue_ignores;
@@ -725,7 +725,7 @@ impl<'a> TreeLowerer<'a> {
                             mir::Opnd::Int(0),
                         ));
                         self.emit_store(flag, ":=", "1");
-                        self.inst("break;");
+                        self.emit(mir::Inst::brk(None));
                         self.close();
                     }
                     // The condition is tested at the top of every pass. One that lowers to a
@@ -756,7 +756,7 @@ impl<'a> TreeLowerer<'a> {
                     if let Some(frame) = self.cleanup_scopes.last_mut() {
                         frame.continue_ignores_last_result = continue_ignores;
                     }
-                    self.inst("break;");
+                    self.emit(mir::Inst::brk(None));
                     self.close();
                     self.next_ignores_last_result = continue_ignores;
                     let body_res = cond_res.and_then(|()| self.lower_stmts(body));
@@ -1069,7 +1069,7 @@ impl<'a> TreeLowerer<'a> {
                     && else_body.is_none()
                 {
                     self.open_if(mir::Cond::cmp(&iter_var, "==", root_expr));
-                    self.inst("break;");
+                    self.emit(mir::Inst::brk(None));
                     self.close();
                 }
                 let after_loop = self.next_ignores_last_result;
@@ -1219,7 +1219,7 @@ impl<'a> TreeLowerer<'a> {
                     restore_on_exhaustion && else_diverges && (stack_cursor || break_moved);
                 let restore_on_exhaustion = restore_on_exhaustion && (stack_cursor || pass_moved);
                 if let Some(else_body) = else_body {
-                    self.inst("continue;");
+                    self.emit(mir::Inst::cont(None));
                     if parts_root_opt.is_some() {
                         self.close();
                     }
@@ -1240,7 +1240,7 @@ impl<'a> TreeLowerer<'a> {
                     let res = self.lower_stmts(else_body);
                     let pop_res = self.pop_scope_and_run_cleanups();
                     res.and(pop_res)?;
-                    self.inst("break;");
+                    self.emit(mir::Inst::brk(None));
                     let else_falls = !else_diverges && !self.stmts_always_leave(else_body);
                     self.stack_obj_may_be_self =
                         (else_falls && self.stack_obj_may_be_self) || break_stack_self;
@@ -1453,12 +1453,12 @@ impl<'a> TreeLowerer<'a> {
             }
             V2Stmt::Break { span, label: None } => {
                 self.emit_loop_cleanups(*span, false)?;
-                self.inst("break;");
+                self.emit(mir::Inst::brk(None));
                 Ok(())
             }
             V2Stmt::Continue { span, label: None } => {
                 self.emit_loop_cleanups(*span, true)?;
-                self.inst("continue;");
+                self.emit(mir::Inst::cont(None));
                 Ok(())
             }
             V2Stmt::Return {
@@ -1513,7 +1513,7 @@ impl<'a> TreeLowerer<'a> {
                                     let arm = if edge { &arms.on_true } else { &arms.on_false };
                                     c.em.append(arm.iter().cloned());
                                     if break_after {
-                                        c.inst("break;");
+                                        c.emit(mir::Inst::brk(None));
                                     }
                                     Ok(())
                                 },
@@ -1572,7 +1572,7 @@ impl<'a> TreeLowerer<'a> {
                     if let Some(ret_flag) = active_fn.ret_flag {
                         self.emit_store(&ret_flag, ":=", "1");
                     }
-                    self.inst("break;");
+                    self.emit(mir::Inst::brk(None));
                     return Ok(());
                 }
                 if self.in_defer() {
@@ -1603,7 +1603,7 @@ impl<'a> TreeLowerer<'a> {
                             ));
                         }
                         self.emit_all_cleanups()?;
-                        self.inst("return true;");
+                        self.emit(mir::Inst::ret(mir::Ret::True));
                         Ok(())
                     }
                     Some(expr) => {
@@ -1644,11 +1644,7 @@ impl<'a> TreeLowerer<'a> {
                             // clobber values read by the return expression), then run LIFO cleanups!
                             if let Some(const_b) = self.try_eval_const_bool(expr) {
                                 self.emit_all_cleanups()?;
-                                self.inst(if const_b {
-                                    "return true;".to_owned()
-                                } else {
-                                    "return false;".to_owned()
-                                });
+                                self.emit(mir::Inst::ret(mir::Ret::from(const_b)));
                                 Ok(())
                             } else {
                                 let ret_loc = self.fresh("ret");
@@ -1656,9 +1652,9 @@ impl<'a> TreeLowerer<'a> {
                                 self.emit_bool_into_local(expr, &ret_loc)?;
                                 self.emit_all_cleanups()?;
                                 self.open_if(mir::Cond::cmp(&ret_loc, "!=", mir::Opnd::Int(0)));
-                                self.inst("return true;");
+                                self.emit(mir::Inst::ret(mir::Ret::True));
                                 self.open_else();
-                                self.inst("return false;");
+                                self.emit(mir::Inst::ret(mir::Ret::False));
                                 self.close();
                                 Ok(())
                             }
@@ -1676,7 +1672,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 // Exits the whole BHAV (even from an inlined helper), so every active cleanup runs.
                 self.emit_cleanups_down_to(0)?;
-                self.inst("return error;");
+                self.emit(mir::Inst::ret(mir::Ret::Error));
                 Ok(())
             }
             V2Stmt::Expr { span: _, expr } => self.lower_expr_stmt(expr),

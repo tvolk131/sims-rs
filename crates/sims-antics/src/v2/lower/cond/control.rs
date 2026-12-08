@@ -489,7 +489,7 @@ impl<'a> TreeLowerer<'a> {
         let after_inner_stack_self = self.stack_obj_may_be_self;
         let after_inner_cursor_moved = self.cursor_moved_here;
         if looped {
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
         }
         for _ in &leaves {
             self.close();
@@ -502,7 +502,7 @@ impl<'a> TreeLowerer<'a> {
             let after_outer_cursor_moved = self.cursor_moved_here;
             self.stack_obj_may_be_self = after_inner_stack_self || after_outer_stack_self;
             self.cursor_moved_here = after_inner_cursor_moved || after_outer_cursor_moved;
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
             self.close();
         } else {
             self.stack_obj_may_be_self = before_stack_self || after_inner_stack_self;

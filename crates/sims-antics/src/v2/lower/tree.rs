@@ -404,11 +404,6 @@ impl<'a> TreeLowerer<'a> {
         name
     }
 
-    /// Writes the instruction(s) spelled `text` (one per line).
-    pub(super) fn inst(&mut self, text: impl AsRef<str>) {
-        self.em.inst(text.as_ref());
-    }
-
     /// Writes one instruction.
     pub(super) fn emit(&mut self, inst: mir::Inst) {
         self.em.push(inst);
@@ -420,7 +415,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// Writes the call statement `call;`.
-    pub(super) fn emit_call(&mut self, call: &str) {
+    pub(super) fn emit_call(&mut self, call: mir::Call) {
         self.em.push(mir::Inst::call(call));
     }
 
@@ -1391,6 +1386,10 @@ impl<'a> TreeLowerer<'a> {
 /// `events` with the pinned slot's placeholder ([`PIN_SLOT`]) read as word 0.
 fn unpin_events(events: &[mir::Event]) -> std::borrow::Cow<'_, [mir::Event]> {
     let unpin = |text: &str| replace_outside_strings(text, PIN_SLOT, "0");
+    let unpin_opnd = |o: &mir::Opnd| match o {
+        mir::Opnd::Raw(text) if text.contains(PIN_SLOT) => Some(mir::Opnd::of(&unpin(text))),
+        _ => None,
+    };
     let names_pin = |event: &mir::Event| match event {
         mir::Event::Inst(l) => l.text().contains(PIN_SLOT),
         mir::Event::If(c) | mir::Event::ElseIf(c) | mir::Event::While { cond: Some(c), .. } => {
@@ -1399,27 +1398,30 @@ fn unpin_events(events: &[mir::Event]) -> std::borrow::Cow<'_, [mir::Event]> {
         mir::Event::Raw(region) => region.text().contains(PIN_SLOT),
         _ => false,
     };
+    let unpin_cond = |c: &mir::Cond| {
+        c.map_operands(&unpin_opnd)
+            .unwrap_or_else(|| mir::Cond::new(unpin(c.text())))
+    };
     if !events.iter().any(names_pin) {
         return std::borrow::Cow::Borrowed(events);
     }
     events
         .iter()
         .map(|event| match event {
-            mir::Event::Inst(l) if l.text().contains(PIN_SLOT) => {
-                mir::Event::Inst(mir::Inst::new(unpin(l.text())))
-            }
-            mir::Event::If(c) if c.text().contains(PIN_SLOT) => {
-                mir::Event::If(mir::Cond::new(unpin(c.text())))
-            }
+            mir::Event::Inst(l) if l.text().contains(PIN_SLOT) => mir::Event::Inst(
+                l.map_operands(&unpin_opnd)
+                    .unwrap_or_else(|| mir::Inst::new(unpin(l.text()))),
+            ),
+            mir::Event::If(c) if c.text().contains(PIN_SLOT) => mir::Event::If(unpin_cond(c)),
             mir::Event::ElseIf(c) if c.text().contains(PIN_SLOT) => {
-                mir::Event::ElseIf(mir::Cond::new(unpin(c.text())))
+                mir::Event::ElseIf(unpin_cond(c))
             }
             mir::Event::While {
                 label,
                 cond: Some(c),
             } if c.text().contains(PIN_SLOT) => mir::Event::While {
                 label: label.clone(),
-                cond: Some(mir::Cond::new(unpin(c.text()))),
+                cond: Some(unpin_cond(c)),
             },
             mir::Event::Raw(region) if region.text().contains(PIN_SLOT) => {
                 let text = unpin(region.text());

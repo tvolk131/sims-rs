@@ -885,7 +885,7 @@ impl<'a> TreeLowerer<'a> {
             self.stack_op(mir::StackObjOp::Set(s));
         }
         self.emit_cleanups_down_to(0)?;
-        self.inst("return error;");
+        self.emit(mir::Inst::ret(mir::Ret::Error));
         self.close();
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
@@ -1191,7 +1191,7 @@ impl<'a> TreeLowerer<'a> {
         if matches!(value, Some(V2Expr::Ident(_, name)) if name == "None" && self.lookup_var(name).is_none())
         {
             self.emit_all_cleanups()?;
-            self.inst("return false;");
+            self.emit(mir::Inst::ret(mir::Ret::False));
             return Ok(());
         }
         let values = match value {
@@ -1274,7 +1274,7 @@ impl<'a> TreeLowerer<'a> {
                 self.emit_store(dest, ":=", &local);
             }
         }
-        self.inst("return true;");
+        self.emit(mir::Inst::ret(mir::Ret::True));
         Ok(())
     }
 
@@ -1310,7 +1310,7 @@ impl<'a> TreeLowerer<'a> {
                 || (matches!(raw_expr, V2Expr::Bool(_, false)) && expected_ty != ValueType::Bool))
         {
             self.emit_all_cleanups()?;
-            self.inst("return false;");
+            self.emit(mir::Inst::ret(mir::Ret::False));
             return Ok(());
         }
         let inner_expr = match raw_expr {
@@ -1347,7 +1347,7 @@ impl<'a> TreeLowerer<'a> {
                 if !types_compatible_for_assign(&expected_ty, &val_ty) {
                     return Err(type_err(self, &val_ty));
                 }
-                self.inst("return true;");
+                self.emit(mir::Inst::ret(mir::Ret::True));
                 return Ok(());
             }
             if !self.copy_staging()
@@ -1365,7 +1365,7 @@ impl<'a> TreeLowerer<'a> {
                     return Err(type_err(self, &val_ty));
                 }
                 self.staged_in_place = true;
-                self.inst("return true;");
+                self.emit(mir::Inst::ret(mir::Ret::True));
                 return Ok(());
             }
             if !self.copy_staging()
@@ -1382,7 +1382,7 @@ impl<'a> TreeLowerer<'a> {
                     return Err(type_err(self, &val_ty));
                 }
                 self.staged_in_place = true;
-                self.inst("return true;");
+                self.emit(mir::Inst::ret(mir::Ret::True));
                 return Ok(());
             }
         }
@@ -1404,7 +1404,7 @@ impl<'a> TreeLowerer<'a> {
         } else {
             self.emit_store(&dest, ":=", &val_air);
         }
-        self.inst("return true;");
+        self.emit(mir::Inst::ret(mir::Ret::True));
         Ok(())
     }
 }

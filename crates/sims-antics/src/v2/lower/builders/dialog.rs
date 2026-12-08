@@ -352,57 +352,52 @@ impl<'a> TreeLowerer<'a> {
         chain: &BuilderChain<'_>,
         override_kind: Option<&str>,
         extra_temp: Option<u8>,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         let (opts, parts) = self.parse_dialog_builder_parts(chain, override_kind.is_some())?;
-        let mut air_parts = Vec::new();
+        let mut call = Call::new("dialog");
         if let Some(k) = override_kind {
-            air_parts.push(format!("kind: {k}"));
+            call = call.key("kind", k);
         } else if let Some(kn) = opts.kind_num
             && !parts.iter().any(|(k, _, _)| *k == "kind_raw")
         {
-            air_parts.push(format!("kind: {kn}"));
+            call = call.key("kind", kn);
         }
         for (key, expr, span) in parts {
-            match (key, expr) {
+            call = match (key, expr) {
                 ("kind_raw", Some(e)) => {
-                    let kn = self.eval_builtin_int(e, "Dialog kind", 0, 255)?;
-                    air_parts.push(format!("kind: {kn}"));
+                    call.key("kind", self.eval_builtin_int(e, "Dialog kind", 0, 255)?)
                 }
                 (
                     "title" | "message" | "text" | "mode4_str" | "button1" | "button2" | "button3",
                     Some(e),
-                ) => {
-                    air_parts.push(self.resolve_dialog_str_arg(e, key, span)?);
-                }
+                ) => call.key(key, self.resolve_dialog_str_arg(e, key, span)?),
                 ("buttons", Some(V2Expr::Tuple(_, elems))) => {
                     let btn_fields = ["button1", "button2", "button3"];
                     for (idx, elem) in elems.iter().enumerate() {
-                        air_parts.push(self.resolve_dialog_str_arg(
-                            elem,
-                            btn_fields[idx],
-                            elem.span(),
-                        )?);
+                        let field = btn_fields[idx];
+                        call = call.key(
+                            field,
+                            self.resolve_dialog_str_arg(elem, field, elem.span())?,
+                        );
                     }
+                    call
                 }
-                ("temp" | "icon_mode" | "flags", Some(e)) => {
-                    let n = self.eval_const_i16(e)?;
-                    air_parts.push(format!("{key}: {n}"));
-                }
-                ("inform_true", None) => air_parts.push("inform: true".to_owned()),
-                ("non_modal_true", None) => air_parts.push("non_modal: true".to_owned()),
+                ("temp" | "icon_mode" | "flags", Some(e)) => call.key(key, self.eval_const_i16(e)?),
+                ("inform_true", None) => call.key("inform", true),
+                ("non_modal_true", None) => call.key("non_modal", true),
                 _ => unreachable!(),
-            }
+            };
         }
         if let Some(t) = extra_temp {
-            air_parts.push(format!("temp: {t}"));
+            call = call.key("temp", t);
         }
-        Ok(format!("dialog({})", air_parts.join(", ")))
+        Ok(call)
     }
 
     pub(in crate::v2::lower) fn format_dialog_builder(
         &self,
         chain: &BuilderChain<'_>,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         self.format_dialog_builder_with_extra(chain, None, None)
     }
 }
