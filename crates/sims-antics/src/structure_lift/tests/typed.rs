@@ -258,6 +258,9 @@ impl XorShift {
     }
 }
 
+/// How many `PrimitiveCall` variants and pad forms the random trees reach, at least.
+const PRIMS_REACHED: usize = 40;
+
 #[test]
 fn random_trees_build_the_parsed_statements() {
     let mut rng = XorShift(0x5eed_c0de_1234_5678);
@@ -278,6 +281,8 @@ fn random_trees_build_the_parsed_statements() {
         "label: Some(",
     ];
     let mut seen: BTreeSet<&str> = BTreeSet::new();
+    // The `PrimitiveCall` variants and pad forms the bodies hold.
+    let mut prims: BTreeSet<String> = BTreeSet::new();
     for _ in 0..4000 {
         let n = 1 + rng.below(10) as usize;
         let target = |rng: &mut XorShift| match rng.below(n as u64 + 3) {
@@ -327,6 +332,15 @@ fn random_trees_build_the_parsed_statements() {
             typed += 1;
             let found = format!("{body:?}");
             seen.extend(kinds.iter().copied().filter(|k| found.contains(k)));
+            for tag in ["prim: ", "call: ", "pad: "] {
+                for (at, _) in found.match_indices(tag) {
+                    let rest = &found[at + tag.len()..];
+                    let end = rest
+                        .find(|c: char| !c.is_ascii_alphanumeric())
+                        .unwrap_or(rest.len());
+                    prims.insert(rest[..end].to_owned());
+                }
+            }
         }
         labelled += usize::from(
             lift_bhav_structured_labelled_typed(&chunk, LiftOptions::default(), Some(&arities()))
@@ -339,4 +353,10 @@ fn random_trees_build_the_parsed_statements() {
     assert!(labelled > 100, "{labelled} labelled bodies");
     let missed: Vec<_> = kinds.iter().filter(|k| !seen.contains(*k)).collect();
     assert!(missed.is_empty(), "no typed body holds {missed:?}");
+    // Most named primitives are built, padded both ways.
+    assert!(
+        prims.len() >= PRIMS_REACHED && prims.contains("Fill") && prims.contains("Bytes"),
+        "{} primitive forms: {prims:?}",
+        prims.len()
+    );
 }

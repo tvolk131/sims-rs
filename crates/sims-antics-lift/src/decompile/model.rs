@@ -179,6 +179,16 @@ pub(super) struct OrderedLift {
     body: Option<Vec<Stmt>>,
 }
 
+/// `chunk`'s labeled-CFG lift `text` as a [`TypedLift`]. Every node is written with an
+/// `@nN:` label, and such bodies are only ever written raw: only an empty tree (an indexed
+/// one, which no structurer takes) has a body, the empty one.
+fn labeled_lift(chunk: &BhavChunk, text: String) -> TypedLift {
+    TypedLift {
+        text,
+        body: chunk.instructions.is_empty().then(Vec::new),
+    }
+}
+
 /// `lift`'s tree as an [`OrderedLift`], or `None` when its text holds no tree.
 fn ordered_lift(lift: TypedLift) -> Option<OrderedLift> {
     let lifted: Vec<String> = lift.text.lines().map(str::to_owned).collect();
@@ -581,11 +591,7 @@ impl Model {
                         )
                     });
             tree.structured = typed.is_some();
-            // Labeled-CFG bodies (`@n0:` labels) are only ever written raw.
-            let lift = typed.unwrap_or(TypedLift {
-                text: labeled,
-                body: None,
-            });
+            let lift = typed.unwrap_or_else(|| labeled_lift(&tree.original, labeled));
             let text = lift.text.clone();
             let Some(lift) = ordered_lift(lift) else {
                 tree.lifted = text.lines().map(str::to_owned).collect();
@@ -1161,4 +1167,56 @@ fn ttab_actions(iff: &Iff) -> BTreeSet<u16> {
         out.extend(table.interactions.iter().map(|it| it.action));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sims_antics::format_bhav_labeled_air_with_arities;
+    use sims_formats::behavior::Instruction;
+
+    /// The labeled fallback's body is what the parser reads from the labeled text, as it was
+    /// when the decompiler parsed it: an empty tree's empty body, and none for a tree with
+    /// `@nN:` nodes.
+    #[test]
+    fn labeled_fallback_body_matches_the_parse() {
+        let opts = LiftOptions {
+            strict_padding: true,
+            annotate_comments: false,
+        };
+        let node = Instruction {
+            opcode: 0,
+            on_true: 0xFE,
+            on_false: 0xFE,
+            operands: [0; 8],
+        };
+        let mut checked = 0;
+        for format in [0x7fff, 0x8000, 0x8001, 0x8002, 0x8003] {
+            for kind in [0, 4] {
+                for (args, trailing) in [(0, vec![]), (2, vec![1, 2]), (6, vec![])] {
+                    for nodes in [0, 1, 2] {
+                        let mut chunk =
+                            BhavChunk::new(4300, "Indexed \"tree\"", vec![node.clone(); nodes]);
+                        chunk.format = format;
+                        chunk.kind = kind;
+                        chunk.args = args;
+                        chunk.trailing.clone_from(&trailing);
+                        let text = format_bhav_labeled_air_with_arities(&chunk, opts, None);
+                        let parsed = sims_antics::parser::parse_module(&text)
+                            .ok()
+                            .and_then(|m| {
+                                m.items.into_iter().find_map(|item| match item {
+                                    sims_antics::ast::Item::Tree(t) => Some(t.body),
+                                    _ => None,
+                                })
+                            })
+                            .filter(|b| !b.iter().any(|s| matches!(s, Stmt::Label { .. })));
+                        assert_eq!(labeled_lift(&chunk, text.clone()).body, parsed, "{text}");
+                        checked += usize::from(parsed.is_some());
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
 }
