@@ -5,7 +5,8 @@
 //! passes that no `temps(..)` entry stages is the `#[temp(k)]` binding in scope, or the value
 //! of the run of raw stores right before the statement, which the call then makes itself:
 //! `unsafe { temp[1] = v; } 'b: { if self.f(sim, temps) {` is `'b: { if self.f(sim, x, v) {`
-//! (the block a label opens runs nothing first).
+//! (the block a label opens runs nothing first). Inside `unsafe { }`, a temp none of these
+//! names is read by number (`temp[k]`, the word the call passes on unchanged).
 //!
 //! An `extern mod` fn the file declares with no parameters, or with positional words alone,
 //! all of whose calls pass the temps, takes `#[temp(k)]` parameters for the temps the calls

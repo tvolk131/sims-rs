@@ -663,12 +663,14 @@ pub(super) fn finish_finalize_lift(
     let (text, recompiled, checks) = model.typed_temp_calls(text, (recompiled, checks), cache);
     let text = model.with_temps_calls(text, &recompiled.iff_bytes);
     // A call that no longer stages words before its statement may let a lint fix build that
-    // did not (the guards around it join, a comparison flips).
+    // did not (the guards around it join, a comparison flips), and may show the lint a
+    // negated compare the lift keeps, which takes its `allow`.
     let text = if text == typed_from {
         text
     } else {
         let text = model.final_gated_fixes(text, &recompiled);
-        model.late_lint_fixes(text, &recompiled)
+        let text = model.late_lint_fixes(text, &recompiled);
+        model.allow_kept_negations(text)
     };
     // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
     // final build asks (the same bytes).
