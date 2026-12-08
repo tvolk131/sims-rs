@@ -976,8 +976,10 @@ impl IncrementalV2Base {
         };
         // A typed extern contributes needs but has no body of its own to check. Only the
         // lift's syntax skips a unit without explicit contexts (`check_unit`): v3.0 checks
-        // every unit.
+        // every unit. The person-runner check refuses only at a lifecycle hook, whatever the
+        // contexts, so an object with a hook is always checked.
         if crate::v2::lift_syntax_allowed()
+            && (units.person_object || hooks.is_empty())
             && !trees.clone().any(|t| explicit(&t.decl.ctx))
             && !hooks.iter().any(|(_, b)| explicit(&b.ctx))
             && !units
@@ -999,6 +1001,7 @@ impl IncrementalV2Base {
             &units.functionals,
             &hooks,
             &units.hook_labels,
+            units.person_object,
         )
         .map(drop)
     }

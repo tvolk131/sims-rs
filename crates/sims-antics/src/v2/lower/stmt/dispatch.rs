@@ -445,6 +445,11 @@ impl<'a> TreeLowerer<'a> {
                                 "compound assignment is not allowed on a bool target",
                             ));
                         }
+                        // A Wave 6C-Types-1 engine enum word (`self.pace += 1`) keeps the compound
+                        // assignments its `i16` cell takes, as an engine bitflags word does.
+                        ValueType::Enum(_)
+                            if keeps_i16_ops(&target_ty)
+                                && (val_ty == ValueType::I16 || val_ty == target_ty) => {}
                         ValueType::Enum(_) | ValueType::ObjectRef(_) | ValueType::Mutex(_) => {
                             return Err(Error::at(
                                 *span,

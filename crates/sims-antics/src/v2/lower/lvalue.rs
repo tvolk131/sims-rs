@@ -1000,14 +1000,25 @@ fn neighbor_place_root(e: &V2Expr) -> Option<&str> {
     }
 }
 
+/// The world words typed as lenient engine enums, by global index: `world.time_of_day`
+/// (sims-vm `tick.rs` `time_of_day`) and `world.interface_mode` (sims-vm `buy.rs`
+/// `panel_mode`). Like the enum object and person words, they keep every raw `i16` use.
+pub(super) const GLOBAL_ENUM_WORDS: &[(i16, &str)] = &[
+    (4, "enum::std::engine::TimeOfDay"),
+    (19, "enum::std::engine::InterfaceMode"),
+];
+
 /// The type of the world word `global[idx]`. `global[20]` (`world.expansions`) is the
 /// installed-expansions mask, a lenient engine `bitflags` word (`std::flags::Expansions`): it
 /// takes flag methods and still every numeric use, as the object words `flags` and
-/// `wall_placement` do. Every other world word is `i16`.
+/// `wall_placement` do. The [`GLOBAL_ENUM_WORDS`] are lenient engine enums. Every other world
+/// word is `i16`.
 pub(super) fn global_word_type(idx: i16) -> ValueType {
     if idx == 20 {
-        ValueType::Bitflags("bitflags::std::flags::Expansions".to_owned())
-    } else {
-        ValueType::I16
+        return ValueType::Bitflags("bitflags::std::flags::Expansions".to_owned());
     }
+    GLOBAL_ENUM_WORDS
+        .iter()
+        .find(|&&(i, _)| i == idx)
+        .map_or(ValueType::I16, |&(_, key)| ValueType::Enum(key.to_owned()))
 }

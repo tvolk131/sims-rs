@@ -1500,6 +1500,12 @@ pub enum EngineWordTy {
     Flags(&'static str),
     /// An engine enum by key (`std::engine`).
     Enum(&'static str),
+    /// An engine enum by key (`std::engine`) that lowering types exactly as [`Self::Enum`]
+    /// (a lenient word: it takes the enum's variants and still every raw `i16` use), but that
+    /// the lint and the lift still read as a plain number (v3.2 Wave 6C-Types-1): the lint
+    /// proposes none of its variants and keeps proposing its name for `person[N]`, as before
+    /// the word was typed. A follow-up that turns those proposals on makes it an `Enum`.
+    StagedEnum(&'static str),
 }
 
 /// A named object-data or person-data word.
@@ -1518,7 +1524,9 @@ impl EngineWord {
             EngineWordTy::I16 => ValueType::I16,
             EngineWordTy::ObjectId => ValueType::ObjectId,
             EngineWordTy::Flags(key) => ValueType::Bitflags(key.to_owned()),
-            EngineWordTy::Enum(key) => ValueType::Enum(key.to_owned()),
+            EngineWordTy::Enum(key) | EngineWordTy::StagedEnum(key) => {
+                ValueType::Enum(key.to_owned())
+            }
         }
     }
 }
@@ -1585,7 +1593,10 @@ pub const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     ("broken", word(15, EngineWordTy::I16)),
     // A walk's pace: 0 walks, 1 runs (sims-vm `animator.rs` `PACE`: the walk's state and speed
     // run only at 1, its look-ahead at any nonzero value).
-    ("pace", word(17, EngineWordTy::I16)),
+    (
+        "pace",
+        word(17, EngineWordTy::StagedEnum("enum::std::engine::Pace")),
+    ),
     // The lockout countdown (sims-vm `memory.rs` `LOCKOUT`, `autonomy.rs` `IN_USE`).
     ("in_use", word(25, EngineWordTy::I16)),
     // How a light source lights the lot: 1 casts a local light, which the room count marks on
@@ -1610,7 +1621,13 @@ pub const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     // Where the object may be placed: 0 anywhere, 1 only on tiles outside every enclosure,
     // 2 only inside one (sims-vm `placement/find.rs` `TILE_FLAG_RULE`, 0x433311; sims-sim
     // `rooms.rs` tile flag 4, 0x489260).
-    ("outdoor_rule", word(30, EngineWordTy::I16)),
+    (
+        "outdoor_rule",
+        word(
+            30,
+            EngineWordTy::StagedEnum("enum::std::engine::OutdoorRule"),
+        ),
+    ),
     ("dispose_score", word(36, EngineWordTy::I16)),
     ("wash_dish_score", word(37, EngineWordTy::I16)),
     ("eating_surface_score", word(38, EngineWordTy::I16)),
@@ -1668,10 +1685,22 @@ pub const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     ("age_months", word(48, EngineWordTy::I16)),
     // How the last Snap that did not fit ended: 0 fit, 1 asked a person to make way, 2 off
     // the lot (sims-vm `primitives/snap.rs`).
-    ("snap_result", word(52, EngineWordTy::I16)),
+    (
+        "snap_result",
+        word(
+            52,
+            EngineWordTy::StagedEnum("enum::std::engine::SnapResult"),
+        ),
+    ),
     // The directions the object closes off, eight bits for directions 0 to 7 relative to
     // its facing (sims-vm `placement/find.rs` `CLOSED`, `routing/planner.rs`).
-    ("closed_directions", word(53, EngineWordTy::I16)),
+    (
+        "closed_directions",
+        word(
+            53,
+            EngineWordTy::Flags("bitflags::std::flags::ClosedDirections"),
+        ),
+    ),
     // Bit 0 set on two objects: they cannot share a tile (sims-vm `placement/find.rs`
     // `EXCLUSIVE`).
     ("tile_exclusive", word(63, EngineWordTy::I16)),
@@ -1684,7 +1713,10 @@ pub const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
 /// `autonomy.rs`, `animate.rs`, `head.rs`, `people.rs`, `travel.rs`, `tick.rs`,
 /// `routing/slot.rs`, `routing/planner.rs`, `primitives/go_to_slot.rs`, `primitives/idle.rs`).
 pub const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
-    ("posture", word(0, EngineWordTy::I16)),
+    (
+        "posture",
+        word(0, EngineWordTy::StagedEnum("enum::std::engine::Posture")),
+    ),
     // Something for the interface to show over the Sim; the Sim's tick hands it over and
     // clears it (sims-vm `tick.rs` `REQUEST`).
     ("show_request", word(1, EngineWordTy::I16)),
@@ -1723,10 +1755,19 @@ pub const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     // A child's school grade.
     ("job_level", word(57, EngineWordTy::I16)),
     // Skin tone index: 1 light, 2 dark, 3 medium (sims-vm `people.rs` `SKIN`, `caf.rs`).
-    ("skin_tone", word(60, EngineWordTy::I16)),
+    (
+        "skin_tone",
+        word(60, EngineWordTy::StagedEnum("enum::std::engine::SkinTone")),
+    ),
     ("family", word(61, EngineWordTy::I16)),
     // Result code written when a route finishes (sims-vm `primitives/go_to_slot.rs` `ROUTE_RESULT`).
-    ("route_result", word(62, EngineWordTy::I16)),
+    (
+        "route_result",
+        word(
+            62,
+            EngineWordTy::StagedEnum("enum::std::engine::RouteResult"),
+        ),
+    ),
     // Sex and species.
     ("gender_kind", word(65, EngineWordTy::Enum(PERSON_KIND_KEY))),
     // Home lot/house number (sims-vm `travel.rs` `PERSON_HOME`).

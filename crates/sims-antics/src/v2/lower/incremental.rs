@@ -190,6 +190,8 @@ pub(super) struct CapturedUnits {
     pub(super) hooks: Vec<(&'static str, OwnedStmtBlock)>,
     /// A relabelled hook's label, by its engine label (`check_object`'s `hook_labels`).
     pub(super) hook_labels: BTreeMap<&'static str, String>,
+    /// The object is a person (`const OBJECT_TYPE: u16 = 2`): its hooks run on a person.
+    pub(super) person_object: bool,
 }
 
 /// Result of attempting an incremental trial compile against [`IncrementalV2Base`].

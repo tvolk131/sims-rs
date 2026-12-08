@@ -7,6 +7,9 @@ use crate::v2::ast::{AdvertiseDecl, CallbackSlotRef, TableAction, TableGuard};
 /// (0..=30), and the definition fallback the engine reads without one holds 30.
 const MAX_CALLBACK_ENTRY: usize = 30;
 
+/// The object type of a person (`const OBJECT_TYPE: u16 = 2`, `std::engine::ObjectType::Person`).
+const PERSON_OBJECT_TYPE: u16 = 2;
+
 /// [`lower_object`], finishing every tree with `text_reads` as the object's text facts (all
 /// reads, and those besides a `$Me` name's) when they are given, and otherwise with the fact the strings known before any tree is lowered give, and
 /// with `reads_global_34` as the object's global-34 fact (`ObjectEnv::reads_global_34`), staging
@@ -1478,6 +1481,7 @@ pub(super) fn lower_object_with(
             &functionals,
             &hooks,
             &hook_labels,
+            object_type == PERSON_OBJECT_TYPE,
         )?;
         // An incremental trial reruns the check with its dirty trees swapped in.
         captured_units = capture.then(|| incremental::CapturedUnits {
@@ -1486,6 +1490,7 @@ pub(super) fn lower_object_with(
             functionals: functionals.clone(),
             hooks: hooks.iter().map(|&(name, b)| (name, b.clone())).collect(),
             hook_labels,
+            person_object: object_type == PERSON_OBJECT_TYPE,
         });
         needs
     };
