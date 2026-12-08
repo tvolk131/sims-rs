@@ -427,16 +427,18 @@ fn build_overlay(source: &Path, spec: &str, out: &Path) -> Result<(), CliError> 
     Ok(())
 }
 
-/// `check`'s `--tests` flag, taken out of `args` (before any `--`), so the rest parse as
-/// before.
+/// `check`'s `--tests` flag, taken out of `args` (before any `--`, and never the value of
+/// `--pack` / `-p`), so the rest parse as before.
 pub(super) fn take_tests_flag(args: &[OsString]) -> (Vec<OsString>, bool) {
     let mut out = Vec::with_capacity(args.len());
     let mut tests = false;
     let mut end_of_flags = false;
+    let mut pack_value = false;
     for (i, arg) in args.iter().enumerate() {
-        if i > 0 && !end_of_flags {
+        if i > 0 && !end_of_flags && !std::mem::take(&mut pack_value) {
             match arg.to_str() {
                 Some("--") => end_of_flags = true,
+                Some("--pack" | "-p") => pack_value = true,
                 Some("--tests") => {
                     tests = true;
                     continue;

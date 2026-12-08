@@ -599,7 +599,7 @@ fn write_contained_file_verified_rejects_replaced_parent_symlink() {
 
 /// `sims-antics test` (and `check --tests`), on synthetic objects and on `open-pack/`.
 mod test_command {
-    use super::super::dispatch::cmd_check;
+    use super::super::dispatch::{cmd_check, take_tests_flag};
     use super::super::test_command::{json_str, run_test_command};
     use super::*;
 
@@ -907,6 +907,8 @@ impl Probe {
         assert_eq!(json_str("a\"b\\c"), "\"a\\\"b\\\\c\"");
         assert_eq!(json_str("l1\nl2\r\t"), "\"l1\\nl2\\r\\t\"");
         assert_eq!(json_str("\u{1}\u{1f}\u{7f}é"), "\"\\u0001\\u001f\\u007fé\"");
+        // C1 controls too.
+        assert_eq!(json_str("\u{85}\u{9f}"), "\"\\u0085\\u009f\"");
     }
 
     #[test]
@@ -957,7 +959,24 @@ impl Probe {
         std::fs::write(&good, PROBE).expect("write");
         cmd_check(&[arg("check"), arg("--tests"), good.into_os_string()]).expect("check --tests");
         // `--tests` after `--` is a path, not the flag.
-        assert!(cmd_check(&[arg("check"), arg("--"), arg("--tests")]).is_err());
+        match cmd_check(&[arg("check"), arg("--"), arg("--tests")]) {
+            Err(CliError::Message(m)) => assert!(m.contains("failed to access --tests"), "{m}"),
+            other => panic!("check -- --tests: {other:?}"),
+        }
+        // Nor is it the value of `--pack`.
+        let (rest, tests) =
+            take_tests_flag(&[arg("check"), arg("x.antics"), arg("--pack"), arg("--tests")]);
+        assert!(!tests);
+        assert_eq!(rest.len(), 4);
+        let (rest, tests) = take_tests_flag(&[
+            arg("check"),
+            arg("-p"),
+            arg("p"),
+            arg("--tests"),
+            arg("x.antics"),
+        ]);
+        assert!(tests);
+        assert_eq!(rest, [arg("check"), arg("-p"), arg("p"), arg("x.antics")]);
     }
 
     #[test]
@@ -1056,5 +1075,204 @@ impl Probe {
             open_pack().into_os_string(),
         ])
         .expect("check --tests open-pack");
+    }
+
+    /// A `*.test.toml` file whose subject is missing.
+    fn missing_subject_toml(case_name: &str) -> String {
+        format!(
+            "[subject]\nantics = \"missing.antics\"\n\n[[test]]\nname = \"{case_name}\"\nguard = \"Go\"\nexpect = {{ result = true }}\n"
+        )
+    }
+
+    #[test]
+    fn a_filter_that_skips_every_case_still_fails_a_broken_toml_file() {
+        let dir = TestTempDir::new("cli-test-toml-broken");
+        let file = dir.join("broken.test.toml");
+        std::fs::write(&file, missing_subject_toml("a case")).expect("write");
+        for args in [
+            vec![file.as_os_str()],
+            vec![os("--filter"), os("zzz"), file.as_os_str()],
+        ] {
+            let run = run_test(&args);
+            assert_eq!(run.exit_code(), 1, "{}", run.stdout);
+            assert!(run.stdout.contains("missing.antics"), "{}", run.stdout);
+            // The runner's message names the file once.
+            let shown = sanitize_path_display(&file);
+            assert!(
+                !run.stdout.contains(&format!("{shown}: {shown}")),
+                "{}",
+                run.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn filter_matches_the_raw_name_and_text_output_sanitizes_it() {
+        let dir = TestTempDir::new("cli-test-raw-name");
+        let file = dir.join("names.test.toml");
+        std::fs::write(&file, missing_subject_toml("two\\nlines")).expect("write");
+        // `--list` only reads the file, so the missing subject does not matter.
+        let run = run_test(&[
+            os("--list"),
+            os("--filter"),
+            os("two\nlines"),
+            file.as_os_str(),
+        ]);
+        assert_eq!(run.exit_code(), 0, "{}", run.stdout);
+        assert!(
+            run.stdout.contains("::two\\nlines: test\n"),
+            "{}",
+            run.stdout
+        );
+        assert!(run.stdout.ends_with("\n1 test\n"), "{}", run.stdout);
+        let run = run_test(&[os("--list"), os("--json"), file.as_os_str()]);
+        assert!(
+            run.stdout.contains("\"name\":\"two\\nlines\""),
+            "{}",
+            run.stdout
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_neither_v2_nor_air_is_broken_not_skipped() {
+        let dir = TestTempDir::new("cli-test-unfinished");
+        std::fs::write(dir.join("probe.antics"), PROBE).expect("write");
+        std::fs::write(dir.join("unfinished.antics"), "/* unfinished").expect("write");
+        let run = run_test(&[dir.0.as_os_str()]);
+        assert_eq!(run.exit_code(), 1, "{}", run.stdout);
+        assert!(
+            run.stdout
+                .contains("unfinished.antics: neither .antics v2 nor a valid .air module"),
+            "{}",
+            run.stdout
+        );
+        assert!(run.stdout.contains("3 passed; 0 failed"), "{}", run.stdout);
+    }
+
+    #[test]
+    fn json_reports_an_input_that_cannot_be_found_as_a_document() {
+        let dir = TestTempDir::new("cli-test-json-missing");
+        let missing = dir.join("missing.antics");
+        for (list, mode, summary) in [
+            (
+                false,
+                "run",
+                "\"summary\":{\"total\":0,\"passed\":0,\"failed\":0,\"filtered_out\":0,\"errors\":1,\"ok\":false}",
+            ),
+            (
+                true,
+                "list",
+                "\"summary\":{\"listed\":0,\"filtered_out\":0,\"errors\":1,\"ok\":false}",
+            ),
+        ] {
+            let mut args = vec![os("--json")];
+            if list {
+                args.push(os("--list"));
+            }
+            args.push(missing.as_os_str());
+            let run = run_test(&args);
+            assert_eq!(run.exit_code(), 1);
+            assert_eq!(run.stdout.lines().count(), 1, "{}", run.stdout);
+            assert!(run.stdout.starts_with(&format!("{{\"version\":1,\"mode\":\"{mode}\",\"tests\":[],\"errors\":[{{\"file\":null,\"kind\":null,\"message\":\"failed to access ")), "{}", run.stdout);
+            assert!(
+                run.stdout.ends_with(&format!("{summary}}}\n")),
+                "{}",
+                run.stdout
+            );
+        }
+        // A zero-match filter warns in every mode.
+        std::fs::write(dir.join("probe.antics"), PROBE).expect("write");
+        for extra in [
+            vec![os("--json")],
+            vec![os("--list")],
+            vec![os("--list"), os("--json")],
+        ] {
+            let mut args = extra.clone();
+            args.extend([os("--filter"), os("nothing"), dir.0.as_os_str()]);
+            let run = run_test(&args);
+            assert_eq!(run.exit_code(), 0);
+            assert!(
+                run.stderr
+                    .contains("warning: no test matched --filter 'nothing'"),
+                "{extra:?}: {}",
+                run.stderr
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_runs_once_however_named_and_a_named_module_stays_an_error() {
+        let dir = TestTempDir::new("cli-test-dedup");
+        std::fs::create_dir_all(dir.join("tree")).expect("mkdir");
+        let module = dir.join("tree/helper.antics");
+        std::fs::write(&module, "pub fn helper(a: i16) -> i16 {\n    a + 1\n}\n").expect("write");
+        let probe = dir.join("tree/probe.antics");
+        std::fs::write(&probe, PROBE).expect("write");
+        // The directory first, then the module by name: still an error.
+        let run = run_test(&[dir.join("tree").as_os_str(), module.as_os_str()]);
+        assert_eq!(run.exit_code(), 1, "{}", run.stdout);
+        assert!(run.stdout.contains("declares no object"), "{}", run.stdout);
+        // Two spellings of one file list its tests once.
+        let dotted = dir.join("tree/./probe.antics");
+        let run = run_test(&[os("--list"), probe.as_os_str(), dotted.as_os_str()]);
+        assert_eq!(run.exit_code(), 0);
+        assert!(run.stdout.ends_with("\n3 tests\n"), "{}", run.stdout);
+    }
+
+    #[test]
+    fn filter_needs_a_value_and_takes_a_dashed_one_after_equals() {
+        let dir = TestTempDir::new("cli-test-filter-value");
+        let file = dir.join("probe.antics");
+        std::fs::write(&file, PROBE).expect("write");
+        match run_test(&[os("--filter"), os("--json"), file.as_os_str()]).result {
+            Err(CliError::Message(m)) => {
+                assert!(m.contains("missing substring after --filter"), "{m}")
+            }
+            other => panic!("{other:?}"),
+        }
+        let run = run_test(&[os("--list"), os("--filter=_should"), file.as_os_str()]);
+        assert!(run.stdout.ends_with("\n1 test\n"), "{}", run.stdout);
+        let run = run_test(&[os("--list"), os("--filter=-x"), file.as_os_str()]);
+        assert_eq!(run.exit_code(), 0);
+        assert!(run.stdout.ends_with("\n0 tests\n"), "{}", run.stdout);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_typed_path_through_a_symlink_is_refused() {
+        let dir = TestTempDir::new("cli-test-symlink");
+        std::fs::create_dir_all(dir.join("real")).expect("mkdir");
+        std::fs::write(dir.join("real/probe.antics"), PROBE).expect("write");
+        std::os::unix::fs::symlink("real", dir.join("alias")).expect("symlink");
+        let cwd = std::env::current_dir().expect("cwd");
+        // A relative path: the components as typed are checked from the current directory.
+        let rel = |p: &str| {
+            dir.join(p)
+                .strip_prefix(&cwd)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|_| dir.join(p))
+        };
+        let base = rel("alias");
+        if base.is_absolute() {
+            // The temporary directory is not under the current one: only the link itself is
+            // checked, which the trailing forms still name.
+            for p in ["alias", "alias/", "alias/."] {
+                let path = dir.0.join(p);
+                let run = run_test(&[os("--list"), path.as_os_str()]);
+                assert!(
+                    matches!(run.result, Err(CliError::Message(ref m)) if m.contains("symlink")),
+                    "{p}"
+                );
+            }
+            return;
+        }
+        for p in ["alias", "alias/", "alias/.", "alias/probe.antics"] {
+            let path = rel(p);
+            let run = run_test(&[os("--list"), path.as_os_str()]);
+            assert!(
+                matches!(run.result, Err(CliError::Message(ref m)) if m.contains("symlink")),
+                "{p}"
+            );
+        }
     }
 }

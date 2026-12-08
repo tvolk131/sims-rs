@@ -31,7 +31,12 @@ One command runs both kinds of test:
 In a directory, a `.antics` file that declares no object (a pack's `common/` and
 `templates/` modules) is skipped, since its code is tested through the objects that use it.
 A module that declares `#[test] fn`s but no object is an error. A `.air` file that shares the
-extension is skipped with a note. A directory with neither kind of file is an error. So
+extension is skipped with a note, but only when it builds as `.air`. A file that is neither
+(a v2 file cut short, which the v2 heuristic misses) is an error. A directory with neither
+kind of file is an error. A file named twice, by any spelling, runs once. A file named on the
+command line keeps the explicit-file rules even when a directory also finds it. A relative
+input with a symlinked component (`alias/`, `alias/.`, `alias/x.antics`) is refused, as a
+symlinked input and a symlinked directory entry are. So
 `sims-antics test open-pack` runs every test of the pack (89 inline, 515 `.test.toml` cases
 today), and `sims-antics test open-pack/objects` runs the inline ones.
 
@@ -39,10 +44,14 @@ Discovery parses each `.antics` file. It does not compile it, so `--list` is che
 then builds each file that has a test with its tests (`compile_v2_object_file_with_tests`)
 and runs the selected ones (`run_compiled_inline_tests`, default options). A file with tests
 is built even when `--filter` selects none of them, as `cargo test` builds the whole crate.
-A file with no tests is not built: `check` covers it.
+In the same way, a `*.test.toml` file's lot (its subject and fixtures) is built even when the
+filter keeps none of its cases. A file with no tests is not built: `check` covers it.
 
 A test's ID is `<file>::<name>`, with the file as given or found. `--filter` keeps the tests
-whose ID contains the substring, so a file name selects all of its tests.
+whose ID contains the substring, so a file name selects all of its tests. It matches the raw
+ID, which `--json` also reports. Text output escapes control characters in it. A value that
+starts with `-` is taken as a forgotten value (`--filter --json` is an error), so a substring
+that starts with `-` is written `--filter=<substr>`.
 
 ### 2.2 Output and exit codes
 
@@ -55,7 +64,7 @@ printed as `error: <file>: <message>`.
 
 | Exit | When |
 |---|---|
-| 0 | every selected test passed, including when none was selected (a `--filter` that matches nothing also warns on stderr) |
+| 0 | every selected test passed, including when none was selected (a `--filter` that matches nothing also warns on stderr, in every output mode) |
 | 1 | a test failed, or a file could not be read, parsed, built or run |
 | 1 (with `error:`) | a usage error: an unknown flag, a missing path, a path that is neither kind of file |
 
@@ -65,7 +74,9 @@ likely a typo than a choice, so stderr says so, but the run does not fail.
 `--list` prints `<id>: test` lines and `N tests`, like `cargo test -- --list`, without
 building or running anything. A file that does not parse fails it.
 
-`--json` prints one JSON document (schema `version: 1`) and nothing else on stdout:
+`--json` prints one JSON document (schema `version: 1`) and nothing else on stdout, also when
+an input cannot be found or read. Such an error has `file` and `kind` `null`. A usage error,
+such as an unknown flag, is still printed to stderr alone, as `cargo` prints one.
 
 ```json
 {"version":1,"mode":"run",
@@ -78,15 +89,17 @@ building or running anything. A file that does not parse fails it.
 `steps` and `turns` are `null` for a `.test.toml` case. A case's `reason` joins its mismatch
 lines with `; `. With `--list`, `mode` is `"list"`, a test has only `file`, `name`, `id`,
 `kind` and `should_panic`, and the summary has `listed`, `filtered_out`, `errors` and `ok`.
-Strings escape `"`, `\` and every control character.
+Strings escape `"`, `\` and every control character (C0, DEL and C1).
 
 ### 2.3 `sims-antics check --tests`
 
 `check --tests <file.antics>` also builds the object with its tests and appends
 `; N test(s) built` to the `OK:` line. `check --tests <pack_dir>` does this for every v2
 object `pack.toml` lists, after the pack build, and appends
-`; N test(s) built in M object(s)`. A test body that does not build fails the check. Plain
-`check` is unchanged. `--tests` on a `.air` file is an error.
+`; N test(s) built in M object(s)`. It picks each object's source as the pack build does: a
+legacy `objects/<slug>/object.toml` comes first and has no tests. A test body that does not
+build fails the check. Plain `check` is unchanged. `--tests` on a `.air` file is an error.
+`--tests` after `--`, or as the value of `--pack`, is a path, not the flag.
 
 ## 3. Consequences
 

@@ -73,15 +73,24 @@ fn parse_test_args(args: &[OsString]) -> Result<Option<TestArgs>, CliError> {
                         continue;
                     }
                     "--filter" => {
-                        if parsed.filter.is_some() {
-                            return Err("duplicate --filter flag".to_owned().into());
-                        }
                         let val = args
                             .get(i)
                             .ok_or_else(|| "missing substring after --filter".to_owned())?;
                         let val = os_arg_to_str(val, "--filter")?;
-                        parsed.filter = Some(val.to_owned());
+                        // `--filter --json` is a forgotten value, not a filter: a substring
+                        // that starts with `-` is written `--filter=<substr>`.
+                        if val.starts_with('-') {
+                            return Err(format!(
+                                "missing substring after --filter (got flag '{val}'; write --filter=<substr> for a substring starting with '-')"
+                            )
+                            .into());
+                        }
+                        set_filter(&mut parsed, val)?;
                         i += 1;
+                        continue;
+                    }
+                    other if other.starts_with("--filter=") => {
+                        set_filter(&mut parsed, &other["--filter=".len()..])?;
                         continue;
                     }
                     other if other.starts_with('-') => {
@@ -107,6 +116,14 @@ fn parse_test_args(args: &[OsString]) -> Result<Option<TestArgs>, CliError> {
         );
     }
     Ok(Some(parsed))
+}
+
+fn set_filter(parsed: &mut TestArgs, val: &str) -> Result<(), CliError> {
+    if parsed.filter.is_some() {
+        return Err("duplicate --filter flag".to_owned().into());
+    }
+    parsed.filter = Some(val.to_owned());
+    Ok(())
 }
 
 /// One file to test.
@@ -168,8 +185,15 @@ fn discover_suites(paths: &[PathBuf]) -> Result<Vec<Suite>, CliError> {
         Ok(())
     }
     let mut out: Vec<Suite> = Vec::new();
-    for path in paths {
-        let shown = sanitize_path_display(path);
+    for typed in paths {
+        let shown = sanitize_path_display(typed);
+        // `alias/` and `alias/.` name what `alias` links to: their components name `alias`.
+        let path: PathBuf = typed.components().collect();
+        let path = &path;
+        if path.as_os_str().is_empty() {
+            return Err(format!("failed to access {shown}: empty path").into());
+        }
+        refuse_typed_symlinks(path, &shown)?;
         let meta = std::fs::symlink_metadata(path)
             .map_err(|e| format!("failed to access {shown}: {e}"))?;
         if meta.file_type().is_symlink() {
@@ -198,9 +222,44 @@ fn discover_suites(paths: &[PathBuf]) -> Result<Vec<Suite>, CliError> {
             return Err(format!("{shown} is not a regular file or directory").into());
         }
     }
-    let mut seen = BTreeSet::new();
-    out.retain(|s| seen.insert(s.path.clone()));
-    Ok(out)
+    // One run per file, however it is spelled; named on the command line if any input named
+    // it there.
+    let mut first: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let mut kept: Vec<Suite> = Vec::new();
+    for suite in out {
+        let key = std::fs::canonicalize(&suite.path).unwrap_or_else(|_| suite.path.clone());
+        if let Some(&at) = first.get(&key) {
+            kept[at].explicit |= suite.explicit;
+        } else {
+            first.insert(key, kept.len());
+            kept.push(suite);
+        }
+    }
+    Ok(kept)
+}
+
+/// Refuses a symlink among the components of a relative `path` as typed (`alias/x.antics`
+/// with `alias` a link), as discovery refuses a linked input and skips a linked entry. An
+/// absolute path's components are not checked (a system prefix such as `/tmp` may be a link);
+/// the `.antics` loader still refuses a linked component inside the pack.
+fn refuse_typed_symlinks(path: &Path, shown: &str) -> Result<(), CliError> {
+    if path.is_absolute() {
+        return Ok(());
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component);
+        if let std::path::Component::Normal(_) = component
+            && std::fs::symlink_metadata(&prefix).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!(
+                "refusing {shown}: its component {} is a symlink",
+                sanitize_path_display(&prefix)
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// A test found in a file, before it runs.
@@ -214,7 +273,9 @@ struct Listed {
 #[derive(Debug)]
 struct Loaded {
     suite: Suite,
-    shown: String,
+    /// The path as found, unsanitized: test IDs, `--filter` and `--json` use it, and text
+    /// output sanitizes it.
+    file: String,
     tests: Vec<Listed>,
     /// The parsed `*.test.toml` file, kept for the run.
     toml: Option<TestFile>,
@@ -243,7 +304,7 @@ fn load_suite(suite: &Suite) -> LoadOutcome {
                     })
                     .collect(),
                 suite: suite.clone(),
-                shown,
+                file: suite.path.display().to_string(),
                 toml: Some(file),
             })),
             Err(e) => LoadOutcome::Error(e.to_string()),
@@ -255,12 +316,20 @@ fn load_suite(suite: &Suite) -> LoadOutcome {
                 Err(other) => return LoadOutcome::Error(format!("{other:?}")),
             };
             if !is_v2_source(&source) {
-                // A `.air` (Antics IR) file shares the extension; it is not v2 and has no
-                // `#[test] fn`s.
+                // A `.air` (Antics IR) file shares the extension; it has no `#[test] fn`s. A
+                // file that is neither (a v2 file the heuristic misses, cut short) is broken,
+                // not skipped.
+                if let Err(e) = compile_air(&source) {
+                    return LoadOutcome::Error(format!(
+                        "neither .antics v2 nor a valid .air module: {e}"
+                    ));
+                }
                 return if suite.explicit {
-                    LoadOutcome::Error("not .antics v2 (no #[test] fns to run)".to_owned())
+                    LoadOutcome::Error(
+                        "a .air module, not .antics v2 (no #[test] fns to run)".to_owned(),
+                    )
                 } else {
-                    LoadOutcome::Skipped(format!("skipping {shown} (not .antics v2)"))
+                    LoadOutcome::Skipped(format!("skipping {shown} (.air, not .antics v2)"))
                 };
             }
             let parsed = match sims_antics::v2::parse_v2_file(&source) {
@@ -294,16 +363,17 @@ fn load_suite(suite: &Suite) -> LoadOutcome {
                     })
                     .collect(),
                 suite: suite.clone(),
-                shown,
+                file: suite.path.display().to_string(),
                 toml: None,
             }))
         }
     }
 }
 
-/// `file::name`, the test's ID, which `--filter` matches.
-fn test_id(shown: &str, name: &str) -> String {
-    format!("{shown}::{}", sanitize_single_line(name))
+/// `file::name`, the test's ID, which `--filter` matches (unsanitized: text output passes it
+/// through [`sanitize_single_line`]).
+fn test_id(file: &str, name: &str) -> String {
+    format!("{file}::{name}")
 }
 
 fn selected(filter: Option<&str>, id: &str) -> bool {
@@ -369,12 +439,34 @@ impl TestResult {
     }
 }
 
-/// A file that could not be read, built or run.
+/// A file that could not be read, built or run, or (`file` and `kind` `None`) an input the
+/// run could not start from.
 #[derive(Debug, Clone)]
 struct FileError {
-    file: String,
-    kind: Kind,
+    file: Option<String>,
+    kind: Option<Kind>,
     message: String,
+}
+
+impl FileError {
+    fn line(&self) -> String {
+        match &self.file {
+            Some(f) => {
+                // A runner error that already names the file is not prefixed twice.
+                let message = self
+                    .message
+                    .strip_prefix(f.as_str())
+                    .and_then(|m| m.strip_prefix(": "))
+                    .unwrap_or(&self.message);
+                format!(
+                    "error: {}: {}",
+                    sanitize_single_line(f),
+                    sanitize_single_line(message)
+                )
+            }
+            None => format!("error: {}", sanitize_single_line(&self.message)),
+        }
+    }
 }
 
 /// Builds `loaded`'s file with its tests and runs those `filter` selects. A file with no
@@ -383,7 +475,7 @@ fn run_suite(loaded: &Loaded, filter: Option<&str>) -> Result<Vec<TestResult>, S
     if loaded.tests.is_empty() {
         return Ok(Vec::new());
     }
-    let keep = |name: &str| selected(filter, &test_id(&loaded.shown, name));
+    let keep = |name: &str| selected(filter, &test_id(&loaded.file, name));
     match loaded.suite.kind {
         Kind::Inline => {
             let mut compiled =
@@ -402,7 +494,7 @@ fn run_suite(loaded: &Loaded, filter: Option<&str>) -> Result<Vec<TestResult>, S
             Ok(report
                 .tests
                 .iter()
-                .map(|o| TestResult::from_inline(&loaded.shown, o))
+                .map(|o| TestResult::from_inline(&loaded.file, o))
                 .collect())
         }
         Kind::Toml => {
@@ -410,15 +502,14 @@ fn run_suite(loaded: &Loaded, filter: Option<&str>) -> Result<Vec<TestResult>, S
                 return Ok(Vec::new());
             };
             let mut file = file.clone();
+            // Run even when the filter keeps no case: the lot (its subject and fixtures) is
+            // built before any case runs, so a broken file still fails.
             file.cases.retain(|c| keep(&c.name));
-            if file.cases.is_empty() {
-                return Ok(Vec::new());
-            }
             let report = run_test_file(&file, &loaded.suite.path).map_err(|e| e.to_string())?;
             Ok(report
                 .cases
                 .iter()
-                .map(|c| TestResult::from_toml(&loaded.shown, c))
+                .map(|c| TestResult::from_toml(&loaded.file, c))
                 .collect())
         }
     }
@@ -442,7 +533,25 @@ pub(super) fn run_test_command<W: Write, E: Write>(
         return Ok(());
     };
     let filter = parsed.filter.as_deref();
-    let suites = discover_suites(&parsed.paths)?;
+    let suites = match discover_suites(&parsed.paths) {
+        Ok(s) => s,
+        // `--json` keeps its promise of one document on stdout.
+        Err(CliError::Message(message)) if parsed.json => {
+            let errors = [FileError {
+                file: None,
+                kind: None,
+                message,
+            }];
+            let doc = if parsed.list {
+                list_json(&[], &errors, 0)
+            } else {
+                run_json(&[], &errors, 0, false)
+            };
+            out.writeln_str(&doc)?;
+            return Err(CliError::Exit(1));
+        }
+        Err(e) => return Err(e),
+    };
     let mut loaded = Vec::new();
     let mut errors: Vec<FileError> = Vec::new();
     for suite in &suites {
@@ -454,19 +563,28 @@ pub(super) fn run_test_command<W: Write, E: Write>(
                 }
             }
             LoadOutcome::Error(message) => errors.push(FileError {
-                file: sanitize_path_display(&suite.path),
-                kind: suite.kind,
-                message: sanitize_single_line(&message),
+                file: Some(suite.path.display().to_string()),
+                kind: Some(suite.kind),
+                message,
             }),
         }
     }
     let total: usize = loaded.iter().map(|l| l.tests.len()).sum();
     let selected_count: usize = loaded
         .iter()
-        .flat_map(|l| l.tests.iter().map(|t| test_id(&l.shown, &t.name)))
+        .flat_map(|l| l.tests.iter().map(|t| test_id(&l.file, &t.name)))
         .filter(|id| selected(filter, id))
         .count();
     let filtered_out = total - selected_count;
+    if let Some(f) = filter
+        && selected_count == 0
+    {
+        let _ = writeln!(
+            err,
+            "warning: no test matched --filter '{}'",
+            sanitize_single_line(f)
+        );
+    }
 
     if parsed.list {
         return finish_list(out, &loaded, &errors, filter, filtered_out, parsed.json);
@@ -474,7 +592,7 @@ pub(super) fn run_test_command<W: Write, E: Write>(
 
     if !parsed.json {
         for e in &errors {
-            out.writeln_str(&format!("error: {}: {}", e.file, e.message))?;
+            out.writeln_str(&e.line())?;
         }
         out.writeln_str(&format!(
             "running {selected_count} test{}",
@@ -488,7 +606,10 @@ pub(super) fn run_test_command<W: Write, E: Write>(
                 if !parsed.json {
                     for r in &rs {
                         let status = if r.passed { "ok" } else { "FAILED" };
-                        out.writeln_str(&format!("test {} ... {status}", r.id()))?;
+                        out.writeln_str(&format!(
+                            "test {} ... {status}",
+                            sanitize_single_line(&r.id())
+                        ))?;
                         for a in &r.assumptions {
                             out.writeln_str(&format!("    ASSUME: {}", sanitize_single_line(a)))?;
                         }
@@ -498,12 +619,12 @@ pub(super) fn run_test_command<W: Write, E: Write>(
             }
             Err(message) => {
                 let e = FileError {
-                    file: l.shown.clone(),
-                    kind: l.suite.kind,
-                    message: sanitize_single_line(&message),
+                    file: Some(l.file.clone()),
+                    kind: Some(l.suite.kind),
+                    message,
                 };
                 if !parsed.json {
-                    out.writeln_str(&format!("error: {}: {}", e.file, e.message))?;
+                    out.writeln_str(&e.line())?;
                 }
                 errors.push(e);
             }
@@ -522,14 +643,14 @@ pub(super) fn run_test_command<W: Write, E: Write>(
             for r in &failures {
                 out.writeln_str(&format!(
                     "    {}: {}",
-                    r.id(),
+                    sanitize_single_line(&r.id()),
                     sanitize_single_line(r.reason.as_deref().unwrap_or("failed"))
                 ))?;
             }
             out.writeln_str("")?;
             out.writeln_str("failures:")?;
             for r in &failures {
-                out.writeln_str(&format!("    {}", r.id()))?;
+                out.writeln_str(&format!("    {}", sanitize_single_line(&r.id())))?;
             }
         }
         let mut summary = format!(
@@ -545,16 +666,6 @@ pub(super) fn run_test_command<W: Write, E: Write>(
         }
         out.writeln_str("")?;
         out.writeln_str(&summary)?;
-    }
-    if let Some(f) = filter
-        && selected_count == 0
-        && !parsed.json
-    {
-        let _ = writeln!(
-            err,
-            "warning: no test matched --filter '{}'",
-            sanitize_single_line(f)
-        );
     }
     if ok { Ok(()) } else { Err(CliError::Exit(1)) }
 }
@@ -577,36 +688,19 @@ fn finish_list<W: Write>(
     let listed: Vec<(&Loaded, &Listed)> = loaded
         .iter()
         .flat_map(|l| l.tests.iter().map(move |t| (l, t)))
-        .filter(|(l, t)| selected(filter, &test_id(&l.shown, &t.name)))
+        .filter(|(l, t)| selected(filter, &test_id(&l.file, &t.name)))
         .collect();
     if json {
-        let tests: Vec<String> = listed
-            .iter()
-            .map(|(l, t)| {
-                format!(
-                    "{{\"file\":{},\"name\":{},\"id\":{},\"kind\":{},\"should_panic\":{}}}",
-                    json_str(&l.shown),
-                    json_str(&t.name),
-                    json_str(&test_id(&l.shown, &t.name)),
-                    json_str(l.suite.kind.as_str()),
-                    t.should_panic
-                )
-            })
-            .collect();
-        out.writeln_str(&format!(
-            "{{\"version\":{JSON_VERSION},\"mode\":\"list\",\"tests\":[{}],\"errors\":{},\"summary\":{{\"listed\":{},\"filtered_out\":{filtered_out},\"errors\":{},\"ok\":{}}}}}",
-            tests.join(","),
-            errors_json(errors),
-            listed.len(),
-            errors.len(),
-            errors.is_empty()
-        ))?;
+        out.writeln_str(&list_json(&listed, errors, filtered_out))?;
     } else {
         for e in errors {
-            out.writeln_str(&format!("error: {}: {}", e.file, e.message))?;
+            out.writeln_str(&e.line())?;
         }
         for (l, t) in &listed {
-            out.writeln_str(&format!("{}: test", test_id(&l.shown, &t.name)))?;
+            out.writeln_str(&format!(
+                "{}: test",
+                sanitize_single_line(&test_id(&l.file, &t.name))
+            ))?;
         }
         out.writeln_str("")?;
         out.writeln_str(&format!("{} test{}", listed.len(), plural(listed.len())))?;
@@ -618,14 +712,42 @@ fn finish_list<W: Write>(
     }
 }
 
+/// The `--list --json` document.
+fn list_json(listed: &[(&Loaded, &Listed)], errors: &[FileError], filtered_out: usize) -> String {
+    let tests: Vec<String> = listed
+        .iter()
+        .map(|(l, t)| {
+            format!(
+                "{{\"file\":{},\"name\":{},\"id\":{},\"kind\":{},\"should_panic\":{}}}",
+                json_str(&l.file),
+                json_str(&t.name),
+                json_str(&test_id(&l.file, &t.name)),
+                json_str(l.suite.kind.as_str()),
+                t.should_panic
+            )
+        })
+        .collect();
+    format!(
+        "{{\"version\":{JSON_VERSION},\"mode\":\"list\",\"tests\":[{}],\"errors\":{},\"summary\":{{\"listed\":{},\"filtered_out\":{filtered_out},\"errors\":{},\"ok\":{}}}}}",
+        tests.join(","),
+        errors_json(errors),
+        listed.len(),
+        errors.len(),
+        errors.is_empty()
+    )
+}
+
 fn errors_json(errors: &[FileError]) -> String {
     let items: Vec<String> = errors
         .iter()
         .map(|e| {
             format!(
                 "{{\"file\":{},\"kind\":{},\"message\":{}}}",
-                json_str(&e.file),
-                json_str(e.kind.as_str()),
+                e.file
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), json_str),
+                e.kind
+                    .map_or_else(|| "null".to_owned(), |k| json_str(k.as_str())),
                 json_str(&e.message)
             )
         })
@@ -665,7 +787,8 @@ fn run_json(results: &[TestResult], errors: &[FileError], filtered_out: usize, o
     )
 }
 
-/// A JSON string literal: `"`, `\` and every control character escaped.
+/// A JSON string literal: `"`, `\` and every control character (`char::is_control`: C0,
+/// DEL and C1) escaped.
 pub(super) fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -676,7 +799,7 @@ pub(super) fn json_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 || c == '\u{7f}' => {
+            c if c.is_control() => {
                 out.push_str(&format!("\\u{:04x}", u32::from(c)));
             }
             c => out.push(c),
@@ -709,12 +832,17 @@ pub(super) fn check_pack_tests(pack_dir: &Path) -> Result<(usize, usize), CliErr
     let (mut tests, mut objects) = (0usize, 0usize);
     let mut failures = Vec::new();
     for slug in &manifest.objects {
+        // The pack build gives a legacy `objects/<slug>/object.toml` precedence (any entry
+        // there, as `compile_pack_dir` tests it), and a v1 object has no `#[test] fn`s.
+        let legacy = pack_dir.join("objects").join(slug).join("object.toml");
+        if std::fs::symlink_metadata(&legacy).is_ok() {
+            continue;
+        }
         let flat = pack_dir.join("objects").join(format!("{slug}.antics"));
         let nested = pack_dir.join("objects").join(slug).join("object.antics");
         let path = [flat, nested]
             .into_iter()
             .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file()));
-        // A v1 object (`objects/<slug>/object.toml`) has no `#[test] fn`s.
         let Some(path) = path else { continue };
         match check_object_tests(&path, Some(pack_dir)) {
             Ok(0) => {}
