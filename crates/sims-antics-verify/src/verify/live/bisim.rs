@@ -248,15 +248,7 @@ fn abstraction(
         for &cell in &cells {
             let v = match store.iter().find(|&&(c, _)| c == cell) {
                 Some(&(_, v)) => v,
-                None => {
-                    let ep = match cell {
-                        Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => {
-                            state.temp_epoch[i as usize]
-                        }
-                        _ => state.epoch,
-                    };
-                    interner.sym(SymKey::Cell(ep, cell))
-                }
+                None => interner.sym(Explorer::start_key(state, cell)),
             };
             raw.push(v);
         }

@@ -78,7 +78,8 @@ fn route_slots_differ(a: RouteSlot, b: RouteSlot) -> bool {
 /// its stack object, the stack object's definition and position) is whatever the entry
 /// had, and the witness's literal bounds are all the path needs, so the world a decisive
 /// difference picks is one the trees can meet. Any earlier event could rule that world
-/// out: a write can set the stack object to an ID no object has (`stack_obj := -1`), and
+/// out: a write can set the stack object to an ID no object has (`stack_obj := -1`; in
+/// behavioral mode a tracked cell, which [`decisive_difference`] checks separately), and
 /// an opaque read may fault in every world (`global[-1]`, `memory.rs:103`), which
 /// [`satisfies`] cannot check because it skips outcome atoms.
 fn reached_without_events(parent: u32, cond: &[(Atom, bool)]) -> bool {
@@ -181,7 +182,13 @@ pub(super) fn decisive_difference(
             }
             let mut cond = pa.cond.clone();
             cond.extend_from_slice(&pb.cond);
-            if !reached_without_events(parent_a, &cond) {
+            // A written stack object is not the entry's: the write may have set it to an
+            // ID no object has (`stack_obj := -1`), which fails the route on both sides.
+            // Behavioral mode tracks that write as a cell, not an event, so the event's
+            // store shows it ([`Cell::StackObj`]).
+            if !reached_without_events(parent_a, &cond)
+                || ea.store.iter().any(|&(cell, _)| cell == Cell::StackObj)
+            {
                 continue;
             }
             for w in witnesses(&cond, interner, entry_param, args) {

@@ -204,6 +204,7 @@ fn store_difference(
         let name = match cell {
             Cell::Temp(i) => format!("{when} temp[{i}]"),
             Cell::Attr(i) => format!("{when} my.attr[{i}]"),
+            Cell::StackObj => format!("{when} stack_obj"),
         };
         let untouched = || format!("unchanged since epoch {cell_epoch}");
         let (dx, dy) = (
@@ -216,7 +217,7 @@ fn store_difference(
         let decided = match (x, y) {
             (Some(&x), Some(&y)) => can_differ(x, y, cond, interner),
             (Some(&v), None) | (None, Some(&v)) => {
-                match interner.lookup(&SymKey::Cell(cell_epoch, cell)) {
+                match interner.lookup(&epoch_key(cell_epoch, cell)) {
                     Some(old) => can_differ(v, old, cond, interner),
                     None if cell_epoch == 0
                         && (matches!(v, Val::Const(_)) || interner.is_input_val(v)) =>

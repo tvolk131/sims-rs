@@ -26,6 +26,9 @@ impl<'a> Explorer<'a> {
                 );
             }
             10 if idx != 0 => Loc::Trap(0xf),
+            // The behavioral relation tracks the stack object as a frame cell
+            // ([`Cell::StackObj`]); the strict relation writes it as an opaque event.
+            10 if self.opts.behavioral => Loc::Tracked(Cell::StackObj),
             22 if in_range(self.args) => Loc::Opaque(Some(state.params[idx as usize])),
             22 => Loc::Trap(8),
             26 => match self.bcon(idx) {
@@ -99,28 +102,30 @@ impl<'a> Explorer<'a> {
             Loc::Local(i) => state.locals[i],
             Loc::Tracked(cell) => match state.store.get(&cell) {
                 Some(&v) => v,
-                None => {
-                    let ep = match cell {
-                        Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => {
-                            state.temp_epoch[i as usize]
-                        }
-                        _ => state.epoch,
-                    };
-                    interner.sym(SymKey::Cell(ep, cell))
-                }
+                None => interner.sym(Self::start_key(state, cell)),
             },
             Loc::Trap(_) | Loc::Opaque(_) => return None,
         })
+    }
+
+    /// The symbol for `cell`'s value at the start of its epoch in `state`.
+    pub(super) fn start_key(state: &PathState, cell: Cell) -> SymKey {
+        let ep = match cell {
+            Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => state.temp_epoch[i as usize],
+            _ => state.epoch,
+        };
+        epoch_key(ep, cell)
     }
 
     fn snapshot_with(
         &self,
         state: &PathState,
         temp_mask: u8,
+        stack_obj: bool,
         interner: &Interner,
     ) -> (Vec<(Cell, Val)>, Option<Scratch>) {
         (
-            self.normalized_store_masked(state, temp_mask, interner),
+            self.normalized_store_observed(state, temp_mask, stack_obj, interner),
             self.opts.observe_scratch_pointer.then_some(state.scratch),
         )
     }
@@ -144,7 +149,16 @@ impl<'a> Explorer<'a> {
         } else {
             0xFF
         };
-        let (store, scratch) = self.snapshot_with(state, effective_mask, interner);
+        // An `Expression` read or write observes the stack object only through a scope
+        // that resolves through it ([`scope_reads_stack_obj`]); every other event (a
+        // primitive, a call, a modeled draw, distance or relationship) is assumed to.
+        let stack_obj = match &kind {
+            EventKind::Read { scope, idx, .. } | EventKind::Write { scope, idx, .. } => {
+                scope_reads_stack_obj(*scope, *idx)
+            }
+            _ => true,
+        };
+        let (store, scratch) = self.snapshot_with(state, effective_mask, stack_obj, interner);
         let scratch = scratch.filter(|_| scratch_observed);
         let event = LiveEvent {
             kind,
@@ -170,10 +184,10 @@ impl<'a> Explorer<'a> {
         out: &mut Vec<Step>,
         interner: &mut Interner,
     ) -> Result<Result<Val, u16>, String> {
-        if scope == 10 && idx == 0 {
+        if scope == 10 && idx == 0 && !self.opts.behavioral {
             // The stack object is a field of the running frame (`memory.rs:474`,
             // `memory.rs:777`): reading it cannot fail and changes nothing, so it is
-            // not an event.
+            // not an event. (The behavioral relation tracks it: `locate`.)
             return Ok(Ok(interner.sym(SymKey::StackObject(state.epoch))));
         }
         if scope == 3 && (0..MY_DATA_WORDS).contains(&idx) && idx != MY_DATA_LOCKOUT {
@@ -333,6 +347,9 @@ impl<'a> Explorer<'a> {
     /// - `Cell::Attr(_)` (`me.attributes`) cannot be modified by those scopes other than
     ///   `1` and `22` (which alias `my.attr` when `stack_obj == me`), nor by temp writes
     ///   (`11`, `13`).
+    /// - `Cell::StackObj` (the running frame's stack object, tracked only under the
+    ///   behavioral relation) is stored only through scope 10 index 0 (`memory.rs:943`),
+    ///   which is the tracked cell itself.
     /// - `Global` (`6`, where global 3 runs `PLACED` in co-op mode) and any other scope
     ///   fall back to [`Self::havoc_shared`].
     ///
@@ -362,6 +379,9 @@ impl<'a> Explorer<'a> {
             Cell::Attr(_) => {
                 keep_attrs && interner.lookup(&SymKey::Cell(old_epoch, cell)) != Some(val)
             }
+            // Only scope 10 index 0 stores the stack object (`memory.rs:943`), and that
+            // is the tracked cell, never an opaque write.
+            Cell::StackObj => interner.lookup(&epoch_key(old_epoch, cell)) != Some(val),
         });
         state.epoch = state.prefix;
         if !keep_temps {

@@ -108,7 +108,10 @@ use primitives::mk_op;
 use routes::{Difference, can_differ, decisive_difference};
 pub(super) use sims_antics::analysis::frames::{frame_dims, primitive_frame_writes};
 pub use values::params_written_first;
-use values::{Cell, DistanceFrom, RandomRange, Scratch, SymKey, Val, scratch_effect};
+use values::{
+    Cell, DistanceFrom, RandomRange, Scratch, SymKey, Val, epoch_key, scope_reads_stack_obj,
+    scratch_effect,
+};
 pub(crate) use values::{arity_temp_mask, builtin_temp_reads_no_write, scope_reads_temps};
 
 /// Exit code for a square root of a negative number, which needs the original's x87
@@ -277,8 +280,10 @@ impl Interner {
                 SymKey::InitLocal(w) => format!("frame_word[{w}]@entry"),
                 SymKey::Cell(p, Cell::Temp(i)) => format!("temp[{i}]@epoch{p}"),
                 SymKey::Cell(p, Cell::Attr(i)) => format!("my.attr[{i}]@epoch{p}"),
+                SymKey::Cell(p, Cell::StackObj) | SymKey::StackObject(p) => {
+                    format!("stack_obj@epoch{p}")
+                }
                 SymKey::EventValue(p) => format!("read#{p}"),
-                SymKey::StackObject(p) => format!("stack_obj@epoch{p}"),
                 SymKey::FrameMaybe(p, s, i, _) => format!("frame({s},{i})@event{p}"),
                 SymKey::Drawn(p) => format!("random@event{p}"),
                 SymKey::MyData(p, i) => format!("my.data[{i}]@event{p}"),

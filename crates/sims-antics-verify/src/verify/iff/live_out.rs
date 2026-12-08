@@ -33,12 +33,47 @@ pub fn compute_live_out_temps(
     library_callers: &LibraryPrivateCallers,
     my_attribute_count: usize,
 ) -> BTreeMap<u16, u8> {
-    let all_ff = || -> BTreeMap<u16, u8> {
-        trees
+    live_out_analysis(
+        iff,
+        trees,
+        arities,
+        known_effects,
+        library_callers,
+        my_attribute_count,
+    )
+    .masks
+}
+
+/// [`compute_live_out_temps`]' masks, with the entry roots it classified.
+pub(crate) struct LiveOutAnalysis {
+    /// Per private tree, the temps live out of it.
+    pub masks: BTreeMap<u16, u8>,
+    /// The private trees a VM path may enter other than by a call from another private
+    /// tree of the file: every tree pinned to `0xFF` (callbacks other than `Main`, `TTAB`
+    /// actions, named and `CT*` trees, kind-4 trees and their callees, trees library
+    /// code calls, trees with no local caller, malformed trees), `Main` and `TTAB`
+    /// guards, and, when a `RunTreeByName` of the file may name any tree (the global
+    /// string table or a table other than 303), every tree with a label. `None` when the
+    /// analysis fell back to `0xFF` everywhere: then every tree is a root.
+    pub roots: Option<BTreeSet<u16>>,
+}
+
+/// See [`compute_live_out_temps`] and [`LiveOutAnalysis`].
+pub(crate) fn live_out_analysis(
+    iff: &Iff,
+    trees: &BTreeMap<u16, BhavChunk>,
+    arities: &BTreeMap<u16, usize>,
+    known_effects: &BTreeMap<u16, (u8, u8)>,
+    library_callers: &LibraryPrivateCallers,
+    my_attribute_count: usize,
+) -> LiveOutAnalysis {
+    let all_ff = || LiveOutAnalysis {
+        masks: trees
             .keys()
             .filter(|&&id| runs_from_own_file(id))
             .map(|&id| (id, 0xFFu8))
-            .collect()
+            .collect(),
+        roots: None,
     };
     if library_callers.incomplete {
         return all_ff();
@@ -182,6 +217,8 @@ pub fn compute_live_out_temps(
     }
 
     let mut non_empty_label_trees: Vec<u16> = Vec::new();
+    // Whether a `RunTreeByName` of the file, reachable or not, may name any labelled tree.
+    let mut open_named_call = false;
     let mut has_local_caller: BTreeSet<u16> = BTreeSet::new();
     let mut runnable: BTreeMap<u16, Vec<bool>> = BTreeMap::new();
     for (&id, bhav) in trees {
@@ -192,6 +229,12 @@ pub fn compute_live_out_temps(
             note_ref(ins.opcode);
             if ins.opcode == 28 && (ins.operands[2] & 1 != 0) {
                 note_ref(256);
+            }
+            if ins.opcode == 28
+                && (ins.operands[2] & 1 != 0
+                    || u16::from_le_bytes([ins.operands[0], ins.operands[1]]) != 303)
+            {
+                open_named_call = true;
             }
         }
         let runs = runnable_chunk_nodes(bhav);
@@ -519,5 +562,14 @@ pub fn compute_live_out_temps(
         }
     }
 
-    live_out
+    let mut roots = pinned_ff;
+    roots.extend(&main_trees);
+    roots.extend(&guard_trees);
+    if open_named_call {
+        roots.extend(&non_empty_label_trees);
+    }
+    LiveOutAnalysis {
+        masks: live_out,
+        roots: Some(roots),
+    }
 }

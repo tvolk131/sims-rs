@@ -194,7 +194,8 @@ pub fn library_temp_effects_from_iff(
 /// Audits a trusted global (`is_global == true`: `256..=4095`) or semi-global
 /// (`is_global == false`: `8192..=65535`) library IFF for any direct calls back into an
 /// object's private trees (`4096..=8191`, `sims-vm/src/interpreter.rs:781`) and, for
-/// `Global.iff`, for all tree names in `STR# 303`.
+/// `Global.iff`, for all tree names in `STR# 303`. A semi-global file's `TTAB` actions and
+/// guards in the private range count as calls too: an object can inherit that table.
 ///
 /// Scans every BHAV chunk in range — including chunks with the `DELETED` flag, kind-4
 /// trees, and duplicate IDs — because `sims-vm`'s library loader loads every `BHAV` chunk
@@ -236,6 +237,24 @@ pub fn library_private_callers_from_iff(
                     || (ins.opcode == 28 && (ins.operands[2] & 1 != 0)))
             {
                 out.calls_globals = true;
+            }
+        }
+    }
+    if !is_global {
+        // An object whose definition names an interaction table its own file lacks uses the
+        // semi-global file's table of that ID (`sims-vm/src/program/lookup.rs:233-237`),
+        // and the actions and guards it names run from the object's file. A table the VM
+        // cannot parse is never run (`program/loading.rs:84`, `lookup.rs:243`).
+        for c in iff.chunks.iter().filter(|c| &c.tag == b"TTAB") {
+            let Ok(table) = InteractionTable::parse(iff.data(c)) else {
+                continue;
+            };
+            for entry in &table.interactions {
+                for id in [entry.action, entry.test] {
+                    if runs_from_own_file(id) {
+                        out.called_private_ids.insert(id);
+                    }
+                }
             }
         }
     }

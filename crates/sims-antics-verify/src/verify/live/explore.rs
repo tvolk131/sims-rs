@@ -176,7 +176,12 @@ impl<'a> Explorer<'a> {
         } else {
             0xFF
         };
-        let store = self.normalized_store_masked(state, exit_temp_mask, interner);
+        // A normal exit pops the frame (`frames.rs:433`), and with it the stack object:
+        // the caller resumes with its own, and the behavioral relation observes no frame
+        // storage (where the popped header stays as residue, `frames.rs:578`). A fault
+        // leaves the frame on the stack, so a faulting path compares it.
+        let exit_stack_obj = !(self.opts.behavioral && !faults);
+        let store = self.normalized_store_observed(state, exit_temp_mask, exit_stack_obj, interner);
         // A fault leaves the faulting frame on the stack and the thread's last result
         // in the object (`interpreter.rs:809`), so a faulting path compares the whole
         // state at the faulting node, whatever the observation policy says.
@@ -213,6 +218,7 @@ impl<'a> Explorer<'a> {
             self.opts.observe_fault_last_result
         } else {
             self.opts.observe_last_result
+                && !(self.opts.behavioral && self.opts.exit_last_result_dead)
         };
         let last_result = observed.then_some(state.last_result);
         PathSummary {
@@ -255,6 +261,18 @@ impl<'a> Explorer<'a> {
         temp_mask: u8,
         interner: &Interner,
     ) -> Vec<(Cell, Val)> {
+        self.normalized_store_observed(state, temp_mask, true, interner)
+    }
+
+    /// [`Self::normalized_store_masked`], leaving out [`Cell::StackObj`] unless
+    /// `stack_obj`.
+    pub(super) fn normalized_store_observed(
+        &self,
+        state: &PathState,
+        temp_mask: u8,
+        stack_obj: bool,
+        interner: &Interner,
+    ) -> Vec<(Cell, Val)> {
         state
             .store
             .iter()
@@ -266,6 +284,9 @@ impl<'a> Explorer<'a> {
                 }
                 Cell::Temp(_) => false,
                 Cell::Attr(_) => interner.lookup(&SymKey::Cell(state.epoch, cell)) != Some(val),
+                Cell::StackObj => {
+                    stack_obj && interner.lookup(&epoch_key(state.epoch, cell)) != Some(val)
+                }
             })
             .map(|(&c, &v)| (c, v))
             .collect()
