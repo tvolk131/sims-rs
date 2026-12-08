@@ -58,6 +58,10 @@ with 0). It holds for both inner types:
 - a `Mutex<ObjectId>` word is 0 when free and the holder's ID when held. A holder ID is never
   0, and any non-zero value counts as held.
 
+A `Mutex` method now refuses type arguments (`'is_locked()' on a 'Mutex' takes no type
+argument`), as `try_lock` already did. Before, `!self.occupied.is_locked::<i16>()` built the
+guard's test while the summary, which reads only the bare call, left the fallback off.
+
 **What stays complex.** A compound guard (`a && b`) was complex for `bool` fields too, and it
 still is for every field type. So are comparisons, a block guard, and anything but `self`'s
 own field. The fallback can run only one word test per candidate.
@@ -85,13 +89,26 @@ A tail is still refused (`expected ';'`) everywhere else:
 - the body of a tree that returns no value;
 - a labelled block.
 
+**An item that builds nothing still follows the tail.** The lowering parse drops an empty
+`unsafe { }` block. Both parses replace a block `const` with its uses. Either way the block
+before it became the body's last statement once the item was gone, so
+`unsafe { ..; true } unsafe {}` compiled although the formatter refused it. The same held
+for `if c { true } else { false } const K = 0;`. The parser now notes a block whose last item,
+as written, is no statement. Its tails and bare `match` arms are no value
+(`Parser::nonfinal_tails`), so `tails_to_returns` leaves them alone. The tail is then refused
+with `expected ';'`, and a `match`'s arms stay statements. A block `const` before the tail is
+unaffected.
+
 The single-expression form `unsafe { expr }` is unchanged. It is still read as an `unsafe`
 expression.
 
 ### 2.3 The formatter breaks before a `dead_nodes` footer
 
-The formatter marks the `dead_nodes` word that opens a tree body's footer: the word is
-followed by a `{` whose matching `}` closes the body. That word always starts its own line.
+The formatter marks the `dead_nodes` word that opens a tree body's footer: the word starts a
+statement (after a `;`, a `{` or `}`, a `raw { .. }` block, or a tail value's last token) and is followed by a `{`
+whose matching `}` closes the body. A variable named `dead_nodes` in an operand
+(`if dead_nodes { .. }`) is not marked. Its block's statements are no footer entries either,
+which they were before. That word always starts its own line.
 After a `;` or a block's `}`, it already did. Now a tail such as `true` or `unsafe { .. }`
 also ends its line before the footer, so the lifter can write a tail there. The parser
 already accepted a tail before the footer. The footer's own entries keep their layout.
@@ -109,6 +126,12 @@ Sim). There `me` is the object, which has no person words, and `me.person[N]` re
 raw spelling. That restriction is deliberate. Accepting the names there would let a person
 word be read off something the type system knows is not a person.
 
+One gap is older than this wave and unchanged: a helper `fn actor(me: &Actor)` that reads
+`me.interest_travel` can be called from an object's own tree as `actor(me)`, where `me` is
+the object. The same holds for the numbered `me.person[N]`. A call site does not yet check
+that its caller runs as a person. Closing it needs a person-runner requirement on named
+person access, checked where it is called. That is a follow-up (§3).
+
 So the 3,129 numbered reads left in behavioural mode are a lifter matter.
 `engine_names.rs` (`sims-antics-lift`) skips any root it does not know to be a Sim or a
 handle. It can name the reads on `me` in a tree that declares `me: &Actor` /
@@ -124,23 +147,36 @@ still counts.
 
 This is sound for three reasons:
 
-- These names are builtins on every receiver. `is_self_builtin_method` dispatches them
-  before helper lookup, so a method of that name is never a tree or helper call.
+- `contains`, `contains_all` and `contains_any` are reserved builtins on every receiver.
+  `is_self_builtin_method` dispatches them before helper lookup, so a method of that name is
+  never a tree or helper call. `intersects` and `is_empty` are not reserved: `self.is_empty()`
+  calls a tree or helper of that name. So they count as tests only in a file that declares,
+  imports or externs no callable so named (`UserFlagTestGuard`, set by the cursor pass as
+  `UserDrawGuard` is for `random`). In such a file every `.is_empty()` / `.intersects(..)`
+  counts as a call, a test of a flags value too.
 - `lower_bitflag_predicate` lowers a single-bit constant test to a `flag_test` node, the
   node `has_bit(N)` builds.
 - Every other form (several bits, a non-constant argument, `is_empty`) compares the receiver
   or a fresh local. A fresh local is a `local[i]`, never a temp.
 
-A call such as `Expansions::from_raw(n)` inside the argument still counts as a call. The
+A call such as `Expansions::from_raw(n)` inside the argument still counts as a call.
+
+Whether the names are reserved is left alone. Reserving `is_empty` and `intersects` would
+refuse a tree of that name that the lifter or an author writes, and it would change which
+callable runs. The
 lint's `temp_binding` uses the compiler's `check_binding`. So it now names a store read
 across a flag test, and the proposal builds the bytes of the register spelling.
 
 ## 3. Consequences
 
-- **Byte parity.** _(filled in from the gate run)_
-- **`check-corpus`.** _(filled in from the gate run)_
+- **Byte parity.** On 30,707 outputs (the v78 strict4 and beh4 corpora and open-pack, built
+  from main a13058540 and from this branch), every v78 output is byte-identical. In
+  open-pack, only `open-fridge` changes (158,789 → 159,077 bytes), and the pack FAR with it:
+  its `cook` and `prep` searches get back the fallback scan §2.1 enables.
+- **`check-corpus`.** strict4 and beh4, 1,191 files each: 0 check failures, 0 unformatted,
+  0 lint errors, 0 failed. Warnings are unchanged.
 - **Tests.**
-  - `sims-antics` `tests/integration/v3_2_wave6d2b_prep.rs` has 17 tests:
+  - `sims-antics` `tests/integration/v3_2_wave6d2b_prep.rs` has 22 tests:
     - the fallback's candidate tests for `Mutex<()>`, `Mutex<ObjectId>` and `bool` guards,
       and the guards that stay complex;
     - tails in `unsafe` blocks, nested, branching and with a guard, compared with the
@@ -148,7 +184,11 @@ across a flag test, and the proposal builds the bytes of the register spelling.
     - the formatter's tail and footer lines, with idempotence and token preservation;
     - person names on `Actor` and Sim contexts, and their refusal on an object's `me`;
     - bindings across `contains` / `intersects` (the bytes of the `has_bit` spelling),
-      multi-bit tests that store no temp, and a call that still ends a binding.
+      multi-bit tests that store no temp, and a call that still ends a binding;
+    - the review round's regressions: `Mutex` methods refuse type arguments; an empty
+      `unsafe { }` or a block `const` after a tail; a variable named `dead_nodes`; a tree or
+      helper named `is_empty` / `intersects` ending a binding; a footer after a `raw { .. }`
+      block.
   - `sims-antics-lint` `tests/integration/v3_2_wave6d2b_prep_lint.rs` checks that
     `temp_binding` proposes across `has_bit`, `contains` and `intersects` and still stops at
     a tree call, and that the new forms format and lint clean.
@@ -169,6 +209,16 @@ across a flag test, and the proposal builds the bytes of the register spelling.
   - Name person words on `me` in `Actor` and Sim trees (§2.4).
   - Name expansion bits before the temp bindings, now that `temp_binding` binds across
     `contains` (§2.5).
+- **Follow-up for the compiler.** Check that a call to a helper that names person words on
+  `me` comes from a tree that runs as a person (§2.4, older than this wave).
+- **Review.** One GPT-6.2 Sol round answered (a)–(d). Its findings are fixed with regression
+  tests:
+  - a non-final unsafe tail made final by an item that builds nothing (§2.2);
+  - `is_empty` / `intersects` callables (§2.5);
+  - a variable named `dead_nodes` (§2.3);
+  - type arguments on `Mutex` methods (§2.1).
+
+  The `actor(me)` gap is older and recorded above.
 - **Reopen if** a bitflags method gains a form that stages a value in a temp, if a `Mutex`
   word can hold 0 while held, or if the fallback learns to test compound guards (then
   `a && b` of word tests can be summarized too).

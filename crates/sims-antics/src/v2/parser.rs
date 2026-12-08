@@ -180,6 +180,7 @@ fn slice_parser(tokens: Vec<Token>) -> Parser {
         item_const_read: false,
         tails: Vec::new(),
         arm_tails: Vec::new(),
+        nonfinal_tails: Vec::new(),
         std_module: false,
         erase_unsafe_exprs: true,
         unsafe_depth: 0,
@@ -288,6 +289,7 @@ fn file_parser(tokens: Vec<Token>, std_module: bool, erase_unsafe_exprs: bool) -
         item_const_read: false,
         tails: Vec::new(),
         arm_tails: Vec::new(),
+        nonfinal_tails: Vec::new(),
         std_module,
         erase_unsafe_exprs,
         unsafe_depth: 0,
@@ -326,6 +328,10 @@ struct Parser {
     /// Bare match-arm expressions (`0 => f(),`): statements in general, but the value of a
     /// value-returning function's final `match` (`match a { 0 => 1, _ => 2 }`).
     arm_tails: Vec<Span>,
+    /// Tails and arm tails of a block whose last item, as written, is no statement (a block
+    /// `const`, or in the lowering parse an `unsafe { }` block that declares nothing and is
+    /// empty): none ends the block once those items are spelled away, so none is a value.
+    nonfinal_tails: Vec<Span>,
     /// Parsing a built-in `std` module (`parse_v2_std_file`).
     std_module: bool,
     erase_unsafe_exprs: bool,

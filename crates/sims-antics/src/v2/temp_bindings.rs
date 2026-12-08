@@ -62,6 +62,9 @@ thread_local! {
     /// The file being desugared declares or imports a callable named `random`, which then
     /// is no draw: [`UserDrawGuard`].
     static USER_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The file being desugared declares or imports a callable named as one of
+    /// [`UNRESERVED_FLAG_TESTS`], which then may be a call: [`UserFlagTestGuard`].
+    static USER_FLAG_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Marks the file being desugared as one whose `random(..)` may be a callable of its own (a
@@ -78,6 +81,28 @@ impl UserDrawGuard {
 impl Drop for UserDrawGuard {
     fn drop(&mut self) {
         USER_DRAW.with(|c| c.set(self.0));
+    }
+}
+
+/// The bitflags tests whose names are not reserved builtins
+/// (`lower::is_self_builtin_method`): a tree, helper or import of such a name is called by
+/// `x.<name>()` in place of the test.
+pub(crate) const UNRESERVED_FLAG_TESTS: [&str; 2] = ["intersects", "is_empty"];
+
+/// Marks the file being desugared as one with a callable named as one of
+/// [`UNRESERVED_FLAG_TESTS`]: while it lives, a method call of that name is a call like any
+/// other to the checks here.
+pub(crate) struct UserFlagTestGuard(bool);
+
+impl UserFlagTestGuard {
+    pub(crate) fn set(user: bool) -> Self {
+        Self(USER_FLAG_TEST.with(|c| c.replace(user)))
+    }
+}
+
+impl Drop for UserFlagTestGuard {
+    fn drop(&mut self) {
+        USER_FLAG_TEST.with(|c| c.set(self.0));
     }
 }
 
@@ -635,17 +660,20 @@ struct Effect {
 }
 
 /// Whether `e` is a bitflags test (`flags.contains(F)`, `.intersects(F)`, `.is_empty()`,
-/// `.contains_all([..])`, `.contains_any([..])`): a builtin on every receiver (a method of
-/// that name is never a tree or helper call), lowered to a `flag_test` or a compare on a local
-/// of its own, as `flags.has_bit(N)` is a `flag_test`. It writes no temp; its receiver and
-/// arguments are walked as any operands are.
+/// `.contains_all([..])`, `.contains_any([..])`), lowered to a `flag_test` or a compare on a
+/// local of its own, as `flags.has_bit(N)` is a `flag_test`. It writes no temp; its receiver
+/// and arguments are walked as any operands are. `contains`, `contains_all` and
+/// `contains_any` are reserved builtins on every receiver, never a tree or helper call;
+/// `intersects` and `is_empty` are tests only in a file with no callable of that name
+/// ([`UserFlagTestGuard`]).
 fn is_flag_test(e: &V2Expr) -> bool {
     matches!(e, V2Expr::MethodCall { method, type_args, .. }
     if type_args.is_empty()
-        && matches!(
-            method.as_str(),
-            "contains" | "intersects" | "is_empty" | "contains_all" | "contains_any"
-        ))
+        && match method.as_str() {
+            "contains" | "contains_all" | "contains_any" => true,
+            m if UNRESERVED_FLAG_TESTS.contains(&m) => !USER_FLAG_TEST.with(std::cell::Cell::get),
+            _ => false,
+        })
 }
 
 /// Whether evaluating `e` may run a call that writes the temps (any call but the draw and a

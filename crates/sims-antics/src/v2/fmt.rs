@@ -891,10 +891,28 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
 
     let mut dead_entry = vec![false; n];
     let mut dead_footer = vec![false; n];
+    // A `dead_nodes` word starting a statement: after a statement's `;` or `}`, a `raw { .. }`
+    // block, a block's `{`, or a tail value's last token. In an operand
+    // (`if dead_nodes { .. }`) it is a variable.
+    let starts_statement = |w: usize| {
+        w == 0 || {
+            let p = &toks[w - 1];
+            match p.class {
+                Class::Ident => !is_space_keyword(&p.text),
+                Class::Number | Class::Str | Class::Color | Class::Raw => true,
+                Class::Label => false,
+                Class::Punct => {
+                    matches!(p.text.as_str(), ";" | "{" | "}" | ")" | "]" | "?")
+                        || generic_close[w - 1]
+                }
+            }
+        }
+    };
     for o in 1..n {
         if is_punct(o, "{")
             && toks[o - 1].class == Class::Ident
             && text(o - 1) == "dead_nodes"
+            && starts_statement(o - 1)
             && let Some(c) = partner[o]
         {
             for k in o + 1..c {

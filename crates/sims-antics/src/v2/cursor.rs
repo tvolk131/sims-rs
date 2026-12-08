@@ -189,6 +189,10 @@ pub struct CursorParams {
     /// The file declares or imports a callable named `random`, which `random(..)` may then
     /// run instead of the draw ([`crate::v2::temp_bindings::UserDrawGuard`]).
     user_draw: bool,
+    /// The file declares or imports a callable named `intersects` or `is_empty`, which
+    /// `x.<name>()` may then run instead of the bitflags test
+    /// ([`crate::v2::temp_bindings::UserFlagTestGuard`]).
+    user_flag_test: bool,
 }
 
 /// Notes `value` for `key`: a key noted twice with different slots has none.
@@ -315,6 +319,7 @@ impl CursorParams {
         self.sim_trees.extend(other.sim_trees.iter().cloned());
         self.note_shadows(other.moving_fns.names());
         self.user_draw |= other.user_draw;
+        self.user_flag_test |= other.user_flag_test;
     }
 }
 
@@ -336,7 +341,13 @@ fn file_params(file: &V2File, imported: &BTreeSet<String>) -> FileParams {
         ..CursorParams::default()
     };
     top.note_fns(&file_fns(file));
-    top.user_draw = declares_draw(file);
+    top.user_draw = declares_callable(file, |n| n == "random");
+    let flag_test = |n: &str| crate::v2::temp_bindings::UNRESERVED_FLAG_TESTS.contains(&n);
+    top.user_flag_test = declares_callable(file, flag_test)
+        || imported.iter().any(|n| flag_test(n))
+        || file.items.iter().any(
+            |item| matches!(item, V2Item::ExternMod(e) if e.fns.iter().any(|f| flag_test(&f.name))),
+        );
     for item in &file.items {
         if let V2Item::ExternMod(e) = item {
             top.note_extern(e);
@@ -519,9 +530,9 @@ fn file_fns(file: &V2File) -> Vec<&crate::v2::ast::FnDecl> {
     out
 }
 
-/// Whether `file` declares a helper or tree named `random`, or imports one so named.
-fn declares_draw(file: &V2File) -> bool {
-    let named = |n: &str| n == "random";
+/// Whether `file` declares a helper or tree with a name `named` accepts, or imports one so
+/// named.
+fn declares_callable(file: &V2File, named: impl Fn(&str) -> bool) -> bool {
     file.uses
         .iter()
         .flat_map(|u| &u.items)
@@ -598,6 +609,7 @@ pub(crate) fn desugar_members(members: &mut [ObjectMember], params: &CursorParam
 
 fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> Result<()> {
     let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
+    let _flags = crate::v2::temp_bindings::UserFlagTestGuard::set(params.user_flag_test);
     for m in members {
         match m {
             ObjectMember::Tree(t) => {
@@ -653,6 +665,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
 /// An inline helper: its body, and the calls of its parameter defaults.
 fn desugar_fn(f: &mut crate::v2::ast::FnDecl, params: &CursorParams) -> Result<()> {
     let _draw = crate::v2::temp_bindings::UserDrawGuard::set(params.user_draw);
+    let _flags = crate::v2::temp_bindings::UserFlagTestGuard::set(params.user_flag_test);
     crate::v2::temp_args::refuse_named_temps(&f.name, f.span, "an inline helper")?;
     for d in f.params.iter().filter_map(|p| p.default.as_ref()) {
         crate::v2::temp_args::refuse_staged_in(d, "a parameter default")?;

@@ -33,6 +33,10 @@ pub(in crate::v2::lower) fn unknown_method(method: &str, span: Span) -> Error {
 /// `.lock()` on a mutex.
 pub(in crate::v2::lower) const MUTEX_LOCK: &str = "a Sims 1 tree runs single-threaded and cooperatively, so a blocking 'lock()' could only wait forever: take the mutex with 'try_lock()' ('let Some(_g) = self.occupied.try_lock() else { return false; };')";
 
+/// A `Mutex` method call ([`TreeLowerer::mutex_method`]): the mutex place, the method, its
+/// arguments, the call's span and the mutex's inner type.
+type MutexCall<'e> = (&'e V2Expr, &'e str, &'e [CallArg], Span, MutexInner);
+
 impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn lower_guard(
         &mut self,
@@ -480,23 +484,39 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// `m.is_locked()`, `m.lock()`, `m.try_lock()`, `m.holder()` on a `Mutex<T>` field `m`:
-    /// `Some(receiver, method)` when `e` is one.
+    /// `Some(receiver, method)` when `e` is one. None takes type arguments (the error), as the
+    /// functional guard summary does not read `m.is_locked::<T>()`
+    /// (`schema::summarize_functional_guard`).
     pub(in crate::v2::lower) fn mutex_method<'e>(
         &self,
         e: &'e V2Expr,
-    ) -> Option<(&'e V2Expr, &'e str, &'e [CallArg], Span, MutexInner)> {
+    ) -> Result<Option<MutexCall<'e>>> {
         let V2Expr::MethodCall {
             span,
             receiver,
             method,
+            type_args,
             args,
-            ..
         } = e.without_unsafe()
         else {
-            return None;
+            return Ok(None);
         };
-        let inner = self.mutex_field_type(receiver)?;
-        Some((receiver, method.as_str(), args.as_slice(), *span, inner))
+        let Some(inner) = self.mutex_field_type(receiver) else {
+            return Ok(None);
+        };
+        if !type_args.is_empty() {
+            return Err(Error::at(
+                *span,
+                format!("'{method}()' on a 'Mutex' takes no type argument"),
+            ));
+        }
+        Ok(Some((
+            receiver,
+            method.as_str(),
+            args.as_slice(),
+            *span,
+            inner,
+        )))
     }
 
     /// The condition `m.is_locked()` (`Some`), or the error any other mutex method gives as a
@@ -505,7 +525,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         e: &V2Expr,
     ) -> Result<Option<mir::Cond>> {
-        let Some((receiver, method, args, span, _)) = self.mutex_method(e) else {
+        let Some((receiver, method, args, span, _)) = self.mutex_method(e)? else {
             return Ok(None);
         };
         match method {
@@ -527,7 +547,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         e: &V2Expr,
     ) -> Result<Option<(String, ValueType)>> {
-        let Some((receiver, method, args, span, inner)) = self.mutex_method(e) else {
+        let Some((receiver, method, args, span, inner)) = self.mutex_method(e)? else {
             return Ok(None);
         };
         if method != "is_locked" {

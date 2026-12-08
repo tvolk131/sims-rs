@@ -133,6 +133,36 @@ mod find_best_guard {
             assert_eq!(fallback_tests(guard), None, "{guard}");
         }
     }
+
+    /// A `Mutex` method takes no type argument, so no guard the summary leaves complex
+    /// builds as `is_locked()` does.
+    #[test]
+    fn mutex_methods_refuse_type_arguments() {
+        let msg = "takes no type argument";
+        expect_err(
+            &obj("!self.occupied.is_locked::<i16>()", "", "", "self.n = 1;"),
+            msg,
+        );
+        expect_err(
+            &obj(
+                "!self.busy",
+                "",
+                "",
+                "if self.user.is_locked::<i16>() { self.n = 1; }",
+            ),
+            msg,
+        );
+        // As `try_lock` already did.
+        expect_err(
+            &obj(
+                "!self.busy",
+                "",
+                "",
+                "let Some(_g) = self.occupied.try_lock::<i16>() else { return; }; self.n = 1;",
+            ),
+            "'try_lock' takes no argument",
+        );
+    }
 }
 
 // ---- tails inside `unsafe { .. }` ----------------------------------------------------------
@@ -207,6 +237,34 @@ mod unsafe_tails {
         expect_err(&bool_tree("'a: { self.n = 1; true }"), "expected ';'");
     }
 
+    /// An item after the block that builds no node (an empty `unsafe { }`, a block `const`)
+    /// still follows it: the tail is not the body's last, in the compiler and the formatter.
+    #[test]
+    fn an_item_that_builds_nothing_still_follows_the_tail() {
+        for body in [
+            "unsafe { let x = 1; self.n = x; true } unsafe {}",
+            "unsafe { self.n = 1; true } unsafe {}",
+            "unsafe { let x = 1; self.n = x; true } const UNUSED = 0;",
+            "unsafe { self.n = 1; true } const UNUSED = 0;",
+            "if self.n > 0 { true } else { false } const UNUSED = 0;",
+            "unsafe { unsafe { let x = 1; self.n = x; true } unsafe {} }",
+        ] {
+            let src = bool_tree(body);
+            expect_err(&src, "expected ';'");
+            assert!(format_v2_source(&src).is_err(), "{body}");
+        }
+        // A `match`'s bare arms stay statements, so the body does not return.
+        expect_err(
+            &bool_tree("match self.n { 0 => true, _ => false } const UNUSED = 0;"),
+            "must return on all control-flow paths",
+        );
+        // A block `const` before the tail is no item after it.
+        same(
+            &bool_tree("const K = 1; unsafe { self.n = K; true }"),
+            &bool_tree("const K = 1; unsafe { self.n = K; return true; }"),
+        );
+    }
+
     #[test]
     fn the_formatter_keeps_the_tail_on_its_own_line() {
         let src = bool_tree("unsafe { self.n = temp[0]; true }");
@@ -267,6 +325,47 @@ mod dead_nodes_footer {
             assert_eq!(format_v2_source(&out).expect("formats"), out, "idempotent");
             same(&src, &out);
         }
+    }
+
+    /// A variable named `dead_nodes` in an operand opens no footer, in a tree's body or in
+    /// a nested block.
+    #[test]
+    fn a_variable_named_dead_nodes_is_no_footer() {
+        for (body, line) in [
+            (
+                "let dead_nodes = self.n > 0; if dead_nodes { self.n = 1; }",
+                "        if dead_nodes {\n            self.n = 1;\n        }\n",
+            ),
+            (
+                "let dead_nodes = self.n > 0; if self.m > 0 { if !dead_nodes { self.n = 1; } }",
+                "            if !dead_nodes {\n                self.n = 1;\n            }\n",
+            ),
+        ] {
+            let src = obj("!self.busy", "", "", body);
+            let out = format_v2_source(&src).expect("formats");
+            assert!(out.contains(line), "{out}");
+            assert_eq!(format_v2_source(&out).expect("formats"), out, "idempotent");
+            same(&src, &out);
+        }
+    }
+
+    /// A footer after a `raw { .. }` block is a footer: its entries keep a line each.
+    #[test]
+    fn a_footer_after_a_raw_block() {
+        let src = obj(
+            "!self.busy",
+            "",
+            "",
+            &format!("self.n = 1; raw {{ return true; }} {ONE}"),
+        );
+        let out = format_v2_source(&src).expect("formats");
+        assert!(
+            out.contains(
+                "        raw { return true; }\n        dead_nodes {\n            1: op 2("
+            ),
+            "{out}"
+        );
+        assert_eq!(format_v2_source(&out).expect("formats"), out, "idempotent");
     }
 
     /// A footer after a statement keeps the layout it had.
@@ -388,6 +487,36 @@ mod temp_binding_flags {
             let lines = t_lines(&tree(body));
             let stores = lines.iter().filter(|l| l.starts_with("temp[")).count();
             assert_eq!(stores, 1, "{body}\n{lines:#?}");
+        }
+    }
+
+    /// `intersects` and `is_empty` are no reserved names: in a file with a tree, helper or
+    /// import so named, `x.is_empty()` may call it, which may write any temp.
+    #[test]
+    fn a_callable_named_like_a_test_is_a_call() {
+        for (decl, call) in [
+            (
+                "#[bhav(id = 4402)] fn is_empty(&mut self) { unsafe { temp[0] = 9; } }",
+                "self.is_empty();",
+            ),
+            (
+                "#[bhav(id = 4402)] fn intersects(&mut self, k: i16) { unsafe { temp[0] = k; } }",
+                "self.intersects(2);",
+            ),
+            (
+                "fn is_empty(&mut self) { unsafe { temp[0] = 9; } }",
+                "self.is_empty();",
+            ),
+            (
+                "#[bhav(id = 4402)] fn is_empty(&mut self) -> bool { unsafe { temp[0] = 9; } true }",
+                "if world.expansions.is_empty() { self.n = 1; }",
+            ),
+        ] {
+            let src = tree(&format!("#[temp(0)] let x = 3; {call} self.m = x;")).replace(
+                "    #[bhav(id = 4401)]",
+                &format!("    {decl}\n\n    #[bhav(id = 4401)]"),
+            );
+            expect_err(&src, "x");
         }
     }
 

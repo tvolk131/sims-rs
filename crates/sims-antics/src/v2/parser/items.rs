@@ -166,6 +166,7 @@ impl Parser {
             Some(last @ V2Stmt::Expr { .. }) => {
                 if let V2Stmt::Expr { span, .. } = last
                     && self.tails.contains(span)
+                    && !self.nonfinal_tails.contains(span)
                 {
                     used.push(*span);
                     tail_to_return(last);
@@ -211,6 +212,7 @@ impl Parser {
                     if let [last @ V2Stmt::Expr { .. }] = arm.body.as_mut_slice()
                         && let V2Stmt::Expr { span, .. } = last
                         && self.arm_tails.contains(span)
+                        && !self.nonfinal_tails.contains(span)
                     {
                         used.push(*span);
                         tail_to_return(last);
