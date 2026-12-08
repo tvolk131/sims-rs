@@ -1,5 +1,6 @@
-//! Behavioral tidying of the finished text: guards opening an `else` written as its own
-//! `else if`, declarations moved onto their first assignment, and bare tail expressions.
+//! Tidying of the finished text: guards opening an `else` written as its own `else if` and
+//! declarations moved onto their first assignment (behavioral), and bare tail expressions
+//! (both modes).
 
 use super::*;
 
@@ -12,6 +13,10 @@ const ELSE_GUARD_BUILDS: usize = 16;
 
 /// The most builds [`Model::sink_lets`] spends.
 const LET_SINK_BUILDS: usize = 32;
+
+/// The most builds [`Model::tail_expressions`] spends: the file's tails together, then
+/// halves of its functions.
+const TAIL_BUILDS: usize = 8;
 
 /// The indentation of `line`, in bytes.
 fn indent_of(line: &str) -> usize {
@@ -362,7 +367,8 @@ fn apply_let_sinks(text: &str, sinks: &[LetSink]) -> String {
 
 /// The edits writing the tail of the block whose lines are `lines[open + 1..close]` (its
 /// statements one indent past `indent`) as bare values: the last statement's `return X;`, or
-/// each branch's tail of a last `if` / `else if` / `else` chain that ends in `else`.
+/// each branch's tail of a last `if` / `else if` / `else` chain that ends in `else` (not
+/// through an `unsafe { }` block, whose tail the parser refuses).
 /// `None` when the tail is anything else, or when any branch's tail is.
 fn tail_edits(
     lines: &[&str],
@@ -374,6 +380,10 @@ fn tail_edits(
     let last = (open + 1..close)
         .rev()
         .find(|&k| !lines[k].trim().is_empty())?;
+    // A body ending in a `dead_nodes { .. }` footer keeps its `return`: the parser takes a
+    // tail before the footer, but the formatter writes it on the footer's line
+    // (`true dead_nodes {`), which reads worse than the `return`. The footer's closing `}` is
+    // not a chain's, so the walk below refuses it.
     let line = lines[last];
     if indent_of(line) != inner {
         return None;
@@ -425,19 +435,40 @@ fn tail_edits(
     Some(edits)
 }
 
-/// `text` with each value-returning `fn`'s final `return X;` written as the bare tail `X`
-/// (through a final `if` / `else` chain, every branch or none). The parser reads such a tail
-/// as the `return` it replaces, so the tree is the same.
-pub(super) fn bare_tails(text: &str) -> String {
+/// The `fn` signature on `trimmed` (a line's text), after any `#[..]` attributes that share
+/// its line (`#[ret(temp = 0)] fn f(..) -> Option<i16> {`).
+fn fn_signature(trimmed: &str) -> &str {
+    let mut rest = trimmed;
+    while let Some(attr) = rest.strip_prefix("#[") {
+        let mut depth = 1usize;
+        let Some(end) = attr.char_indices().find_map(|(k, c)| {
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(k)
+        }) else {
+            return rest;
+        };
+        rest = attr[end + 1..].trim_start();
+    }
+    rest
+}
+
+/// The edits writing each value-returning `fn`'s final `return X;` as the bare tail `X`
+/// (through a final `if` / `else` chain, every branch or none), one group per `fn`. The
+/// parser reads such a tail as the `return` it replaces, so the tree is the same.
+pub(super) fn tail_groups(text: &str) -> Vec<Vec<(usize, String)>> {
     let lines: Vec<&str> = text.split('\n').collect();
-    let mut edits: BTreeMap<usize, String> = BTreeMap::new();
+    let mut groups = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
-        let trimmed = line.trim_start();
-        let is_fn = (trimmed.starts_with("fn ") || trimmed.starts_with("pub fn "))
-            && trimmed.contains(") -> ")
-            && trimmed.ends_with('{');
+        let sig = fn_signature(line.trim_start());
+        let is_fn = (sig.starts_with("fn ") || sig.starts_with("pub fn "))
+            && sig.contains(") -> ")
+            && sig.ends_with('{');
         if !is_fn {
             i += 1;
             continue;
@@ -448,17 +479,26 @@ pub(super) fn bare_tails(text: &str) -> String {
             break;
         };
         if let Some(found) = tail_edits(&lines, i, close, indent) {
-            edits.extend(found);
+            groups.push(found);
         }
         i = close + 1;
     }
-    if edits.is_empty() {
+    groups
+}
+
+/// `text` with the line edits of `groups` written.
+fn apply_tail_groups(text: &str, groups: &[Vec<(usize, String)>]) -> String {
+    if groups.is_empty() {
         return text.to_owned();
     }
-    lines
+    let edits: BTreeMap<usize, &str> = groups
         .iter()
+        .flatten()
+        .map(|(k, l)| (*k, l.as_str()))
+        .collect();
+    text.split('\n')
         .enumerate()
-        .map(|(k, l)| edits.get(&k).map_or(*l, String::as_str))
+        .map(|(k, l)| edits.get(&k).copied().unwrap_or(l))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -527,17 +567,18 @@ impl Model {
         text
     }
 
-    /// In behavioral mode, the final `text` with bare tail expressions ([`bare_tails`]),
-    /// kept where the object builds `recompiled`'s bytes. Strict mode keeps each `return`.
+    /// The final `text` with bare tail expressions ([`tail_groups`]), kept by function where
+    /// the object builds `recompiled`'s bytes: tried together, then in halves. Both modes: the parser reads a tail as the `return` it
+    /// replaces (v3.2 Wave 6B-1), so strict mode's trees keep their nodes too.
     pub(super) fn tail_expressions(&self, text: String, recompiled: &RecompiledFile) -> String {
-        if !self.behavioral {
+        let groups = tail_groups(&text);
+        if groups.is_empty() {
             return text;
         }
-        let tailed = bare_tails(&text);
-        if tailed != text && self.same_bytes(&tailed, &recompiled.iff_bytes) {
-            tailed
-        } else {
-            text
-        }
+        let ok = |g: &[Vec<(usize, String)>]| {
+            self.same_bytes(&apply_tail_groups(&text, g), &recompiled.iff_bytes)
+        };
+        let kept = keep_joint(&groups, &ok, TAIL_BUILDS);
+        apply_tail_groups(&text, &kept)
     }
 }

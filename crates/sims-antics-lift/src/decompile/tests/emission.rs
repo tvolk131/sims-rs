@@ -168,10 +168,11 @@ impl FableClock {
     has(
         &lifted,
         &[
-            "return self.ready();",
-            "return !self.ready();",
-            "return !self.flags.contains(ObjectFlags::InUse);",
-            "} else {\n            return self.ready();",
+            // Each final return is the body's tail (v3.2 Wave 6B-1).
+            "pub fn ask(&self) -> bool {\n        self.ready()\n    }",
+            "pub fn ask_not(&self) -> bool {\n        !self.ready()\n    }",
+            "!self.flags.contains(ObjectFlags::InUse)\n    }",
+            "} else {\n            self.ready()\n        }",
         ],
     );
 }
