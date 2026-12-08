@@ -13,8 +13,9 @@
 //! [`check_binding`] (run by the desugar, `expand_temp_bindings`) refuses:
 //!
 //! * a read of the name where the register may no longer hold it: after a call (any call but
-//!   the builtin draw `random(..)`, which writes only its destination; a file declaring or
-//!   importing its own `random` has no draw), a raw block, a write through a computed index
+//!   the builtin draw `random(..)`, which writes only its destination, and a bitflags test
+//!   such as `flags.contains(F)`, which writes nothing, as `flags.has_bit(N)`; a file
+//!   declaring or importing its own `random` has no draw), a raw block, a write through a computed index
 //!   (`temp[i] = ..`) or a reference (`*p = ..`: an inline helper's `&mut` parameter may be a
 //!   caller's temp), a dynamic-sprite read by an index other than a register (staged in
 //!   `temp[0]`), a lock block, a loop step that may write the temps (an object walk, an
@@ -633,14 +634,30 @@ struct Effect {
     maybe: u32,
 }
 
-/// Whether evaluating `e` may run a call that writes the temps (any call but the draw, a
-/// closure, a diverging branch), or a dynamic-sprite read staging its index in `temp[0]`.
+/// Whether `e` is a bitflags test (`flags.contains(F)`, `.intersects(F)`, `.is_empty()`,
+/// `.contains_all([..])`, `.contains_any([..])`): a builtin on every receiver (a method of
+/// that name is never a tree or helper call), lowered to a `flag_test` or a compare on a local
+/// of its own, as `flags.has_bit(N)` is a `flag_test`. It writes no temp; its receiver and
+/// arguments are walked as any operands are.
+fn is_flag_test(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::MethodCall { method, type_args, .. }
+    if type_args.is_empty()
+        && matches!(
+            method.as_str(),
+            "contains" | "intersects" | "is_empty" | "contains_all" | "contains_any"
+        ))
+}
+
+/// Whether evaluating `e` may run a call that writes the temps (any call but the draw and a
+/// bitflags test, a closure, a diverging branch), or a dynamic-sprite read staging its index
+/// in `temp[0]`.
 fn calls_in(e: &V2Expr, name: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
         found |= match x {
             V2Expr::Call { callee, .. } => !is_draw(callee),
-            V2Expr::MethodCall { .. } | V2Expr::Closure { .. } | V2Expr::Block { .. } => true,
+            V2Expr::MethodCall { .. } => !is_flag_test(x),
+            V2Expr::Closure { .. } | V2Expr::Block { .. } => true,
             _ => stages_sprite_index(x, name),
         };
     });
@@ -727,6 +744,7 @@ impl Effect {
                     (!matches!(callee.as_ref(), V2Expr::Ident(..))).then_some(callee.as_ref());
                 self.args(callee, args, name, late, dest);
             }
+            V2Expr::MethodCall { .. } if is_flag_test(e) => self.node(&subexprs(e), name, late),
             V2Expr::MethodCall {
                 span,
                 receiver,

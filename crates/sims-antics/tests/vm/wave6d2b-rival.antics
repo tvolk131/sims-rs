@@ -1,0 +1,26 @@
+// Wave 6D-2B-Prep VM specs (synthetic): another pack's chopping board, which scores higher
+// than `wave6d2b-fallback.antics`'s board for both functionals and is never busy. Find Best
+// Object picks it first; the typed search then falls back to a free board of its own type.
+#[derive(Default)]
+struct RivalBoard {
+    uses: i16,
+}
+
+impl Object for RivalBoard {
+    const NAME: &str = "Rival Board";
+    const GUID: u32 = 0x7E00_6D51;
+}
+
+impl RivalBoard {
+    #[functional(prep, score = 90)]
+    fn prep(&mut self, sim: &mut Sim) -> i16 {
+        self.uses += 1;
+        return 1;
+    }
+
+    #[functional(cook, score = 90)]
+    fn cook(&mut self, sim: &mut Sim) -> i16 {
+        self.uses += 1;
+        return 1;
+    }
+}

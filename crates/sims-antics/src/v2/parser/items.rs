@@ -159,7 +159,8 @@ impl Parser {
 
     /// Turns the tail expression ending `body` into `return <expr>;`, looking through a final
     /// `if` / `match` statement into each of its branches (`if a > b { a } else { b }`,
-    /// `match a { 0 => 1, _ => 2 }`). Each converted span is pushed to `used`.
+    /// `match a { 0 => 1, _ => 2 }`) and into a final `unsafe { ..; value }` block. Each
+    /// converted span is pushed to `used`.
     fn tails_to_returns(&self, body: &mut [V2Stmt], used: &mut Vec<Span>) {
         match body.last_mut() {
             Some(last @ V2Stmt::Expr { .. }) => {
@@ -196,6 +197,14 @@ impl Parser {
                     self.tails_to_returns(else_body, used);
                 }
             }
+            // `unsafe { ..; value }` ending the body: its last expression is the body's value,
+            // as in Rust. `return value;` in its place compiles the same, so the value is read
+            // before the block's guards drop.
+            Some(V2Stmt::Block {
+                body,
+                is_unsafe: true,
+                ..
+            }) => self.tails_to_returns(body, used),
             Some(V2Stmt::Match { arms, .. }) => {
                 for arm in arms {
                     // A bare arm (`0 => 1,`) is the arm's value.

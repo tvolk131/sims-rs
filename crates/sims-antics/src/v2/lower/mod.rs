@@ -272,7 +272,8 @@ struct ResolvedBitflags {
 enum FunctionalGuardSummary {
     /// Functional declares no guard (always eligible if not in-use / disabled).
     None,
-    /// Guard is a simple boolean check on `self.<bool_state>` (or `!self.<bool_state>`).
+    /// Guard is a simple test of one attribute word against 0: `self.<bool_state>` or
+    /// `self.<mutex_state>.is_locked()` (`expect_true`), or either negated with `!`.
     AttrBool {
         attr_index: usize,
         expect_true: bool,

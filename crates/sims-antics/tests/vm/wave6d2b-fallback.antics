@@ -1,0 +1,70 @@
+// Wave 6D-2B-Prep VM specs (synthetic): the typed `find_best_object::<T>()` fallback on a
+// `Mutex` guard. When Find Best Object picks another pack's object, the search walks the
+// objects of type `T` for a free one; a functional guarded by `!self.m.is_locked()` skips
+// the busy ones, as one guarded by `!self.flag` does. Run by
+// `sims-antics test crates/sims-antics/tests/vm`.
+#[derive(Default)]
+struct Board {
+    occupied: Mutex<()>,
+    user: Mutex<ObjectId>,
+    found: i16,
+}
+
+impl Object for Board {
+    const NAME: &str = "Board";
+    const GUID: u32 = 0x7E00_6D50;
+}
+
+impl Board {
+    #[functional(prep, score = 10, guard = Self::can_prep)]
+    fn prep(&mut self, sim: &mut Sim) -> i16 {
+        return 1;
+    }
+
+    fn can_prep(&self, sim: &Sim) -> bool {
+        !self.occupied.is_locked()
+    }
+
+    #[functional(cook, score = 10, guard = Self::can_cook)]
+    fn cook(&mut self, sim: &mut Sim) -> i16 {
+        return 1;
+    }
+
+    fn can_cook(&self, sim: &Sim) -> bool {
+        !self.user.is_locked()
+    }
+
+    /// Finds a free board for the prep step; `found` counts the finds.
+    #[bhav(id = 4410)]
+    fn t_prep(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
+        let Some(_b) = find_best_object::<Board>(prep) else {
+            return false;
+        };
+        self.found += 1;
+        true
+    }
+
+    /// Finds a free board for the cook step (a `Mutex<ObjectId>` guard).
+    #[bhav(id = 4411)]
+    fn t_cook(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
+        let Some(_b) = find_best_object::<Board>(cook) else {
+            return false;
+        };
+        self.found += 1;
+        true
+    }
+
+    /// The fallback guards hold the busy board's word; a tail inside `unsafe { }` reads the
+    /// lock before its guard drops.
+    #[bhav(id = 4412)]
+    fn t_tail(&mut self, sim: &mut Sim) -> bool {
+        unsafe {
+            let Some(_g) = self.occupied.try_lock() else {
+                return false;
+            };
+            temp[0] = 1;
+            self.found = temp[0];
+            self.occupied.is_locked()
+        }
+    }
+}

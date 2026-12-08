@@ -602,6 +602,9 @@ struct Analysis {
     /// The token is directly inside a `dead_nodes { .. }` block, whose entries
     /// (`5: op 0x0002(..) -> true: 6, false: error;`) each stay on one line.
     dead_entry: Vec<bool>,
+    /// The token is the `dead_nodes` word opening a tree body's footer (its block is the
+    /// body's last item), which starts its own line, also after a tail expression.
+    dead_footer: Vec<bool>,
 }
 
 fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
@@ -887,6 +890,7 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
     }
 
     let mut dead_entry = vec![false; n];
+    let mut dead_footer = vec![false; n];
     for o in 1..n {
         if is_punct(o, "{")
             && toks[o - 1].class == Class::Ident
@@ -896,10 +900,12 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
             for k in o + 1..c {
                 dead_entry[k] = enclosing[k] == Some(o);
             }
+            dead_footer[o - 1] = c + 1 < n && is_punct(c + 1, "}");
         }
     }
     let mut a = Analysis {
         dead_entry,
+        dead_footer,
         partner,
         frame,
         generic_open,
@@ -1148,6 +1154,10 @@ impl<'a> Printer<'a> {
 
         // Raw blocks are whole statements.
         if self.toks[p].class == Class::Raw {
+            return Sep::Newline;
+        }
+        // A tree's `dead_nodes { .. }` footer starts its line, after a tail value too.
+        if self.a.dead_footer[i] {
             return Sep::Newline;
         }
 

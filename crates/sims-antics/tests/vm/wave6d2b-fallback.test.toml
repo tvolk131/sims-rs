@@ -1,0 +1,59 @@
+# Wave 6D-2B-Prep VM specs: the typed Find Best Object fallback on a `Mutex<()>` and a
+# `Mutex<ObjectId>` guard, on a lot that mixes in another pack's higher-scoring board, and a
+# tail inside `unsafe { }` read before its guard drops. Synthetic.
+# Run with `sims-antics test crates/sims-antics/tests/vm`.
+
+[subject]
+antics = "wave6d2b-fallback.antics"
+
+[lot]
+also = ["wave6d2b-rival.antics"]
+
+[sim]
+motives = { hunger = 0 }
+
+[[test]]
+name = "alone, the free board is found"
+tree = "t_prep"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { found = 1 } }
+
+[[test]]
+name = "beside a higher-scoring rival, the free board is the fallback"
+tree = "t_prep"
+me = "sim"
+stack_obj = "object"
+given = { create = ["wave6d2b-rival"] }
+expect = { result = true, attrs = { found = 1 } }
+
+[[test]]
+name = "beside a rival, a busy board is skipped"
+tree = "t_prep"
+me = "sim"
+stack_obj = "object"
+given = { create = ["wave6d2b-rival"], attrs = { occupied = 1 } }
+expect = { result = false, attrs = { occupied = 1, found = 0 } }
+
+[[test]]
+name = "a Mutex<ObjectId> guard: the free board is the fallback"
+tree = "t_cook"
+me = "sim"
+stack_obj = "object"
+given = { create = ["wave6d2b-rival"], attrs = { occupied = 1 } }
+expect = { result = true, attrs = { found = 1 } }
+
+[[test]]
+name = "a Mutex<ObjectId> guard: a board some Sim holds is skipped"
+tree = "t_cook"
+me = "sim"
+stack_obj = "object"
+given = { create = ["wave6d2b-rival"], attrs = { user = 1 } }
+expect = { result = false, attrs = { user = 1, found = 0 } }
+
+[[test]]
+name = "a tail inside unsafe reads the lock before its guard drops"
+tree = "t_tail"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, found = 1 } }
