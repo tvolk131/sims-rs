@@ -119,6 +119,10 @@ pub(super) struct TreeCheckKey {
     callees: Vec<CalleeCtxKey>,
     live_out_temps: u8,
     allow_locals_from_zero: bool,
+    /// The relation's mode: a strict check observes the last branch result (at a fault, too)
+    /// and a behavioral one does not, so one cache never answers one mode with the other's
+    /// verdict.
+    observes_last_result: bool,
 }
 
 type ObjCtxEntry = (
@@ -165,6 +169,7 @@ impl TreeCheckCache {
         never_false: Option<&BTreeSet<u16>>,
         live_out_temps: u8,
         allow_locals_from_zero: bool,
+        observes_last_result: bool,
     ) -> TreeCheckKey {
         let obj_ctx_id = self.intern_obj_ctx(ctx);
         let mut opcodes: Vec<u16> = Vec::with_capacity(original_callees.len() + 4);
@@ -188,10 +193,14 @@ impl TreeCheckCache {
                     .argless_callees
                     .as_ref()
                     .is_some_and(|s| s.contains(&opcode)),
-                is_overwriter: ctx
-                    .last_result_overwriters
-                    .as_ref()
-                    .is_some_and(|s| s.contains(&opcode)),
+                // Only a relation that observes the last branch result reads which callees
+                // overwrite it; behavioral mode never does (Wave 5D-4), so its keys leave it
+                // out and a change to the set evicts nothing there.
+                is_overwriter: observes_last_result
+                    && ctx
+                        .last_result_overwriters
+                        .as_ref()
+                        .is_some_and(|s| s.contains(&opcode)),
                 dead_args: ctx
                     .dead_args
                     .as_ref()
@@ -208,6 +217,7 @@ impl TreeCheckCache {
             callees,
             live_out_temps,
             allow_locals_from_zero,
+            observes_last_result,
         }
     }
 

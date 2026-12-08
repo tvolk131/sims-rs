@@ -331,11 +331,13 @@ impl FableLoom {
         &lifted,
         &[
             "self.attr_3 = 4;",
-            "stack_obj.attr[1] = self.attr_3;",
-            "stack_obj.data[2] = 5;",
-            "temp[1] = stack_obj.person[4];",
-            "stack_obj = self.id;",
-            "stack_obj.motive[2] = 1;",
+            // The cursor it moves is a `mut` handle (Wave 6C-2).
+            "let mut obj: Object = unsafe { temp[0] };",
+            "obj.attr[1] = self.attr_3;",
+            "obj.data[2] = 5;",
+            "temp[1] = obj.person[4];",
+            "obj = self.id;",
+            "obj.motive[2] = 1;",
         ],
     );
     assert!(!lifted.contains("raw {"), "{lifted}");

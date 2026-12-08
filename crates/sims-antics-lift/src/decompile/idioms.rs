@@ -493,24 +493,16 @@ impl Model {
 
     /// In behavioral mode, the final `text` with `!(a op b)` tests written as the flipped
     /// comparison (`a <= b` for `!(a > b)`). The flip is the opposite compare node with its
-    /// branches swapped back, so it changes the node's own result: it is taken only where
-    /// `verify/live.rs` (with `observe_last_result: true` unchanged) formally proves the tree's
-    /// BHAV code equivalent:
-    /// - (in strict mode) never in a tree reported `Identical`, which would regress to
-    ///   `Equivalent` (behavioral mode compares no bytes: [`same_standing`]), and never
-    ///   in a tree whose direct BHAV proof (`check_tree`) is not `Equivalent` or `Identical`
-    ///   (trees whose BHAV code IS proven `Equivalent` and only masked by a settled resource /
-    ///   object / sound gap remain eligible so long as their post-flip BHAV code still proves
-    ///   `Equivalent` and their reported verdict does not change);
-    /// - per-tree bisection keeps all provably equivalent flips in a tree even when another
-    ///   flip in the same tree is observable;
-    /// - no flip is kept unless every tree's reported verdict stands as it did too.
-    ///
-    /// In a tree reported `Inconclusive` (since v2.36) a flip is also taken on `lint`'s proof:
-    /// `negated_comparison` reports it when lowering finds both successors overwrite the last
-    /// result before anything reads it, in every copy lowered, so no run observes the node's
-    /// opposite result. The tree must stay `Inconclusive`; if the build or any other verdict
-    /// changes, only the checker's flips are kept.
+    /// branches swapped back: it reads the same operands and takes the same branch, and only
+    /// the node's own result (the thread's last branch result) differs, which the behavioral
+    /// relation never observes (Wave 5D-4). So every flip is tried at once, and the build is
+    /// still checked, since a flipped test need not lower to one node:
+    /// - a tree whose BHAV code is proven (`check_tree`: `Equivalent` or `Identical`) takes
+    ///   its flips where its rebuilt code is proven too;
+    /// - a tree reported `Inconclusive` takes them where [`Self::rebuild_equivalent`] proves
+    ///   its rebuilt code behaves as the build before the flips did (a relative proof);
+    /// - a tree that fails is bisected (per-tree halves, [`NEGATION_BUILDS`] rounds), and no
+    ///   flip is kept unless no tree's reported verdict gets worse ([`no_verdict_regressed`]).
     ///
     /// Strict mode keeps every `!(a op b)`: the flipped node is never the same bytes.
     pub(super) fn flip_negations(
@@ -523,64 +515,36 @@ impl Model {
             return (text, recompiled, checks);
         }
         self.refresh_incremental_base(&text, &recompiled.iff_bytes);
-        let all_flips = negated_comparisons(&text);
-        if all_flips.is_empty() {
-            return (text, recompiled, checks);
-        }
-        // In a tree reported `Inconclusive` the checker cannot prove a flip, but `lint` may:
-        // `negated_comparison` reports one whose both successors overwrite the last result
-        // before anything reads it (lowering's own liveness, in every copy lowered), so the
-        // flip changes nothing a run observes. Those are kept on that proof.
-        let lint_starts: BTreeSet<usize> = if all_flips
-            .iter()
-            .any(|f| matches!(checks.get(&f.tree), Some(TreeCheck::Inconclusive(_))))
-        {
-            sims_antics_lint::lint_v2_no_byte_trials(&text, "decompiled.antics")
-                .map(|diags| {
-                    diags
-                        .iter()
-                        .filter(|d| d.rule == sims_antics_lint::NEGATED_COMPARISON)
-                        .filter_map(|d| d.fix.as_ref()?.edits.first().map(|e| e.start))
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            BTreeSet::new()
-        };
-        let lint_flips: Vec<Flip> = all_flips
-            .iter()
-            .filter(|f| {
-                lint_starts.contains(&f.range.start)
-                    && matches!(checks.get(&f.tree), Some(TreeCheck::Inconclusive(_)))
-            })
-            .cloned()
-            .collect();
         let mut by_tree: BTreeMap<u16, Vec<Flip>> = BTreeMap::new();
-        for f in all_flips {
+        for f in negated_comparisons(&text) {
             by_tree.entry(f.tree).or_default().push(f);
         }
-        // Only trees whose direct BHAV code proof is already `Equivalent` or `Identical`; in
-        // strict mode none reported `Identical` (no `Identical -> Equivalent` regression).
+        // Each tree's flips, and the trees proven against the build before them.
         let mut todo: BTreeMap<u16, Vec<Vec<Flip>>> = BTreeMap::new();
+        let mut relative: BTreeSet<u16> = BTreeSet::new();
         for (id, flips) in by_tree {
-            let frozen = !self.behavioral && matches!(checks.get(&id), Some(TreeCheck::Identical));
-            if frozen || !checks.contains_key(&id) {
-                continue;
-            }
             let Some(t) = self.tree(id).filter(|t| t.omitted.is_none()) else {
                 continue;
             };
-            if matches!(
-                self.check_tree(t, &recompiled, cache),
-                TreeCheck::Equivalent | TreeCheck::Identical
-            ) {
-                todo.insert(id, vec![flips]);
+            match checks.get(&id) {
+                None => continue,
+                Some(TreeCheck::Inconclusive(_)) => {
+                    relative.insert(id);
+                }
+                Some(_) => {
+                    if !matches!(
+                        self.check_tree(t, &recompiled, cache),
+                        TreeCheck::Equivalent | TreeCheck::Identical
+                    ) {
+                        continue;
+                    }
+                }
             }
+            todo.insert(id, vec![flips]);
         }
-        if todo.is_empty() && lint_flips.is_empty() {
+        if todo.is_empty() {
             return (text, recompiled, checks);
         }
-
         let apply_flips = |flips: &[&Flip]| -> String {
             let mut sorted: Vec<&Flip> = flips.to_vec();
             sorted.sort_by_key(|f| std::cmp::Reverse(f.range.start));
@@ -590,7 +554,27 @@ impl Model {
             }
             out
         };
-
+        let proven = |id: u16, rebuilt: &RecompiledFile, cache: &mut TreeCheckCache| {
+            self.tree(id).is_some_and(|t| {
+                if relative.contains(&id) {
+                    self.rebuild_equivalent(t, &recompiled, rebuilt)
+                } else {
+                    matches!(
+                        self.check_tree(t, rebuilt, cache),
+                        TreeCheck::Equivalent | TreeCheck::Identical
+                    )
+                }
+            })
+        };
+        let split = |todo: &mut BTreeMap<u16, Vec<Vec<Flip>>>, id: u16, chunk: Vec<Flip>| {
+            if chunk.len() > 1 {
+                let mid = chunk.len() / 2;
+                let (a, b) = chunk.split_at(mid);
+                let stack = todo.entry(id).or_default();
+                stack.push(b.to_vec());
+                stack.push(a.to_vec());
+            }
+        };
         let mut kept: BTreeMap<u16, Vec<Flip>> = BTreeMap::new();
         for _ in 0..NEGATION_BUILDS {
             let mut active: Vec<(u16, Vec<Flip>)> = Vec::new();
@@ -608,85 +592,40 @@ impl Model {
             if active.is_empty() {
                 break;
             }
-            let mut trial: Vec<&Flip> = kept.values().flat_map(|v| v.iter()).collect();
+            let mut trial: Vec<&Flip> = kept.values().flatten().collect();
             for (_, chunk) in &active {
                 trial.extend(chunk.iter());
             }
-            let flipped = apply_flips(&trial);
-            let Ok(rebuilt) = self.compile(&flipped) else {
+            let Ok(rebuilt) = self.compile(&apply_flips(&trial)) else {
                 for (id, chunk) in active {
-                    if chunk.len() > 1 {
-                        let mid = chunk.len() / 2;
-                        let (a, b) = chunk.split_at(mid);
-                        let stack = todo.entry(id).or_default();
-                        stack.push(b.to_vec());
-                        stack.push(a.to_vec());
-                    }
+                    split(&mut todo, id, chunk);
                 }
                 continue;
             };
             for (id, chunk) in active {
-                let Some(t) = self.tree(id) else {
-                    continue;
-                };
-                let ok = matches!(
-                    self.check_tree(t, &rebuilt, cache),
-                    TreeCheck::Equivalent | TreeCheck::Identical
-                );
-                if ok {
+                if proven(id, &rebuilt, cache) {
                     kept.entry(id).or_default().extend(chunk);
-                } else if chunk.len() > 1 {
-                    let mid = chunk.len() / 2;
-                    let (a, b) = chunk.split_at(mid);
-                    let stack = todo.entry(id).or_default();
-                    stack.push(b.to_vec());
-                    stack.push(a.to_vec());
+                } else {
+                    split(&mut todo, id, chunk);
                 }
             }
         }
-        let proven: Vec<&Flip> = kept.values().flat_map(|v| v.iter()).collect();
-        let mut with_lint = proven.clone();
-        with_lint.extend(
-            lint_flips
-                .iter()
-                .filter(|l| !proven.iter().any(|p| p.range.start == l.range.start)),
-        );
-        let lint_trees: BTreeSet<u16> = lint_flips.iter().map(|f| f.tree).collect();
-        // The lint-proven flips with the checker's, then the checker's alone.
-        for (final_flips, lint) in [(with_lint, true), (proven, false)] {
-            if final_flips.is_empty() || (lint && lint_flips.is_empty()) {
-                continue;
-            }
-            let flipped = apply_flips(&final_flips);
-            let Ok(rebuilt) = self.compile(&flipped) else {
-                continue;
-            };
-            let (new_checks, _) = self.check_all(&rebuilt, cache);
-            // A lint-proven tree stays `Inconclusive` (its reason may read differently); every
-            // other verdict is unchanged.
-            let verdicts_preserved = new_checks.len() == checks.len()
-                && new_checks
-                    .iter()
-                    .all(|(id, new)| match (checks.get(id), new) {
-                        (Some(TreeCheck::Inconclusive(_)), TreeCheck::Inconclusive(_)) => {
-                            lint && lint_trees.contains(id) || checks.get(id) == Some(new)
-                        }
-                        (Some(old), new) => same_standing(old, new, self.behavioral),
-                        (None, _) => false,
-                    });
-            let codes_proven = kept.keys().all(|&id| {
-                self.tree(id).is_some_and(|t| {
-                    matches!(
-                        self.check_tree(t, &rebuilt, cache),
-                        TreeCheck::Equivalent | TreeCheck::Identical
-                    )
-                })
-            });
-            if verdicts_preserved && codes_proven {
-                return (flipped, rebuilt, new_checks);
-            }
+        let flips: Vec<&Flip> = kept.values().flatten().collect();
+        if flips.is_empty() {
+            return (text, recompiled, checks);
         }
-        (text, recompiled, checks)
+        let flipped = apply_flips(&flips);
+        let Ok(rebuilt) = self.compile(&flipped) else {
+            return (text, recompiled, checks);
+        };
+        let (new_checks, _) = self.check_all(&rebuilt, cache);
+        if no_verdict_regressed(&checks, &new_checks, true)
+            && kept.keys().all(|&id| proven(id, &rebuilt, cache))
+        {
+            (flipped, rebuilt, new_checks)
+        } else {
+            (text, recompiled, checks)
+        }
     }
 
     /// The final `text` with an `allow` above each `!(a op b)` lint `negated_comparison`

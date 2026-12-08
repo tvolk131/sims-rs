@@ -1,10 +1,10 @@
 //! `.antics` v3.2 Wave 6B-2 under the linter: an enum state machine, a `#[rel_row]` enum, the
 //! named person words and `Expansions` bits, and an extern call with contexts and `#[temp(N)]`
-//! parameters format canonically and lint clean. The lint does not yet propose the new names
-//! for their numbers (the lift writes them in a follow-up), and still proposes the older ones.
+//! parameters format canonically and lint clean. Since Wave 6C-2 the lint proposes the new names
+//! for their numbers (the lift writes them), as it does the older ones.
 //! All sources are synthetic.
 
-use crate::v2_helpers::{check_fmt_and_lint, compile_bytes, none, one};
+use crate::v2_helpers::{check_fmt_and_lint, compile_bytes, one};
 
 const SRC: &str = r#"enum PlantState {
     Healthy,
@@ -89,7 +89,7 @@ impl Plant {{
 }
 
 #[test]
-fn the_new_names_are_not_proposed_yet() {
+fn the_new_names_are_proposed() {
     for body in [
         "temp[0] = sim.person[70];",
         "temp[0] = sim.person[46];",
@@ -97,14 +97,14 @@ fn the_new_names_are_not_proposed_yet() {
     ] {
         let source = tree(body);
         compile_bytes(&source);
-        none(&source, "untyped_engine_field");
+        one(&source, "untyped_engine_field");
     }
     for bit in [1, 2, 5] {
         let source = tree(&format!(
             "if world.expansions.has_bit({bit}) {{\n            temp[0] = 1;\n        }}"
         ));
         compile_bytes(&source);
-        none(&source, "untyped_engine_constant");
+        one(&source, "untyped_engine_constant");
     }
 }
 

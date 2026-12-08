@@ -310,6 +310,7 @@ fn callee_own_drop_inherit_waits_for_caller_to_keep_wave3_spellings() {
             None,
             0xFF,
             false,
+            true,
         );
         cache.insert(
             key,
@@ -763,4 +764,49 @@ fn a_tree_already_past_the_frame_lint_allows_it() {
     assert_eq!(allow(sims_antics_lint::FRAME_NODE_WARN + 1, 0), 1);
     assert_eq!(allow(1, sims_antics_lint::FRAME_LOCAL_WARN), 0);
     assert_eq!(allow(1, sims_antics_lint::FRAME_LOCAL_WARN + 1), 1);
+}
+
+#[test]
+fn a_tree_check_key_names_its_mode() {
+    // `if !(temp[2] == 0) { return false; } temp[0] /= temp[1];` and its flip may fault with
+    // the last branch result left as each sets it: a strict check observes that, a
+    // behavioral one does not. With no callee to tell them apart, the keys still differ, so
+    // one cache never answers one mode with the other's verdict (Wave 6C-2 review).
+    let iff = compile_source(
+        "#[derive(Default)]\nstruct V62CacheMode {}\n\nimpl Object for V62CacheMode {\n    const NAME: &str = \"V6.2 Cache Mode\";\n    const GUID: u32 = 0x7E62_0101;\n}\n\nimpl V62CacheMode {\n    #[bhav(id = 4300, locals = 0)]\n    fn divide(&mut self) -> bool {\n        if !(temp[2] == 0) {\n            return false;\n        }\n        temp[0] /= temp[1];\n        true\n    }\n}\n",
+    );
+    let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+    let plan = Plan::initial(&model);
+    let generated = model.generate(&plan);
+    let rec = model.compile(&generated.text).ok().expect("compile");
+    let t = model.tree(4300).expect("tree");
+    let rebuilt = rec.trees.get(&4300).expect("rebuilt");
+    let mut cache = TreeCheckCache::default();
+    let [strict, behavioral] = [true, false].map(|observes| {
+        cache.make_key(
+            4300,
+            &t.original_callees,
+            rebuilt,
+            &rec.ctx,
+            None,
+            None,
+            0xFF,
+            false,
+            observes,
+        )
+    });
+    assert!(strict != behavioral);
+    cache.insert(strict, TreeCheck::Identical);
+    let again = cache.make_key(
+        4300,
+        &t.original_callees,
+        rebuilt,
+        &rec.ctx,
+        None,
+        None,
+        0xFF,
+        false,
+        false,
+    );
+    assert!(cache.get(&again).is_none());
 }

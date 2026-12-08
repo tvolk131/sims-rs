@@ -443,6 +443,7 @@ impl Model {
             never_false,
             mask,
             allow_zero,
+            !self.behavioral,
         );
         if let Some(hit) = cache.get(&key) {
             return hit.clone();

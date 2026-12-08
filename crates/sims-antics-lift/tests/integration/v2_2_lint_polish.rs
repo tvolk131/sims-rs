@@ -211,13 +211,13 @@ fn every_cell_of_one_statement_takes_its_name() {
 
 #[test]
 fn unnamed_person_words_and_constant_indices_stay() {
-    // Words 4, 9 and 20 have no name (8 is `suit` since #541, 30 `censor` since v2.23); motive 4 is no motive of a Sim.
+    // Words 4 and 9 have no name (8 is `suit` since #541, 30 `censor` since v2.23; 13 and 20
+    // are `interest_exercise` and `interest_style` since v3.2 Wave 6B-2, proposed since Wave
+    // 6C-2); motive 4 is no motive of a Sim.
     for body in [
         "        temp[0] = sim.person[4];",
-        "        temp[0] = sim.person[20];",
         "        temp[0] = sim.person[9];",
         "        temp[0] = sim.motive[4];",
-        "        temp[0] = stack_obj.person[13];",
     ] {
         none(&sim_tree("", body), "untyped_engine_field");
     }

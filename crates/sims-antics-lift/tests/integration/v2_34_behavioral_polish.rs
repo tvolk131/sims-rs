@@ -156,9 +156,9 @@ fn behavioral_lift_writes_plain_trees() {
     for want in [
         // Defaults and inferred header fields go.
         "    #[bhav(id = 4300)]\n    pub fn shine(&mut self) -> bool {\n",
-        // The guard opening the `else` is flipped (only the strict relation observes the
-        // last result it leaves before `return false;`).
-        "        } else {\n            if self.attr_1 != 3 {\n                return false;\n            }\n            self.attr_0 = 4;\n        }\n",
+        // The guard opening the `else` is its own `else if`: the merge runs before the
+        // flips, which would write the guard `!=` (Wave 6C-2).
+        "        } else if self.attr_1 == 3 {\n            self.attr_0 = 4;\n        } else {\n            return false;\n        }\n",
         // The declaration moves onto its first assignment.
         "        let mut slot_0 = self.attr_1;\n        slot_0 += 1;\n",
         // A bare tail.
