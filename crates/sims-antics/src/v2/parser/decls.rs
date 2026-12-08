@@ -173,11 +173,13 @@ impl Parser {
                 sim_binding = Some(name);
             } else {
                 let slot = if let Some(sspan) = attrs.stack_obj {
-                    if attrs.temp.is_some() || is_mut || ty != V2Type::Object {
+                    // `mut` makes it a mutable cursor handle: the body may assign it
+                    // (`o = E;`) or step it (`SetToNext::..step(&mut o)`) (`v2::cursor`).
+                    if attrs.temp.is_some() || ty != V2Type::Object {
                         return Err(Error::at(
                             sspan,
                             format!(
-                                "'#[stack_obj]' parameter '{name}' is written '#[stack_obj] {name}: Object' (the object the caller's cursor holds; no '#[temp(N)]', not 'mut')"
+                                "'#[stack_obj]' parameter '{name}' is written '#[stack_obj] {name}: Object' (the object the caller's cursor holds; no '#[temp(N)]'), or '#[stack_obj] mut {name}: Object' to assign or step it"
                             ),
                         ));
                     }

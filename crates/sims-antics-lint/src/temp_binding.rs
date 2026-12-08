@@ -468,6 +468,7 @@ impl FileLinter<'_> {
                 init: value.clone(),
                 slot: None,
                 temp: Some(p.k),
+                mut_handle: false,
             };
         }
         let mut decls: Vec<&Plan> = plans.iter().filter(|p| !p.init).collect();

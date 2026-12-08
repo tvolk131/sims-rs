@@ -547,6 +547,7 @@ impl Parser {
                 init,
                 slot: None,
                 temp: None,
+                mut_handle: false,
             });
         }
         let is_mut = self.eat_ident("mut");
@@ -583,6 +584,7 @@ impl Parser {
                 init,
                 slot: None,
                 temp: None,
+                mut_handle: false,
             });
         }
         let (name, _) = self.expect_binding_ident("variable name")?;
@@ -611,6 +613,8 @@ impl Parser {
         self.expect(&TokenKind::Assign, "'='")?;
         let init = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "';'")?;
+        // Only a cursor handle's `mut` is recorded (see `V2Stmt::Let::mut_handle`).
+        let mut_handle = is_mut && ty == Some(V2Type::Object);
         Ok(V2Stmt::Let {
             span,
             name,
@@ -619,6 +623,7 @@ impl Parser {
             init,
             slot: None,
             temp: None,
+            mut_handle,
         })
     }
 }

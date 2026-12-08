@@ -192,6 +192,7 @@ impl Parser {
                 slot: _,
                 tuple: None,
                 temp: _,
+                mut_handle: _,
             } => Ok(V2Stmt::Let {
                 span,
                 tuple: None,
@@ -200,6 +201,7 @@ impl Parser {
                 init,
                 slot: Some(n),
                 temp: None,
+                mut_handle: false,
             }),
             V2Stmt::LetUninit {
                 span: _, name, ty, ..
@@ -241,6 +243,7 @@ impl Parser {
                 init,
                 slot: None,
                 temp: Some(t),
+                mut_handle: false,
             }),
             V2Stmt::LetUninit { name, ty, .. } => Ok(V2Stmt::LetUninit {
                 span,

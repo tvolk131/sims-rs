@@ -348,6 +348,7 @@ impl<'a> TreeLowerer<'a> {
             init: V2Expr::Int(span, 0),
             slot: None,
             temp: None,
+            mut_handle: false,
         }];
         let (limit, guarded) = match count {
             V2Expr::Int(_, n) if *n <= 0 => {
@@ -377,6 +378,7 @@ impl<'a> TreeLowerer<'a> {
                     init: count.clone(),
                     slot: None,
                     temp: None,
+                    mut_handle: false,
                 });
                 (V2Expr::Ident(span, n), true)
             }
@@ -450,6 +452,7 @@ impl<'a> TreeLowerer<'a> {
             init: V2Expr::Bool(span, false),
             slot: None,
             temp: None,
+            mut_handle: false,
         })?;
         let mut then_body = Vec::with_capacity(3);
         if let Some(found) = found {
@@ -582,6 +585,7 @@ impl<'a> TreeLowerer<'a> {
                         init: V2Expr::Ident(span, found.clone()),
                         slot: None,
                         temp: None,
+                        mut_handle: false,
                     });
                 }
                 then_stmts.extend(then_body.iter().cloned());

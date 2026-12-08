@@ -142,10 +142,6 @@ fn stack_obj_parameter_forms_are_checked() {
     for (params, want) in [
         ("#[stack_obj] o: i16", "is written '#[stack_obj] o: Object'"),
         (
-            "#[stack_obj] mut o: Object",
-            "is written '#[stack_obj] o: Object'",
-        ),
-        (
             "#[stack_obj] a: Object, #[stack_obj] b: Object",
             "at most one '#[stack_obj]' parameter",
         ),

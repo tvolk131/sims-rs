@@ -1108,6 +1108,11 @@ pub enum V2Stmt {
         /// `#[temp(N)] let ..`: the variable names `temp[N]` itself for the rest of its block
         /// (`temp_bindings` rewrites it to the register before lowering).
         temp: Option<u8>,
+        /// `let mut o: Object = E;`: a mutable cursor handle, which the body may assign
+        /// (`o = E;`) or step (`SetToNext::..step(&mut o)`) (`v2::cursor`). Only a handle's
+        /// `mut` is recorded: every other binding gets its frame word whether it says `mut` or
+        /// not, so its `mut` is the lint's (`missing_mut` / `needless_mut`).
+        mut_handle: bool,
     },
     LetSome {
         span: Span,
