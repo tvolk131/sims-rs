@@ -800,6 +800,7 @@ pub(super) fn emit_guard_tree(
     match &guard.kind {
         GuardBody::Expr(expr) => {
             ctx.reject_ambient_param_exprs(&[expr])?;
+            ctx.check_with_temps_callee_exprs(&[expr])?;
             ctx.emit_return_bool_expr(expr)?;
         }
         GuardBody::Block(stmts) => {

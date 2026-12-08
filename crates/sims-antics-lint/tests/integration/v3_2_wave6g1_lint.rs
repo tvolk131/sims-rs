@@ -127,14 +127,18 @@ fn positional_params_add_no_temps_inside_it() {
     let src = act(
         "        unsafe {\n            temp[0] = 3;\n        }\n        unsafe { call_with_temps!(self.tone()) }\n    }\n\n    #[bhav(id = 4502, args = 1)]\n    fn tone(&mut self) -> bool {\n        #[param(0)] let tone: i16;\n        self.level = tone;\n        true\n",
     );
-    let (found, out) = fix_rule(&src, PREFER_POSITIONAL_PARAM);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        out.contains("fn tone(&mut self, tone: i16) -> bool {"),
-        "{out}"
-    );
-    assert!(
-        out.contains("unsafe { call_with_temps!(self.tone()) }"),
-        "{out}"
-    );
+    // Extra parentheses around the call change nothing.
+    for wrapped in [
+        "call_with_temps!(self.tone())",
+        "call_with_temps!((self.tone()))",
+    ] {
+        let src = src.replace("call_with_temps!(self.tone())", wrapped);
+        let (found, out) = fix_rule(&src, PREFER_POSITIONAL_PARAM);
+        assert_eq!(found.len(), 1, "{wrapped}: {found:#?}");
+        assert!(
+            out.contains("fn tone(&mut self, tone: i16) -> bool {"),
+            "{out}"
+        );
+        assert!(out.contains(&format!("unsafe {{ {wrapped} }}")), "{out}");
+    }
 }

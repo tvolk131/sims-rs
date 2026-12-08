@@ -300,7 +300,8 @@ impl FileLinter<'_> {
     }
 
     /// Whether the call whose name is token `at` is the one `call_with_temps!(..)` wraps: its
-    /// path (`self.f`, `f`, `m::f`) opens right after `call_with_temps ! (`.
+    /// path (`self.f`, `f`, `m::f`) opens right after `call_with_temps ! (`, past any more
+    /// `(` (`call_with_temps!((self.f()))`).
     fn in_call_with_temps(&self, at: usize) -> bool {
         let mut k = at;
         while k >= 2
@@ -309,10 +310,15 @@ impl FileLinter<'_> {
         {
             k -= 2;
         }
-        k >= 3
-            && self.tokens[k - 1].kind == K::LParen
-            && self.tokens[k - 2].kind == K::Bang
-            && matches!(&self.tokens[k - 3].kind, K::Ident(w) if w == CALL_WITH_TEMPS)
+        if k == 0 || self.tokens[k - 1].kind != K::LParen {
+            return false;
+        }
+        while k >= 1 && self.tokens[k - 1].kind == K::LParen {
+            k -= 1;
+        }
+        k >= 2
+            && self.tokens[k - 1].kind == K::Bang
+            && matches!(&self.tokens[k - 2].kind, K::Ident(w) if w == CALL_WITH_TEMPS)
     }
 
     /// Whether the top-level `{` at `open` opens an `impl` block.

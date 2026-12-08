@@ -295,6 +295,26 @@ fn bindings_and_analyses_read_it_as_the_pass_through() {
     }
 }
 
+#[test]
+fn a_sim_or_cursor_binding_named_temps_is_an_argument() {
+    // A Sim handle named `temps` is the call's Sim argument, not the pass-through.
+    let src = obj_with(
+        "    #[bhav(id = 4208)]\n    fn sims(&mut self, temps: &mut Sim) -> bool {\n        unsafe { call_with_temps!(self.snap(temps)) }\n    }\n",
+        "",
+    );
+    let lines = tree_lines(&air(&src), "sims");
+    assert!(
+        lines.iter().any(|l| l.contains("call 4201(temps)")),
+        "{lines:#?}"
+    );
+    // A cursor handle named `temps` is the call's `#[stack_obj]` argument.
+    same(
+        "cursor handle named temps",
+        "        let temps: Object = self.n;\n        if unsafe { call_with_temps!(g::near(temps)) } { self.n = 1; }",
+        "        let o: Object = self.n;\n        if unsafe { call_with_temps!(g::near(o)) } { self.n = 1; }",
+    );
+}
+
 // ---- refusals ------------------------------------------------------------------------------
 
 #[test]
@@ -356,6 +376,10 @@ fn call_with_temps_takes_one_call_and_no_argument_word() {
             "        unsafe { call_with_temps!(self.poke()); }",
             "expects the Sim handle as its first argument",
         ),
+        (
+            "        unsafe { call_with_temps!(unsafe { g::two() }); }",
+            "takes the call itself",
+        ),
     ] {
         expect_err(&obj(body), needle);
     }
@@ -372,6 +396,24 @@ fn call_with_temps_calls_only_trees_and_extern_fns() {
         "        unsafe { call_with_temps!(self.refresh()); }",
     ] {
         expect_err(&obj(body), "is neither");
+    }
+}
+
+#[test]
+fn an_inline_helper_tail_is_checked_too() {
+    // The tail of a helper inlined as a test is lowered without a statement of its own; the
+    // dead `false &&` arm folds away, and the builtin inside is refused all the same.
+    for call in [
+        "        if self.test() { self.n = 1; }",
+        "        if x > 1 && self.test() { self.n = 1; }",
+    ] {
+        expect_err(
+            &obj_with(
+                "    fn test(&mut self) -> bool {\n        false && unsafe { call_with_temps!(can_afford(1)) }\n    }\n",
+                call,
+            ),
+            "is neither",
+        );
     }
 }
 
@@ -417,6 +459,16 @@ fn call_with_temps_formats_as_a_macro_around_its_call() {
     assert_eq!(format_v2_source(&once).expect("format twice"), once);
     assert!(is_v2_formatted(&once).expect("check"));
     assert_eq!(iff(&src), iff(&once));
+}
+
+#[test]
+fn an_unsafe_inside_it_is_refused_by_every_parse() {
+    // The compile parse erases an `unsafe { }` wrapper; the token check refuses it there as
+    // the formatter's parse does.
+    let src = obj("        unsafe { call_with_temps!(unsafe { g::two() }); }");
+    expect_err(&src, "takes the call itself");
+    let err = format_v2_source(&src).expect_err("fmt refuses it too");
+    assert!(err.to_string().contains("takes the call itself"), "{err}");
 }
 
 // ---- in-place staging of locals, parameters and constants ----------------------------------
@@ -482,6 +534,26 @@ fn with_bcon(arg: &str) -> Vec<String> {
         1,
     );
     tree_lines(&air(&src), "t")
+}
+
+#[test]
+fn a_constant_or_parameter_before_a_temp_needs_no_snapshot() {
+    // The temp is read where it is stored, so nothing before it is copied; the last store is
+    // the temp into itself (as Wave 4B keeps it).
+    for (arg, word) in [("Mode::Work as i16", "3"), ("x", "param[0]")] {
+        let lines = t_lines(&format!(
+            "        unsafe {{ temp[1] = 7; }}\n        if self.snap(sim, {arg}, temp[1]) {{ self.n = 1; }}"
+        ));
+        assert!(
+            !lines.iter().any(|l| l.contains("__arg")),
+            "{arg}: {lines:#?}"
+        );
+        let at = lines
+            .iter()
+            .position(|l| l == &format!("temp[0] := {word};"))
+            .unwrap_or_else(|| panic!("{arg}: {lines:#?}"));
+        assert_eq!(lines[at + 1], "temp[1] := temp[1];", "{arg}: {lines:#?}");
+    }
 }
 
 #[test]

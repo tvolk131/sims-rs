@@ -429,6 +429,12 @@ impl<'a> TreeLowerer<'a> {
             && is_with_temps(&last.value)
         {
             if let Some(extra) = args.iter().find(|a| !is_with_temps(&a.value)) {
+                if self.is_temps_pass_through(&extra.value) {
+                    return Err(Error::at(
+                        extra.span,
+                        "'call_with_temps!(..)' already passes the caller's temps: drop the call's 'temps' argument",
+                    ));
+                }
                 return Err(Error::at(
                     extra.span,
                     format!(
@@ -689,7 +695,16 @@ impl<'a> TreeLowerer<'a> {
     /// body is inlined with its arguments bound by value, and a builtin, builder or primitive
     /// takes its operands by value, so none has the temps to read.
     pub(super) fn check_with_temps_callees(&self, stmt: &V2Stmt) -> Result<()> {
-        for e in crate::v2::analysis::stmt_exprs(stmt) {
+        self.check_with_temps_callee_exprs(&crate::v2::analysis::stmt_exprs(stmt))
+    }
+
+    /// [`Self::check_with_temps_callees`] for expressions lowered outside a statement: an
+    /// inline helper's tail test, an expression-bodied guard, a helper's default argument.
+    pub(in crate::v2::lower) fn check_with_temps_callee_exprs(
+        &self,
+        exprs: &[&V2Expr],
+    ) -> Result<()> {
+        for &e in exprs {
             let mut calls: Vec<V2Expr> = Vec::new();
             crate::v2::specialize::visit_expr(e, &mut |x| {
                 if crate::v2::temp_args::is_call_with_temps(x) {
@@ -844,9 +859,9 @@ impl<'a> TreeLowerer<'a> {
     /// Whether `arg` can be staged in place: a literal, a bare `temp[k]` (`k < 8`), a tree
     /// local (a `let` of this frame, not a temp binding), a parameter word (`param[N]`, by its
     /// name), or a compile-time constant that lowers to a literal (a `const` item, an enum
-    /// variant, a bitflags constant). None can fault or run code (an object's attribute, a
-    /// BCON entry read at run time and a computed value are refused), and a temp is read where
-    /// it is stored.
+    /// variant, a bitflags constant, or one cast `as i16`). None can fault or run code (an
+    /// object's attribute, a BCON entry read at run time and a computed value are refused),
+    /// and a temp is read where it is stored.
     pub(super) fn stages_in_place(&self, arg: &V2Expr) -> bool {
         match arg {
             V2Expr::Int(..) | V2Expr::Bool(..) => true,
@@ -866,6 +881,12 @@ impl<'a> TreeLowerer<'a> {
                 None => self.const_item(n).is_some_and(|v| i16::try_from(v).is_ok()),
             },
             V2Expr::Path(..) => self.const_word(arg),
+            // `Mode::Work as i16`: the cast stores its constant's word.
+            V2Expr::Unary {
+                op: V2UnaryOp::AsI16,
+                inner,
+                ..
+            } => self.const_word(inner),
             _ => false,
         }
     }

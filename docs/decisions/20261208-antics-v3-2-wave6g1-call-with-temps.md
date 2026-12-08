@@ -13,10 +13,13 @@
   which added `#[temp(N)]` bindings and the in-place staging of a word already in its temp.
 - **Follows:** Wave 6G-2 moves the lift off `f(.., temps)` and `f(temps(..))` and deletes
   both forms. This wave keeps them, so the lift (`crates/sims-antics-lift/`) is untouched.
-- **Policy:** no source that builds today builds different bytes or is refused. The
-  open-pack (81/81 PACK hashes) and every clean v91 output (1,953 strict and behavioral
-  files) stay byte-identical. The 429 v91 files that main already refuses fail with the
-  same messages.
+- **Policy:** no source that builds today is refused. The open-pack (81/81 PACK hashes)
+  and every clean v91 output (1,953 strict and behavioral files) stay byte-identical. The
+  429 v91 files that main already refuses fail with the same messages. The in-place staging
+  (§2.4) does build fewer nodes for some typed calls that built before: a temp argument
+  after a local, parameter or constant one is no longer copied first. That is the point of
+  §2.4, and the values every temp holds at the call are unchanged. No open-pack or v91
+  source has such a call.
 
 ## 1. Problem
 
@@ -55,8 +58,8 @@ keyword or raw block) and `?` follows the `}`, the parser reads an expression st
 (`at_unsafe_try`). A block followed by `?` was a parse error before, so no source that
 parsed now parses differently.
 
-The macro is checked in the parser, so `fmt`, `lint` and the compiler all refuse the same
-sources:
+The macro's shape is checked in the parser, so `fmt`, `lint` and the compiler all refuse
+the same sources:
 
 - **Only inside `unsafe { }`** (`unsafe_depth > 0`). Outside it, the error says it passes the
   caller's raw `temp[0]..temp[7]` as the callee's arguments, bypassing its parameter list.
@@ -65,15 +68,23 @@ sources:
   - a `?` inside it (the error says `?` goes after it);
   - a second argument;
   - a nested `call_with_temps!`;
-  - a call that already passes `temps` or `temps(..)`.
+  - an `unsafe { }` around the call inside it. This is refused by its first token, since
+    the compile parse erases an `unsafe { }` wrapper before the call is checked and would
+    otherwise accept what `fmt` and `lint` refuse;
+  - a call that already passes `temps(..)`.
 - **No argument word.** The call names only its Sim / `me`, its context arguments (`lot`,
   `world`, `neighborhood`, ..) and its `#[stack_obj]` cursor. A positional or `#[temp(N)]`
-  value argument is refused in lowering. The caller stores the words itself with
-  `temp[N] = ..;`.
+  value argument is refused in lowering, after the Sim and cursor arguments are taken out.
+  A bare `temps` left over is refused there as already passing the temps. A Sim or cursor
+  binding named `temps` is the call's own argument, as in any other call. The caller stores
+  the words itself with `temp[N] = ..;`.
 - **Trees and `extern mod` fns only.** A statement holding the macro around an inline
   helper, a builtin or builtin method, a builder or a primitive is refused
-  (`check_with_temps_callees`, run by `lower_stmt`). Those take their arguments by value,
-  so passing temps to them means nothing.
+  (`check_with_temps_callees`). Those take their arguments by value, so passing temps to
+  them means nothing. `lower_stmt` runs the check on each statement. So does every place
+  that lowers an expression outside a statement: an inline helper's tail test, an
+  expression-bodied guard, and a helper's default argument. A call in an arm that a
+  constant folds away is refused all the same.
 
 The formatter prints it as written, `call_with_temps!(self.f(sim))`, idempotently.
 
@@ -146,6 +157,11 @@ stores straight into `temp[1]`. With the local staged in place, both spellings b
 bytes. Disabling the new cases fails exactly that test
 (`a_word_in_its_temp_and_a_local_stage_with_no_copy`).
 
+A constant cast (`Mode::Work as i16`) stages in place by its constant. With a temp argument
+after a parameter or constant (`self.pair(x, temp[1])`), the staging stores `temp[0] := x`
+and then keeps the last store `temp[1] := temp[1]`. Main first copied `temp[1]` into a
+scratch local, one node more. The temp holds the same value at the call either way.
+
 These keep the copying form:
 
 - an object attribute (`self.n`, `stack_obj.attr[0]`), since another object's word may fault;
@@ -163,7 +179,7 @@ still forces the copying form.
   `unsafe`, because the parser refuses that.
 - **`prefer_positional_param`.** This rule adds `temps` to a tree's argless calls when its
   `#[param(N)]` bindings become parameters. It skips the call that `call_with_temps!(..)`
-  wraps (`in_call_with_temps`), which already passes the temps.
+  wraps (`in_call_with_temps`, past any extra parentheses), which already passes the temps.
 - **`temp_binding` and `temp_args`.** Both match only the literal `temps`, so neither names
   or folds the stores feeding the macro. A store read by register after the call stays
   unnamed, since the call may write the temp.

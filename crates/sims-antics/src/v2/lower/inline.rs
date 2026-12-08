@@ -1285,6 +1285,7 @@ impl<'a> TreeLowerer<'a> {
                             .expect("missing required args rejected above");
                         // The default is read in the caller's frame, as an argument is.
                         c.reject_ambient_param_exprs(&[def_expr])?;
+                        c.check_with_temps_callee_exprs(&[def_expr])?;
                         let binding = c.bind_helper_arg(
                             fn_mod,
                             is_local_fn,
@@ -1402,6 +1403,8 @@ impl<'a> TreeLowerer<'a> {
                 let prefix_res = c.lower_stmts(prefix);
                 c.next_ignores_last_result = prev_next;
                 let r = prefix_res.and_then(|()| {
+                    // The tail is lowered as a test, not a statement (see `lower_stmt`).
+                    c.check_with_temps_callee_exprs(&[tail])?;
                     if let Some(test) = c.try_lower_simple_air_cond(tail)? {
                         return Ok(test);
                     }

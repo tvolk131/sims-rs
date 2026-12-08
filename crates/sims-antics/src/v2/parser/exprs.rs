@@ -651,9 +651,7 @@ impl Parser {
     /// marker ([`crate::v2::temp_args::WITH_TEMPS`]) as its last argument. Only inside
     /// `unsafe { }`, and only around a call that passes no `temps` of its own.
     fn parse_call_with_temps(&mut self, span: Span) -> Result<V2Expr> {
-        use crate::v2::temp_args::{
-            TEMPS, is_staged_temps, is_with_temps_marker, with_temps_marker,
-        };
+        use crate::v2::temp_args::{is_staged_temps, is_with_temps_marker, with_temps_marker};
         if self.unsafe_depth == 0 {
             return Err(Error::at(
                 span,
@@ -662,6 +660,14 @@ impl Parser {
         }
         self.expect(&TokenKind::Bang, "'!'")?;
         self.expect(&TokenKind::LParen, "'(' after 'call_with_temps!'")?;
+        // Refused by token: the compile parse erases an `unsafe { }` wrapper, and the call
+        // would pass in one parse and not in another.
+        if matches!(&self.peek().kind, TokenKind::Ident(w) if w == "unsafe") {
+            return Err(Error::at(
+                self.span(),
+                "'call_with_temps!(..)' takes the call itself, already inside its own 'unsafe { }': write 'unsafe { call_with_temps!(g::f()) }'",
+            ));
+        }
         self.enter_nesting(span)?;
         let inner = self.parse_expr();
         self.leave_nesting();
@@ -694,9 +700,9 @@ impl Parser {
                 "'call_with_temps!(..)' is written once around a call",
             ));
         }
-        if let Some(a) = args.iter().find(|a| {
-            is_staged_temps(&a.value) || matches!(&a.value, V2Expr::Ident(_, n) if n == TEMPS)
-        }) {
+        // A bare `temps` may be a binding (a Sim handle, a cursor handle): lowering tells it
+        // from the pass-through once the Sim and cursor arguments are taken out.
+        if let Some(a) = args.iter().find(|a| is_staged_temps(&a.value)) {
             return Err(Error::at(
                 a.span,
                 "'call_with_temps!(..)' already passes the caller's temps: drop the call's 'temps' argument",
