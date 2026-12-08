@@ -60,9 +60,10 @@ because Rust would drop the value at once. A guard takes no `mut` and no type an
 ### 2.2 The drop engine
 
 Guards reuse the cleanup frames that `with lock` and `defer` already use. A guard pushes a
-`ScopeFrame` that holds one `CleanupAction`: `Unlock(place)` for a mutex, `Defer{..}` for
-`on_drop`. It also holds a `GuardFrame` (the guard's name, its mutex, and whether it was
-released). Each kind of exit already emits the frames it leaves, newest first:
+`ScopeFrame` whose first `CleanupAction` is its glue: `Unlock(place)` for a mutex, `Defer{..}`
+for `on_drop`. A `defer` later at the top level of the guard's scope adds its own action after
+it. The frame also holds a `GuardFrame` (the guard's name, its mutex, and the glue a release
+took). Each kind of exit already emits the frames it leaves, newest first:
 
 | Exit | Emission |
 |---|---|
@@ -82,13 +83,17 @@ LIFO order.
 `MutexGuard` is released with `drop`). Either one consumes the guard. The compiler decides
 statically which paths have consumed it:
 
+- **A release takes only its guard's glue** out of the frame. A `defer` written after the
+  guard still runs when the scope ends.
 - **A release at the top level of the guard's scope** consumes the guard for the rest of the
   scope. Later exits emit nothing for it.
 - **A release in a nested block** (an `if` arm, a loop or a block) must be followed by a
-  `return` on every path, up to the end of the block that holds it. So no path where the
+  `return` on every path, up to the end of the block that holds it. Nothing after it in that
+  block may `break` or `continue` out of the block (`flow::jumps_out`). So no path where the
   guard is consumed joins a path where it is live. The glue is restored for the code after
   that block.
-- **Any other conditional release** is refused: "must be followed by a return on every path".
+- **Any other conditional release** is refused: "must be followed by a return on every path,
+  with no 'break' or 'continue' out of that block".
 
 No drop-flag local is ever allocated. So an unconditional `defuse` leaves no code on the
 commit path. A defuse in a branch that then returns costs nothing either. Two releases of
@@ -116,9 +121,12 @@ parse error.
 | `m.lock()` | refused: see §2.6 |
 
 - **The holder** must be the ID of a live object, read in place: `sim.id`, `self.id`,
-  `sim`, or a cursor handle's `.id` (`my.id`, `stack.id`, `stack_obj`, `me.id`,
-  `*.data[11]`). A stored ID (`let h = sim.id; m.try_lock(h)`) could be 0. A holder of 0
-  would leave the mutex reading as free while it is held, so a stored ID is refused.
+  `sim`, or a cursor handle's `.id` (lowered to `my.id`, `stack.id`, `stack_obj`, `me.id`,
+  or `*.data[11]`). A stored ID (`let h = sim.id; m.try_lock(h)`) could be 0. A holder of 0
+  would leave the mutex reading as free while it is held, so a stored ID is refused. So are
+  the raw cursor words `stack_obj` and `stack.id` when written as the holder, since `unsafe`
+  code may have set the cursor to 0. `self.id` is accepted by its spelling: inside an object
+  `for` loop it lowers to the local that saved it, and it is still the running object.
 - **A mutex field is not a value.** You cannot read it, assign it, or use it in arithmetic:
   "a 'Mutex<()>' field is no value: lock it with 'try_lock(..)' and test it with
   'is_locked()'".
@@ -130,7 +138,15 @@ parse error.
   clearing every mutex. The trees that held them are gone. Without a declared hook, the
   engine's rebuild zeroes the words.
 - **Re-entry.** Taking a mutex while a guard on the same field is in scope is refused, because
-  it could never succeed: "already locked by a guard in scope".
+  it could never succeed: "already locked by a guard in scope". The check compares the places
+  as written, after the cursor facts the lowering tracks. It does not see through a copied
+  handle (`let q: Bench = other;` and then `other.m` and `q.m`). That second `try_lock`
+  compiles and always takes its held path at run time, which is safe: it never unlocks a
+  mutex it did not take. A cursor move the lowering cannot follow can make two different
+  objects' places look equal, and then a valid acquisition is refused. Both are conservative.
+- **Receivers.** `.try_lock(..)` makes a guard only on a field (`self.m`, `o.m`). On any other
+  receiver (`self.try_lock(sim)`) it is a call of a method with that name, as before this
+  wave.
 
 ### 2.5 Zero-cost emission
 
@@ -170,7 +186,13 @@ held case.
 | a tree that takes a guard and also has a `raw { .. }` block with an edge out of the block (a numbered edge `-> true: 4`, or an edge to a label the block does not define) | the edge could skip the guard's acquire or its glue. The check does not depend on order: the raw block may come before or after the guard |
 | an `on_drop` guard inside the range of a `#[temp(N)]` binding | its closure runs on every path out of the scope, where it may write the register |
 | a guard name used as a value, moved, returned, reassigned, or bound again | §2.1 |
-| a conditional release that does not return | §2.3 |
+| a conditional release that does not return, or whose block can `break` / `continue` out after it | §2.3 |
+| assigning a `let mut` handle in the scope of a guard taken through it (`let _g = q.m.try_lock()?; q = other;`) | the unlock would land on the object the handle names when the scope ends. Rust refuses assigning a borrowed binding for the same reason |
+| `stack_obj` / `stack.id` as a `Mutex<ObjectId>` holder | §2.4 |
+
+Every `on_drop` closure is lowered once where its guard is taken, and the code is thrown away.
+So a closure that `defuse()` keeps from ever running is still type-checked and
+jump-checked (a `continue` in a `for .. else` block inside it, for example).
 
 A raw block inside a guard's scope was already checked by the cleanup engine: no `return`,
 no `break` to a loop outside it, no jump to a label outside it.
@@ -186,7 +208,10 @@ The analyses that walk control flow without knowing about guards see a guard thr
   opaque test, so its writes do not count as definite.
 
 Definite initialization (`definite_init`), `flow::stmt_leaves`, and the lint's `mut` and slot
-dataflow use this view. So a write in a `let .. else` block, in one `if let` arm, or in a
+dataflow use this view. Two consequences follow, and both match Rust. A closure that reads a
+binding not yet initialized is refused even when it is defused at once (Rust refuses
+capturing an uninitialized binding). The `mut` lints stand aside for a binding an `on_drop`
+closure assigns, as they already do for any closure or `defer` that assigns one. So a write in a `let .. else` block, in one `if let` arm, or in a
 defusable closure does not initialize anything after the guard. Lint rules that already treat
 `defer` as running code before each exit also treat a guard that way
 (`redundant_bool_return`, collapsible branches, the label-unwrap and `unsafe`-unwrap fixes,
@@ -200,11 +225,13 @@ the range-loop rewrite, and same-exit folding).
   canonical form, and the linter is clean on every form. A guard is never a binding, so
   `unused_decl` never fires on `_g`, or on `g` when it is used only in `g.defuse()`.
 - **VM behaviour.** `crates/sims-antics/tests/vm/wave6d1-guards.antics` is a synthetic
-  object with 16 `sims-antics test` cases. They run the compiled trees in the VM and check
+  object with 18 `sims-antics test` cases. They run the compiled trees in the VM and check
   that nested locks clear on fallthrough, early return, `break`, every loop pass, `?` and
   `assert!`, and that `drop(g)` clears the lock at once. They also check that a held mutex
   takes the `else` arm and stays held, that the `ObjectId` holder is stored, and that
-  `on_drop` runs on the early return and is skipped once `defuse()` has run. The compile
+  `on_drop` runs on the early return and is skipped once `defuse()` has run. Two more check
+  that a `defer` written after a guard still runs at the scope's end when the guard is
+  dropped or defused first. The compile
   tests in `tests/integration/v3_2_wave6d1_mutex_drop.rs` pin the exact emitted sequence for
   the remaining exits (labelled jumps, `continue`, cancel loops).
 - **Lifter.** `sims-antics-lift` matches on every `V2Stmt` variant, so the two new variants

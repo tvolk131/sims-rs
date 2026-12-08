@@ -550,27 +550,7 @@ impl Parser {
             }
             let else_body = self.parse_block()?;
             self.eat(&TokenKind::Semicolon);
-            if let Some((place, holder)) = try_lock_call(&init)? {
-                let name = guard_binding(span, &name, tuple.as_ref(), ty.as_ref())?;
-                return Ok(V2Stmt::Guard {
-                    span,
-                    name,
-                    init: GuardInit::TryLock {
-                        place,
-                        holder,
-                        on_locked: OnLocked::Else(else_body),
-                    },
-                    body: Vec::new(),
-                });
-            }
-            return Ok(V2Stmt::LetSome {
-                span,
-                name,
-                tuple,
-                ty,
-                init,
-                else_body,
-            });
+            return let_some_stmt(span, name, tuple, ty, init, else_body);
         }
 
         if self.peek().kind == TokenKind::LParen {
@@ -657,58 +637,119 @@ impl Parser {
         }
         self.expect(&TokenKind::Assign, "'='")?;
         if self.at_on_drop() {
-            let body = self.parse_on_drop()?;
-            self.expect(&TokenKind::Semicolon, "';'")?;
-            reject_guard_mut_or_type(span, is_mut, ty.as_ref())?;
-            return Ok(V2Stmt::Guard {
-                span,
-                name,
-                init: GuardInit::OnDrop { body },
-                body: Vec::new(),
-            });
+            return self.parse_on_drop_let(span, name, is_mut, ty);
         }
         let init = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "';'")?;
-        if let V2Expr::Try {
-            inner,
-            assert: false,
-            ..
-        } = &init
-            && let Some((place, holder)) = try_lock_call(inner)?
-        {
-            reject_guard_mut_or_type(span, is_mut, ty.as_ref())?;
-            return Ok(V2Stmt::Guard {
-                span,
-                name,
-                init: GuardInit::TryLock {
-                    place,
-                    holder,
-                    on_locked: OnLocked::Try,
-                },
-                body: Vec::new(),
-            });
-        }
-        if is_try_lock(&init) {
-            return Err(Error::at(
-                init.span(),
-                format!(
-                    "'try_lock()' returns 'Option<MutexGuard<T>>': bind the guard with 'let Some({name}) = ...try_lock() else {{ .. }};', 'let {name} = ...try_lock()?;' or 'if let Some({name}) = ...try_lock() {{ .. }}'"
-                ),
-            ));
-        }
-        // Only a cursor handle's `mut` is recorded (see `V2Stmt::Let::mut_handle`).
-        let mut_handle = is_mut && ty == Some(V2Type::Object);
-        Ok(V2Stmt::Let {
+        let_stmt(span, name, is_mut, ty, init)
+    }
+
+    /// The rest of `let g = on_drop(|| { .. });` once `=` is eaten. Out of line (with
+    /// [`let_stmt`] and [`let_some_stmt`]) so the guard's temporaries do not grow
+    /// [`Self::parse_let_stmt`]'s frame, which nested `let x = if .. { let y = .. }` recurse
+    /// through.
+    #[inline(never)]
+    fn parse_on_drop_let(
+        &mut self,
+        span: Span,
+        name: String,
+        is_mut: bool,
+        ty: Option<V2Type>,
+    ) -> Result<V2Stmt> {
+        let body = self.parse_on_drop()?;
+        self.expect(&TokenKind::Semicolon, "';'")?;
+        reject_guard_mut_or_type(span, is_mut, ty.as_ref())?;
+        Ok(V2Stmt::Guard {
             span,
             name,
-            tuple: None,
-            ty,
-            init,
-            slot: None,
-            temp: None,
-            mut_handle,
+            init: GuardInit::OnDrop { body },
+            body: Vec::new(),
         })
     }
+}
+
+/// `let Some(name) = init else { else_body };`: a `try_lock` guard when `init` is
+/// `place.try_lock(..)`, else a [`V2Stmt::LetSome`].
+#[inline(never)]
+fn let_some_stmt(
+    span: Span,
+    name: String,
+    tuple: Option<Vec<String>>,
+    ty: Option<V2Type>,
+    init: V2Expr,
+    else_body: Vec<V2Stmt>,
+) -> Result<V2Stmt> {
+    if let Some((place, holder)) = try_lock_call(&init)? {
+        let name = guard_binding(span, &name, tuple.as_ref(), ty.as_ref())?;
+        return Ok(V2Stmt::Guard {
+            span,
+            name,
+            init: GuardInit::TryLock {
+                place,
+                holder,
+                on_locked: OnLocked::Else(else_body),
+            },
+            body: Vec::new(),
+        });
+    }
+    Ok(V2Stmt::LetSome {
+        span,
+        name,
+        tuple,
+        ty,
+        init,
+        else_body,
+    })
+}
+
+/// `let [mut] name[: ty] = init;`: a `try_lock()?` guard, or a plain [`V2Stmt::Let`].
+#[inline(never)]
+fn let_stmt(
+    span: Span,
+    name: String,
+    is_mut: bool,
+    ty: Option<V2Type>,
+    init: V2Expr,
+) -> Result<V2Stmt> {
+    if let V2Expr::Try {
+        inner,
+        assert: false,
+        ..
+    } = &init
+        && let Some((place, holder)) = try_lock_call(inner)?
+    {
+        reject_guard_mut_or_type(span, is_mut, ty.as_ref())?;
+        return Ok(V2Stmt::Guard {
+            span,
+            name,
+            init: GuardInit::TryLock {
+                place,
+                holder,
+                on_locked: OnLocked::Try,
+            },
+            body: Vec::new(),
+        });
+    }
+    if is_try_lock(&init) {
+        return Err(Error::at(
+            init.span(),
+            format!(
+                "'try_lock()' returns 'Option<MutexGuard<T>>': bind the guard with 'let Some({name}) = ...try_lock() else {{ .. }};', 'let {name} = ...try_lock()?;' or 'if let Some({name}) = ...try_lock() {{ .. }}'"
+            ),
+        ));
+    }
+    // Only a cursor handle's `mut` is recorded (see `V2Stmt::Let::mut_handle`).
+    let mut_handle = is_mut && ty == Some(V2Type::Object);
+    Ok(V2Stmt::Let {
+        span,
+        name,
+        tuple: None,
+        ty,
+        init,
+        slot: None,
+        temp: None,
+        mut_handle,
+    })
 }
 
 /// Whether `body` binds a name for the rest of its list or runs a `defer` (or a guard's glue)
@@ -733,13 +774,21 @@ const GUARD_UNDERSCORE: &str = "'_' binds no guard, so it would be dropped at on
 fn is_try_lock(e: &V2Expr) -> bool {
     match e {
         V2Expr::Try { inner, .. } => is_try_lock(inner),
-        V2Expr::MethodCall { method, .. } => method == "try_lock",
+        V2Expr::MethodCall {
+            method, receiver, ..
+        } => method == "try_lock" && is_field_place(receiver),
         _ => false,
     }
 }
 
+/// Whether `e` is a field (`self.occupied`, `o.occupied`), the only place a `Mutex<T>` lives:
+/// `.try_lock(..)` on anything else (`self.try_lock(sim)`) calls a method of that name.
+fn is_field_place(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Field { .. })
+}
+
 /// `place.try_lock()` / `place.try_lock(holder)`: the mutex place and the holder.
-pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<(V2Expr, Option<V2Expr>)>> {
+pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<(Box<V2Expr>, Option<Box<V2Expr>>)>> {
     let V2Expr::MethodCall {
         span,
         receiver,
@@ -750,7 +799,7 @@ pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<(V2Expr, Option<V2Expr>
     else {
         return Ok(None);
     };
-    if method != "try_lock" {
+    if method != "try_lock" || !is_field_place(receiver) {
         return Ok(None);
     }
     if !type_args.is_empty() || args.len() > 1 {
@@ -760,8 +809,8 @@ pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<(V2Expr, Option<V2Expr>
         ));
     }
     Ok(Some((
-        receiver.as_ref().clone(),
-        args.first().map(|a| a.value.clone()),
+        receiver.clone(),
+        args.first().map(|a| Box::new(a.value.clone())),
     )))
 }
 
@@ -820,7 +869,7 @@ fn nest_guards(stmts: Vec<V2Stmt>) -> Result<Vec<V2Stmt>> {
                 debug_assert!(body.is_empty());
                 rest.reverse();
                 let mut body = rest;
-                mark_guard_uses(&mut body, &name, false)?;
+                mark_guard_uses(&mut body, &name, is_mutex(&init), false)?;
                 rest = vec![V2Stmt::Guard {
                     span,
                     name,
@@ -835,7 +884,7 @@ fn nest_guards(stmts: Vec<V2Stmt>) -> Result<Vec<V2Stmt>> {
                 mut body,
             } => {
                 // `if let Some(g) = place.try_lock() { body }` scopes its own block.
-                mark_guard_uses(&mut body, &name, false)?;
+                mark_guard_uses(&mut body, &name, true, false)?;
                 rest.push(V2Stmt::Guard {
                     span,
                     name,
@@ -848,6 +897,11 @@ fn nest_guards(stmts: Vec<V2Stmt>) -> Result<Vec<V2Stmt>> {
     }
     rest.reverse();
     Ok(rest)
+}
+
+/// Whether the guard `init` takes is a `MutexGuard`.
+fn is_mutex(init: &GuardInit) -> bool {
+    matches!(init, GuardInit::TryLock { .. })
 }
 
 /// Whether a guard's scope is the rest of its block (every `let` form), not a block of its own
@@ -866,7 +920,7 @@ fn scopes_rest(init: &GuardInit) -> bool {
 /// [`V2Stmt::Release`] (`nested` below the top level of its scope), and refuses any other
 /// mention of the name: a guard is no value, so it is never read, assigned, passed, returned or
 /// bound again in its scope.
-fn mark_guard_uses(body: &mut [V2Stmt], name: &str, nested: bool) -> Result<()> {
+fn mark_guard_uses(body: &mut [V2Stmt], name: &str, mutex: bool, nested: bool) -> Result<()> {
     for s in body.iter_mut() {
         if let V2Stmt::Expr { span, expr } = s
             && let Some(defuse) = release_of(expr, name)?
@@ -876,6 +930,7 @@ fn mark_guard_uses(body: &mut [V2Stmt], name: &str, nested: bool) -> Result<()> 
                 name: name.to_owned(),
                 defuse,
                 nested,
+                mutex,
             };
             continue;
         }
@@ -909,18 +964,18 @@ fn mark_guard_uses(body: &mut [V2Stmt], name: &str, nested: bool) -> Result<()> 
                     GuardInit::TryLock {
                         on_locked: OnLocked::Else(b) | OnLocked::IfLet(b),
                         ..
-                    } => mark_guard_uses(b, name, true)?,
+                    } => mark_guard_uses(b, name, mutex, true)?,
                     GuardInit::TryLock { .. } => {}
                     // An `on_drop` body runs at its own guard's exits: no outer guard is
                     // released (or named) there.
                     GuardInit::OnDrop { body } => reject_in_stmts(body, name)?,
                 }
                 let inner_nested = nested || !scopes_rest(init);
-                mark_guard_uses(inner, name, inner_nested)?;
+                mark_guard_uses(inner, name, mutex, inner_nested)?;
             }
             other => {
                 for b in other.bodies_mut() {
-                    mark_guard_uses(b, name, true)?;
+                    mark_guard_uses(b, name, mutex, true)?;
                 }
             }
         }

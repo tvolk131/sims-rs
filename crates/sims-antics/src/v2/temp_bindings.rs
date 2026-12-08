@@ -831,6 +831,35 @@ impl Flow<'_> {
         }
     }
 
+    /// A guard ([`V2Stmt::Guard`]): a `MutexGuard`'s glue writes only its mutex word; an
+    /// `on_drop` guard is refused in the range up front. Out of line, to keep the guard's
+    /// temporaries out of [`Self::stmt`]'s recursive frame.
+    #[inline(never)]
+    fn guard(&mut self, s: &V2Stmt, holds: bool) -> Result<bool> {
+        let V2Stmt::Guard {
+            init: init @ GuardInit::TryLock { on_locked, .. },
+            body,
+            ..
+        } = s
+        else {
+            return Ok(false);
+        };
+        let fx = Effect::of(&init.exprs(), self.name);
+        let at = self.head(&fx, holds)?;
+        let scope = self.block(body, at)?;
+        match on_locked {
+            OnLocked::Else(alt) => {
+                self.block(alt, at)?;
+                Ok(scope)
+            }
+            OnLocked::Try => Ok(scope),
+            OnLocked::IfLet(alt) => {
+                let other = self.block(alt, at)?;
+                Ok(scope && other)
+            }
+        }
+    }
+
     fn block(&mut self, list: &[V2Stmt], mut holds: bool) -> Result<bool> {
         for s in list {
             holds = self.stmt(s, holds)?;
@@ -931,28 +960,9 @@ impl Flow<'_> {
             // A `MutexGuard`'s glue writes only its mutex word; an `on_drop` guard is refused
             // in the range up front. `drop(g)` may run an `on_drop` closure here, whose calls
             // may write the register.
-            V2Stmt::Guard {
-                init: init @ GuardInit::TryLock { on_locked, .. },
-                body,
-                ..
-            } => {
-                let fx = Effect::of(&init.exprs(), name);
-                let at = self.head(&fx, holds)?;
-                let scope = self.block(body, at)?;
-                match on_locked {
-                    OnLocked::Else(alt) => {
-                        self.block(alt, at)?;
-                        Ok(scope)
-                    }
-                    OnLocked::Try => Ok(scope),
-                    OnLocked::IfLet(alt) => {
-                        let other = self.block(alt, at)?;
-                        Ok(scope && other)
-                    }
-                }
-            }
-            V2Stmt::Guard { .. } => Ok(false),
-            V2Stmt::Release { defuse, .. } => Ok(holds && *defuse),
+            V2Stmt::Guard { .. } => self.guard(s, holds),
+            // `defuse()` runs nothing, and a `MutexGuard`'s `drop` only stores to its word.
+            V2Stmt::Release { defuse, mutex, .. } => Ok(holds && (*defuse || *mutex)),
             V2Stmt::WithLock {
                 lock_expr, body, ..
             } => {

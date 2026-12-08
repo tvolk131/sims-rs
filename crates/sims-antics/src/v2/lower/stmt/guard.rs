@@ -2,8 +2,9 @@
 //! `ScopeGuard` from `on_drop(|| { .. })`, and their release by `drop(g)` / `g.defuse()`
 //! ([`V2Stmt::Release`]).
 //!
-//! A guard's scope is a [`ScopeFrame`] whose one cleanup is the guard's glue (an `Unlock` of the
-//! mutex word, or the `on_drop` closure as a `Defer`), so every exit the cleanup engine already
+//! A guard's scope is a [`ScopeFrame`] whose first cleanup is the guard's glue (an `Unlock` of
+//! the mutex word, or the `on_drop` closure as a `Defer`; a later `defer` in the scope adds its
+//! own after it), so every exit the cleanup engine already
 //! handles (`return`, `break` / `continue`, labelled jumps, `?` / `panic!()` / `assert!`, a
 //! `#[cancel_on_abort]` exit, and falling off the end) runs it, last guard first. A release
 //! takes the glue out of the frame for the rest of the path it is on: at the top level of the
@@ -57,12 +58,28 @@ impl<'a> TreeLowerer<'a> {
                 place,
                 holder,
                 on_locked,
-            } => self.lower_try_lock(span, name, place, holder.as_ref(), on_locked, body),
+            } => self.lower_try_lock(span, name, place, holder.as_deref(), on_locked, body),
             GuardInit::OnDrop { body: glue } => {
                 let glue = self.defer_action(glue.clone());
+                self.check_glue(&glue)?;
                 self.lower_guard_scope(name, None, glue, body)
             }
         }
+    }
+
+    /// Lowers an `on_drop` closure once and throws the code away, so a closure that a
+    /// `defuse()` keeps from ever running is still checked.
+    #[inline(never)]
+    fn check_glue(&mut self, glue: &CleanupAction) -> Result<()> {
+        if self.checking_discarded > 0 {
+            return Ok(());
+        }
+        let frame = ScopeFrame {
+            cleanups: vec![glue.clone()],
+            owner_defer_id: self.current_defer_id,
+            ..ScopeFrame::block()
+        };
+        self.check_discarded(|c| c.run_frame_cleanups(&frame))
     }
 
     /// A `defer`-style cleanup that lowers `body` with the bindings in scope now.
@@ -112,6 +129,7 @@ impl<'a> TreeLowerer<'a> {
                 "this mutex is already locked by a guard in scope, so 'try_lock' here would always fail: drop the outer guard first",
             ));
         }
+        self.refuse_handle_reassigned(place, body)?;
         let held_value = match holder {
             Some(h) => self.lower_mutex_holder(h)?,
             None => "1".to_owned(),
@@ -226,11 +244,11 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<()> {
         self.push_scope(ScopeFrame {
             cleanups: vec![glue],
-            guard: Some(GuardFrame {
+            guard: Some(Box::new(GuardFrame {
                 name: name.to_owned(),
                 mutex,
                 released: None,
-            }),
+            })),
             owner_defer_id: self.current_defer_id,
             ..ScopeFrame::block()
         });
@@ -249,18 +267,55 @@ impl<'a> TreeLowerer<'a> {
         res.and(pop_res)
     }
 
+    /// Refuses a guard on `handle.field` whose scope assigns `handle` (a `let mut` handle): the
+    /// unlock would land on the object `handle` names when the scope ends, not the one locked
+    /// (as Rust refuses assigning a borrowed binding).
+    #[inline(never)]
+    fn refuse_handle_reassigned(&self, place: &V2Expr, body: &[V2Stmt]) -> Result<()> {
+        let V2Expr::Field { base, .. } = place.without_unsafe() else {
+            return Ok(());
+        };
+        let V2Expr::Ident(_, handle) = base.as_ref() else {
+            return Ok(());
+        };
+        if self.is_self_ident(handle) || !self.stmts_write_ident_unshadowed(body, handle)? {
+            return Ok(());
+        }
+        Err(Error::at(
+            place.span(),
+            format!(
+                "'{handle}' is assigned while this guard holds '{handle}'s mutex, so the unlock would land on another object: take the lock through a handle the guard's scope does not assign"
+            ),
+        ))
+    }
+
     /// The `try_lock(holder)` value of a `Mutex<ObjectId>`: the ID word of a live object (the
-    /// Sim, the running object, or the stack object), which is never 0. A stored ID could be 0
-    /// and leave the mutex reading as free while held, so it is refused.
+    /// Sim, the running object, or a cursor handle's object), which is never 0. A stored ID
+    /// could be 0 and leave the mutex reading as free while held, so it is refused, and so are
+    /// the raw cursor words `stack_obj` / `stack.id`, which `unsafe` code may have set to 0.
+    /// `self.id` is the running object's ID however it lowers (inside an object `for` it is
+    /// read from the local that saved it).
     fn lower_mutex_holder(&mut self, holder: &V2Expr) -> Result<String> {
+        let spelled = holder.without_unsafe();
+        let base_name = match spelled {
+            V2Expr::Field { base, field, .. } if field == "id" => match base.as_ref() {
+                V2Expr::Ident(_, b) => Some(b.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let raw_cursor = matches!(spelled, V2Expr::Ident(_, n) if n == "stack_obj")
+            || base_name == Some("stack");
+        let self_id = base_name.is_some_and(|b| self.is_self_ident(b));
         let (air, ty) = self.lower_value_expr(holder)?;
-        let live_id = matches!(air.as_str(), "my.id" | "stack.id" | "stack_obj" | "me.id")
+        let live_id = self_id
+            || matches!(air.as_str(), "my.id" | "stack.id" | "stack_obj" | "me.id")
             || air.ends_with(".data[11]")
             || air == "me";
-        if !ty.is_object_handle() || !live_id {
+        if raw_cursor || !ty.is_object_handle() || !live_id {
             return Err(Error::at(
                 holder.span(),
-                "a 'Mutex<ObjectId>' holder is the ID of a live object read in place ('sim.id', 'self.id', or a cursor handle's '.id'): a stored ID may be 0, which would leave the mutex reading as free while held",
+                "a 'Mutex<ObjectId>' holder is the ID of a live object read in place ('sim.id', 'self.id', or a cursor handle's '.id'; not the raw 'stack_obj' or 'stack.id'): a stored ID may be 0, which would leave the mutex reading as free while held",
             ));
         }
         Ok(air)
@@ -307,17 +362,53 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        let glue = std::mem::take(&mut frame.cleanups);
+        // The glue is the frame's first cleanup: a `defer` after the guard runs at the scope's
+        // end as before.
+        let glue = frame.cleanups.remove(0);
         guard.released = Some(glue.clone());
         if defuse {
             return Ok(());
         }
         let now = ScopeFrame {
-            cleanups: glue,
+            cleanups: vec![glue],
             owner_defer_id: self.current_defer_id,
             ..ScopeFrame::block()
         };
         self.run_frame_cleanups(&now)
+    }
+
+    /// The guard a nested `drop(g)` / `g.defuse()` (`release`) consumes, once `rest` (the
+    /// statements after it in its block) is known to return on every path without a `break` /
+    /// `continue` out of `rest`: only then is the guard consumed on every path that leaves the
+    /// block, so [`TreeLowerer::lower_stmts`] can make it live again where the block ends. Out
+    /// of line, so its temporaries stay out of `lower_stmts`'s recursive frame.
+    #[inline(never)]
+    pub(in crate::v2::lower) fn check_nested_release<'s>(
+        &self,
+        release: &'s V2Stmt,
+        rest: &[V2Stmt],
+    ) -> Result<&'s str> {
+        let V2Stmt::Release {
+            span, name, defuse, ..
+        } = release
+        else {
+            unreachable!("check_nested_release takes a release");
+        };
+        let returns = stmts_always_return(rest, self.env, &self.owner_module, self.in_object_scope);
+        if returns && !crate::v2::analysis::flow::jumps_out(rest) {
+            return Ok(name);
+        }
+        let how = if *defuse {
+            format!("{name}.defuse()")
+        } else {
+            format!("drop({name})")
+        };
+        Err(Error::at(
+            *span,
+            format!(
+                "'{how}' inside a branch, loop or block of '{name}''s scope must be followed by a return on every path, with no 'break' or 'continue' out of that block: elsewhere '{name}' would be released on one path and live on another (release it at the top level of its scope, or return after it)"
+            ),
+        ))
     }
 
     /// Puts back the glue a nested release of `name` took, as the block it sat in ends (that
@@ -329,7 +420,7 @@ impl<'a> TreeLowerer<'a> {
         let frame = &mut self.cleanup_scopes[idx];
         let guard = frame.guard.as_mut().expect("guard frame");
         if let Some(glue) = guard.released.take() {
-            frame.cleanups = glue;
+            frame.cleanups.insert(0, glue);
             if let Some(lval) = guard.mutex.clone() {
                 self.held_locks.push(lval);
             }
@@ -436,11 +527,14 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         e: &V2Expr,
     ) -> Result<Option<(String, ValueType)>> {
-        let Some((receiver, method, _, span, inner)) = self.mutex_method(e) else {
+        let Some((receiver, method, args, span, inner)) = self.mutex_method(e) else {
             return Ok(None);
         };
         if method != "is_locked" {
             return Err(mutex_method_misuse(method, span));
+        }
+        if !args.is_empty() {
+            return Err(Error::at(span, "'is_locked()' takes no argument"));
         }
         if inner == MutexInner::Unit {
             let (lval, _) = self.resolve_mutex_place(receiver, "is_locked")?;

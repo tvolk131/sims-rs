@@ -126,3 +126,17 @@ tree = "t_holder"
 me = "sim"
 stack_obj = "object"
 expect = { result = true, attrs = { user = 0 } }
+
+[[test]]
+name = "drop leaves a later defer to the scope end"
+tree = "t_drop_defer"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { occupied = 0, n = 1 } }
+
+[[test]]
+name = "defuse leaves a later defer to the scope end"
+tree = "t_defuse_defer"
+me = "sim"
+stack_obj = "object"
+expect = { result = true, attrs = { n = 1 } }

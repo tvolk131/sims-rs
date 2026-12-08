@@ -820,3 +820,159 @@ fn a_shared_receiver_tests_a_mutex_but_cannot_take_it() {
         ],
     );
 }
+
+// ---- review regressions --------------------------------------------------------------------------
+
+/// `obj_full` with extra parameters after `sim`.
+fn obj_with_params(params: &str, ret: &str, body: &str) -> String {
+    obj_full(ret, body).replace(
+        "fn t(&mut self, sim: &mut Sim)",
+        &format!("fn t(&mut self, sim: &mut Sim, {params})"),
+    )
+}
+
+#[test]
+fn a_nested_release_whose_block_can_jump_out_is_refused() {
+    // The `break` leaves the loop with `g` consumed, so its closure would run twice.
+    expect_err(
+        &obj(
+            "let g = on_drop(|| { self.n += 1; }); while self.n < 5 { drop(g); if self.n == 1 { break; } return; }",
+        ),
+        "with no 'break' or 'continue' out of that block",
+    );
+    expect_err(
+        &obj(
+            "let g = on_drop(|| { self.n += 1; }); while self.n < 5 { g.defuse(); if self.n == 0 { break; } return; }",
+        ),
+        "with no 'break' or 'continue' out of that block",
+    );
+    expect_err(
+        &obj(
+            "let g = self.occupied.try_lock()?; while self.n < 3 { drop(g); if self.n == 0 { continue; } return; }",
+        ),
+        "with no 'break' or 'continue' out of that block",
+    );
+    // A jump that stays inside the rest of the block is fine.
+    try_compile(&obj(
+        "let g = self.occupied.try_lock()?; if self.n == 4 { drop(g); while self.n < 3 { if self.n == 2 { break; } self.n += 1; } return; } self.n = 1;",
+    ))
+    .expect("a loop of its own may break");
+}
+
+#[test]
+fn a_release_leaves_later_defers_to_the_scope_end() {
+    let lines = t_lines(&obj(
+        "let g = self.occupied.try_lock()?; defer { self.n = 1; } drop(g); self.n = 2;",
+    ));
+    let tail: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .skip_while(|l| *l != "stack.attr[0] := 1;")
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            "stack.attr[0] := 1;",
+            "stack.attr[0] := 0;",
+            "stack.attr[2] := 2;",
+            "stack.attr[2] := 1;",
+            "return true;"
+        ],
+        "{lines:?}"
+    );
+    let lines = t_lines(&obj(
+        "let g = on_drop(|| { self.n = 3; }); defer { self.n = 1; } g.defuse(); self.n = 2;",
+    ));
+    assert_eq!(
+        lines,
+        ["stack.attr[2] := 2;", "stack.attr[2] := 1;", "return true;"],
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_defer_after_a_defused_guard_initializes_nothing_early() {
+    expect_err(
+        &obj(
+            "let x: i16; let g = on_drop(|| { self.n = 3; }); defer { x = 1; } g.defuse(); self.n = x;",
+        ),
+        "may be read before it is initialized",
+    );
+}
+
+#[test]
+fn a_locked_handle_is_not_reassigned_in_the_guard_scope() {
+    expect_err(
+        &obj_with_params(
+            "other: Bench, another: Bench",
+            "",
+            "let mut q: Bench = other; let _g = q.occupied.try_lock()?; q = another; self.n = 3;",
+        ),
+        "is assigned while this guard holds",
+    );
+    try_compile(&obj_with_params(
+        "other: Bench, another: Bench",
+        "",
+        "let mut q: Bench = other; let _g = q.occupied.try_lock()?; self.n = 3;",
+    ))
+    .expect("a handle the scope keeps");
+}
+
+#[test]
+fn a_holder_is_never_the_raw_cursor_and_self_id_always_is_one() {
+    expect_err(
+        &obj_with_params(
+            "other: Bench",
+            " -> bool",
+            "unsafe { stack_obj = 0; let _g = other.user.try_lock(stack_obj)?; return other.user.is_locked(); }",
+        ),
+        "not the raw 'stack_obj'",
+    );
+    try_compile(&obj_with_params(
+        "lot: &Lot",
+        "",
+        "for o in SetToNext::part() { let _g = self.user.try_lock(self.id)?; o.attr[2] = 3; }",
+    ))
+    .expect("self.id is live inside an object loop");
+}
+
+#[test]
+fn a_defused_closure_is_still_checked() {
+    expect_err(
+        &obj("let g = on_drop(|| { self.missing = 1; }); g.defuse();"),
+        "missing",
+    );
+    expect_err(
+        &obj_with_params(
+            "lot: &Lot",
+            "",
+            "let g = on_drop(|| { 'inner: for x in lot.objects() { self.n = x.attr[0]; } else { continue 'inner; } }); g.defuse();",
+        ),
+        "in 'for ... else' cannot target an enclosing loop",
+    );
+}
+
+#[test]
+fn is_locked_as_a_value_takes_no_argument() {
+    expect_err(
+        &obj("let b = self.occupied.is_locked(123); if b { self.n = 2; }"),
+        "'is_locked()' takes no argument",
+    );
+}
+
+#[test]
+fn a_method_named_try_lock_is_still_a_call() {
+    let src = obj("let v = self.try_lock(sim)?; self.n = v;").replace(
+        "    #[bhav(id = 4301)]\n    fn poke",
+        "    #[bhav(id = 4302)]\n    #[ret(temp = 0)]\n    fn try_lock(&self, sim: &mut Sim) -> Option<i16> { Some(4) }\n\n    #[bhav(id = 4301)]\n    fn poke",
+    );
+    try_compile(&src).expect("a user method named try_lock");
+}
+
+#[test]
+fn a_mutex_drop_keeps_a_temp_binding() {
+    try_compile(&obj(
+        "let g = self.occupied.try_lock()?; #[temp(0)] let t: i16 = 1; drop(g); self.n = t;",
+    ))
+    .expect("an unlock writes only the mutex word");
+}

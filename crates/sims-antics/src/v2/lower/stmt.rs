@@ -30,33 +30,14 @@ impl<'a> TreeLowerer<'a> {
         for (i, stmt) in stmts.iter().enumerate() {
             self.next_ignores_last_result =
                 self.stmts_ignore_last_result(&stmts[i + 1..], after_block);
-            if let V2Stmt::Release {
-                span,
-                name,
-                defuse,
-                nested: true,
-            } = stmt
-            {
-                if !stmts_always_return(
-                    &stmts[i + 1..],
-                    self.env,
-                    &self.owner_module,
-                    self.in_object_scope,
-                ) {
-                    let how = if *defuse {
-                        format!("{name}.defuse()")
-                    } else {
-                        format!("drop({name})")
-                    };
-                    res = Err(Error::at(
-                        *span,
-                        format!(
-                            "'{how}' inside a branch, loop or block of '{name}''s scope must be followed by a return on every path: elsewhere '{name}' would be released on one path and live on another (release it at the top level of its scope, or return after it)"
-                        ),
-                    ));
-                    break;
+            if let V2Stmt::Release { nested: true, .. } = stmt {
+                match self.check_nested_release(stmt, &stmts[i + 1..]) {
+                    Ok(name) => released.push(name),
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
                 }
-                released.push(name);
             }
             if let Err(e) = self.lower_stmt(stmt) {
                 res = Err(e);

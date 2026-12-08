@@ -19,7 +19,7 @@
 //!   `raw { }` (which substitution cannot reach), and may not declare a name its value reads.
 
 use crate::error::{Error, Result, Span};
-use crate::v2::ast::{CallArg, MatchArm, MatchPattern, V2Expr, V2Stmt, V2UnaryOp};
+use crate::v2::ast::{CallArg, GuardInit, MatchArm, MatchPattern, V2Expr, V2Stmt, V2UnaryOp};
 
 /// A parsed block `const`, expanded against the statements after it by [`expand_block`].
 #[derive(Debug, Clone, PartialEq)]
@@ -618,6 +618,23 @@ pub(super) fn subst_stmts(stmts: &mut [V2Stmt], pairs: &[(String, V2Expr)]) -> R
     Ok(())
 }
 
+/// [`subst_stmt`] on a guard. Out of line, to keep the guard's temporaries out of the
+/// recursive frame.
+#[inline(never)]
+fn subst_guard(
+    init: &mut GuardInit,
+    body: &mut [V2Stmt],
+    pairs: &[(String, V2Expr)],
+) -> Result<()> {
+    for e in init.exprs_mut() {
+        subst_expr(e, pairs)?;
+    }
+    for b in init.bodies_mut() {
+        subst_stmts(b, pairs)?;
+    }
+    subst_stmts(body, pairs)
+}
+
 fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
     match s {
         V2Stmt::Let { init, .. } => subst_expr(init, pairs)?,
@@ -638,15 +655,7 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             subst_stmts(body, pairs)?;
         }
         V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => subst_stmts(body, pairs)?,
-        V2Stmt::Guard { init, body, .. } => {
-            for e in init.exprs_mut() {
-                subst_expr(e, pairs)?;
-            }
-            for b in init.bodies_mut() {
-                subst_stmts(b, pairs)?;
-            }
-            subst_stmts(body, pairs)?;
-        }
+        V2Stmt::Guard { init, body, .. } => subst_guard(init, body, pairs)?,
         V2Stmt::While { cond, body, .. } => {
             subst_expr(cond, pairs)?;
             subst_stmts(body, pairs)?;

@@ -1178,6 +1178,8 @@ pub enum V2Stmt {
         /// rather than at its top level: the statements after it in its block must leave the
         /// tree, so no path where the guard is consumed joins one where it is not.
         nested: bool,
+        /// The guard is a `MutexGuard`: its glue only stores 0 to the mutex word.
+        mutex: bool,
     },
     Defer {
         span: Span,
@@ -1321,8 +1323,9 @@ pub enum GuardInit {
     /// `Mutex<ObjectId>` field): when the word is 0 it is set to 1 (or to `holder`) and the
     /// guard's glue sets it back to 0; otherwise `on_locked` says what runs instead.
     TryLock {
-        place: V2Expr,
-        holder: Option<V2Expr>,
+        /// Boxed (with `holder`), so a guard does not grow every statement's frame.
+        place: Box<V2Expr>,
+        holder: Option<Box<V2Expr>>,
         on_locked: OnLocked,
     },
     /// `on_drop(|| { body })`: `body` is the guard's glue.
@@ -1368,7 +1371,7 @@ impl GuardInit {
     pub fn exprs(&self) -> Vec<&V2Expr> {
         match self {
             Self::TryLock { place, holder, .. } => {
-                std::iter::once(place).chain(holder.as_ref()).collect()
+                std::iter::once(&**place).chain(holder.as_deref()).collect()
             }
             Self::OnDrop { .. } => Vec::new(),
         }
@@ -1389,9 +1392,9 @@ impl GuardInit {
     /// [`Self::exprs`], mutably.
     pub fn exprs_mut(&mut self) -> Vec<&mut V2Expr> {
         match self {
-            Self::TryLock { place, holder, .. } => {
-                std::iter::once(place).chain(holder.as_mut()).collect()
-            }
+            Self::TryLock { place, holder, .. } => std::iter::once(&mut **place)
+                .chain(holder.as_deref_mut())
+                .collect(),
             Self::OnDrop { .. } => Vec::new(),
         }
     }
@@ -1653,14 +1656,14 @@ impl V2Stmt {
             } => {
                 let cond = V2Expr::MethodCall {
                     span: *span,
-                    receiver: Box::new(place.clone()),
+                    receiver: place.clone(),
                     method: "try_lock".to_owned(),
                     type_args: Vec::new(),
                     args: holder
                         .iter()
                         .map(|h| CallArg {
                             span: h.span(),
-                            value: h.clone(),
+                            value: (**h).clone(),
                         })
                         .collect(),
                 };

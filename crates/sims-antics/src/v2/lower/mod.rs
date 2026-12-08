@@ -914,7 +914,8 @@ enum CleanupAction {
 }
 
 /// The guard (`try_lock`'s `MutexGuard`, `on_drop`'s `ScopeGuard`) whose scope a
-/// [`ScopeFrame`] is: its frame's one cleanup is the guard's drop glue.
+/// [`ScopeFrame`] is: its frame's first cleanup is the guard's drop glue (a `defer` later in
+/// the scope's top level adds its own after it).
 #[derive(Debug, Clone)]
 struct GuardFrame {
     name: String,
@@ -922,14 +923,15 @@ struct GuardFrame {
     mutex: Option<LValue>,
     /// The glue `drop(g)` / `g.defuse()` took out of the frame, while the lowering is on a
     /// path where the guard is consumed (`Some`): the frame's exits then run nothing for it.
-    released: Option<Vec<CleanupAction>>,
+    released: Option<CleanupAction>,
 }
 
 #[derive(Debug, Clone)]
 struct ScopeFrame {
     cleanups: Vec<CleanupAction>,
-    /// Set when this frame is a guard's scope ([`V2Stmt::Guard`]).
-    guard: Option<GuardFrame>,
+    /// Set when this frame is a guard's scope ([`V2Stmt::Guard`]). Boxed: every frame is
+    /// copied around the lowering, and few are guards.
+    guard: Option<Box<GuardFrame>>,
     is_loop_body: bool,
     /// `true` when this frame is the root lexical scope of an inlined helper function.
     is_fn_root: bool,
