@@ -177,16 +177,23 @@ fn the_lift_names_a_draw_read_by_a_branch() {
     let src = act(
         "        temp[0] = random(4);\n        if temp[0] == 0 {\n            self.level = 1;\n        }\n        true\n",
     );
-    for behavioral in [false, true] {
-        let lifted = lift_source(&src, behavioral);
-        assert!(
-            lifted.contains("#[temp(0)]\n        let roll = random(4);")
-                && lifted.contains("if !(roll == 0) {")
-                && !lifted.contains("temp[0]"),
-            "behavioral {behavioral}:\n{lifted}"
-        );
-        assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
-    }
+    let strict = lift_source(&src, false);
+    assert!(
+        strict.contains("#[temp(0)]\n        let roll = random(4);")
+            && strict.contains("if !(roll == 0) {")
+            && !strict.contains("temp[0]"),
+        "strict:\n{strict}"
+    );
+    assert_eq!(compile_bytes(&strict), compile_bytes(&src));
+    // The behavioral lift (every tree proven, `lift_source`) also flips the guard: only
+    // the strict relation observes the last result it leaves.
+    let behavioral = lift_source(&src, true);
+    assert!(
+        behavioral.contains("#[temp(0)]\n        let roll = random(4);")
+            && behavioral.contains("if roll != 0 {\n            return;")
+            && !behavioral.contains("temp[0]"),
+        "behavioral:\n{behavioral}"
+    );
 }
 
 // ---- the `temp_binding` rule ----

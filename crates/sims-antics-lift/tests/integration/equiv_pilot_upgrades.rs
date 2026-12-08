@@ -440,24 +440,28 @@ fn fault_polarity_pair() -> (BhavChunk, BhavChunk) {
 }
 
 /// A fault keeps the last result (play-mode recovery and person resets read it), so by
-/// default a difference there is never proven equivalent; the assumption that nothing
-/// reads it does.
+/// default the strict relation never proves a difference there equivalent. The
+/// behavioral relation observes it nowhere: recovery only copies it into a person's
+/// last-action flags, which no gameplay path reads
+/// (`docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`).
 #[test]
-fn fault_last_result_is_compared_unless_assumed_unread() {
+fn fault_last_result_is_compared_only_by_the_strict_relation() {
     let (a, b) = fault_polarity_pair();
-    for base in [LiveOptions::default(), behavioral()] {
-        let result = live_with(&a, &b, &base);
-        assert!(
-            !matches!(result, EquivResult::Equivalent { .. }),
-            "{result:?}"
-        );
-    }
+    let result = live_with(&a, &b, &LiveOptions::default());
+    assert!(
+        !matches!(result, EquivResult::Equivalent { .. }),
+        "{result:?}"
+    );
+    assert_equivalent(&live_with(&a, &b, &behavioral()));
     // Strict mode also observes the faulting node, which differs here.
     let ignoring = LiveOptions {
         observe_fault_last_result: false,
-        ..behavioral()
+        ..LiveOptions::default()
     };
-    assert_equivalent(&live_with(&a, &b, &ignoring));
+    assert!(
+        !matches!(live_with(&a, &b, &ignoring), EquivResult::Equivalent { .. }),
+        "the faulting node differs"
+    );
 }
 
 // ----------------------------------------------------------------------------

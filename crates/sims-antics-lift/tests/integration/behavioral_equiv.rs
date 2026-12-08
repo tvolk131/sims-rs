@@ -603,9 +603,10 @@ fn read_diamonds_merge_at_cuts() {
 
 /// An extra `Expression` before a primitive sets the scratch pointer and changes the last
 /// result. Play Sound cannot read the scratch pointer, so that is compared where it can be
-/// read: at the exit, and at the sound's fault. Both stay observable.
+/// read: at the exit, and at the sound's fault. It stays observable; the last result does
+/// not (`docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`).
 #[test]
-fn scratch_pointer_and_last_result_stay_observed() {
+fn scratch_pointer_stays_observed() {
     let a = tree(4096, 0, 0, vec![sound(1, T)]);
     let b = tree(
         4096,
@@ -613,24 +614,20 @@ fn scratch_pointer_and_last_result_stay_observed() {
         0,
         vec![expr((TEMP, 0), SET, (TEMP, 0), 1, 1), sound(1, T)],
     );
-    assert_inconclusive_because(&live(&a, &b, &behavioral()), "last branch result");
-    let relaxed = LiveOptions {
-        observe_last_result: false,
-        ..behavioral()
-    };
-    assert_inconclusive_because(&live(&a, &b, &relaxed), "scratch-pointer");
-    // Ignoring both still leaves the sound's fault: a failing primitive leaves the
-    // scratch pointer and the last result behind.
+    assert_inconclusive_because(&live(&a, &b, &behavioral()), "scratch-pointer");
+    // Ignoring it still leaves the sound's fault: a failing primitive leaves the
+    // scratch pointer behind.
     let relaxed = LiveOptions {
         observe_scratch_pointer: false,
-        ..relaxed
+        ..behavioral()
     };
     assert_inconclusive_because(&live(&a, &b, &relaxed), "scratch-pointer state at exit");
 }
 
 /// A fault keeps the thread's last result and the scratch pointer in the object
-/// (`interpreter.rs:809`), whatever `--ignore-last-result` says, so a fault reached with
-/// a different last result is still a difference.
+/// (`interpreter.rs:809`), whatever `--ignore-last-result` says, so to the strict
+/// relation a fault reached with a different last result is still a difference. The
+/// behavioral relation observes no last result, at a fault or anywhere else.
 #[test]
 fn faults_keep_the_last_result() {
     let a = tree(
@@ -653,9 +650,10 @@ fn faults_keep_the_last_result() {
     );
     let ignoring = LiveOptions {
         observe_last_result: false,
-        ..behavioral()
+        ..strict()
     };
     assert_not_equivalent(&live(&a, &b, &ignoring));
+    assert_equivalent(&live(&a, &b, &behavioral()));
     // A fault of another kind is another fault.
     let trapping = tree(4096, 0, 0, vec![expr((TEMP, 1), DIV, (TEMP, 2), T, T)]);
     let erroring = tree(

@@ -1208,15 +1208,17 @@ mod behavioral_negation_flip {
     use crate::common::{wrap_probe, wrap_tree};
 
     #[test]
-    fn behavioral_flips_provable_negations_in_compound_headers_and_bisects_observable_ones() {
+    fn behavioral_flips_every_negation_strict_keeps() {
         // Tree 4300 has:
         // - a compound condition `!(temp[0] == 1) && !(temp[1] < 5)` followed by a store on BOTH
         //   paths (`temp[2] = ...` then `temp[3] = 9`) so `me.last_result` is provably overwritten
         //   before exit -> BOTH negations MUST flip to `temp[0] != 1 && temp[1] >= 5` in behavioral
         //   mode!
         // - followed by `if !(temp[4] == 0) { return false; }` where the true branch exits
-        //   immediately with `me.last_result = false` (vs `true` if flipped) -> MUST STAY
-        //   `!(temp[4] == 0)` under `observe_last_result: true`!
+        //   immediately with `me.last_result = false` (vs `true` if flipped): strict mode
+        //   keeps `!(temp[4] == 0)`, and behavioral mode, which does not observe the last
+        //   result (`docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`),
+        //   flips it to `temp[4] != 0` too.
         // - Tree 4300 also calls a sound or has a non-identical local reorder so it is `Equivalent`
         //   (not `Identical`), and we use a local variable so behavioral mode unpins its slot
         //   (making the tree `Equivalent`, not `Identical`).
@@ -1264,9 +1266,9 @@ mod behavioral_negation_flip {
             strict.trees
         );
 
-        // Behavioral mode collapses the nested if into `&&`, flips BOTH provably-equivalent
-        // negations via per-tree bisection, keeps the observable `!(temp[4] == 0)` right before
-        // `return false;`, and keeps tree 4300 formally proven `Equivalent`.
+        // Behavioral mode collapses the nested if into `&&`, flips every negation (including
+        // `!(temp[4] == 0)` right before `return false;`, whose last result only the strict
+        // relation observes), and keeps tree 4300 formally proven `Equivalent`.
         let beh = lift_iff(&iff, true);
         let t4300 = beh
             .trees
@@ -1278,12 +1280,14 @@ mod behavioral_negation_flip {
             "tree 4300 should be proven Equivalent in behavioral mode: {:?}",
             t4300.check
         );
-        // behavioral mode should flip both provable negations in the compound header
-        // behavioral mode must keep observable negation before `return false;`
         assert_contains_all(
             &beh.source,
-            &["temp[0] != 1 && temp[1] >= 5", "!(temp[4] == 0)"],
+            &[
+                "temp[0] != 1 && temp[1] >= 5",
+                "if temp[4] != 0 {\n                return false;",
+            ],
         );
+        assert!(!beh.source.contains("!(temp["), "{}", beh.source);
         assert!(
             beh.trees
                 .iter()

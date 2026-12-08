@@ -24,13 +24,14 @@ pub struct LiveOptions {
     /// (popping the frame of the tree an action started records it in the person's
     /// last action, `object_uses.rs:246`) and before primitives, which may start a tree
     /// that reads it (`found_action.rs:102`, `idle.rs:187`). Two trees that return the
-    /// same value from differently-worded final tests differ here.
+    /// same value from differently-worded final tests differ here. Behavioral mode
+    /// ignores it ([`Self::observes_last_result`]).
     pub observe_last_result: bool,
     /// Compare under the behavioral relation (`verify-equiv --behavioral`,
     /// `docs/decisions/20261123-verifier-behavioral-mode.md`): node numbers and frame
     /// storage are not observed. Primitives, calls, reads and writes of untracked
     /// memory, exits, tracked cells, and whether and how a path faults still are. Implies
-    /// that frame residue is not observed.
+    /// that frame residue and the last branch result are not observed.
     pub behavioral: bool,
     /// Compare the last branch result on paths that fault (on by default, whatever
     /// `observe_last_result` says). A fault keeps it: play-mode recovery rebuilds an
@@ -38,6 +39,7 @@ pub struct LiveOptions {
     /// resets a person after copying it into the person's last-action flags
     /// (`people.rs:1297`). Turning this off (`verify-equiv --ignore-fault-last-result`)
     /// is an assumption that nothing reads it after a fault, which the CLI prints.
+    /// Behavioral mode ignores it ([`Self::observes_fault_last_result`]).
     pub observe_fault_last_result: bool,
     /// Compare the scratch-pointer state on paths that fault (on by default, whatever
     /// `observe_scratch_pointer` says). A fault leaves it in the object's state
@@ -61,23 +63,34 @@ pub struct LiveOptions {
     /// `sims-vm/src/factory.rs:532`, `create.rs:560`, `:588`), so non-`Main` trees cannot be
     /// entered as a bottom frame. Defaults to `false`; strict mode always ignores this flag.
     pub allow_locals_from_zero: bool,
-    /// In behavioral mode (`behavioral == true`), do not compare the last branch result
-    /// at a normal exit (`Exit::True | Exit::False`), whatever `observe_last_result`
-    /// says. The whole-file checker sets it only for a private helper no VM path enters
-    /// except a call from another private tree of the file (`iff::live_out`'s entry
-    /// roots): popping such a frame releases no object use, because every use a person
-    /// holds belongs to a frame at or below the helper's caller (`object_uses.rs:135`,
-    /// `count_use` right after each push), and the return then overwrites the thread's
-    /// last result with its own value (`interpreter/step.rs:431`). Faults and the
-    /// results recorded at events are unaffected. Defaults to `false`; strict mode
-    /// always ignores this flag.
-    pub exit_last_result_dead: bool,
 }
 
 impl LiveOptions {
     /// Whether final parameters and locals are compared.
     pub fn observes_residue(&self) -> bool {
         self.observe_frame_residue && !self.behavioral
+    }
+
+    /// Whether the last branch result is compared at a normal exit and before the
+    /// events that may read it. Never in behavioral mode: a primitive that runs a tree
+    /// (Run Tree By Name, a routing slot's Stand, Sit or door tree) reads it only after
+    /// that tree's return overwrote it with the returned value
+    /// (`interpreter/step.rs:431`), and every read before that (popping a frame that
+    /// holds an object use, Gosub Found Action, Idle, a person's reset, forgetting a
+    /// deleted object) only sets bit `0x20` of the person's last-action flags, which no
+    /// gameplay path reads
+    /// (`docs/decisions/20261208-antics-v3-1-wave5d4-behavioral-ignore-last-result.md`).
+    pub fn observes_last_result(&self) -> bool {
+        self.observe_last_result && !self.behavioral
+    }
+
+    /// Whether the last branch result is compared on paths that fault. Never in
+    /// behavioral mode, for the reason [`Self::observes_last_result`] gives: play-mode
+    /// recovery keeps it in a rebuilt object (`visits.rs:347`), whose fresh `Main` frame
+    /// reaches it only through those same flag writes, and a reset person's last-action
+    /// flags take it (`people.rs:1616`).
+    pub fn observes_fault_last_result(&self) -> bool {
+        self.observe_fault_last_result && !self.behavioral
     }
 }
 
@@ -95,7 +108,6 @@ impl Default for LiveOptions {
             observe_fault_scratch_pointer: true,
             live_out_temps: 0xFF,
             allow_locals_from_zero: false,
-            exit_last_result_dead: false,
         }
     }
 }

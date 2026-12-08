@@ -365,20 +365,32 @@ fn lifted_behavioral_sources_quarantine_their_registers() {
     assert!(lifted.contains("unsafe {"), "{lifted}");
     assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
     assert!(of(&lifted, RAW_REGISTER).is_empty(), "{lifted}");
-    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+    // The guard is flipped into an early return (only the strict relation observes the
+    // last result it leaves), so the build is proven equivalent (`lift_source`), not the
+    // same bytes; the strict lift builds the same bytes.
+    assert!(
+        lifted.contains("if temp[0] <= self.attr_0 {\n                return;"),
+        "{lifted}"
+    );
+    let strict = lift_source(&src, false);
+    assert!(strict.contains("unsafe {"), "{strict}");
+    assert_eq!(compile_bytes(&strict), compile_bytes(&src));
     // One it stores before the read is named instead (v3.1 Wave 4B): nothing is left to quarantine.
     let src = act(
         "        temp[0] = 3;\n        if temp[0] > self.heat {\n            self.heat = 1;\n        }\n        true\n",
     );
     let lifted = lift_source(&src, true);
     assert!(
-        lifted.contains("#[temp(0)]\n        let value = 3;\n        if !(value > self.attr_0) {"),
+        lifted.contains(
+            "#[temp(0)]\n        let value = 3;\n        if value <= self.attr_0 {\n            return;"
+        ),
         "{lifted}"
     );
     assert!(!lifted.contains("unsafe"), "{lifted}");
     assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
     assert!(of(&lifted, RAW_REGISTER).is_empty(), "{lifted}");
-    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+    let strict = lift_source(&src, false);
+    assert_eq!(compile_bytes(&strict), compile_bytes(&src));
 }
 
 #[test]
@@ -535,10 +547,26 @@ fn quarantine_wraps_an_else_if_chain_whole() {
     let src = act(
         "        if self.heat > 1 {\n            self.heat = 2;\n        } else if temp[0] == 3 {\n            self.heat = 4;\n        }\n        true\n",
     );
-    let lifted = lift_source(&src, true);
-    assert_contains_all(&lifted, &["unsafe {\n            if self.attr_0 > 1 {"]);
-    assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
-    assert_eq!(compile_bytes(&lifted), compile_bytes(&src));
+    let found: Vec<_> = lint_v2_quarantine(&src, "synth.antics")
+        .expect("lint")
+        .into_iter()
+        .filter(|d| d.rule == QUARANTINE_RAW_REGISTERS)
+        .collect();
+    let fixes: Vec<_> = found.iter().filter_map(|d| d.fix.as_ref()).collect();
+    let out = apply_fix_plan(&src, &fixes).expect("apply").source;
+    assert_contains_all(&out, &["unsafe {\n            if self.heat > 1 {"]);
+    assert!(of(&out, DIRECT_TEMP_ACCESS).is_empty(), "{out}");
+    assert_eq!(compile_bytes(&out), compile_bytes(&src));
+    // Both lifts turn the chain's last test into a guard inside a plain `else`, which
+    // quarantines only that guard.
+    for behavioral in [false, true] {
+        let lifted = lift_source(&src, behavioral);
+        assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
+        assert!(
+            lifted.contains("} else {\n            unsafe {"),
+            "{lifted}"
+        );
+    }
 }
 
 #[test]

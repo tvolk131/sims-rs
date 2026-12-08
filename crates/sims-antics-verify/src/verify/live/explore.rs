@@ -194,7 +194,7 @@ impl<'a> Explorer<'a> {
             // An entry past the last node faults before any node runs; it is never
             // compared (`check_bhav_live_equivalent`).
             let mut at = at.unwrap_or_else(|| self.fault_point(state, u8::MAX, None, interner));
-            if !self.opts.observe_fault_last_result {
+            if !self.opts.observes_fault_last_result() {
                 at.last_result = None;
             }
             if !self.opts.observe_fault_scratch_pointer {
@@ -217,10 +217,9 @@ impl<'a> Explorer<'a> {
                 )
             });
         let observed = if faults {
-            self.opts.observe_fault_last_result
+            self.opts.observes_fault_last_result()
         } else {
-            self.opts.observe_last_result
-                && !(self.opts.behavioral && self.opts.exit_last_result_dead)
+            self.opts.observes_last_result()
         };
         let last_result = observed.then_some(state.last_result);
         PathSummary {

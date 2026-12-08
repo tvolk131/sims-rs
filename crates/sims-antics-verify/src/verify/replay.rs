@@ -319,11 +319,8 @@ mod vm {
             attributes,
             data,
             globals: run.world.globals,
-            // A private helper's last result at return is not observed
-            // (`LiveOptions::exit_last_result_dead`); a replayed run always returns.
-            last_result: (opts.observe_last_result
-                && !(opts.behavioral && opts.exit_last_result_dead))
-                .then_some(last_result),
+            // A replayed run always returns (`LiveOptions::observes_last_result`).
+            last_result: opts.observes_last_result().then_some(last_result),
         }
     }
 
