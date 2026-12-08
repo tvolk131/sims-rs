@@ -52,7 +52,8 @@ fn function<'a>(source: &'a str, name: &str) -> &'a str {
 }
 
 /// A temps call of a tree with parameters (one some other call passes literals to) is
-/// `f(temps)`: the native `call ID(temps)`, byte for byte, in every call position.
+/// `call_with_temps!(f())`: the native `call ID(temps)`, byte for byte, in every call
+/// position.
 #[test]
 fn a_temps_call_passes_the_temps_through() {
     let source = wrap_probe(
@@ -77,14 +78,22 @@ fn a_temps_call_passes_the_temps_through() {
     );
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
-        // v3.1 Wave 4A: the stores right before the first call are its `temps(..)`.
-        assert_eq!(caller.matches("add(temps").count(), 2, "{caller}");
-        assert!(caller.contains("self.add(temps(3, 4))?;"), "{caller}");
-        lacks(caller, &["call 4300", "add(temp[0]"]);
+        // v3.2 Wave 6G-2: a call staging literals is no literal call (that one passes no
+        // temps), so it passes them through: `call_with_temps!(..)` after the stores.
+        assert_eq!(
+            caller.matches("call_with_temps!(self.add())").count(),
+            2,
+            "{caller}"
+        );
+        assert!(
+            caller.contains("temp[0] = 3;\n            temp[1] = 4;\n            call_with_temps!(self.add())?;"),
+            "{caller}"
+        );
+        lacks(caller, &["call 4300", "add(temp[0]", "(temps"]);
     }
 }
 
-/// A Sim tree names the Sim first: `f(sim, temps)`.
+/// A Sim tree names the Sim first: `call_with_temps!(f(sim))`.
 #[test]
 fn a_sim_tree_passes_the_sim_and_the_temps() {
     let source = wrap_probe(
@@ -106,7 +115,8 @@ fn a_sim_tree_passes_the_sim_and_the_temps() {
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
         // A behavioral lift drops the `?` of a helper that never returns `false`.
-        assert!(caller.contains("helper(sim, temps)"), "{caller}");
+        assert!(caller.contains("call_with_temps!(self.helper(sim))"), "{caller}");
+        assert!(!caller.contains("temps)"), "{caller}");
     }
 }
 

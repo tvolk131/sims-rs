@@ -338,9 +338,10 @@ const PARAM_READERS: [&str; 6] = [
 /// In behavioral mode, each called tree's scratch argument words as locals: a tree the file
 /// calls with `k` arguments (its signature's `i16` parameters) whose `#[bhav(.., args = N,
 /// ..)]` frame is wider names words `k..N` its callers never pass. Each word it names as
-/// `param[i]` (`i >= k`) is a local `scratch_i` (declared at the top of the body). One fix per tree, which the lift keeps
-/// only where the tree's proof holds (the word must be written before it is read, as a local
-/// is). The frame keeps its `args`: a caller may still supply the word, and the proof takes
+/// `param[i]` (`i >= k`) is a local `scratch_i` (declared at the top of the body), or, where
+/// every use is a whole `param[i] = v;` store, those stores go (a local nothing reads would be
+/// an unused declaration). One fix per tree, which the lift keeps only where the tree's proof
+/// holds (the word must be written before it is read, as a local is). The frame keeps its `args`: a caller may still supply the word, and the proof takes
 /// only trees whose frames have the same shape. A tree whose `raw { }` code names an
 /// argument word, or which runs a primitive that reads one by number or formats text
 /// ([`PARAM_READERS`]), keeps its words.
@@ -403,6 +404,12 @@ pub(super) fn scratch_param_fixes(text: &str) -> Vec<sims_antics_lint::LintFix> 
         let mut decls = String::new();
         let mut ok = true;
         for &n in &scratch {
+            // A word the body only stores into (`param[n] = v;` statements), which nothing
+            // reads: each store goes (a local would be a declaration nothing reads).
+            if let Some(dead) = dead_word_stores(&tokens, text, &offsets, &f, n) {
+                edits.extend(dead);
+                continue;
+            }
             let Some(local) = [format!("scratch_{n}"), format!("scratch_word_{n}")]
                 .into_iter()
                 .find(|c| !f.body_words.contains(c))
@@ -460,6 +467,51 @@ pub(super) fn scratch_param_fixes(text: &str) -> Vec<sims_antics_lint::LintFix> 
         });
     }
     out
+}
+
+/// The edits dropping each store of word `n` in `f`'s body, when every use of the word is
+/// a whole statement `param[n] = v;` (none reads it): `None` otherwise.
+fn dead_word_stores(
+    tokens: &[Token],
+    text: &str,
+    offsets: &TokenOffsets<'_>,
+    f: &FnWords,
+    n: i64,
+) -> Option<Vec<sims_antics_lint::TextEdit>> {
+    let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
+    let mut edits = Vec::new();
+    for j in f.body + 1..f.end {
+        if !matches!(kind(j), Some(K::Ident(w)) if w == "param")
+            || matches!(kind(j - 1), Some(K::Dot | K::ColonColon))
+        {
+            continue;
+        }
+        if !matches!(
+            (kind(j + 1), kind(j + 2), kind(j + 3)),
+            (Some(K::LBracket), Some(K::Int(m)), Some(K::RBracket)) if *m == n
+        ) {
+            continue;
+        }
+        let start = offsets.of(&tokens[j])?;
+        // A whole statement storing into the word, the value no `{ }` (no block or closure).
+        if !matches!(kind(j - 1), Some(K::Semicolon | K::LBrace | K::RBrace))
+            || kind(j + 4) != Some(&K::Assign)
+            || text[offsets.of(&tokens[j + 4])?..].starts_with(":=")
+        {
+            return None;
+        }
+        let semi = (j + 5..f.end)
+            .take_while(|&k| !matches!(tokens[k].kind, K::LBrace | K::RBrace))
+            .find(|&k| tokens[k].kind == K::Semicolon)?;
+        let end = offsets.of(&tokens[semi])? + 1;
+        edits.push(sims_antics_lint::TextEdit {
+            start,
+            end,
+            replacement: String::new(),
+        });
+    }
+    // Every use: the word's uses are exactly these stores.
+    (edits.len() == f.uses.get(&n).map_or(0, Vec::len)).then_some(edits)
 }
 
 /// Each function's `#[param(k)] let [mut] name: i16;` bindings undone, one group per function:

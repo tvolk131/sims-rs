@@ -59,9 +59,15 @@ fn a_pass_through_names_the_bindings_it_stages() {
     }
 ",
     );
-    lifts_to(src, &["helper(me, temps(roll));"]);
-    for behavioral in [false, true] {
-        lacks(&lift_source(src, behavioral), &["temps);"]);
+    // v3.2 Wave 6G-2: the strict lift passes the bound word through; the behavioral proof
+    // takes the typed call.
+    for (behavioral, call) in [
+        (false, "call_with_temps!(helper(me));"),
+        (true, "helper(me, roll);"),
+    ] {
+        let lifted = lift_source(src, behavioral);
+        assert_contains_all(&lifted, &[call, "let mut roll = random(10);"]);
+        lacks(&lifted, &["(temps", "temps);"]);
     }
 }
 

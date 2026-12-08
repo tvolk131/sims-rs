@@ -95,6 +95,7 @@ mod v3_2_wave6b_lift;
 mod v3_2_wave6c2_lift;
 mod v3_2_wave6d_lift;
 mod v3_2_wave6f2_lifter_polish;
+mod v3_2_wave6g2_lift;
 mod v3_stage2_allocators_and_quarantine;
 mod v3_stage2b_cursor_handles;
 mod v3_stage2b_extern_contexts;

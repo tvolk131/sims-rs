@@ -61,7 +61,7 @@ use behavioral::{
 use behavioral_block::collect_behavioral_block_edits;
 pub use bound_args::bound_temp_call_rewrites_with_cache;
 pub use builtin_args::builtin_temp_arg_rewrites_with_cache;
-pub use call_args::existing_param_call_arg_rewrites_with_cache;
+pub use call_args::{Callees, callees, existing_param_call_arg_rewrites_with_cache};
 use call_args::{
     classify_call, collect_declared_params, collect_extern_mods, collect_private_trees,
     is_temps_call_args, is_zero_arg_call, param_temp_slots,
