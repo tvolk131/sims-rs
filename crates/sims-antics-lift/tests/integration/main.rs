@@ -93,6 +93,7 @@ mod v3_1_wave5d0;
 mod v3_2_wave6a2_assert_lift;
 mod v3_2_wave6b_lift;
 mod v3_2_wave6c2_lift;
+mod v3_2_wave6d_lift;
 mod v3_stage2_allocators_and_quarantine;
 mod v3_stage2b_cursor_handles;
 mod v3_stage2b_extern_contexts;

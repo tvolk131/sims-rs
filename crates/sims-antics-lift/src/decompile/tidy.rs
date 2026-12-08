@@ -4,6 +4,11 @@
 
 use super::*;
 
+mod mutexes;
+
+#[cfg(test)]
+pub(super) use mutexes::{apply_mutex_fields, mutex_fields};
+
 /// The most rounds [`Model::else_guard_chains`] takes (a guard inside a written `REST` is
 /// found by the next).
 const ELSE_GUARD_PASSES: usize = 3;
@@ -365,29 +370,61 @@ fn apply_let_sinks(text: &str, sinks: &[LetSink]) -> String {
         .join("\n")
 }
 
+/// Whether `trimmed`, a branch's last statement, leaves the function without a value the
+/// lift writes as a tail: `panic!();`, `return error;`, or a `return X;` whose value
+/// [`tail_value`] keeps. A branch ending so keeps its statement while the chain's other
+/// branches take their tails (`if c { panic!(); } else { true }`).
+fn diverges(trimmed: &str) -> bool {
+    trimmed == "panic!();"
+        || (trimmed.starts_with("return ")
+            && trimmed.ends_with(';')
+            && tail_value(trimmed).is_none())
+}
+
+/// The line opening the block or branch that the `}` on `lines[close]` ends: the nearest
+/// non-blank line before it at its indentation, past `open`.
+fn block_opener(lines: &[&str], open: usize, close: usize) -> Option<usize> {
+    let indent = indent_of(lines[close]);
+    (open + 1..close)
+        .rev()
+        .find(|&j| indent_of(lines[j]) == indent && !lines[j].trim().is_empty())
+}
+
 /// The edits writing the tail of the block whose lines are `lines[open + 1..close]` (its
-/// statements one indent past `indent`) as bare values: the last statement's `return X;`, or
-/// each branch's tail of a last `if` / `else if` / `else` chain that ends in `else` (not
-/// through an `unsafe { }` block, whose tail the parser refuses).
+/// statements one indent past `indent`) as bare values: the last statement's `return X;`, the
+/// tail of a final `unsafe { }` block, or each branch's tail of a last `if` / `else if` /
+/// `else` chain that ends in `else` (a branch ending in [`diverges`] keeps its statement).
+/// Where `body`, the block is a tree's body, and a closing `dead_nodes { .. }` footer is
+/// passed over: the formatter starts the footer on its own line after a tail (v3.2 Wave
+/// 6D-2B-Prep), and the parser reads the tail before it as the body's value.
 /// `None` when the tail is anything else, or when any branch's tail is.
 fn tail_edits(
     lines: &[&str],
     open: usize,
     close: usize,
     indent: usize,
+    body: bool,
 ) -> Option<Vec<(usize, String)>> {
     let inner = indent + 4;
-    let last = (open + 1..close)
+    let mut last = (open + 1..close)
         .rev()
         .find(|&k| !lines[k].trim().is_empty())?;
-    // A body ending in a `dead_nodes { .. }` footer keeps its `return`: the parser takes a
-    // tail before the footer, but the formatter writes it on the footer's line
-    // (`true dead_nodes {`), which reads worse than the `return`. The footer's closing `}` is
-    // not a chain's, so the walk below refuses it.
-    let line = lines[last];
-    if indent_of(line) != inner {
+    if indent_of(lines[last]) != inner {
         return None;
     }
+    if body
+        && lines[last].trim_start() == "}"
+        && let Some(footer) = block_opener(lines, open, last)
+        && lines[footer].trim_start() == "dead_nodes {"
+    {
+        last = (open + 1..footer)
+            .rev()
+            .find(|&k| !lines[k].trim().is_empty())?;
+        if indent_of(lines[last]) != inner {
+            return None;
+        }
+    }
+    let line = lines[last];
     let trimmed = line.trim_start();
     if let Some(value) = tail_value(trimmed) {
         // A one-line statement: the line before ends a statement or opens the block.
@@ -402,6 +439,11 @@ fn tail_edits(
     }
     if trimmed != "}" {
         return None;
+    }
+    // A final `unsafe { }` block: its tail is the body's value (v3.2 Wave 6D-2B-Prep).
+    let first = block_opener(lines, open, last)?;
+    if lines[first].trim_start() == "unsafe {" {
+        return tail_edits(lines, first, last, inner, false);
     }
     // A chain: walk back over its `} else .. {` lines at this indent to its `if .. {`.
     let mut arms = vec![last];
@@ -430,9 +472,19 @@ fn tail_edits(
     arms.reverse();
     let mut edits = Vec::new();
     for pair in arms.windows(2) {
-        edits.extend(tail_edits(lines, pair[0], pair[1], inner)?);
+        match tail_edits(lines, pair[0], pair[1], inner, false) {
+            Some(found) => edits.extend(found),
+            None => {
+                let end = (pair[0] + 1..pair[1])
+                    .rev()
+                    .find(|&j| !lines[j].trim().is_empty())?;
+                if indent_of(lines[end]) != inner + 4 || !diverges(lines[end].trim_start()) {
+                    return None;
+                }
+            }
+        }
     }
-    Some(edits)
+    (!edits.is_empty()).then_some(edits)
 }
 
 /// The `fn` signature on `trimmed` (a line's text), after any `#[..]` attributes that share
@@ -478,7 +530,7 @@ pub(super) fn tail_groups(text: &str) -> Vec<Vec<(usize, String)>> {
         let Some(close) = (i + 1..lines.len()).find(|&k| lines[k] == close_line) else {
             break;
         };
-        if let Some(found) = tail_edits(&lines, i, close, indent) {
+        if let Some(found) = tail_edits(&lines, i, close, indent, true) {
             groups.push(found);
         }
         i = close + 1;

@@ -16,6 +16,7 @@ mod emission;
 mod ladder;
 mod passes;
 mod wave6b_lift;
+mod wave6d_lift;
 
 fn tree(instructions: &[(u16, u8, u8, [u8; 8])]) -> BhavChunk {
     let mut t = BhavChunk::new(
