@@ -62,6 +62,14 @@ slot with no initializer gets no init code, but a new object's attributes start 
 same premise that lets an overlay object skip a generated `Init` (`lower/object/expand.rs`).
 Every typed write to the field is checked against the enum.
 
+The guarantee covers only typed writes, and it is the same as for a field with an
+initializer. Two writes go around the type: a raw write to the slot (`self.attr[0] = 9` in
+`unsafe`, or a trait's init doing the same), and a save from an older version of the object
+whose slot held another value (the engine restores attributes as saved, and no init runs on
+load). Either one can leave a value no variant declares, and an exhaustive `match` then
+sends it to its last arm. That holds whether or not the field has an initializer, so
+refusing the zero default would not close it. A run-time check is out of scope.
+
 Enums stay `i16`s, so they cost nothing at run time. Every enum spelling compiles to the
 bytes of the `i16` field with constants. The tests compare the IFF bytes for compare,
 assign, locals, parameters, exhaustive `match` (against `_` as the last arm) and value
@@ -81,9 +89,11 @@ Rel::from_me().column(Bond::Met).set(1);   // the bytes of `.column(3)`
 - `std::engine::RelColumn` (Daily 0, Lifetime 1, Flags 2: the columns the engine reads) is
   now `#[rel_row]`.
 - `.column(c)` takes a number, an `i16` constant, a `#[rel_row]` variant, or a variant of
-  the file's own enum. A variant of another `std` enum, or a bitflags constant, is refused
-  ("not a constant of enum 'Direction'"). `as i16` passes such a number on purpose.
-- A file's own enum without `#[rel_row]` is still accepted, as before. A `sims-antics-lift`
+  a user enum. A constant of another `std` enum, or a bitflags constant, is refused
+  ("not a constant of enum 'Direction'"). `T::from_raw(c)` counts as a constant of `T`
+  here, alone or inside a flags `|`. `as i16` passes such a number on purpose.
+- A user enum without `#[rel_row]` is still accepted, as before, whether the file declares
+  it or imports it. A `sims-antics-lift`
   test (`prefer_std_rel_takes_rel_column_only_from_std_engine`) pins that a file's own
   `RelColumn` names its columns, and that test is outside this wave's files. Requiring
   `#[rel_row]` there is a follow-up: mark that test's enum and refuse unmarked enums. That is
@@ -167,8 +177,9 @@ older name is still proposed. The follow-up has these steps:
   - `sims-antics` `v3_2_wave6b2_enums_and_names` covers:
     - enum against `i16` bytes, the `derive(Default)` zero variant, and the mismatch
       refusals;
-    - `#[rel_row]`, `RelColumn` and a file's own enum against numbers, the column
-      refusals, and the declaration checks;
+    - `#[rel_row]`, `RelColumn` and a file's own enum against numbers;
+    - the column refusals, including `T::from_raw(c)`;
+    - the declaration checks;
     - each named person word against its index, read and written on `sim` and
       `stack_obj`;
     - each new `Expansions` bit against `has_bit(N)`;
@@ -177,3 +188,16 @@ older name is still proposed. The follow-up has these steps:
     - the new syntax formats and lints clean;
     - the new names are not proposed;
     - the older names still are.
+
+## 4. Review
+
+One Sol review round (`gpt-6.2-sol`, high) made three findings:
+
+1. **`T::from_raw(c)` got past the column check.** Fixed, with tests: `Direction::from_raw(3)`
+   and `Expansions::from_raw(1)` are refused, alone or in a `|`, and `RelColumn::from_raw(3)`
+   is column 3.
+2. **The unmarked-enum exception also covers imported enums.** This behaviour is unchanged
+   from before; the code comment and this ADR now say so.
+3. **A derived enum field can hold an undeclared value** after a raw slot write or an older
+   save. This is not a regression: an initialized field has the same exposure. §2.1 now
+   documents it.

@@ -4,29 +4,35 @@ use super::*;
 
 impl<'a> TreeLowerer<'a> {
     /// `Rel::..column(c)` takes a relationship column: an integer constant, a variant of a
-    /// `#[rel_row]` enum (`std::engine::RelColumn` is one), or a variant of the file's own
-    /// enum. A variant of another `std` enum (`Direction::North`), or a bitflags constant,
-    /// names something else, so it is refused; `c as i16` passes its number.
+    /// `#[rel_row]` enum (`std::engine::RelColumn` is one), or a variant of a user enum. A
+    /// constant of another `std` enum (`Direction::North`, `Direction::from_raw(3)`), or a
+    /// bitflags constant, names something else, so it is refused; `c as i16` passes its number.
     ///
-    /// A file's own enum without `#[rel_row]` still names columns, as it did before
-    /// `#[rel_row]` (a file's own `RelColumn` stands for its own columns); requiring the
-    /// attribute there is a follow-up
+    /// A user enum without `#[rel_row]` (the file's own, or one it imports) still names
+    /// columns, as it did before `#[rel_row]` (a file's own `RelColumn` stands for its own
+    /// columns); requiring the attribute there is a follow-up
     /// (`docs/decisions/20261207-antics-v3-2-wave6b2-enums-and-names.md`).
     fn check_rel_column(&self, expr: &V2Expr) -> Result<()> {
-        let other = if let Some((key, _)) = self.try_eval_keyed_const_enum(expr)? {
-            match self.env.all_enums.get(&key) {
+        // The constant's type: a variant, a flags constant, or `T::from_raw(c)` (alone, or in a
+        // `|` / `&` / `^` of flags), which is a `T` as much as a variant is.
+        let ty = if let Some((key, _)) = self.try_eval_keyed_const_enum(expr)? {
+            Some(ValueType::Enum(key))
+        } else if let Some((key, _, _)) = self.try_eval_any_const_bitflag(expr)? {
+            Some(ValueType::Bitflags(key))
+        } else {
+            self.engine_raw_const(expr)?.map(|(ty, _)| ty)
+        };
+        let other = match ty {
+            Some(ValueType::Enum(key)) => match self.env.all_enums.get(&key) {
                 Some(e) if !e.rel_row && key.starts_with("enum::std::") => {
                     Some(format!("enum '{}'", e.display_name))
                 }
                 _ => None,
+            },
+            Some(ty @ ValueType::Bitflags(_)) => {
+                Some(format!("bitflags '{}'", self.env.display_value_type(&ty)))
             }
-        } else if let Some((key, _, _)) = self.try_eval_any_const_bitflag(expr)? {
-            Some(format!(
-                "bitflags '{}'",
-                self.env.display_value_type(&ValueType::Bitflags(key))
-            ))
-        } else {
-            None
+            _ => None,
         };
         match other {
             Some(what) => Err(Error::at(

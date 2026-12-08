@@ -233,6 +233,27 @@ fn a_column_of_another_std_enum_or_a_flag_is_refused() {
         &rel("", "Rel::from_me().column(Expansions::Dating).set(1);"),
         "not a constant of bitflags 'Expansions'",
     );
+    // `T::from_raw(c)` is a `T` as much as a variant is (Sol review).
+    expect_err(
+        &rel("", "Rel::from_me().column(Direction::from_raw(3)).set(1);"),
+        "not a constant of enum 'Direction'",
+    );
+    expect_err(
+        &rel("", "Rel::from_me().column(Expansions::from_raw(1)).set(1);"),
+        "not a constant of bitflags 'Expansions'",
+    );
+    expect_err(
+        &rel(
+            "",
+            "Rel::from_me().column(Expansions::Dating | Expansions::from_raw(1)).set(1);",
+        ),
+        "not a constant of bitflags 'Expansions'",
+    );
+    same(
+        "RelColumn::from_raw",
+        &rel("", "Rel::from_me().column(RelColumn::from_raw(3)).set(1);"),
+        &rel("", "Rel::from_me().column(3).set(1);"),
+    );
 }
 
 #[test]
