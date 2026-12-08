@@ -157,3 +157,35 @@ impl OpenPottedFern {
         }
     }
 }
+
+impl OpenPottedFern {
+    #[test]
+    fn it_comes_healthy(&self) {
+        assert_eq!(self.moisture, MAX_MOISTURE);
+        assert_eq!(self.room_impact, HEALTHY_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn drying_out_dims_the_room(&mut self) {
+        self.moisture = THIRSTY_BELOW;
+        self.show_health();
+        assert_eq!(self.room_impact, HEALTHY_ROOM_IMPACT);
+        self.moisture = THIRSTY_BELOW - 1;
+        self.show_health();
+        assert_eq!(self.room_impact, THIRSTY_ROOM_IMPACT);
+        self.moisture = WILTED_BELOW - 1;
+        self.show_health();
+        assert_eq!(self.room_impact, WILTED_ROOM_IMPACT);
+    }
+
+    // Pours of 25: 10, 35, 60, 85, then full at 100.
+    #[test]
+    fn watering_brings_a_wilted_fern_back(&mut self, sim: &mut Sim) {
+        self.moisture = 10;
+        self.show_health();
+        self.water_here(sim);
+        assert_eq!(self.moisture, MAX_MOISTURE);
+        assert_eq!(self.room_impact, HEALTHY_ROOM_IMPACT);
+        assert_eq!(self.times_watered, 1);
+    }
+}

@@ -170,3 +170,50 @@ impl OpenStreetMailbox {
         self.letters_read += 1;
     }
 }
+
+impl OpenStreetMailbox {
+    #[test]
+    fn each_unpaid_bill_weighs_on_the_lot(&mut self) {
+        assert_eq!(self.unpaid_bills, INITIAL_BILLS);
+        assert_eq!(self.room_impact, UNPAID_ROOM_IMPACT);
+        self.unpaid_bills = 3;
+        self.update_room_impact();
+        assert_eq!(self.room_impact, UNPAID_ROOM_IMPACT + 2 * EXTRA_BILL_ROOM_IMPACT);
+        self.unpaid_bills = 0;
+        self.update_room_impact();
+        assert_eq!(self.room_impact, 0);
+    }
+
+    #[test]
+    fn bills_wait_for_the_money(&mut self, sim: &mut Sim, lot: &Lot) {
+        assert!(!self.pay_bills_here(sim));
+        assert_eq!(self.unpaid_bills, INITIAL_BILLS);
+        assert_eq!(self.paid_bills, 0);
+    }
+
+    #[test]
+    fn paying_clears_every_bill_the_money_covers(&mut self, sim: &mut Sim, lot: &Lot) {
+        credit_funds(2 * BILL_AMOUNT);
+        self.unpaid_bills = 3;
+        self.update_room_impact();
+        assert!(self.pay_bills_here(sim));
+        assert_eq!(self.unpaid_bills, 1);
+        assert_eq!(self.paid_bills, 2);
+        assert_eq!(self.room_impact, UNPAID_ROOM_IMPACT);
+        assert!(!can_afford(1));
+    }
+
+    // A bill every three days: four days since the last fetch bring one, and the fourth day
+    // carries over toward the next.
+    #[test]
+    fn the_mail_brings_a_bill_every_third_day(&mut self, sim: &mut Sim, world: &World) {
+        self.last_mail_day = world.days_played - 4;
+        self.read_mail_here(sim, world);
+        assert_eq!(self.last_mail_day, world.days_played);
+        assert_eq!(self.unpaid_bills, INITIAL_BILLS + 1);
+        assert_eq!(self.days_toward_bill, 1);
+        assert_eq!(self.room_impact, UNPAID_ROOM_IMPACT + EXTRA_BILL_ROOM_IMPACT);
+        assert_eq!(sim.motive.fun, READ_CYCLES * READ_FUN_STEP);
+        assert_eq!(self.letters_read, 1);
+    }
+}

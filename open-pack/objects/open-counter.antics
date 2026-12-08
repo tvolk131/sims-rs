@@ -168,3 +168,34 @@ impl OpenOakCounter {
         self.update_mess();
     }
 }
+
+impl OpenOakCounter {
+    #[test]
+    fn crumbs_make_it_messy_from_four(&mut self) {
+        self.crumbs = MESSY_CRUMBS - 1;
+        self.update_mess();
+        assert_eq!(self.room_impact, 0);
+        self.crumbs = MESSY_CRUMBS;
+        self.update_mess();
+        assert_eq!(self.room_impact, MESSY_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn a_wipe_clears_every_crumb(&mut self, sim: &mut Sim) {
+        self.crumbs = 5;
+        self.update_mess();
+        self.wipe_here(sim);
+        assert_eq!(self.crumbs, 0);
+        assert_eq!(self.room_impact, 0);
+    }
+
+    // Eight stretches of two crumbs each clear sixteen: twenty leave four, still messy.
+    #[test]
+    fn one_wipe_clears_at_most_sixteen_crumbs(&mut self, sim: &mut Sim) {
+        self.crumbs = 20;
+        self.update_mess();
+        self.wipe_here(sim);
+        assert_eq!(self.crumbs, 20 - MAX_WIPE_CYCLES * WIPE_STEP);
+        assert_eq!(self.room_impact, MESSY_ROOM_IMPACT);
+    }
+}

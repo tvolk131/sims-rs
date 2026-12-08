@@ -167,3 +167,47 @@ impl OpenStudioEasel {
         !self.occupied.is_locked() && self.finished
     }
 }
+
+impl OpenStudioEasel {
+    // A painter with 400 Creativity adds 7 a stretch (5, and 1 per 200), so one stretch takes a
+    // canvas at 193 to the goal, and the canvas is signed at tier 2 (405 / 200).
+    #[test]
+    fn the_last_stroke_finishes_and_signs_the_canvas(&mut self, sim: &mut Sim) {
+        sim.skill.creativity = 400;
+        self.progress = CANVAS_GOAL - 7;
+        self.paint_here(sim);
+        assert_eq!(self.strokes, 1);
+        assert_eq!(self.progress, CANVAS_GOAL);
+        assert!(self.finished);
+        assert_eq!(self.quality, 2);
+        assert_eq!(sim.skill.creativity, 400 + CREATIVITY_STEP);
+        assert_eq!(sim.motive.fun, FUN_STEP);
+        assert_eq!(sim.motive.energy, -1);
+    }
+
+    // At -79 Energy, a stretch would leave the Sim at the hobby floor of -80.
+    #[test]
+    fn an_unfit_painter_leaves_the_canvas_as_it_was(&mut self, sim: &mut Sim) {
+        sim.motive.energy = -79;
+        self.progress = 50;
+        self.paint_here(sim);
+        assert_eq!(self.strokes, 0);
+        assert_eq!(self.progress, 50);
+        assert!(!self.finished);
+    }
+
+    #[test]
+    fn a_sale_pays_by_quality_and_puts_up_a_blank_canvas(&mut self, sim: &mut Sim, lot: &Lot) {
+        self.progress = CANVAS_GOAL;
+        self.finished = true;
+        self.quality = 2;
+        self.sell_here(sim);
+        assert_eq!(self.last_sale, BASE_PRICE + 2 * TIER_BONUS);
+        assert_eq!(self.paintings_sold, 1);
+        assert_eq!(self.progress, 0);
+        assert!(!self.finished);
+        assert_eq!(self.quality, 0);
+        assert!(can_afford(BASE_PRICE + 2 * TIER_BONUS));
+        assert!(!can_afford(BASE_PRICE + 2 * TIER_BONUS + 1));
+    }
+}

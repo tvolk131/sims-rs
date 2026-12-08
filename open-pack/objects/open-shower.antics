@@ -131,3 +131,53 @@ impl PlumbingFixture for OpenPrivacyShower {
         !self.occupied.is_locked() && self.broken && fit_to_repair(sim, is_autonomous)
     }
 }
+
+impl OpenPrivacyShower {
+    #[test]
+    fn a_shower_rinses_and_wears_the_stall(&mut self, sim: &mut Sim) {
+        sim.motive.hygiene = 80;
+        self.take_shower_here(sim);
+        assert_eq!(sim.motive.hygiene, 100);
+        assert_eq!(self.wear, 1);
+        assert!(!self.broken);
+        assert_eq!(self.room_impact, 0);
+    }
+
+    #[test]
+    fn the_last_shower_it_can_take_breaks_it(&mut self, sim: &mut Sim) {
+        self.wear = BREAK_THRESHOLD - 1;
+        sim.motive.hygiene = 90;
+        self.take_shower_here(sim);
+        assert!(self.broken);
+        assert_eq!(self.room_impact, LEAK_ROOM_IMPACT);
+    }
+
+    // A novice adds 20 a stretch, so five stretches reach the goal of 100, each costing two
+    // Energy and a point of Hygiene and Comfort.
+    #[test]
+    fn a_repair_stops_the_leak(&mut self, sim: &mut Sim) {
+        self.wear = BREAK_THRESHOLD;
+        self.broken = true;
+        self.room_impact = LEAK_ROOM_IMPACT;
+        self.repair_shower_here(sim);
+        assert!(!self.broken);
+        assert_eq!(self.wear, 0);
+        assert_eq!(self.room_impact, 0);
+        assert_eq!(self.last_repair_cycles, 5);
+        assert_eq!(sim.skill.mechanical, MECHANIC_XP);
+        assert_eq!(sim.motive.energy, -10);
+        assert_eq!(sim.motive.hygiene, -5);
+    }
+
+    // A novice's stretch costs two Energy: from -78 it would reach the floor of -80.
+    #[test]
+    fn a_worn_out_repairer_leaves_it_broken(&mut self, sim: &mut Sim) {
+        self.broken = true;
+        self.room_impact = LEAK_ROOM_IMPACT;
+        sim.motive.energy = -78;
+        self.repair_shower_here(sim);
+        assert!(self.broken);
+        assert_eq!(self.room_impact, LEAK_ROOM_IMPACT);
+        assert_eq!(self.last_repair_cycles, 0);
+    }
+}

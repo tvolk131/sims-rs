@@ -68,3 +68,19 @@ impl OpenCasementWindow {
     /// window light, times the daylight.
     const DAYLIGHT: i16 = 40;
 }
+
+impl OpenCasementWindow {
+    #[test]
+    fn its_panes_let_daylight_in(&self) {
+        assert!(self.flags2.contains(ObjectFlags2::LightSource));
+        assert!(self.flags2.contains(ObjectFlags2::Window));
+        assert_eq!(self.light, DAYLIGHT);
+    }
+
+    #[test]
+    fn it_hangs_against_a_wall_and_sells_back(&self) {
+        assert!(self.wall_placement == WallPlacement::NeedsWallBehind);
+        assert!(self.buy_flags == BuyFlags::CanPickUp | BuyFlags::CanSell);
+        assert_eq!(self.value, 160);
+    }
+}

@@ -142,3 +142,32 @@ impl SeatBase for OpenPlushSofa {
         !self.occupied.is_locked() && sim.motive.social < MAX_CHAT_SOCIAL
     }
 }
+
+impl OpenPlushSofa {
+    #[test]
+    fn relaxing_tops_comfort_up(&mut self, sim: &mut Sim) {
+        sim.motive.comfort = 86;
+        self.relax_here(sim);
+        assert_eq!(sim.motive.comfort, 100);
+        assert_eq!(self.sessions, 1);
+    }
+
+    // Three Energy a cycle until it reaches 95: from 89, two cycles, short of what a bed gives.
+    #[test]
+    fn a_nap_wakes_the_sim_at_95_energy(&mut self, sim: &mut Sim) {
+        sim.motive.energy = 89;
+        self.take_nap_here(sim);
+        assert_eq!(sim.motive.energy, NAP_WAKE_ENERGY);
+        assert_eq!(sim.motive.comfort, 2 * NAP_COMFORT_STEP);
+        assert_eq!(self.sessions, 1);
+    }
+
+    #[test]
+    fn a_chat_fills_social_and_settles_the_sim(&mut self, sim: &mut Sim) {
+        sim.motive.social = 90;
+        self.chat_on_sofa_here(sim);
+        assert_eq!(sim.motive.social, 100);
+        assert_eq!(sim.motive.comfort, 2 * CHAT_COMFORT_STEP);
+        assert_eq!(self.sessions, 1);
+    }
+}

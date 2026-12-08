@@ -97,3 +97,33 @@ impl SeatBase for OpenPineBench {
         !self.occupied.is_locked() && sim.motive.fun < MAX_DREAM_FUN
     }
 }
+
+impl OpenPineBench {
+    #[test]
+    fn resting_tops_comfort_up(&mut self, sim: &mut Sim) {
+        sim.motive.comfort = 88;
+        self.sit_and_rest_here(sim);
+        assert_eq!(sim.motive.comfort, 100);
+    }
+
+    // Fun climbs three a cycle and Comfort two: from 94 Fun, two cycles fill it.
+    #[test]
+    fn a_daydream_lifts_fun_and_comfort(&mut self, sim: &mut Sim) {
+        sim.motive.fun = 94;
+        self.daydream_here(sim);
+        assert_eq!(sim.motive.fun, 100);
+        assert_eq!(sim.motive.comfort, 2 * DREAM_COMFORT_STEP);
+    }
+
+    #[test]
+    fn a_held_seat_stays_taken_through_a_rest(&mut self, sim: &mut Sim) {
+        sim.motive.comfort = 96;
+        let Some(seat) = self.occupied.try_lock() else {
+            panic!();
+        };
+        self.sit_and_rest_here(sim);
+        assert!(self.occupied.is_locked());
+        drop(seat);
+        assert!(!self.occupied.is_locked());
+    }
+}

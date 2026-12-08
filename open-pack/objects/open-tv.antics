@@ -212,3 +212,64 @@ impl ToggleableDevice for OpenRetroTelevision {
         !self.occupied.is_locked() && self.broken && fit_to_repair(sim, is_autonomous)
     }
 }
+
+impl OpenRetroTelevision {
+    #[test]
+    fn watching_switches_the_set_on_and_wears_it(&mut self, sim: &mut Sim) {
+        assert!(!self.power);
+        sim.motive.fun = 95;
+        self.watch_here(sim);
+        assert!(self.power);
+        assert_eq!(self.watch_cycles, 1);
+        assert_eq!(sim.motive.fun, 100);
+        assert_eq!(self.wear, 1);
+        assert!(!self.broken);
+    }
+
+    // The channel steps on from the comedy to the nature program, then wraps back to the baking
+    // show, which teaches Cooking;
+    // the nature program settles the viewer into Comfort instead.
+    #[test]
+    fn each_channel_gives_its_own_show(&mut self, sim: &mut Sim) {
+        assert_eq!(self.channel, 1);
+        self.change_channel_here(sim);
+        assert_eq!(self.channel, 2);
+        self.change_channel_here(sim);
+        assert_eq!(self.channel, 0);
+        sim.motive.fun = 97;
+        self.watch_here(sim);
+        assert_eq!(sim.skill.cooking, BAKING_COOKING);
+        assert_eq!(sim.motive.comfort, 0);
+        self.channel = 2;
+        sim.motive.fun = 97;
+        self.watch_here(sim);
+        assert_eq!(sim.skill.cooking, BAKING_COOKING);
+        assert_eq!(sim.motive.comfort, NATURE_COMFORT);
+    }
+
+    #[test]
+    fn the_last_sitting_it_can_take_breaks_it(&mut self, sim: &mut Sim) {
+        self.wear = WEAR_LIMIT - 1;
+        sim.motive.fun = 99;
+        self.watch_here(sim);
+        assert!(self.broken);
+        assert_eq!(self.room_impact, BROKEN_ROOM_IMPACT);
+    }
+
+    // A Sim with 500 Mechanical adds 15 a stretch (10, and 1 per 100), so eight stretches reach
+    // the goal of 120, where a novice needs twelve.
+    #[test]
+    fn a_handy_repair_clears_the_static(&mut self, sim: &mut Sim) {
+        sim.skill.mechanical = 500;
+        self.wear = WEAR_LIMIT;
+        self.broken = true;
+        self.room_impact = BROKEN_ROOM_IMPACT;
+        self.repair_here(sim);
+        assert!(!self.broken);
+        assert_eq!(self.wear, 0);
+        assert_eq!(self.room_impact, 0);
+        assert_eq!(self.repair_cycles, 8);
+        assert_eq!(sim.skill.mechanical, 500 + REPAIR_XP);
+        assert_eq!(sim.motive.energy, -8);
+    }
+}

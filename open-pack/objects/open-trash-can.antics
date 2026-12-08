@@ -160,3 +160,31 @@ impl OpenPedalTrashCan {
         }
     }
 }
+
+impl OpenPedalTrashCan {
+    #[test]
+    fn it_comes_with_a_bag_in(&self) {
+        assert_eq!(self.trash_count, 1);
+        assert_eq!(self.room_impact, BAG_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn a_can_of_four_bags_smells(&mut self, sim: &mut Sim) {
+        self.trash_count = SMELLY_TRASH - 2;
+        self.dispose_here(sim);
+        assert_eq!(self.room_impact, (SMELLY_TRASH - 1) * BAG_ROOM_IMPACT);
+        self.dispose_here(sim);
+        assert_eq!(self.trash_count, SMELLY_TRASH);
+        assert_eq!(self.room_impact, SMELLY_TRASH * BAG_ROOM_IMPACT + SMELL_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn emptying_takes_every_bag_out(&mut self, sim: &mut Sim) {
+        self.trash_count = SMELLY_TRASH;
+        self.update_room_impact();
+        self.empty_here(sim);
+        assert_eq!(self.trash_count, 0);
+        assert_eq!(self.room_impact, 0);
+        assert_eq!(self.times_emptied, 1);
+    }
+}

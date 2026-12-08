@@ -152,3 +152,35 @@ impl OpenHallMirror {
         }
     }
 }
+
+impl OpenHallMirror {
+    // Each stretch costs a point of Energy, and a Sim needs Energy above -79 for the next: one
+    // at -77 gives two.
+    #[test]
+    fn a_speech_trains_charisma_until_the_speaker_tires(&mut self, sim: &mut Sim) {
+        sim.motive.energy = -77;
+        let charisma = sim.skill.charisma;
+        self.speech_here(sim);
+        assert_eq!(self.lines, 2);
+        assert_eq!(sim.skill.charisma, charisma + 2 * CHARISMA_STEP);
+        assert_eq!(sim.motive.fun, 2 * FUN_STEP);
+        assert_eq!(self.speeches, 1);
+    }
+
+    #[test]
+    fn an_unfit_speaker_gives_no_speech(&mut self, sim: &mut Sim) {
+        sim.motive.energy = -79;
+        self.speech_here(sim);
+        assert_eq!(self.lines, 0);
+        assert_eq!(self.speeches, 0);
+    }
+
+    #[test]
+    fn freshening_up_lifts_hygiene_and_comfort(&mut self, sim: &mut Sim) {
+        sim.motive.hygiene = 70;
+        self.freshen_here(sim);
+        assert_eq!(self.freshen_cycles, FRESHEN_CYCLES);
+        assert_eq!(sim.motive.hygiene, 70 + FRESHEN_CYCLES * HYGIENE_STEP);
+        assert_eq!(sim.motive.comfort, FRESHEN_CYCLES * COMFORT_STEP);
+    }
+}
