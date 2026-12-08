@@ -756,7 +756,7 @@ fn a_tree_already_past_the_frame_lint_allows_it() {
             lines: Vec::new(),
             indent: 0,
         };
-        write_frame_allow(&mut out, &t);
+        write_frame_allow(&mut out, &t, t.locals);
         out.lines.len()
     };
     assert_eq!(allow(sims_antics_lint::FRAME_NODE_WARN, 0), 0);

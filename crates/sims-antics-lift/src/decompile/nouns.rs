@@ -111,7 +111,7 @@ impl Translator<'_> {
     pub(super) fn local_word(&self, index: i16, write: bool) -> Option<String> {
         // A word past the declared frame stays raw: v2 sizes the frame to cover `local[N]`.
         if self.plan.local_reads.is_none()
-            || !u16::try_from(index).is_ok_and(|i| i < self.tree.original.locals)
+            || !u16::try_from(index).is_ok_and(|i| i < self.tree.frame_locals())
             || self.plan.raw_local_reads.contains(&self.tree.id)
             || (write
                 && (!self.plan.local_writes || self.plan.raw_local_writes.contains(&self.tree.id)))
@@ -332,7 +332,7 @@ impl Translator<'_> {
             // #532's cells: the stack object's attribute numbered by `param[i]` (22), and the
             // running object's type attribute `i` (36).
             (22, _)
-                if usize::try_from(i).is_ok_and(|i| i < usize::from(self.tree.original.args))
+                if usize::try_from(i).is_ok_and(|i| i < usize::from(self.tree.frame_args()))
                     && !(self.in_handler && i == 0)
                     && self.wave3() =>
             {

@@ -173,3 +173,69 @@ fn definition_reads_name_the_words_they_may_read() {
     // Get Distance To reads the type of the object it measures to.
     assert_eq!(definition_read(&op(11, [0; 8])), DefinitionRead::ObjectType);
 }
+
+#[test]
+fn a_variant_table_matches_where_its_build_fills_a_slot() {
+    use super::resources::variant_callbacks_match;
+    let primary = [(0, 4096), (0, 4097), (0, 4100), (0, 4101)];
+    // The primary's table with the variant's own init and main.
+    assert!(variant_callbacks_match(
+        &primary,
+        &[(0, 4110), (0, 4111), (0, 4100), (0, 4101)],
+        4110,
+        4111
+    ));
+    // Its own tree in a slot the primary fills (its own `load`) has no spelling...
+    assert!(!variant_callbacks_match(
+        &primary,
+        &[(0, 4096), (0, 4097), (0, 4120), (0, 4101)],
+        4096,
+        4097
+    ));
+    // ...nor does a guard the primary's entry lacks, or a slot the variant leaves empty.
+    assert!(!variant_callbacks_match(
+        &primary,
+        &[(0, 4096), (0, 4097), (7, 4100), (0, 4101)],
+        4096,
+        4097
+    ));
+    assert!(!variant_callbacks_match(
+        &primary,
+        &[(0, 4096), (0, 4097), (0, 4100)],
+        4096,
+        4097
+    ));
+    // A slot the build leaves empty keeps the original's entry in an overlay: definition
+    // words that name no init or main, a slot past the primary's table.
+    assert!(variant_callbacks_match(
+        &primary,
+        &[(0, 4096), (0, 4130), (0, 4100), (0, 4101), (0, 4140)],
+        0,
+        0
+    ));
+    // A definition word that names another tree than the variant's table does.
+    assert!(!variant_callbacks_match(
+        &primary,
+        &[(0, 4096), (0, 4130), (0, 4100), (0, 4101)],
+        4096,
+        4097
+    ));
+    // v2 writes init and main unguarded: a guarded init the build would overwrite.
+    let guarded = [(4300, 4096), (0, 4097)];
+    assert!(!variant_callbacks_match(
+        &guarded,
+        &[(4300, 4110), (0, 4111)],
+        4110,
+        4111
+    ));
+    // Past the lifecycle slots, or on a guarded one, an entry is written only when every
+    // definition holds it alike: a variant that differs leaves the slot to the original's.
+    let mut wide = vec![(0, 0); 19];
+    wide[..2].copy_from_slice(&[(0, 4096), (0, 4097)]);
+    wide[2] = (7, 4100);
+    wide[18] = (0, 4150);
+    let mut own = wide.clone();
+    own[2] = (7, 4120);
+    own[18] = (0, 4160);
+    assert!(variant_callbacks_match(&wide, &own, 4096, 4097));
+}

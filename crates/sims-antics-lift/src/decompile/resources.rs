@@ -191,23 +191,7 @@ pub(super) fn callback_slots(iff: &Iff) -> Option<Callbacks> {
     let definitions = iff.resource_order(b"OBJD").ok()?;
     let mut by_chunk: BTreeMap<u16, Vec<(u16, u16)>> = BTreeMap::new();
     for chunk in &definitions {
-        let data = iff.data(chunk);
-        let functions = match iff.get(b"OBJf", chunk.id) {
-            Some(table) => sims_formats::execution::ObjectFunctions::parse(iff.data(table))
-                .ok()?
-                .entries
-                .iter()
-                .map(|f| (f.condition, f.action))
-                .collect(),
-            None => DEFINITION_CALLBACKS
-                .iter()
-                .map(|&at| {
-                    let b = |k: usize| data.get(at + k).copied().unwrap_or(0);
-                    (0, u16::from_le_bytes([b(0), b(1)]))
-                })
-                .collect(),
-        };
-        by_chunk.insert(chunk.id, functions);
+        by_chunk.insert(chunk.id, definition_callbacks(iff, chunk)?);
     }
     let mut out = Callbacks {
         by_tree: CallbackSlots::new(),
@@ -236,6 +220,69 @@ pub(super) fn callback_slots(iff: &Iff) -> Option<Callbacks> {
         out.tables.insert((guid, order), functions);
     }
     Some(out)
+}
+
+/// The callback table the VM reads for definition `chunk` ([`callback_slots`]): the `OBJf`
+/// table of its chunk ID when there is one, else the definition's own callback words, as
+/// (condition, action) per slot with trailing empty entries dropped. None when the table
+/// does not parse.
+pub(super) fn definition_callbacks(iff: &Iff, chunk: &Chunk) -> Option<Vec<(u16, u16)>> {
+    let data = iff.data(chunk);
+    let mut functions: Vec<(u16, u16)> = match iff.get(b"OBJf", chunk.id) {
+        Some(table) => sims_formats::execution::ObjectFunctions::parse(iff.data(table))
+            .ok()?
+            .entries
+            .iter()
+            .map(|f| (f.condition, f.action))
+            .collect(),
+        None => DEFINITION_CALLBACKS
+            .iter()
+            .map(|&at| {
+                let b = |k: usize| data.get(at + k).copied().unwrap_or(0);
+                (0, u16::from_le_bytes([b(0), b(1)]))
+            })
+            .collect(),
+    };
+    while functions.last() == Some(&(0, 0)) {
+        functions.pop();
+    }
+    Some(functions)
+}
+
+/// Whether an overlay build of a v2 `variant` with init tree `init` and main tree `main`
+/// (its definition's words) registers the callbacks of table `variant` (as
+/// [`definition_callbacks`] reads it), for a definition whose primary has table `primary`.
+///
+/// The compiler gives a variant the primary's compiled table with only its slot 0 (init)
+/// and slot 1 (main) actions replaced (`sims_antics::v2` `append_variants`), and the overlay
+/// merges that table over the original variant's entry by entry: an entry that names a tree
+/// or a condition wins, an empty one keeps the original's (`sims_antics::overlay`). So each
+/// slot the build fills must already hold that entry. The build fills:
+///
+/// - slots 0 and 1 with `(0, init)` and `(0, main)`: v2 writes the hooks unguarded;
+/// - slots 2..=4 with the primary's entry when that is an unguarded private tree, which the
+///   lift writes as a lifecycle hook whatever the other definitions hold.
+///
+/// Any other entry is written only when every definition's table holds it alike
+/// (`callback_entries`), so a variant that differs leaves that slot empty. A variant whose
+/// own table holds another tree in a slot the build fills (its own `load` callback, say), or
+/// a guard on its init or main, has no `variant` spelling.
+pub(super) fn variant_callbacks_match(
+    primary: &[(u16, u16)],
+    variant: &[(u16, u16)],
+    init: u16,
+    main: u16,
+) -> bool {
+    let at = |table: &[(u16, u16)], slot: usize| table.get(slot).copied().unwrap_or((0, 0));
+    (0..=4).all(|slot| {
+        let built = match (slot, at(primary, slot)) {
+            (0, _) => (0, init),
+            (1, _) => (0, main),
+            (_, (0, action)) if PRIVATE_TREES.contains(&action) => (0, action),
+            _ => (0, 0),
+        };
+        built == (0, 0) || at(variant, slot) == built
+    })
 }
 
 /// The first OBJD's attribute count.

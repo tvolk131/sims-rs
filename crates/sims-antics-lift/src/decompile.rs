@@ -139,8 +139,9 @@ use nouns::{assign_operator, header_gap, motive_index};
 use plan::{DROP_EXTRAS, DROP_TEMPS, DROP_WAVE2, DROP_WAVE3, Level, OUTSIDE_STMTS, Plan};
 use resources::{
     BCON_ADDRESSABLE, Callbacks, MAX_CHUNK_LABEL, NameLookup, TreeName, callback_slots,
-    definition_data, foreign_code, functional_callback, fwav_sounds, name_key, objd_attributes,
-    primary_object_name, resource_chunks, runs_callbacks, variant_words,
+    definition_callbacks, definition_data, foreign_code, functional_callback, fwav_sounds,
+    name_key, objd_attributes, primary_object_name, resource_chunks, runs_callbacks,
+    variant_callbacks_match, variant_words,
 };
 use restore::{
     Checked, allow_engine_fields, apply_lint_fixes, dead_false_for_identity, keep_fixes,
