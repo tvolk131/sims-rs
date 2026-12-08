@@ -303,6 +303,9 @@ impl Model {
             }
         };
         let mut kept: BTreeMap<u16, Vec<LintFix>> = BTreeMap::new();
+        // A tree's one fix in a joint trial that does not build, tried alone once the trees
+        // tried together are done (another tree's fix may be the one that does not build).
+        let mut alone: Vec<(u16, Vec<LintFix>)> = Vec::new();
         for _ in 0..NEGATION_BUILDS {
             let mut active: Vec<(u16, Vec<LintFix>)> = Vec::new();
             let ids: Vec<u16> = todo.keys().copied().collect();
@@ -317,8 +320,12 @@ impl Model {
                 }
             }
             if active.is_empty() {
-                break;
+                let Some(next) = alone.pop() else {
+                    break;
+                };
+                active.push(next);
             }
+            let joint = active.len() > 1;
             let mut trial: Vec<&LintFix> = kept.values().flatten().collect();
             for (_, chunk) in &active {
                 trial.extend(chunk.iter());
@@ -329,7 +336,11 @@ impl Model {
             )
             .and_then(|t| self.compile(&t).ok()) else {
                 for (id, chunk) in active {
-                    split(&mut todo, id, chunk);
+                    if joint && chunk.len() == 1 {
+                        alone.push((id, chunk));
+                    } else {
+                        split(&mut todo, id, chunk);
+                    }
                 }
                 continue;
             };
@@ -666,6 +677,40 @@ impl Model {
             {
                 out
             }
+            _ => text,
+        }
+    }
+
+    /// `text` without each `allow(negated_comparison)` line [`Self::allow_kept_negations`]
+    /// wrote that the full lint (byte trials on, as `check-corpus` runs it) calls stale: a
+    /// compare whose flip builds other bytes is no finding there (v3.2 Wave 6G-2).
+    pub(super) fn drop_stale_negation_allows(&self, text: String) -> String {
+        use sims_antics_lint::{NEGATED_COMPARISON, STALE_LINT_ALLOW, lint_v2_source};
+        let marker = format!("// antics-lint: allow({NEGATED_COMPARISON}): the original's");
+        if !text.contains(&marker) {
+            return text;
+        }
+        let Ok(found) = lint_v2_source(&text, "decompiled.antics") else {
+            return text;
+        };
+        let stale: BTreeSet<usize> = found
+            .iter()
+            .filter(|d| d.rule == STALE_LINT_ALLOW && d.message.contains(NEGATED_COMPARISON))
+            .map(|d| d.line)
+            .collect();
+        if stale.is_empty() {
+            return text;
+        }
+        let out: String = text
+            .split_inclusive('\n')
+            .enumerate()
+            .filter(|(n, line)| {
+                !(stale.contains(&(n + 1)) && line.trim_start().starts_with(&marker))
+            })
+            .map(|(_, line)| line)
+            .collect();
+        match lint_v2_source(&out, "decompiled.antics") {
+            Ok(after) if after.len() + stale.len() <= found.len() => out,
             _ => text,
         }
     }

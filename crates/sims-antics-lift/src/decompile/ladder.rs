@@ -670,7 +670,8 @@ pub(super) fn finish_finalize_lift(
     } else {
         let text = model.final_gated_fixes(text, &recompiled);
         let text = model.late_lint_fixes(text, &recompiled);
-        model.allow_kept_negations(text)
+        let text = model.allow_kept_negations(text);
+        model.drop_stale_negation_allows(text)
     };
     // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
     // final build asks (the same bytes).
