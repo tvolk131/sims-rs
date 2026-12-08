@@ -121,3 +121,26 @@ impl OpenArchway {
         }
     }
 }
+
+impl OpenArchway {
+    #[test]
+    fn the_lead_tile_stands_with_the_wall_behind_it(&self) {
+        assert_eq!(self.sub_index, 0);
+        assert!(self.wall_placement == WallPlacement::NeedsWallBehind);
+        assert!(self.flags.contains(ObjectFlags::Passable));
+        assert!(self.buy_flags == BuyFlags::CanSell);
+    }
+
+    #[test]
+    fn the_far_tile_stands_with_the_wall_in_front(&self) {
+        let mut far_tiles: i16 = 0;
+        for part in self.parts() {
+            if part.sub_index != 0 {
+                far_tiles += 1;
+                assert!(part.wall_placement == WallPlacement::NeedsWallFront);
+                assert!(part.flags.contains(ObjectFlags::Passable));
+            }
+        }
+        assert_eq!(far_tiles, 1);
+    }
+}

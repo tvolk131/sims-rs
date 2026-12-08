@@ -111,3 +111,23 @@ impl OpenDiningTable {
         !self.occupied.is_locked() && self.is_set
     }
 }
+
+impl OpenDiningTable {
+    #[test]
+    fn setting_the_table_brightens_the_room(&mut self, sim: &mut Sim) {
+        assert!(!self.is_set);
+        self.set_table_here(sim);
+        assert!(self.is_set);
+        assert_eq!(self.room_impact, SET_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn tidying_clears_the_settings_away(&mut self, sim: &mut Sim) {
+        self.set_table_here(sim);
+        assert!(self.is_set);
+        assert_eq!(self.room_impact, SET_ROOM_IMPACT);
+        self.tidy_table_here(sim);
+        assert!(!self.is_set);
+        assert_eq!(self.room_impact, 0);
+    }
+}

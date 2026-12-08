@@ -105,3 +105,40 @@ impl BedBase for OpenCampCot {
         !self.occupied.is_locked() && self.rumpled
     }
 }
+
+impl OpenCampCot {
+    // Three Energy a cycle until it reaches the cot's wake level of 90: from 85, two cycles.
+    #[test]
+    fn a_nap_rests_the_sim_and_heaps_the_blanket(&mut self, sim: &mut Sim) {
+        sim.motive.energy = 85;
+        self.nap_here(sim);
+        assert_eq!(sim.motive.energy, 85 + 2 * ENERGY_STEP);
+        assert_eq!(sim.motive.comfort, 2 * COMFORT_STEP);
+        assert_eq!(self.naps, 1);
+        assert!(self.rumpled);
+        assert_eq!(self.room_impact, UNMADE_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn every_nap_heaps_a_folded_blanket_again(&mut self, sim: &mut Sim) {
+        sim.motive.energy = WAKE_ENERGY - 1;
+        self.nap_here(sim);
+        self.fold_here(sim);
+        assert!(!self.rumpled);
+        assert_eq!(self.room_impact, 0);
+        sim.motive.energy = WAKE_ENERGY - 1;
+        self.nap_here(sim);
+        assert_eq!(self.naps, 2);
+        assert!(self.rumpled);
+        assert_eq!(self.room_impact, UNMADE_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn folding_the_blanket_tidies_the_room(&mut self, sim: &mut Sim) {
+        self.rumpled = true;
+        self.room_impact = UNMADE_ROOM_IMPACT;
+        self.fold_here(sim);
+        assert!(!self.rumpled);
+        assert_eq!(self.room_impact, 0);
+    }
+}

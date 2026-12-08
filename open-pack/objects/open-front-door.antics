@@ -401,3 +401,51 @@ impl OpenOakFrontDoor {
         }
     }
 }
+
+impl OpenOakFrontDoor {
+    #[test]
+    fn a_doorstep_greeting_counts_the_visit_and_lifts_social(&mut self, sim: &mut Sim) {
+        self.greet_passersby(sim);
+        assert_eq!(self.welcomed_guests, 1);
+        assert_eq!(sim.motive.social, GREET_CYCLES * SOCIAL_STEP);
+        assert_eq!(sim.motive.fun, GREET_CYCLES * FUN_STEP);
+    }
+
+    // The test lot stands the door in no room, as Buy Mode leaves a door sold back while the
+    // sale can still be undone: writing the record at every door skips it, and a copy it still
+    // holds counts for nothing.
+    #[test]
+    fn a_door_off_the_lot_keeps_no_record(&mut self, sim: &mut Sim, world: &World, lot: &Lot) {
+        assert!(self.room < 0);
+        self.write_record_at_doors(2, 1, 0, 0);
+        assert_eq!(door_tier(), 0);
+        write_record(2, 1, 0, 0);
+        assert_eq!(door_tier(), 2);
+        assert_eq!(self.record_tier(), 0);
+        assert_eq!(self.record_shifts(), 0);
+        assert!(!self.can_start_shift(sim, world.days_played));
+    }
+
+    #[test]
+    fn a_worn_out_worker_ends_the_shift_unpaid(&mut self, sim: &mut Sim, world: &World, lot: &Lot) {
+        sim.motive.hunger = -50;
+        assert!(!self.work_shift(sim, world, lot));
+        assert_eq!(self.shifts_cut_short, 1);
+        assert_eq!(self.shifts_worked, 0);
+        assert!(!can_afford(1));
+    }
+
+    #[test]
+    fn a_promotion_takes_shifts_and_mechanical_skill(&mut self, sim: &mut Sim) {
+        sim.skill.mechanical = TIER_2_MECHANICAL;
+        assert!(!earned_promotion(sim, 1, SHIFTS_PER_PROMOTION - 1));
+        assert!(earned_promotion(sim, 1, SHIFTS_PER_PROMOTION));
+        assert!(!earned_promotion(sim, 2, SHIFTS_PER_PROMOTION));
+        sim.skill.mechanical = TIER_3_MECHANICAL;
+        assert!(earned_promotion(sim, 2, SHIFTS_PER_PROMOTION));
+        assert!(!earned_promotion(sim, 3, SHIFTS_PER_PROMOTION));
+        assert_eq!(wage(1), TIER_1_WAGE);
+        assert_eq!(wage(2), TIER_2_WAGE);
+        assert_eq!(wage(3), TIER_3_WAGE);
+    }
+}

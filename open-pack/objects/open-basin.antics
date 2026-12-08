@@ -104,3 +104,40 @@ impl OpenCeramicBasin {
         self.room_impact <= MESSY_ROOM_IMPACT
     }
 }
+
+impl OpenCeramicBasin {
+    #[test]
+    fn a_wash_splashes_the_basin(&mut self, sim: &mut Sim) {
+        sim.motive.hygiene = 80;
+        self.wash_hands_here(sim);
+        assert_eq!(sim.motive.hygiene, 100);
+        assert_eq!(self.uses, 1);
+        assert_eq!(self.room_impact, -SPLASH_STEP);
+    }
+
+    #[test]
+    fn two_washes_leave_the_basin_messy(&mut self, sim: &mut Sim) {
+        sim.motive.hygiene = 95;
+        self.wash_hands_here(sim);
+        sim.motive.hygiene = 95;
+        self.wash_hands_here(sim);
+        assert_eq!(self.uses, 2);
+        assert_eq!(self.room_impact, MESSY_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn splashes_stop_at_the_messiest(&mut self, sim: &mut Sim) {
+        self.room_impact = MESSIEST_ROOM_IMPACT;
+        sim.motive.hygiene = 95;
+        self.wash_hands_here(sim);
+        assert_eq!(self.uses, 1);
+        assert_eq!(self.room_impact, MESSIEST_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn washing_the_dishes_tidies_the_basin(&mut self, sim: &mut Sim) {
+        self.room_impact = MESSY_ROOM_IMPACT;
+        self.wash_dishes_here(sim);
+        assert_eq!(self.room_impact, TIDY_ROOM_IMPACT);
+    }
+}

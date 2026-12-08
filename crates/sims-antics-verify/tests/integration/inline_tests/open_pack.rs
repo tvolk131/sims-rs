@@ -1,7 +1,10 @@
-//! The open-pack objects' inline `#[test]` suites: they pass on the VM, and they leave
-//! the pack itself as it was. Taking every test out of a file changes no byte of the
-//! object a production build makes from it, and the pack's lock proofs still hold.
+//! The open-pack objects' inline `#[test]` suites: every object has one, they pass on the
+//! VM, and they leave the pack itself as it was. Taking every test out of a file changes no
+//! byte of the object a production build makes from it, the pack's lock proofs still hold,
+//! and every file stays in canonical layout.
 
+use sims_antics::v2::fmt::collect_antics_files;
+use sims_antics::v2::is_v2_formatted;
 use sims_antics::{
     PackResolverConfig, compile_v2_object_file, compile_v2_pack_dir, compile_v2_source,
     compile_v2_source_with_tests,
@@ -10,8 +13,10 @@ use sims_antics_verify::{InlineTestOptions, run_inline_tests_dir, verify_pack_sa
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The objects that carry an inline test suite, at the least.
-const OBJECTS_WITH_TESTS: usize = 8;
+/// The pack's objects: each carries an inline test suite.
+const OBJECTS: usize = 27;
+/// The fewest tests an object's suite holds.
+const MIN_TESTS_PER_OBJECT: usize = 2;
 /// The lock invariants `sims-antics verify open-pack` proves.
 const LOCK_INVARIANTS: usize = 99;
 
@@ -51,12 +56,45 @@ fn open_pack_inline_tests_pass() {
     .expect("open-pack objects build with their tests");
     let failures: Vec<String> = reports.iter().flat_map(|r| r.failures()).collect();
     assert!(failures.is_empty(), "{failures:#?}");
-    let with_tests = reports.iter().filter(|r| !r.tests.is_empty()).count();
-    assert!(
-        with_tests >= OBJECTS_WITH_TESTS,
-        "only {with_tests} open-pack objects have inline tests"
-    );
     assert_eq!(reports.len(), object_files(&pack).len());
+    assert_eq!(reports.len(), OBJECTS);
+    let thin: Vec<String> = reports
+        .iter()
+        .filter(|r| r.tests.len() < MIN_TESTS_PER_OBJECT)
+        .map(|r| format!("{}: {} test(s)", r.path.display(), r.tests.len()))
+        .collect();
+    assert!(
+        thin.is_empty(),
+        "open-pack objects with fewer than {MIN_TESTS_PER_OBJECT} inline tests: {thin:#?}"
+    );
+    for report in &reports {
+        assert_eq!(
+            report.passed(),
+            report.tests.len(),
+            "{}",
+            report.path.display()
+        );
+    }
+}
+
+/// Every file of the pack (objects, templates and common modules, at any depth) is in the
+/// canonical layout `sims-antics fmt` writes, tests and all.
+#[test]
+fn open_pack_is_formatted() {
+    let files = collect_antics_files(&[open_pack()]).expect("the pack's .antics files");
+    assert!(files.len() > OBJECTS, "{files:#?}");
+    let unformatted: Vec<String> = files
+        .iter()
+        .filter(|path| {
+            let source = std::fs::read_to_string(path).expect("an open-pack file");
+            !is_v2_formatted(&source).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        })
+        .map(|path| path.display().to_string())
+        .collect();
+    assert!(
+        unformatted.is_empty(),
+        "not in canonical layout: {unformatted:#?}"
+    );
 }
 
 /// A production build leaves tests out: each object file, built as it stands, makes the
@@ -95,7 +133,7 @@ fn inline_tests_leave_the_production_build_byte_identical() {
         );
         built.insert(stem.clone(), production.iff_bytes);
     }
-    assert!(stripped_files >= OBJECTS_WITH_TESTS, "{stripped_files}");
+    assert_eq!(stripped_files, OBJECTS);
 
     let compiled = compile_v2_pack_dir(&pack).expect("open-pack builds");
     assert_eq!(compiled.objects.len(), files.len());

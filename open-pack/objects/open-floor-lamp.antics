@@ -120,3 +120,27 @@ impl ToggleablePower for OpenFloorLamp {
         self.power
     }
 }
+
+impl OpenFloorLamp {
+    #[test]
+    fn it_comes_lit(&self) {
+        assert!(!self.occupied);
+        assert!(self.power);
+        assert_eq!(self.room_impact, LIT_ROOM_IMPACT);
+        assert_eq!(self.light, LIT_LIGHT);
+        assert_eq!(self.light_mode, 1);
+        assert!(self.flags2.contains(ObjectFlags2::LightSource));
+    }
+
+    #[test]
+    fn the_switch_takes_its_light_and_room_impact_with_it(&mut self, sim: &mut Sim) {
+        self.turn_off_light_here(sim);
+        assert!(!self.power);
+        assert_eq!(self.room_impact, 0);
+        assert_eq!(self.light, 0);
+        self.turn_on_light_here(sim);
+        assert!(self.power);
+        assert_eq!(self.room_impact, LIT_ROOM_IMPACT);
+        assert_eq!(self.light, LIT_LIGHT);
+    }
+}

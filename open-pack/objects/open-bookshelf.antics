@@ -193,3 +193,54 @@ impl OpenTimberBookshelf {
         self.study_skill(sim, Skill::Charisma);
     }
 }
+
+impl OpenTimberBookshelf {
+    // Four Fun a page: from 92, two pages fill it.
+    #[test]
+    fn a_novel_reads_until_fun_is_full(&mut self, sim: &mut Sim) {
+        sim.motive.fun = 92;
+        self.read_novel_here(sim);
+        assert_eq!(sim.motive.fun, 100);
+        assert_eq!(self.pages, 2);
+        assert_eq!(self.sessions, 1);
+    }
+
+    // Each page costs two Fun, and a student at -60 Fun or below closes the book: from -55,
+    // the third page is the last.
+    #[test]
+    fn study_trains_the_skill_until_the_student_is_bored(&mut self, sim: &mut Sim) {
+        sim.motive.fun = -55;
+        let logic = sim.skill.logic;
+        self.study_logic_here(sim);
+        assert_eq!(self.pages, 3);
+        assert_eq!(sim.skill.logic, logic + 3 * STUDY_SKILL_STEP);
+        assert_eq!(sim.motive.fun, -55 - 3 * STUDY_FUN_COST);
+        assert_eq!(sim.motive.energy, -3 * STUDY_ENERGY_COST);
+        assert_eq!(self.sessions, 1);
+    }
+
+    #[test]
+    fn a_tired_student_reads_no_page(&mut self, sim: &mut Sim) {
+        sim.motive.energy = MIN_STUDY_ENERGY;
+        self.study_cooking_here(sim);
+        assert_eq!(self.pages, 0);
+        assert_eq!(sim.skill.cooking, 0);
+        assert_eq!(self.sessions, 0);
+        // Rested, the same student gets two pages in before boredom closes the book.
+        sim.motive.energy = 0;
+        sim.motive.fun = -57;
+        self.study_cooking_here(sim);
+        assert_eq!(self.pages, 2);
+        assert_eq!(sim.skill.cooking, 2 * STUDY_SKILL_STEP);
+        assert_eq!(self.sessions, 1);
+    }
+
+    #[test]
+    fn study_stops_at_the_skill_cap(&mut self, sim: &mut Sim) {
+        sim.skill.charisma = MAX_SKILL - 5;
+        sim.motive.fun = -57;
+        self.study_charisma_here(sim);
+        assert_eq!(self.pages, 2);
+        assert_eq!(sim.skill.charisma, MAX_SKILL);
+    }
+}

@@ -141,3 +141,25 @@ impl OpenMealPlate {
         destroy_self();
     }
 }
+
+impl OpenMealPlate {
+    #[test]
+    fn it_comes_full_and_never_sells(&self) {
+        assert!(self.is_full);
+        assert_eq!(self.nutrition, DEFAULT_NUTRITION);
+        assert_eq!(self.bites_taken, 0);
+        assert!(self.buy_flags == BuyFlags::CanPickUp);
+    }
+
+    // 42 points in five bites: 8 a bite, and the 2 left over go with the last mouthful.
+    #[test]
+    fn a_whole_meal_feeds_every_point_and_dirties_the_plate(&mut self, sim: &mut Sim) {
+        self.nutrition = 42;
+        sim.motive.hunger = 0;
+        assert!(self.eat_here(sim));
+        assert_eq!(sim.motive.hunger, 42);
+        assert_eq!(self.bites_taken, BITES);
+        assert!(!self.is_full);
+        assert_eq!(self.room_impact, DIRTY_ROOM_IMPACT);
+    }
+}
