@@ -7,7 +7,7 @@ use std::engine::RefreshMode;
 use std::math::min;
 
 struct OpenStreetMailbox {
-    occupied: bool,
+    occupied: Mutex<()>,
     unpaid_bills: i16,
     paid_bills: i16,
     /// The day (`world.days_played`) the mail was last fetched.
@@ -20,7 +20,6 @@ struct OpenStreetMailbox {
 impl Default for OpenStreetMailbox {
     fn default() -> Self {
         Self {
-            occupied: false,
             unpaid_bills: Self::INITIAL_BILLS,
             paid_bills: 0,
             last_mail_day: 0,
@@ -88,8 +87,11 @@ impl OpenStreetMailbox {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Pay Bills", autonomy = 70, advertises = [room +25 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_pay_bills)]
+    #[interaction("Pay Bills", autonomy = 70, advertises = [room +25 (min: 0), fun +0 (min: 0)], guard = Self::can_pay_bills)]
     fn pay_bills(&mut self, sim: &mut Sim) {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !GoToRelative::in_front().facing(RelFacing::FaceTarget).run() {
             return false;
         }
@@ -97,7 +99,7 @@ impl OpenStreetMailbox {
     }
 
     fn can_pay_bills(&self, sim: &mut Sim) -> bool {
-        self.unpaid_bills > 0 && can_afford(BILL_AMOUNT, 5)
+        !self.occupied.is_locked() && self.unpaid_bills > 0 && can_afford(BILL_AMOUNT, 5)
     }
 
     /// Pays the waiting bills one at a time, standing at the box, until none is left or the
@@ -127,8 +129,11 @@ impl OpenStreetMailbox {
         true
     }
 
-    #[interaction("Get Mail", autonomy = 30, advertises = [fun +25 (min: 0)], lock = self.occupied, guard = Self::has_mail)]
+    #[interaction("Get Mail", autonomy = 30, advertises = [fun +25 (min: 0)], guard = Self::has_mail)]
     fn get_mail(&mut self, sim: &mut Sim, world: &World) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !GoToRelative::in_front().facing(RelFacing::FaceTarget).run() {
             return false;
         }
@@ -138,7 +143,7 @@ impl OpenStreetMailbox {
 
     /// The carrier has been since the mail was last fetched.
     fn has_mail(&self, sim: &Sim, world: &World) -> bool {
-        world.days_played != self.last_mail_day
+        !self.occupied.is_locked() && world.days_played != self.last_mail_day
     }
 
     /// Takes the post in and reads it a while; every `BILL_INTERVAL_DAYS` days since the last

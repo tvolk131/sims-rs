@@ -80,6 +80,26 @@ interaction = "Use Phone"
 expect = { attrs = { last_outcome = 0, completed_calls = 0, occupied = 0 }, dialogs = [], sounds = [], sim = { motives = { social = 0 } } }
 
 [[test]]
+name = "Use Phone is not offered while the line is busy"
+guard = "Use Phone"
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "Order Groceries is not offered while the line is busy"
+guard = "Order Groceries"
+given = { attrs = { occupied = 1 } }
+expect = { result = false }
+
+[[test]]
+name = "a Sim who finds the line taken as it starts the service menu gives up and leaves it held"
+tree = "UsePhone"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { occupied = 1 } }
+expect = { result = false, attrs = { last_outcome = 0, completed_calls = 0, occupied = 1 }, dialogs = [], sounds = [] }
+
+[[test]]
 name = "a lonely Sim may call a friend"
 guard = "Call a Friend"
 given = { sim = { motives = { social = 79 } } }

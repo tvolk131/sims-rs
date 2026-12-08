@@ -7,7 +7,7 @@ use crate::templates::plumbing::PlumbingFixture;
 
 #[derive(Default)]
 struct OpenPorcelainToilet {
-    occupied: bool,
+    occupied: Mutex<()>,
     wear: i16,
     broken: bool,
     clogged: bool,
@@ -59,8 +59,11 @@ impl PlumbingFixture for OpenPorcelainToilet {
 
     const FRONT: Slot = Slot::routing([0.0, -0.70, 0.0]).sitting();
 
-    #[interaction("Use Toilet", autonomy = 55, advertises = [bladder +90 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_use_toilet)]
+    #[interaction("Use Toilet", autonomy = 55, advertises = [bladder +90 (min: 0), fun +0 (min: 0)], guard = Self::can_use_toilet)]
     fn use_toilet(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -89,7 +92,7 @@ impl PlumbingFixture for OpenPorcelainToilet {
     }
 
     fn can_use_toilet(&self, sim: &Sim) -> bool {
-        !self.broken && !self.clogged && sim.motive.bladder < MAX_ENTRY_MOTIVE
+        !self.occupied.is_locked() && !self.broken && !self.clogged && sim.motive.bladder < MAX_ENTRY_MOTIVE
     }
 
     /// One more flush of wear: worn out at the threshold, otherwise clogged on every fifth.
@@ -117,8 +120,11 @@ impl PlumbingFixture for OpenPorcelainToilet {
     /// Unclogging and repairing also advertise Bladder: the toilet is the house's one, so a Sim
     /// that needs it sees to it (with the starter house's rooms indoors, a Sim standing in a
     /// well-kept room thinks little of the Room a clog takes from the bathroom).
-    #[interaction("Unclog Toilet", autonomy = 50, advertises = [room +45 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_unclog_toilet)]
+    #[interaction("Unclog Toilet", autonomy = 50, advertises = [room +45 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], guard = Self::can_unclog_toilet)]
     fn unclog_toilet(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -139,11 +145,14 @@ impl PlumbingFixture for OpenPorcelainToilet {
     }
 
     fn can_unclog_toilet(&self, sim: &Sim) -> bool {
-        self.clogged && !self.broken
+        !self.occupied.is_locked() && self.clogged && !self.broken
     }
 
-    #[interaction("Repair Toilet", autonomy = 40, advertises = [room +35 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_repair_toilet)]
+    #[interaction("Repair Toilet", autonomy = 40, advertises = [room +35 (min: 0), bladder +60 (min: 0), fun +0 (min: 0)], guard = Self::can_repair_toilet)]
     fn repair_toilet(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -171,6 +180,6 @@ impl PlumbingFixture for OpenPorcelainToilet {
     }
 
     fn can_repair_toilet(&self, sim: &Sim) -> bool {
-        self.broken
+        !self.occupied.is_locked() && self.broken
     }
 }

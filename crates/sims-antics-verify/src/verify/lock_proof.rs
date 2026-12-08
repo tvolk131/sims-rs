@@ -33,14 +33,20 @@ pub(super) enum LockProofMode {
 /// reachable exit. The sliced exploration runs first; its proof is sound on its own
 /// ([`super::lock_slice`]). Its failure may come from a projected slot, so the exact
 /// exploration then decides the verdict.
+///
+/// With `held_entry` (a tracked scalar lock's attribute), the exploration starts with that word
+/// held by another Sim (1 rather than 0) and also proves every exit leaves it held: a tree that
+/// finds a lock taken never releases it (`docs/decisions/20261208-antics-v3-2-wave6d2a-open-pack-mutex.md`).
 pub(super) fn prove_interaction_lock_safety(
     model: &ObjectModel,
     root_tree: u16,
     tracked_locks: &BTreeSet<LockKey>,
+    held_entry: Option<i16>,
     mode: LockProofMode,
 ) -> (std::result::Result<usize, LockProofFailure>, LockProofRun) {
     if mode == LockProofMode::Exact {
-        let (result, states, _) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let (result, states, _) =
+            explore_lock_states(model, root_tree, tracked_locks, held_entry, None);
         let run = LockProofRun {
             sliced_states: states,
             full_states: Some(states),
@@ -49,8 +55,13 @@ pub(super) fn prove_interaction_lock_safety(
         return (result, run);
     }
     let relevance = compute_lock_relevance(model, root_tree, tracked_locks);
-    let (sliced, sliced_states, _) =
-        explore_lock_states(model, root_tree, tracked_locks, Some(&relevance));
+    let (sliced, sliced_states, _) = explore_lock_states(
+        model,
+        root_tree,
+        tracked_locks,
+        held_entry,
+        Some(&relevance),
+    );
     let proved_by_slice = sliced.is_ok();
     let mut run = LockProofRun {
         sliced_states,
@@ -65,13 +76,18 @@ pub(super) fn prove_interaction_lock_safety(
     // counter the sliced one keeps, and report a path the VM never takes.
     #[cfg(test)]
     if proved_by_slice && mode == LockProofMode::Sliced {
-        let (exact, _, widened) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let (exact, _, widened) =
+            explore_lock_states(model, root_tree, tracked_locks, held_entry, None);
         let only_state_limit = matches!(
             &exact,
             Err(LockProofFailure::Inconclusive { reason, .. })
                 if reason.starts_with("exceeded symbolic state limit")
         );
-        let widened_leak = widened && matches!(exact, Err(LockProofFailure::Leak { .. }));
+        let widened_leak = widened
+            && matches!(
+                exact,
+                Err(LockProofFailure::Leak { .. } | LockProofFailure::ForeignRelease { .. })
+            );
         assert!(
             exact.is_ok() || only_state_limit || widened_leak,
             "slice proved tree #{root_tree} the exact exploration refutes: {exact:?}"
@@ -80,7 +96,8 @@ pub(super) fn prove_interaction_lock_safety(
     if mode == LockProofMode::SlicedOnly || (proved_by_slice && mode == LockProofMode::Sliced) {
         return (sliced, run);
     }
-    let (full, full_states, _) = explore_lock_states(model, root_tree, tracked_locks, None);
+    let (full, full_states, _) =
+        explore_lock_states(model, root_tree, tracked_locks, held_entry, None);
     run.full_states = Some(full_states);
     (if proved_by_slice { sliced } else { full }, run)
 }
@@ -146,6 +163,8 @@ struct Frontier<'r> {
     queue: VecDeque<(LockState, Option<usize>)>,
     trail: Vec<(Option<usize>, Step)>,
     relevance: Option<&'r LockRelevance>,
+    /// The attribute of the lock held by another Sim at entry, which every exit must leave held.
+    held_entry: Option<i16>,
     /// Whether the loop widening turned some local's constant into `Unknown`.
     widened: bool,
 }
@@ -191,6 +210,7 @@ fn explore_lock_states(
     model: &ObjectModel,
     root_tree: u16,
     tracked_locks: &BTreeSet<LockKey>,
+    held_entry: Option<i16>,
     relevance: Option<&LockRelevance>,
 ) -> Exploration {
     let mut frontier = Frontier {
@@ -198,6 +218,7 @@ fn explore_lock_states(
         queue: VecDeque::new(),
         trail: Vec::new(),
         relevance,
+        held_entry,
         widened: false,
     };
     let result = explore_into(model, root_tree, tracked_locks, &mut frontier);
@@ -217,17 +238,24 @@ fn explore_into(
         return Ok(tracked_locks.len());
     }
 
+    // Every tracked lock starts free, except the word another Sim holds at entry: that one is
+    // some non-zero holder (any `Mutex<T>` value), whatever bit views of it are also tracked.
     let mut initial_attrs = BTreeMap::new();
     for &lock in tracked_locks {
         match lock {
+            LockKey::Scalar(a) if frontier.held_entry == Some(a) => {}
             LockKey::Scalar(a) => {
                 initial_attrs.insert(a, LockVal::Concrete(0));
             }
+            LockKey::Bit(a, _) if frontier.held_entry == Some(a) => {}
             LockKey::Bit(a, b) => {
                 let cur = initial_attrs.get(&a).copied().unwrap_or(LockVal::Unknown);
                 initial_attrs.insert(a, cur.with_flag_clear(b));
             }
         }
+    }
+    if let Some(a) = frontier.held_entry {
+        initial_attrs.insert(a, LockVal::NonZero);
     }
 
     let mut init_state = LockState {
@@ -348,6 +376,20 @@ fn explore_into(
                                     });
                                 }
                             }
+                            // A lock another Sim held at entry is still held: this tree never
+                            // took it, so it must not release it.
+                            if let Some(a) = frontier.held_entry
+                                && !next_state
+                                    .target_attrs
+                                    .get(&a)
+                                    .is_some_and(|v| v.is_held_scalar())
+                            {
+                                return Err(LockProofFailure::ForeignRelease {
+                                    lock: LockKey::Scalar(a),
+                                    exit_label,
+                                    trace: frontier.trace_with(cur_trail, step),
+                                });
+                            }
                             return Ok(());
                         }
                         // Return to caller frame along on_true / on_false / error.
@@ -370,6 +412,7 @@ fn explore_into(
         };
 
         let ops = &ins.operands;
+        let held_entry = frontier.held_entry;
         let mark_attr_unknown_acquired = |next: &mut LockState, attr_idx: i16| {
             next.target_attrs.insert(attr_idx, LockVal::Unknown);
             for &lock in tracked_locks {
@@ -544,6 +587,12 @@ fn explore_into(
                                 } else {
                                     mark_all_tracked_unknown_acquired(&mut next);
                                 }
+                            } else if let Some(a) = held_entry
+                                && maybe_attr.is_none_or(|attr_idx| attr_idx == a)
+                            {
+                                // A clear that may land on the target can release the lock
+                                // another Sim holds: it is no longer surely held.
+                                next.target_attrs.insert(a, LockVal::Unknown);
                             }
                         }
                     } else {
@@ -575,7 +624,13 @@ fn explore_into(
                             write_sym_operand(&mut next, lhs_scope, lhs_idx, updated);
                         }
                     }
+                    // A word known only to be non-zero (a lock another Sim holds) decides its
+                    // own zero tests.
+                    let nonzero_test = matches!(op, 2 | 16)
+                        && rhs_val == SymWord::Const(0)
+                        && attr_surely_held(&state, lhs_scope, lhs_idx);
                     let known_truth = match (pre_lhs, rhs_val) {
+                        _ if nonzero_test => Some(op == 16),
                         (SymWord::Const(l), SymWord::Const(r)) => eval_expr_compare(l, op, r),
                         (SymWord::InitialTarget, SymWord::InitialTarget) if op == 2 => Some(true),
                         (SymWord::InitialTarget, SymWord::InitialTarget) if op == 16 => Some(false),
@@ -1086,4 +1141,25 @@ pub(super) fn eval_expr_compare(l: i16, op: u8, r: i16) -> Option<bool> {
         17 => Some(l32 > r32),
         _ => None,
     }
+}
+
+/// Whether operand `scope`/`idx` reads a target word the state holds surely non-zero
+/// ([`LockVal::NonZero`] or a mask with a bit surely set) without a concrete value.
+fn attr_surely_held(state: &LockState, scope: u8, idx: i16) -> bool {
+    let frame = state.frames.last().expect("non-empty frame stack");
+    if frame.stack_obj != SymWord::InitialTarget {
+        return false;
+    }
+    let attr = match scope {
+        1 => idx,
+        22 => match frame.params.get(idx as usize).copied() {
+            Some(SymWord::Const(a)) => a,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(
+        state.target_attrs.get(&attr),
+        Some(LockVal::NonZero | LockVal::BitMask { .. })
+    ) && state.target_attrs[&attr].is_held_scalar()
 }

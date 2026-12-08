@@ -11,7 +11,7 @@ use std::math::max;
 #[derive(Default)]
 struct OpenOakCounter {
     meals_prepped: i16,
-    occupied: bool,
+    occupied: Mutex<()>,
     crumbs: i16,
     meals_served: i16,
 }
@@ -87,7 +87,7 @@ impl OpenOakCounter {
     }
 
     fn can_prep(&self, sim: &Sim) -> bool {
-        !self.occupied
+        !self.occupied.is_locked()
     }
 
     /// The cook comes back with the pan and plates the meal on the counter top (or, with the
@@ -121,7 +121,7 @@ impl OpenOakCounter {
     }
 
     fn can_serve(&self, sim: &Sim) -> bool {
-        !self.occupied
+        !self.occupied.is_locked()
     }
 
     /// A messy counter lowers its room's score; a clean one is neutral.
@@ -134,8 +134,11 @@ impl OpenOakCounter {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Wipe Counter", autonomy = 35, advertises = [room +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_wipe_counter)]
+    #[interaction("Wipe Counter", autonomy = 35, advertises = [room +35 (min: 0), fun +0 (min: 0)], guard = Self::can_wipe_counter)]
     fn wipe_counter(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -144,7 +147,7 @@ impl OpenOakCounter {
     }
 
     fn can_wipe_counter(&self, sim: &Sim) -> bool {
-        self.crumbs >= MESSY_CRUMBS
+        !self.occupied.is_locked() && self.crumbs >= MESSY_CRUMBS
     }
 
     /// Wipes two crumbs away per stretch until the counter is clean; a cancelled wipe keeps

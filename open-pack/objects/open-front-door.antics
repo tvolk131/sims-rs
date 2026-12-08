@@ -25,7 +25,7 @@ use std::math::min;
 
 #[derive(Default)]
 struct OpenOakFrontDoor {
-    occupied: bool,
+    occupied: Mutex<()>,
     welcomed_guests: i16,
     locked: bool,
     /// Shifts finished (and paid) by Sims who left through this door.
@@ -102,8 +102,11 @@ impl OpenOakFrontDoor {
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40 (min: 0), fun +15 (min: 0)], lock = self.occupied, guard = Self::can_knock_and_welcome)]
+    #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40 (min: 0), fun +15 (min: 0)], guard = Self::can_knock_and_welcome)]
     fn knock_and_welcome(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -112,7 +115,7 @@ impl OpenOakFrontDoor {
     }
 
     fn can_knock_and_welcome(&self, sim: &Sim) -> bool {
-        !self.locked && sim.motive.social < MAX_GREETER_SOCIAL
+        !self.occupied.is_locked() && !self.locked && sim.motive.social < MAX_GREETER_SOCIAL
     }
 
     /// Stands in the doorway greeting the street. A greeting cut short still counts the
@@ -140,7 +143,7 @@ impl OpenOakFrontDoor {
     }
 
     fn can_lock_door(&self, sim: &Sim) -> bool {
-        !self.occupied && !self.locked
+        !self.occupied.is_locked() && !self.locked
     }
 
     #[interaction("Unlock Door", autonomy = 0, guard = Self::can_unlock_door)]
@@ -153,7 +156,7 @@ impl OpenOakFrontDoor {
     }
 
     fn can_unlock_door(&self, sim: &Sim) -> bool {
-        !self.occupied && self.locked
+        !self.occupied.is_locked() && self.locked
     }
 
     /// Turns the key, standing at the door.

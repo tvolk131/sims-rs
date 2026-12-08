@@ -10,7 +10,7 @@ use std::math::{max, min};
 #[derive(Default)]
 struct OpenHearthStove {
     meals_cooked: i16,
-    occupied: bool,
+    occupied: Mutex<()>,
     grime: i16,
     scorched_meals: i16,
 }
@@ -75,44 +75,45 @@ impl OpenHearthStove {
     /// the stove returns the meal's nutrition. A cook who cannot reach the stove, or whose action
     /// is cancelled while the pan is on, serves nothing (the fridge gives back the ingredients).
     /// The stove was free when the chain chose it, but someone may have taken it (to scrub it,
-    /// or to cook) while this cook was at the counter: it is checked again, with no wait
-    /// between, before the cook takes it.
+    /// or to cook) while this cook was at the counter: `try_lock` checks it and takes it in
+    /// one step once the cook is there.
     #[functional(cook, score = COOK_SCORE, guard = Self::can_cook)]
     fn cook(&mut self, sim: &mut Sim, cooking_skill: i16, prep_bonus: i16) -> i16 {
-        if !approach(sim) || self.occupied {
+        if !approach(sim) {
             return false;
         }
-        with lock(self.occupied) {
-            play_sound(SIZZLE);
-            let cycles = max(NOVICE_COOK_CYCLES - cooking_skill / SKILL_PER_SAVED_CYCLE, QUICKEST_COOK_CYCLES);
-            let mut stirred: i16 = 0;
-            #[cancel_on_abort]
-            for _ in 0..cycles {
-                sleep(COOK_TICKS);
-                stirred += 1;
-            }
-            if stirred < cycles {
-                return false;
-            }
-
-            let mut nutrition = min(cooking_skill / SKILL_DIVISOR + BASE_HUNGER_VALUE + prep_bonus, MAX_NUTRITION);
-            let mut grime = self.grime + MEAL_GRIME;
-            let meal = self.meals_cooked + 1;
-            if cooking_skill < SCORCH_SKILL && meal % SCORCH_INTERVAL == 0 {
-                play_sound(SMOKE);
-                nutrition = nutrition / 2;
-                grime += SCORCH_GRIME;
-                self.scorched_meals += 1;
-            }
-            self.meals_cooked = meal;
-            self.grime = grime;
-            self.update_grease();
-            return nutrition;
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
+        play_sound(SIZZLE);
+        let cycles = max(NOVICE_COOK_CYCLES - cooking_skill / SKILL_PER_SAVED_CYCLE, QUICKEST_COOK_CYCLES);
+        let mut stirred: i16 = 0;
+        #[cancel_on_abort]
+        for _ in 0..cycles {
+            sleep(COOK_TICKS);
+            stirred += 1;
         }
+        if stirred < cycles {
+            return false;
+        }
+
+        let mut nutrition = min(cooking_skill / SKILL_DIVISOR + BASE_HUNGER_VALUE + prep_bonus, MAX_NUTRITION);
+        let mut grime = self.grime + MEAL_GRIME;
+        let meal = self.meals_cooked + 1;
+        if cooking_skill < SCORCH_SKILL && meal % SCORCH_INTERVAL == 0 {
+            play_sound(SMOKE);
+            nutrition = nutrition / 2;
+            grime += SCORCH_GRIME;
+            self.scorched_meals += 1;
+        }
+        self.meals_cooked = meal;
+        self.grime = grime;
+        self.update_grease();
+        return nutrition;
     }
 
     fn can_cook(&self, sim: &Sim) -> bool {
-        !self.occupied
+        !self.occupied.is_locked()
     }
 
     /// A greasy stove lowers its room's score; a clean one is neutral.
@@ -125,8 +126,11 @@ impl OpenHearthStove {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Scrub Stove", autonomy = 40, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_scrub_stove)]
+    #[interaction("Scrub Stove", autonomy = 40, advertises = [room +40 (min: 0), fun +0 (min: 0)], guard = Self::can_scrub_stove)]
     fn scrub_stove(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -135,7 +139,7 @@ impl OpenHearthStove {
     }
 
     fn can_scrub_stove(&self, sim: &Sim) -> bool {
-        self.grime >= GREASY_GRIME
+        !self.occupied.is_locked() && self.grime >= GREASY_GRIME
     }
 
     /// Scrubs two points of grime off per stretch until the stove is clean; a cancelled scrub

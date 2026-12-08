@@ -166,6 +166,12 @@ pub(super) enum LockProofFailure {
         reason: String,
         trace: Vec<String>,
     },
+    /// A lock another Sim held at entry is released on a reachable exit.
+    ForeignRelease {
+        lock: LockKey,
+        exit_label: &'static str,
+        trace: Vec<String>,
+    },
 }
 
 pub(super) fn lookup_bcon(model: &ObjectModel, addr: i16) -> Option<i16> {
@@ -184,7 +190,7 @@ pub(super) fn verify_object_locks(
     mode: LockProofMode,
     violations: &mut Vec<SafetyViolation>,
     stats: &mut Vec<LockProofStats>,
-) -> usize {
+) -> (usize, usize) {
     // First collect all (action, test) pairs from TTABs and gather releases across all interactions
     // so persistent state toggles (e.g. TurnOn sets attr[1]:=1, TurnOff sets attr[1]:=0) are
     // cleanly distinguished from leaked occupancy locks.
@@ -225,6 +231,7 @@ pub(super) fn verify_object_locks(
     }
 
     let mut locks_verified = 0usize;
+    let mut held_locks_verified = 0usize;
     let mut checked_actions = BTreeSet::new();
 
     for (idx, &(action, _test)) in interactions.iter().enumerate() {
@@ -300,7 +307,8 @@ pub(super) fn verify_object_locks(
             continue;
         }
 
-        let (verdict, run) = prove_interaction_lock_safety(model, action, &tracked_locks, mode);
+        let (verdict, run) =
+            prove_interaction_lock_safety(model, action, &tracked_locks, None, mode);
         stats.push(LockProofStats {
             tree_id: action,
             tree_name: tree_name.clone(),
@@ -309,41 +317,74 @@ pub(super) fn verify_object_locks(
             proved_by_slice: run.proved_by_slice,
         });
         match verdict {
-            Ok(verified_count) => {
-                locks_verified += verified_count;
+            Ok(verified_count) => locks_verified += verified_count,
+            Err(failure) => report_lock_failure(model, action, tree_name, failure, violations),
+        }
+        // A lock the action tests before taking it (`try_lock`) may be found held by another
+        // Sim: explored again from that state, every exit must leave it held.
+        for attr in collect_entry_tests(&model.behaviors[&action].1) {
+            if !tracked_locks.contains(&LockKey::Scalar(attr)) {
+                continue;
             }
-            Err(LockProofFailure::Leak {
-                lock: leaked,
-                exit_label,
-                trace,
-            }) => {
-                violations.push(SafetyViolation {
-                    object: model.name.clone(),
-                    tree_id: Some(action),
-                    tree_name: tree_name.clone(),
-                    category: SafetyCategory::LockLeak,
-                    node: None,
-                    message: format!(
-                        "occupancy lock {leaked} remains held on reachable {exit_label} exit"
-                    ),
-                    path: trace,
-                });
-            }
-            Err(LockProofFailure::Inconclusive { reason, trace }) => {
-                violations.push(SafetyViolation {
-                    object: model.name.clone(),
-                    tree_id: Some(action),
-                    tree_name: tree_name.clone(),
-                    category: SafetyCategory::InconclusiveProof,
-                    node: None,
-                    message: format!("lock safety proof incomplete: {reason}"),
-                    path: trace,
-                });
+            let (held, _) =
+                prove_interaction_lock_safety(model, action, &tracked_locks, Some(attr), mode);
+            match held {
+                Ok(_) => {
+                    locks_verified += 1;
+                    held_locks_verified += 1;
+                }
+                Err(failure) => report_lock_failure(model, action, tree_name, failure, violations),
             }
         }
     }
 
-    locks_verified
+    (locks_verified, held_locks_verified)
+}
+
+/// Records why an interaction's lock proof failed.
+fn report_lock_failure(
+    model: &ObjectModel,
+    action: u16,
+    tree_name: &str,
+    failure: LockProofFailure,
+    violations: &mut Vec<SafetyViolation>,
+) {
+    let (category, message, path) = match failure {
+        LockProofFailure::Leak {
+            lock,
+            exit_label,
+            trace,
+        } => (
+            SafetyCategory::LockLeak,
+            format!("occupancy lock {lock} remains held on reachable {exit_label} exit"),
+            trace,
+        ),
+        LockProofFailure::ForeignRelease {
+            lock,
+            exit_label,
+            trace,
+        } => (
+            SafetyCategory::LockLeak,
+            format!(
+                "occupancy lock {lock} held by another Sim at entry is released on reachable {exit_label} exit"
+            ),
+            trace,
+        ),
+        LockProofFailure::Inconclusive { reason, trace } => (
+            SafetyCategory::InconclusiveProof,
+            format!("lock safety proof incomplete: {reason}"),
+            trace,
+        ),
+    };
+    violations.push(SafetyViolation {
+        object: model.name.clone(),
+        tree_id: Some(action),
+        tree_name: tree_name.to_owned(),
+        category,
+        node: None,
+        message,
+        path,
+    });
 }
 
 pub(super) fn eval_sym_operand(

@@ -6,7 +6,7 @@ use crate::common::helpers::approach;
 use std::engine::RefreshMode;
 
 struct OpenPedalTrashCan {
-    occupied: bool,
+    occupied: Mutex<()>,
     trash_count: i16,
     times_emptied: i16,
 }
@@ -14,7 +14,6 @@ struct OpenPedalTrashCan {
 impl Default for OpenPedalTrashCan {
     fn default() -> Self {
         Self {
-            occupied: false,
             trash_count: 1,
             times_emptied: 0,
         }
@@ -88,8 +87,11 @@ impl OpenPedalTrashCan {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Dispose Trash", autonomy = 0, lock = self.occupied, guard = Self::can_dispose_trash)]
+    #[interaction("Dispose Trash", autonomy = 0, guard = Self::can_dispose_trash)]
     fn dispose_trash(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -98,7 +100,7 @@ impl OpenPedalTrashCan {
     }
 
     fn can_dispose_trash(&self, sim: &Sim) -> bool {
-        self.trash_count < MAX_TRASH
+        !self.occupied.is_locked() && self.trash_count < MAX_TRASH
     }
 
     /// Steps on the pedal and drops a bag's worth of scraps in.
@@ -111,13 +113,22 @@ impl OpenPedalTrashCan {
 
     /// Takes a cleared plate's scraps from the Sim at hand, a bag's worth (a full can is not
     /// chosen). The can's own check settles its room impact.
-    #[functional(dispose, score = SCRAPS_SCORE, guard = Self::can_dispose_trash)]
+    #[functional(dispose, score = SCRAPS_SCORE, guard = Self::can_take_scraps)]
     fn dispose(&mut self, sim: &mut Sim) {
         self.trash_count += 1;
     }
 
-    #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]
+    /// Room for a bag's worth. A plate's scraps go in while someone stands at the can: only the
+    /// pie-menu entries wait for it.
+    fn can_take_scraps(&self, sim: &Sim) -> bool {
+        self.trash_count < MAX_TRASH
+    }
+
+    #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0), fun +0 (min: 0)], guard = Self::can_empty_trash)]
     fn empty_trash(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -126,7 +137,7 @@ impl OpenPedalTrashCan {
     }
 
     fn can_empty_trash(&self, sim: &Sim) -> bool {
-        self.trash_count > 0
+        !self.occupied.is_locked() && self.trash_count > 0
     }
 
     /// Takes the bags out one at a time; the room brightens with each. Only a can emptied to the

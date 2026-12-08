@@ -57,6 +57,109 @@ pub(super) fn collect_guard_mutexes(bhav: &Behavior) -> BTreeSet<LockKey> {
     out
 }
 
+/// Scans an action tree for the attributes it tests before taking them, the shape a
+/// `Mutex<T>` `try_lock` compiles to: `if stack.attr[k] != 0 { return false; }` (or
+/// `return error;`, the `?` form), or `if stack.attr[k] == 0 { .. } else { return false; }`.
+/// Each such word is one the tree may find held by another Sim and must then leave held.
+///
+/// A gate is a zero test of the word whose held edge gives up: nothing reachable from it takes
+/// the word (stores anything but `0` in it). Whatever the held branch does before it leaves,
+/// clearing the word included, is left to the proof. A word counts when the tree reaches a gate
+/// from its entry and every take of the word lies behind one: no path from the entry reaches a
+/// take without passing a gate. A tree that can take the word untested (the legacy `lock =` /
+/// `with lock` shape, whose later tests are about its own lock) asks for no held proof.
+pub(super) fn collect_entry_tests(bhav: &Behavior) -> BTreeSet<i16> {
+    let n = bhav.instructions.len();
+    let candidates: BTreeSet<i16> = bhav
+        .instructions
+        .iter()
+        .filter_map(|ins| zero_test(ins).map(|(attr, _)| attr))
+        .collect();
+    let mut out = BTreeSet::new();
+    'attrs: for attr in candidates {
+        let mut seen = vec![false; n];
+        let mut stack = if n > 0 { vec![0usize] } else { Vec::new() };
+        let mut gated = false;
+        while let Some(pc) = stack.pop() {
+            if pc >= n || seen[pc] {
+                continue;
+            }
+            seen[pc] = true;
+            let ins = &bhav.instructions[pc];
+            if let Some((a, held_edge)) = zero_test(ins)
+                && a == attr
+                && !branch_takes(bhav, held_edge, attr)
+            {
+                gated = true;
+                continue;
+            }
+            if attr_write(ins, attr) == Some(true) {
+                continue 'attrs;
+            }
+            stack.extend([usize::from(ins.on_true), usize::from(ins.on_false)]);
+        }
+        if gated {
+            out.insert(attr);
+        }
+    }
+    out
+}
+
+/// `stack.attr[k] != 0` or `stack.attr[k] == 0`: the word and the edge taken when it is held.
+fn zero_test(ins: &Instruction) -> Option<(i16, u8)> {
+    if ins.opcode != 2 || ins.operands[6] != 1 || ins.operands[7] != 7 {
+        return None;
+    }
+    if word_i16(&ins.operands, 2) != 0 {
+        return None;
+    }
+    let attr = word_i16(&ins.operands, 0);
+    match ins.operands[5] {
+        16 => Some((attr, ins.on_true)),
+        2 => Some((attr, ins.on_false)),
+        _ => None,
+    }
+}
+
+/// Whether `ins` writes `stack.attr[attr]`: `Some(true)` when it may store a non-zero value
+/// (an indexed `stack.attr[param[i]]` write counts, its index unknown), `Some(false)` for a
+/// literal `:= 0`.
+fn attr_write(ins: &Instruction, attr: i16) -> Option<bool> {
+    if ins.opcode != 2 {
+        return None;
+    }
+    let op = ins.operands[5];
+    let assigns = matches!(op, 3..=7 | 9..=13 | 17..=20);
+    let lhs_scope = ins.operands[6];
+    let hits = (lhs_scope == 1 && word_i16(&ins.operands, 0) == attr) || lhs_scope == 22;
+    if !assigns || !hits {
+        return None;
+    }
+    let clears =
+        lhs_scope == 1 && op == 5 && ins.operands[7] == 7 && word_i16(&ins.operands, 2) == 0;
+    Some(!clears)
+}
+
+/// Whether some node reachable from `target` (within the tree) may store a non-zero value in
+/// `stack.attr[attr]`.
+fn branch_takes(bhav: &Behavior, target: u8, attr: i16) -> bool {
+    let n = bhav.instructions.len();
+    let mut seen = vec![false; n];
+    let mut stack = vec![usize::from(target)];
+    while let Some(pc) = stack.pop() {
+        if pc >= n || seen[pc] {
+            continue;
+        }
+        seen[pc] = true;
+        let ins = &bhav.instructions[pc];
+        if attr_write(ins, attr) == Some(true) {
+            return true;
+        }
+        stack.extend([usize::from(ins.on_true), usize::from(ins.on_false)]);
+    }
+    false
+}
+
 /// Resolves a local `Run Tree By Name` (opcode 28) instruction against `model`'s `STR# 303`
 /// and private `BHAV`s when `table == 303`, local table (`ops[2] & 1 == 0`), and `mode <= 2`.
 pub(super) enum NamedTreeResolution {

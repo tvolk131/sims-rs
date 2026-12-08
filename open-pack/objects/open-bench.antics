@@ -6,7 +6,7 @@ use crate::templates::seat::SeatBase;
 
 #[derive(Default)]
 struct OpenPineBench {
-    occupied: bool,
+    occupied: Mutex<()>,
 }
 
 impl Object for OpenPineBench {
@@ -43,8 +43,11 @@ impl SeatBase for OpenPineBench {
 
     const CREAK: Sound = Sound::preset(SoundPreset::WoodCreak, "open_bench_creak");
 
-    #[interaction("Sit and Rest", autonomy = 55, advertises = [comfort +35 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_sit_and_rest)]
+    #[interaction("Sit and Rest", autonomy = 55, advertises = [comfort +35 (min: 0), fun +0 (min: 0)], guard = Self::can_sit_and_rest)]
     fn sit_and_rest(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -60,11 +63,14 @@ impl SeatBase for OpenPineBench {
     }
 
     fn can_sit_and_rest(&self, sim: &Sim) -> bool {
-        sim.motive.comfort < MAX_ENTRY_COMFORT
+        !self.occupied.is_locked() && sim.motive.comfort < MAX_ENTRY_COMFORT
     }
 
-    #[interaction("Daydream", autonomy = 40, advertises = [fun +20 (min: 0), comfort +10 (min: 0)], lock = self.occupied, guard = Self::can_daydream)]
+    #[interaction("Daydream", autonomy = 40, advertises = [fun +20 (min: 0), comfort +10 (min: 0)], guard = Self::can_daydream)]
     fn daydream(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -88,6 +94,6 @@ impl SeatBase for OpenPineBench {
     }
 
     fn can_daydream(&self, sim: &Sim) -> bool {
-        sim.motive.fun < MAX_DREAM_FUN
+        !self.occupied.is_locked() && sim.motive.fun < MAX_DREAM_FUN
     }
 }

@@ -257,13 +257,15 @@ fn verify_model_safety(
 
     // 3. Symbolic Lock & Cancel-Safety Invariant Prover across all TTAB interactions.
     let mut lock_proofs = Vec::new();
-    let locks_verified = verify_object_locks(&model, lock_mode, &mut violations, &mut lock_proofs);
+    let (locks_verified, held_locks_verified) =
+        verify_object_locks(&model, lock_mode, &mut violations, &mut lock_proofs);
 
     Ok(SafetyReport {
         object_name: model.name,
         guid,
         trees_checked: model.behaviors.len(),
         locks_verified,
+        held_locks_verified,
         violations,
         lock_proofs,
     })

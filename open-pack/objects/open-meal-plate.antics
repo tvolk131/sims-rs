@@ -10,7 +10,7 @@ use std::engine::RefreshMode;
 struct OpenMealPlate {
     nutrition: i16,
     is_full: bool,
-    occupied: bool,
+    occupied: Mutex<()>,
     /// Bites taken off this plate so far (a cancelled meal keeps its count).
     bites_taken: i16,
 }
@@ -21,7 +21,6 @@ impl Default for OpenMealPlate {
             nutrition: Self::DEFAULT_NUTRITION,
             bites_taken: 0,
             is_full: true,
-            occupied: false,
         }
     }
 }
@@ -59,8 +58,11 @@ impl OpenMealPlate {
 
     const FRONT: Slot = Slot::routing([0.0, -0.55, 0.0]).sitting();
 
-    #[interaction("Eat Meal", autonomy = 60, advertises = [hunger +80 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_eat_meal)]
+    #[interaction("Eat Meal", autonomy = 60, advertises = [hunger +80 (min: 0), fun +0 (min: 0)], guard = Self::can_eat_meal)]
     fn eat_meal(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach_near(sim) || !self.eat_here(sim) {
             return false;
         }
@@ -68,7 +70,7 @@ impl OpenMealPlate {
     }
 
     fn can_eat_meal(&self, sim: &Sim) -> bool {
-        self.is_full
+        !self.occupied.is_locked() && self.is_full
     }
 
     /// Eats the meal in five bites, each taking its share off the plate, so a cancelled meal
@@ -100,8 +102,11 @@ impl OpenMealPlate {
         true
     }
 
-    #[interaction("Clean Up", autonomy = 70, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_clean_up)]
+    #[interaction("Clean Up", autonomy = 70, advertises = [room +40 (min: 0), fun +0 (min: 0)], guard = Self::can_clean_up)]
     fn clean_up(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach_near(sim) {
             return false;
         }
@@ -110,7 +115,7 @@ impl OpenMealPlate {
     }
 
     fn can_clean_up(&self, sim: &Sim) -> bool {
-        !self.is_full
+        !self.occupied.is_locked() && !self.is_full
     }
 
     /// Scrapes the leftovers into the kitchen bin that takes them best, if there is one.

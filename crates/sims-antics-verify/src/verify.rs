@@ -68,8 +68,8 @@ use lock_ops::{
 use lock_proof::{LockProofMode, eval_expr_compare, prove_interaction_lock_safety};
 use lock_slice::{LockRelevance, compute_lock_relevance};
 use lock_state::{
-    LockKey, NamedTreeResolution, collect_guard_mutexes, collect_mutated_params,
-    resolve_named_tree_local,
+    LockKey, NamedTreeResolution, collect_entry_tests, collect_guard_mutexes,
+    collect_mutated_params, resolve_named_tree_local,
 };
 use lockstep::{collect_inline_call_arg_bytes, lockstep_traced};
 use node_consts::{
@@ -131,7 +131,12 @@ pub struct SafetyReport {
     pub object_name: String,
     pub guid: u32,
     pub trees_checked: usize,
+    /// Lock invariants proven: each tracked lock of each interaction released on every exit,
+    /// plus each [`Self::held_locks_verified`] invariant.
     pub locks_verified: usize,
+    /// Of [`Self::locks_verified`], the held-at-entry invariants: an interaction that tests a lock
+    /// before taking it (`try_lock`) leaves it held on every exit when another Sim held it first.
+    pub held_locks_verified: usize,
     pub violations: Vec<SafetyViolation>,
     /// How the lock prover explored each interaction it ran on.
     pub lock_proofs: Vec<LockProofStats>,
@@ -184,6 +189,11 @@ impl PackSafetyReport {
     #[must_use]
     pub fn total_locks_verified(&self) -> usize {
         self.objects.iter().map(|o| o.locks_verified).sum()
+    }
+
+    #[must_use]
+    pub fn total_held_locks_verified(&self) -> usize {
+        self.objects.iter().map(|o| o.held_locks_verified).sum()
     }
 }
 
@@ -268,6 +278,8 @@ struct ObjectModel {
 enum LockVal {
     Unknown,
     Concrete(i16),
+    /// Some non-zero value: a lock another Sim holds, whoever it names.
+    NonZero,
     /// Symbolic bitmask tracking guaranteed-set and guaranteed-clear bits (`1..=16` -> bit `b-1`).
     BitMask {
         must_set: u16,
@@ -280,6 +292,16 @@ impl LockVal {
         matches!(self, Self::Concrete(0))
     }
 
+    /// Whether the word is surely non-zero (still held).
+    fn is_held_scalar(self) -> bool {
+        match self {
+            Self::Concrete(v) => v != 0,
+            Self::NonZero => true,
+            Self::BitMask { must_set, .. } => must_set != 0,
+            Self::Unknown => false,
+        }
+    }
+
     fn is_released_bit(self, bit_1based: u8) -> bool {
         if !(1..=16).contains(&bit_1based) {
             return true;
@@ -288,7 +310,7 @@ impl LockVal {
         match self {
             Self::Concrete(v) => (v as u16) & mask == 0,
             Self::BitMask { must_clear, .. } => must_clear & mask != 0,
-            Self::Unknown => false,
+            Self::Unknown | Self::NonZero => false,
         }
     }
 
@@ -306,7 +328,7 @@ impl LockVal {
                 must_set: must_set | mask,
                 must_clear: must_clear & !mask,
             },
-            Self::Unknown => Self::BitMask {
+            Self::Unknown | Self::NonZero => Self::BitMask {
                 must_set: mask,
                 must_clear: 0,
             },
@@ -327,7 +349,7 @@ impl LockVal {
                 must_set: must_set & !mask,
                 must_clear: must_clear | mask,
             },
-            Self::Unknown => Self::BitMask {
+            Self::Unknown | Self::NonZero => Self::BitMask {
                 must_set: 0,
                 must_clear: mask,
             },

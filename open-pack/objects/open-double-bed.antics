@@ -101,12 +101,12 @@ impl BedBase for OpenDoubleBed {
         }
         self.occupancy.set(side);
         self.sync_parts();
-        defer {
+        let _wake = on_drop(|| {
             self.occupancy.clear(side);
             self.unmade = true;
             self.sync_parts();
             play_sound(WAKE);
-        }
+        });
         play_sound(SETTLE);
         self.run_sleep_loop_tracked(sim, &mut self.completed_cycles);
     }

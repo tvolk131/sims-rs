@@ -7,7 +7,7 @@ use std::math::min;
 
 #[derive(Default)]
 struct OpenHallMirror {
-    occupied: bool,
+    occupied: Mutex<()>,
     /// The last speech's stretches.
     lines: i16,
     /// Speeches of at least one stretch.
@@ -62,8 +62,11 @@ impl OpenHallMirror {
 
     const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
-    #[interaction("Practice Speech", autonomy = 40, advertises = [fun +40 (min: 0)], lock = self.occupied, guard = Self::can_practice_speech)]
+    #[interaction("Practice Speech", autonomy = 40, advertises = [fun +40 (min: 0)], guard = Self::can_practice_speech)]
     fn practice_speech(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach_near(sim) {
             return false;
         }
@@ -110,19 +113,26 @@ impl OpenHallMirror {
     /// A Sim fit for a stretch of a speech (on its own, one whose needs are well met and that
     /// wants Fun).
     fn can_practice_speech(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if !fit_for_hobby(sim, is_autonomous) {
+        if self.occupied.is_locked() || !fit_for_hobby(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
     }
 
-    #[interaction("Freshen Up", autonomy = 0, lock = self.occupied)]
+    #[interaction("Freshen Up", autonomy = 0, guard = Self::can_freshen_up)]
     fn freshen_up(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach_near(sim) {
             return false;
         }
         self.freshen_here(sim);
         true
+    }
+
+    fn can_freshen_up(&self, sim: &Sim) -> bool {
+        !self.occupied.is_locked()
     }
 
     /// Straightens up at the glass: each short stretch gives a little Hygiene and Comfort (never
