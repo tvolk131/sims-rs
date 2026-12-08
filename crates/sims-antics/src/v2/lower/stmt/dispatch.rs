@@ -1662,9 +1662,9 @@ impl<'a> TreeLowerer<'a> {
                     }
                 }
             }
-            V2Stmt::ReturnError { span, panic } => {
+            V2Stmt::ReturnError { span, via } => {
                 if self.in_defer() {
-                    let what = if *panic { "panic!()" } else { "?" };
+                    let what = via.spelling();
                     return Err(Error::at(
                         *span,
                         format!("'{what}' cannot exit out of a 'defer' block"),

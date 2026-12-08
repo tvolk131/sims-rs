@@ -943,10 +943,38 @@ pub struct InteractionDecl {
     /// The `run` handler's explicit contexts (`run(&mut self, sim: &mut Sim, lot: &Lot)`).
     pub run_ctx: ContextSig,
     pub run_body: Vec<V2Stmt>,
+    /// The method is written `fn name(..) -> bool`: its tail expression is its result, every
+    /// path must return a `bool`, and a bare `return;` is refused. Without it the action tree
+    /// still takes `return true;` / `return false;`, and its end returns true.
+    pub returns_bool: bool,
     /// The method an `#[interaction(..)]` attribute is written on, with the span of its `fn`
     /// (v3.0 Stage 3A): the interactions of one method declaration share its action tree,
     /// which the first of them builds.
     pub method: Option<(String, Span)>,
+}
+
+/// How a [`V2Stmt::ReturnError`] was written. Every spelling is the same error exit (253);
+/// diagnostics name the one the source wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorExit {
+    /// The false edge of `cond?;` on a `bool` expression.
+    Try,
+    /// `panic!()`.
+    Panic,
+    /// `assert!(false)`, or the false edge of `assert!(cond);`.
+    Assert,
+}
+
+impl ErrorExit {
+    /// The spelling the source wrote, for diagnostics (`'?'`, `'panic!()'`, `'assert!'`).
+    #[must_use]
+    pub fn spelling(self) -> &'static str {
+        match self {
+            Self::Try => "?",
+            Self::Panic => "panic!()",
+            Self::Assert => "assert!",
+        }
+    }
 }
 
 /// One `#[interaction(..)]` attribute on a `#[bhav] fn` (v3.0 Stage 3A): an interaction-table
@@ -1182,13 +1210,13 @@ pub enum V2Stmt {
         /// returns, which also read a `const error`.
         bare_error: bool,
     },
-    /// Exits the whole BHAV through the SimAntics error exit (253): a written `panic!()`, or
-    /// the false edge of `cond?;`. (`return error;` is an ordinary `return` of a value named
-    /// `error`.)
+    /// Exits the whole BHAV through the SimAntics error exit (253): a written `panic!()` or
+    /// `assert!(false)`, or the false edge of `cond?;` / `assert!(cond);`. (`return error;`
+    /// is an ordinary `return` of a value named `error`.)
     ReturnError {
         span: Span,
-        /// Written `panic!()`, rather than synthesized by `cond?;`.
-        panic: bool,
+        /// What the source wrote: the exit is the same, the diagnostics name it.
+        via: ErrorExit,
     },
     Expr {
         span: Span,
@@ -1440,6 +1468,10 @@ pub enum V2Expr {
     Try {
         span: Span,
         inner: Box<V2Expr>,
+        /// Written as the statement `assert!(inner);` on a call, which is `inner?;`: only
+        /// diagnostics read it. (`assert!` on any other condition parses as `if cond {} else
+        /// { panic!() }`, and `assert!(false);` as [`V2Stmt::ReturnError`].)
+        assert: bool,
     },
     /// Expression `match`: every arm yields a value, and the arms are exhaustive.
     Match {

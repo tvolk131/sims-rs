@@ -12,9 +12,9 @@ impl<'a> TreeLowerer<'a> {
         let V2Stmt::Expr { span, expr } = stmt else {
             return Ok(None);
         };
-        let (call, tried) = match expr {
-            V2Expr::Try { inner, .. } => (inner.as_ref(), true),
-            other => (other, false),
+        let (call, tried, assert) = match expr {
+            V2Expr::Try { inner, assert, .. } => (inner.as_ref(), true, *assert),
+            other => (other, false, false),
         };
         match call {
             V2Expr::Call {
@@ -47,6 +47,7 @@ impl<'a> TreeLowerer<'a> {
                             V2Expr::Try {
                                 span: expr.span(),
                                 inner: Box::new(call),
+                                assert,
                             }
                         } else {
                             call
@@ -67,6 +68,7 @@ impl<'a> TreeLowerer<'a> {
                             V2Expr::Try {
                                 span: expr.span(),
                                 inner: Box::new(rebuilt),
+                                assert,
                             }
                         } else {
                             rebuilt

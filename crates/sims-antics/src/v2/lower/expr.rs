@@ -1207,7 +1207,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
             }
-            V2Expr::Try { span, inner } => {
+            V2Expr::Try { span, inner, .. } => {
                 if let V2Expr::Call {
                     span: cspan,
                     callee,

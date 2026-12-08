@@ -2,7 +2,7 @@
 //! - `const NAME: Sound = Sound::preset(...)` / `Sound::fwav(...)` (removing `sound`)
 //! - `const NAME: Slot = Slot::routing(...)` / `Slot::container(...)` / `Slot { ... }` (removing `slot`)
 //! - Overridable template `const NAME: i16|bool [= val];` & `const NAME[: Type] = val;` (removing `param` and bare bindings)
-//! - `for _ in 0..N [cancel_on_abort]` & `for i in a..b [cancel_on_abort]` (removing `repeat`)
+//! - `for _ in 0..N [cancel_on_abort]` & `for i in a..b [cancel_on_abort]`
 //! - Crisp diagnostics for unsupported Rust iterator combinators / non-range iterables in `for`.
 
 use crate::common::{wrap_probe, wrap_probe_with};
@@ -485,14 +485,8 @@ fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
             "#[derive(Default)]\nstruct Neg {{}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F90_0020;\n}}\n\nimpl Neg {{\n{members}\n}}\n"
         )
     };
-    // The object with `body` as its `init` hook.
-    let init = |body: &str| {
-        format!(
-            "#[derive(Default)]\nstruct Neg {{}}\n\nimpl Object for Neg {{\n    const NAME: &str = \"Neg\";\n    const GUID: u32 = 0x7F90_0020;\n\n    fn init(&mut self) {{ {body} }}\n}}\n"
-        )
-    };
 
-    // Removed `sound`, `slot`, `param`, bare binding, `repeat`.
+    // Removed `sound`, `slot`, `param`, bare binding.
     expect_err(
         "removed_sound_obj.antics",
         &obj("    sound click = preset(\"ui_click\");"),
@@ -542,16 +536,6 @@ fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
         "removed_bare_eq.antics",
         &obj("    energy_step = 20;"),
         "bare template parameter binding 'energy_step: ...' was removed",
-    );
-    expect_err(
-        "removed_repeat.antics",
-        &init("repeat 3 { sleep(1); }"),
-        "the 'repeat' keyword was removed",
-    );
-    expect_err(
-        "removed_labelled_repeat.antics",
-        &init("'r: repeat 3 { sleep(1); }"),
-        "the 'repeat' keyword was removed",
     );
 
     // Malformed `const ...: Sound` / `const ...: Slot` / template `const` forms.
@@ -992,8 +976,7 @@ impl Base for Clash {
         "duplicate const 'X'",
     );
 
-    // Low 1: `repeat` is usable as a local variable or function name in statements, while
-    // `repeat (expr) { ... }` still produces the removed-keyword migration error.
+    // Low 1: `repeat` is an ordinary name: a local variable or a function.
     let repeat_as_ident = wrap_probe(
         &["total: i16 = 0"],
         r#"
@@ -1016,23 +999,6 @@ impl Base for Clash {
 "#,
     );
     compile_ok("repeat_ident.antics", repeat_as_ident);
-    expect_err(
-        "removed_repeat_paren.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7F90_0047;
-
-    fn init(&mut self) {
-        repeat (1 + 2) {
-            sleep(1);
-        }
-    }
-}"#,
-        "the 'repeat' keyword was removed",
-    );
 
     // Low 2: `shadowed_const` catches block `const` bindings shadowing inherited template consts,
     // while legitimate child overrides of template consts do not warn.
@@ -1077,7 +1043,7 @@ impl Base for Child {}
 #[test]
 fn review_round2_regressions() {
     // Medium 1: `repeat` works as a normal identifier at the start of tail/binary expressions
-    // (`repeat + 1`, `repeat - 1`, `repeat as i16`, etc.), while `repeat 3 { ... }` still errors.
+    // (`repeat + 1`, `repeat - 1`, `repeat as i16`, etc.).
     let repeat_in_expr = wrap_probe_with(
         r#"fn next(repeat: i16) -> i16 {
     repeat + 1
@@ -1099,24 +1065,6 @@ fn prev(repeat: i16) -> i16 {
         "",
     );
     compile_ok("repeat_in_expr.antics", repeat_in_expr);
-    expect_err(
-        "removed_repeat_expr_count.antics",
-        r#"#[derive(Default)]
-struct Bad {}
-
-impl Object for Bad {
-    const NAME: &str = "Bad";
-    const GUID: u32 = 0x7F90_0051;
-
-    fn init(&mut self) {
-        let n: i16 = 2;
-        repeat n + 1 {
-            sleep(1);
-        }
-    }
-}"#,
-        "the 'repeat' keyword was removed",
-    );
 
     // Medium 2: untyped template override `const X = 2;` for a template tuning `const X: i16;`
     // must NOT trigger `unused_decl`, while an unrelated unused `const Y = 3;` still does.

@@ -656,9 +656,43 @@ impl Parser {
                 "'self' always names the running object and cannot name a constant",
             ));
         }
+        // `const NAME[: i16 | u16 | u32] = N;`: the type, as in Rust, bounds the value.
+        let ty = if self.eat(&TokenKind::Colon) {
+            let tspan = self.span();
+            if self.peek().kind == TokenKind::Amp {
+                return Err(Error::at(
+                    tspan,
+                    "a top-level 'const' is an integer ('i16', 'u16' or 'u32'); a '&str' constant is an object's ('const NAME: &str = ..;' in its 'impl')",
+                ));
+            }
+            let (ty, tspan) = self.expect_ident("constant type ('i16', 'u16' or 'u32')")?;
+            let range = match ty.as_str() {
+                "i16" => i64::from(i16::MIN)..=i64::from(i16::MAX),
+                "u16" => 0..=i64::from(u16::MAX),
+                "u32" => 0..=i64::from(u32::MAX),
+                _ => {
+                    return Err(Error::at(
+                        tspan,
+                        format!(
+                            "a top-level 'const' is an 'i16', 'u16' or 'u32' (a GUID), not '{ty}'"
+                        ),
+                    ));
+                }
+            };
+            Some((ty, range))
+        } else {
+            None
+        };
         self.expect(&TokenKind::Assign, "'='")?;
         let (value, vspan) = self.parse_signed_int("constant value")?;
-        if !(i64::from(i16::MIN)..=i64::from(u32::MAX)).contains(&value) {
+        if let Some((ty, range)) = &ty {
+            if !range.contains(&value) {
+                return Err(Error::at(
+                    vspan,
+                    format!("constant {value} does not fit its type '{ty}'"),
+                ));
+            }
+        } else if !(i64::from(i16::MIN)..=i64::from(u32::MAX)).contains(&value) {
             return Err(Error::at(
                 vspan,
                 format!("constant {value} must be an i16 or a 32-bit GUID"),

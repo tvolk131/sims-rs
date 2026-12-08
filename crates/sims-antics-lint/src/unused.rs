@@ -40,7 +40,10 @@ impl FileLinter<'_> {
         }
         let what = match &list[i] {
             V2Stmt::Return { .. } => "`return`",
-            V2Stmt::ReturnError { .. } => "`panic!()`",
+            V2Stmt::ReturnError { via, .. } => match via {
+                ErrorExit::Assert => "`assert!(false)`",
+                _ => "`panic!()`",
+            },
             V2Stmt::Break { .. } => "`break`",
             V2Stmt::Continue { .. } => "`continue`",
             V2Stmt::If { .. } => "every branch of the `if`",

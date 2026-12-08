@@ -966,7 +966,7 @@ pub(super) fn lower_object_with(
                     return Err(Error::at(
                         s.span,
                         format!(
-                            "sound '{sname}' shares the name '{first}' with an earlier sound: give it an explicit 'id:'"
+                            "sound '{sname}' shares the name '{first}' with an earlier sound: give it an explicit id ('Sound::fwav(N, \"name\")' or '.id(N)')"
                         ),
                     ));
                 }
@@ -1969,6 +1969,22 @@ pub(super) fn lower_object_with(
             &inter.owner_module,
             true,
         ));
+        if inter.decl.returns_bool {
+            if !stmts_always_return(&inter.decl.run_body, &env, &inter.owner_module, true) {
+                return Err(Error::at(
+                    inter
+                        .decl
+                        .method
+                        .as_ref()
+                        .map_or(inter.decl.span, |(_, s)| *s),
+                    format!(
+                        "interaction '{}' declares '-> bool' and must return a boolean value on all control-flow paths",
+                        inter.decl.label
+                    ),
+                ));
+            }
+            ctx.return_mode = TreeReturnMode::Bool;
+        }
         env.check_definite_init(&effective_run_body, &inter.owner_module, true)?;
         ctx.lower_stmts(&effective_run_body)?;
         if !stmts_always_return(&effective_run_body, &env, &inter.owner_module, true) {

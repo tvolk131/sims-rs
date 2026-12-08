@@ -7,11 +7,72 @@ impl Parser {
     /// `#[temp(N)] for i in a..b { .. }`: a range loop counting in `temp[N]`;
     /// `#[pad4(0xNN)] a = b;`: an assignment whose Expression node keeps operand byte 4.
     pub(super) fn parse_attr_stmt(&mut self, span: Span) -> Result<V2Stmt> {
-        let attrs = self.parse_item_attrs()?;
+        let mut attrs = self.parse_item_attrs()?;
         attrs.only(
-            &["slot", "param", "temp", "pad4", "stack_obj"],
+            &[
+                "slot",
+                "param",
+                "temp",
+                "pad4",
+                "stack_obj",
+                "cancel_on_abort",
+            ],
             "a statement",
         )?;
+        if let Some(attr_span) = attrs.cancel_on_abort.take() {
+            if attrs.slot.is_some()
+                || attrs.param.is_some()
+                || attrs.pad4.is_some()
+                || attrs.stack_obj.is_some()
+            {
+                return Err(Error::at(attr_span, CANCEL_ON_ABORT_TARGET));
+            }
+            let mut stmt = if attrs.temp.is_some() {
+                self.parse_attr_stmt_with(span, attrs)?
+            } else {
+                self.parse_cancel_on_abort_loop()?
+            };
+            match &mut stmt {
+                V2Stmt::While {
+                    cancel_on_abort, ..
+                }
+                | V2Stmt::ForEach {
+                    iter: ForEachIter::Range { .. },
+                    cancel_on_abort,
+                    ..
+                } => {
+                    if *cancel_on_abort {
+                        return Err(Error::at(
+                            attr_span,
+                            "the loop is already 'cancel_on_abort': write '#[cancel_on_abort]' once",
+                        ));
+                    }
+                    *cancel_on_abort = true;
+                }
+                _ => return Err(Error::at(attr_span, CANCEL_ON_ABORT_TARGET)),
+            }
+            return Ok(stmt);
+        }
+        self.parse_attr_stmt_with(span, attrs)
+    }
+
+    /// The loop after `#[cancel_on_abort]` (without `#[temp(N)]`): `while`, `loop`, a range
+    /// `for`, or one of them labelled.
+    fn parse_cancel_on_abort_loop(&mut self) -> Result<V2Stmt> {
+        let at = self.span();
+        match &self.peek().kind {
+            TokenKind::Label(_) => self.parse_labelled_stmt(at),
+            TokenKind::Ident(k) if k == "while" => self.parse_while_stmt(at),
+            TokenKind::Ident(k) if k == "loop" && self.peek_at(1).kind == TokenKind::LBrace => {
+                self.parse_loop_stmt(at)
+            }
+            TokenKind::Ident(k) if k == "for" => self.parse_for_stmt(at),
+            _ => Err(Error::at(at, CANCEL_ON_ABORT_TARGET)),
+        }
+    }
+
+    /// [`Self::parse_attr_stmt`] after its attributes, with `#[cancel_on_abort]` taken out.
+    fn parse_attr_stmt_with(&mut self, span: Span, attrs: ItemAttrs) -> Result<V2Stmt> {
         if let Some(attr_span) = attrs.stack_obj {
             if attrs.slot.is_some()
                 || attrs.param.is_some()
@@ -342,9 +403,6 @@ impl Parser {
             }
             TokenKind::Ident(k) if k == "while" => self.parse_while_stmt(kw_span)?,
             TokenKind::Ident(k) if k == "for" => self.parse_for_stmt(kw_span)?,
-            TokenKind::Ident(k) if k == "repeat" => {
-                return Err(Error::at(kw_span, REMOVED_REPEAT));
-            }
             _ => {
                 return Err(Error::at(
                     kw_span,
@@ -360,113 +418,6 @@ impl Parser {
             _ => return Err(Error::at(kw_span, "expected a loop after the label")),
         }
         Ok(stmt)
-    }
-
-    /// Distinguishes a removed `repeat <count> [cancel_on_abort] { ... }` loop statement from an
-    /// ordinary assignment/call/expression statement starting with a variable or function named
-    /// `repeat` (e.g. `repeat += 1;`, `repeat = 2;`, `repeat(3);`, `repeat + 1`).
-    pub(super) fn at_removed_repeat_stmt(&self) -> bool {
-        match &self.peek_at(1).kind {
-            TokenKind::LBrace => true,
-            TokenKind::LParen => {
-                // `repeat (n + 1) { ... }` is the removed loop; `repeat(n);` or `repeat(n) + 1` is a call.
-                let mut depth = 0usize;
-                let mut off = 1usize;
-                loop {
-                    match &self.peek_at(off).kind {
-                        TokenKind::LParen => depth += 1,
-                        TokenKind::RParen => {
-                            depth -= 1;
-                            if depth == 0 {
-                                let next = &self.peek_at(off + 1).kind;
-                                return matches!(next, TokenKind::LBrace)
-                                    || matches!(next, TokenKind::Ident(s) if s == "cancel_on_abort");
-                            }
-                        }
-                        TokenKind::Eof => return false,
-                        _ => {}
-                    }
-                    off += 1;
-                }
-            }
-            // Tokens that can only continue an expression/statement starting with the identifier
-            // `repeat` (never begin a legacy `repeat <count> { ... }` count expression).
-            TokenKind::Assign
-            | TokenKind::PlusEq
-            | TokenKind::MinusEq
-            | TokenKind::StarEq
-            | TokenKind::SlashEq
-            | TokenKind::PercentEq
-            | TokenKind::AmpEq
-            | TokenKind::PipeEq
-            | TokenKind::CaretEq
-            | TokenKind::Plus
-            | TokenKind::Star
-            | TokenKind::Slash
-            | TokenKind::Percent
-            | TokenKind::Amp
-            | TokenKind::Pipe
-            | TokenKind::Caret
-            | TokenKind::AndAnd
-            | TokenKind::OrOr
-            | TokenKind::EqEq
-            | TokenKind::BangEq
-            | TokenKind::Lt
-            | TokenKind::LtEq
-            | TokenKind::Gt
-            | TokenKind::GtEq
-            | TokenKind::Dot
-            | TokenKind::DotDot
-            | TokenKind::DotDotEq
-            | TokenKind::Colon
-            | TokenKind::ColonColon
-            | TokenKind::Comma
-            | TokenKind::Semicolon
-            | TokenKind::RBrace
-            | TokenKind::RParen
-            | TokenKind::RBracket
-            | TokenKind::LBracket
-            | TokenKind::Question
-            | TokenKind::Arrow
-            | TokenKind::FatArrow
-            | TokenKind::Eof => false,
-            TokenKind::Ident(s) if s == "as" => false,
-            // Otherwise (e.g. `repeat 3 { ... }`, `repeat n { ... }`, `repeat -1 { ... }`),
-            // require a `{` at depth 0 before any statement boundary (`;`, `}`) or nested
-            // control-flow header (`if`, `match`, `while`, `for`, `loop`), so `repeat - 1` or
-            // `repeat - if c { 1 } else { 2 }` still parses as an ordinary expression.
-            _ => {
-                let mut depth = 0usize;
-                let mut off = 1usize;
-                loop {
-                    match &self.peek_at(off).kind {
-                        TokenKind::LParen | TokenKind::LBracket => depth += 1,
-                        TokenKind::RParen | TokenKind::RBracket => {
-                            if depth == 0 {
-                                return false;
-                            }
-                            depth -= 1;
-                        }
-                        TokenKind::LBrace if depth == 0 => return true,
-                        TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof if depth == 0 => {
-                            return false;
-                        }
-                        TokenKind::Ident(s)
-                            if depth == 0
-                                && matches!(
-                                    s.as_str(),
-                                    "if" | "match" | "while" | "for" | "loop"
-                                ) =>
-                        {
-                            return false;
-                        }
-                        TokenKind::Eof => return false,
-                        _ => {}
-                    }
-                    off += 1;
-                }
-            }
-        }
     }
 
     pub(super) fn parse_while_stmt(&mut self, span: Span) -> Result<V2Stmt> {

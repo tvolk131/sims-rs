@@ -65,19 +65,32 @@ impl Parser {
         match ctor.as_str() {
             "fwav" => {
                 // `Sound::fwav(N)` or `Sound::fwav(N, "name")`: the FWAV with ID N.
+                // `Sound::fwav()` / `Sound::fwav("name")` take the next free ID, as a
+                // `Sound::preset` without one does.
                 self.expect(&TokenKind::LParen, "'('")?;
-                explicit_id = Some(self.expect_u16("FWAV sound id")?);
-                if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+                let id_first = !matches!(self.peek().kind, TokenKind::Str(_) | TokenKind::RParen);
+                if id_first {
+                    explicit_id = Some(self.expect_u16("FWAV sound id")?);
+                }
+                if (!id_first || self.eat(&TokenKind::Comma))
+                    && matches!(self.peek().kind, TokenKind::Str(_))
+                {
                     wav_name = Some(self.expect_string("sound WAV name")?.0);
                     self.eat(&TokenKind::Comma);
                 }
                 self.expect(&TokenKind::RParen, "')'")?;
             }
             "preset" => {
-                // `Sound::preset("preset" [, "wav" [, id]])` plus optional `.wav("...")` / `.id(N)`.
+                // `Sound::preset(SoundPreset::Name | "name" [, "wav" [, id]])` plus optional
+                // `.wav("...")` / `.id(N)`.
                 self.expect(&TokenKind::LParen, "'('")?;
-                let (pname, pspan) = self.expect_string("sound preset name")?;
-                preset = parse_sound_preset(&pname, pspan)?;
+                preset = if let Some((variant, vspan)) = self.eat_enum_variant("SoundPreset")? {
+                    sound_preset_variant(&variant, vspan)?
+                } else {
+                    let (pname, pspan) =
+                        self.expect_string("sound preset ('SoundPreset::Name' or a name string)")?;
+                    parse_sound_preset(&pname, pspan)?
+                };
                 if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
                     wav_name = Some(self.expect_string("sound WAV name")?.0);
                     if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {

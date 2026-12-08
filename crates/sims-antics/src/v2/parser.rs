@@ -8,14 +8,15 @@ use crate::parser::motive_by_name;
 use crate::v2::ast::{
     AbiParam, AbiParamSlot, AdvertiseDecl, BconTableDecl, BitflagVariant, BitflagsDecl, CallArg,
     Capability, ConstDecl, ConstIntExpr, ContextParam, ContextSig, EnumDecl, EnumVariant,
-    ExternBconDecl, ExternBconEntry, ExternFnDecl, ExternFrame, ExternModDecl, FLAG_LIST_METHODS,
-    FnDecl, FnParam, ForEachIter, FunctionalDecl, GuardBody, GuardDecl, GuidValue, ImplObjectDecl,
-    InteractionDecl, LifecycleBlock, LifecycleKind, MatchArm, MatchExprArm, MatchPattern,
-    MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamAssignDecl, ParamDecl, ParamType,
-    ParamValue, RangeEnd, ReturnAbi, SelfReceiver, SimAccess, SlotDecl, SoundDecl, SpriteDecl,
-    StateDecl, StateInitValue, StateType, StringsDecl, TableAction, TableEntryDecl, TableGuard,
-    TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, UseDecl, UseItem, V2AssignOp, V2BinOp,
-    V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl,
+    ErrorExit, ExternBconDecl, ExternBconEntry, ExternFnDecl, ExternFrame, ExternModDecl,
+    FLAG_LIST_METHODS, FnDecl, FnParam, ForEachIter, FunctionalDecl, GuardBody, GuardDecl,
+    GuidValue, ImplObjectDecl, InteractionDecl, LifecycleBlock, LifecycleKind, MatchArm,
+    MatchExprArm, MatchPattern, MetaField, MetaFieldKind, ObjectDecl, ObjectMember,
+    ParamAssignDecl, ParamDecl, ParamType, ParamValue, RangeEnd, ReturnAbi, SelfReceiver,
+    SimAccess, SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl,
+    TableAction, TableEntryDecl, TableGuard, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl,
+    UseDecl, UseItem, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp,
+    VariantDecl,
 };
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
@@ -775,7 +776,8 @@ fn retired_sim_value(name: &str) -> String {
         "v3.0 retired the by-value Sim '{name}: Sim': write '{name}: &mut Sim', or '{name}: &Sim' where it never changes its Sim"
     )
 }
-const REMOVED_REPEAT: &str = "the 'repeat' keyword was removed: use 'for _ in 0..N { ... }' (or 'for _ in 0..N cancel_on_abort { ... }') instead";
+/// Where `#[cancel_on_abort]` may go.
+const CANCEL_ON_ABORT_TARGET: &str = "'#[cancel_on_abort]' goes on a 'while', 'loop' or range 'for' loop ('#[cancel_on_abort] while cond { .. }'), alone or with '#[temp(N)]'";
 
 fn is_meta_field_name(name: &str) -> bool {
     matches!(
@@ -826,6 +828,70 @@ pub(crate) fn parse_sound_preset(name: &str, span: Span) -> Result<SoundPreset> 
             ),
         )
     })
+}
+
+/// A typed variant `SpriteShape::Variant` / `SoundPreset::Variant`: the `UpperCamelCase` of a
+/// name in `names` that is its value's own name (`canonical`, the first name of each value;
+/// an alias such as `"tv"` has no variant). `ty` names the enum in a diagnostic.
+fn typed_name_variant<T: Copy>(
+    ty: &str,
+    variant: &str,
+    span: Span,
+    names: &[(&str, T)],
+    canonical: impl Fn(T) -> &'static str,
+) -> Result<T> {
+    let own = || {
+        names
+            .iter()
+            .filter(|&&(name, value)| canonical(value) == name)
+    };
+    if let Some(&(_, value)) = own().find(|&&(name, _)| upper_camel(name) == variant) {
+        return Ok(value);
+    }
+    let valid: Vec<String> = own()
+        .map(|&(name, _)| format!("{ty}::{}", upper_camel(name)))
+        .collect();
+    Err(Error::at(
+        span,
+        format!(
+            "unknown variant '{ty}::{variant}' (expected one of: {})",
+            valid.join(", ")
+        ),
+    ))
+}
+
+/// `snake_case` as `UpperCamelCase` (`"front_door"` → `"FrontDoor"`).
+fn upper_camel(name: &str) -> String {
+    name.split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_ascii_uppercase().to_string() + chars.as_str()
+            })
+        })
+        .collect()
+}
+
+/// `SpriteShape::Variant`: a [`FurnitureShape`] by its own name's variant.
+pub(crate) fn sprite_shape_variant(variant: &str, span: Span) -> Result<FurnitureShape> {
+    typed_name_variant(
+        "SpriteShape",
+        variant,
+        span,
+        FurnitureShape::NAMES,
+        FurnitureShape::name,
+    )
+}
+
+/// `SoundPreset::Variant`: a [`SoundPreset`] by its name's variant.
+pub(crate) fn sound_preset_variant(variant: &str, span: Span) -> Result<SoundPreset> {
+    typed_name_variant(
+        "SoundPreset",
+        variant,
+        span,
+        SoundPreset::NAMES,
+        SoundPreset::name,
+    )
 }
 
 /// An expression statement `expr` as `return expr;`.

@@ -94,6 +94,9 @@ pub(crate) struct ItemAttrs {
     pub pad4: Option<(Span, u8)>,
     /// `#[stack_obj]` on a parameter: the callee is entered with the object in the cursor.
     pub stack_obj: Option<Span>,
+    /// `#[cancel_on_abort]` on a `while` / `loop` / range `for` statement: the loop leaves
+    /// when the running interaction is cancelled (the loop's `cancel_on_abort` flag).
+    pub cancel_on_abort: Option<Span>,
     /// `#[bitflags]` on an `enum`: a bitflags type (v3.0 Stage 3A).
     pub bitflags: Option<Span>,
     /// `#[derive(Default)]` on a `struct`: every field starts at zero (v3.0 Stage 3A).
@@ -210,6 +213,12 @@ impl ItemAttrs {
                     return Err(Error::at(span, "'#[stack_obj]' takes no arguments"));
                 }
                 set_once(&mut self.stack_obj, span, span, "#[stack_obj]")?;
+            }
+            "cancel_on_abort" => {
+                if args.is_some() {
+                    return Err(Error::at(span, "'#[cancel_on_abort]' takes no arguments"));
+                }
+                set_once(&mut self.cancel_on_abort, span, span, "#[cancel_on_abort]")?;
             }
             "bitflags" => {
                 if args.is_some() {
@@ -500,7 +509,7 @@ impl ItemAttrs {
                 return Err(Error::at(
                     span,
                     format!(
-                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, param, temp, addr, bcon, strings, mac_resource, or pad4)"
+                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, param, temp, addr, bcon, strings, mac_resource, pad4, or cancel_on_abort)"
                     ),
                 ));
             }

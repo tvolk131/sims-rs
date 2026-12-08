@@ -1041,9 +1041,10 @@ fn exhaustion_restores_skip_reads_unreachable_code_and_calls() {
     }
 }
 
-/// Raw loop exits are judged per edge: a raw `break` out of `repeat` (whose work is the
-/// `continue` step) and a raw `continue` in a `for ... else` (whose restore is on `break` and
-/// exhaustion) skip nothing; a raw `continue` out of `repeat` would skip the counter step. A raw
+/// Raw loop exits are judged per edge: a raw `break` out of a counted `for _` (whose work is
+/// the `continue` step) and a raw `continue` in a `for ... else` (whose restore is on `break`
+/// and exhaustion) skip nothing; a raw `continue` out of a counted `for _` would skip the
+/// counter step. A raw
 /// block that names a constant an earlier raw block declared is still read by its shape.
 #[test]
 fn raw_loop_exits_are_judged_per_edge() {

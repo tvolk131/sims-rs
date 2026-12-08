@@ -5,11 +5,24 @@ use super::*;
 impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn lower_expr_stmt(&mut self, expr: &V2Expr) -> Result<()> {
         match expr {
-            V2Expr::Try { span, inner } => {
+            V2Expr::Try {
+                span,
+                inner,
+                assert,
+            } => {
                 // Checked up front: the generic desugaring below may constant-fold its error
                 // branch away before `return error;` would report it.
                 if self.in_defer() {
-                    return Err(Error::at(*span, "'?' cannot exit out of a 'defer' block"));
+                    let what = if *assert {
+                        ErrorExit::Assert
+                    } else {
+                        ErrorExit::Try
+                    }
+                    .spelling();
+                    return Err(Error::at(
+                        *span,
+                        format!("'{what}' cannot exit out of a 'defer' block"),
+                    ));
                 }
                 if let V2Expr::Call {
                     span: cspan,
@@ -50,7 +63,11 @@ impl<'a> TreeLowerer<'a> {
                     },
                     then_body: vec![V2Stmt::ReturnError {
                         span: *span,
-                        panic: false,
+                        via: if *assert {
+                            ErrorExit::Assert
+                        } else {
+                            ErrorExit::Try
+                        },
                     }],
                     else_body: Vec::new(),
                 };

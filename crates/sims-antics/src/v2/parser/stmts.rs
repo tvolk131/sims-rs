@@ -86,6 +86,10 @@ impl Parser {
     /// refused (`expected ';'`), so no statement block parses differently.
     fn at_unsafe_tail(&self) -> bool {
         let opens_stmt = match &self.peek_at(2).kind {
+            // `panic!` / `assert!` open a statement; `panic` / `assert` alone are names.
+            TokenKind::Ident(kw) if matches!(kw.as_str(), "panic" | "assert") => {
+                self.peek_at(3).kind == TokenKind::Bang
+            }
             TokenKind::Ident(kw) => matches!(
                 kw.as_str(),
                 "let"
@@ -102,7 +106,6 @@ impl Parser {
                     | "return"
                     | "break"
                     | "continue"
-                    | "panic"
             ),
             TokenKind::RBrace
             | TokenKind::LBrace
@@ -292,6 +295,13 @@ impl Parser {
             }
             return Ok(stmt);
         }
+        if let Some(stmt) = self.parse_assert_macro()? {
+            // `assert!(cond);`, or a block's last statement before its `}` (as `panic!()`).
+            if self.peek().kind != TokenKind::RBrace && !self.at_dead_nodes_footer() {
+                self.expect(&TokenKind::Semicolon, "';'")?;
+            }
+            return Ok(stmt);
+        }
         if let TokenKind::Ident(kw) = &self.peek().kind {
             match kw.as_str() {
                 "let" => return self.parse_let_stmt(span),
@@ -313,9 +323,6 @@ impl Parser {
                     self.bump();
                     let body = self.parse_block()?;
                     return Ok(V2Stmt::Defer { span, body });
-                }
-                "repeat" if self.at_removed_repeat_stmt() => {
-                    return Err(Error::at(span, REMOVED_REPEAT));
                 }
                 "while" => return self.parse_while_stmt(span),
                 "loop" if self.peek_at(1).kind == TokenKind::LBrace => {
