@@ -280,9 +280,9 @@ fn a_default_that_is_not_a_literal_keeps_its_if_let() {
 }
 
 #[test]
-fn a_return_before_a_dead_nodes_footer_stays_a_return() {
-    // The parser takes `true` before the footer, but the formatter writes it on the footer's
-    // line (`true dead_nodes {`): the lift keeps the `return`.
+fn a_return_before_a_dead_nodes_footer_becomes_a_tail() {
+    // Since v3.2 Wave 6D-2B-Prep the formatter starts the footer on its own line after a
+    // tail, and the parser reads the tail before it as the body's value (Wave 6D-Lift).
     let text = "    fn g(&self, sim: &mut Sim) -> bool {
         sim.motive.energy = 3;
         return true;
@@ -290,5 +290,5 @@ fn a_return_before_a_dead_nodes_footer_stays_a_return() {
             1: op 0x0002(0x01, 0x00) -> true: 2, false: error;
         }
     }";
-    assert!(tail_groups(text).is_empty());
+    assert_eq!(tail_groups(text), [vec![(2, "        true".to_owned())]]);
 }

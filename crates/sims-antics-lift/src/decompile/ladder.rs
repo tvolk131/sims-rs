@@ -610,9 +610,16 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Attribute words used only as locks, as `Mutex` fields (both modes): before the tails,
+    // whose `return`s the unlocks it drops stood before.
+    let text = model.mutex_locks(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Final returns as tails (both modes), after the registers' quarantine and the tables:
-    // a strict body the quarantine wraps whole in `unsafe { }` keeps its `return`s (the
-    // parser refuses a tail there) and its one block.
+    // a strict body the quarantine wraps whole in `unsafe { }` takes its tail inside the
+    // block, and a body ending in a `dead_nodes { .. }` footer takes it before the footer
+    // (v3.2 Wave 6D-Lift).
     let text = model.tail_expressions(text, &recompiled);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
