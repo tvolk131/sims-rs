@@ -11,7 +11,7 @@
     `LiveOutAnalysis`), `verify/iff/check.rs`, `verify/iff/library.rs` (semi-global
     interaction tables), `verify/live/options.rs`
     (`LiveOptions::exit_last_result_dead`) and `verify/replay.rs`.
-- **Tests:** `tests/integration/frame_wins.rs` (new, 8 tests, with a `sims-vm` differential
+- **Tests:** `tests/integration/frame_wins.rs` (new, 9 tests, with a `sims-vm` differential
   harness).
 - **Track:** Track 8 `.antics` language, lints and lifter.
 - **Builds on:**
@@ -248,3 +248,13 @@ each reproduced with a probe:
 
 The audit found no reader of the stack object missing from `scope_reads_stack_obj` or the
 event snapshots, no missing havoc, and no strict-mode change.
+
+CI then caught one more consumer of the old event (`sims-antics-lift`'s
+`route_to_with_a_stack_object_the_path_constrains_is_not_different`). The Go To Routing
+Slot witness (`verify/live/routes.rs`, `decisive_difference`) claimed a counterexample only
+when no event ran before the primitive, so the world's stack object was the entry's. A
+tracked stack-object write is no longer an event, so after `stack_obj := -1` it called an
+own-slot/global-slot pair different, although the route fails on both sides. The witness
+now also requires that the event's store leaves the stack object unwritten. Regression
+test: `a_written_stack_object_rules_out_a_decisive_route_difference`. It only turns
+counterexamples into inconclusive verdicts, and the corpus had none, so §6 is unchanged.

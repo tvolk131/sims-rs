@@ -195,6 +195,38 @@ fn stack_obj_is_observed_where_the_vm_reads_it() {
     ));
 }
 
+/// A decisive Go To Routing Slot difference (an own slot against a global one) needs the
+/// entry's stack object: one a tree wrote may be an ID no object has (`-1` here), which
+/// fails the route on both sides before any slot is looked at (`go_to_slot.rs:313`). A
+/// tracked stack-object write is not an event, so the route witness checks the cell.
+#[test]
+fn a_written_stack_object_rules_out_a_decisive_route_difference() {
+    let route = |source: u16| {
+        let mut ops = [0u8; 8];
+        ops[0..2].copy_from_slice(&8i16.to_le_bytes());
+        ops[2..4].copy_from_slice(&source.to_le_bytes());
+        prim(45, ops, T, F)
+    };
+    let counterexample = |r: &sims_antics_verify::EquivResult| {
+        matches!(r, sims_antics_verify::EquivResult::Counterexample { .. })
+    };
+    // With the entry's stack object, the difference is decisive.
+    let a = tree(4097, 0, 0, vec![route(2)]);
+    let b = tree(4097, 0, 0, vec![route(1)]);
+    assert!(counterexample(&live_with(&a, &b, &behavioral())));
+    // After a write, it is not.
+    for value in [(LIT, -1), (PARAM, 0)] {
+        let write = expr((STACK_OBJ, 0), SET, value, 1, 0xFD);
+        let a = tree(4097, 1, 0, vec![write.clone(), route(2)]);
+        let b = tree(4097, 1, 0, vec![write, route(1)]);
+        let result = live_with(&a, &b, &behavioral());
+        assert!(
+            !counterexample(&result),
+            "stack_obj := {value:?}: {result:?}"
+        );
+    }
+}
+
 /// The stack-attribute negative case is a real difference in sims-vm.
 #[test]
 fn stack_obj_difference_before_a_stack_read_shows_in_the_vm() {
