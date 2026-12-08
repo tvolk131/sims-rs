@@ -36,6 +36,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod harness;
+pub mod inline;
 
 /// The instructions a synchronous call may run before it counts as a fault: the VM's own
 /// per-turn guard (`sims_vm::TURN_BUDGET`). A threaded run's turns are lot updates, under

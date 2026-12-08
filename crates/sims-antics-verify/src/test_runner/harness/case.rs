@@ -196,7 +196,7 @@ fn create(
 /// whose Main returned on its first turn, in the factory, the idle loop as its thread, as a
 /// threaded run gives a thread its tree. A creation whose such objects all still run is a
 /// setup error: the key is only for a Main that returns, so it cannot hide another one.
-fn replace_returned_mains(
+pub(super) fn replace_returned_mains(
     lot: &Lot,
     world: &mut World,
     made: &[(u16, (usize, u16))],

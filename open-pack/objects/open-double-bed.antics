@@ -170,3 +170,49 @@ impl BedBase for OpenDoubleBed {
         self.unmade && self.occupancy == BedSide::None
     }
 }
+
+impl OpenDoubleBed {
+    #[test]
+    fn both_tiles_learn_which_side_is_taken(&mut self) {
+        self.occupancy.set(BedSide::Left);
+        self.sync_parts();
+        for part in self.parts() {
+            assert!(part.occupancy == BedSide::Left);
+            assert_eq!(part.room_impact, 0);
+        }
+    }
+
+    #[test]
+    fn a_taken_side_is_left_alone(&mut self, sim: &mut Sim) {
+        self.occupancy.set(BedSide::Left);
+        sim.motive.energy = 50;
+        self.sleep_left_here(sim);
+        assert_eq!(sim.motive.energy, 50);
+        assert_eq!(self.completed_cycles, 0);
+        assert!(!self.unmade);
+    }
+
+    #[test]
+    fn waking_frees_the_side_and_rumples_the_covers(&mut self, sim: &mut Sim) {
+        sim.motive.energy = 90;
+        self.sleep_right_here(sim);
+        assert_eq!(sim.motive.energy, WAKE_ENERGY);
+        assert_eq!(self.completed_cycles, 2);
+        assert!(self.occupancy == BedSide::None);
+        assert!(self.unmade);
+        assert_eq!(self.room_impact, UNMADE_ROOM_IMPACT);
+        for part in self.parts() {
+            assert!(part.occupancy == BedSide::None);
+            assert_eq!(part.room_impact, 0);
+        }
+    }
+
+    #[test]
+    fn making_the_bed_tidies_the_room(&mut self, sim: &mut Sim) {
+        self.unmade = true;
+        self.sync_parts();
+        self.make_bed_here(sim);
+        assert!(!self.unmade);
+        assert_eq!(self.room_impact, 0);
+    }
+}

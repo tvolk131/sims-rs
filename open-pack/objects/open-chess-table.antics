@@ -198,3 +198,42 @@ impl OpenChessTable {
         !is_autonomous || sim.motive.social < MAX_AUTONOMOUS_SOCIAL
     }
 }
+
+impl OpenChessTable {
+    #[test]
+    fn no_game_until_a_host_sits(&self) {
+        assert!(!self.game_on());
+    }
+
+    #[test]
+    fn an_unfit_host_makes_no_moves(&mut self, sim: &mut Sim) {
+        sim.motive.energy = -100;
+        self.play_here(sim);
+        assert_eq!(self.moves, 0);
+        assert_eq!(self.games_played, 0);
+        assert_eq!(self.game, 1);
+        assert!(!self.host_seated);
+    }
+
+    // Each move costs a point of Energy, and a Sim needs Energy above -79 for the next: one
+    // at -77 makes two.
+    #[test]
+    fn every_move_trains_logic_until_the_host_tires(&mut self, sim: &mut Sim) {
+        sim.motive.energy = -77;
+        let logic = sim.skill.logic;
+        self.play_here(sim);
+        assert_eq!(self.moves, 2);
+        assert_eq!(sim.skill.logic, logic + 2 * LOGIC_STEP);
+        assert_eq!(self.games_played, 1);
+        assert_eq!(self.games_with_challenger, 0);
+        assert!(!self.host_seated);
+    }
+
+    #[test]
+    fn a_challenger_finds_no_game_to_join(&mut self, sim: &mut Sim) {
+        sim.motive.social = 10;
+        self.challenge_here(sim);
+        assert_eq!(sim.motive.social, 10);
+        assert!(!self.challenger_present);
+    }
+}

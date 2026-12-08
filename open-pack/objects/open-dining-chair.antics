@@ -56,3 +56,29 @@ impl SeatBase for OpenDiningChair {
         !self.occupied.is_locked() && sim.motive.comfort < MAX_ENTRY_COMFORT
     }
 }
+
+impl OpenDiningChair {
+    #[test]
+    fn starts_free(&self) {
+        assert!(!self.occupied.is_locked());
+    }
+
+    #[test]
+    fn sitting_tops_comfort_up(&mut self, sim: &mut Sim) {
+        sim.motive.comfort = 90;
+        self.sit_here(sim);
+        assert_eq!(sim.motive.comfort, 100);
+    }
+
+    #[test]
+    fn the_seat_stays_taken_until_its_guard_drops(&mut self, sim: &mut Sim) {
+        sim.motive.comfort = 95;
+        let Some(seat) = self.occupied.try_lock() else {
+            panic!();
+        };
+        self.sit_here(sim);
+        assert!(self.occupied.is_locked());
+        drop(seat);
+        assert!(!self.occupied.is_locked());
+    }
+}

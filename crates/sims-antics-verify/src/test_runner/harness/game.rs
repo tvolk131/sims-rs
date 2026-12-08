@@ -83,8 +83,10 @@ pub(super) enum Step {
     /// The thread returned from its outermost frame with this result. The update stops
     /// there: it is error 0x3e9 in the original, whose handling `sims-vm` does not port.
     Returned(bool),
-    /// The thread faulted, or its object left the lot.
-    Fault(String),
+    /// The thread faulted, or its object left the lot. `error_exit`: the fault is the
+    /// thread's own explicit error branch (253, [`is_error_exit`]), which an inline
+    /// `#[should_panic]` test expects.
+    Fault { message: String, error_exit: bool },
     /// The case fails, whatever it expects.
     Stopped(String),
 }
@@ -154,16 +156,22 @@ pub(super) fn real_turn(
     }
     let step = match result {
         Ok(()) if world.objects.contains_key(&thread) => Step::Went,
-        Ok(()) => Step::Fault(format!(
-            "{} left the lot at the end of turn {t} (the lot update removes the objects queued \
-             for removal), before its tree returned",
-            ids.who(thread)
-        )),
+        Ok(()) => Step::Fault {
+            message: format!(
+                "{} left the lot at the end of turn {t} (the lot update removes the objects \
+                 queued for removal), before its tree returned",
+                ids.who(thread)
+            ),
+            error_exit: false,
+        },
         Err(TickError::Fault(f)) if f.object == thread => match world.objects.get(&thread) {
             Some(o) if o.stack.is_empty() && f.trap.code() == Some(RETURNED) => {
                 Step::Returned(o.last_result)
             }
-            _ => Step::Fault(f.to_string()),
+            _ => Step::Fault {
+                message: f.to_string(),
+                error_exit: is_error_exit(&f, thread),
+            },
         },
         // An object with no thread to run: its Main returned on its first turn, when it was
         // created.
@@ -195,6 +203,16 @@ pub(super) fn real_turn(
         Err(e) => Step::Stopped(format!("turn {t}: {}", update_stopped(&e))),
     };
     (update, step)
+}
+
+/// Whether `fault` is `thread`'s own explicit error branch (node 253): a bare
+/// [`sims_vm::TrapKind::ErrorBranch`] raised on `thread`, in any frame of its stack, as an
+/// `assert!`, `assert_eq!`, `assert_ne!`, `panic!()` or a failed `?` takes it. A fault that only
+/// holds an error branch (another object's check tree or Init that the thread's code started,
+/// [`sims_vm::TrapKind::CheckTree`] / [`sims_vm::TrapKind::Within`]) is not: that work failed,
+/// not the thread's own code.
+pub(super) fn is_error_exit(fault: &sims_vm::Fault, thread: u16) -> bool {
+    fault.object == thread && matches!(fault.trap.kind(), sims_vm::TrapKind::ErrorBranch)
 }
 
 /// The stack object `thread`'s outermost frame, running `tree`, returned with. A popped

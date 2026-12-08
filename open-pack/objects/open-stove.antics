@@ -163,3 +163,33 @@ impl OpenHearthStove {
         self.update_grease();
     }
 }
+
+impl OpenHearthStove {
+    #[test]
+    fn starts_clean_and_free(&self) {
+        assert_eq!(self.grime, 0);
+        assert_eq!(self.room_impact, 0);
+        assert!(!self.occupied.is_locked());
+    }
+
+    #[test]
+    fn grease_drags_the_room_down_from_five_grime(&mut self) {
+        self.grime = GREASY_GRIME - 1;
+        self.update_grease();
+        assert_eq!(self.room_impact, 0);
+        self.grime = GREASY_GRIME;
+        self.update_grease();
+        assert_eq!(self.room_impact, GREASY_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn a_scrub_takes_every_bit_of_grime_off(&mut self, sim: &mut Sim) {
+        self.grime = 7;
+        self.update_grease();
+        let skill = sim.skill.mechanical;
+        self.scrub_here(sim);
+        assert_eq!(self.grime, 0);
+        assert_eq!(self.room_impact, 0);
+        assert_eq!(sim.skill.mechanical, skill + SCRUB_XP);
+    }
+}

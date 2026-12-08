@@ -404,3 +404,35 @@ impl OpenWallPhone {
         }
     }
 }
+
+impl OpenWallPhone {
+    #[test]
+    fn groceries_need_the_money(&mut self, sim: &mut Sim, lot: &Lot) {
+        sim.motive.comfort = 50;
+        assert!(!self.deliver_groceries(sim));
+        assert!(self.last_outcome == CallOutcome::InsufficientFunds);
+        assert_eq!(self.completed_calls, 0);
+        assert_eq!(sim.motive.comfort, 50);
+    }
+
+    #[test]
+    fn paid_groceries_count_as_a_call(&mut self, sim: &mut Sim, lot: &Lot) {
+        credit_funds(GROCERY_COST);
+        sim.motive.comfort = 50;
+        assert!(self.deliver_groceries(sim));
+        assert!(self.last_outcome == CallOutcome::Groceries);
+        assert_eq!(self.completed_calls, 1);
+        assert_eq!(sim.motive.comfort, 50 + GROCERY_COMFORT_GAIN);
+        assert!(!can_afford(1));
+    }
+
+    #[test]
+    fn a_friend_call_tops_social_up(&mut self, sim: &mut Sim) {
+        sim.motive.social = TALK_SATISFIED_SOCIAL - TALK_SOCIAL_STEP;
+        self.talk_with_friend(sim);
+        assert_eq!(sim.motive.social, TALK_SATISFIED_SOCIAL);
+        assert!(self.last_outcome == CallOutcome::FriendCall);
+        assert_eq!(self.friend_calls, 1);
+        assert_eq!(self.completed_calls, 1);
+    }
+}

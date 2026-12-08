@@ -4,7 +4,12 @@ use super::*;
 
 impl Lot {
     pub(super) fn build(file: &TestFile) -> Result<Self> {
-        let subject = compile_source(&file.subject)?;
+        Self::build_with_subject(file, compile_source(&file.subject)?)
+    }
+
+    /// [`Lot::build`] with the subject already compiled (`file.subject` is not read): the
+    /// inline-test runner's test build ([`crate::test_runner::inline`]).
+    pub(super) fn build_with_subject(file: &TestFile, subject: ObjectFile) -> Result<Self> {
         let also = file
             .also
             .iter()
