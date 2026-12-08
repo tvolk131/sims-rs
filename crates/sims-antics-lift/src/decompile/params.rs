@@ -341,10 +341,10 @@ const PARAM_READERS: [&str; 6] = [
 /// `param[i]` (`i >= k`) is a local `scratch_i` (declared at the top of the body), or, where
 /// every use is a whole `param[i] = v;` store, those stores go (a local nothing reads would be
 /// an unused declaration). One fix per tree, which the lift keeps only where the tree's proof
-/// holds (the word must be written before it is read, as a local is). The frame keeps its `args`: a caller may still supply the word, and the proof takes
-/// only trees whose frames have the same shape. A tree whose `raw { }` code names an
-/// argument word, or which runs a primitive that reads one by number or formats text
-/// ([`PARAM_READERS`]), keeps its words.
+/// holds (the word must be written before it is read, as a local is). The frame keeps its
+/// `args`: a caller may still supply the word, and the proof takes only trees whose frames
+/// have the same shape. A tree whose `raw { }` code names an argument word, or which runs a
+/// primitive that reads one by number or formats text ([`PARAM_READERS`]), keeps its words.
 pub(super) fn scratch_param_fixes(text: &str) -> Vec<sims_antics_lint::LintFix> {
     use sims_antics_lint::{Applicability, LintFix, TextEdit};
     let Ok(tokens) = sims_antics::v2::lexer::tokenize(text) else {

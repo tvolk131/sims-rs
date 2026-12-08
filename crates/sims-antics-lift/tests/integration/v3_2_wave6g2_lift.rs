@@ -254,7 +254,7 @@ fn a_pass_through_no_parameter_names_is_call_with_temps() {
     }
 
     #[bhav(id = 4300)]
-    fn run(&mut self, sim: &mut Sim) -> bool {
+    fn run(&mut self, sim: &mut Sim, lot: &Lot) -> bool {
         if !self.pair(sim, 1, 2) {
             return false;
         }
@@ -278,6 +278,13 @@ fn a_pass_through_no_parameter_names_is_call_with_temps() {
         unsafe {
             call_with_temps!(self.poke(sim, stack_obj))?;
         }
+        let _ = SetToNext::all().step();
+        unsafe {
+            temp[0] = 8;
+        }
+        if unsafe { call_with_temps!(stack_obj.pair(sim)) } {
+            sim.motive.comfort = 9;
+        }
         true
     }
 ",
@@ -286,6 +293,26 @@ fn a_pass_through_no_parameter_names_is_call_with_temps() {
         let lifted = lift_source(src, behavioral);
         no_temps(&lifted);
         let run = tree(&lifted, 4300);
-        assert!(run.contains("call_with_temps!(self.pair(sim))"), "{lifted}");
+        // The set-to-next step moves the stack object, so each call names its cursor
+        // (behavioral: the tree's `#[stack_obj]` parameter): under `!` in a condition and
+        // under `?` as a statement.
+        let (cursor, negated) = if behavioral {
+            ("obj", "if !unsafe { call_with_temps!(obj.pair(sim)) } {")
+        } else {
+            ("stack_obj", "if !call_with_temps!(stack_obj.pair(sim)) {")
+        };
+        assert_contains_all(
+            run,
+            &[
+                negated,
+                &format!("call_with_temps!({cursor}.pair(sim))?;"),
+                &format!("call_with_temps!({cursor}.poke(sim))?;"),
+            ],
+        );
+        // Behavioral, the last call's untouched `temp[1]` is read by number in `unsafe { }`.
+        if behavioral {
+            assert_contains_all(run, &["if stack_obj.pair(sim, 8, temp[1]) {"]);
+        }
+        assert!(!run.contains("unsafe { unsafe"), "{lifted}");
     }
 }
