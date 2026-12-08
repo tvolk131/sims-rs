@@ -77,8 +77,10 @@ An `extern mod` fn that the file declares with no parameters, or with positional
 `#[temp(k)] arg_k: i16` parameters for the temps its calls stage. A positional parameter that
 is already declared is marked `#[temp(k)]` instead. The calls then name the words.
 
-Each call is one group, and so is each extern together with all its calls. A group is kept
-where the object builds the same bytes. In behavioral mode, a group the bytes refuse is kept
+Each call is one group, and so is each extern together with all its calls. A group whose
+rewrites would touch one range twice (two calls taking one run of stores, as in `f(temps) &&
+f(temps)`) is not made. A group is kept where the object builds the same bytes. Extern
+groups are kept by the bytes alone. In behavioral mode, a call group the bytes refuse is kept
 where its tree's proof holds (`Model::behavioral_fixes`). A typed call of literal words
 lowers to an immediate call, not the temps, which is the most common reason for a refusal.
 
@@ -106,7 +108,13 @@ Stores follow these rules:
 
 A statement starts after the last `;`, block or `raw { }` block at its level. The braces of an
 `unsafe { }` expression are inside the statement. So the stores of `if unsafe { f(temps(v)) }
-{` go before the `if`.
+{` go before the `if`. A statement-position `unsafe { f(..) }?;` counts as an expression, so
+its stores go before it.
+
+A `let` binding is in scope only past its own statement's `;`. Its initializer still sees the
+binding its name shadows, and a `#[temp(k)] let` is not its own initializer's binding. A
+`#[temp(k)] for` binding is not modelled, so its calls take stores by number, and the bytes
+decide.
 
 Each call is one group, kept where the object builds the same bytes. A store into a binding
 takes the `mut` it needs. A `#[temp(k)]` binding that no code reads by name afterwards (a
@@ -134,7 +142,7 @@ reads would be an unused declaration.
 `demote_scratch_params` now tries:
 
 1. the deletions first;
-2. then the locals together;
+2. then the locals together, found again in the text the deletions left;
 3. where that batch keeps none, up to 16 locals one at a time, from the last one back.
 
 One local that does not build (a word read before any store) no longer sinks the whole batch.

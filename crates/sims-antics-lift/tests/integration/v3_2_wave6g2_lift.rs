@@ -247,6 +247,9 @@ impl SyntheticPair {
         assert_contains_all(&lifted, &["#[temp(0)] arg_0: i16, #[temp(1)] arg_1: i16"]);
         assert!(!lifted.contains("call_with_temps!"), "{lifted}");
         compile_bytes(&lifted);
+        let lints = sims_antics_lint::lint_v2_source(&lifted, "lifted.antics").expect("lint");
+        let lints = crate::common::without_advisory(lints);
+        assert!(lints.is_empty(), "{lints:?}\n{lifted}");
     }
 }
 
