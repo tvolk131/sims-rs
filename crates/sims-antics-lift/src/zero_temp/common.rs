@@ -22,7 +22,9 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::ReturnError { span, .. }
         | V2Stmt::Expr { span, .. }
         | V2Stmt::RawAir { span, .. }
-        | V2Stmt::LetUninit { span, .. } => *span,
+        | V2Stmt::LetUninit { span, .. }
+        | V2Stmt::Guard { span, .. }
+        | V2Stmt::Release { span, .. } => *span,
     }
 }
 
