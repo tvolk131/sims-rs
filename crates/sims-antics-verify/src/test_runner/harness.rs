@@ -45,6 +45,7 @@ use super::{open_regular_file, stub_range};
 mod case;
 mod check;
 mod game;
+pub(super) mod inline_run;
 mod lot;
 mod setup;
 mod tree;
@@ -52,7 +53,9 @@ mod world;
 
 use case::run_case;
 use check::check;
-use game::{Step, motive_changes_pending, real_turn, returned_stack_obj, settled, turn};
+use game::{
+    Step, is_error_exit, motive_changes_pending, real_turn, returned_stack_obj, settled, turn,
+};
 use setup::{
     CASE_STACK, compile_source, content_error, elide, library_behaviors, on_case_thread,
     stub_chunks,

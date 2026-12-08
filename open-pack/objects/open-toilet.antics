@@ -183,3 +183,57 @@ impl PlumbingFixture for OpenPorcelainToilet {
         !self.occupied.is_locked() && self.broken
     }
 }
+
+impl OpenPorcelainToilet {
+    #[test]
+    fn every_fifth_flush_clogs_it(&mut self) {
+        self.wear = CLOG_INTERVAL - 2;
+        self.wear_from_flush();
+        assert!(!self.clogged);
+        assert_eq!(self.room_impact, 0);
+        self.wear_from_flush();
+        assert!(self.clogged);
+        assert!(!self.broken);
+        assert_eq!(self.room_impact, MESS_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn long_wear_breaks_it(&mut self) {
+        self.wear = BREAK_THRESHOLD - 1;
+        self.wear_from_flush();
+        assert!(self.broken);
+        assert_eq!(self.room_impact, MESS_ROOM_IMPACT);
+    }
+
+    #[test]
+    fn a_visit_relieves_bladder_and_wears_it(&mut self, sim: &mut Sim) {
+        sim.motive.bladder = 70;
+        assert!(self.use_toilet_here(sim));
+        assert_eq!(sim.motive.bladder, 100);
+        assert_eq!(self.wear, 1);
+    }
+
+    #[test]
+    fn plunging_clears_a_clog(&mut self, sim: &mut Sim) {
+        self.clogged = true;
+        self.update_mess();
+        let skill = sim.skill.mechanical;
+        self.unclog_toilet_here(sim);
+        assert!(!self.clogged);
+        assert_eq!(self.room_impact, 0);
+        assert_eq!(sim.skill.mechanical, skill + UNCLOG_XP);
+    }
+
+    #[test]
+    fn a_repair_makes_it_good_as_new(&mut self, sim: &mut Sim) {
+        self.wear = BREAK_THRESHOLD;
+        self.broken = true;
+        self.clogged = true;
+        self.update_mess();
+        self.repair_toilet_here(sim);
+        assert!(!self.broken);
+        assert!(!self.clogged);
+        assert_eq!(self.wear, 0);
+        assert_eq!(self.room_impact, 0);
+    }
+}

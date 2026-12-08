@@ -14,6 +14,7 @@ mod common;
 mod equiv_helpers;
 mod equiv_round3;
 mod frame_wins;
+mod inline_tests;
 mod install_roundtrip;
 mod live_equiv;
 mod live_equiv_corpus;

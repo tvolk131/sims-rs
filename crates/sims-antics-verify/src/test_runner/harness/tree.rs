@@ -124,7 +124,7 @@ pub(super) fn run_tree(
                 stack_obj: returned_stack_obj(world, thread, tree),
                 ..Observed::new(if b { Outcome::True } else { Outcome::False }, t)
             },
-            Step::Fault(msg) => Observed::fault(msg, t),
+            Step::Fault { message, .. } => Observed::fault(message, t),
             Step::Stopped(why) => return Ok(Observed::stopped(why, t)),
         };
         // The update stopped where the thread returned or faulted, before its end showed
@@ -339,8 +339,8 @@ pub(super) fn run_interaction(
                 let o = Observed::fault("the test Sim's main loop returned".to_owned(), t);
                 return Ok((settled(game, world, o), Some(uid)));
             }
-            Step::Fault(msg) => {
-                return Ok((settled(game, world, Observed::fault(msg, t)), Some(uid)));
+            Step::Fault { message, .. } => {
+                return Ok((settled(game, world, Observed::fault(message, t)), Some(uid)));
             }
             Step::Stopped(why) => return Ok((Observed::stopped(why, t), Some(uid))),
         }

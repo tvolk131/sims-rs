@@ -83,8 +83,15 @@ pub(super) enum Step {
     /// The thread returned from its outermost frame with this result. The update stops
     /// there: it is error 0x3e9 in the original, whose handling `sims-vm` does not port.
     Returned(bool),
-    /// The thread faulted, or its object left the lot.
-    Fault(String),
+    /// The thread faulted, or its object left the lot. `error_exit`: the fault is the
+    /// thread's own explicit error branch (253, [`is_error_exit`]), which an inline
+    /// `#[should_panic]` test expects. `timed_out`: the thread ran past the instruction limit
+    /// of one turn.
+    Fault {
+        message: String,
+        error_exit: bool,
+        timed_out: bool,
+    },
     /// The case fails, whatever it expects.
     Stopped(String),
 }
@@ -124,6 +131,8 @@ fn update_stopped(e: &TickError) -> String {
 
 /// The original's error for a thread that returns from its outermost frame.
 const RETURNED: u16 = 0x3e9;
+/// The original's error for a thread that runs past the instruction limit of one turn.
+const TURN_LIMIT: u16 = 0x44d;
 /// One turn: one lot update, and what it did to `thread`.
 pub(super) fn real_turn(
     game: &mut Game<'_>,
@@ -138,6 +147,14 @@ pub(super) fn real_turn(
         Some(world.person_ticks.get(&sim).map_or(0, |p| p.last_decay))
     };
     let before = last_decay(world);
+    // The objects with no thread to run before the update: one whose Main returns during the
+    // update is not among them.
+    let idle_before: BTreeSet<u16> = world
+        .objects
+        .iter()
+        .filter(|(_, o)| o.stack.is_empty())
+        .map(|(id, _)| *id)
+        .collect();
     let (update, result) = game.update(world);
     // Any decay point stops the run, whatever person word 29 and data word 34 (which keep
     // the motives from decaying) were before the update: the person tick reads them after
@@ -154,17 +171,42 @@ pub(super) fn real_turn(
     }
     let step = match result {
         Ok(()) if world.objects.contains_key(&thread) => Step::Went,
-        Ok(()) => Step::Fault(format!(
-            "{} left the lot at the end of turn {t} (the lot update removes the objects queued \
-             for removal), before its tree returned",
-            ids.who(thread)
-        )),
+        Ok(()) => Step::Fault {
+            message: format!(
+                "{} left the lot at the end of turn {t} (the lot update removes the objects \
+                 queued for removal), before its tree returned",
+                ids.who(thread)
+            ),
+            error_exit: false,
+            timed_out: false,
+        },
         Err(TickError::Fault(f)) if f.object == thread => match world.objects.get(&thread) {
             Some(o) if o.stack.is_empty() && f.trap.code() == Some(RETURNED) => {
                 Step::Returned(o.last_result)
             }
-            _ => Step::Fault(f.to_string()),
+            _ => Step::Fault {
+                message: f.to_string(),
+                error_exit: is_error_exit(&f, thread),
+                timed_out: f.trap.code() == Some(TURN_LIMIT)
+                    || matches!(f.trap.kind(), sims_vm::TrapKind::BudgetExhausted { .. }),
+            },
         },
+        // Another object's Main returned during this update.
+        Err(TickError::Fault(f))
+            if f.trap.code() == Some(RETURNED)
+                && !idle_before.contains(&f.object)
+                && world
+                    .objects
+                    .get(&f.object)
+                    .is_some_and(|o| o.stack.is_empty()) =>
+        {
+            Step::Stopped(format!(
+                "turn {t}: the lot update stopped on {}, whose Main returned on this turn ({f}); \
+                 live play resets the object and parks it after a second error, which the \
+                 runner does not model; give it a Main that does not return",
+                ids.who(f.object)
+            ))
+        }
         // An object with no thread to run: its Main returned on its first turn, when it was
         // created.
         Err(TickError::Fault(f))
@@ -195,6 +237,16 @@ pub(super) fn real_turn(
         Err(e) => Step::Stopped(format!("turn {t}: {}", update_stopped(&e))),
     };
     (update, step)
+}
+
+/// Whether `fault` is `thread`'s own explicit error branch (node 253): a bare
+/// [`sims_vm::TrapKind::ErrorBranch`] raised on `thread`, in any frame of its stack, as an
+/// `assert!`, `assert_eq!`, `assert_ne!`, `panic!()` or a failed `?` takes it. A fault that only
+/// holds an error branch (another object's check tree or Init that the thread's code started,
+/// [`sims_vm::TrapKind::CheckTree`] / [`sims_vm::TrapKind::Within`]) is not: that work failed,
+/// not the thread's own code.
+pub(super) fn is_error_exit(fault: &sims_vm::Fault, thread: u16) -> bool {
+    fault.object == thread && matches!(fault.trap.kind(), sims_vm::TrapKind::ErrorBranch)
 }
 
 /// The stack object `thread`'s outermost frame, running `tree`, returned with. A popped

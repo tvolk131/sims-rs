@@ -324,3 +324,54 @@ impl OpenCabinetStereo {
         !is_autonomous || sim.motive.social < MAX_AUTONOMOUS_SOCIAL
     }
 }
+
+impl OpenCabinetStereo {
+    #[test]
+    fn music_livens_up_the_room(&mut self) {
+        self.start_music();
+        assert!(self.playing);
+        assert_eq!(self.room_impact, PLAYING_ROOM_IMPACT);
+        self.stop_music();
+        assert!(!self.playing);
+        assert_eq!(self.room_impact, 0);
+    }
+
+    #[test]
+    fn the_music_stays_on_while_someone_dances(&mut self, sim: &mut Sim) {
+        self.turn_on_here(sim);
+        let Some(dancer) = self.occupied.try_lock() else {
+            panic!();
+        };
+        self.turn_off_here(sim);
+        assert!(self.playing);
+        drop(dancer);
+        self.turn_off_here(sim);
+        assert!(!self.playing);
+    }
+
+    #[test]
+    fn an_unfit_dancer_puts_the_music_on_but_takes_no_steps(&mut self, sim: &mut Sim) {
+        sim.motive.energy = -100;
+        self.dance_here(sim);
+        assert!(self.playing);
+        assert_eq!(self.steps, 0);
+        assert_eq!(self.dances, 0);
+        assert_eq!(self.session, 1);
+        assert!(!self.dancer_present);
+    }
+
+    // Each step costs a point of Energy, and a Sim needs Energy above -79 for the next: one
+    // at -77 takes two.
+    #[test]
+    fn a_dance_alone_trains_body(&mut self, sim: &mut Sim) {
+        sim.motive.energy = -77;
+        sim.motive.hygiene = 50;
+        let body = sim.skill.body;
+        self.dance_here(sim);
+        assert_eq!(self.steps, 2);
+        assert_eq!(sim.skill.body, body + 2 * BODY_STEP);
+        assert_eq!(sim.motive.hygiene, 50 - 2 * HYGIENE_COST);
+        assert_eq!(self.dances, 1);
+        assert_eq!(self.dances_together, 0);
+    }
+}

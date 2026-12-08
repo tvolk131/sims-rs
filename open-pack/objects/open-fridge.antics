@@ -167,3 +167,41 @@ impl OpenFrostFridge {
         }
     }
 }
+
+impl OpenFrostFridge {
+    #[test]
+    fn starts_stocked(&self) {
+        assert_eq!(self.stock, INITIAL_STOCK);
+        assert_eq!(self.meals_cooked, 0);
+    }
+
+    #[test]
+    fn no_meal_without_a_counter_and_a_stove(&mut self, sim: &mut Sim, lot: &Lot) {
+        assert!(!self.cook_meal_here(sim, lot));
+        assert_eq!(self.stock, INITIAL_STOCK);
+        assert_eq!(self.meals_cooked, 0);
+    }
+
+    #[test]
+    fn no_meal_from_an_empty_fridge(&mut self, sim: &mut Sim, lot: &Lot) {
+        self.stock = 0;
+        assert!(!self.cook_meal_here(sim, lot));
+        assert_eq!(self.stock, 0);
+    }
+
+    #[test]
+    fn a_snack_fills_hunger_only_to_its_cap(&mut self, sim: &mut Sim) {
+        sim.motive.hunger = 50;
+        self.have_snack_here(sim);
+        assert_eq!(sim.motive.hunger, SNACK_CAP);
+        assert_eq!(self.snacks_eaten, 1);
+    }
+
+    #[test]
+    fn a_full_sim_eats_no_snack(&mut self, sim: &mut Sim) {
+        sim.motive.hunger = 80;
+        self.have_snack_here(sim);
+        assert_eq!(sim.motive.hunger, 80);
+        assert_eq!(self.snacks_eaten, 0);
+    }
+}
