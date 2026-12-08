@@ -7,7 +7,7 @@ use std::math::min;
 
 #[derive(Default)]
 struct OpenStudioEasel {
-    occupied: bool,
+    occupied: Mutex<()>,
     /// The canvas's progress, from 0 (blank) to `CANVAS_GOAL` (finished).
     progress: i16,
     finished: bool,
@@ -69,8 +69,11 @@ impl OpenStudioEasel {
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Paint", autonomy = 45, advertises = [fun +50 (min: 0)], lock = self.occupied, guard = Self::can_paint)]
+    #[interaction("Paint", autonomy = 45, advertises = [fun +50 (min: 0)], guard = Self::can_paint)]
     fn paint(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach_near(sim) {
             return false;
         }
@@ -119,14 +122,17 @@ impl OpenStudioEasel {
     /// A canvas still to finish, and a Sim fit for a stretch of it (on its own, one whose needs
     /// are well met and that wants Fun).
     fn can_paint(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if self.finished || !fit_for_hobby(sim, is_autonomous) {
+        if self.occupied.is_locked() || self.finished || !fit_for_hobby(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
     }
 
-    #[interaction("Sell Painting", autonomy = 0, lock = self.occupied, guard = Self::can_sell_painting)]
+    #[interaction("Sell Painting", autonomy = 0, guard = Self::can_sell_painting)]
     fn sell_painting(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach_near(sim) {
             return false;
         }
@@ -158,6 +164,6 @@ impl OpenStudioEasel {
     }
 
     fn can_sell_painting(&self, sim: &Sim) -> bool {
-        self.finished
+        !self.occupied.is_locked() && self.finished
     }
 }

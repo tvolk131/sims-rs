@@ -286,6 +286,14 @@ given = { attrs = { playing = 1, occupied = 1, dancer_present = 1, dancer = 999 
 expect = { attrs = { occupied = 1, partner_joined = 0, partner_present = 0 }, sim = { motives = { social = 0 }, skills = { body = 0 } }, sounds = [] }
 
 [[test]]
+name = "a second partner who finds the spot taken as it starts gives up and leaves both spots held"
+tree = "JoinDance"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { playing = 1, occupied = 1, dancer_present = 1, dancer = 999, partner_joined = 1, partner_present = 1 } }
+expect = { result = false, attrs = { occupied = 1, partner_joined = 1, partner_present = 1 }, sim = { motives = { social = 0 }, skills = { body = 0 } }, sounds = [] }
+
+[[test]]
 name = "a dance puts the music on, and each step trains Body and adds Fun for a point of Energy and Hygiene; a tired dancer stops before a step would take its Energy to -80"
 tree = "dance_here"
 me = "sim"

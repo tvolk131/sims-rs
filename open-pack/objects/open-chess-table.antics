@@ -13,8 +13,8 @@ use std::math::min;
 
 #[derive(Default)]
 struct OpenChessTable {
-    occupied: bool,
-    challenger_seated: bool,
+    occupied: Mutex<()>,
+    challenger_seated: Mutex<()>,
     /// The moves of the last game started at the table.
     moves: i16,
     games_played: i16,
@@ -74,8 +74,11 @@ impl OpenChessTable {
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Play Chess", autonomy = 40, advertises = [fun +45 (min: 0)], lock = self.occupied, guard = Self::can_play_chess)]
+    #[interaction("Play Chess", autonomy = 40, advertises = [fun +45 (min: 0)], guard = Self::can_play_chess)]
     fn play_chess(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         self.host_seated = false;
         if !approach_near(sim) {
             return false;
@@ -115,7 +118,7 @@ impl OpenChessTable {
             self.moves = moves;
             gain_skill(sim, Skill::Logic, LOGIC_STEP);
             hobby_stretch(sim, FUN_STEP);
-            if self.challenger_seated && self.challenger_present {
+            if self.challenger_seated.is_locked() && self.challenger_present {
                 challenged = true;
                 sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
             }
@@ -134,19 +137,22 @@ impl OpenChessTable {
 
     /// Whether a game is on: its starter holds the table and is playing at it.
     fn game_on(&self) -> bool {
-        self.occupied && self.host_seated
+        self.occupied.is_locked() && self.host_seated
     }
 
     /// A Sim fit for a move (on its own, one whose needs are well met and that wants Fun).
     fn can_play_chess(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if !fit_for_hobby(sim, is_autonomous) {
+        if self.occupied.is_locked() || !fit_for_hobby(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
     }
 
-    #[interaction("Join Chess", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], lock = self.challenger_seated, guard = Self::can_join_chess)]
+    #[interaction("Join Chess", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], guard = Self::can_join_chess)]
     fn join_chess(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.challenger_seated.try_lock() else {
+            return false;
+        };
         self.challenger_present = false;
         if !approach_near(sim) {
             return false;
@@ -186,7 +192,7 @@ impl OpenChessTable {
     /// A game on at the table that the Sim did not start itself, and a Sim fit for a move (on its
     /// own, one whose needs are well met and that wants company).
     fn can_join_chess(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if !self.game_on() || sim.id == self.host || !fit_for_hobby(sim, is_autonomous) {
+        if self.challenger_seated.is_locked() || !self.game_on() || sim.id == self.host || !fit_for_hobby(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.social < MAX_AUTONOMOUS_SOCIAL

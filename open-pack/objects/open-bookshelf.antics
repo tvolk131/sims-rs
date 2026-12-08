@@ -7,7 +7,7 @@ use std::math::{max, min};
 
 #[derive(Default)]
 struct OpenTimberBookshelf {
-    occupied: bool,
+    occupied: Mutex<()>,
     sessions: i16,
     pages: i16,
 }
@@ -54,8 +54,11 @@ impl OpenTimberBookshelf {
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    #[interaction("Read Novel", autonomy = 50, advertises = [fun +55 (min: 0)], lock = self.occupied, guard = Self::can_read_novel)]
+    #[interaction("Read Novel", autonomy = 50, advertises = [fun +55 (min: 0)], guard = Self::can_read_novel)]
     fn read_novel(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -85,7 +88,7 @@ impl OpenTimberBookshelf {
     }
 
     fn can_read_novel(&self, sim: &Sim) -> bool {
-        sim.motive.fun < MAX_ENTRY_FUN
+        !self.occupied.is_locked() && sim.motive.fun < MAX_ENTRY_FUN
     }
 
     /// Studies `skill` a page at a time. Each page trains the skill and costs a little Energy
@@ -115,11 +118,14 @@ impl OpenTimberBookshelf {
     }
 
     fn can_study(&self, sim: &Sim) -> bool {
-        sim.motive.energy > MIN_STUDY_ENERGY && sim.motive.fun > MIN_STUDY_FUN
+        !self.occupied.is_locked() && sim.motive.energy > MIN_STUDY_ENERGY && sim.motive.fun > MIN_STUDY_FUN
     }
 
-    #[interaction("Study Cooking", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Cooking", autonomy = 0, guard = Self::can_study)]
     fn study_cooking(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -133,8 +139,11 @@ impl OpenTimberBookshelf {
         self.study_skill(sim, Skill::Cooking);
     }
 
-    #[interaction("Study Mechanical", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Mechanical", autonomy = 0, guard = Self::can_study)]
     fn study_mechanical(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -148,8 +157,11 @@ impl OpenTimberBookshelf {
         self.study_skill(sim, Skill::Mechanical);
     }
 
-    #[interaction("Study Logic", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Logic", autonomy = 0, guard = Self::can_study)]
     fn study_logic(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -163,8 +175,11 @@ impl OpenTimberBookshelf {
         self.study_skill(sim, Skill::Logic);
     }
 
-    #[interaction("Study Charisma", autonomy = 0, lock = self.occupied, guard = Self::can_study)]
+    #[interaction("Study Charisma", autonomy = 0, guard = Self::can_study)]
     fn study_charisma(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }

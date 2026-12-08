@@ -146,6 +146,14 @@ given = { attrs = { occupied = 1, host_seated = 1, host = 999 } }
 expect = { attrs = { occupied = 1, challenger_seated = 0, challenger_present = 0 }, sim = { motives = { social = 0 }, skills = { logic = 0 } }, sounds = [] }
 
 [[test]]
+name = "a second challenger who finds the seat taken as it starts gives up and leaves both seats held"
+tree = "JoinChess"
+me = "sim"
+stack_obj = "object"
+given = { attrs = { occupied = 1, host_seated = 1, host = 999, challenger_seated = 1, challenger_present = 1 } }
+expect = { result = false, attrs = { occupied = 1, host_seated = 1, challenger_seated = 1, challenger_present = 1 }, sim = { motives = { social = 0 }, skills = { logic = 0 } }, sounds = [] }
+
+[[test]]
 name = "each move trains Logic and adds Fun, and a tired player stops before a move would take its Energy to -80"
 tree = "play_here"
 me = "sim"

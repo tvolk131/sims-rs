@@ -10,8 +10,8 @@ fails if an object has none (`open_pack_behavioral::compile::every_open_pack_obj
 Patterns the specs use, for writing new ones:
 
 - **Guards at their boundary.** Test the last value that offers an entry and the first that
-  does not (`bladder = 89` offered, `bladder = 90` not), and `occupied = 1` for an entry with
-  `lock: self.occupied` (the lock adds an occupancy check to the guard).
+  does not (`bladder = 89` offered, `bladder = 90` not), and `occupied = 1` for an entry whose
+  action takes `self.occupied.try_lock()` (its guard tests `!self.occupied.is_locked()`).
 - **`interaction` for what the player sees.** It goes through the real pie menu and the Sim's
   queue. `result = "unavailable"` says only that the Sim never ran the entry: the menu did not
   offer it, the queue did not take it, or the Sim dropped it. To pin a refusal on the menu, test

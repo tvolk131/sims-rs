@@ -34,8 +34,8 @@ fn fit_to_dance(sim: &mut Sim, is_autonomous: bool = false) -> bool {
 
 #[derive(Default)]
 struct OpenCabinetStereo {
-    occupied: bool,
-    partner_joined: bool,
+    occupied: Mutex<()>,
+    partner_joined: Mutex<()>,
     /// Whether the music is on.
     playing: bool,
     /// The steps of the last dance started at the stereo.
@@ -171,18 +171,21 @@ impl OpenCabinetStereo {
     /// Stops the music, once the Sim stands at the stereo, unless a dance started meanwhile.
     #[bhav(id = 4281)]
     fn turn_off_here(&mut self, sim: &mut Sim) {
-        if self.playing && !self.occupied {
+        if self.playing && !self.occupied.is_locked() {
             self.stop_music();
         }
     }
 
     /// Music on, and no one dancing to it (or on the way to).
     fn can_turn_off(&self, sim: &Sim) -> bool {
-        self.playing && !self.occupied
+        self.playing && !self.occupied.is_locked()
     }
 
-    #[interaction("Dance", autonomy = 45, advertises = [fun +50 (min: 0)], lock = self.occupied, guard = Self::can_dance)]
+    #[interaction("Dance", autonomy = 45, advertises = [fun +50 (min: 0)], guard = Self::can_dance)]
     fn dance(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         self.dancer_present = false;
         if !approach_near(sim) {
             return false;
@@ -232,7 +235,7 @@ impl OpenCabinetStereo {
             steps += 1;
             self.steps = steps;
             self.step(sim);
-            if self.partner_joined && self.partner_present {
+            if self.partner_joined.is_locked() && self.partner_present {
                 sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
             }
         }
@@ -257,19 +260,22 @@ impl OpenCabinetStereo {
 
     /// Whether a dance is on: its starter holds the stereo and is dancing at it.
     fn dance_on(&self) -> bool {
-        self.occupied && self.dancer_present
+        self.occupied.is_locked() && self.dancer_present
     }
 
     /// A Sim fit for a step (on its own, one whose needs are well met and that wants Fun).
     fn can_dance(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if !fit_to_dance(sim, is_autonomous) {
+        if self.occupied.is_locked() || !fit_to_dance(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.fun < MAX_AUTONOMOUS_FUN
     }
 
-    #[interaction("Join Dance", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], lock = self.partner_joined, guard = Self::can_join_dance)]
+    #[interaction("Join Dance", autonomy = 35, advertises = [social +40 (min: 0), fun +30 (min: 0)], guard = Self::can_join_dance)]
     fn join_dance(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.partner_joined.try_lock() else {
+            return false;
+        };
         self.partner_present = false;
         // The dance the Sim sets off to join: it joins that one or none.
         let session = self.session;
@@ -312,7 +318,7 @@ impl OpenCabinetStereo {
     /// A dance on at the stereo that the Sim did not start itself, and a Sim fit for a step (on
     /// its own, one whose needs are well met and that wants company).
     fn can_join_dance(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        if !self.dance_on() || sim.id == self.dancer || !fit_to_dance(sim, is_autonomous) {
+        if self.partner_joined.is_locked() || !self.dance_on() || sim.id == self.dancer || !fit_to_dance(sim, is_autonomous) {
             return false;
         }
         !is_autonomous || sim.motive.social < MAX_AUTONOMOUS_SOCIAL

@@ -7,7 +7,7 @@ use crate::templates::plumbing::PlumbingFixture;
 
 #[derive(Default)]
 struct OpenPrivacyShower {
-    occupied: bool,
+    occupied: Mutex<()>,
     wear: i16,
     broken: bool,
     reserved: i16, // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
@@ -54,8 +54,11 @@ impl PlumbingFixture for OpenPrivacyShower {
     const WRENCH: Sound = Sound::preset(SoundPreset::WrenchClank, "open_shower_wrench");
     const FIXED: Sound = Sound::preset(SoundPreset::Chime, "open_shower_fixed");
 
-    #[interaction("Take Shower", autonomy = 55, advertises = [hygiene +85 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_take_shower)]
+    #[interaction("Take Shower", autonomy = 55, advertises = [hygiene +85 (min: 0), fun +0 (min: 0)], guard = Self::can_take_shower)]
     fn take_shower(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -83,11 +86,14 @@ impl PlumbingFixture for OpenPrivacyShower {
     }
 
     fn can_take_shower(&self, sim: &Sim) -> bool {
-        !self.broken && sim.motive.hygiene < MAX_ENTRY_MOTIVE
+        !self.occupied.is_locked() && !self.broken && sim.motive.hygiene < MAX_ENTRY_MOTIVE
     }
 
-    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), hygiene +40 (min: 0)], lock = self.occupied, guard = Self::can_repair_shower)]
+    #[interaction("Repair Shower", autonomy = 40, advertises = [room +35 (min: 0), hygiene +40 (min: 0)], guard = Self::can_repair_shower)]
     fn repair_shower(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -122,6 +128,6 @@ impl PlumbingFixture for OpenPrivacyShower {
     /// A broken stall, and a Sim whose Hunger, Bladder and Energy leave it fit to work on it
     /// (stricter for a repair the Sim chooses itself).
     fn can_repair_shower(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        self.broken && fit_to_repair(sim, is_autonomous)
+        !self.occupied.is_locked() && self.broken && fit_to_repair(sim, is_autonomous)
     }
 }

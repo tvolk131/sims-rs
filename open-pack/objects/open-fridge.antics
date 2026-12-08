@@ -112,13 +112,10 @@ impl OpenFrostFridge {
         self.stock -= 1;
         play_sound(DOOR);
 
-        let mut committed = false;
-        defer {
-            if !committed {
-                self.stock += 1;
-                credit_funds(MEAL_COST);
-            }
-        }
+        let refund = on_drop(|| {
+            self.stock += 1;
+            credit_funds(MEAL_COST);
+        });
 
         let Some(prep_bonus) = counter.run_functional(prep) else {
             return false;
@@ -133,7 +130,7 @@ impl OpenFrostFridge {
         self.last_plate = plate;
         self.meals_cooked += 1;
         gain_skill(sim, Skill::Cooking, COOKING_XP);
-        committed = true;
+        refund.defuse();
         true
     }
 

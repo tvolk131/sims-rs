@@ -12,7 +12,7 @@ use std::engine::RefreshMode;
 use std::math::min;
 
 struct OpenPottedFern {
-    occupied: bool,
+    occupied: Mutex<()>,
     moisture: i16,
     times_watered: i16,
 }
@@ -20,7 +20,6 @@ struct OpenPottedFern {
 impl Default for OpenPottedFern {
     fn default() -> Self {
         Self {
-            occupied: false,
             moisture: Self::MAX_MOISTURE,
             times_watered: 0,
         }
@@ -119,8 +118,11 @@ impl OpenPottedFern {
         self.refresh(RefreshMode::RecountRoom);
     }
 
-    #[interaction("Water", autonomy = 50, advertises = [room +80 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_water)]
+    #[interaction("Water", autonomy = 50, advertises = [room +80 (min: 0), fun +0 (min: 0)], guard = Self::can_water)]
     fn water(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         // From any free tile beside it: a fern has no front, and Buy Mode may turn it to face a
         // wall.
         if !approach_near(sim) {
@@ -132,7 +134,7 @@ impl OpenPottedFern {
 
     /// A thirsty or wilted fern is offered for watering, by hand or of a Sim's own accord.
     fn can_water(&self, sim: &Sim) -> bool {
-        self.moisture < THIRSTY_BELOW
+        !self.occupied.is_locked() && self.moisture < THIRSTY_BELOW
     }
 
     /// Waters the fern a pour at a time, each a moment after the last and brightening it as it

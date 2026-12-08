@@ -26,22 +26,12 @@ enum CallOutcome {
     JobLeft = 8,
 }
 
+#[derive(Default)]
 struct OpenWallPhone {
-    occupied: bool,
+    occupied: Mutex<()>,
     last_outcome: CallOutcome,
     completed_calls: i16,
     friend_calls: i16,
-}
-
-impl Default for OpenWallPhone {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-            last_outcome: CallOutcome::None,
-            completed_calls: 0,
-            friend_calls: 0,
-        }
-    }
 }
 
 impl Object for OpenWallPhone {
@@ -111,12 +101,19 @@ impl OpenWallPhone {
         return false;
     }
 
-    #[interaction("Use Phone", autonomy = 0, lock = self.occupied)]
+    #[interaction("Use Phone", autonomy = 0, guard = Self::can_use_phone)]
     fn use_phone(&mut self, sim: &mut Sim, lot: &Lot) {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
         return self.service_menu(sim, lot);
+    }
+
+    fn can_use_phone(&self, sim: &Sim) -> bool {
+        !self.occupied.is_locked()
     }
 
     /// The service menu, standing at the phone: groceries, a quick chat or the bulletin.
@@ -156,12 +153,19 @@ impl OpenWallPhone {
         true
     }
 
-    #[interaction("Order Groceries", autonomy = 0, lock = self.occupied)]
+    #[interaction("Order Groceries", autonomy = 0, guard = Self::can_order_groceries)]
     fn order_groceries(&mut self, sim: &mut Sim, lot: &Lot) {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
         return self.place_grocery_order(sim, lot);
+    }
+
+    fn can_order_groceries(&self, sim: &Sim) -> bool {
+        !self.occupied.is_locked()
     }
 
     /// Asks before ordering, standing at the phone; a delivery restocks every fridge on the lot.
@@ -184,8 +188,11 @@ impl OpenWallPhone {
         true
     }
 
-    #[interaction("Call a Friend", autonomy = 45, advertises = [social +70 (min: 0), fun +20 (min: 0)], lock = self.occupied, guard = Self::can_call_a_friend)]
+    #[interaction("Call a Friend", autonomy = 45, advertises = [social +70 (min: 0), fun +20 (min: 0)], guard = Self::can_call_a_friend)]
     fn call_a_friend(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -194,7 +201,7 @@ impl OpenWallPhone {
     }
 
     fn can_call_a_friend(&self, sim: &Sim) -> bool {
-        sim.motive.social < MAX_CALLER_SOCIAL
+        !self.occupied.is_locked() && sim.motive.social < MAX_CALLER_SOCIAL
     }
 
     /// Dials, waits out the rings, then talks in short stretches: Social rises a little each
@@ -250,7 +257,7 @@ impl OpenWallPhone {
 
     /// The line is free, the lot has a front door and the Sim has no job.
     fn may_sign_on(&self) -> bool {
-        !self.occupied && self.has_front_door() && self.record_tier() == 0
+        !self.occupied.is_locked() && self.has_front_door() && self.record_tier() == 0
     }
 
     /// Whether the lot has a front door: the co-op keeps its record of a Sim there, and the Sim
@@ -373,7 +380,7 @@ impl OpenWallPhone {
 
     /// The line is free and the Sim has a job.
     fn may_quit(&self) -> bool {
-        !self.occupied && self.record_tier() > 0
+        !self.occupied.is_locked() && self.record_tier() > 0
     }
 
     /// Asks before quitting, standing at the phone: quitting loses the Sim's tier and shifts.

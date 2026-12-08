@@ -57,6 +57,29 @@ pub(super) fn collect_guard_mutexes(bhav: &Behavior) -> BTreeSet<LockKey> {
     out
 }
 
+/// Scans an action tree for the attributes it tests before taking them, the shape a
+/// `Mutex<T>` `try_lock` compiles to: `if stack.attr[k] != 0 { return false; }` (or
+/// `return error;`, the `?` form), or `if stack.attr[k] == 0 { .. } else { return false; }`.
+/// Each such word is one the tree may find held by another Sim and must then leave held.
+pub(super) fn collect_entry_tests(bhav: &Behavior) -> BTreeSet<i16> {
+    let leaves = |target: u8| target == TARGET_FALSE || target == TARGET_ERROR;
+    let mut out = BTreeSet::new();
+    for ins in &bhav.instructions {
+        if ins.opcode != 2 || ins.operands[6] != 1 || ins.operands[7] != 7 {
+            continue;
+        }
+        let attr = word_i16(&ins.operands, 0);
+        let rhs = word_i16(&ins.operands, 2);
+        let op = ins.operands[5];
+        if (op == 16 && rhs == 0 && leaves(ins.on_true))
+            || (op == 2 && rhs == 0 && leaves(ins.on_false))
+        {
+            out.insert(attr);
+        }
+    }
+    out
+}
+
 /// Resolves a local `Run Tree By Name` (opcode 28) instruction against `model`'s `STR# 303`
 /// and private `BHAV`s when `table == 303`, local table (`ops[2] & 1 == 0`), and `mode <= 2`.
 pub(super) enum NamedTreeResolution {

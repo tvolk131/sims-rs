@@ -68,8 +68,8 @@ use lock_ops::{
 use lock_proof::{LockProofMode, eval_expr_compare, prove_interaction_lock_safety};
 use lock_slice::{LockRelevance, compute_lock_relevance};
 use lock_state::{
-    LockKey, NamedTreeResolution, collect_guard_mutexes, collect_mutated_params,
-    resolve_named_tree_local,
+    LockKey, NamedTreeResolution, collect_entry_tests, collect_guard_mutexes,
+    collect_mutated_params, resolve_named_tree_local,
 };
 use lockstep::{collect_inline_call_arg_bytes, lockstep_traced};
 use node_consts::{
@@ -131,7 +131,12 @@ pub struct SafetyReport {
     pub object_name: String,
     pub guid: u32,
     pub trees_checked: usize,
+    /// Lock invariants proven: each tracked lock of each interaction released on every exit,
+    /// plus each [`Self::held_locks_verified`] invariant.
     pub locks_verified: usize,
+    /// Of [`Self::locks_verified`], the held-at-entry invariants: an interaction that tests a lock
+    /// before taking it (`try_lock`) leaves it held on every exit when another Sim held it first.
+    pub held_locks_verified: usize,
     pub violations: Vec<SafetyViolation>,
     /// How the lock prover explored each interaction it ran on.
     pub lock_proofs: Vec<LockProofStats>,
@@ -184,6 +189,11 @@ impl PackSafetyReport {
     #[must_use]
     pub fn total_locks_verified(&self) -> usize {
         self.objects.iter().map(|o| o.locks_verified).sum()
+    }
+
+    #[must_use]
+    pub fn total_held_locks_verified(&self) -> usize {
+        self.objects.iter().map(|o| o.held_locks_verified).sum()
     }
 }
 

@@ -14,7 +14,7 @@ use std::math::min;
 
 // The first three attributes keep the layout saved lots were written with; the rest follow.
 struct OpenRetroTelevision {
-    occupied: bool,
+    occupied: Mutex<()>,
     power: bool,
     watch_cycles: i16,
     broken: bool,
@@ -26,7 +26,6 @@ struct OpenRetroTelevision {
 impl Default for OpenRetroTelevision {
     fn default() -> Self {
         Self {
-            occupied: false,
             power: Self::INITIAL_POWER,
             broken: false,
             channel: 1,
@@ -101,8 +100,11 @@ impl ToggleableDevice for OpenRetroTelevision {
 
     const VIEWER: Slot = Slot::routing([0.0, -1.25, 0.0]).sitting();
 
-    #[interaction("Watch TV", autonomy = 60, advertises = [fun +70 (min: 0)], lock = self.occupied, guard = Self::can_watch_tv)]
+    #[interaction("Watch TV", autonomy = 60, advertises = [fun +70 (min: 0)], guard = Self::can_watch_tv)]
     fn watch_tv(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach(sim) {
             return false;
         }
@@ -149,7 +151,7 @@ impl ToggleableDevice for OpenRetroTelevision {
     }
 
     fn can_watch_tv(&self, sim: &Sim) -> bool {
-        !self.broken && sim.motive.fun < MAX_ENTRY_FUN
+        !self.occupied.is_locked() && !self.broken && sim.motive.fun < MAX_ENTRY_FUN
     }
 
     #[interaction("Change Channel", autonomy = 0, guard = Self::can_change_channel)]
@@ -172,8 +174,11 @@ impl ToggleableDevice for OpenRetroTelevision {
         self.power && !self.broken
     }
 
-    #[interaction("Repair", autonomy = 40, advertises = [room +30 (min: 0), fun +40 (min: 0)], lock = self.occupied, guard = Self::can_repair)]
+    #[interaction("Repair", autonomy = 40, advertises = [room +30 (min: 0), fun +40 (min: 0)], guard = Self::can_repair)]
     fn repair(&mut self, sim: &mut Sim) -> bool {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return false;
+        };
         if !approach_near(sim) {
             return false;
         }
@@ -204,6 +209,6 @@ impl ToggleableDevice for OpenRetroTelevision {
     /// A broken set, and a Sim whose Hunger, Bladder and Energy leave it fit to work on it
     /// (stricter for a repair the Sim chooses itself).
     fn can_repair(&self, sim: &mut Sim, is_autonomous: bool) -> bool {
-        self.broken && fit_to_repair(sim, is_autonomous)
+        !self.occupied.is_locked() && self.broken && fit_to_repair(sim, is_autonomous)
     }
 }

@@ -33,14 +33,20 @@ pub(super) enum LockProofMode {
 /// reachable exit. The sliced exploration runs first; its proof is sound on its own
 /// ([`super::lock_slice`]). Its failure may come from a projected slot, so the exact
 /// exploration then decides the verdict.
+///
+/// With `held_entry` (a tracked scalar lock's attribute), the exploration starts with that word
+/// held by another Sim (1 rather than 0) and also proves every exit leaves it held: a tree that
+/// finds a lock taken never releases it (`docs/decisions/20261208-antics-v3-2-wave6d2a-open-pack-mutex.md`).
 pub(super) fn prove_interaction_lock_safety(
     model: &ObjectModel,
     root_tree: u16,
     tracked_locks: &BTreeSet<LockKey>,
+    held_entry: Option<i16>,
     mode: LockProofMode,
 ) -> (std::result::Result<usize, LockProofFailure>, LockProofRun) {
     if mode == LockProofMode::Exact {
-        let (result, states, _) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let (result, states, _) =
+            explore_lock_states(model, root_tree, tracked_locks, held_entry, None);
         let run = LockProofRun {
             sliced_states: states,
             full_states: Some(states),
@@ -49,8 +55,13 @@ pub(super) fn prove_interaction_lock_safety(
         return (result, run);
     }
     let relevance = compute_lock_relevance(model, root_tree, tracked_locks);
-    let (sliced, sliced_states, _) =
-        explore_lock_states(model, root_tree, tracked_locks, Some(&relevance));
+    let (sliced, sliced_states, _) = explore_lock_states(
+        model,
+        root_tree,
+        tracked_locks,
+        held_entry,
+        Some(&relevance),
+    );
     let proved_by_slice = sliced.is_ok();
     let mut run = LockProofRun {
         sliced_states,
@@ -65,13 +76,18 @@ pub(super) fn prove_interaction_lock_safety(
     // counter the sliced one keeps, and report a path the VM never takes.
     #[cfg(test)]
     if proved_by_slice && mode == LockProofMode::Sliced {
-        let (exact, _, widened) = explore_lock_states(model, root_tree, tracked_locks, None);
+        let (exact, _, widened) =
+            explore_lock_states(model, root_tree, tracked_locks, held_entry, None);
         let only_state_limit = matches!(
             &exact,
             Err(LockProofFailure::Inconclusive { reason, .. })
                 if reason.starts_with("exceeded symbolic state limit")
         );
-        let widened_leak = widened && matches!(exact, Err(LockProofFailure::Leak { .. }));
+        let widened_leak = widened
+            && matches!(
+                exact,
+                Err(LockProofFailure::Leak { .. } | LockProofFailure::ForeignRelease { .. })
+            );
         assert!(
             exact.is_ok() || only_state_limit || widened_leak,
             "slice proved tree #{root_tree} the exact exploration refutes: {exact:?}"
@@ -80,7 +96,8 @@ pub(super) fn prove_interaction_lock_safety(
     if mode == LockProofMode::SlicedOnly || (proved_by_slice && mode == LockProofMode::Sliced) {
         return (sliced, run);
     }
-    let (full, full_states, _) = explore_lock_states(model, root_tree, tracked_locks, None);
+    let (full, full_states, _) =
+        explore_lock_states(model, root_tree, tracked_locks, held_entry, None);
     run.full_states = Some(full_states);
     (if proved_by_slice { sliced } else { full }, run)
 }
@@ -146,6 +163,8 @@ struct Frontier<'r> {
     queue: VecDeque<(LockState, Option<usize>)>,
     trail: Vec<(Option<usize>, Step)>,
     relevance: Option<&'r LockRelevance>,
+    /// The attribute of the lock held by another Sim at entry, which every exit must leave held.
+    held_entry: Option<i16>,
     /// Whether the loop widening turned some local's constant into `Unknown`.
     widened: bool,
 }
@@ -191,6 +210,7 @@ fn explore_lock_states(
     model: &ObjectModel,
     root_tree: u16,
     tracked_locks: &BTreeSet<LockKey>,
+    held_entry: Option<i16>,
     relevance: Option<&LockRelevance>,
 ) -> Exploration {
     let mut frontier = Frontier {
@@ -198,6 +218,7 @@ fn explore_lock_states(
         queue: VecDeque::new(),
         trail: Vec::new(),
         relevance,
+        held_entry,
         widened: false,
     };
     let result = explore_into(model, root_tree, tracked_locks, &mut frontier);
@@ -221,7 +242,8 @@ fn explore_into(
     for &lock in tracked_locks {
         match lock {
             LockKey::Scalar(a) => {
-                initial_attrs.insert(a, LockVal::Concrete(0));
+                let entry = i16::from(frontier.held_entry == Some(a));
+                initial_attrs.insert(a, LockVal::Concrete(entry));
             }
             LockKey::Bit(a, b) => {
                 let cur = initial_attrs.get(&a).copied().unwrap_or(LockVal::Unknown);
@@ -347,6 +369,20 @@ fn explore_into(
                                         trace: frontier.trace_with(cur_trail, step),
                                     });
                                 }
+                            }
+                            // A lock another Sim held at entry is still held: this tree never
+                            // took it, so it must not release it.
+                            if let Some(a) = frontier.held_entry
+                                && !matches!(
+                                    next_state.target_attrs.get(&a),
+                                    Some(&LockVal::Concrete(v)) if v != 0
+                                )
+                            {
+                                return Err(LockProofFailure::ForeignRelease {
+                                    lock: LockKey::Scalar(a),
+                                    exit_label,
+                                    trace: frontier.trace_with(cur_trail, step),
+                                });
                             }
                             return Ok(());
                         }

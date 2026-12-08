@@ -8,3 +8,4 @@ mod rounds;
 mod wave1;
 mod wave2;
 mod wave5a;
+mod wave6d2a;
