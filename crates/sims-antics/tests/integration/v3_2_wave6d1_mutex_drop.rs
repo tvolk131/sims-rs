@@ -976,3 +976,17 @@ fn a_mutex_drop_keeps_a_temp_binding() {
     ))
     .expect("an unlock writes only the mutex word");
 }
+
+/// An `on_drop` closure, like a `defer` block, runs after the cursor may have moved, so it
+/// cannot name a cursor handle; each keeps its own message.
+#[test]
+fn an_on_drop_closure_cannot_name_a_cursor_handle() {
+    expect_err(
+        &obj("let o: Object = self.id; let _g = on_drop(|| { o.attr[0] = 1; }); stack_obj = 7;"),
+        "an 'on_drop' closure runs as its scope ends, after the cursor may have moved, so it cannot name cursor handle 'o'",
+    );
+    expect_err(
+        &obj("let o: Object = self.id; defer { o.attr[0] = 1; } stack_obj = 7;"),
+        "a 'defer' block runs as its block ends",
+    );
+}

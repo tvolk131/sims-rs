@@ -1849,11 +1849,16 @@ fn allocate_handle(
             ),
         ));
     }
-    if let Some(at) = deferred_use(rest, &name) {
+    if let Some((at, on_drop)) = deferred_use(rest, &name) {
+        let what = if on_drop {
+            "an 'on_drop' closure runs as its scope ends"
+        } else {
+            "a 'defer' block runs as its block ends"
+        };
         return Err(Error::at(
             at,
             format!(
-                "a 'defer' block or an 'on_drop' closure runs as its block ends, after the cursor may have moved, so it cannot name cursor handle '{name}': bind a handle inside it"
+                "{what}, after the cursor may have moved, so it cannot name cursor handle '{name}': bind a handle inside it"
             ),
         ));
     }
@@ -2244,19 +2249,24 @@ fn mentions_expr(e: &V2Expr, name: &str) -> bool {
 }
 
 /// A `defer` block or an `on_drop` closure in `list` (nested statements included) naming
-/// `name`: either runs as a scope ends, after the cursor may have moved.
-fn deferred_use(list: &[V2Stmt], name: &str) -> Option<Span> {
+/// `name`: either runs as a scope ends, after the cursor may have moved. The flag is `true`
+/// for an `on_drop` closure.
+fn deferred_use(list: &[V2Stmt], name: &str) -> Option<(Span, bool)> {
     let mut at = None;
     walk_stmts(list, &mut |s| {
-        if let V2Stmt::Defer { span, body }
-        | V2Stmt::Guard {
-            span,
-            init: crate::v2::ast::GuardInit::OnDrop { body },
-            ..
-        } = s
+        let found = match s {
+            V2Stmt::Defer { span, body } => Some((*span, body, false)),
+            V2Stmt::Guard {
+                span,
+                init: crate::v2::ast::GuardInit::OnDrop { body },
+                ..
+            } => Some((*span, body, true)),
+            _ => None,
+        };
+        if let Some((span, body, on_drop)) = found
             && body.iter().any(|b| mentions(b, name))
         {
-            at = at.or(Some(*span));
+            at = at.or(Some((span, on_drop)));
         }
     });
     at

@@ -787,8 +787,11 @@ fn is_field_place(e: &V2Expr) -> bool {
     matches!(e, V2Expr::Field { .. })
 }
 
-/// `place.try_lock()` / `place.try_lock(holder)`: the mutex place and the holder.
-pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<(Box<V2Expr>, Option<Box<V2Expr>>)>> {
+/// A `try_lock` call's mutex place and holder, as [`GuardInit::TryLock`] holds them.
+pub(super) type TryLockParts = (Box<V2Expr>, Option<Box<V2Expr>>);
+
+/// `place.try_lock()` / `place.try_lock(holder)` on a field: the mutex place and the holder.
+pub(super) fn try_lock_call(e: &V2Expr) -> Result<Option<TryLockParts>> {
     let V2Expr::MethodCall {
         span,
         receiver,
