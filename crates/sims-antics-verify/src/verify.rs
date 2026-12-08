@@ -278,6 +278,8 @@ struct ObjectModel {
 enum LockVal {
     Unknown,
     Concrete(i16),
+    /// Some non-zero value: a lock another Sim holds, whoever it names.
+    NonZero,
     /// Symbolic bitmask tracking guaranteed-set and guaranteed-clear bits (`1..=16` -> bit `b-1`).
     BitMask {
         must_set: u16,
@@ -290,6 +292,16 @@ impl LockVal {
         matches!(self, Self::Concrete(0))
     }
 
+    /// Whether the word is surely non-zero (still held).
+    fn is_held_scalar(self) -> bool {
+        match self {
+            Self::Concrete(v) => v != 0,
+            Self::NonZero => true,
+            Self::BitMask { must_set, .. } => must_set != 0,
+            Self::Unknown => false,
+        }
+    }
+
     fn is_released_bit(self, bit_1based: u8) -> bool {
         if !(1..=16).contains(&bit_1based) {
             return true;
@@ -298,7 +310,7 @@ impl LockVal {
         match self {
             Self::Concrete(v) => (v as u16) & mask == 0,
             Self::BitMask { must_clear, .. } => must_clear & mask != 0,
-            Self::Unknown => false,
+            Self::Unknown | Self::NonZero => false,
         }
     }
 
@@ -316,7 +328,7 @@ impl LockVal {
                 must_set: must_set | mask,
                 must_clear: must_clear & !mask,
             },
-            Self::Unknown => Self::BitMask {
+            Self::Unknown | Self::NonZero => Self::BitMask {
                 must_set: mask,
                 must_clear: 0,
             },
@@ -337,7 +349,7 @@ impl LockVal {
                 must_set: must_set & !mask,
                 must_clear: must_clear | mask,
             },
-            Self::Unknown => Self::BitMask {
+            Self::Unknown | Self::NonZero => Self::BitMask {
                 must_set: 0,
                 must_clear: mask,
             },

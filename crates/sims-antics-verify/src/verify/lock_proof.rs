@@ -238,18 +238,24 @@ fn explore_into(
         return Ok(tracked_locks.len());
     }
 
+    // Every tracked lock starts free, except the word another Sim holds at entry: that one is
+    // some non-zero holder (any `Mutex<T>` value), whatever bit views of it are also tracked.
     let mut initial_attrs = BTreeMap::new();
     for &lock in tracked_locks {
         match lock {
+            LockKey::Scalar(a) if frontier.held_entry == Some(a) => {}
             LockKey::Scalar(a) => {
-                let entry = i16::from(frontier.held_entry == Some(a));
-                initial_attrs.insert(a, LockVal::Concrete(entry));
+                initial_attrs.insert(a, LockVal::Concrete(0));
             }
+            LockKey::Bit(a, _) if frontier.held_entry == Some(a) => {}
             LockKey::Bit(a, b) => {
                 let cur = initial_attrs.get(&a).copied().unwrap_or(LockVal::Unknown);
                 initial_attrs.insert(a, cur.with_flag_clear(b));
             }
         }
+    }
+    if let Some(a) = frontier.held_entry {
+        initial_attrs.insert(a, LockVal::NonZero);
     }
 
     let mut init_state = LockState {
@@ -373,10 +379,10 @@ fn explore_into(
                             // A lock another Sim held at entry is still held: this tree never
                             // took it, so it must not release it.
                             if let Some(a) = frontier.held_entry
-                                && !matches!(
-                                    next_state.target_attrs.get(&a),
-                                    Some(&LockVal::Concrete(v)) if v != 0
-                                )
+                                && !next_state
+                                    .target_attrs
+                                    .get(&a)
+                                    .is_some_and(|v| v.is_held_scalar())
                             {
                                 return Err(LockProofFailure::ForeignRelease {
                                     lock: LockKey::Scalar(a),
@@ -406,6 +412,7 @@ fn explore_into(
         };
 
         let ops = &ins.operands;
+        let held_entry = frontier.held_entry;
         let mark_attr_unknown_acquired = |next: &mut LockState, attr_idx: i16| {
             next.target_attrs.insert(attr_idx, LockVal::Unknown);
             for &lock in tracked_locks {
@@ -580,6 +587,12 @@ fn explore_into(
                                 } else {
                                     mark_all_tracked_unknown_acquired(&mut next);
                                 }
+                            } else if let Some(a) = held_entry
+                                && maybe_attr.is_none_or(|attr_idx| attr_idx == a)
+                            {
+                                // A clear that may land on the target can release the lock
+                                // another Sim holds: it is no longer surely held.
+                                next.target_attrs.insert(a, LockVal::Unknown);
                             }
                         }
                     } else {
@@ -611,7 +624,13 @@ fn explore_into(
                             write_sym_operand(&mut next, lhs_scope, lhs_idx, updated);
                         }
                     }
+                    // A word known only to be non-zero (a lock another Sim holds) decides its
+                    // own zero tests.
+                    let nonzero_test = matches!(op, 2 | 16)
+                        && rhs_val == SymWord::Const(0)
+                        && attr_surely_held(&state, lhs_scope, lhs_idx);
                     let known_truth = match (pre_lhs, rhs_val) {
+                        _ if nonzero_test => Some(op == 16),
                         (SymWord::Const(l), SymWord::Const(r)) => eval_expr_compare(l, op, r),
                         (SymWord::InitialTarget, SymWord::InitialTarget) if op == 2 => Some(true),
                         (SymWord::InitialTarget, SymWord::InitialTarget) if op == 16 => Some(false),
@@ -1122,4 +1141,25 @@ pub(super) fn eval_expr_compare(l: i16, op: u8, r: i16) -> Option<bool> {
         17 => Some(l32 > r32),
         _ => None,
     }
+}
+
+/// Whether operand `scope`/`idx` reads a target word the state holds surely non-zero
+/// ([`LockVal::NonZero`] or a mask with a bit surely set) without a concrete value.
+fn attr_surely_held(state: &LockState, scope: u8, idx: i16) -> bool {
+    let frame = state.frames.last().expect("non-empty frame stack");
+    if frame.stack_obj != SymWord::InitialTarget {
+        return false;
+    }
+    let attr = match scope {
+        1 => idx,
+        22 => match frame.params.get(idx as usize).copied() {
+            Some(SymWord::Const(a)) => a,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(
+        state.target_attrs.get(&attr),
+        Some(LockVal::NonZero | LockVal::BitMask { .. })
+    ) && state.target_attrs[&attr].is_held_scalar()
 }

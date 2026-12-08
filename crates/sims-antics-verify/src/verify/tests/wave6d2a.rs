@@ -194,7 +194,7 @@ fn releasing_a_lock_found_held_is_caught() {
 }
 
 /// Only an action's own test of a word it takes asks for the held-entry proof: the same test in
-/// a guard does not, nor does a test whose held branch carries on rather than leaving.
+/// a guard does not, nor does a test whose held branch goes on to take the word.
 #[test]
 fn entry_tests_are_the_try_lock_shape() {
     let obj = foreign_object(false);
@@ -223,7 +223,12 @@ fn entry_tests_are_the_try_lock_shape() {
     )
     .expect("compile");
     let (model, _) = build_object_model(&carry_on.name, &carry_on.iff_bytes).expect("model");
-    assert!(collect_entry_tests(&model.behaviors[&4099].1).is_empty());
+    // `stack.attr[2]`'s held branch gives up on it (the tree never takes it), but it is no lock,
+    // so it asks for no proof; `stack.attr[0]`'s held branch goes on to take the word.
+    assert_eq!(
+        collect_entry_tests(&model.behaviors[&4099].1),
+        BTreeSet::from([2])
+    );
     let report = verify_object_safety(&carry_on).expect("verify");
     assert!(report.is_ok(), "{:?}", report.violations);
     assert_eq!(report.held_locks_verified, 0);
@@ -247,4 +252,145 @@ fn open_pack_proves_every_held_entry_lock() {
             .sum::<usize>(),
         46
     );
+}
+
+/// `Use`, guarded by `guard` and running `action`, on the [`FOREIGN_MANIFEST`] object.
+fn held_case(guard: &str, action: &str) -> sims_antics::compile::CompiledObject {
+    let script = format!(
+        r#"
+        tree 4096 "Init" {{ my.attr[0] := 0; return true; }}
+        tree 4097 "Main" {{ return true; }}
+        tree 4098 "CanUse" {{ {guard} return true; }}
+        interaction 4099 "Use" {{ {action} }}
+    "#
+    );
+    compile_object_from_sources(FOREIGN_MANIFEST, &[("behavior.antics", script.as_str())])
+        .expect("compile")
+}
+
+/// Every mode reports exactly one foreign release on `Use`, and its release proof still holds.
+fn assert_foreign_release(obj: &sims_antics::compile::CompiledObject, what: &str) {
+    for mode in [
+        LockProofMode::Sliced,
+        LockProofMode::SlicedOnly,
+        LockProofMode::Exact,
+    ] {
+        let report =
+            verify_iff_safety_with(&obj.name, obj.guid, &obj.iff_bytes, mode).expect("verify");
+        let [violation] = report.violations.as_slice() else {
+            panic!("{what} {mode:?}: one violation: {:?}", report.violations)
+        };
+        assert_eq!(
+            violation.category,
+            SafetyCategory::LockLeak,
+            "{what} {mode:?}"
+        );
+        assert!(
+            violation
+                .message
+                .contains("held by another Sim at entry is released"),
+            "{what} {mode:?}: {violation:?}"
+        );
+        assert_eq!(
+            (report.locks_verified, report.held_locks_verified),
+            (1, 0),
+            "{what} {mode:?}"
+        );
+    }
+}
+
+const TRY_TAKE_RELEASE: &str = "
+    if stack.attr[0] != 0 { return false; }
+    stack.attr[0] := 1;
+    stack.attr[1] := 7;
+    stack.attr[0] := 0;
+    return true;
+";
+
+/// A clear through a cursor that may name the target (here a literal object ID) may free the
+/// lock another Sim holds, even though the cursor is put back before the usual test.
+#[test]
+fn a_clear_through_a_possible_alias_is_a_foreign_release() {
+    let obj = held_case(
+        "if stack.attr[0] != 0 { return false; }",
+        &format!(
+            "temp[0] := stack_obj; stack_obj := 1; stack.attr[0] := 0; stack_obj := temp[0]; \
+             {TRY_TAKE_RELEASE}"
+        ),
+    );
+    assert_foreign_release(&obj, "aliased clear");
+}
+
+/// The held word is any non-zero holder, not just `1`: a `Mutex<ObjectId>` names a Sim.
+#[test]
+fn every_nonzero_holder_is_held() {
+    let obj = held_case(
+        "if stack.attr[0] != 0 { return false; }",
+        &format!("if stack.attr[0] == 2 {{ stack.attr[0] := 0; }} {TRY_TAKE_RELEASE}"),
+    );
+    assert_foreign_release(&obj, "holder 2");
+}
+
+/// A held branch that clears the word before it gives up is still a `try_lock` test, and the
+/// clear is caught.
+#[test]
+fn a_held_branch_that_clears_is_caught() {
+    let obj = held_case(
+        "if stack.attr[0] != 0 { return false; }",
+        "if stack.attr[0] != 0 { stack.attr[0] := 0; return false; }
+         stack.attr[0] := 1;
+         stack.attr[1] := 7;
+         stack.attr[0] := 0;
+         return true;",
+    );
+    let (model, _) = build_object_model(&obj.name, &obj.iff_bytes).expect("model");
+    assert_eq!(
+        collect_entry_tests(&model.behaviors[&4099].1),
+        BTreeSet::from([0])
+    );
+    assert_foreign_release(&obj, "clearing held branch");
+}
+
+/// A test after the tree took and released the word is about its own lock, not a foreign one.
+#[test]
+fn a_test_after_taking_asks_for_no_held_proof() {
+    let obj = held_case(
+        "if stack.attr[0] != 0 { return false; }",
+        "stack.attr[0] := 1;
+         stack.attr[1] := 7;
+         stack.attr[0] := 0;
+         if stack.attr[0] != 0 { return false; }
+         return true;",
+    );
+    let (model, _) = build_object_model(&obj.name, &obj.iff_bytes).expect("model");
+    assert!(collect_entry_tests(&model.behaviors[&4099].1).is_empty());
+    let report = verify_object_safety(&obj).expect("verify");
+    assert!(report.is_ok(), "{:?}", report.violations);
+    assert_eq!((report.locks_verified, report.held_locks_verified), (1, 0));
+}
+
+/// A word tracked both whole and as a bit (the guard tests both views) starts held in both: the
+/// bit view does not clear the held seed.
+#[test]
+fn a_held_word_stays_held_in_its_bit_view() {
+    let obj = held_case(
+        "if stack.attr[0] flag_test 1 { return false; }
+         if stack.attr[0] != 0 { return false; }",
+        TRY_TAKE_RELEASE,
+    );
+    let (model, _) = build_object_model(&obj.name, &obj.iff_bytes).expect("model");
+    assert_eq!(
+        collect_guard_mutexes(&model.behaviors[&4098].1),
+        BTreeSet::from([LockKey::Scalar(0), LockKey::Bit(0, 1)])
+    );
+    for mode in [
+        LockProofMode::Sliced,
+        LockProofMode::SlicedOnly,
+        LockProofMode::Exact,
+    ] {
+        let report =
+            verify_iff_safety_with(&obj.name, obj.guid, &obj.iff_bytes, mode).expect("verify");
+        assert!(report.is_ok(), "{mode:?}: {:?}", report.violations);
+        assert_eq!(report.held_locks_verified, 1, "{mode:?}");
+    }
 }

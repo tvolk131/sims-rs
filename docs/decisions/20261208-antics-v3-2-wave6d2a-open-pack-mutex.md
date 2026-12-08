@@ -109,14 +109,34 @@ set values other than zero and stay.
 ### 2.5 The held-entry lock proof
 
 `collect_entry_tests` (in `lock_state.rs`) finds the words an action tree tests before taking
-them. It matches the shape `try_lock` compiles to: `if stack.attr[k] != 0` taking `return false`
-or `return error` (the `?` form), or the same test written with `== 0` and its else edge.
+them. It looks for the shape `try_lock` compiles to. A gate is a test `if stack.attr[k] != 0`,
+or the same test written as `== 0`, whose held edge gives up: nothing reachable from that edge
+takes the word, meaning nothing stores anything but a literal `0` in it (an indexed
+`stack.attr[param[i]]` store counts). Whatever the held branch does before it leaves is left to
+the proof, including clearing the word.
+
+A word counts when the tree reaches a gate from its entry, and every take of the word lies
+behind one: no path from the entry reaches a take without passing a gate. These trees ask for no
+held proof:
+
+- a tree that can take the word untested, such as the legacy `lock =` / `with lock` shape,
+  including a later test of a word the tree took and released;
+- a tree whose test's held branch goes on to take the word anyway.
 
 For each such word that is also a tracked lock, `verify_object_locks` runs the proof again.
-`prove_interaction_lock_safety(.., held_entry: Some(k), ..)` starts with `stack.attr[k] = 1`
-and requires the word to be non-zero on every top-level exit. A failure is
-`LockProofFailure::ForeignRelease`. It is reported as `LockLeak` with the message "occupancy
-lock stack.attr[k] held by another Sim at entry is released on reachable .. exit".
+`prove_interaction_lock_safety(.., held_entry: Some(k), ..)` starts with `stack.attr[k]` set to
+`LockVal::NonZero`. That value stands for some unknown non-zero holder: the `1` of a
+`Mutex<()>`, or the Sim a `Mutex<ObjectId>` names. The proof requires the word to stay surely
+non-zero on every top-level exit. Inside the proof:
+
+- A zero test of the word is decided by the non-zero value. Any other test of it, such as
+  `== 2`, takes both edges.
+- A bit view of the same word that is also tracked does not clear the held seed.
+- A clear through a cursor that may name the target makes the word unknown. The release proof
+  ignores such a clear, since it cannot leak a lock.
+
+A failure is `LockProofFailure::ForeignRelease`. It is reported as `LockLeak` with the message
+"occupancy lock stack.attr[k] held by another Sim at entry is released on reachable .. exit".
 
 Each held-entry proof counts as one more lock invariant. `SafetyReport::held_locks_verified`
 and `PackSafetyReport::total_held_locks_verified` give the count on its own. The proof uses the
@@ -124,7 +144,8 @@ same sliced and exact explorations, so the `#[cfg(test)]` cross-check of the sli
 
 The new check applies only to trees that test the word themselves. A tree that takes a lock
 without testing it first is not held to it, because nothing in it handles the held case. This
-covers the trees the old `lock =` form made and the original game's objects. Like the existing
+covers the trees the old `lock =` form made and the original game's objects. Bit locks
+(`flag_test` / `flag_set`) get no held-entry proof. No `Mutex<T>` compiles to one. Like the existing
 proof, the held-entry proof keeps the word fixed across a yield. It does not model another Sim
 releasing the word while this one sleeps.
 
@@ -142,16 +163,36 @@ releasing the word while this one sleeps.
   still proves each one (`wave5a`). Each grew by one state, the entry test.
   `verify/tests/wave6d2a.rs` covers:
   - the three `try_lock` forms, with `Mutex<()>` and `Mutex<ObjectId>`, proven in every mode;
-  - an `.air` tree that clears a lock it found held, which every mode catches, while the release
-    proof alone passes it;
-  - the entry-test shape;
+  - `.air` trees that release a lock they found held, which every mode catches while the
+    release proof alone passes them. The release happens in one of four ways: a clear at entry;
+    a clear through a cursor that may name the target; a clear of holder `2`; or a held branch
+    that clears the word before giving up;
+  - the entry-test rules, including a test after the tree took the word, which asks for no held
+    proof (as does a legacy `with lock` loop followed by a test of its word, in
+    `sims-antics-lift`'s `tiers_1_2_review`);
+  - a word tracked both whole and as a bit, which still proves;
   - the open-pack totals.
+- **Saves.** The open-pack save slot key goes from `open-pack:v7:` to `open-pack:v8:`
+  (`crates/sims-game/src/open_pack.rs`). A saved thread resumes at a node number of its tree,
+  and the 43 locked actions and the fridge's cooking tree are numbered differently now. A lot
+  saved from an earlier pack keeps its v7 slot, which the upgraded pack never reads.
+- **Known regression: the fridge's fallback search.** When Find Best Object picks a foreign
+  counter or stove, the fridge's `let Some(..) = find_best::<prep / cook>()` falls back to a free
+  open-pack one, but only if the functional's guard is a simple attribute test.
+  `summarize_functional_guard` (`crates/sims-antics/src/v2/lower/schema.rs`) recognises
+  `!self.flag` on a `bool` field but not `!self.occupied.is_locked()`. So the counter's and the
+  stove's guards now count as `Complex`, and the fallback is off: on a lot that mixes in a
+  higher-scoring counter from another pack, the fridge stops instead of using a free open-pack
+  one. An open-pack-only lot is unaffected. The fix belongs to the compiler: treat
+  `self.m.is_locked()` on a `Mutex` field as the same attribute test (it is one word, 0 when
+  free). A mixed-object spec should come with it.
 - **Specs.** `sims-antics test open-pack/tests` passes 515 cases (508 existing plus 7 new). The
   new cases are the five contended ones in §2.2 and guard cases for `Use Phone` and
   `Order Groceries` on a busy line. `sims-antics lint` reports nothing on the pack, and
   `sims-antics fmt --check` passes.
-- **Follow-ups.** Wave 6D-2B deletes the old forms from the compiler. After that the lifter
-  can emit `try_lock` and `on_drop` too.
+- **Follow-ups.** Wave 6D-2B deletes the old forms from the compiler, and it should also teach
+  the guard summary `is_locked()` (the regression above). After that the lifter can emit
+  `try_lock` and `on_drop` too.
 - **Reopen if** an object needs a Sim to share a locked object with the Sim that holds it (the
   old `lock =` sharing in §2.2), or a tree tests a lock word at entry for a reason other than
   taking it, so that the held-entry proof flags it wrongly.
