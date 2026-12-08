@@ -645,3 +645,173 @@ fn the_wave6e1_synthetic_object_runs_as_its_adr_describes() {
         ]
     );
 }
+
+/// What a `sim` test's action holds, and how long a `sim` test may run.
+const ACTION: &str = r#"
+#[derive(Default)]
+struct Action {
+    n: i16,
+}
+
+impl Object for Action {
+    const NAME: &str = "Inline Action";
+    const GUID: u32 = 0x7E00_6E40;
+}
+
+impl Action {
+    // Starting the action counts the Sim as a user of the object.
+    #[test]
+    fn sim_counts_as_a_user(&mut self, sim: &mut Sim) {
+        assert_eq!(self.use_count, 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn sim_use_is_not_a_panic(&mut self, sim: &mut Sim) {
+        assert_eq!(self.use_count, 1);
+    }
+
+    #[test]
+    fn object_has_no_user(&self) {
+        assert_eq!(self.use_count, 0);
+    }
+
+    // Past the Sim's first motive decay, whatever `turns` says.
+    #[test]
+    #[should_panic]
+    fn panic_after_the_decay(&mut self, sim: &mut Sim) {
+        sleep(60);
+        panic!();
+    }
+
+    #[test]
+    fn spins_in_one_turn(&mut self, sim: &mut Sim) {
+        loop {
+            self.n += 1;
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_sim_test_runs_as_an_action_that_uses_the_object() {
+    let report = run("action.antics", ACTION);
+    for name in ["sim_counts_as_a_user", "object_has_no_user"] {
+        let t = outcome(&report, name);
+        assert!(t.passed, "{t:#?}");
+    }
+    let t = outcome(&report, "sim_use_is_not_a_panic");
+    assert!(!t.passed, "{t:#?}");
+    assert!(reason(t).starts_with("did not panic"), "{t:?}");
+}
+
+#[test]
+fn sim_tests_never_run_past_the_first_decay() {
+    let long = InlineTestOptions {
+        budget: 5_000,
+        turns: 100,
+    };
+    let report = run_inline_tests_source(
+        "action.antics",
+        ACTION,
+        &PackResolverConfig::default(),
+        &long,
+    )
+    .expect("run");
+    let t = outcome(&report, "panic_after_the_decay");
+    assert!(!t.passed, "{t:#?}");
+    assert_eq!(t.turns, 60, "{t:?}");
+    assert!(reason(t).starts_with("timed out: "), "{t:?}");
+    assert!(reason(t).contains("motive decay"), "{t:?}");
+
+    // A thread that never yields runs out of one turn's instructions: a timeout too.
+    let t = outcome(&report, "spins_in_one_turn");
+    assert!(!t.passed, "{t:#?}");
+    assert_eq!(t.turns, 1, "{t:?}");
+    assert!(
+        reason(t).starts_with("timed out: the Sim's thread ran past the instruction limit"),
+        "{t:?}"
+    );
+}
+
+/// An object whose Main sits at the VM's call-stack limit, so a test cannot push its first
+/// frame.
+const FULL_STACK: &str = r#"
+#[derive(Default)]
+struct FullStack {
+    n: i16,
+}
+
+impl Object for FullStack {
+    const NAME: &str = "Inline Full Stack";
+    const GUID: u32 = 0x7E00_6E41;
+
+    fn run(&mut self) {
+        self.dive(126);
+    }
+}
+
+impl FullStack {
+    #[bhav(id = 4410)]
+    fn dive(&mut self, depth: i16) {
+        if depth > 0 {
+            self.dive(depth - 1);
+        }
+        loop {
+            sleep(100);
+        }
+    }
+
+    #[test]
+    fn cannot_start(&self) {
+        assert_eq!(self.n, 0);
+    }
+}
+"#;
+
+#[test]
+fn a_test_that_runs_no_instruction_counts_none() {
+    let report = run("full_stack.antics", FULL_STACK);
+    let t = outcome(&report, "cannot_start");
+    assert!(!t.passed, "{t:#?}");
+    assert_eq!(t.exit, None, "{t:?}");
+    assert_eq!(t.steps, 0, "{t:?}");
+    assert!(reason(t).contains("call stack limit"), "{t:?}");
+}
+
+/// An object whose Main returns on its second turn, during a `sim` test.
+const LATE_RETURN: &str = r#"
+#[derive(Default)]
+struct LateReturn {
+    n: i16,
+}
+
+impl Object for LateReturn {
+    const NAME: &str = "Inline Late Return";
+    const GUID: u32 = 0x7E00_6E42;
+
+    fn run(&mut self) {
+        sleep(1);
+    }
+}
+
+impl LateReturn {
+    #[test]
+    fn waits(&mut self, sim: &mut Sim) {
+        sleep(5);
+    }
+}
+"#;
+
+#[test]
+fn a_main_returning_mid_test_is_named_for_the_turn_it_returned() {
+    let report = run("late_return.antics", LATE_RETURN);
+    let t = outcome(&report, "waits");
+    assert!(!t.passed, "{t:#?}");
+    assert!(t.assumptions.is_empty(), "{t:?}");
+    assert!(
+        reason(t).contains("whose Main returned on this turn"),
+        "{t:?}"
+    );
+    assert!(!reason(t).contains("idle_main"), "{t:?}");
+}

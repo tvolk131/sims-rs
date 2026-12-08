@@ -85,8 +85,13 @@ pub(super) enum Step {
     Returned(bool),
     /// The thread faulted, or its object left the lot. `error_exit`: the fault is the
     /// thread's own explicit error branch (253, [`is_error_exit`]), which an inline
-    /// `#[should_panic]` test expects.
-    Fault { message: String, error_exit: bool },
+    /// `#[should_panic]` test expects. `timed_out`: the thread ran past the instruction limit
+    /// of one turn.
+    Fault {
+        message: String,
+        error_exit: bool,
+        timed_out: bool,
+    },
     /// The case fails, whatever it expects.
     Stopped(String),
 }
@@ -126,6 +131,8 @@ fn update_stopped(e: &TickError) -> String {
 
 /// The original's error for a thread that returns from its outermost frame.
 const RETURNED: u16 = 0x3e9;
+/// The original's error for a thread that runs past the instruction limit of one turn.
+const TURN_LIMIT: u16 = 0x44d;
 /// One turn: one lot update, and what it did to `thread`.
 pub(super) fn real_turn(
     game: &mut Game<'_>,
@@ -140,6 +147,14 @@ pub(super) fn real_turn(
         Some(world.person_ticks.get(&sim).map_or(0, |p| p.last_decay))
     };
     let before = last_decay(world);
+    // The objects with no thread to run before the update: one whose Main returns during the
+    // update is not among them.
+    let idle_before: BTreeSet<u16> = world
+        .objects
+        .iter()
+        .filter(|(_, o)| o.stack.is_empty())
+        .map(|(id, _)| *id)
+        .collect();
     let (update, result) = game.update(world);
     // Any decay point stops the run, whatever person word 29 and data word 34 (which keep
     // the motives from decaying) were before the update: the person tick reads them after
@@ -163,6 +178,7 @@ pub(super) fn real_turn(
                 ids.who(thread)
             ),
             error_exit: false,
+            timed_out: false,
         },
         Err(TickError::Fault(f)) if f.object == thread => match world.objects.get(&thread) {
             Some(o) if o.stack.is_empty() && f.trap.code() == Some(RETURNED) => {
@@ -171,8 +187,26 @@ pub(super) fn real_turn(
             _ => Step::Fault {
                 message: f.to_string(),
                 error_exit: is_error_exit(&f, thread),
+                timed_out: f.trap.code() == Some(TURN_LIMIT)
+                    || matches!(f.trap.kind(), sims_vm::TrapKind::BudgetExhausted { .. }),
             },
         },
+        // Another object's Main returned during this update.
+        Err(TickError::Fault(f))
+            if f.trap.code() == Some(RETURNED)
+                && !idle_before.contains(&f.object)
+                && world
+                    .objects
+                    .get(&f.object)
+                    .is_some_and(|o| o.stack.is_empty()) =>
+        {
+            Step::Stopped(format!(
+                "turn {t}: the lot update stopped on {}, whose Main returned on this turn ({f}); \
+                 live play resets the object and parks it after a second error, which the \
+                 runner does not model; give it a Main that does not return",
+                ids.who(f.object)
+            ))
+        }
         // An object with no thread to run: its Main returned on its first turn, when it was
         // created.
         Err(TickError::Fault(f))

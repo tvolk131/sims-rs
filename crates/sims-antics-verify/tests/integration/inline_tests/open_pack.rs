@@ -140,10 +140,14 @@ fn strip_tests_takes_out_tests_and_nothing_else() {
 }
 
 impl Thing {
-    #[test]
+    #[test] // a comment after the attribute
     fn also_gone(&self) {
-        assert!(self.keep());
+        /* a } in a block comment,
+           over two lines { */
+        assert!(self.keep() /* } */);
     }
+
+    #[test] fn on_one_line(&self) { assert!(self.keep()); }
 }
 "#;
     let want = "impl Thing {
@@ -155,12 +159,15 @@ impl Thing {
     assert_eq!(strip_tests(source), want);
 }
 
-/// `source` with every `#[test]` fn taken out: the attributes, doc comments and comments
-/// just above it, the fn to its closing brace, the blank line before it, and any `impl`
+/// `source` with every `#[test]` fn taken out (a line starting `#[test]`, whatever follows
+/// it on the line): the attributes, doc comments and comments just above it, the fn to its closing brace, the blank line before it, and any `impl`
 /// block that holds nothing else.
 fn strip_tests(source: &str) -> String {
     let mut lines: Vec<&str> = source.lines().collect();
-    while let Some(at) = lines.iter().position(|l| l.trim() == "#[test]") {
+    while let Some(at) = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("#[test]"))
+    {
         let mut start = at;
         while start > 0 {
             let above = lines[start - 1].trim();
@@ -195,20 +202,32 @@ fn strip_tests(source: &str) -> String {
 }
 
 /// The line holding the brace that closes the first `{` at or after line `from`, skipping
-/// braces in string literals and `//` comments.
+/// braces in string literals, `//` comments and `/* */` comments (which may span lines).
 fn closing_line(lines: &[&str], from: usize) -> usize {
     let mut depth = 0usize;
     let mut opened = false;
+    let mut in_block = false;
     for (i, line) in lines.iter().enumerate().skip(from) {
-        let mut chars = line.chars();
+        let mut chars = line.chars().peekable();
         let mut in_string = false;
         while let Some(c) = chars.next() {
+            if in_block {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    in_block = false;
+                }
+                continue;
+            }
             match c {
                 '\\' if in_string => {
                     chars.next();
                 }
                 '"' => in_string = !in_string,
-                '/' if !in_string && chars.clone().next() == Some('/') => break,
+                '/' if !in_string && chars.peek() == Some(&'/') => break,
+                '/' if !in_string && chars.peek() == Some(&'*') => {
+                    chars.next();
+                    in_block = true;
+                }
                 '{' if !in_string => {
                     depth += 1;
                     opened = true;

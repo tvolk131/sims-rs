@@ -10,12 +10,15 @@
 //! synchronous call (`Interpreter::run_tree`) under an instruction budget.
 
 use super::*;
-use crate::test_runner::inline::{InlineTestOptions, InlineTestOutcome};
+use crate::test_runner::inline::{DEFAULT_SIM_TURNS, InlineTestOptions, InlineTestOutcome};
 use sims_antics::{CompiledTest, CompiledTestObject, TestExit};
+use sims_formats::saved_objects::ObjectUse;
 use sims_vm::TrapKind;
 
 /// Person data word 33: the running action's priority.
 const RUNNING_PRIORITY: usize = 33;
+/// Object data word 62: the count of people using the object.
+const USERS: usize = 62;
 
 /// Builds the lot for `compiled` and runs each of its tests in a fresh world.
 pub(in crate::test_runner) fn run_tests(
@@ -202,6 +205,15 @@ fn run_one(
     world.frame_storage.remove(&sim);
     world.action_serial = world.action_serial.wrapping_add(1);
     let uid = world.action_serial;
+    // Starting the action counts the Sim as a user of the object, at the depth of the
+    // action's frame, as the VM does when a queued action starts (`count_use`): the count
+    // goes back down, and the action ends, when that frame returns.
+    let users = world
+        .objects
+        .get_mut(&subject)
+        .and_then(|o| o.data.get_mut(USERS))
+        .ok_or_else(|| Error::new("the object has no data word 62 (its users)"))?;
+    *users = users.wrapping_add(1);
     let o = world
         .objects
         .get_mut(&sim)
@@ -211,7 +223,7 @@ fn run_one(
     // `cancel_on_abort` loop leaves when that priority is zero, so a bare thread would read
     // every such loop as cancelled.
     let person = o.person.as_mut().expect("the test Sim is a person");
-    person.active = sims_formats::saved_objects::Interaction {
+    person.active = SavedInteraction {
         join: 0,
         uid,
         caller: sim as i16,
@@ -225,6 +237,11 @@ fn run_one(
         flags: 0,
     };
     person.data[RUNNING_PRIORITY] = sims_vm::orders::MENU_PRIORITY as i16;
+    person.object_uses = vec![ObjectUse {
+        target: subject as i16,
+        stack_depth: 1,
+        unknown: 0,
+    }];
     o.stack = vec![Frame {
         stack_object: subject as i16,
         tree: test.bhav_id,
@@ -239,7 +256,10 @@ fn run_one(
         subject,
         sim: Some(sim),
     };
-    for t in 1..=options.turns {
+    // The Sim's first motive decay stops the run (`real_turn`), but the update that reaches
+    // it runs the Sim's thread first, so a test may end on it: no turn past the decay runs.
+    let turns = options.turns.min(DEFAULT_SIM_TURNS);
+    for t in 1..=turns {
         let mut run = match real_turn(&mut game, &mut world, &ids, sim, t).1 {
             Step::Went => continue,
             Step::Returned(b) => Run {
@@ -250,8 +270,20 @@ fn run_one(
                 turns: t,
             },
             Step::Fault {
+                timed_out: true,
+                message,
+                ..
+            } => Run {
+                turns: t,
+                ..Run::stopped(format!(
+                    "timed out: the Sim's thread ran past the instruction limit of one turn \
+                     ({message})"
+                ))
+            },
+            Step::Fault {
                 message,
                 error_exit,
+                ..
             } => Run {
                 exit: error_exit.then_some(TestExit::Error),
                 fault: Some(message),
@@ -272,11 +304,15 @@ fn run_one(
         return Ok(run);
     }
     Ok(Run {
-        turns: options.turns,
-        ..Run::stopped(format!(
-            "timed out: still running after {} turns (lot updates)",
-            options.turns
-        ))
+        turns,
+        ..Run::stopped(if turns < options.turns {
+            format!(
+                "timed out: still running after {turns} turns (lot updates), the most a `sim` \
+                 test runs before the Sim's first motive decay"
+            )
+        } else {
+            format!("timed out: still running after {turns} turns (lot updates)")
+        })
     })
 }
 
@@ -352,10 +388,14 @@ fn run_as_object(
     run
 }
 
-/// The smallest budget in `1..=most` that `cut` says a run finishes within, given that it
+/// The smallest budget in `0..=most` that `cut` says a run finishes within, given that it
 /// finishes within `most`: `cut(b)` is whether a run with budget `b` ran out of it, which
-/// holds for every budget below the run's length and for none from it.
+/// holds for every budget below the run's length and for none from it. A run that ran no
+/// instruction (it could not push its first frame, say) finishes within 0.
 pub(super) fn fewest_steps(most: usize, mut cut: impl FnMut(usize) -> bool) -> usize {
+    if !cut(0) {
+        return 0;
+    }
     // Doubling to a budget it finishes within, then halving the gap.
     let mut short = 0; // a budget it runs out of (0: none tried)
     let mut enough = 1;
@@ -414,7 +454,7 @@ mod tests {
     #[test]
     fn fewest_steps_finds_the_run_length() {
         for most in [1, 2, 3, 7, 100, 100_000] {
-            for len in 1..=most.min(300) {
+            for len in 0..=most.min(300) {
                 let mut probes = 0;
                 let got = fewest_steps(most, |b| {
                     probes += 1;

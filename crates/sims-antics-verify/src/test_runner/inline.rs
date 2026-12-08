@@ -10,8 +10,10 @@
 //! - a test that takes `sim` (`fn t(&mut self, sim: &mut Sim)`, [`sims_antics::CompiledTest::needs_sim`])
 //!   gets a test Sim as object 1 and runs on the Sim's thread with the object as its stack
 //!   object, as an interaction runs: its running action is a player-picked one on the object
-//!   (menu priority, so a `cancel_on_abort` loop does not read the bare thread as a cancel).
-//!   Its turns are lot updates, at most [`InlineTestOptions::turns`]. A lot update ticks the object too, so a Main of the
+//!   (menu priority, so a `cancel_on_abort` loop does not read the bare thread as a cancel),
+//!   which counts the Sim as a user of the object until the test's frame returns.
+//!   Its turns are lot updates, at most [`InlineTestOptions::turns`] and never more than
+//!   [`DEFAULT_SIM_TURNS`]. A lot update ticks the object too, so a Main of the
 //!   object (or of one of its tiles) that returned at once on its first turn, as v2's
 //!   default Main does, is replaced by an idle loop, which the outcome reports
 //!   ([`InlineTestOutcome::assumptions`]);
@@ -39,9 +41,9 @@ use sims_antics::{
 };
 use std::path::{Path, PathBuf};
 
-/// The most lot updates a `sim` test runs for by default: the turns before the test Sim's
-/// first motive decay, which stops a run (the test lot has no global tuning, so motives past
-/// a decay are not the game's).
+/// The most lot updates a `sim` test runs for, and the default: the turns before the test
+/// Sim's first motive decay, which stops a run (the test lot has no global tuning, so motives
+/// past a decay are not the game's).
 pub const DEFAULT_SIM_TURNS: u32 = 60;
 
 /// Limits for one test's run.
@@ -50,8 +52,9 @@ pub struct InlineTestOptions {
     /// The most instructions a test that runs as the object may run before it times out.
     pub budget: usize,
     /// The most lot updates a `sim` test may take before it times out. Each update runs at
-    /// most the game's per-turn limit (`sims_vm::TICK_BUDGET`) on each thread. The test
-    /// Sim's first motive decay stops a run whatever this is ([`DEFAULT_SIM_TURNS`]).
+    /// most the game's per-turn limit (`sims_vm::TICK_BUDGET`) on each thread; a Sim thread
+    /// that runs past it times out. A value above [`DEFAULT_SIM_TURNS`] counts as that, since
+    /// the test Sim's first motive decay ends the run.
     pub turns: u32,
 }
 
