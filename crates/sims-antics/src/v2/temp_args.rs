@@ -20,6 +20,10 @@
 //! `temp[0]`). A call takes one to eight words, and `temps(..)` anywhere else is
 //! refused, as is a helper, tree or import named `temps` (which the form would hide).
 //!
+//! `call_with_temps!(<call>)` (v3.2 Wave 6G-1, [`CALL_WITH_TEMPS`]) is the explicit form of
+//! the pass-through, allowed only inside `unsafe { }`: the call names no word, and the caller
+//! stores the words with `temp[N] = ..;` itself.
+//!
 //! In the same way, the statement holding `Headline::..add_index(n)` is `temp[0] = n;` and
 //! then the statement with the Headline's `HeadlineFlags::AddTemp0` bit set (the primitive
 //! adds `temp[0]` to its icon index).
@@ -35,6 +39,42 @@ pub const TEMPS: &str = "temps";
 /// spell, so a binding or `const` named `temps` does not take it (and a message that names it
 /// names the form).
 pub(crate) const STAGED: &str = "temps(..)";
+
+/// The explicit pass-through `call_with_temps!(<call>)` (v3.2 Wave 6G-1): its name.
+///
+/// Inside `unsafe { }` only, `call_with_temps!(f(sim))` is the call `call ID(temps)`: the
+/// callee reads its arguments from the caller's `temp[0]..` as they stand, whatever its
+/// parameter list says. The call names its Sim, its context and its `#[stack_obj]` arguments,
+/// and no value word. The parser leaves the call with [`WITH_TEMPS`] as its last argument, so
+/// every analysis sees the shape of the pass-through `f(temps)`, and lowering builds the same
+/// node.
+pub const CALL_WITH_TEMPS: &str = "call_with_temps";
+
+/// What `call_with_temps!(f(..))` leaves in the call: its last argument, under a name no
+/// source can spell.
+pub const WITH_TEMPS: &str = "call_with_temps!";
+
+/// The [`WITH_TEMPS`] argument at `span`.
+#[must_use]
+pub fn with_temps_marker(span: Span) -> CallArg {
+    CallArg {
+        span,
+        value: V2Expr::Ident(span, WITH_TEMPS.to_owned()),
+    }
+}
+
+/// Whether `e` is the [`WITH_TEMPS`] argument.
+#[must_use]
+pub fn is_with_temps_marker(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Ident(_, n) if n == WITH_TEMPS)
+}
+
+/// Whether `e` is a `call_with_temps!(..)` call: a call whose last argument is [`WITH_TEMPS`].
+#[must_use]
+pub fn is_call_with_temps(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. }
+        if args.last().is_some_and(|a| is_with_temps_marker(&a.value)))
+}
 
 /// The Headline step that adds a staged word to the icon index.
 pub const ADD_INDEX: &str = "add_index";

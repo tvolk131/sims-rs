@@ -2437,22 +2437,33 @@ impl Strip<'_> {
         }
         if let Some(((index, count), name)) = at {
             // A trailing `temps(..)` stages argument words in the temps, after the value
-            // arguments: the slot counts back from the argument before it.
+            // arguments, and `call_with_temps!(..)` passes the temps as they stand: the slot
+            // counts back from the argument before it.
             let staged = args.last().is_some_and(|a| {
                 matches!(&a.value, V2Expr::Ident(_, n) if n == crate::v2::temp_args::STAGED)
                     || crate::v2::temp_args::is_staged_temps(&a.value)
+                    || crate::v2::temp_args::is_with_temps_marker(&a.value)
             });
             let given = args.len() - usize::from(staged);
-            // `temps(..)` is the call's only value argument besides the cursor's: the
-            // callee's other parameters read the temps. The cursor's comes right before it.
+            // `temps(..)` (or `call_with_temps!`) is the call's only value argument besides
+            // the cursor's: the callee's other parameters read the temps. The cursor's comes
+            // right before it.
             if staged && given > 0 {
                 let k = given - 1;
                 let arg = &args[k];
                 if !is_cursor(&arg.value) {
+                    let place = if args
+                        .last()
+                        .is_some_and(|a| crate::v2::temp_args::is_with_temps_marker(&a.value))
+                    {
+                        "as the call's last argument inside 'call_with_temps!(..)'"
+                    } else {
+                        "right before its 'temps(..)'"
+                    };
                     return Err(Error::at(
                         arg.span,
                         format!(
-                            "a '#[stack_obj]' argument is the object the cursor holds: pass a handle ('let o: Object = ..;'), a '#[stack_obj]' parameter or 'stack_obj' ('{name}' takes it right before its 'temps(..)')"
+                            "a '#[stack_obj]' argument is the object the cursor holds: pass a handle ('let o: Object = ..;'), a '#[stack_obj]' parameter or 'stack_obj' ('{name}' takes it {place})"
                         ),
                     ));
                 }
