@@ -13,8 +13,9 @@
 //! [`check_binding`] (run by the desugar, `expand_temp_bindings`) refuses:
 //!
 //! * a read of the name where the register may no longer hold it: after a call (any call but
-//!   the builtin draw `random(..)`, which writes only its destination; a file declaring or
-//!   importing its own `random` has no draw), a raw block, a write through a computed index
+//!   the builtin draw `random(..)`, which writes only its destination, and a bitflags test
+//!   such as `flags.contains(F)`, which writes nothing, as `flags.has_bit(N)`; a file
+//!   declaring or importing its own `random` has no draw), a raw block, a write through a computed index
 //!   (`temp[i] = ..`) or a reference (`*p = ..`: an inline helper's `&mut` parameter may be a
 //!   caller's temp), a dynamic-sprite read by an index other than a register (staged in
 //!   `temp[0]`), a lock block, a loop step that may write the temps (an object walk, an
@@ -61,6 +62,9 @@ thread_local! {
     /// The file being desugared declares or imports a callable named `random`, which then
     /// is no draw: [`UserDrawGuard`].
     static USER_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The file being desugared declares or imports a callable named as one of
+    /// [`UNRESERVED_FLAG_TESTS`], which then may be a call: [`UserFlagTestGuard`].
+    static USER_FLAG_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Marks the file being desugared as one whose `random(..)` may be a callable of its own (a
@@ -77,6 +81,28 @@ impl UserDrawGuard {
 impl Drop for UserDrawGuard {
     fn drop(&mut self) {
         USER_DRAW.with(|c| c.set(self.0));
+    }
+}
+
+/// The bitflags tests whose names are not reserved builtins
+/// (`lower::is_self_builtin_method`): a tree, helper or import of such a name is called by
+/// `x.<name>()` in place of the test.
+pub(crate) const UNRESERVED_FLAG_TESTS: [&str; 2] = ["intersects", "is_empty"];
+
+/// Marks the file being desugared as one with a callable named as one of
+/// [`UNRESERVED_FLAG_TESTS`]: while it lives, a method call of that name is a call like any
+/// other to the checks here.
+pub(crate) struct UserFlagTestGuard(bool);
+
+impl UserFlagTestGuard {
+    pub(crate) fn set(user: bool) -> Self {
+        Self(USER_FLAG_TEST.with(|c| c.replace(user)))
+    }
+}
+
+impl Drop for UserFlagTestGuard {
+    fn drop(&mut self) {
+        USER_FLAG_TEST.with(|c| c.set(self.0));
     }
 }
 
@@ -633,14 +659,33 @@ struct Effect {
     maybe: u32,
 }
 
-/// Whether evaluating `e` may run a call that writes the temps (any call but the draw, a
-/// closure, a diverging branch), or a dynamic-sprite read staging its index in `temp[0]`.
+/// Whether `e` is a bitflags test (`flags.contains(F)`, `.intersects(F)`, `.is_empty()`,
+/// `.contains_all([..])`, `.contains_any([..])`), lowered to a `flag_test` or a compare on a
+/// local of its own, as `flags.has_bit(N)` is a `flag_test`. It writes no temp; its receiver
+/// and arguments are walked as any operands are. `contains`, `contains_all` and
+/// `contains_any` are reserved builtins on every receiver, never a tree or helper call;
+/// `intersects` and `is_empty` are tests only in a file with no callable of that name
+/// ([`UserFlagTestGuard`]).
+fn is_flag_test(e: &V2Expr) -> bool {
+    matches!(e, V2Expr::MethodCall { method, type_args, .. }
+    if type_args.is_empty()
+        && match method.as_str() {
+            "contains" | "contains_all" | "contains_any" => true,
+            m if UNRESERVED_FLAG_TESTS.contains(&m) => !USER_FLAG_TEST.with(std::cell::Cell::get),
+            _ => false,
+        })
+}
+
+/// Whether evaluating `e` may run a call that writes the temps (any call but the draw and a
+/// bitflags test, a closure, a diverging branch), or a dynamic-sprite read staging its index
+/// in `temp[0]`.
 fn calls_in(e: &V2Expr, name: &str) -> bool {
     let mut found = false;
     walk_expr(e, &mut |x| {
         found |= match x {
             V2Expr::Call { callee, .. } => !is_draw(callee),
-            V2Expr::MethodCall { .. } | V2Expr::Closure { .. } | V2Expr::Block { .. } => true,
+            V2Expr::MethodCall { .. } => !is_flag_test(x),
+            V2Expr::Closure { .. } | V2Expr::Block { .. } => true,
             _ => stages_sprite_index(x, name),
         };
     });
@@ -727,6 +772,7 @@ impl Effect {
                     (!matches!(callee.as_ref(), V2Expr::Ident(..))).then_some(callee.as_ref());
                 self.args(callee, args, name, late, dest);
             }
+            V2Expr::MethodCall { .. } if is_flag_test(e) => self.node(&subexprs(e), name, late),
             V2Expr::MethodCall {
                 span,
                 receiver,

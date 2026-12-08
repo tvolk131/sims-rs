@@ -133,7 +133,7 @@ impl<'a> TreeLowerer<'a> {
     /// The word `m.holder()` reads on a `Mutex<ObjectId>` field `m` (0 while free), when
     /// `init` is that call.
     fn mutex_holder_word(&mut self, init: &V2Expr) -> Result<Option<String>> {
-        let Some((receiver, method, args, span, inner)) = self.mutex_method(init) else {
+        let Some((receiver, method, args, span, inner)) = self.mutex_method(init)? else {
             return Ok(None);
         };
         if method != "holder" {
@@ -320,7 +320,7 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<()> {
         if let OptionPattern::Single(name, ty_ann) = pattern
             && self
-                .mutex_method(init)
+                .mutex_method(init)?
                 .is_some_and(|(_, m, ..)| m == "holder")
         {
             return self.lower_if_let_holder(span, name, ty_ann, init, then_body, else_body);
@@ -417,7 +417,7 @@ impl<'a> TreeLowerer<'a> {
         // `let Some(h) = m.holder() else { .. };` on a `Mutex<ObjectId>`: the holder's ID, or
         // the `else` while the mutex is free.
         if self
-            .mutex_method(init)
+            .mutex_method(init)?
             .is_some_and(|(_, m, ..)| m == "holder")
         {
             return self.lower_let_holder(span, name, ty_ann, init, else_body);

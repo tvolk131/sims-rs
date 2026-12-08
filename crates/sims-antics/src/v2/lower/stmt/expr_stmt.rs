@@ -4,7 +4,7 @@ use super::*;
 
 impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn lower_expr_stmt(&mut self, expr: &V2Expr) -> Result<()> {
-        if let Some((_, method, _, span, _)) = self.mutex_method(expr) {
+        if let Some((_, method, _, span, _)) = self.mutex_method(expr)? {
             return Err(match method {
                 "is_locked" => Error::at(
                     span,

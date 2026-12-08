@@ -11,6 +11,9 @@ impl Parser {
         let consts_in_scope = self.block_consts.len();
         // A `let` of this block goes out of scope at its end.
         let vars_in_scope = self.bound_vars.clone();
+        let tails_from = (self.tails.len(), self.arm_tails.len());
+        // The last item as written is a statement: a tail in it may end the block.
+        let mut ends_in_stmt = false;
         let res = loop {
             if self.eat(&TokenKind::RBrace) {
                 break Ok(());
@@ -42,6 +45,7 @@ impl Parser {
             }
             if self.at_const_binding() {
                 binds = true;
+                ends_in_stmt = false;
                 match self.parse_const_binding() {
                     Ok(b) => items.push(BlockItem::Bind(b)),
                     Err(e) => break Err(e),
@@ -57,9 +61,13 @@ impl Parser {
                     is_unsafe: true,
                     ..
                 }) if self.erase_unsafe_exprs && !declares(&body) => {
+                    ends_in_stmt = !body.is_empty();
                     items.extend(body.into_iter().map(BlockItem::Stmt));
                 }
-                Ok(s) => items.push(BlockItem::Stmt(s)),
+                Ok(s) => {
+                    ends_in_stmt = true;
+                    items.push(BlockItem::Stmt(s));
+                }
                 Err(e) => break Err(e),
             }
         };
@@ -67,6 +75,12 @@ impl Parser {
         self.block_consts.truncate(consts_in_scope);
         self.bound_vars = vars_in_scope;
         res?;
+        if !ends_in_stmt {
+            let tails = self.tails.get(tails_from.0..).unwrap_or_default();
+            let arm_tails = self.arm_tails.get(tails_from.1..).unwrap_or_default();
+            let left: Vec<Span> = tails.iter().chain(arm_tails).copied().collect();
+            self.nonfinal_tails.extend(left);
+        }
         let flat = if binds {
             specialize::expand_block(items)?
         } else {

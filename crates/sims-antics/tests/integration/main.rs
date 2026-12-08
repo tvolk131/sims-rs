@@ -25,4 +25,5 @@ mod v3_2_wave6b1_expr_option;
 mod v3_2_wave6b2_enums_and_names;
 mod v3_2_wave6c_mut_cursors;
 mod v3_2_wave6d1_mutex_drop;
+mod v3_2_wave6d2b_prep;
 mod v3_2_wave6e1_inline_tests;

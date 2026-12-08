@@ -437,16 +437,43 @@ pub(super) fn summarize_functional_guard(
         } => (inner.as_ref(), false),
         other => (other, true),
     };
-    if let V2Expr::Field { base, field, .. } = inner
-        && matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "self")
-        && let Some((idx, ValueType::Bool)) = states.get(field)
-    {
-        return FunctionalGuardSummary::AttrBool {
-            attr_index: *idx,
+    match self_word_test(inner, states) {
+        Some(attr_index) => FunctionalGuardSummary::AttrBool {
+            attr_index,
             expect_true,
-        };
+        },
+        None => FunctionalGuardSummary::Complex,
     }
-    FunctionalGuardSummary::Complex
+}
+
+/// The attribute word a guard atom tests against 0: `self.<bool_field>` (true when the word is
+/// not 0), or `self.<mutex_field>.is_locked()` (held when the word is not 0: the `1` of a
+/// `Mutex<()>` or the holder of a `Mutex<ObjectId>`, as `try_lower_mutex_test` lowers it).
+fn self_word_test(e: &V2Expr, states: &BTreeMap<String, (usize, ValueType)>) -> Option<usize> {
+    let self_field = |e: &V2Expr| match e {
+        V2Expr::Field { base, field, .. } if matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "self") => {
+            states.get(field)
+        }
+        _ => None,
+    };
+    match e {
+        V2Expr::MethodCall {
+            receiver,
+            method,
+            type_args,
+            args,
+            ..
+        } if method == "is_locked" && type_args.is_empty() && args.is_empty() => {
+            match self_field(receiver) {
+                Some((idx, ValueType::Mutex(_))) => Some(*idx),
+                _ => None,
+            }
+        }
+        _ => match self_field(e) {
+            Some((idx, ValueType::Bool)) => Some(*idx),
+            _ => None,
+        },
+    }
 }
 
 pub(super) fn resolve_state_init_air(
