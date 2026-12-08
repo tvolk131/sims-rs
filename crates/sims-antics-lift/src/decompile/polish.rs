@@ -1098,6 +1098,26 @@ impl Model {
         // `if` chains on one operand as `match`, outermost first, then the ones inside (also
         // inside a chain whose `match` builds otherwise).
         text = self.match_chains(text, recompiled, POLISH_RAW_BUILDS);
+        // A `match`'s `_` arm opening with `assert!(x == K)` on its scrutinee, as the arm `K`
+        // and `_ => panic!()` (Wave 6F-2): before the inline selectors, so the promoted arm
+        // takes part in their fold.
+        // Each round takes the outermost `match`es; one nested in a promoted arm comes next.
+        let mut promote_refused = BTreeSet::new();
+        for _ in 0..PROMOTED_ASSERT_ROUNDS {
+            let promoted = outermost_disjoint(&text, promoted_assert_arms(&text), &promote_refused);
+            if promoted.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |p: &[Rewrite]| same(&apply_rewrites(&base, p));
+            let kept = keep_joint(&promoted, &ok, POLISH_RAW_BUILDS);
+            for p in &promoted {
+                if !kept.iter().any(|k| k.range == p.range) {
+                    promote_refused.insert(text[p.range.clone()].to_owned());
+                }
+            }
+            text = apply_rewrites(&text, &kept);
+        }
         // Structurally isomorphic `if`/`else if`/`else` and `match` arms differing only in one
         // compile-time operand of their first statement -> that statement with an inline
         // `if` / `match` operand + the shared body once, outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by

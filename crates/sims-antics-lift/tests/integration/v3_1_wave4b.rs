@@ -180,17 +180,17 @@ fn the_lift_names_a_draw_read_by_a_branch() {
     let strict = lift_source(&src, false);
     assert!(
         strict.contains("#[temp(0)]\n        let roll = random(4);")
-            && strict.contains("if !(roll == 0) {")
+            && strict.contains("if roll == 0 {\n            self.attr_0 = 1;")
             && !strict.contains("temp[0]"),
         "strict:\n{strict}"
     );
     assert_eq!(compile_bytes(&strict), compile_bytes(&src));
-    // The behavioral lift (every tree proven, `lift_source`) also flips the guard: only
-    // the strict relation observes the last result it leaves.
+    // Both lifts write the test as the source does: the early `return` before the short
+    // tail folds back into the `if` (Wave 6F-2), byte for byte in strict mode.
     let behavioral = lift_source(&src, true);
     assert!(
         behavioral.contains("#[temp(0)]\n        let roll = random(4);")
-            && behavioral.contains("if roll != 0 {\n            return;")
+            && behavioral.contains("if roll == 0 {\n            self.attr_0 = 1;")
             && !behavioral.contains("temp[0]"),
         "behavioral:\n{behavioral}"
     );

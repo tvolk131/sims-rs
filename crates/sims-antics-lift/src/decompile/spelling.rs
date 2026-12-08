@@ -36,6 +36,9 @@ pub(super) const POLISH_CELL_BUILDS: usize = 8;
 /// The most builds [`Model::polish`] may take to find the `raw { }` blocks it can write as
 /// v2 builtins with the same bytes ([`raw_builtin_spellings`]).
 pub(super) const POLISH_RAW_BUILDS: usize = 24;
+/// Rounds of asserted-default promotion: each takes the outermost `match`es, the next the
+/// ones nested in a promoted arm.
+pub(super) const PROMOTED_ASSERT_ROUNDS: usize = 4;
 
 /// The most passes [`Model::polish_raw_builtins`] takes over the raw blocks naming `local[N]`
 /// that lint `manual_raw_has_builtin` spells: each pass's lint proves a bounded number of

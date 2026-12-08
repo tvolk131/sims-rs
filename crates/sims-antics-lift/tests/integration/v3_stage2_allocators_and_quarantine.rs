@@ -365,11 +365,11 @@ fn lifted_behavioral_sources_quarantine_their_registers() {
     assert!(lifted.contains("unsafe {"), "{lifted}");
     assert!(of(&lifted, DIRECT_TEMP_ACCESS).is_empty(), "{lifted}");
     assert!(of(&lifted, RAW_REGISTER).is_empty(), "{lifted}");
-    // The guard is flipped into an early return (only the strict relation observes the
-    // last result it leaves), so the build is proven equivalent (`lift_source`), not the
-    // same bytes; the strict lift builds the same bytes.
+    // The test reads as the source writes it: the early `return` the behavioral lift
+    // writes before the short tail folds back into the `if` (Wave 6F-2). The build is
+    // proven equivalent (`lift_source`); the strict lift builds the same bytes.
     assert!(
-        lifted.contains("if temp[0] <= self.attr_0 {\n                return;"),
+        lifted.contains("if temp[0] > self.attr_0 {\n                self.attr_0 = 1;"),
         "{lifted}"
     );
     let strict = lift_source(&src, false);
@@ -382,7 +382,7 @@ fn lifted_behavioral_sources_quarantine_their_registers() {
     let lifted = lift_source(&src, true);
     assert!(
         lifted.contains(
-            "#[temp(0)]\n        let value = 3;\n        if value <= self.attr_0 {\n            return;"
+            "#[temp(0)]\n        let value = 3;\n        if value > self.attr_0 {\n            self.attr_0 = 1;"
         ),
         "{lifted}"
     );
