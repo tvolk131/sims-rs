@@ -11,7 +11,6 @@
 
 use super::ast_walk::{flipped, print_expr};
 use super::body_facts::if_cond_is_pure;
-use super::fields::stmt_span;
 use super::*;
 use sims_antics::v2::lexer::TokenKind;
 
@@ -213,28 +212,21 @@ impl FileLinter<'_> {
             }
             format!("{new_head} {{\n{}\n{indent}}}\n{indent}", lines.join("\n"))
         };
-        self.behavioral.push(LintDiagnostic {
-            rule: SHORT_SAME_EXIT_GUARD,
-            severity: Severity::Warning,
-            file: self.file.to_owned(),
-            line: stmt_span(guard).line,
-            column: stmt_span(guard).column,
-            message: format!("this guard returns `{tail_value}`, as the body's tail does after it"),
-            help: Some("run the statements after it under the opposite test instead".to_owned()),
-            suggestion: None,
-            note: None,
-            fix: Some(LintFix {
-                edits: vec![TextEdit {
-                    start,
-                    end: tail_at,
-                    replacement,
-                }],
-                imports: Vec::new(),
-                // Drops the guard's own exit node: a candidate only, kept where the lift's
-                // proof holds.
-                applicability: Applicability::MaybeIncorrect,
-            }),
-        });
+        // Drops the guard's own exit node: a candidate only, kept where the lift's
+        // proof holds.
+        self.behavioral_candidate(
+            SHORT_SAME_EXIT_GUARD,
+            stmt_span(guard),
+            format!("this guard returns `{tail_value}`, as the body's tail does after it"),
+            "run the statements after it under the opposite test instead".to_owned(),
+            None,
+            vec![TextEdit {
+                start,
+                end: tail_at,
+                replacement,
+            }],
+            Vec::new(),
+        );
     }
 }
 

@@ -26,12 +26,13 @@
 
 use sims_antics::error::{Error, Result, Span};
 use sims_antics::v2::ast::{
-    CallArg, ExternFnDecl, FnDecl, ForEachIter, GuardBody, GuardDecl, MatchPattern, ObjectDecl,
+    ExternFnDecl, FnDecl, ForEachIter, GuardBody, GuardDecl, MatchPattern, ObjectDecl,
     ObjectMember, ReturnAbi, StateType, TreeFrame, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item,
     V2Stmt, V2Type, V2UnaryOp,
 };
 use sims_antics::v2::lexer::{TokenKind, tokenize};
 use sims_antics::v2::parser::parse_v2_file;
+use sims_antics::v2::specialize::stmt_span;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -129,7 +130,7 @@ pub use entry::{
 use fields::{
     DEFINITION_WORDS, ENGINE_ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
     SIM_GROUP_WORDS, SIM_WORDS, TypedField, hex_guid, is_enum_word, may_fold, one_or_two_tests,
-    reads_ident, runs_a_quiet_node, stmt_span, writes_arg,
+    reads_ident, runs_a_quiet_node,
 };
 use file_scope::{
     BodyScope, body_scope, cell_text_is, file_callables, file_callables_with, file_consts,
@@ -709,6 +710,14 @@ pub const LINT_RULES: &[LintRule] = &[
     ),
 ];
 
+/// Whether `e` or an expression nested in it satisfies `pred` ([`walk_expr`]'s nodes; every
+/// node is visited).
+fn expr_any(e: &V2Expr, pred: &mut dyn FnMut(&V2Expr) -> bool) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |x| found |= pred(x));
+    found
+}
+
 fn rule(name: &str) -> Option<&'static LintRule> {
     LINT_RULES.iter().find(|r| r.name == name)
 }
@@ -925,6 +934,9 @@ struct FileLinter<'a> {
     source: &'a str,
     /// Its tokens (comments are not tokens; a `raw { }` body is one).
     tokens: &'a [sims_antics::v2::lexer::Token],
+    /// The names [`FileLinter::only_called`] accepts, found in one pass over [`Self::tokens`]
+    /// when it is first asked.
+    only_called: std::cell::OnceCell<BTreeSet<&'a str>>,
     /// Whether some `else` in the file is a name, not the keyword (see [`else_named`]).
     else_named: bool,
     /// Its `use` declarations.

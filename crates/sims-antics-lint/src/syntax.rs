@@ -418,28 +418,52 @@ fn is_simple_logic_leaf(e: &V2Expr) -> bool {
     }
 }
 
+/// The index of the `closer` matching the `opener` at `toks[open]`, or `None` when the
+/// tokens end (or reach `Eof`) first.
+pub(super) fn group_close(
+    toks: &[sims_antics::v2::lexer::Token],
+    open: usize,
+    opener: &TokenKind,
+    closer: &TokenKind,
+) -> Option<usize> {
+    let mut depth = 0i32;
+    for (k, t) in toks.iter().enumerate().skip(open) {
+        if t.kind == *opener {
+            depth += 1;
+        } else if t.kind == *closer {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+        } else if t.kind == TokenKind::Eof {
+            return None;
+        }
+    }
+    None
+}
+
+/// The token index of the `{` opening the block of the statement whose first token is
+/// `at`: the first `{` outside parentheses and brackets, or `None` at a `;` / `}` first.
+pub(super) fn head_brace(toks: &[sims_antics::v2::lexer::Token], at: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (k, t) in toks.iter().enumerate().skip(at + 1) {
+        match t.kind {
+            TokenKind::LParen | TokenKind::LBracket => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+            TokenKind::LBrace if depth == 0 => return Some(k),
+            TokenKind::Eof => return None,
+            TokenKind::Semicolon | TokenKind::RBrace if depth <= 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The index of the `}` that ends the `if` at `toks[at]` with its `else if` / `else`
 /// chain, or `None` when the tokens are not plainly such a chain: a condition holding
 /// braces or an `if` / `match` (whose braces would be misread), or an unclosed group.
 pub(super) fn if_chain_end(toks: &[sims_antics::v2::lexer::Token], mut at: usize) -> Option<usize> {
-    // The `}` matching the `{` at `open`.
-    let group = |open: usize| {
-        let mut depth = 0usize;
-        for (i, t) in toks.iter().enumerate().skip(open) {
-            match t.kind {
-                TokenKind::LBrace => depth += 1,
-                TokenKind::RBrace => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                }
-                TokenKind::Eof => return None,
-                _ => {}
-            }
-        }
-        None
-    };
+    let group = |open: usize| group_close(toks, open, &TokenKind::LBrace, &TokenKind::RBrace);
     loop {
         // The condition: up to the first `{` outside brackets.
         let mut depth = 0usize;

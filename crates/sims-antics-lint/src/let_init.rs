@@ -485,7 +485,7 @@ impl FileLinter<'_> {
                     .or_else(|| source.by_label.get(&b.label).copied().flatten())
                     .unwrap_or(source.span);
                 if nodes > FRAME_NODE_WARN {
-                    self.emit(
+                    self.warn(
                         FRAME_HEADROOM,
                         at,
                         format!(
@@ -498,8 +498,6 @@ impl FileLinter<'_> {
                             "split it: move a self-contained part into its own `#[bhav] fn`"
                                 .to_owned(),
                         ),
-                        None,
-                        None,
                     );
                 }
                 if b.locals > FRAME_LOCAL_WARN {
@@ -510,7 +508,7 @@ impl FileLinter<'_> {
                             .find(|f| f.id == b.id)
                     });
                     let culprits = frame.and_then(local_culprits);
-                    self.emit(
+                    self.warn(
                         FRAME_HEADROOM,
                         at,
                         match &culprits {
@@ -520,10 +518,7 @@ impl FileLinter<'_> {
                             ),
                             None => format!("tree {} \"{}\" uses {} locals", b.id, b.label, b.locals),
                         },
-                        Some("reuse locals across disjoint parts, call a `#[bhav] fn` instead of inlining a plain `fn` many times (each inlined call gets its own locals), or split the tree".to_owned()),
-                        None,
-                        None,
-                    );
+                        Some("reuse locals across disjoint parts, call a `#[bhav] fn` instead of inlining a plain `fn` many times (each inlined call gets its own locals), or split the tree".to_owned()));
                 }
             }
         }

@@ -6,8 +6,7 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261127-antics-v2-6-lint.md`.
 
-use crate::v2_helpers::{compile_bytes, lint, none, of, one, position};
-use sims_antics::v2::PackResolverConfig;
+use crate::v2_helpers::{compile_bytes, lint, native_pinned, none, of, one, position, try_compile};
 use sims_antics_lint::{LintDiagnostic, LintInput, lint_v2_sources};
 
 const RULE: &str = "manual_raw_has_builtin";
@@ -57,21 +56,6 @@ fn tree(attr: &str, body: &str) -> String {
 /// Lifecycle tree `head` (its attributes and `fn <name>(&mut self..)`) running `body`.
 fn lifecycle(head: &str, body: &str) -> String {
     obj_hooks(&format!("    {head} {{\n{body}\n    }}"))
-}
-
-fn try_iff(source: &str) -> Option<Vec<u8>> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .ok()
-        .map(|c| c.iff_bytes)
-}
-
-/// `source` with `raw` written as `native`, and the tree's header `attr` as `pinned_attr`.
-fn rewrite(source: &str, raw: &str, native: &str, attr: &str, pinned_attr: &str) -> String {
-    assert_eq!(source.matches(raw).count(), 1, "{raw:?}");
-    assert_eq!(source.matches(attr).count(), 1, "{attr:?}");
-    source
-        .replacen(raw, native, 1)
-        .replacen(attr, pinned_attr, 1)
 }
 
 /// A body the backend pass rewrites (it forwards `a` into `b`), so a kept layout shows.
@@ -176,14 +160,14 @@ fn local_stands(source: &str, raw: &str, native: &str, attr: &str, pinned_attr: 
     );
     assert!(help.contains(LOCAL_HELP), "{help}\n{source}");
     let original = compile_bytes(source);
-    let plain = rewrite(source, raw, native, attr, attr);
+    let plain = native_pinned(source, raw, native, attr, attr);
     if !help.contains("keep_layout") {
         assert_eq!(compile_bytes(&plain), original, "{plain}");
         none(&plain, RULE);
         return;
     }
-    assert_ne!(try_iff(&plain), Some(original.clone()), "{plain}");
-    let pinned = rewrite(source, raw, native, attr, pinned_attr);
+    assert_ne!(try_compile(&plain).ok(), Some(original.clone()), "{plain}");
+    let pinned = native_pinned(source, raw, native, attr, pinned_attr);
     assert_eq!(compile_bytes(&pinned), original, "{pinned}");
     none(&pinned, RULE);
 }
@@ -268,7 +252,7 @@ fn the_help_writes_every_statement_of_the_block_in_order() {
     let source = tree(PROBE, &format!("        {raw}\n        self.n = local[0];"));
     local_stands(&source, raw, native, PROBE, PROBE_PINNED);
     let dropped = source.replacen(raw, "local[0] = 1; local[0] += 2;", 1);
-    assert_ne!(try_iff(&dropped), Some(compile_bytes(&source)));
+    assert_ne!(try_compile(&dropped).ok(), Some(compile_bytes(&source)));
 }
 
 #[test]
@@ -378,9 +362,9 @@ fn lifecycle_needs_pin(head: &str, pinned_head: &str, advice: &str) {
     let help = d.help.as_deref().unwrap_or_default();
     assert!(help.contains(advice), "{help}\n{source}");
     let original = compile_bytes(&source);
-    let plain = rewrite(&source, raw, native, head, head);
-    assert_ne!(try_iff(&plain), Some(original.clone()), "{plain}");
-    let pinned = rewrite(&source, raw, native, head, pinned_head);
+    let plain = native_pinned(&source, raw, native, head, head);
+    assert_ne!(try_compile(&plain).ok(), Some(original.clone()), "{plain}");
+    let pinned = native_pinned(&source, raw, native, head, pinned_head);
     assert_eq!(compile_bytes(&pinned), original, "{pinned}");
     none(&pinned, RULE);
 }
@@ -477,7 +461,7 @@ fn the_pin_goes_in_the_header_of_the_blocks_composed_tree() {
             let s = format!("{}{head}{}", &source[..at], &source[at + first.len()..]);
             s.replacen(raw, native, 1)
         };
-        assert_ne!(try_iff(&rewritten(first)), Some(original.clone()));
+        assert_ne!(try_compile(&rewritten(first)).ok(), Some(original.clone()));
         assert_eq!(compile_bytes(&rewritten(pinned)), original);
         none(&rewritten(pinned), RULE);
     }
@@ -499,7 +483,7 @@ fn a_dead_nodes_footer_is_no_header_for_the_pin() {
         help.contains(&format!("{FRAME_PIN} on line {line}")),
         "{help}\n{source}"
     );
-    let pinned = rewrite(
+    let pinned = native_pinned(
         &source,
         raw,
         "remove_object(me, 3);",

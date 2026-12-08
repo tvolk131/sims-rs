@@ -639,14 +639,11 @@ impl FileLinter<'_> {
                     );
                 }
                 if !self.loop_exits_or_yields(label.as_deref(), body) {
-                    self.emit(
+                    self.warn(
                         UNBOUNDED_LOOP_WITHOUT_YIELD,
                         *span,
                         "this loop never exits and never yields".to_owned(),
-                        Some("add `idle(n);` / `sleep(n);` inside it, or a `break` / `return`; a loop that never yields runs until the VM's per-tick iteration limit errors the object out".to_owned()),
-                        None,
-                        None,
-                    );
+                        Some("add `idle(n);` / `sleep(n);` inside it, or a `break` / `return`; a loop that never yields runs until the VM's per-tick iteration limit errors the object out".to_owned()));
                 }
             }
             V2Stmt::Match { arms, .. } => {
@@ -670,23 +667,13 @@ impl FileLinter<'_> {
 
     fn lint_expr(&mut self, e: &V2Expr) {
         let mut found: Vec<&V2Expr> = Vec::new();
-        walk_expr(e, &mut |x| found.push(x));
-        for x in found {
-            match x {
-                V2Expr::MutRef { inner, .. } => {
-                    self.written.insert(addr(inner));
-                }
-                V2Expr::Call { callee, args, .. } => {
-                    if let V2Expr::Ident(_, name) = callee.as_ref() {
-                        for k in 0..args.len() {
-                            if writes_arg(name, args, k) {
-                                self.written.insert(addr(&args[k].value));
-                            }
-                        }
-                    }
-                }
-                _ => {}
+        walk_expr(e, &mut |x| {
+            if let V2Expr::MutRef { inner, .. } = x {
+                found.push(inner);
             }
+        });
+        for inner in found {
+            self.written.insert(addr(inner));
         }
         self.lint_expr_node(e, None);
     }

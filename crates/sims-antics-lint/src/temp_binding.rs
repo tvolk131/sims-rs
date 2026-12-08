@@ -461,7 +461,7 @@ impl FileLinter<'_> {
         for p in plans.iter().filter(|p| p.init) {
             let (_, value) = temp_store(&list[p.i])?;
             cand[p.i] = V2Stmt::Let {
-                span: fields::stmt_span(&list[p.i]),
+                span: stmt_span(&list[p.i]),
                 name: p.name.clone(),
                 tuple: None,
                 ty: None,
@@ -476,7 +476,7 @@ impl FileLinter<'_> {
             cand.insert(
                 p.i,
                 V2Stmt::LetUninit {
-                    span: fields::stmt_span(&list[p.i]),
+                    span: stmt_span(&list[p.i]),
                     name: p.name.clone(),
                     ty: V2Type::I16,
                     slot: None,
@@ -515,7 +515,7 @@ impl FileLinter<'_> {
         let mut inserts: BTreeMap<usize, (usize, String)> = BTreeMap::new();
         for ((p, (spans, _)), m) in plans.iter().zip(renames).zip(muts) {
             let mutable = if *m { "mut " } else { "" };
-            let at = fields::stmt_span(&list[p.i]);
+            let at = stmt_span(&list[p.i]);
             let (start, end) = if p.init {
                 self.register_text(at, p.k)?
             } else {
@@ -583,7 +583,7 @@ impl FileLinter<'_> {
             });
         }
         let first = plans.iter().map(|p| p.i).min()?;
-        Some((fields::stmt_span(&list[first]), edits, lets.join(" ")))
+        Some((stmt_span(&list[first]), edits, lets.join(" ")))
     }
 
     /// `start`, a statement's first token, moved up over each whole `//` comment line right

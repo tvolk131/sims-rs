@@ -20,12 +20,6 @@ fn object(items: &str) -> String {
     )
 }
 
-/// [`object`], for `prefer_positional_param`, whose input is the lift's internal
-/// `#[param(N)]` binding: build it in `sims_antics::v2::lift_syntax_scope()`.
-fn legacy_object(items: &str) -> String {
-    object(items)
-}
-
 /// `act` (tree 4300) holding `body`.
 fn act(body: &str) -> String {
     object(&format!(
@@ -222,7 +216,7 @@ fn param_bindings_become_positional_parameters() {
     // The subject is `prefer_positional_param`, whose input is the lift's internal
     // `#[param(N)]` binding: it runs in the lift's scope.
     let _legacy = sims_antics::v2::lift_syntax_scope();
-    let src = legacy_object(concat!(
+    let src = object(concat!(
         "    #[bhav(id = 4301, args = 3)]\n",
         "    fn tally(&mut self) {\n",
         "        #[param(0)] let mut count: i16;\n",
@@ -264,14 +258,14 @@ fn a_nested_binding_or_a_short_pin_stays() {
     // The subject is `prefer_positional_param`, whose input is the lift's internal
     // `#[param(N)]` binding: it runs in the lift's scope.
     let _legacy = sims_antics::v2::lift_syntax_scope();
-    let nested = legacy_object(concat!(
+    let nested = object(concat!(
         "    #[bhav(id = 4301)]\n",
         "    fn tally(&mut self) {\n",
         "        if self.mood > 0 {\n            #[param(0)] let count: i16;\n            self.mood = count;\n        }\n",
         "    }\n",
     ));
     assert!(of(&nested, PREFER_POSITIONAL_PARAM).is_empty());
-    let short = legacy_object(concat!(
+    let short = object(concat!(
         "    #[bhav(id = 4301, args = 1)]\n",
         "    fn tally(&mut self) {\n",
         "        #[param(1)] let count: i16;\n",
@@ -290,7 +284,7 @@ fn several_unused_parameters_may_be_underscores() {
         "    }\n",
     ));
     // The retired `#[param(N)]` binding is the oracle: it builds in the legacy scope.
-    let bound = legacy_object(concat!(
+    let bound = object(concat!(
         "    #[bhav(id = 4301, args = 3)]\n",
         "    fn tally(&mut self) {\n",
         "        #[param(2)] let step: i16;\n",

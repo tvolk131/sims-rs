@@ -346,21 +346,12 @@ pub(super) fn fresh_word(word: &str) -> bool {
 /// Whether `list` (nested statements included) declares a binding named `name`.
 pub(super) fn declares(list: &[V2Stmt], name: &str) -> bool {
     let mut found = false;
-    walk_stmts(list, &mut |s| {
-        found |= s.binds(name);
-        if !found {
-            for e in stmt_exprs(s) {
-                walk_expr(e, &mut |x| {
-                    if let V2Expr::Closure { param, .. } = x
-                        && param == name
-                    {
-                        found = true;
-                    }
-                });
-            }
-        }
-    });
+    walk_stmts(list, &mut |s| found |= s.binds(name));
     found
+        || any_expr(
+            list,
+            &mut |x| matches!(x, V2Expr::Closure { param, .. } if param == name),
+        )
 }
 
 /// Whether `e` reads `temp[N]`.

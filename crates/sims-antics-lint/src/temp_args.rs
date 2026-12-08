@@ -119,7 +119,7 @@ impl FileLinter<'_> {
             let (t, value) = temp_store(s)?;
             if usize::try_from(t).ok()? != k
                 || reads_temp(value)
-                || walk_finds(value, is_staged_temps)
+                || expr_any(value, &mut is_staged_temps)
                 || (k > 0 && call_other_than_draw(value).is_some())
                 || moving.is_none_or(|m| cursor::moves_cursor_expr(value, m))
             {
@@ -136,7 +136,7 @@ impl FileLinter<'_> {
         if lines.windows(2).any(|w| w[0].1 != w[1].0) {
             return None;
         }
-        let stmt_at = self.offset(fields::stmt_span(&list[i]))?;
+        let stmt_at = self.offset(stmt_span(&list[i]))?;
         let run_end = lines.last()?.1;
         let gap = self.source.get(run_end..stmt_at)?;
         if gap.contains('\n') || !gap.trim().is_empty() {
@@ -178,13 +178,13 @@ impl FileLinter<'_> {
             },
             call_edit,
         ];
-        Some((fields::stmt_span(&list[first]), edits, staged))
+        Some((stmt_span(&list[first]), edits, staged))
     }
 
     /// The line of the store `temp[k] = v;` (from its start to past its newline), which holds
     /// it alone, and the text of `v`, on that line with no comment.
     fn store_line(&self, s: &V2Stmt) -> Option<((usize, usize), String)> {
-        let z = self.token_at(fields::stmt_span(s))?;
+        let z = self.token_at(stmt_span(s))?;
         let t = &self.tokens;
         if !matches!(&t.get(z)?.kind, K::Ident(w) if w == "temp")
             || t.get(z + 1)?.kind != K::LBracket
@@ -244,11 +244,4 @@ fn call_slot(call: &V2Expr) -> Option<Slot> {
         _ => false,
     };
     tree_or_library.then_some(None)
-}
-
-/// Whether `e` holds an expression `found` matches.
-fn walk_finds(e: &V2Expr, found: fn(&V2Expr) -> bool) -> bool {
-    let mut hit = false;
-    sims_antics::v2::analysis::walk_expr(e, &mut |x| hit |= found(x));
-    hit
 }

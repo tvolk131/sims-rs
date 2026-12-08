@@ -81,14 +81,11 @@ impl FileLinter<'_> {
             ..
         } = s
         {
-            self.emit(
+            self.warn(
                 RAW_REGISTER,
                 *span,
                 format!("`#[pad4({b:#04x})]` names a byte of the node this assignment builds"),
-                Some("keep the assignment in an `unsafe { }` block, which says the tree must spell this node's bytes".to_owned()),
-                None,
-                None,
-            );
+                Some("keep the assignment in an `unsafe { }` block, which says the tree must spell this node's bytes".to_owned()));
         }
     }
 
@@ -124,7 +121,7 @@ impl FileLinter<'_> {
                     | V2Stmt::LetUninit { .. }
                     | V2Stmt::Defer { .. }
             )
-        }) || self.unsafe_binds_const(*span);
+        }) || self.binds_const(self.unsafe_braces(*span));
         let fix = (!declares).then(|| self.unwrap_unsafe_fix(*span)).flatten();
         let help = if declares {
             "the block ends the scope of what it declares (or runs a `defer` at its `}`): move those out, then drop `unsafe {` and its `}`".to_owned()
@@ -266,23 +263,6 @@ impl FileLinter<'_> {
         let open = kw + 1;
         (toks.get(open)?.kind == TokenKind::LBrace).then_some(())?;
         Some((open, *self.brace_pairs.get(&open)?))
-    }
-
-    /// Whether the `unsafe { }` block at `at` binds a block `const` at its top level (taken to,
-    /// when its braces are not found).
-    fn unsafe_binds_const(&self, at: Span) -> bool {
-        let Some((open, close)) = self.unsafe_braces(at) else {
-            return true;
-        };
-        let mut depth = 0usize;
-        self.tokens[open..close].iter().any(|t| {
-            match &t.kind {
-                TokenKind::LBrace => depth += 1,
-                TokenKind::RBrace => depth -= 1,
-                _ => {}
-            }
-            depth == 1 && matches!(&t.kind, TokenKind::Ident(w) if w == "const")
-        })
     }
 
     /// Drops `unsafe {` and the block's `}`, each with its line when it stands alone on it

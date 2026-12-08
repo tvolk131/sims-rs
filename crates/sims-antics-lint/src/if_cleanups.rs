@@ -82,7 +82,7 @@ impl FileLinter<'_> {
             .and_then(|(a, b)| self.source.get(a..b))
             .and_then(|t| t.strip_prefix("if"))
             .map(|t| t.trim_start().trim_start_matches('!').trim());
-        self.emit(
+        self.warn(
             IF_SAME_THEN_ELSE,
             *span,
             "both branches of this `if` are the same".to_owned(),
@@ -92,10 +92,7 @@ impl FileLinter<'_> {
                 format!("run the call for its effects, then write the branch once: `let _ = {call};` and the branch")
             } else {
                 "write the branch once after the condition's effects; the condition may have effects of its own or fault, so it must still run".to_owned()
-            }),
-            None,
-            None,
-        );
+            }));
         // The behavioral candidate: `A` in place of the whole statement.
         let binds = then_body.iter().any(|s| {
             matches!(
@@ -149,23 +146,16 @@ impl FileLinter<'_> {
                 replacement: inner.trim().to_owned(),
             }
         };
-        self.behavioral.push(LintDiagnostic {
-            rule: IF_SAME_THEN_ELSE,
-            severity: Severity::Warning,
-            file: self.file.to_owned(),
-            line: span.line,
-            column: span.column,
-            message: "both branches of this `if` are the same".to_owned(),
-            help: Some("write the branch once, without the `if`".to_owned()),
-            suggestion: None,
-            note: None,
-            fix: Some(LintFix {
-                edits: vec![edit],
-                imports: Vec::new(),
-                // Drops the test node: a candidate only, kept where the lift's proof holds.
-                applicability: Applicability::MaybeIncorrect,
-            }),
-        });
+        // Drops the test node: a candidate only, kept where the lift's proof holds.
+        self.behavioral_candidate(
+            IF_SAME_THEN_ELSE,
+            *span,
+            "both branches of this `if` are the same".to_owned(),
+            "write the branch once, without the `if`".to_owned(),
+            None,
+            vec![edit],
+            Vec::new(),
+        );
     }
 
     /// `constant_slot_param`: a slot-parameter use (`Route::to_param(i)`, `Snap::to_param(i)`,
@@ -254,26 +244,19 @@ impl FileLinter<'_> {
             let Some(&(first, _)) = fold.sites.first() else {
                 continue;
             };
-            self.behavioral.push(LintDiagnostic {
-                rule: CONSTANT_SLOT_PARAM,
-                severity: Severity::Warning,
-                file: self.file.to_owned(),
-                line: first.line,
-                column: first.column,
-                message: format!(
+            // Another operand mode: a candidate only, kept where the lift's proof holds.
+            self.behavioral_candidate(
+                CONSTANT_SLOT_PARAM,
+                first,
+                format!(
                     "slot parameters reading argument word {} name a constant slot",
                     fold.word
                 ),
-                help: Some("name each slot itself".to_owned()),
-                suggestion: None,
-                note: None,
-                fix: Some(LintFix {
-                    edits,
-                    imports: Vec::new(),
-                    // Another operand mode: a candidate only, kept where the lift's proof holds.
-                    applicability: Applicability::MaybeIncorrect,
-                }),
-            });
+                "name each slot itself".to_owned(),
+                None,
+                edits,
+                Vec::new(),
+            );
         }
     }
 
@@ -290,18 +273,7 @@ impl FileLinter<'_> {
         {
             return None;
         }
-        let mut depth = 0usize;
-        let close = (at + 3..toks.len()).find(|&j| match toks[j].kind {
-            TokenKind::LParen => {
-                depth += 1;
-                false
-            }
-            TokenKind::RParen => {
-                depth -= 1;
-                depth == 0
-            }
-            _ => false,
-        })?;
+        let close = syntax::group_close(toks, at + 3, &TokenKind::LParen, &TokenKind::RParen)?;
         let start = self.offset(toks[at + 2].span)?;
         let end = self.offset(toks[close].span)? + 1;
         if self.source.get(start..end).is_none_or(has_comment) {
@@ -403,13 +375,11 @@ impl FileLinter<'_> {
         {
             return;
         }
-        self.emit(
+        self.warn(
             NEEDLESS_IF,
             *span,
             "this `if` has an empty body and no `else`, and its test has no effect".to_owned(),
             Some("remove the statement".to_owned()),
-            None,
-            None,
         );
         // The behavioral candidate: the statement gone, from the end of the `{`, `}` or `;`
         // before it (not the `else` of an `else if`, which has no statement of its own).
@@ -436,28 +406,20 @@ impl FileLinter<'_> {
         if has_comment(gap) || self.source.get(start..=end).is_none_or(has_comment) {
             return;
         }
-        self.behavioral.push(LintDiagnostic {
-            rule: NEEDLESS_IF,
-            severity: Severity::Warning,
-            file: self.file.to_owned(),
-            line: span.line,
-            column: span.column,
-            message: "this `if` has an empty body and no `else`, and its test has no effect"
-                .to_owned(),
-            help: Some("remove the statement".to_owned()),
-            suggestion: None,
-            note: None,
-            fix: Some(LintFix {
-                edits: vec![TextEdit {
-                    start: from,
-                    end: end + 1,
-                    replacement: String::new(),
-                }],
-                imports: Vec::new(),
-                // Drops the test node: a candidate only, kept where the lift's proof holds.
-                applicability: Applicability::MaybeIncorrect,
-            }),
-        });
+        // Drops the test node: a candidate only, kept where the lift's proof holds.
+        self.behavioral_candidate(
+            NEEDLESS_IF,
+            *span,
+            "this `if` has an empty body and no `else`, and its test has no effect".to_owned(),
+            "remove the statement".to_owned(),
+            None,
+            vec![TextEdit {
+                start: from,
+                end: end + 1,
+                replacement: String::new(),
+            }],
+            Vec::new(),
+        );
     }
 
     /// `always_returns_const`: a private `-> bool` tree or helper whose every exit is `return
@@ -501,35 +463,39 @@ impl FileLinter<'_> {
     /// tree, nor in a `raw { }` block. A tree nothing in the file calls may be the engine's,
     /// so `always_returns_const` leaves it alone.
     fn only_called(&self, name: &str) -> bool {
-        let toks = self.tokens;
-        let mut calls = 0usize;
-        for (k, t) in toks.iter().enumerate() {
-            match &t.kind {
-                TokenKind::RawBlock(code)
-                    if code
-                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .any(|w| w == name) =>
-                {
-                    return false;
-                }
-                TokenKind::Ident(n) if n == name => {
-                    let prev = k.checked_sub(1).map(|p| &toks[p].kind);
-                    if matches!(prev, Some(TokenKind::Ident(w)) if w == "fn") {
-                        continue;
+        self.only_called
+            .get_or_init(|| {
+                let toks = self.tokens;
+                // Names a raw block or a use other than a call disqualifies, and the called.
+                let mut other: BTreeSet<&str> = BTreeSet::new();
+                let mut called: BTreeSet<&str> = BTreeSet::new();
+                for (k, t) in toks.iter().enumerate() {
+                    match &t.kind {
+                        TokenKind::RawBlock(code) => other
+                            .extend(code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))),
+                        TokenKind::Ident(n) => {
+                            let prev = k.checked_sub(1).map(|p| &toks[p].kind);
+                            if matches!(prev, Some(TokenKind::Ident(w)) if w == "fn") {
+                                continue;
+                            }
+                            let self_call = matches!(prev, Some(TokenKind::Dot))
+                                && k >= 2
+                                && matches!(&toks[k - 2].kind, TokenKind::Ident(w) if w == "self");
+                            if (matches!(prev, Some(TokenKind::Dot | TokenKind::ColonColon))
+                                && !self_call)
+                                || toks.get(k + 1).map(|t| &t.kind) != Some(&TokenKind::LParen)
+                            {
+                                other.insert(n);
+                            } else {
+                                called.insert(n);
+                            }
+                        }
+                        _ => {}
                     }
-                    let self_call = matches!(prev, Some(TokenKind::Dot))
-                        && k >= 2
-                        && matches!(&toks[k - 2].kind, TokenKind::Ident(w) if w == "self");
-                    if (matches!(prev, Some(TokenKind::Dot | TokenKind::ColonColon)) && !self_call)
-                        || toks.get(k + 1).map(|t| &t.kind) != Some(&TokenKind::LParen)
-                    {
-                        return false;
-                    }
-                    calls += 1;
                 }
-                _ => {}
-            }
-        }
-        calls > 0
+                called.retain(|n| !other.contains(n));
+                called
+            })
+            .contains(name)
     }
 }

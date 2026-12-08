@@ -20,12 +20,6 @@ fn object(items: &str) -> String {
     )
 }
 
-/// [`object`] holding the lift's internal forms (`context = inherit`, a by-value `sim: Sim`),
-/// built only in [`lift_syntax_scope`].
-fn legacy_object(items: &str) -> String {
-    object(items)
-}
-
 /// `act` (tree 4300, `-> bool`) holding `body`.
 fn act(body: &str) -> String {
     object(&format!(
@@ -233,18 +227,7 @@ fn a_ladder_that_does_not_rise_or_mixes_places_stays() {
 /// An object with `act` (4300) and the tree `g` (4301), each with the signature tail and body
 /// given (`act` is an object tree, `g` whatever its signature makes it).
 fn pair(act_sig: &str, act_body: &str, g_head: &str, g_body: &str) -> String {
-    pair_in(object, act_sig, act_body, g_head, g_body)
-}
-
-/// [`pair`] in the object `wrap` makes ([`object`], or the retired [`legacy_object`]).
-fn pair_in(
-    wrap: fn(&str) -> String,
-    act_sig: &str,
-    act_body: &str,
-    g_head: &str,
-    g_body: &str,
-) -> String {
-    wrap(&format!(
+    object(&format!(
         "    #[bhav(id = 4300)]\n    fn act(&mut self{act_sig}) -> bool {{\n{act_body}    }}\n\n    {g_head}\n    fn g{g_body}    }}\n"
     ))
 }
@@ -252,8 +235,7 @@ fn pair_in(
 #[test]
 fn context_parameters_take_no_frame_word() {
     // The retired ambient spelling is the oracle.
-    let v2 = pair_in(
-        legacy_object,
+    let v2 = pair(
         "",
         "        let _ = g();\n        temp[1] = world.hour;\n        true\n",
         "#[bhav(id = 4301, context = inherit)]",
@@ -284,8 +266,7 @@ fn a_mut_me_runs_as_its_callers_runner_like_context_inherit() {
         &format!("(me: &mut Actor, lot: &mut Lot) -> bool {{\n{g_body}"),
     );
     // The retired `context = inherit` spelling is the oracle.
-    let v2 = pair_in(
-        legacy_object,
+    let v2 = pair(
         "",
         &body.replace("g(me)", "g()"),
         "#[bhav(id = 4301, context = inherit)]",
@@ -458,7 +439,7 @@ fn context_parameter_spellings_are_checked() {
         assert!(err.contains(msg), "{sig}: {err}");
     }
     // `me` beside the retired `context = inherit`: an error of the retired spelling.
-    let both = legacy_object(
+    let both = object(
         "    #[bhav(id = 4300, context = inherit)]\n    fn t(me: &Actor) -> bool {\n        true\n    }\n",
     );
     let _legacy = lift_syntax_scope();
@@ -471,7 +452,7 @@ fn context_parameter_spellings_are_checked() {
 /// the lot, an object tree and a Sim tree calling it, and a `run` hook (in `impl Object for`)
 /// reading the world. Only [`lift_syntax_scope`] builds it.
 fn ambient_object() -> String {
-    legacy_object(concat!(
+    object(concat!(
         "    #[bhav(id = 4300, context = inherit)]\n",
         "    fn g(x: i16) -> bool {\n",
         "        temp[0] = world.hour + x;\n",

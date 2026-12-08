@@ -718,15 +718,7 @@ impl FileLinter<'_> {
                 end: at,
                 replacement: "else ".to_owned(),
             });
-            let mut depth = 0usize;
-            let close = (open..toks.len()).find(|&i| {
-                match toks[i].kind {
-                    K::LBrace => depth += 1,
-                    K::RBrace => depth -= 1,
-                    _ => {}
-                }
-                depth == 0
-            })?;
+            let close = super::syntax::group_close(toks, open, &K::LBrace, &K::RBrace)?;
             let at = self.offset(toks[close].span)? + 1;
             edits.push(TextEdit {
                 start: at,
@@ -756,7 +748,7 @@ impl FileLinter<'_> {
     /// Where a statement line goes just before `s` (the start of its line), with the line's
     /// indent: only where `s` starts its line and follows a statement or a `{`.
     fn line_insert(&self, s: &V2Stmt) -> Option<(usize, String)> {
-        let span = super::fields::stmt_span(s);
+        let span = stmt_span(s);
         let at = self.offset(span)?;
         let t = self.token_at(span)?;
         if !matches!(

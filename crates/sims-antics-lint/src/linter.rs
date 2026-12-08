@@ -43,6 +43,17 @@ impl FileLinter<'_> {
         self.emit_with_fix(rule_name, at, message, help, suggestion, note, None);
     }
 
+    /// [`Self::emit`] with no suggestion and no note.
+    pub(super) fn warn(
+        &mut self,
+        rule_name: &'static str,
+        at: Span,
+        message: String,
+        help: Option<String>,
+    ) {
+        self.emit(rule_name, at, message, help, None, None);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_with_fix(
         &mut self,
@@ -66,6 +77,38 @@ impl FileLinter<'_> {
             suggestion,
             note,
             fix,
+        });
+    }
+
+    /// Queues a behavioral-only candidate of `rule` at `at`: a `MaybeIncorrect` rewrite
+    /// (`edits`, with the `use` lines `imports`) that builds other bytes, which a behavioral
+    /// lift applies only where its proof holds. `lint` never reports it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn behavioral_candidate(
+        &mut self,
+        rule: &'static str,
+        at: Span,
+        message: String,
+        help: String,
+        suggestion: Option<String>,
+        edits: Vec<TextEdit>,
+        imports: Vec<String>,
+    ) {
+        self.behavioral.push(LintDiagnostic {
+            rule,
+            severity: Severity::Warning,
+            file: self.file.to_owned(),
+            line: at.line,
+            column: at.column,
+            message,
+            help: Some(help),
+            suggestion,
+            note: None,
+            fix: Some(LintFix {
+                edits,
+                imports,
+                applicability: Applicability::MaybeIncorrect,
+            }),
         });
     }
 
@@ -561,7 +604,7 @@ impl FileLinter<'_> {
                                 })
                         });
                     if !used && !s.name.starts_with('_') {
-                        self.emit(
+                        self.warn(
                             UNUSED_DECL,
                             s.span,
                             format!("state `{}` is never used", s.name),
@@ -569,8 +612,6 @@ impl FileLinter<'_> {
                                 "remove it, or allow the lint if another tool reads the attribute"
                                     .to_owned(),
                             ),
-                            None,
-                            None,
                         );
                     }
                 }
@@ -611,14 +652,11 @@ impl FileLinter<'_> {
                     if used.iter().any(|u| *u) {
                         for ((span, name, _), used) in b.entries.iter().zip(used) {
                             if !used && !name.starts_with('_') {
-                                self.emit(
+                                self.warn(
                                     UNUSED_DECL,
                                     *span,
                                     format!("BCON entry `{name}` of table {} is never read", b.id),
-                                    Some("remove it (keep the slot with a `_` name), or allow the lint if a global tree reads it by index".to_owned()),
-                                    None,
-                                    None,
-                                );
+                                    Some("remove it (keep the slot with a `_` name), or allow the lint if a global tree reads it by index".to_owned()));
                             }
                         }
                     }

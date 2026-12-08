@@ -14,7 +14,7 @@ use super::*;
 use sims_antics::v2::lexer::{Token, TokenKind as K};
 
 /// `e` as an integer literal (`5`, `-5`).
-fn int_literal(e: &V2Expr) -> Option<i64> {
+pub(super) fn int_literal(e: &V2Expr) -> Option<i64> {
     match e {
         V2Expr::Int(_, v) => Some(*v),
         V2Expr::Unary {
@@ -321,8 +321,7 @@ fn first_temp_use(list: &[V2Stmt], n: i64) -> Option<TempUse> {
         } = s
             && counter_of(target) == Some(Counter::Temp(n))
         {
-            let mut reads = false;
-            walk_expr(value, &mut |x| reads |= may_be_temp(x, n));
+            let reads = expr_any(value, &mut |x| may_be_temp(x, n));
             return Some(if reads { TempUse::Read } else { TempUse::Done });
         }
         if any_expr(std::slice::from_ref(s), &mut |x| may_be_temp(x, n)) {
@@ -372,9 +371,7 @@ fn temp_read_after(f: &Found<'_>, n: i64) -> bool {
         match s {
             V2Stmt::Defer { .. } => return true,
             V2Stmt::While { cond, body, .. } => {
-                let mut reads = false;
-                walk_expr(cond, &mut |x| reads |= may_be_temp(x, n));
-                if reads {
+                if expr_any(cond, &mut |x| may_be_temp(x, n)) {
                     return true;
                 }
                 // The next pass writes it first; a test other than `true` may also end the
@@ -438,23 +435,7 @@ fn loop_tokens(tokens: &[Token], at: usize, step_at: usize, labelled: bool) -> O
         return None;
     }
     let open = loop_at + 1;
-    let mut depth = 0i32;
-    let mut close = None;
-    for (k, t) in tokens.iter().enumerate().skip(open) {
-        match t.kind {
-            K::LBrace => depth += 1,
-            K::RBrace => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(k);
-                    break;
-                }
-            }
-            K::Eof => return None,
-            _ => {}
-        }
-    }
-    let close = close?;
+    let close = crate::syntax::group_close(tokens, open, &K::LBrace, &K::RBrace)?;
     // `if ..(..) { break ['label]; } }`
     let brk_semi = close.checked_sub(2)?;
     let brk = if matches!(kind(brk_semi.checked_sub(1)?), Some(K::Label(_))) {
@@ -631,12 +612,7 @@ impl FileLinter<'_> {
                     {
                         continue;
                     }
-                    let mut reads = false;
-                    walk_stmts(f.m.body, &mut |s| {
-                        for e in stmt_exprs(s) {
-                            walk_expr(e, &mut |x| reads |= may_be_temp(x, *n));
-                        }
-                    });
+                    let reads = any_expr(f.m.body, &mut |x| may_be_temp(x, *n));
                     // A name the body does not use, nor an enclosing temp loop's binding.
                     let mut busy = names_in(f.m.body);
                     busy.extend(global.iter().cloned());
@@ -758,22 +734,15 @@ impl FileLinter<'_> {
                 .iter()
                 .any(|e| self.source.get(e.start..e.end).is_none_or(has_comment))
             {
-                self.behavioral.push(LintDiagnostic {
-                    rule: MANUAL_RANGE_LOOP,
-                    severity: Severity::Warning,
-                    file: self.file.to_owned(),
-                    line: at.line,
-                    column: at.column,
-                    message: "this counter only counts a `loop`: it is a range `for`".to_owned(),
-                    help: Some(format!("write `{header} {{ .. }}`")),
-                    suggestion: None,
-                    note: None,
-                    fix: Some(LintFix {
-                        edits: edits.clone(),
-                        imports: Vec::new(),
-                        applicability: Applicability::MaybeIncorrect,
-                    }),
-                });
+                self.behavioral_candidate(
+                    MANUAL_RANGE_LOOP,
+                    at,
+                    "this counter only counts a `loop`: it is a range `for`".to_owned(),
+                    format!("write `{header} {{ .. }}`"),
+                    None,
+                    edits.clone(),
+                    Vec::new(),
+                );
             }
             let (stmt, flows, secondary) = (self.stmt, self.stmt_flows, self.secondary);
             (self.stmt, self.stmt_flows, self.secondary) = (Some(at), false, false);

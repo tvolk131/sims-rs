@@ -5,8 +5,7 @@
 //! Every fixture here is synthetic (GUIDs in the clean-room 0x7E00_xxxx range). See
 //! `docs/decisions/20261126-antics-v2-5-lint.md`.
 
-use crate::v2_helpers::{compile_bytes, none, one, position};
-use sims_antics::v2::PackResolverConfig;
+use crate::v2_helpers::{compile_bytes, native_pinned, none, one, position, try_compile};
 use sims_antics_lint::LintDiagnostic;
 
 /// A synthetic object with `uses` before it and `members` in it.
@@ -29,12 +28,6 @@ fn tree(uses: &str, attr: &str, params: &str, body: &str) -> String {
         uses,
         &format!("    {attr} fn probe({params}) {{\n{body}\n    }}"),
     )
-}
-
-fn try_iff(source: &str) -> Option<Vec<u8>> {
-    sims_antics::compile_v2_source("probe.antics", source, &PackResolverConfig::default())
-        .ok()
-        .map(|c| c.iff_bytes)
 }
 
 /// A body the backend pass rewrites (it forwards `a` into `b`), so a kept layout shows.
@@ -103,16 +96,6 @@ fn a_local_declaration_of_the_std_width_is_still_a_duplicate() {
 
 // --- manual_raw_has_builtin: `keep_layout` where the raw block kept the layout --------------
 
-/// `source` with its raw block `raw` written as `native`, and `keep_layout` added to the probe
-/// tree's attribute `attr` as `pinned_attr`.
-fn rewrite(source: &str, raw: &str, native: &str, attr: &str, pinned_attr: &str) -> String {
-    assert_eq!(source.matches(raw).count(), 1, "{raw:?}");
-    assert_eq!(source.matches(attr).count(), 1, "{attr:?}");
-    source
-        .replacen(raw, native, 1)
-        .replacen(attr, pinned_attr, 1)
-}
-
 /// Asserts the anchor `raw` of `source` (a tree under `attr`) gets the pin advice, and that
 /// its native form `native` builds the same bytes with `keep_layout` (as `pinned_attr`) and
 /// not without it.
@@ -122,9 +105,9 @@ fn needs_pin(source: &str, raw: &str, native: &str, attr: &str, pinned_attr: &st
     let help = d.help.as_deref().unwrap_or_default();
     assert!(help.contains(PIN_HELP), "{help}\n{source}");
     let original = compile_bytes(source);
-    let plain = rewrite(source, raw, native, attr, attr);
-    assert_ne!(try_iff(&plain), Some(original.clone()), "{plain}");
-    let pinned = rewrite(source, raw, native, attr, pinned_attr);
+    let plain = native_pinned(source, raw, native, attr, attr);
+    assert_ne!(try_compile(&plain).ok(), Some(original.clone()), "{plain}");
+    let pinned = native_pinned(source, raw, native, attr, pinned_attr);
     assert_eq!(compile_bytes(&pinned), original, "{pinned}");
     none(&pinned, "manual_raw_has_builtin");
 }
@@ -407,7 +390,7 @@ fn a_pack_file_is_checked_against_the_text_the_linter_read() {
         LOT,
         &format!("{BODY}\n        if false {{\n            {raw}\n        }}"),
     );
-    let pinned = rewrite(&source, raw, "remove_object(me, 3);", PROBE, PROBE_PINNED);
+    let pinned = native_pinned(&source, raw, "remove_object(me, 3);", PROBE, PROBE_PINNED);
     assert_ne!(
         compile_bytes(&source),
         compile_bytes(&pinned),

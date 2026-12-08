@@ -84,14 +84,11 @@ impl FileLinter<'_> {
             });
         }
         for (at, why) in found {
-            self.emit(
+            self.warn(
                 UNCONDITIONAL_TRAP,
                 at,
                 format!("this operation {why}"),
-                Some("the VM errors the object out here on every run; give the operation an operand that can succeed, or remove it".to_owned()),
-                None,
-                None,
-            );
+                Some("the VM errors the object out here on every run; give the operation an operand that can succeed, or remove it".to_owned()));
         }
     }
 }

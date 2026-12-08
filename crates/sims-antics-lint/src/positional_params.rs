@@ -112,18 +112,7 @@ impl FileLinter<'_> {
             return;
         }
         // The signature's `)`, past any attribute's own parentheses.
-        let mut depth = 0usize;
-        let Some(close) = (open..self.tokens.len()).find(|&k| match self.tokens[k].kind {
-            K::LParen => {
-                depth += 1;
-                false
-            }
-            K::RParen => {
-                depth -= 1;
-                depth == 0
-            }
-            _ => false,
-        }) else {
+        let Some(close) = syntax::group_close(self.tokens, open, &K::LParen, &K::RParen) else {
             return;
         };
         let Some(close_at) = self.offset(self.tokens[close].span) else {

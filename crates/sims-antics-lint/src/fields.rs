@@ -180,38 +180,8 @@ pub(super) static HANDLE_WORDS: LazyLock<Vec<TypedField>> = LazyLock::new(|| {
     .collect()
 });
 
-pub(super) fn stmt_span(s: &V2Stmt) -> Span {
-    {
-        match s {
-            V2Stmt::Let { span, .. }
-            | V2Stmt::LetSome { span, .. }
-            | V2Stmt::IfLetSome { span, .. }
-            | V2Stmt::Assign { span, .. }
-            | V2Stmt::WithLock { span, .. }
-            | V2Stmt::Defer { span, .. }
-            | V2Stmt::While { span, .. }
-            | V2Stmt::ForEach { span, .. }
-            | V2Stmt::If { span, .. }
-            | V2Stmt::Match { span, .. }
-            | V2Stmt::Block { span, .. }
-            | V2Stmt::Break { span, .. }
-            | V2Stmt::Continue { span, .. }
-            | V2Stmt::Return { span, .. }
-            | V2Stmt::ReturnError { span, .. }
-            | V2Stmt::Expr { span, .. }
-            | V2Stmt::RawAir { span, .. }
-            | V2Stmt::LetUninit { span, .. } => *span,
-        }
-    }
-}
-
 pub(super) fn hex_guid(v: i64) -> String {
     format!("0x{:04X}_{:04X}", (v >> 16) & 0xFFFF, v & 0xFFFF)
-}
-
-/// Legacy bare-call local-writing check (all out-parameters now use `&mut var`).
-pub(super) fn writes_arg(_callee: &str, _args: &[CallArg], _k: usize) -> bool {
-    false
 }
 
 /// Whether `e` reads `name`: a mention that is not only a write-only `&mut name` out-parameter
