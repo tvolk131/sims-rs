@@ -916,7 +916,7 @@ fn an_on_drop_after_an_endless_loop_is_not_checked_in_the_loop_state() {
 #[test]
 fn a_handle_store_on_a_returning_branch_does_not_reach_past_it() {
     let source = obj(
-        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let saved = stack_obj;\n        'b: {\n            if temp[0] == 1 {\n                saved = sim;\n                return;\n            }\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
+        "    #[bhav] fn probe(&mut self, sim: &mut Sim) {\n        let mut saved = stack_obj;\n        'b: {\n            if temp[0] == 1 {\n                saved = sim;\n                return;\n            }\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
     );
     none(&source, "stack_obj_clobber_after_self");
 }

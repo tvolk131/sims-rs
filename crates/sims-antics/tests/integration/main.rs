@@ -29,3 +29,5 @@ mod v3_2_wave6c_types2;
 mod v3_2_wave6d1_mutex_drop;
 mod v3_2_wave6d2b_prep;
 mod v3_2_wave6e1_inline_tests;
+mod v3_2_wave6f1_const_branch;
+mod v3_2_wave6f1_let_mut;

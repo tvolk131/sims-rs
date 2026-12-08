@@ -636,6 +636,9 @@ pub(super) fn finish_finalize_lift(
     let text = model.mark_public(text, &recompiled.iff_bytes);
     // The sounds no code names, in the object's `SOUNDS` list (the same bytes).
     let text = sounds::list_unnamed_sounds(text);
+    // Each `let` a pass after `mut_bindings` left without the `mut` its writes need, which the
+    // final build asks (the same bytes).
+    let text = polish::with_needed_mut(&text).unwrap_or(text);
     // Final full-file compile + full-file verify check: unconditionally verify the exact emitted
     // source via an end-to-end full build (even when only byte-checked polish/lint passes edited
     // `text` after a prior full compile) and fail loudly instead of emitting uncompilable output.

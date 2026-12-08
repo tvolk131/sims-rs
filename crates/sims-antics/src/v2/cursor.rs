@@ -629,7 +629,7 @@ fn desugar_members_with(members: &mut [ObjectMember], params: &CursorParams) -> 
                             init: V2Expr::Ident(p.span, CURSOR.to_owned()),
                             slot: None,
                             temp: None,
-                            mut_handle: p.is_mut,
+                            is_mut: p.is_mut,
                         },
                     );
                 }
@@ -708,8 +708,15 @@ fn desugar_body(body: &mut Vec<V2Stmt>, params: &CursorParams) -> Result<()> {
     desugar_body_in(body, params, false)
 }
 
-/// [`desugar_body`] of a tree entered with a Sim (`sim_caller`) or not.
+/// [`desugar_body`] of a tree entered with a Sim (`sim_caller`) or not. Its `let` bindings
+/// first meet the mutability rule ([`crate::v2::analysis::check_body_mutability`]), which reads
+/// the body as written: in every build but the lifter's intermediate ones
+/// ([`crate::v2::LiftSyntaxGuard`]), whose last pass gives each `let` the `mut` the rule asks
+/// before its final build, which keeps the rule.
 fn desugar_body_in(body: &mut Vec<V2Stmt>, params: &CursorParams, sim_caller: bool) -> Result<()> {
+    if !crate::v2::lift_syntax_allowed() {
+        crate::v2::analysis::check_body_mutability(body)?;
+    }
     let mut by_number = None;
     walk_stmts(body, &mut |s| {
         if let V2Stmt::RawAir { code, span } = s
@@ -1095,7 +1102,7 @@ fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
             init,
             slot: None,
             temp: None,
-            mut_handle: _,
+            is_mut: _,
         } => Some((*span, name.as_str(), init)),
         _ => None,
     }
@@ -1103,14 +1110,7 @@ fn handle_let(s: &V2Stmt) -> Option<(Span, &str, &V2Expr)> {
 
 /// Whether `s` binds a mutable handle (`let mut o: Object = E;`).
 fn mut_handle(s: &V2Stmt) -> bool {
-    handle_let(s).is_some()
-        && matches!(
-            s,
-            V2Stmt::Let {
-                mut_handle: true,
-                ..
-            }
-        )
+    handle_let(s).is_some() && matches!(s, V2Stmt::Let { is_mut: true, .. })
 }
 
 /// `Some(o: Object)`, a pattern binding a cursor handle: `let Some(o: Object) = P else { .. };`
@@ -1225,7 +1225,7 @@ fn expand_option_handles(list: &mut Vec<V2Stmt>, moving_fns: &MovingFns) -> Resu
             init: V2Expr::Ident(span, CURSOR.to_owned()),
             slot: None,
             temp: None,
-            mut_handle: false,
+            is_mut: false,
         };
         match s {
             V2Stmt::LetSome { else_body, .. } => {
@@ -1733,7 +1733,7 @@ fn expand_cursor_walks(
                     init: cursor(),
                     slot: None,
                     temp: None,
-                    mut_handle: false,
+                    is_mut: false,
                 },
             );
         }
@@ -2197,7 +2197,7 @@ fn apply_plan(list: &mut Vec<V2Stmt>, base: usize, plan: &Plan, name: &str, spil
                 init: V2Expr::Ident(span, CURSOR.to_owned()),
                 slot: None,
                 temp: None,
-                mut_handle: false,
+                is_mut: false,
             }
         } else {
             V2Stmt::Assign {

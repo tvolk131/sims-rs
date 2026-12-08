@@ -193,6 +193,8 @@ impl<'a> TreeLowerer<'a> {
                 slot: None,
                 param: None,
                 temp: None,
+                // Each pass of the loop writes the event.
+                is_mut: true,
             });
         }
         stmts.push(V2Stmt::While {

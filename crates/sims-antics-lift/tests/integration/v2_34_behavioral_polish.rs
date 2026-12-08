@@ -136,7 +136,7 @@ fn never_loop_leaves_loops_that_go_round() {
 /// trailing `return false;`.
 fn polished_tree() -> String {
     object(
-        "    #[bhav(id = 4300)]\n    fn shine(&mut self) -> bool {\n        let level: i16;\n        if self.mood == 1 {\n            self.glow = 2;\n        } else {\n            if !(self.glow == 3) {\n                return false;\n            }\n            self.mood = 4;\n        }\n        level = self.glow;\n        level += 1;\n        self.mood = level;\n        if self.mood == 5 && !(self.glow == 6) {\n            self.glow = 7;\n            return false;\n        }\n        return true;\n    }\n",
+        "    #[bhav(id = 4300)]\n    fn shine(&mut self) -> bool {\n        let mut level: i16;\n        if self.mood == 1 {\n            self.glow = 2;\n        } else {\n            if !(self.glow == 3) {\n                return false;\n            }\n            self.mood = 4;\n        }\n        level = self.glow;\n        level += 1;\n        self.mood = level;\n        if self.mood == 5 && !(self.glow == 6) {\n            self.glow = 7;\n            return false;\n        }\n        return true;\n    }\n",
     )
 }
 

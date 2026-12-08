@@ -84,6 +84,8 @@ impl<'a> TreeLowerer<'a> {
             fit_aliases: BTreeSet::new(),
             wide_call: None,
             staged_in_place: false,
+            const_branch_trial: None,
+            branch_budget: std::rc::Rc::new(std::cell::Cell::new(stmt::CONST_BRANCH_BUDGET)),
             temp_loops: 0,
             fixed_entry: false,
             param_words_used: std::cell::Cell::new(0),

@@ -192,7 +192,7 @@ impl Parser {
                 slot: _,
                 tuple: None,
                 temp: _,
-                mut_handle: _,
+                is_mut,
             } => Ok(V2Stmt::Let {
                 span,
                 tuple: None,
@@ -201,10 +201,14 @@ impl Parser {
                 init,
                 slot: Some(n),
                 temp: None,
-                mut_handle: false,
+                is_mut,
             }),
             V2Stmt::LetUninit {
-                span: _, name, ty, ..
+                span: _,
+                name,
+                ty,
+                is_mut,
+                ..
             } => Ok(V2Stmt::LetUninit {
                 span,
                 name,
@@ -212,6 +216,7 @@ impl Parser {
                 slot: Some(n),
                 param: None,
                 temp: None,
+                is_mut,
             }),
             _ => Err(Error::at(
                 let_span,
@@ -234,6 +239,7 @@ impl Parser {
                 ty,
                 init,
                 tuple: None,
+                is_mut,
                 ..
             } => Ok(V2Stmt::Let {
                 span,
@@ -243,15 +249,18 @@ impl Parser {
                 init,
                 slot: None,
                 temp: Some(t),
-                mut_handle: false,
+                is_mut,
             }),
-            V2Stmt::LetUninit { name, ty, .. } => Ok(V2Stmt::LetUninit {
+            V2Stmt::LetUninit {
+                name, ty, is_mut, ..
+            } => Ok(V2Stmt::LetUninit {
                 span,
                 name,
                 ty,
                 slot: None,
                 param: None,
                 temp: Some(t),
+                is_mut,
             }),
             _ => Err(Error::at(
                 let_span,
@@ -309,7 +318,7 @@ impl Parser {
             ));
         }
         self.bump(); // 'let'
-        self.eat_ident("mut");
+        let is_mut = self.eat_ident("mut");
         let (name, name_span) = self.expect_binding_ident("parameter binding name")?;
         if name == "_" {
             return Err(Error::at(
@@ -340,6 +349,7 @@ impl Parser {
             slot: None,
             param: Some(n),
             temp: None,
+            is_mut,
         })
     }
 

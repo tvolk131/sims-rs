@@ -2,7 +2,8 @@
 //! `std::engine` types as prelude types (no `use`), the new engine words (`PushFlags`,
 //! `HeadlineFlags`, `FindLocationMode`, `PushPriority`), typed builder arguments with their
 //! `from_raw` residues, `Headline::backdrop()`, `Anim::ignore_events()` and the
-//! `unread_anim_event` lint, and the `missing_mut` / `needless_mut` lints.
+//! `unread_anim_event` lint, and `let mut`: the compiler's mutability rule (v3.2 Wave 6F-1,
+//! which retired `missing_mut`) and the `needless_mut` lint.
 //!
 //! Every object, identifier and GUID (`0x7E35_xxxx`) here is synthetic.
 
@@ -10,7 +11,7 @@ use crate::common::assert_contains_all;
 use crate::v2_helpers::fix_rule;
 use crate::v2_helpers::{compile_bytes, compile_err, of};
 use sims_antics_lift::{DecompileV2Options, decompile_iff_to_v2_report};
-use sims_antics_lint::{MISSING_MUT, NEEDLESS_MUT, UNREAD_ANIM_EVENT, UNTYPED_ENGINE_CONSTANT};
+use sims_antics_lint::{NEEDLESS_MUT, UNREAD_ANIM_EVENT, UNTYPED_ENGINE_CONSTANT};
 use sims_formats::iff::Iff;
 
 /// An object holding `items` (trees and tables), after the file-level `head`.
@@ -237,7 +238,19 @@ fn unread_anim_event_writes_ignore_events() {
 #[test]
 fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     let tree = |body: &str| act(body);
-    let missing = |body: &str| of(&tree(body), MISSING_MUT).len();
+    // The compiler refuses a write that needs `mut` on a `let` without it.
+    let missing = |body: &str| {
+        let src = tree(body);
+        match sims_antics::compile_v2_source(
+            "mut.antics",
+            &src,
+            &sims_antics::PackResolverConfig::default(),
+        ) {
+            Err(e) if e.to_string().contains("cannot mutate immutable local") => 1,
+            // A build may fail on another rule (an ambient `param[N]`).
+            _ => 0,
+        }
+    };
     let needless = |body: &str| of(&tree(body), NEEDLESS_MUT).len();
     // A deferred initialization on either branch needs no `mut`.
     let deferred = "        let x: i16;\n        if self.mood == 1 {\n            x = 2;\n        } else {\n            x = 3;\n        }\n        self.glow = x;\n";
@@ -260,8 +273,8 @@ fn mut_follows_whether_a_binding_is_written_while_it_holds_a_value() {
     assert!(out.contains("        let x: i16 = self.mood;\n"), "{out}");
     // A pinned `let` is judged the same, past its attribute.
     let pinned = "        #[slot(0)] let x: i16 = 1;\n        x += 2;\n        self.glow = x;\n";
-    let (_, out) = fix_rule(&tree(pinned), MISSING_MUT);
-    assert_contains_all(&out, &["        #[slot(0)] let mut x: i16 = 1;\n"]);
+    assert_eq!(missing(pinned), 1);
+    assert_eq!(missing(&pinned.replace("let x", "let mut x")), 0);
     // A raw block that addresses locals by number leaves the binding alone.
     let raw = "        let mut x: i16 = 1;\n        raw {\n            local[0] := 2;\n        }\n        self.glow = x;\n";
     assert_eq!(needless(raw), 0);

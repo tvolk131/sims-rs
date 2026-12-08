@@ -5,6 +5,8 @@ use super::*;
 
 mod analysis;
 mod combinators;
+mod const_branch;
+pub(in crate::v2::lower) use const_branch::CONST_BRANCH_BUDGET;
 mod dispatch;
 mod expr_stmt;
 mod guard;
@@ -59,6 +61,10 @@ impl<'a> TreeLowerer<'a> {
         }
         if let Some(split) = self.split_inline_specialization(stmt)? {
             return self.lower_stmt(&split);
+        }
+        // `Anim::new(match s { .. }).play();`: the call in each arm of its constant argument.
+        if self.distribute_const_branch(stmt)? {
+            return Ok(());
         }
         // A binding allocated after its statement's nested bodies (`let Some`'s `else`) keeps its
         // own statement as its declaration origin, so the span is restored on the way out.

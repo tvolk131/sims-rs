@@ -469,7 +469,7 @@ fn prefer_std_rng_needs_a_dead_draw_and_an_unshadowed_helper() {
     // Read after the test on the path that skips the overwrite.
     assert_eq!(
         offered(
-            "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            r = 1;\n        }\n        self.n = r;\n    }",
+            "    #[bhav(id = 4300)]\n    fn roll(&mut self) {\n        let mut r: i16;\n        random(&mut r, 3);\n        if r == 0 {\n            r = 1;\n        }\n        self.n = r;\n    }",
             ""
         ),
         0

@@ -765,7 +765,7 @@ fn lifts_relationship_locals_and_other_value_operands() {
     // Temps, parameters and (with flag 4) literals are values v2 names too, and `#[slot]`
     // pins the named locals: nothing stays raw.
     assert_eq!(lifted.matches("raw {").count(), 0, "{lifted}");
-    assert_contains_all(&lifted, &["#[slot(1)] let mut slot_1: i16;"]);
+    assert_contains_all(&lifted, &["#[slot(1)] let slot_1: i16;"]);
 }
 
 #[test]

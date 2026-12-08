@@ -85,7 +85,7 @@ impl Object for CountingFrame {
         let c = band(15);
         let d = band(20);
         self.banded = a * 1000 + b * 100 + c * 10 + d;
-        let k = 0;
+        let mut k = 0;
         loop {
             k += 1;
             if k == 7 {
@@ -129,7 +129,7 @@ impl CountingFrame {
     const OTHER_KIND = 0x7F40_0999;
 
     fn band(x: i16) -> i16 {
-        let r = 0;
+        let mut r = 0;
         match x {
             -5..0 => {
                 r = 1;

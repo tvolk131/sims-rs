@@ -842,10 +842,11 @@ fn drop_stale_negation_allows(text: String) -> String {
 /// message names the binding) with how often it is reported.
 type BodyFindings = BTreeMap<(String, String), usize>;
 
-/// The findings of `text` a handle's rewrite may add (a local never read, a `mut` needless
-/// or missing, an `unsafe` block left needing none), by the body holding them.
+/// The findings of `text` a handle's rewrite may add (a local never read, a needless `mut`,
+/// an `unsafe` block left needing none), by the body holding them. A `mut` the rewrite leaves
+/// missing the compiler refuses.
 fn handle_findings(text: &str) -> Option<BTreeMap<String, BodyFindings>> {
-    use sims_antics_lint::{MISSING_MUT, NEEDLESS_MUT, UNUSED_DECL, UNUSED_UNSAFE};
+    use sims_antics_lint::{NEEDLESS_MUT, UNUSED_DECL, UNUSED_UNSAFE};
     let diags = sims_antics_lint::lint_v2_no_byte_trials(text, "decompiled.antics").ok()?;
     let tokens = tokenize(text).ok()?;
     let bodies = bodies(&tokens);
@@ -853,7 +854,6 @@ fn handle_findings(text: &str) -> Option<BTreeMap<String, BodyFindings>> {
     for d in diags {
         if !((d.rule == UNUSED_DECL && d.message.ends_with("is never read"))
             || d.rule == NEEDLESS_MUT
-            || d.rule == MISSING_MUT
             || d.rule == UNUSED_UNSAFE)
         {
             continue;

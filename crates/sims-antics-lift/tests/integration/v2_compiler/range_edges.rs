@@ -342,7 +342,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
         &format!(
             "enum Ev {{ Z = 0 }}\n{}",
             obj(
-                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let e: Ev = Ev::Z;\n        Anim::new(1).play(&mut e);\n    }"
+                "    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let mut e: Ev = Ev::Z;\n        Anim::new(1).play(&mut e);\n    }"
             )
         ),
         "Anim event local must name an i16 local variable",

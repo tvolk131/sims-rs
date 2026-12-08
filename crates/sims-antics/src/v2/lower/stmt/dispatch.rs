@@ -141,6 +141,7 @@ impl<'a> TreeLowerer<'a> {
                 slot,
                 param: None,
                 temp: _,
+                is_mut: _,
             } => {
                 let resolved = self.env.resolve_value_type(
                     ty,

@@ -985,7 +985,7 @@ impl LoopProbe {{
     assert!(air.contains("temp[0] := bcon[16521];"), "{air}");
     // `break` followed by an assignment is the binding, not the exit.
     let air = build(&obj(
-        "    #[bhav]\n    fn a(&mut self) {\n        let break: i16 = 0;\n        match self.n {\n            _ => break += 1,\n        }\n        temp[0] = break;\n    }",
+        "    #[bhav]\n    fn a(&mut self) {\n        let mut break: i16 = 0;\n        match self.n {\n            _ => break += 1,\n        }\n        temp[0] = break;\n    }",
     ))
     .0;
     assert!(air.contains("+= 1"), "{air}");
@@ -1325,7 +1325,7 @@ fn find_best_object_is_a_condition() {
 /// keeps no entry save for it.
 #[test]
 fn set_to_next_steps_a_named_cell() {
-    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self, lot: &Lot, _: ObjectId, mut part: ObjectId) -> bool {\n        let anchor = stack_obj;\n        let c: ObjectId = 0;\n        if !SetToNext::beside(anchor).step(&mut c) {\n            return false;\n        }\n        if SetToNext::part().step(&mut part) {\n            temp[0] = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n        if SetToNext::person().guid(0x1234).step() {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
+    let air = build(&obj("    #[bhav(args = 2)]\n    fn a(&mut self, lot: &Lot, _: ObjectId, mut part: ObjectId) -> bool {\n        let anchor = stack_obj;\n        let mut c: ObjectId = 0;\n        if !SetToNext::beside(anchor).step(&mut c) {\n            return false;\n        }\n        if SetToNext::part().step(&mut part) {\n            temp[0] = 1;\n        }\n        SetToNext::neighbor().step(&mut temp[2]);\n        if SetToNext::person().guid(0x1234).step() {\n            return true;\n        }\n        stack_obj = c;\n        true\n    }"))
     .0;
     let body = tree_body(&air, "a");
     for want in [
@@ -1340,7 +1340,7 @@ fn set_to_next_steps_a_named_cell() {
     // A Sim tree stepping a local keeps no `__self_obj`; stepping `stack_obj` does.
     let sim = |dest: &str| {
         build(&obj(&format!(
-            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &Lot) {{\n        let c: ObjectId = 0;\n        while SetToNext::person().step(&mut {dest}) {{\n            self.n += 1;\n        }}\n    }}"
+            "    #[interaction(\"Use\")]\n    fn interaction_use(&mut self, sim: &mut Sim, lot: &Lot) {{\n        let mut c: ObjectId = 0;\n        while SetToNext::person().step(&mut {dest}) {{\n            self.n += 1;\n        }}\n    }}"
         )))
         .0
     };
@@ -1366,7 +1366,7 @@ fn set_to_next_steps_a_named_cell() {
     );
     expect_err(
         &obj(
-            "    #[bhav] fn a(&mut self, lot: &Lot) { let b = true; SetToNext::person().step(&mut b); }",
+            "    #[bhav] fn a(&mut self, lot: &Lot) { let mut b = true; SetToNext::person().step(&mut b); }",
         ),
         "needs an i16 or ObjectId local",
     );

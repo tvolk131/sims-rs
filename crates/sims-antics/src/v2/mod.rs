@@ -512,7 +512,9 @@ thread_local! {
 /// RAII scope in which this thread accepts the tree signature forms the lifter writes until
 /// its last passes declare each tree's contexts: `context = inherit`, a tree's by-value `sim:
 /// Sim`, `#[param(N)] let` and the unchecked ambient access of a signature that declares no
-/// context (`explicit_contexts`). v3.0 refuses every one of them in a user's file; only the
+/// context (`explicit_contexts`). It also accepts a `let` without the `mut` its writes need
+/// (v3.2 Wave 6F-1, `analysis::check_body_mutability`): the lift settles each `mut` once its
+/// passes stop moving statements. v3.0 refuses every one of them in a user's file; only the
 /// lifter opens the scope, and its final build runs without it.
 pub struct LiftSyntaxGuard {
     previous: bool,
