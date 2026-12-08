@@ -12,10 +12,10 @@ impl FileLinter<'_> {
         list: &[V2Stmt],
         clobbered: Option<Span>,
     ) -> (bool, Option<Span>) {
-        // A `let` in this list ends with it: a shadowing binding's handle state does not
-        // leak out (stores to outer bindings do).
-        let declared: BTreeSet<String> = list
-            .iter()
+        // A `let` in this list (or in the scope of a guard in it, which runs on to the list's
+        // end) ends with it: a shadowing binding's handle state does not leak out
+        // (stores to outer bindings do).
+        let declared: BTreeSet<String> = guard_scope(list)
             .filter(|s| {
                 matches!(
                     s,
@@ -60,14 +60,70 @@ impl FileLinter<'_> {
             )
         };
         let mut ended = false;
-        // The `defer` bodies of this list, run when control leaves it, each with the handles
-        // held where it was registered (a later `let` may shadow one it names).
-        let mut defers: Vec<(&[V2Stmt], BTreeSet<String>)> = Vec::new();
+        // The cleanups pending past this list's own are an enclosing list's: a release or a
+        // shadowing `let` here touches them on this path alone, so they are put back after it.
+        let base = self.clobber_cleanups.len();
+        let outer = self.clobber_cleanups.clone();
         // Whether the state where control leaves the list is `clobbered`: it is at the list's
         // end, or at a jump statement in it that leaves. A compound statement that leaves (an
         // `if` whose branches return, an endless loop) leaves it in states not told apart.
         let mut exit_known = !self.raw_edges;
-        for (i, s) in list.iter().enumerate() {
+        // A guard's scope is the rest of its block, nested in it (an `if let` lock's is its
+        // `then` block): the walk goes on into it as into the rest of `list`.
+        let mut list = list;
+        let mut next = 0;
+        while let Some(s) = list.get(next) {
+            let i = next;
+            next += 1;
+            if let V2Stmt::Guard {
+                name,
+                init: GuardInit::OnDrop { body: glue },
+                body,
+                ..
+            } = s
+            {
+                // The closure runs when control leaves this list, after what follows, unless
+                // every path releases it first.
+                self.clobber_cleanups.push(PendingCleanup {
+                    name: name.clone(),
+                    glue: glue.clone(),
+                    frozen: BTreeMap::new(),
+                    released: releases_on_every_path(body, name),
+                });
+                list = body;
+                next = 0;
+                continue;
+            }
+            if let V2Stmt::Release { name, defuse, .. } = s
+                && let Some(at) = self
+                    .clobber_cleanups
+                    .iter()
+                    .rposition(|c| !c.released && c.name == *name)
+            {
+                // `drop(g)` runs the closure now; `g.defuse()` forgets it. Written in a nested
+                // block, the rest of its path leaves the tree.
+                self.clobber_cleanups[at].released = true;
+                if !defuse {
+                    let cleanup = self.clobber_cleanups[at].clone();
+                    let (glue_ended, out) = self.clobber_walk_cleanup(&cleanup, clobbered);
+                    ended |= glue_ended;
+                    clobbered = out;
+                }
+                continue;
+            }
+            // A `let` naming what a pending closure names hides it from here on: the closure
+            // still sees the binding it was written with, as it stands now.
+            if matches!(
+                s,
+                V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
+            ) {
+                for name in s.binding_names() {
+                    let held = self.self_handles.contains(name);
+                    for c in &mut self.clobber_cleanups {
+                        c.frozen.entry(name.clone()).or_insert(held);
+                    }
+                }
+            }
             // A local that takes this object's handle before any reassignment holds it
             // (`let saved = stack_obj;`), and assigning it back restores `self`.
             let handle = |e: &V2Expr| is_ident(e, "stack_obj") || is_ident(e, "self");
@@ -138,6 +194,29 @@ impl FileLinter<'_> {
                 clobbered = Some(stmt_span(s));
             }
             let mut inner_ended = false;
+            if let V2Stmt::Guard {
+                init:
+                    GuardInit::TryLock {
+                        on_locked: on_locked @ (OnLocked::Else(_) | OnLocked::Try),
+                        ..
+                    },
+                body,
+                ..
+            } = s
+            {
+                // `let Some(g) = m.try_lock() else { alt };` / `m.try_lock()?`: `alt` leaves,
+                // and the guard's scope goes on as the rest of the list.
+                if let Some(alt) = on_locked.body() {
+                    inner_ended |= self.clobber_walk(alt, clobbered).0;
+                }
+                if inner_ended {
+                    clobbered = None;
+                    ended = true;
+                }
+                list = body;
+                next = 0;
+                continue;
+            }
             if let V2Stmt::IfLetSome {
                 then_body,
                 else_body,
@@ -160,12 +239,29 @@ impl FileLinter<'_> {
                 // A block's body runs from its start. When control leaves it only by falling
                 // off its end (or a last `break 'b;`), the state there goes on past the
                 // block. Otherwise the paths past it are not told apart: as for an `if`, a
-                // restore or report anywhere in it ends the state, and else it stands.
-                let own_break = matches!(body.last(),
+                // restore or report anywhere in it ends the state, and else it stands. A
+                // guard's scope runs on to the block's end, so its statements are the
+                // block's (an `on_drop` closure's jumps stay in the closure).
+                let scope: Vec<&V2Stmt> = guard_scope(body).collect();
+                let own_break = matches!(scope.last(),
                     Some(V2Stmt::Break { label: Some(l), .. }) if l == label);
-                let run = &body[..body.len() - usize::from(own_break)];
-                let straight =
-                    !self.raw_edges && !jumps_to(run, label) && !run.iter().any(stmt_leaves);
+                let run = &scope[..scope.len() - usize::from(own_break)];
+                let straight = !self.raw_edges
+                    && run.iter().all(|s| match s {
+                        V2Stmt::Guard {
+                            init: GuardInit::OnDrop { .. },
+                            ..
+                        } => true,
+                        // The `else` of a lock that goes on into its scope always leaves:
+                        // like `if c { return; }`, only a jump to the block counts.
+                        V2Stmt::Guard {
+                            init: GuardInit::TryLock { on_locked, .. },
+                            ..
+                        } if scope_goes_on(s) => {
+                            !on_locked.body().is_some_and(|alt| jumps_to(alt, label))
+                        }
+                        _ => !jumps_to(std::slice::from_ref(*s), label) && !stmt_leaves(s),
+                    });
                 let (body_ended, out) = self.clobber_walk(body, clobbered);
                 if straight {
                     ended |= body_ended;
@@ -173,9 +269,6 @@ impl FileLinter<'_> {
                 } else {
                     inner_ended |= body_ended;
                 }
-            } else if let V2Stmt::Defer { body, .. } = s {
-                // A `defer` body runs when control leaves this list, after what follows.
-                defers.push((body, self.self_handles.clone()));
             } else {
                 for b in stmt_blocks(s) {
                     inner_ended |= self.clobber_walk(b, clobbered).0;
@@ -215,17 +308,18 @@ impl FileLinter<'_> {
         // Cleanups run last first, in the state where control leaves the list, and each
         // leaves its own state to the next. Where that state is not known, each is checked
         // from an unclobbered start: what it clobbers itself still counts.
-        if !defers.is_empty() && !exit_known {
+        let own: Vec<PendingCleanup> = self
+            .clobber_cleanups
+            .drain(base..)
+            .filter(|c| !c.released)
+            .collect();
+        self.clobber_cleanups = outer;
+        if !own.is_empty() && !exit_known {
             clobbered = None;
         }
-        for (body, held) in defers.into_iter().rev() {
-            // A handle held at registration or now may be the one the body names: either
-            // counts as a restore (a superset only hides findings).
-            let now = self.self_handles.clone();
-            self.self_handles.extend(held);
-            let (body_ended, out) = self.clobber_walk(body, clobbered);
-            self.self_handles.extend(now);
-            ended |= body_ended;
+        for cleanup in own.iter().rev() {
+            let (glue_ended, out) = self.clobber_walk_cleanup(cleanup, clobbered);
+            ended |= glue_ended;
             // The cleanups may never run, or run from states not told apart: each is checked
             // alone, and none hands its state on.
             if exit_known {
@@ -233,6 +327,37 @@ impl FileLinter<'_> {
             }
         }
         (ended, clobbered)
+    }
+
+    /// Walks `cleanup`'s closure from `clobbered`, each name a later `let` hid holding the
+    /// handle it held then.
+    fn clobber_walk_cleanup(
+        &mut self,
+        cleanup: &PendingCleanup,
+        clobbered: Option<Span>,
+    ) -> (bool, Option<Span>) {
+        let now: Vec<(String, bool)> = cleanup
+            .frozen
+            .iter()
+            .map(|(name, held)| {
+                let current = self.self_handles.contains(name);
+                if *held {
+                    self.self_handles.insert(name.clone());
+                } else {
+                    self.self_handles.remove(name);
+                }
+                (name.clone(), current)
+            })
+            .collect();
+        let walked = self.clobber_walk(&cleanup.glue, clobbered);
+        for (name, held) in now {
+            if held {
+                self.self_handles.insert(name);
+            } else {
+                self.self_handles.remove(&name);
+            }
+        }
+        walked
     }
 
     fn report_clobber(&mut self, use_at: Span, clobber_at: Span) {
@@ -285,12 +410,12 @@ impl FileLinter<'_> {
         // comparison (`1 < 2`) folds away, leaving the node before it as the last
         // result, where `return 1 < 2;` would run a compare. A literal or `&&` / `||`
         // with one may fold in part. Each comparison must read a place or call.
-        // A `defer` runs its block before each `return`, so the two forms lower
+        // An `on_drop` closure runs before each `return`, so the two forms lower
         // differently.
         // Only one test, or `a && b` of two: a longer chain lowers `return` through a
-        // local. Inside `with lock` (or `defer`, `animate`) `return` leaves through the
+        // local. Inside a block (`animate`, a guard's scope) `return` leaves through the
         // block's exit, after the test.
-        if may_fold(cond) || self.body_has_defer || self.in_block > 0 || !one_or_two_tests(cond) {
+        if may_fold(cond) || self.body_has_glue || self.in_block > 0 || !one_or_two_tests(cond) {
             return;
         }
         let suggestion = print_expr(cond).map(|c| format!("return {c};"));
@@ -731,4 +856,112 @@ fn unsafe_first(mut s: Option<&V2Stmt>) -> Option<&V2Stmt> {
         s = body.first();
     }
     s
+}
+
+/// An `on_drop` closure pending in `clobber_walk`: its guard's name, its body, the names a later
+/// `let` hid from it with whether each held this object's handle then, and whether it was
+/// released (or is on every path).
+#[derive(Clone)]
+pub(super) struct PendingCleanup {
+    name: String,
+    glue: Vec<V2Stmt>,
+    frozen: BTreeMap<String, bool>,
+    released: bool,
+}
+
+/// Whether guard `s`'s scope is the rest of its block (an `on_drop` guard, or a lock taken by
+/// `let .. else` or `?`), not an `if let` lock's `then` block.
+fn scope_goes_on(s: &V2Stmt) -> bool {
+    matches!(
+        s,
+        V2Stmt::Guard {
+            init: GuardInit::OnDrop { .. }
+                | GuardInit::TryLock {
+                    on_locked: OnLocked::Else(_) | OnLocked::Try,
+                    ..
+                },
+            ..
+        }
+    )
+}
+
+/// `list`'s statements, going on into the scope of each guard whose scope is the rest of its
+/// block.
+fn guard_scope(list: &[V2Stmt]) -> impl Iterator<Item = &V2Stmt> {
+    let mut list = list;
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let s = list.get(next)?;
+        next += 1;
+        if scope_goes_on(s)
+            && let V2Stmt::Guard { body, .. } = s
+        {
+            list = body;
+            next = 0;
+        }
+        Some(s)
+    })
+}
+
+/// Whether every path through `list` releases guard `name` (`drop` / `defuse`) before it can
+/// leave: its closure never runs when the scope ends.
+fn releases_on_every_path(list: &[V2Stmt], name: &str) -> bool {
+    for s in list {
+        if releases_always(s, name) {
+            return true;
+        }
+        if may_leave(s) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether every path through `s` releases guard `name`.
+fn releases_always(s: &V2Stmt, name: &str) -> bool {
+    let every = |b: &[V2Stmt]| releases_on_every_path(b, name);
+    match s {
+        V2Stmt::Release { name: n, .. } => n == name,
+        V2Stmt::If {
+            then_body,
+            else_body,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            then_body,
+            else_body,
+            ..
+        } => every(then_body) && every(else_body),
+        V2Stmt::Block { body, .. } => every(body),
+        V2Stmt::Guard { init, body, .. } => match init {
+            GuardInit::OnDrop { .. } => every(body),
+            GuardInit::TryLock { on_locked, .. } => {
+                on_locked.body().is_some_and(every) && every(body)
+            }
+        },
+        _ => false,
+    }
+}
+
+/// Whether control may leave the list from `s` or a statement nested in it (a jump, an
+/// error exit, a `?`, a lock's `?`, or a `raw` block, which may jump anywhere).
+fn may_leave(s: &V2Stmt) -> bool {
+    matches!(
+        s,
+        V2Stmt::Return { .. }
+            | V2Stmt::ReturnError { .. }
+            | V2Stmt::Break { .. }
+            | V2Stmt::Continue { .. }
+            | V2Stmt::RawAir { .. }
+            | V2Stmt::Guard {
+                init: GuardInit::TryLock {
+                    on_locked: OnLocked::Try,
+                    ..
+                },
+                ..
+            }
+    ) || stmt_exprs(s)
+        .into_iter()
+        .any(|e| expr_any(e, &mut |x| matches!(x, V2Expr::Try { .. })))
+        || nested_lists(s).into_iter().any(|b| b.iter().any(may_leave))
 }

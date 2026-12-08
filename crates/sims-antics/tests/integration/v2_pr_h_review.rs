@@ -164,16 +164,16 @@ fn multiline_numeric_targets_keep_the_entry_save() {
     );
 }
 
-/// A pinned variable shadowed in its scope is still live while a `defer` captured it, so another
-/// variable cannot take its slot.
+/// A pinned variable shadowed in its scope is still live while an `on_drop` closure captured it,
+/// so another variable cannot take its slot.
 #[test]
-fn shadowed_slots_captured_by_a_defer_stay_occupied() {
+fn shadowed_slots_captured_by_an_on_drop_stay_occupied() {
     expect_err_named(
-        "slot_defer.antics",
+        "slot_on_drop.antics",
         &obj(r#"    #[bhav]
     fn a(&mut self) {
         #[slot(0)] let x = 1;
-        defer { temp[0] = x; }
+        let _c = on_drop(|| { temp[0] = x; });
         let x = 2;
         #[slot(0)] let z = 3;
         raw { temp[2] := local[0]; }
@@ -190,7 +190,7 @@ fn inline_helpers_do_not_publish_into_pinned_words_early() {
     let air = expand(
         "slot_inline.antics",
         &obj(r#"    fn f() -> i16 {
-        defer { Dialog::ok(NOTES[0], NOTES[1]).show(); }
+        let _c = on_drop(|| { Dialog::ok(NOTES[0], NOTES[1]).show(); });
         return 9;
     }
     #[bhav]
@@ -575,16 +575,16 @@ fn for_else_field_reads_leave_no_exhaustion_restore() {
     assert_eq!(ls[found - 1], "}", "{body}");
 }
 
-/// A bool helper with a `defer` is not branched on directly: its cleanup would run between the
-/// condition and the caller's arm, which may read the last result.
+/// A bool helper with an `on_drop` guard is not branched on directly: its cleanup would run
+/// between the condition and the caller's arm, which may read the last result.
 #[test]
-fn bool_helpers_with_defers_branch_on_a_saved_flag() {
+fn bool_helpers_with_on_drop_guards_branch_on_a_saved_flag() {
     let air = expand(
         "bool_cleanup.antics",
         &obj(r#"    fn f() -> bool {
-        defer {
+        let _c = on_drop(|| {
             temp[1] = 99;
-        }
+        });
         return false;
     }
 
@@ -931,16 +931,17 @@ fn raw_loop_exits_cannot_skip_loop_work() {
     );
 }
 
-/// A bool helper whose `with lock` unlocks after its `return` is tested on a saved flag, like a
-/// `defer`: the unlock would otherwise replace the result the caller's arm reads.
+/// A bool helper whose `Mutex<()>` guard unlocks after its `return` is tested on a saved flag,
+/// like an `on_drop` guard: the unlock would otherwise replace the result the caller's arm reads.
 #[test]
 fn lock_helpers_branch_on_a_saved_flag() {
     let air = expand(
         "lock_result.antics",
         &obj_with(
-            "\n    occupied: bool,",
+            "\n    occupied: Mutex<()>,",
             r#"    fn f(&mut self) -> bool {
-        with lock(self.occupied) { return temp[0] == 0; }
+        let Some(_g) = self.occupied.try_lock() else { return false; };
+        return temp[0] == 0;
     }
     #[bhav]
     fn a(&mut self, sim: &mut Sim) {

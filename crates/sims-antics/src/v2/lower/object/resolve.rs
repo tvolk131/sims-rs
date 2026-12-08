@@ -328,16 +328,7 @@ pub(in crate::v2::lower) fn validate_helper_self_usage(
                         return Some(s);
                     }
                 }
-                V2Stmt::WithLock {
-                    lock_expr, body, ..
-                } => {
-                    if let Some(s) = find_self_in_expr(lock_expr, shadowed)
-                        .or_else(|| find_self_in_stmts(body, shadowed))
-                    {
-                        return Some(s);
-                    }
-                }
-                V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+                V2Stmt::Block { body, .. } => {
                     if let Some(s) = find_self_in_stmts(body, shadowed) {
                         return Some(s);
                     }

@@ -3,8 +3,7 @@
 //! ([`V2Stmt::Release`]).
 //!
 //! A guard's scope is a [`ScopeFrame`] whose first cleanup is the guard's glue (an `Unlock` of
-//! the mutex word, or the `on_drop` closure as a `Defer`; a later `defer` in the scope adds its
-//! own after it), so every exit the cleanup engine already
+//! the mutex word, or the `on_drop` closure as a `Glue`), so every exit the cleanup engine already
 //! handles (`return`, `break` / `continue`, labelled jumps, `?` / `panic!()` / `assert!`, a
 //! `#[cancel_on_abort]` exit, and falling off the end) runs it, last guard first. A release
 //! takes the glue out of the frame for the rest of the path it is on: at the top level of the
@@ -45,10 +44,10 @@ impl<'a> TreeLowerer<'a> {
         init: &GuardInit,
         body: &[V2Stmt],
     ) -> Result<()> {
-        if self.in_defer() {
+        if self.in_glue() {
             return Err(Error::at(
                 span,
-                "a guard cannot be taken inside an 'on_drop' closure or a 'defer' block: they run as a scope ends, where no new scope opens",
+                "a guard cannot be taken inside an 'on_drop' closure: it runs as a scope ends, where no new scope opens",
             ));
         }
         if self.checking_discarded == 0 {
@@ -64,7 +63,7 @@ impl<'a> TreeLowerer<'a> {
                 on_locked,
             } => self.lower_try_lock(span, name, place, holder.as_deref(), on_locked, body),
             GuardInit::OnDrop { body: glue } => {
-                let glue = self.defer_action(glue.clone());
+                let glue = self.glue_action(glue.clone());
                 self.check_glue(&glue)?;
                 self.lower_guard_scope(name, None, glue, body)
             }
@@ -80,15 +79,15 @@ impl<'a> TreeLowerer<'a> {
         }
         let frame = ScopeFrame {
             cleanups: vec![glue.clone()],
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             ..ScopeFrame::block()
         };
         self.check_discarded(|c| c.run_frame_cleanups(&frame))
     }
 
-    /// A `defer`-style cleanup that lowers `body` with the bindings in scope now.
-    pub(in crate::v2::lower) fn defer_action(&self, body: Vec<V2Stmt>) -> CleanupAction {
-        CleanupAction::Defer {
+    /// A glue cleanup that lowers `body` with the bindings in scope now.
+    pub(in crate::v2::lower) fn glue_action(&self, body: Vec<V2Stmt>) -> CleanupAction {
+        CleanupAction::Glue {
             owner_module: self.owner_module.clone(),
             in_object_scope: self.in_object_scope,
             self_receiver: self.self_receiver,
@@ -202,7 +201,7 @@ impl<'a> TreeLowerer<'a> {
     /// `stmts` in a block scope of their own.
     fn lower_scoped_block(&mut self, stmts: &[V2Stmt]) -> Result<()> {
         self.push_scope(ScopeFrame {
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             ..ScopeFrame::block()
         });
         let r = self.lower_stmts(stmts);
@@ -212,7 +211,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// Sets the mutex word to `value` and lowers the guard's scope with its unlock as glue. A
     /// word of the stack object is unlocked on the object it was locked on: when the scope may
-    /// leave the cursor elsewhere, the guard holds that object (as `with lock` does).
+    /// leave the cursor elsewhere, the guard holds that object.
     fn acquire_and_scope(
         &mut self,
         name: &str,
@@ -253,7 +252,7 @@ impl<'a> TreeLowerer<'a> {
                 mutex,
                 released: None,
             })),
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             ..ScopeFrame::block()
         });
         let prev_next = self.next_ignores_last_result;
@@ -366,8 +365,7 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        // The glue is the frame's first cleanup: a `defer` after the guard runs at the scope's
-        // end as before.
+        // The glue is the frame's first cleanup (a later guard opens a frame of its own).
         let glue = frame.cleanups.remove(0);
         guard.released = Some(glue.clone());
         if defuse {
@@ -375,7 +373,7 @@ impl<'a> TreeLowerer<'a> {
         }
         let now = ScopeFrame {
             cleanups: vec![glue],
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             ..ScopeFrame::block()
         };
         self.run_frame_cleanups(&now)

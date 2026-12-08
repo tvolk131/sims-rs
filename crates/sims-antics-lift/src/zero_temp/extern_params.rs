@@ -334,7 +334,6 @@ pub(super) fn stmt_direct_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         | V2Stmt::LetSome { init, .. }
         | V2Stmt::IfLetSome { init, .. } => vec![init],
         V2Stmt::Assign { target, value, .. } => vec![target, value],
-        V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
         V2Stmt::Match { scrutinee, .. } => vec![scrutinee],
         V2Stmt::Return { value: Some(v), .. } => vec![v],

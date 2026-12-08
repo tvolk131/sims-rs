@@ -56,12 +56,12 @@ fn open_pack_lock_proofs_shrink_under_the_slice() {
     );
 }
 
-/// A stereo-like interaction: one lock, released by the compiler's wrapper on every exit, around
+/// A stereo-like interaction: one `Mutex<()>` guard, released by its unlock on every exit, around
 /// a long dance loop that toggles and counts many attributes and locals that never decide whether
 /// the lock is released. The pre-slice prover tracked all of them exactly.
 const BUSY_STEREO: &str = r#"
 struct BusyStereo {
-    occupied: bool,
+    occupied: Mutex<()>,
     playing: bool,
     lit: bool,
     loud: bool,
@@ -76,7 +76,6 @@ struct BusyStereo {
 impl Default for BusyStereo {
     fn default() -> Self {
         Self {
-            occupied: false,
             playing: false,
             lit: false,
             loud: false,
@@ -97,8 +96,11 @@ impl Object for BusyStereo {
 }
 
 impl BusyStereo {
-    #[interaction("Dance", lock = self.occupied, guard = Self::can_dance)]
+    #[interaction("Dance", guard = Self::can_dance)]
     fn dance(&mut self, sim: &mut Sim) {
+        let Some(_guard) = self.occupied.try_lock() else {
+            return;
+        };
         self.lit = !self.playing;
         self.playing = true;
         self.session = self.session % 9 + 1;
@@ -130,7 +132,7 @@ impl BusyStereo {
     }
 
     fn can_dance(&self, sim: &Sim) -> bool {
-        !self.occupied
+        !self.occupied.is_locked()
     }
 }
 "#;

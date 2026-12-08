@@ -213,7 +213,7 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    /// Whether `with lock` on `b` would re-lock what `a` holds. A borrowed stack cell names
+    /// Whether a `Mutex` guard on `b` would re-lock what `a` holds. A borrowed stack cell names
     /// the cell it was borrowed from, as it did before the borrow took a snapshot.
     pub(super) fn same_lock(&self, a: &LValue, b: &LValue) -> bool {
         a == b
@@ -894,12 +894,21 @@ impl<'a> TreeLowerer<'a> {
         let Some((module, decl, local, args, span, via_self)) = self.direct_helper(expr)? else {
             return Ok(None);
         };
-        // Into mode stores the result in `dest` at the helper's `return`, before its defers
-        // run, and an `#[slot]` word is visible to raw code by number: either could observe the
-        // early store, so those keep the general path (store after the helper finishes).
+        // Into mode stores the result in `dest` at the helper's `return`, before its
+        // `on_drop` glue runs, and an `#[slot]` word is visible to raw code by number: either
+        // could observe the early store, so those keep the general path (store after the
+        // helper finishes).
         if decl.return_type.is_none()
             || dest.starts_with("__slot")
-            || super::specialize::stmts_any(&decl.body, &|s| matches!(s, V2Stmt::Defer { .. }))
+            || super::specialize::stmts_any(&decl.body, &|s| {
+                matches!(
+                    s,
+                    V2Stmt::Guard {
+                        init: GuardInit::OnDrop { .. },
+                        ..
+                    }
+                )
+            })
         {
             return Ok(None);
         }
@@ -972,7 +981,7 @@ impl<'a> TreeLowerer<'a> {
         let Some((module, decl, local, args, span, via_self)) = self.direct_helper(call)? else {
             return Ok(false);
         };
-        // A helper's cleanup (`defer`, `with lock`'s unlock) runs after its `return` routes the
+        // A helper's cleanup (a guard's drop glue) runs after its `return` routes the
         // branch, so the caller's arm would see the cleanup's last result rather than the
         // condition's (which a primitive such as `gosub_found_action` reads): the general path
         // tests a flag after it.
@@ -980,10 +989,7 @@ impl<'a> TreeLowerer<'a> {
             || stmts_return_through_loop(&decl.body)
             || super::specialize::stmts_any(&decl.body, &|s| {
                 // Every statement that registers a cleanup (`CleanupAction`).
-                matches!(
-                    s,
-                    V2Stmt::Defer { .. } | V2Stmt::WithLock { .. } | V2Stmt::Guard { .. }
-                )
+                matches!(s, V2Stmt::Guard { .. })
             })
         {
             return Ok(false);
@@ -1113,9 +1119,9 @@ impl<'a> TreeLowerer<'a> {
         if *bare_error {
             return false;
         }
+        // (An `on_drop` guard's scope runs to its block's end, so it is never in `prefix`.)
         !stmts_have_return(prefix)
-            && !prefix.iter().any(|s| matches!(s, V2Stmt::Defer { .. }))
-            && (prefix.is_empty() || self.in_defer() || self.enclosing_cancel_flag().is_none())
+            && (prefix.is_empty() || self.in_glue() || self.enclosing_cancel_flag().is_none())
     }
 
     /// Inlines a helper; with `TailCondition` (only for [`Self::has_single_inline_tail_return`]
@@ -1385,7 +1391,7 @@ impl<'a> TreeLowerer<'a> {
                     is_loop_body: false,
                     is_fn_root: true,
                     is_air_while: false,
-                    owner_defer_id: c.current_defer_id,
+                    owner_glue_id: c.current_glue_id,
                     cancel_flag: None,
                     restore_stack_on_break: false,
                     continue_step: None,
@@ -1420,7 +1426,7 @@ impl<'a> TreeLowerer<'a> {
         }
 
         let has_returns = stmts_have_return(&fn_decl.body);
-        let has_enclosing_cancel = !self.in_defer()
+        let has_enclosing_cancel = !self.in_glue()
             && self.enclosing_cancel_flag().is_some()
             && (fn_mod != "std::prelude" || stmts_may_cancel_or_call_helper(&fn_decl.body));
         let branch = matches!(&mode, InlineCallMode::Branch(_));
@@ -1490,7 +1496,7 @@ impl<'a> TreeLowerer<'a> {
                 ret_flag,
                 target,
                 ret_kind: ret_kind.clone(),
-                owner_defer_id: self.current_defer_id,
+                owner_glue_id: self.current_glue_id,
             });
         }
 
@@ -1501,7 +1507,7 @@ impl<'a> TreeLowerer<'a> {
             c.push_scope(ScopeFrame {
                 is_fn_root: true,
                 is_air_while: needs_wrapper,
-                owner_defer_id: c.current_defer_id,
+                owner_glue_id: c.current_glue_id,
                 ..ScopeFrame::block()
             });
             let prev_next = c.next_ignores_last_result;

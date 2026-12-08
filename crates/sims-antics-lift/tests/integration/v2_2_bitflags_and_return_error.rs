@@ -686,9 +686,9 @@ impl StepTwo {{
             "let e = 3; self.n = e; if self.n == 1 { panic!(); }",
         );
         expect_err_named(
-            "try in defer.antics",
-            &obj("", "defer { (self.n > 1)?; } self.n = 2;"),
-            "'?' cannot exit out of a 'defer' block",
+            "try in on_drop.antics",
+            &obj("", "let _c = on_drop(|| { (self.n > 1)?; }); self.n = 2;"),
+            "'?' cannot leave an 'on_drop' closure",
         );
     }
 }

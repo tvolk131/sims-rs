@@ -387,13 +387,7 @@ impl<'a> Walker<'a, '_> {
                 self.expr(value);
                 self.escape(value);
             }
-            V2Stmt::WithLock {
-                lock_expr, body, ..
-            } => {
-                self.expr(lock_expr);
-                self.block(body);
-            }
-            V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => self.block(body),
+            V2Stmt::Block { body, .. } => self.block(body),
             V2Stmt::Guard { init, body, .. } => {
                 // `try_lock` stores to its mutex word (and its glue again); the holder is read.
                 if let GuardInit::TryLock { place, holder, .. } = init {

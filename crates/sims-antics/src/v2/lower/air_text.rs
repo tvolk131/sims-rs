@@ -108,27 +108,6 @@ pub(super) fn cmp_op_str(op: V2BinOp) -> &'static str {
     }
 }
 
-pub(super) fn expr_starts_with_not_self_field(expr: &V2Expr, field_name: &str) -> bool {
-    match expr {
-        V2Expr::Unary {
-            op: V2UnaryOp::Not,
-            inner,
-            ..
-        } => matches!(
-            inner.as_ref(),
-            V2Expr::Field { base, field, .. }
-                if field == field_name
-                    && matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "self")
-        ),
-        V2Expr::Binary {
-            lhs,
-            op: V2BinOp::And,
-            ..
-        } => expr_starts_with_not_self_field(lhs, field_name),
-        _ => false,
-    }
-}
-
 /// `text` with `pat` replaced by `with` outside `"..."` string literals (a dialog string may
 /// spell anything).
 pub(super) fn replace_outside_strings(text: &str, pat: &str, with: &str) -> String {

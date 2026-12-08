@@ -153,8 +153,8 @@ fn assert_builds_exactly_the_statement_it_stands_for() {
         ),
         (
             "wrapped tree call",
-            "if find_best_object(prep) {} defer { self.m = 4; } assert!(self.ok(sim)); self.m = 1;",
-            "if find_best_object(prep) {} defer { self.m = 4; } self.ok(sim)?; self.m = 1;",
+            "if find_best_object(prep) {} let _c = on_drop(|| { self.m = 4; }); assert!(self.ok(sim)); self.m = 1;",
+            "if find_best_object(prep) {} let _c = on_drop(|| { self.m = 4; }); self.ok(sim)?; self.m = 1;",
         ),
         (
             "object type test",
@@ -226,17 +226,23 @@ fn assert_rejects_no_condition_a_message_and_value_use() {
         "'assert!' takes no message",
     );
     for (body, what) in [
-        ("defer { assert!(false); }", "'assert!'"),
-        ("defer { assert!(self.n < 3); }", "'assert!'"),
-        ("defer { assert!(self.ok(sim)); }", "'assert!'"),
-        ("defer { panic!(); }", "'panic!()'"),
+        ("let _c = on_drop(|| { assert!(false); });", "'assert!'"),
+        (
+            "let _c = on_drop(|| { assert!(self.n < 3); });",
+            "'assert!'",
+        ),
+        (
+            "let _c = on_drop(|| { assert!(self.ok(sim)); });",
+            "'assert!'",
+        ),
+        ("let _c = on_drop(|| { panic!(); });", "'panic!()'"),
     ] {
         expect_err(
             &obj(
                 "    #[bhav(id = 4201)] fn ok(&self, sim: &Sim) -> bool { self.n > 0 }",
                 body,
             ),
-            &format!("{what} cannot exit out of a 'defer' block"),
+            &format!("{what} cannot leave an 'on_drop' closure"),
         );
     }
     expect_err(
@@ -613,13 +619,14 @@ fn repeat_is_a_plain_name() {
 
 // ---- -> bool interaction methods -----------------------------------------------------------
 
-/// An object whose interaction method `go` is `sig { body }`, with the optional `lock`.
+/// An object whose interaction method `go` is `sig { lock body }`: `lock` is empty or takes
+/// the `Mutex<()>` field `busy` first.
 fn interaction(lock: &str, sig: &str, body: &str) -> String {
     format!(
         r#"#[derive(Default)]
 struct Polish {{
     n: i16,
-    busy: bool,
+    busy: Mutex<()>,
 }}
 
 impl Object for Polish {{
@@ -628,8 +635,8 @@ impl Object for Polish {{
 }}
 
 impl Polish {{
-    #[interaction("Go"{lock})]
-    fn go(&mut self, sim: &mut Sim){sig} {{ {body} }}
+    #[interaction("Go")]
+    fn go(&mut self, sim: &mut Sim){sig} {{ {lock}{body} }}
 }}
 "#
     )
@@ -637,7 +644,10 @@ impl Polish {{
 
 #[test]
 fn a_bool_interaction_method_builds_what_its_void_spelling_builds() {
-    for lock in ["", ", lock = self.busy"] {
+    for lock in [
+        "",
+        "let Some(_g) = self.busy.try_lock() else { return false; }; ",
+    ] {
         same(
             "-> bool",
             &interaction(

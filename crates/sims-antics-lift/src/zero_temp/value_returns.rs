@@ -53,8 +53,7 @@ fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
         } => body_writes_temp_k(then_body, ret_k) || body_writes_temp_k(else_body, ret_k),
         V2Stmt::While { body, .. }
         | V2Stmt::Block { body, .. }
-        | V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. } => body_writes_temp_k(body, ret_k),
+        => body_writes_temp_k(body, ret_k),
         V2Stmt::LetSome { else_body, .. } => body_writes_temp_k(else_body, ret_k),
         V2Stmt::ForEach {
             body, else_body, ..
@@ -172,10 +171,7 @@ fn analyze_private_ret_temp_k(
                             return false;
                         }
                     }
-                    V2Stmt::While { body, .. }
-                    | V2Stmt::Block { body, .. }
-                    | V2Stmt::WithLock { body, .. }
-                    | V2Stmt::Defer { body, .. } => {
+                    V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => {
                         if !self.walk(body, false) {
                             return false;
                         }
@@ -597,7 +593,7 @@ fn tuple_return_body(idx: &SourceIndex, body: &[V2Stmt]) -> Option<(Vec<u8>, Vec
                         text: "return None;".to_owned(),
                     });
                 }
-                V2Stmt::Return { .. } | V2Stmt::Defer { .. } | V2Stmt::RawAir { .. } => {
+                V2Stmt::Return { .. } | V2Stmt::RawAir { .. } => {
                     return None;
                 }
                 _ => {

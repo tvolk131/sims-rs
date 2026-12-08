@@ -104,8 +104,8 @@ struct Facts {
     /// A write other than `param[i] = K;`.
     other_write: bool,
     const_writes: Vec<Span>,
-    /// The word appears where the analysis does not follow it (a closure, a block value, a
-    /// `defer`): nothing is folded.
+    /// The word appears where the analysis does not follow it (a closure, a block value, an
+    /// `on_drop` closure): nothing is folded.
     bail: bool,
 }
 
@@ -308,14 +308,6 @@ impl Walk<'_> {
                 self.facts.other_write = true;
                 Some(None)
             }
-            V2Stmt::Defer { body, .. } => {
-                // A deferred body runs at a scope exit the walk does not place: one that names
-                // the word, writes it or calls user code is not followed.
-                if self.mentions(body) || self.body_effects(body) {
-                    self.facts.bail = true;
-                }
-                Some(state)
-            }
             V2Stmt::If {
                 cond,
                 then_body,
@@ -393,16 +385,18 @@ impl Walk<'_> {
                 let fall = self.flow(body, state);
                 join_reach(fall, Some(self.head(body, state)))
             }
-            V2Stmt::WithLock {
-                lock_expr, body, ..
-            } => {
-                self.scan(lock_expr, state);
-                let state = self.after_expr_writes(lock_expr, state);
-                self.flow(body, state)
-            }
-            // A guard is the `if` / block it means.
+            // A guard is the `if` / block it means. An `on_drop` closure runs at a scope exit
+            // the walk does not place: one that names the word, writes it or calls user code
+            // is not followed.
             V2Stmt::Guard { .. } => match s.guard_view() {
-                Some(view) => self.flow(&view, state),
+                Some(view) => {
+                    if let Some(glue) = &view.glue
+                        && (self.mentions(glue) || self.body_effects(glue))
+                    {
+                        self.facts.bail = true;
+                    }
+                    self.flow(std::slice::from_ref(&view.stmt), state)
+                }
                 None => Some(state),
             },
             V2Stmt::Break { .. } | V2Stmt::Continue { .. } => None,

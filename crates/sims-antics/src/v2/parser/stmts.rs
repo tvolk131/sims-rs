@@ -132,6 +132,12 @@ impl Parser {
             {
                 self.peek_at(3).kind == TokenKind::Bang
             }
+            // The removed `defer { .. }` / `with lock(..) { .. }` statements reach their removal
+            // errors as statements; `defer` / `with` alone are names.
+            TokenKind::Ident(kw) if kw == "defer" => self.peek_at(3).kind == TokenKind::LBrace,
+            TokenKind::Ident(kw) if kw == "with" => {
+                matches!(&self.peek_at(3).kind, TokenKind::Ident(w) if w == "lock")
+            }
             TokenKind::Ident(kw) => matches!(
                 kw.as_str(),
                 "let"
@@ -143,8 +149,6 @@ impl Parser {
                     | "for"
                     | "raw"
                     | "unsafe"
-                    | "defer"
-                    | "with"
                     | "return"
                     | "break"
                     | "continue"
@@ -347,7 +351,9 @@ impl Parser {
         if let TokenKind::Ident(kw) = &self.peek().kind {
             match kw.as_str() {
                 "let" => return self.parse_let_stmt(span),
-                "with" => return self.parse_with_lock_stmt(span),
+                "with" if matches!(&self.peek_at(1).kind, TokenKind::Ident(w) if w == "lock") => {
+                    return Err(Error::at(span, WITH_LOCK_REMOVED));
+                }
                 "unsafe" if self.peek_at(1).kind == TokenKind::LBrace && !self.at_unsafe_tail() => {
                     self.bump();
                     self.unsafe_depth += 1;
@@ -361,10 +367,8 @@ impl Parser {
                         is_unsafe: true,
                     });
                 }
-                "defer" => {
-                    self.bump();
-                    let body = self.parse_block()?;
-                    return Ok(V2Stmt::Defer { span, body });
+                "defer" if self.peek_at(1).kind == TokenKind::LBrace => {
+                    return Err(Error::at(span, DEFER_REMOVED));
                 }
                 "while" => return self.parse_while_stmt(span),
                 "loop" if self.peek_at(1).kind == TokenKind::LBrace => {
@@ -768,8 +772,7 @@ fn let_stmt(
     })
 }
 
-/// Whether `body` binds a name for the rest of its list or runs a `defer` (or a guard's glue)
-/// at its end.
+/// Whether `body` binds a name for the rest of its list or runs a guard's glue at its end.
 fn declares(body: &[V2Stmt]) -> bool {
     body.iter().any(|s| {
         matches!(
@@ -777,11 +780,16 @@ fn declares(body: &[V2Stmt]) -> bool {
             V2Stmt::Let { .. }
                 | V2Stmt::LetSome { .. }
                 | V2Stmt::LetUninit { .. }
-                | V2Stmt::Defer { .. }
                 | V2Stmt::Guard { .. }
         )
     })
 }
+
+/// `with lock(place) { .. }` is gone (v3.2 Wave 6D-2B): a `Mutex<()>` guard says the same.
+const WITH_LOCK_REMOVED: &str = "'with lock(..) { .. }' was removed: make the field a 'Mutex<()>' and take it for the rest of the block ('let Some(_guard) = self.occupied.try_lock() else { return false; };')";
+
+/// `defer { .. }` is gone (v3.2 Wave 6D-2B): an `on_drop` guard says the same.
+const DEFER_REMOVED: &str = "'defer { .. }' was removed: bind an 'on_drop' guard for the rest of the block ('let _cleanup = on_drop(|| { .. });')";
 
 /// `let _ = ...try_lock()..` / `let _ = on_drop(..)`: Rust drops a value bound to `_` at once.
 const GUARD_UNDERSCORE: &str = "'_' binds no guard, so it would be dropped at once (the lock released, the closure run): name it ('_g') to keep it to the end of its block";
@@ -797,10 +805,11 @@ fn is_try_lock(e: &V2Expr) -> bool {
     }
 }
 
-/// Whether `e` is a field (`self.occupied`, `o.occupied`), the only place a `Mutex<T>` lives:
-/// `.try_lock(..)` on anything else (`self.try_lock(sim)`) calls a method of that name.
+/// Whether `e` is a field (`self.occupied`, `o.occupied`), the only place a `Mutex<T>` lives,
+/// or an indexed word (`o.attr[0]`), which lowering refuses as no mutex: `.try_lock(..)` on
+/// anything else (`self.try_lock(sim)`) calls a method of that name.
 fn is_field_place(e: &V2Expr) -> bool {
-    matches!(e, V2Expr::Field { .. })
+    matches!(e, V2Expr::Field { .. } | V2Expr::Index { .. })
 }
 
 /// A `try_lock` call's mutex place and holder, as [`GuardInit::TryLock`] holds them.
@@ -1004,8 +1013,8 @@ fn mark_guard_uses(body: &mut [V2Stmt], name: &str, mutex: bool, nested: bool) -
 
 /// An `on_drop` closure's body runs as its guard's scope ends, on whichever exit: nothing in
 /// it may leave it (`return`, `?`, `assert!`, `panic!()`, a `break` / `continue` to a loop
-/// or block outside it), jump by a raw edge, or open a scope with exits of its own (`defer`,
-/// a guard). Checked here so a glue no exit emits (one `defuse`d on every path) is checked
+/// or block outside it), jump by a raw edge, or open a scope with exits of its own (a
+/// guard). Checked here so a glue no exit emits (one `defuse`d on every path) is checked
 /// too. `loops`: the closure's loops around `list`; `labels`: its labels in scope.
 fn check_on_drop_glue(list: &[V2Stmt], loops: usize, labels: &mut Vec<String>) -> Result<()> {
     const WHY: &str = "an 'on_drop' closure runs as its scope ends";
@@ -1025,7 +1034,6 @@ fn check_on_drop_glue(list: &[V2Stmt], loops: usize, labels: &mut Vec<String>) -
                 Some(format!("a jump to '{l} cannot leave"))
             }
             V2Stmt::RawAir { .. } => Some("'raw { .. }' is not allowed in".to_owned()),
-            V2Stmt::Defer { .. } => Some("'defer' is not allowed in".to_owned()),
             V2Stmt::Guard { .. } => Some("a guard cannot be taken in".to_owned()),
             _ => None,
         };

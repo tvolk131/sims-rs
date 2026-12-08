@@ -67,14 +67,7 @@ impl BodySlotUsage {
                         self.walk_expr(target, top_level);
                     }
                 }
-                V2Stmt::WithLock {
-                    lock_expr, body, ..
-                } => {
-                    self.walk_expr(lock_expr, top_level);
-                    self.leading_stopped = 0xFF;
-                    self.walk_stmts(body, false);
-                }
-                V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+                V2Stmt::Block { body, .. } => {
                     self.leading_stopped = 0xFF;
                     self.walk_stmts(body, false);
                 }

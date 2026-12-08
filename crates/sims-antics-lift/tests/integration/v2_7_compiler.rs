@@ -42,12 +42,7 @@ fn obj(items: &str, body: &str) -> String {
 
 /// [`obj`] whose tree `t` declares the contexts `ctx` after its receiver (`", lot: &Lot"`).
 fn obj_in(ctx: &str, items: &str, body: &str) -> String {
-    let fields = [
-        "n: i16 = 0",
-        "m: i16 = 0",
-        "k: i16 = 0",
-        "busy: bool = false",
-    ];
+    let fields = ["n: i16", "m: i16", "k: i16", "busy: Mutex<()>"];
     let items =
         format!("\n    {items}\n    #[bhav(id = 4200)] fn t(&mut self{ctx}) {{ {body} }}\n");
     wrap_probe(&fields, "", &items).to_owned()
@@ -94,12 +89,7 @@ mod labels {
     #[test]
     fn labelled_jumps_run_as_in_rust() {
         let object = wrap_probe(
-            &[
-                "n: i16 = 0",
-                "m: i16 = 0",
-                "k: i16 = 0",
-                "busy: bool = false",
-            ],
+            &["n: i16", "m: i16", "k: i16", "busy: Mutex<()>"],
             "",
             r#"
     #[bhav(id = 4200)] fn nested(&mut self) {
@@ -145,7 +135,7 @@ mod labels {
 
     #[bhav(id = 4203)] fn locked(&mut self) {
         'b: {
-            with lock(self.busy) {
+            if let Some(_g) = self.busy.try_lock() {
                 if self.n == 0 {
                     break 'b;
                 }
@@ -153,13 +143,13 @@ mod labels {
             }
             self.m += 1;
         }
-        if self.busy {
+        if self.busy.is_locked() {
             self.k = 9;
         }
     }
 
     #[bhav(id = 4204)] fn locked_return(&mut self) {
-        with lock(self.busy) {
+        if let Some(_g) = self.busy.try_lock() {
             'b: {
                 if self.n == 0 {
                     break 'b;
@@ -273,7 +263,7 @@ expect = { attrs = { k = 2, busy = 0 } }
 
         let src = obj(
             "",
-            "'a: while self.n < 3 { defer { self.m = 7; } 'b: { defer { self.m = 8; } if self.n == 1 { break 'a; } self.n += 1; } }",
+            "'a: while self.n < 3 { let _c1 = on_drop(|| { self.m = 7; }); 'b: { let _c2 = on_drop(|| { self.m = 8; }); if self.n == 1 { break 'a; } self.n += 1; } }",
         );
         // The cleanups run innermost first before the jump, as written out here.
         assert_eq!(
@@ -309,9 +299,9 @@ expect = { attrs = { k = 2, busy = 0 } }
         expect_err(
             &obj(
                 "",
-                "'a: while self.n < 3 { defer { break 'a; } self.n += 1; }",
+                "'a: while self.n < 3 { let _c = on_drop(|| { break 'a; }); self.n += 1; }",
             ),
-            "'break' cannot exit out of a 'defer' block",
+            "a jump to 'a cannot leave an 'on_drop' closure",
         );
         expect_err(
             &obj("fn helper() { break 'a; }", "'a: loop { helper(); }"),
@@ -334,7 +324,7 @@ expect = { attrs = { k = 2, busy = 0 } }
         );
     }
 
-    /// A label scoped to a handler or a `defer` body works inside it.
+    /// A label scoped to a handler or an `on_drop` closure works inside it.
     /// Code Rust accepts: a label on a loop that never runs, and a `continue` of a loop's own
     /// label, which stays in the loop (so a `loop` left only by `return` still always returns).
     #[test]
@@ -363,7 +353,7 @@ expect = { attrs = { k = 2, busy = 0 } }
     }
 
     #[test]
-    fn labels_inside_handlers_and_defers() {
+    fn labels_inside_handlers_and_on_drop_closures() {
         let handler = "for event in Anim::new(3).table(1).event_param() { 'h: loop { if event == 2 { break 'h; } self.n += 1; } }";
         assert_eq!(
             nodes(&compile_object(&obj("", handler))),
@@ -376,7 +366,7 @@ expect = { attrs = { k = 2, busy = 0 } }
         );
         compile_object(&obj(
             "",
-            "'a: while self.n < 4 { defer { 'a: loop { if self.m == 1 { break 'a; } self.m -= 1; } } self.n += 1; }",
+            "'a: while self.n < 4 { let _c4 = on_drop(|| { 'a: loop { if self.m == 1 { break 'a; } self.m -= 1; } }); self.n += 1; }",
         ));
     }
 

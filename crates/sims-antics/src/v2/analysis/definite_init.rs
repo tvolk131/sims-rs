@@ -112,11 +112,15 @@ pub fn first_unassigned_read(
         best
     }
 
-    /// Evaluates active `defer` blocks in reverse registration (LIFO) order, returning the
-    /// earliest uninitialized read if one runs before any newer defer definitely writes `name`,
-    /// or falling back to `outer` when no defer in `defers` definitely writes `name`.
-    fn effective_defer_read(defers: &[(Option<Span>, bool)], outer: Option<Span>) -> Option<Span> {
-        for &(read, writes) in defers.iter().rev() {
+    /// Evaluates active cleanups (`on_drop` glue) in reverse registration (LIFO) order,
+    /// returning the earliest uninitialized read if one runs before any newer cleanup
+    /// definitely writes `name`, or falling back to `outer` when no cleanup in `cleanups`
+    /// definitely writes `name`.
+    fn effective_cleanup_read(
+        cleanups: &[(Option<Span>, bool)],
+        outer: Option<Span>,
+    ) -> Option<Span> {
+        for &(read, writes) in cleanups.iter().rev() {
             if let Some(at) = read {
                 return Some(at);
             }
@@ -133,9 +137,9 @@ pub fn first_unassigned_read(
         user: &'a dyn Fn(&str) -> bool,
         raw_edges: bool,
         enums: &'a BTreeMap<String, Option<Vec<String>>>,
-        /// Earliest uninitialized read inside an active enclosing `defer` block (runs on early
+        /// Earliest uninitialized read inside an active enclosing cleanup (runs on early
         /// exits like `return`, `return error`, `?`, `break`, `continue`).
-        defer_read: Option<Span>,
+        cleanup_read: Option<Span>,
         /// Tree-wide pending raw jumps taken while `name` was still uninitialized.
         raw_bypass: &'a std::cell::RefCell<RawBypass>,
     }
@@ -251,27 +255,25 @@ pub fn first_unassigned_read(
                     && arms.iter().all(|a| all_leave(&a.body))
             }
             V2Stmt::Block { label, body, .. } => all_leave(body) && !jumps_to(body, label),
-            V2Stmt::WithLock { body, .. } => all_leave(body),
             V2Stmt::Guard { .. } => s
                 .guard_view()
-                .is_some_and(|view| view.iter().any(|st| stmt_leaves_any(st, enums))),
+                .is_some_and(|view| stmt_leaves_any(&view.stmt, enums)),
             _ => false,
         }
     }
 
     /// Whether `s` contains any early scope-exit (`return`, `return error`, `break`, `continue`,
-    /// or `?`) outside a nested `defer`.
+    /// or `?`) outside a nested guard's glue.
     fn stmt_may_exit_scope(s: &V2Stmt) -> bool {
         match s {
             V2Stmt::Return { .. }
             | V2Stmt::ReturnError { .. }
             | V2Stmt::Break { .. }
             | V2Stmt::Continue { .. } => return true,
-            V2Stmt::Defer { .. } => return false,
             V2Stmt::Guard { .. } => {
                 return s
                     .guard_view()
-                    .is_some_and(|view| view.iter().any(stmt_may_exit_scope));
+                    .is_some_and(|view| stmt_may_exit_scope(&view.stmt));
             }
             _ => {}
         }
@@ -395,12 +397,6 @@ pub fn first_unassigned_read(
                     flags.remove(name.as_str());
                 }
             }
-            V2Stmt::WithLock {
-                lock_expr: V2Expr::Ident(_, k),
-                ..
-            } => {
-                flags.remove(k.as_str());
-            }
             _ => {}
         }
         for e in stmt_exprs(s) {
@@ -429,7 +425,7 @@ pub fn first_unassigned_read(
             V2Expr::Bool(_, true) => return (CondWrite::Unknown, CondWrite::Unreachable),
             V2Expr::Bool(_, false) => return (CondWrite::Unreachable, CondWrite::Unknown),
             V2Expr::Block { body, .. } => {
-                stmt_events(body, true, cx, flags, out, breaks);
+                stmt_events(body, None, true, cx, flags, out, breaks);
                 let leaves = !cx.raw_edges && body.iter().any(|s| stmt_leaves_any(s, cx.enums));
                 return if leaves {
                     (CondWrite::Unreachable, CondWrite::Unreachable)
@@ -480,12 +476,12 @@ pub fn first_unassigned_read(
                 }
                 return res;
             }
-            // `expr?` exits on false (running any active `defer`), so any write guaranteed on
-            // `expr == true` holds on fallthrough, while an unwritten false exit runs `defer_read`.
+            // `expr?` exits on false (running any active cleanup), so any write guaranteed on
+            // `expr == true` holds on fallthrough, while an unwritten false exit runs `cleanup_read`.
             V2Expr::Try { inner, .. } => {
                 let (t, f) = expr_events(inner, cx, flags, out, breaks);
                 if f == CondWrite::Unknown
-                    && let Some(at) = cx.defer_read
+                    && let Some(at) = cx.cleanup_read
                 {
                     out.push(Event::Read(at));
                 }
@@ -815,7 +811,7 @@ pub fn first_unassigned_read(
             // A closure (an iterator combinator's test) may run zero or multiple times:
             // invalidate flags mutated anywhere in it before scanning, and forward only an
             // unassigned read (never a guaranteed post-call write). If `param == name`, shadow
-            // `name` inside `body` while still tracking outer `defer_read`, breaks, and raw
+            // `name` inside `body` while still tracking outer `cleanup_read`, breaks, and raw
             // jumps.
             let mut body_ev = Vec::new();
             let mut sub_flags = flags.clone();
@@ -830,6 +826,7 @@ pub fn first_unassigned_read(
             };
             stmt_events(
                 body,
+                None,
                 true,
                 &body_cx,
                 &mut sub_flags,
@@ -844,10 +841,14 @@ pub fn first_unassigned_read(
         }
     }
 
-    /// `nested`: `list` is inside the one the binding is read in, so a `defer` of `list` runs
-    /// at the end of a scope that statements after `list` follow.
+    /// `glue`: an `on_drop` guard's glue ([`V2Stmt::guard_view`]), registered before `list[0]`
+    /// as the cleanup of `list`'s scope. `nested`: `list` is inside the one the binding is read
+    /// in, so the cleanups of `list` run at the end of a scope that statements after `list`
+    /// follow.
+    #[allow(clippy::too_many_arguments)]
     fn stmt_events(
         list: &[V2Stmt],
+        glue: Option<&[V2Stmt]>,
         nested: bool,
         cx: &Cx<'_>,
         flags: &mut FlagWrites,
@@ -865,27 +866,63 @@ pub fn first_unassigned_read(
             }
             false
         };
-        // Registered `defer` blocks in this statement list in registration order:
-        // `(first_uninitialized_read, definitely_writes)`. At scope exit they execute in LIFO
-        // (reverse registration) order.
-        let mut defers: Vec<(Option<Span>, bool)> = Vec::new();
+        // The cleanups of this statement list (an `on_drop` guard's glue) in registration
+        // order: `(first_uninitialized_read, definitely_writes)`. At scope exit they execute in
+        // LIFO (reverse registration) order.
+        let mut cleanups: Vec<(Option<Span>, bool)> = Vec::new();
+        // The glue runs when the scope ends, after every statement of `list`, so a flag any
+        // of them mutates is invalidated before checking it.
+        if let Some(glue) = glue {
+            let mut events = Vec::new();
+            let mut sub_flags = flags.clone();
+            for later in list {
+                invalidate_mutated_flags(later, &mut sub_flags);
+            }
+            let mut glue_breaks = UnwrittenBreaks::new();
+            let glue_cx = Cx {
+                cleanup_read: None,
+                ..*cx
+            };
+            stmt_events(
+                glue,
+                None,
+                true,
+                &glue_cx,
+                &mut sub_flags,
+                &mut events,
+                &mut glue_breaks,
+            );
+            let d_read = match summarize_events(&events) {
+                Some(Event::Read(at)) => Some(at),
+                _ => None,
+            };
+            let d_write = events
+                .iter()
+                .take_while(|e| !matches!(e, Event::Shadow))
+                .any(|e| matches!(e, Event::Write));
+            cleanups.push((d_read, d_write));
+            for g in glue {
+                invalidate_mutated_flags(g, flags);
+            }
+        }
         let mut return_only_exit = false;
         let mut shadowed = false;
         let mut scratch_breaks = UnwrittenBreaks::new();
         for (i, s) in list.iter().enumerate() {
             let written_before = is_definitely_written(out);
-            let active_defer_read = if written_before {
+            let active_cleanup_read = if written_before {
                 None
             } else {
-                effective_defer_read(&defers, cx.defer_read)
+                effective_cleanup_read(&cleanups, cx.cleanup_read)
             };
-            // For breaks/early exits, a newer defer that writes before any older defer reads
+            // For breaks/early exits, a newer cleanup that writes before any older cleanup reads
             // initializes `name` before scope exit completes.
-            let covered_by_defer =
-                !written_before && active_defer_read.is_none() && defers.iter().any(|&(_, w)| w);
-            let covered = written_before || covered_by_defer;
+            let covered_by_cleanup = !written_before
+                && active_cleanup_read.is_none()
+                && cleanups.iter().any(|&(_, w)| w);
+            let covered = written_before || covered_by_cleanup;
             let step_cx = Cx {
-                defer_read: active_defer_read,
+                cleanup_read: active_cleanup_read,
                 ..*cx
             };
             let active_breaks = if covered {
@@ -899,14 +936,14 @@ pub fn first_unassigned_read(
             match s {
                 V2Stmt::Break { label, .. } => {
                     if !covered {
-                        if let Some(at) = active_defer_read {
+                        if let Some(at) = active_cleanup_read {
                             out.push(Event::Read(at));
                         }
                         active_breaks.insert(label.clone());
                     }
                 }
                 V2Stmt::Continue { .. } | V2Stmt::ReturnError { .. } => {
-                    if !covered && let Some(at) = active_defer_read {
+                    if !covered && let Some(at) = active_cleanup_read {
                         out.push(Event::Read(at));
                     }
                 }
@@ -916,7 +953,7 @@ pub fn first_unassigned_read(
                         scan_expr_closures(v, &step_cx, flags, out, active_breaks);
                     }
                     if !is_definitely_written(out)
-                        && let Some(at) = active_defer_read
+                        && let Some(at) = active_cleanup_read
                     {
                         out.push(Event::Read(at));
                     }
@@ -960,7 +997,7 @@ pub fn first_unassigned_read(
                 }
                 // A new binding of the name ends this one's scope for what follows.
                 // Its initializer, and the diverging branches in it, run first and see this
-                // binding. Any active `defer` of the outer binding still runs at scope exit.
+                // binding. Any active cleanup of the outer binding still runs at scope exit.
                 V2Stmt::Let { init, .. } if s.binds(name) => {
                     let mut init_ev = Vec::new();
                     let mut init_flags = flags.clone();
@@ -975,6 +1012,7 @@ pub fn first_unassigned_read(
                                 let mut ignored_breaks = UnwrittenBreaks::new();
                                 stmt_events(
                                     b,
+                                    None,
                                     true,
                                     &step_cx,
                                     &mut sub_flags,
@@ -989,9 +1027,9 @@ pub fn first_unassigned_read(
                     }
                     if !is_definitely_written(out) {
                         let outer = cx
-                            .defer_read
+                            .cleanup_read
                             .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope));
-                        if let Some(at) = effective_defer_read(&defers, outer) {
+                        if let Some(at) = effective_cleanup_read(&cleanups, outer) {
                             out.push(Event::Read(at));
                         }
                     }
@@ -1007,6 +1045,7 @@ pub fn first_unassigned_read(
                     let mut sub_flags = flags.clone();
                     stmt_events(
                         else_body,
+                        None,
                         true,
                         &step_cx,
                         &mut sub_flags,
@@ -1015,9 +1054,9 @@ pub fn first_unassigned_read(
                     );
                     if !is_definitely_written(out) {
                         let outer = cx
-                            .defer_read
+                            .cleanup_read
                             .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope));
-                        if let Some(at) = effective_defer_read(&defers, outer) {
+                        if let Some(at) = effective_cleanup_read(&cleanups, outer) {
                             out.push(Event::Read(at));
                         }
                     }
@@ -1046,32 +1085,15 @@ pub fn first_unassigned_read(
                 } if n == name => {
                     if !is_definitely_written(out) {
                         let outer = cx
-                            .defer_read
+                            .cleanup_read
                             .filter(|_| list[i + 1..].iter().any(stmt_may_exit_scope));
-                        if let Some(at) = effective_defer_read(&defers, outer) {
+                        if let Some(at) = effective_cleanup_read(&cleanups, outer) {
                             out.push(Event::Read(at));
                         }
                     }
                     shadowed = true;
                     out.push(Event::Shadow);
                     flags.remove(n.as_str());
-                }
-                // `with lock(x)` sets `x` before its body runs, without reading it.
-                V2Stmt::WithLock {
-                    lock_expr, body, ..
-                } if is_ident(lock_expr, name) => {
-                    out.push(Event::Write);
-                    let mut sub_flags = flags.clone();
-                    let mut ignored_breaks = UnwrittenBreaks::new();
-                    stmt_events(
-                        body,
-                        true,
-                        &step_cx,
-                        &mut sub_flags,
-                        out,
-                        &mut ignored_breaks,
-                    );
-                    invalidate_mutated_flags(s, flags);
                 }
                 // `if let Some(n) = init { then_body } else { else_body }`: `n` shadows `name`
                 // inside `then_body` alone; isolate `then_body` and `else_body` so a one-branch
@@ -1100,6 +1122,7 @@ pub fn first_unassigned_read(
                     };
                     stmt_events(
                         then_body,
+                        None,
                         true,
                         &then_cx,
                         &mut t_flags,
@@ -1110,6 +1133,7 @@ pub fn first_unassigned_read(
                     let mut e_ev = Vec::new();
                     stmt_events(
                         else_body,
+                        None,
                         true,
                         &step_cx,
                         &mut e_flags,
@@ -1141,39 +1165,6 @@ pub fn first_unassigned_read(
                     }
                     invalidate_mutated_flags(s, flags);
                 }
-                // A `defer` body runs when its scope ends (in reverse registration / LIFO order),
-                // after subsequent statements and newer `defer` blocks in `list[i + 1..]`, so
-                // invalidate any flag mutated after registration before checking `body`.
-                V2Stmt::Defer { body, .. } => {
-                    let mut events = Vec::new();
-                    let mut sub_flags = flags.clone();
-                    for later in &list[i + 1..] {
-                        invalidate_mutated_flags(later, &mut sub_flags);
-                    }
-                    let mut defer_breaks = UnwrittenBreaks::new();
-                    let defer_cx = Cx {
-                        defer_read: None,
-                        ..*cx
-                    };
-                    stmt_events(
-                        body,
-                        true,
-                        &defer_cx,
-                        &mut sub_flags,
-                        &mut events,
-                        &mut defer_breaks,
-                    );
-                    let d_read = match summarize_events(&events) {
-                        Some(Event::Read(at)) => Some(at),
-                        _ => None,
-                    };
-                    let d_write = events
-                        .iter()
-                        .take_while(|e| !matches!(e, Event::Shadow))
-                        .any(|e| matches!(e, Event::Write));
-                    defers.push((d_read, d_write));
-                    invalidate_mutated_flags(s, flags);
-                }
                 // Labelled block `'label: { body }`: isolate `body` so an unassigned `break 'label`
                 // drops any post-block definite write and propagates unassigned breaks to outer labels.
                 V2Stmt::Block { label, body, .. } => {
@@ -1182,6 +1173,7 @@ pub fn first_unassigned_read(
                     let mut b_breaks = UnwrittenBreaks::new();
                     stmt_events(
                         body,
+                        None,
                         true,
                         &step_cx,
                         &mut sub_flags,
@@ -1227,6 +1219,7 @@ pub fn first_unassigned_read(
                             let mut t_ev = Vec::new();
                             stmt_events(
                                 then_body,
+                                None,
                                 true,
                                 &step_cx,
                                 &mut t_flags,
@@ -1254,6 +1247,7 @@ pub fn first_unassigned_read(
                             let mut e_ev = Vec::new();
                             stmt_events(
                                 else_body,
+                                None,
                                 true,
                                 &step_cx,
                                 &mut e_flags,
@@ -1284,6 +1278,7 @@ pub fn first_unassigned_read(
                                 let mut sub_flags = flags.clone();
                                 stmt_events(
                                     unwritten_branch,
+                                    None,
                                     true,
                                     &step_cx,
                                     &mut sub_flags,
@@ -1311,6 +1306,7 @@ pub fn first_unassigned_read(
                                 let mut t_ev = Vec::new();
                                 stmt_events(
                                     then_body,
+                                    None,
                                     true,
                                     &step_cx,
                                     &mut t_flags,
@@ -1321,6 +1317,7 @@ pub fn first_unassigned_read(
                                 let mut e_ev = Vec::new();
                                 stmt_events(
                                     else_body,
+                                    None,
                                     true,
                                     &step_cx,
                                     &mut e_flags,
@@ -1379,7 +1376,9 @@ pub fn first_unassigned_read(
                         } else {
                             &mut *active_breaks
                         };
-                        stmt_events(&arm.body, true, &step_cx, &mut f, &mut a_ev, arm_breaks);
+                        stmt_events(
+                            &arm.body, None, true, &step_cx, &mut f, &mut a_ev, arm_breaks,
+                        );
                         let a_sum = summarize_events(&a_ev);
                         if !scrut_wrote && let Some(Event::Read(at)) = a_sum {
                             out.push(Event::Read(at));
@@ -1426,6 +1425,7 @@ pub fn first_unassigned_read(
                             let mut b_breaks = UnwrittenBreaks::new();
                             stmt_events(
                                 body,
+                                None,
                                 true,
                                 &step_cx,
                                 &mut sub_flags,
@@ -1455,6 +1455,7 @@ pub fn first_unassigned_read(
                         let mut b_breaks = UnwrittenBreaks::new();
                         stmt_events(
                             body,
+                            None,
                             true,
                             &step_cx,
                             &mut sub_flags,
@@ -1515,6 +1516,7 @@ pub fn first_unassigned_read(
                     };
                     stmt_events(
                         body,
+                        None,
                         true,
                         &body_cx,
                         &mut loop_flags,
@@ -1535,6 +1537,7 @@ pub fn first_unassigned_read(
                         let mut else_ev = Vec::new();
                         stmt_events(
                             eb,
+                            None,
                             true,
                             &step_cx,
                             &mut else_flags,
@@ -1566,20 +1569,47 @@ pub fn first_unassigned_read(
                     }
                     invalidate_mutated_flags(s, flags);
                 }
-                // A guard: the `if` / `unsafe { defer .. }` it means (`V2Stmt::guard_view`).
+                // A guard: the `if` / `unsafe { .. }` block it means (`V2Stmt::guard_view`).
                 V2Stmt::Guard { .. } => {
                     if let Some(view) = s.guard_view() {
                         let mut sub_flags = flags.clone();
-                        let mut view_ev = Vec::new();
-                        stmt_events(
-                            &view,
-                            true,
-                            &step_cx,
-                            &mut sub_flags,
-                            &mut view_ev,
-                            active_breaks,
-                        );
-                        out.extend(view_ev);
+                        match (&view.stmt, view.glue.as_deref()) {
+                            // An `on_drop` guard: its block (no label names it) with the glue
+                            // as the cleanup registered at its start.
+                            (V2Stmt::Block { body, .. }, Some(glue)) => {
+                                let mut b_ev = Vec::new();
+                                let mut b_breaks = UnwrittenBreaks::new();
+                                stmt_events(
+                                    body,
+                                    Some(glue),
+                                    true,
+                                    &step_cx,
+                                    &mut sub_flags,
+                                    &mut b_ev,
+                                    &mut b_breaks,
+                                );
+                                active_breaks.extend(b_breaks);
+                                if let Some(
+                                    ev @ (Event::Read(_) | Event::Write | Event::GuardWrite),
+                                ) = summarize_events(&b_ev)
+                                {
+                                    out.push(ev);
+                                }
+                            }
+                            (stmt, _) => {
+                                let mut view_ev = Vec::new();
+                                stmt_events(
+                                    std::slice::from_ref(stmt),
+                                    None,
+                                    true,
+                                    &step_cx,
+                                    &mut sub_flags,
+                                    &mut view_ev,
+                                    active_breaks,
+                                );
+                                out.extend(view_ev);
+                            }
+                        }
                     }
                     invalidate_mutated_flags(s, flags);
                 }
@@ -1593,7 +1623,15 @@ pub fn first_unassigned_read(
                     } else {
                         for b in stmt_blocks(other) {
                             let mut sub_flags = block_flags.clone();
-                            stmt_events(b, true, &step_cx, &mut sub_flags, out, active_breaks);
+                            stmt_events(
+                                b,
+                                None,
+                                true,
+                                &step_cx,
+                                &mut sub_flags,
+                                out,
+                                active_breaks,
+                            );
                         }
                     }
                     invalidate_mutated_flags(other, flags);
@@ -1624,14 +1662,14 @@ pub fn first_unassigned_read(
         }
         if !shadowed
             && !is_definitely_written(out)
-            && let Some(at) = effective_defer_read(&defers, None)
+            && let Some(at) = effective_cleanup_read(&cleanups, None)
         {
             out.push(Event::Read(at));
         }
         if nested
             && !return_only_exit
             && !cx.raw_bypass.borrow().is_active()
-            && defers.iter().any(|&(_, w)| w)
+            && cleanups.iter().any(|&(_, w)| w)
         {
             out.push(Event::Write);
         }
@@ -1645,10 +1683,10 @@ pub fn first_unassigned_read(
         user,
         raw_edges,
         enums,
-        defer_read: None,
+        cleanup_read: None,
         raw_bypass: &raw_bypass,
     };
-    stmt_events(list, false, &cx, &mut flags, &mut events, &mut breaks);
+    stmt_events(list, None, false, &cx, &mut flags, &mut events, &mut breaks);
     match events.first()? {
         Event::Read(at) => Some(*at),
         Event::Write | Event::GuardWrite | Event::Shadow => None,

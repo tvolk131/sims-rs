@@ -999,8 +999,6 @@ pub struct InteractionDecl {
     /// (every entry of the table has one, or none does and each entry's is its place).
     pub menu_id: Option<(Span, u16)>,
     pub advertises: Vec<AdvertiseDecl>,
-    /// Optional declarative occupancy lock (`lock: self.<bool_state>`).
-    pub lock: Option<(Span, String)>,
     pub guard: Option<GuardDecl>,
     pub run_receiver: SelfReceiver,
     pub sim_binding: String,
@@ -1214,11 +1212,6 @@ pub enum V2Stmt {
         /// which no primitive reads. Lowered as `.air` `expr(a := b) pad 0xNN;`.
         pad4: Option<u8>,
     },
-    WithLock {
-        span: Span,
-        lock_expr: V2Expr,
-        body: Vec<V2Stmt>,
-    },
     /// A value with drop glue (a `MutexGuard` from `try_lock`, or a `ScopeGuard` from
     /// `on_drop`) and its lexical scope `body`. The glue runs on every exit from `body`, last
     /// guard first (`v2::lower::scope`). For a `let` form the parser nests the statements that
@@ -1245,10 +1238,6 @@ pub enum V2Stmt {
         nested: bool,
         /// The guard is a `MutexGuard`: its glue only stores 0 to the mutex word.
         mutex: bool,
-    },
-    Defer {
-        span: Span,
-        body: Vec<V2Stmt>,
     },
     While {
         span: Span,
@@ -1654,10 +1643,7 @@ impl V2Stmt {
             Self::ForEach {
                 body, else_body, ..
             } => std::iter::once(body).chain(else_body.as_mut()).collect(),
-            Self::WithLock { body, .. }
-            | Self::Defer { body, .. }
-            | Self::Block { body, .. }
-            | Self::While { body, .. } => vec![body],
+            Self::Block { body, .. } | Self::While { body, .. } => vec![body],
             Self::If {
                 then_body,
                 else_body,
@@ -1683,15 +1669,15 @@ impl V2Stmt {
     /// - `try_lock` with `else { alt }` / `?` / `if let .. else { alt }` is
     ///   `if place.try_lock(holder) { alt / error exit } else { body }` (the test reads the
     ///   place and the holder; only one arm runs);
-    /// - `on_drop(|| glue)` is `unsafe { defer { glue } body }`, a `drop(g)` of it in `body`
-    ///   being `unsafe { glue }` in place (the glue runs there too, so the deferred copy
-    ///   only adds reads); with a `g.defuse()` anywhere the deferred glue runs under an opaque
-    ///   test.
+    /// - `on_drop(|| glue)` is `unsafe { body }` with `glue` as the block's scope-exit cleanup
+    ///   ([`GuardView::glue`]), a `drop(g)` of it in `body` being `unsafe { glue }` in place
+    ///   (the glue runs there too, so the cleanup copy only adds reads); with a `g.defuse()`
+    ///   anywhere the cleanup runs under an opaque test.
     ///
     /// A `MutexGuard`'s glue writes only its mutex word, which no analysis tracks, so its
     /// releases vanish. `None` for any other statement.
     #[must_use]
-    pub fn guard_view(&self) -> Option<Vec<V2Stmt>> {
+    pub fn guard_view(&self) -> Option<GuardView> {
         let Self::Guard {
             span,
             name,
@@ -1707,13 +1693,7 @@ impl V2Stmt {
         };
         let mut body = body.clone();
         let defused = desugar_releases(&mut body, name, glue);
-        let unsafe_block = |body: Vec<V2Stmt>| Self::Block {
-            span: *span,
-            label: String::new(),
-            body,
-            is_unsafe: true,
-        };
-        Some(vec![match init {
+        Some(match init {
             GuardInit::TryLock {
                 place,
                 holder,
@@ -1733,7 +1713,7 @@ impl V2Stmt {
                         .collect(),
                 };
                 let (then_body, else_body) = match on_locked {
-                    OnLocked::Else(alt) => (alt.clone(), body),
+                    OnLocked::Else(alt) | OnLocked::IfLet(alt) => (alt.clone(), body),
                     OnLocked::Try => (
                         vec![Self::ReturnError {
                             span: *span,
@@ -1741,36 +1721,51 @@ impl V2Stmt {
                         }],
                         body,
                     ),
-                    OnLocked::IfLet(alt) => (alt.clone(), body),
                 };
-                Self::If {
-                    span: *span,
-                    cond,
-                    then_body,
-                    else_body,
+                GuardView {
+                    stmt: Self::If {
+                        span: *span,
+                        cond,
+                        then_body,
+                        else_body,
+                    },
+                    glue: None,
                 }
             }
-            GuardInit::OnDrop { body: glue } => unsafe_block(
-                std::iter::once(Self::Defer {
+            GuardInit::OnDrop { body: glue } => GuardView {
+                stmt: Self::Block {
                     span: *span,
-                    // A `defuse` on some path skips the glue there: its writes are not
-                    // definite (an `if` on an opaque test), its reads still count.
-                    body: if defused {
-                        vec![Self::If {
-                            span: *span,
-                            cond: V2Expr::Ident(*span, String::new()),
-                            then_body: glue.clone(),
-                            else_body: Vec::new(),
-                        }]
-                    } else {
-                        glue.clone()
-                    },
-                })
-                .chain(body)
-                .collect(),
-            ),
-        }])
+                    label: String::new(),
+                    body,
+                    is_unsafe: true,
+                },
+                // A `defuse` on some path skips the glue there: its writes are not definite
+                // (an `if` on an opaque test), its reads still count.
+                glue: Some(if defused {
+                    vec![Self::If {
+                        span: *span,
+                        cond: V2Expr::Ident(*span, String::new()),
+                        then_body: glue.clone(),
+                        else_body: Vec::new(),
+                    }]
+                } else {
+                    glue.clone()
+                }),
+            },
+        })
     }
+}
+
+/// A [`V2Stmt::Guard`] as the statements it means ([`V2Stmt::guard_view`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardView {
+    /// The statement in the guard's place: a `try_lock` guard's `if`, or an `on_drop` guard's
+    /// `unsafe { .. }` block holding its body.
+    pub stmt: V2Stmt,
+    /// An `on_drop` guard's glue: it runs as the block in [`Self::stmt`] ends, after the
+    /// statements of the block, on every path leaving it (`return`, `break`, `?` included).
+    /// `None` for a `try_lock` guard.
+    pub glue: Option<Vec<V2Stmt>>,
 }
 
 /// Expressions in `.antics` v2.

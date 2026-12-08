@@ -25,10 +25,10 @@ fn returns(s: &V2Stmt, value: bool) -> bool {
 impl FileLinter<'_> {
     /// `short_same_exit_guard` for a `-> bool` body `body` (see the module docs): the last
     /// guard at its top level whose exit is the body's tail value, with at most
-    /// [`SHORT_BODY`] statements after it, none a `defer` (nor any in the body: a guard's
-    /// exit and the tail run the deferred block alike, but its place is the lift's to keep).
+    /// [`SHORT_BODY`] statements after it, none a guard (nor any in the body: a guard's
+    /// exit and the tail run its drop alike, but its place is the lift's to keep).
     pub(super) fn short_same_exit_guard(&mut self, body: &[V2Stmt]) {
-        if self.unbuilt || self.in_template || self.body_has_defer {
+        if self.unbuilt || self.in_template || self.body_has_glue {
             return;
         }
         let Some((tail, rest)) = body.split_last() else {
@@ -60,12 +60,9 @@ impl FileLinter<'_> {
         };
         let between = &rest[k + 1..];
         if between.len() > SHORT_BODY
-            || between.iter().any(|s| {
-                matches!(
-                    s,
-                    V2Stmt::RawAir { .. } | V2Stmt::Defer { .. } | V2Stmt::Guard { .. }
-                )
-            })
+            || between
+                .iter()
+                .any(|s| matches!(s, V2Stmt::RawAir { .. } | V2Stmt::Guard { .. }))
         {
             return;
         }

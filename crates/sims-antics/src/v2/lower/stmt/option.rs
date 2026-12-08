@@ -174,7 +174,7 @@ impl<'a> TreeLowerer<'a> {
         let before_cursor_moved = self.cursor_moved_here;
         self.open_if(mir::Cond::cmp(&air_name, "!=", mir::Opnd::Int(0)));
         self.push_scope(ScopeFrame {
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             ..ScopeFrame::block()
         });
         self.bind_var(name.to_owned(), Binding::Local { air_name, ty });
@@ -192,7 +192,7 @@ impl<'a> TreeLowerer<'a> {
         self.cursor_moved_here = before_cursor_moved;
         self.open_else();
         self.push_scope(ScopeFrame {
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             ..ScopeFrame::block()
         });
         let r2 = self.lower_stmts(else_body);
@@ -221,7 +221,7 @@ impl<'a> TreeLowerer<'a> {
         let before_cursor_moved = self.cursor_moved_here;
         self.open_if(mir::Cond::cmp(&air_name, "==", mir::Opnd::Int(0)));
         self.push_scope(ScopeFrame {
-            owner_defer_id: self.current_defer_id,
+            owner_glue_id: self.current_glue_id,
             ..ScopeFrame::block()
         });
         let r = self.lower_stmts(else_body);

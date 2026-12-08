@@ -25,7 +25,7 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 // Checked up front: the generic desugaring below may constant-fold its error
                 // branch away before `return error;` would report it.
-                if self.in_defer() {
+                if self.in_glue() {
                     let what = if *assert {
                         ErrorExit::Assert
                     } else {
@@ -34,7 +34,7 @@ impl<'a> TreeLowerer<'a> {
                     .spelling();
                     return Err(Error::at(
                         *span,
-                        format!("'{what}' cannot exit out of a 'defer' block"),
+                        format!("'{what}' cannot exit out of an 'on_drop' closure"),
                     ));
                 }
                 if let V2Expr::Call {

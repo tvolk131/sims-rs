@@ -128,15 +128,15 @@ stack_obj = "object"
 expect = { result = true, attrs = { user = 0 } }
 
 [[test]]
-name = "drop leaves a later defer to the scope end"
-tree = "t_drop_defer"
+name = "drop leaves a later on_drop to the scope end"
+tree = "t_drop_before_on_drop"
 me = "sim"
 stack_obj = "object"
 expect = { result = true, attrs = { occupied = 0, n = 1 } }
 
 [[test]]
-name = "defuse leaves a later defer to the scope end"
-tree = "t_defuse_defer"
+name = "defuse leaves a later on_drop to the scope end"
+tree = "t_defuse_before_on_drop"
 me = "sim"
 stack_obj = "object"
 expect = { result = true, attrs = { n = 1 } }

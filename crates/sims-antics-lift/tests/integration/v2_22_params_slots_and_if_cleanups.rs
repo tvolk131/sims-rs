@@ -492,17 +492,17 @@ fn slot_diags_in(src: &str) -> Vec<LintDiagnostic> {
 }
 
 #[test]
-fn the_slot_analysis_follows_deferred_and_closure_helpers_aliases_and_slot_names() {
+fn the_slot_analysis_follows_on_drop_and_closure_helpers_aliases_and_slot_names() {
     let reset = "    fn reset(&mut self) {\n        unsafe {\n            param[2] = 3;\n        }\n    }\n\n";
     let tree = |prelude: &str, body: &str| {
         object(&format!(
             "{prelude}    #[bhav(id = 4300)]\n    fn work(&mut self, sim: &mut Sim, a: i16, mut slot: i16) {{\n        self.m = a;\n{body}\n    }}"
         ))
     };
-    // A deferred helper runs at the scope's exit, before the use.
+    // An `on_drop` helper runs at the scope's exit, before the use.
     let d = slot_diags_in(&tree(
         reset,
-        "        slot = 2;\n        if sim.age > 0 {\n            defer {\n                self.reset();\n            }\n        }\n        let _ = Snap::to(slot).run();",
+        "        slot = 2;\n        if sim.age > 0 {\n            let _c = on_drop(|| {\n                self.reset();\n            });\n        }\n        let _ = Snap::to(slot).run();",
     ));
     assert!(d.is_empty(), "{d:#?}");
     // So does one in an animation's event handler.

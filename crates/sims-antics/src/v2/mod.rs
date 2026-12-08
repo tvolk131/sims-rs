@@ -10,7 +10,7 @@
 //!   with `impl Object for Name { consts, hooks }` and `impl Name { members }`, `const`
 //!   declarations (`Sound`, `Slot`, overridable `i16`/`bool`), `impl Object`
 //!   lifecycle hooks (`init`/`run`/`load`/`reset`/`cleanup`), explicit `&self`/`&mut self`
-//!   receivers, `self`/`sim` context safety, `with lock(...)`, `defer { ... }`,
+//!   receivers, `self`/`sim` context safety, `Mutex<T>` guards and `on_drop` scope guards,
 //!   `for _ in 0..N cancel_on_abort { ... }`, and short-circuit boolean expressions, lowering
 //!   cleanly to `.air` + IFF metadata.
 //!

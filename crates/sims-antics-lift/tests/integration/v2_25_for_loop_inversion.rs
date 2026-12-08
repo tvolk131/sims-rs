@@ -461,13 +461,13 @@ fn the_lift_folds_the_let_a_counter_leaves_alone() {
     }
 }
 
-/// Review regressions: the temp counter is live after the loop where a `defer` registered
+/// Review regressions: the temp counter is live after the loop where an `on_drop` registered
 /// before it reads it, or a `break` may leave an enclosing loop for a read past the next
-/// write; and a body whose own `defer` reads the counter (it runs after the hand-written step,
+/// write; and a body whose own `on_drop` reads the counter (it runs after the hand-written step,
 /// before `for`'s) or that holds an event closure is left as it is. Each is reported once the
 /// shape is gone.
 #[test]
-fn the_lint_leaves_a_temp_counter_a_defer_jump_or_closure_sees() {
+fn the_lint_leaves_a_temp_counter_an_on_drop_jump_or_closure_sees() {
     let sim_tree = |body: &str| {
         object(&format!(
             "    #[bhav(id = 4300)]\n    fn work(&mut self, actor: &mut Sim) {{\n{body}    }}"
@@ -481,11 +481,15 @@ fn the_lint_leaves_a_temp_counter_a_defer_jump_or_closure_sees() {
     let plain = counted("            self.n += temp[2];\n");
     let cases = [
         (
-            format!("        defer {{\n            self.n = temp[2];\n        }}\n{plain}"),
+            format!(
+                "        let _c = on_drop(|| {{\n            self.n = temp[2];\n        }});\n{plain}"
+            ),
             plain.clone(),
         ),
         (
-            counted("            defer {\n                self.n += temp[2];\n            }\n"),
+            counted(
+                "            let _c = on_drop(|| {\n                self.n += temp[2];\n            });\n",
+            ),
             plain.clone(),
         ),
     ];

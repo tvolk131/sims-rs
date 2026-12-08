@@ -850,17 +850,19 @@ struct FileLinter<'a> {
     /// Locals holding this object's own handle (`let saved = stack_obj;` before any
     /// reassignment), in the Sim-context body `clobber_walk` is in.
     self_handles: BTreeSet<String>,
+    /// The `on_drop` closures pending where `clobber_walk` is, outermost first.
+    clobber_cleanups: Vec<control::PendingCleanup>,
     /// The body being linted is one a Sim runs (`self` follows `stack_obj`).
     sim_body: bool,
     /// Where the body being linted names a `#[temp(k)]` binding in its range, by line and
     /// column, with `k`: each is `temp[k]` itself.
     temp_places: BTreeMap<(usize, usize), u8>,
-    /// The body being linted holds a `defer` or a guard (`try_lock`, `on_drop`).
-    body_has_defer: bool,
+    /// The body being linted holds a guard (`try_lock`, `on_drop`).
+    body_has_glue: bool,
     /// The `if` ending a void body, whose twin `return;` branches collapse to nothing
     /// ([`Self::if_same_then_else`]): a `return;` there would be a `needless_return`.
     void_tail: Option<Span>,
-    /// How many `with lock`, `defer`, guard or `animate` blocks the list being linted is in:
+    /// How many guard or `animate` blocks the list being linted is in:
     /// a `return` there lowers through the block's own exit.
     in_block: usize,
     /// How many `unsafe { }` blocks the list being linted is in: the purity rules are quiet

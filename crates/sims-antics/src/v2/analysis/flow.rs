@@ -5,8 +5,8 @@ use super::*;
 /// Whether control never goes on past `s` to the next statement of its block: a `return`,
 /// `panic!()`, `break` or `continue`, or an `if` with an `else` / a `match` with a `_`
 /// arm whose every branch leaves, a labelled block whose body leaves and that no jump
-/// names, or a `with lock` whose body leaves. (A `match` without `_` falls through for a
-/// value no arm names; a loop, `defer` or `animate` may go on.)
+/// names, or a guard whose view leaves. (A `match` without `_` falls through for a
+/// value no arm names; a loop or `animate` may go on.)
 pub fn stmt_leaves(s: &V2Stmt) -> bool {
     let leaves = |list: &[V2Stmt]| list.iter().any(stmt_leaves);
     match s {
@@ -39,10 +39,8 @@ pub fn stmt_leaves(s: &V2Stmt) -> bool {
         // (a dead one too: searching only live jumps would call this again for each nested
         // block, exponential in the nesting).
         V2Stmt::Block { label, body, .. } => leaves(body) && !jumps_to(body, label),
-        // `with lock` always runs its body (it sets the lock, and releases it on the way out).
-        V2Stmt::WithLock { body, .. } => leaves(body),
         // A guard is the `if` / block it means (`V2Stmt::guard_view`).
-        V2Stmt::Guard { .. } => s.guard_view().is_some_and(|view| leaves(&view)),
+        V2Stmt::Guard { .. } => s.guard_view().is_some_and(|view| stmt_leaves(&view.stmt)),
         _ => false,
     }
 }
@@ -69,16 +67,16 @@ pub fn nested_lists(s: &V2Stmt) -> Vec<&[V2Stmt]> {
 }
 
 /// Whether a `break 'label;` or `continue 'label;` in `list`, the body of the statement
-/// labelled `label`, names that statement. A label may not shadow one in scope, but a
-/// `defer` body or an `animate` handler starts its own scope, and no jump leaves one (#532):
-/// neither is searched. A statement in the body labelled the same (inside such a scope, or
-/// in a `for` loop's `else` block) hides the label in its own body.
+/// labelled `label`, names that statement. A label may not shadow one in scope, but an
+/// `on_drop` closure or an `animate` handler starts its own scope, and no jump leaves one
+/// (#532): a handler is not searched, and a closure's jumps stay in it. A statement in the
+/// body labelled the same (inside such a scope, or in a `for` loop's `else` block) hides the
+/// label in its own body.
 pub fn jumps_to(list: &[V2Stmt], label: &str) -> bool {
     list.iter().any(|s| match s {
         V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. } => {
             l == label
         }
-        V2Stmt::Defer { .. } => false,
         V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
             if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
         {
@@ -96,7 +94,7 @@ pub fn jumps_to(list: &[V2Stmt], label: &str) -> bool {
 
 /// Whether any `break 'label;` / `continue 'label;` in `list` spells `label`, in any scope.
 /// Lowering keeps a loop's label (and its `.air` label) when one does, even one naming a
-/// same-spelled label in a nested `defer`.
+/// same-spelled label in a nested `on_drop` closure.
 pub fn spells_jump_to(list: &[V2Stmt], label: &str) -> bool {
     list.iter().any(|s| match s {
         V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. } => {
@@ -119,7 +117,7 @@ pub fn ends_list(list: &[V2Stmt], i: usize, raw_edges: bool) -> bool {
 /// enclosing loop's or block's), or a `continue 'l;` naming an enclosing loop. (`continue
 /// 'own;` stays in the loop, and a jump to a label the body declares stays in the body.)
 /// Only jumps control can reach count: a list is not searched past a statement that always
-/// leaves it, and no jump leaves a `defer` body or an `animate` handler (#532).
+/// leaves it, and no jump leaves an `on_drop` closure or an `animate` handler (#532).
 pub fn jumps_out_of_loop(body: &[V2Stmt], own: Option<&str>, raw_edges: bool) -> bool {
     fn walk(
         list: &[V2Stmt],
@@ -134,7 +132,7 @@ pub fn jumps_out_of_loop(body: &[V2Stmt], own: Option<&str>, raw_edges: bool) ->
                 V2Stmt::Break { label: None, .. } => !nested,
                 V2Stmt::Break { label: Some(l), .. } => !inside(l),
                 V2Stmt::Continue { label: Some(l), .. } => !inside(l) && own != Some(l.as_str()),
-                V2Stmt::Continue { label: None, .. } | V2Stmt::Defer { .. } => false,
+                V2Stmt::Continue { label: None, .. } => false,
                 V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
                     if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
                 {
@@ -359,8 +357,8 @@ pub fn temp_unread_until_written(list: &[V2Stmt], k: u8) -> bool {
 }
 
 /// Whether a `break` or `continue` in `list` leaves it: an unlabelled one outside every loop
-/// nested in `list`, or one naming a label `list` does not declare. Jumps in a `defer` or
-/// `animate` body stay in it (#532). Syntactic: a dead jump counts.
+/// nested in `list`, or one naming a label `list` does not declare. Jumps in an `on_drop`
+/// closure or an `animate` body stay in it (#532). Syntactic: a dead jump counts.
 pub fn jumps_out(list: &[V2Stmt]) -> bool {
     fn walk(list: &[V2Stmt], loops: usize, labels: &mut Vec<String>) -> bool {
         list.iter().any(|s| match s {
@@ -368,7 +366,6 @@ pub fn jumps_out(list: &[V2Stmt]) -> bool {
                 None => loops == 0,
                 Some(l) => !labels.contains(l),
             },
-            V2Stmt::Defer { .. } => false,
             V2Stmt::Expr { expr, .. } | V2Stmt::Let { init: expr, .. }
                 if !crate::v2::specialize::closure_bodies(expr).is_empty() =>
             {

@@ -211,7 +211,7 @@ impl<'a> TreeLowerer<'a> {
             self.close();
             r1.and(p1)
         } else if let Some(saved_t) = saved_temp_local {
-            // Restore implicit temp[0] BEFORE executing Button2/Button3 user code or defers!
+            // Restore implicit temp[0] BEFORE executing Button2/Button3 user code or guard glue!
             self.open_else();
             let choice = self.fresh("dlg_choice");
             self.emit_let(&choice, mir::Opnd::temp(temp_slot));

@@ -377,14 +377,15 @@ fn a_definition_word_is_read_only() {
 // --- review follow-ups ----------------------------------------------------------------------
 
 #[test]
-fn a_negation_under_a_pending_defer_is_not_quiet() {
-    // The `break` leaves through the `defer`, which runs before the code after the loop.
+fn a_negation_under_a_pending_on_drop_is_not_quiet() {
+    // The `break` leaves through the `on_drop` closure, which runs before the code after the
+    // loop.
     let plain = act(
         "        loop {\n            if !(temp[0] > 0) {\n                break;\n            }\n            temp[0] = 0;\n        }\n        temp[1] = 1;\n",
     );
     assert_eq!(of(&plain, NEGATED_COMPARISON).len(), 1);
     let deferred = act(
-        "        loop {\n            defer {\n                sleep(1);\n            }\n            if !(temp[0] > 0) {\n                break;\n            }\n            temp[0] = 0;\n        }\n        temp[1] = 1;\n",
+        "        loop {\n            let _c = on_drop(|| {\n                sleep(1);\n            });\n            if !(temp[0] > 0) {\n                break;\n            }\n            temp[0] = 0;\n        }\n        temp[1] = 1;\n",
     );
     assert!(of(&deferred, NEGATED_COMPARISON).is_empty());
 }

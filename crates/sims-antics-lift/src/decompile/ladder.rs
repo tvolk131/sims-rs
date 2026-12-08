@@ -78,7 +78,7 @@ fn lift(
         let text = clear_unused_guid_consts(&model.generate(&plan).text, &model.guid_consts, &[]);
         // Unbuilt, so unproven: the names lower as the words do.
         let text = apply_groups(&text, &params::param_word_groups(&text));
-        let source = format_settled(&text)?;
+        let source = format_v2_source(&text)?;
         let trees = model
             .trees
             .iter()
@@ -660,7 +660,7 @@ pub(super) fn finish_finalize_lift(
         )),
     })?;
     let (mut checks, _) = model.check_all(&recompiled, cache);
-    let source = format_settled(&text)?;
+    let source = format_v2_source(&text)?;
     let mut trees: Vec<DecompiledTree> = model
         .trees
         .iter()
@@ -687,21 +687,6 @@ pub(super) fn finish_finalize_lift(
         compiled: true,
         resources_not_reproduced: model.resources_not_reproduced(&recompiled),
     })
-}
-
-/// `text` formatted until formatting it again changes nothing: one pass may leave an `if`
-/// used as a call's argument on one line that the next pass splits (Wave 6C-2 found one), and
-/// `check-corpus` holds the lifted file to the formatter's fixed point.
-fn format_settled(text: &str) -> Result<String> {
-    let mut source = format_v2_source(text)?;
-    for _ in 0..3 {
-        let again = format_v2_source(&source)?;
-        if again == source {
-            break;
-        }
-        source = again;
-    }
-    Ok(source)
 }
 
 /// Runs the post-convergence finalization stages (`pads_for_identity`,
@@ -982,22 +967,4 @@ pub(super) fn report_cost(trees: &[DecompiledTree]) -> (usize, usize, usize, usi
         raw_stmts,
         not_identical,
     )
-}
-
-#[cfg(test)]
-mod format_tests {
-    use super::*;
-
-    #[test]
-    fn a_lift_is_formatted_to_its_fixed_point() {
-        // An `if` chain written on one line as a call's argument: one formatting pass leaves
-        // it there, the next splits it.
-        let text = "#[derive(Default)]\nstruct A {}\n\nimpl Object for A {\n    const NAME: &str = \"A\";\n    const GUID: u32 = 0x7E62_0201;\n}\n\nimpl A {\n    #[bhav(id = 4116)]\n    fn init(&self) {\n        semi_globals::init_wall(temps(if self.id.is_type(0x7E62_0202) { 1 } else if self.id.is_type(0x7E62_0203) { 2 } else if self.id.is_type(0x7E62_0204) { 3 } else { 4 }, 40))?;\n    }\n}\n";
-        let once = format_v2_source(text).expect("format");
-        let settled = format_settled(text).expect("format");
-        assert_eq!(format_v2_source(&settled).expect("format"), settled);
-        assert!(settled.contains("                } else if "), "{settled}");
-        // The formatter's own fixed point is reached in more than one pass here.
-        assert_ne!(once, settled, "{once}");
-    }
 }

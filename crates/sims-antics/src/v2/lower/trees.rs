@@ -849,9 +849,6 @@ fn stmts_mention_ident(stmts: &[V2Stmt], name: &str) -> bool {
         V2Stmt::Assign { target, value, .. } => {
             expr_mentions_ident(target, name) || expr_mentions_ident(value, name)
         }
-        V2Stmt::WithLock {
-            lock_expr, body, ..
-        } => expr_mentions_ident(lock_expr, name) || stmts_mention_ident(body, name),
         V2Stmt::Guard { init, body, .. } => {
             init.exprs()
                 .into_iter()
@@ -863,7 +860,7 @@ fn stmts_mention_ident(stmts: &[V2Stmt], name: &str) -> bool {
                 || stmts_mention_ident(body, name)
         }
         V2Stmt::Release { name: g, .. } => g == name,
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => stmts_mention_ident(body, name),
+        V2Stmt::Block { body, .. } => stmts_mention_ident(body, name),
         V2Stmt::While { cond, body, .. } => {
             expr_mentions_ident(cond, name) || stmts_mention_ident(body, name)
         }

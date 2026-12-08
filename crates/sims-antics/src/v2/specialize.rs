@@ -194,10 +194,8 @@ pub fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::LetSome { span, .. }
         | V2Stmt::IfLetSome { span, .. }
         | V2Stmt::Assign { span, .. }
-        | V2Stmt::WithLock { span, .. }
         | V2Stmt::Guard { span, .. }
         | V2Stmt::Release { span, .. }
-        | V2Stmt::Defer { span, .. }
         | V2Stmt::While { span, .. }
         | V2Stmt::ForEach { span, .. }
         | V2Stmt::If { span, .. }
@@ -224,7 +222,6 @@ pub fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         | V2Stmt::LetSome { init, .. }
         | V2Stmt::IfLetSome { init, .. } => vec![init],
         V2Stmt::Assign { target, value, .. } => vec![target, value],
-        V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
         V2Stmt::Guard { init, .. } => init.exprs(),
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
         V2Stmt::ForEach { iter, .. } => iter.exprs(),
@@ -232,7 +229,6 @@ pub fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         V2Stmt::Return { value, .. } => value.iter().collect(),
         V2Stmt::Expr { expr, .. } => vec![expr],
         V2Stmt::Release { .. }
-        | V2Stmt::Defer { .. }
         | V2Stmt::Block { .. }
         | V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
@@ -318,10 +314,7 @@ pub fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         } => std::iter::once(body.as_slice())
             .chain(else_body.as_deref())
             .collect(),
-        V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. }
-        | V2Stmt::Block { body, .. }
-        | V2Stmt::While { body, .. } => vec![body],
+        V2Stmt::Block { body, .. } | V2Stmt::While { body, .. } => vec![body],
         V2Stmt::If {
             then_body,
             else_body,
@@ -648,13 +641,7 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             subst_expr(target, pairs)?;
             subst_expr(value, pairs)?;
         }
-        V2Stmt::WithLock {
-            lock_expr, body, ..
-        } => {
-            subst_expr(lock_expr, pairs)?;
-            subst_stmts(body, pairs)?;
-        }
-        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => subst_stmts(body, pairs)?,
+        V2Stmt::Block { body, .. } => subst_stmts(body, pairs)?,
         V2Stmt::Guard { init, body, .. } => subst_guard(init, body, pairs)?,
         V2Stmt::While { cond, body, .. } => {
             subst_expr(cond, pairs)?;

@@ -104,19 +104,17 @@ impl FileLinter<'_> {
         let message = format!("label `'{label}` is never used");
         let Some(kw) = keyword else {
             let at = stmt_span(s);
-            // A guard drops at the block's `}` as a `defer` runs there.
-            let defers = body
-                .iter()
-                .any(|s| matches!(s, V2Stmt::Defer { .. } | V2Stmt::Guard { .. }));
+            // A guard drops at the block's `}`.
+            let drops = body.iter().any(|s| matches!(s, V2Stmt::Guard { .. }));
             let declares = body.iter().any(|s| {
                 matches!(
                     s,
                     V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
                 )
             }) || self.binds_const(self.block_braces(at));
-            let help = if defers {
+            let help = if drops {
                 format!(
-                    "the block runs its `defer` at its `}}`; unwrapped (dropping `'{label}: {{` and its `}}`), the `defer` would run at the end of the enclosing block instead: keep the block and allow this lint"
+                    "the block drops its guard at its `}}`; unwrapped (dropping `'{label}: {{` and its `}}`), the guard would drop at the end of the enclosing block instead: keep the block and allow this lint"
                 )
             } else {
                 self.unwrap_trial(at, label, declares);
@@ -133,7 +131,7 @@ impl FileLinter<'_> {
             .map(|(l, _)| l.span);
         let at = label_span.unwrap_or(kw);
         // Lowering keeps a loop label any jump in its body spells, even one naming a
-        // same-spelled label of a nested `defer` / `animate` / `else` scope.
+        // same-spelled label of a nested guard / `animate` / `else` scope.
         let (help, fix) = if spells_jump_to(body, label) {
             (
                 format!(

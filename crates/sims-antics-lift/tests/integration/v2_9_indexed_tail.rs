@@ -87,7 +87,7 @@ mod air {
     fn a_body_that_always_returns_is_unchanged() {
         for body in [
             "fn f(&mut self) -> bool { if self.m == 1 { self.n = 1; return false; } self.n = 2; return true; }",
-            "fn f(&mut self) -> bool { defer { self.m = 1; } self.n = 2; return true; }",
+            "fn f(&mut self) -> bool { let _c = on_drop(|| { self.m = 1; }); self.n = 2; return true; }",
             // The passes fold these to a body that always returns and drop the `return true;`
             // v2 adds (or leave it with no node of its own): the flag goes nowhere.
             "fn f(&mut self) -> bool { if true { self.n = 3; return false; } return true; }",
@@ -174,7 +174,7 @@ mod refusals {
     }
 
     /// Anything that could reach the left-out node is refused: a body that may fall off its
-    /// end (including a body that builds no node, and a `defer` the end runs), and a raw
+    /// end (including a body that builds no node, and an `on_drop` the end runs), and a raw
     /// branch byte naming its number.
     #[test]
     fn anything_that_reaches_the_left_out_node_is_refused() {
@@ -182,7 +182,7 @@ mod refusals {
         for body in [
             "fn f(&mut self) { self.n = 4; }",
             "fn f(&mut self) -> bool { self.n = 4; if self.m == 1 { return false; } }",
-            "fn f(&mut self) { defer { self.m = 1; } self.n = 2; }",
+            "fn f(&mut self) { let _c = on_drop(|| { self.m = 1; }); self.n = 2; }",
             "fn f(&mut self) { raw { @a: expr(my.attr[0] := 1); } }",
         ] {
             expect_err(

@@ -374,13 +374,13 @@ fn a_saved_cursor_never_takes_a_name_of_the_body() {
     assert_same_bytes(&handles, &cursor);
 }
 
-/// A `defer` block runs as its block ends, when the cursor may hold another object.
+/// An `on_drop` closure runs as its scope ends, when the cursor may hold another object.
 #[test]
-fn a_defer_block_cannot_name_a_handle() {
+fn an_on_drop_closure_cannot_name_a_handle() {
     let err = compile_err(&act(
-        "        let o: Object = self.id;\n        defer {\n            o.attr[0] = 1;\n        }\n        stack_obj = 7;\n        true\n",
+        "        let o: Object = self.id;\n        let _c = on_drop(|| {\n            o.attr[0] = 1;\n        });\n        stack_obj = 7;\n        true\n",
     ));
-    assert_contains_all(&err, &["a 'defer' block runs as its block ends"]);
+    assert_contains_all(&err, &["an 'on_drop' closure runs as its scope ends"]);
 }
 
 /// A raw label between a save and the use it serves could be jumped to past the save.

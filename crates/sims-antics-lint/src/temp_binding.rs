@@ -113,13 +113,7 @@ impl Rename<'_> {
                 }
                 self.expr(value);
             }
-            V2Stmt::WithLock {
-                lock_expr, body, ..
-            } => {
-                self.expr(lock_expr);
-                self.stmts(body);
-            }
-            V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => self.stmts(body),
+            V2Stmt::Block { body, .. } => self.stmts(body),
             V2Stmt::Guard { init, body, .. } => {
                 for e in init.exprs_mut() {
                     self.expr(e);

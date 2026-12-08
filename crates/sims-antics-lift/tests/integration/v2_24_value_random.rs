@@ -425,13 +425,13 @@ fn ranges_with_scratch_keep_the_fresh_local() {
     );
 }
 
-/// `x = random(n);` writes `x`, as `random(&mut x, n);` does, so a `defer` reading `x` is
+/// `x = random(n);` writes `x`, as `random(&mut x, n);` does, so an `on_drop` reading `x` is
 /// fine.
 #[test]
-fn a_defer_reading_the_drawn_local_sees_it_written() {
+fn an_on_drop_reading_the_drawn_local_sees_it_written() {
     for draw in ["random(&mut a, 5);", "a = random(5);"] {
         let src = tree(&format!(
-            "        let a: i16;\n        defer {{\n            self.m = a;\n        }}\n        {draw}"
+            "        let a: i16;\n        let _c = on_drop(|| {{\n            self.m = a;\n        }});\n        {draw}"
         ));
         compile_bytes(&src);
         let reads: Vec<_> = lint(&src)

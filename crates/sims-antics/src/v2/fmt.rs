@@ -633,6 +633,92 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
         }
     }
 
+    // A one-line `if c { a } else { b }` value stays on one line (a `match` always breaks,
+    // as in Rust): in a value position (after `=` or a compound assignment, `(`, `,` or `return`),
+    // written on one line, no comment inside, and each arm one value (no `;`, no inner `{`).
+    // Its arms are marked before the frames are chosen, so that they do not break the group
+    // the value sits in (which would put the `if` on its own line, and split it on the next
+    // pass).
+    let mut inline = vec![false; n];
+    // Each inline `if`: its token, whether it starts an element of a group (after `(` or `,`),
+    // and its arms' `{`.
+    let mut inline_ifs: Vec<(usize, bool, Vec<usize>)> = Vec::new();
+    for i in 0..n {
+        if !(toks[i].class == Class::Ident && text(i) == "if") || i == 0 {
+            continue;
+        }
+        let p = i - 1;
+        let value_position = (toks[p].class == Class::Punct
+            && matches!(
+                text(p),
+                "=" | "+=" | "-=" | "*=" | "|=" | "&=" | "^=" | "(" | ","
+            ))
+            || (toks[p].class == Class::Ident && text(p) == "return");
+        if !value_position {
+            continue;
+        }
+        let eq = p;
+        // The end of the value: the statement's `;`, or the `,` / closer that ends the
+        // argument, outside every bracket the value opens.
+        let mut depth = 0usize;
+        let mut end = None;
+        for (k, tok) in toks.iter().enumerate().take(n).skip(i) {
+            if tok.class == Class::Punct {
+                match text(k) {
+                    "{" | "(" | "[" => depth += 1,
+                    "}" | ")" | "]" => {
+                        if depth == 0 {
+                            end = Some(k);
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    ";" | "," if depth == 0 => {
+                        end = Some(k);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some(end) = end else {
+            continue;
+        };
+        let one_line = (i..=end)
+            .all(|k| toks[k].newlines_before == 0 && toks[k].leading.is_empty())
+            && toks[end].class == Class::Punct;
+        let braces: Vec<usize> = (eq + 1..end)
+            .filter(|&k| is_punct(k, "{") && toks[k].class == Class::Punct)
+            .collect();
+        let simple = !braces.is_empty()
+            && (eq + 1..end).all(|k| toks[k].class != Class::Raw)
+            && braces.iter().all(|&o| {
+                partner[o].is_some_and(|c| {
+                    c > o + 1
+                        && (o + 1..c).all(|k| {
+                            !(toks[k].class == Class::Punct && matches!(text(k), "{" | "}" | ";"))
+                        })
+                })
+            });
+        if one_line && simple {
+            // Its own arms: not a brace of its test (`if unsafe { .. } {`, or a value nested
+            // in the test's group), which keeps its own layout.
+            let arms: Vec<usize> = braces
+                .into_iter()
+                .filter(|&o| {
+                    enclosing[o] == enclosing[i] && !unsafe_openers.contains(&toks[o].start)
+                })
+                .collect();
+            for &o in &arms {
+                inline[o] = true;
+                if let Some(c) = partner[o] {
+                    inline[c] = true;
+                }
+            }
+            inline_ifs.push((i, matches!(text(p), "(" | ","), arms));
+        }
+    }
+
     // Frame kinds.
     let mut frame = vec![None; n];
     // Process innermost-first so `BrokenGroup` can see nested non-empty blocks: iterate openers
@@ -648,6 +734,8 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
         let kind = if text(o) == "{" {
             if o > 0 && is_punct(o - 1, "::") {
                 Frame::UseBrace
+            } else if inline[o] {
+                Frame::InlineBlock
             } else if unsafe_openers.contains(&toks[o].start) {
                 let single_line = (o + 1..=c).all(|k| {
                     toks[k].leading.is_empty()
@@ -724,71 +812,15 @@ fn analyze(toks: &[Tok], unsafe_openers: &BTreeSet<usize>) -> Analysis {
         frame[o] = Some(kind);
         frame[c] = Some(kind);
     }
-    // A one-line `if c { a } else { b }` value stays on one line (a `match` always breaks,
-    // as in Rust): in a value position (after `=` or a compound assignment, `(`, `,` or `return`),
-    // written on one line, no comment inside, and each arm one value (no `;`, no inner `{`).
-    for i in 0..n {
-        if !(toks[i].class == Class::Ident && text(i) == "if") || i == 0 {
-            continue;
-        }
-        let p = i - 1;
-        let value_position = (toks[p].class == Class::Punct
-            && matches!(
-                text(p),
-                "=" | "+=" | "-=" | "*=" | "|=" | "&=" | "^=" | "(" | ","
-            ))
-            || (toks[p].class == Class::Ident && text(p) == "return");
-        if !value_position {
-            continue;
-        }
-        let eq = p;
-        // The end of the value: the statement's `;`, or the `,` / closer that ends the
-        // argument, outside every bracket the value opens.
-        let mut depth = 0usize;
-        let mut end = None;
-        for (k, tok) in toks.iter().enumerate().take(n).skip(i) {
-            if tok.class == Class::Punct {
-                match text(k) {
-                    "{" | "(" | "[" => depth += 1,
-                    "}" | ")" | "]" => {
-                        if depth == 0 {
-                            end = Some(k);
-                            break;
-                        }
-                        depth -= 1;
-                    }
-                    ";" | "," if depth == 0 => {
-                        end = Some(k);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let Some(end) = end else {
-            continue;
-        };
-        let one_line = (i..=end)
-            .all(|k| toks[k].newlines_before == 0 && toks[k].leading.is_empty())
-            && toks[end].class == Class::Punct;
-        let braces: Vec<usize> = (eq + 1..end)
-            .filter(|&k| is_punct(k, "{") && toks[k].class == Class::Punct)
-            .collect();
-        let simple = !braces.is_empty()
-            && (eq + 1..end).all(|k| toks[k].class != Class::Raw)
-            && braces.iter().all(|&o| {
-                partner[o].is_some_and(|c| {
-                    c > o + 1
-                        && (o + 1..c).all(|k| {
-                            !(toks[k].class == Class::Punct && matches!(text(k), "{" | "}" | ";"))
-                        })
-                })
-            });
-        if one_line && simple {
-            for &o in &braces {
-                frame[o] = Some(Frame::InlineBlock);
+    // A one-line `if` value starting an element of a group that breaks for another reason
+    // starts its own line, which the next pass would split: its arms split now. (After `=`
+    // it stays on its line.)
+    for (i, element, arms) in inline_ifs {
+        if element && enclosing[i].is_some_and(|g| frame[g] == Some(Frame::BrokenGroup)) {
+            for o in arms {
+                frame[o] = Some(Frame::Block);
                 if let Some(c) = partner[o] {
-                    frame[c] = Some(Frame::InlineBlock);
+                    frame[c] = Some(Frame::Block);
                 }
             }
         }
@@ -1560,5 +1592,47 @@ mod tests {
             assert!(out.contains(c), "lost {c}:\n{out}");
         }
         assert!(out.contains("        raw {\n            x := 1;\n              y := 2; # air comment\n        }\n"), "{out}");
+    }
+
+    /// A one-line `if` value as a call's argument stays on one line, and reaches the fixed
+    /// point in one pass: its arms do not break the group it sits in. In a group that breaks
+    /// for another reason it starts its own line, and splits at once.
+    #[test]
+    fn a_one_line_if_argument_is_formatted_in_one_pass() {
+        let wrap = |body: &str| {
+            format!(
+                "#[derive(Default)]\nstruct A {{}}\n\nimpl Object for A {{\n    const NAME: &str = \"A\";\n    const GUID: u32 = 0x7E62_0201;\n}}\n\nimpl A {{\n    #[bhav(id = 4116)]\n    fn init(&self) {{\n{body}\n    }}\n}}\n"
+            )
+        };
+        for kept in [
+            "        semi_globals::init_wall(temps(if self.id.is_type(0x7E62_0202) { 1 } else if self.id.is_type(0x7E62_0203) { 2 } else { 4 }, 40))?;",
+            "        foo(if self.n > 0 { 1 } else { 2 });",
+            "        foo(3, if self.n > 0 { 1 } else if self.n < 0 { 2 } else { 3 });",
+            "        let x = if self.n > 0 { 1 } else { 2 };",
+        ] {
+            assert_eq!(fmt(&wrap(kept)), wrap(kept));
+        }
+        // A test's `unsafe { .. }` keeps its own layout, and so does a value after `=` in a
+        // broken group (a parameter default).
+        let unsafe_test =
+            wrap("        self.f(\n            3, if unsafe { local[0] > 1 } { 1 } else { 2 });");
+        let once = fmt(&unsafe_test);
+        assert_eq!(fmt(&once), once);
+        assert!(
+            once.contains("            if unsafe { local[0] > 1 } {\n"),
+            "{once}"
+        );
+        let default = "#[derive(Default)]\nstruct A {}\n\nimpl Object for A {\n    const NAME: &str = \"A\";\n    const GUID: u32 = 0x7E62_0201;\n}\n\nimpl A {\n    #[bhav(id = 4116)]\n    fn init(&self) {\n        self.set(4);\n    }\n\n    fn set(\n        &self,\n        // why\n        x: i16 = if true { 1 } else { 2 },\n    ) {\n        self.n = x;\n    }\n}\n";
+        assert_eq!(fmt(default), default);
+        let broken = wrap(
+            "        foo(\n            // why\n            3, if self.n > 0 { 1 } else { 2 });",
+        );
+        assert!(
+            fmt(&broken).contains(
+                "            3,\n            if self.n > 0 {\n                1\n            } else {\n                2\n            }\n        );"
+            ),
+            "{}",
+            fmt(&broken)
+        );
     }
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 impl<'a> TreeLowerer<'a> {
-    /// A `#[temp(N)]` loop's body (its `defer` cleanups and the helpers it inlines included)
+    /// A `#[temp(N)]` loop's body (its `on_drop` glue and the helpers it inlines included)
     /// may not write the counter. The loop's own steps are spelled `scope(8, N)` (see
     /// [`Self::emit_continue_step`]), which nothing else emits outside raw code, so every
     /// `temp[N]` write left in the body text is the body's. Raw code, which could spell either,
@@ -336,7 +336,7 @@ impl<'a> TreeLowerer<'a> {
             return Err(Error::at(
                 span,
                 format!(
-                    "the body of this '#[temp]' loop writes its counter '{counter}' (directly, in a 'defer', or through a nested '#[temp]' loop)"
+                    "the body of this '#[temp]' loop writes its counter '{counter}' (directly, in an 'on_drop' closure, or through a nested '#[temp]' loop)"
                 ),
             ));
         }

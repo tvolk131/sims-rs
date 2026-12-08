@@ -221,8 +221,6 @@ pub(super) fn branch_line_units(line: &str) -> Option<Vec<BranchUnit>> {
                         | "const"
                         | "break"
                         | "continue"
-                        | "defer"
-                        | "with"
                         | "fn"
                         | "pub"
                         | "use"
@@ -508,7 +506,6 @@ impl BranchSymbols {
             "let",
             "const",
             "raw",
-            "defer",
             "panic",
             "None",
             "Some",
@@ -519,7 +516,6 @@ impl BranchSymbols {
             "fn",
             "pub",
             "use",
-            "with",
             "animate",
             "dead_nodes",
         ];

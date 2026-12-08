@@ -137,10 +137,10 @@ impl FiniteNest {
         assert!(err.message.contains(expected), "{name}: {err}");
     }
 
-    // P1-7: Calling a value-returning helper (and helper-local loop break) inside `defer` works,
-    // while `return`/`break` directly escaping `defer` is STILL rejected!
-    let defer_call_obj = compile_v2_source(
-        "defer_call.antics",
+    // P1-7: Calling a value-returning helper (and helper-local loop break) inside `on_drop`
+    // works, while `return`/`break` directly escaping `on_drop` is STILL rejected!
+    let cleanup_call_obj = compile_v2_source(
+        "cleanup_call.antics",
         r#"fn compute_cleanup() -> i16 {
     let mut n: i16 = 0;
     for _ in 0..5 {
@@ -152,11 +152,11 @@ impl FiniteNest {
     return n * 10;
 }
 
-struct DeferHelper {
+struct CleanupHelper {
     out: i16,
 }
 
-impl Default for DeferHelper {
+impl Default for CleanupHelper {
     fn default() -> Self {
         Self {
             out: 0,
@@ -164,35 +164,35 @@ impl Default for DeferHelper {
     }
 }
 
-impl Object for DeferHelper {
-    const NAME: &str = "Defer Helper";
+impl Object for CleanupHelper {
+    const NAME: &str = "Cleanup Helper";
     const GUID: u32 = 0x7F42_0007;
 }
 
-impl DeferHelper {
+impl CleanupHelper {
     #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
-        defer {
+        let _c = on_drop(|| {
             self.out = compute_cleanup();
-        }
+        });
     }
 }
 "#,
         &cfg,
     )
-    .expect("calling value-returning helper with internal break inside defer must compile");
-    let mut vm_def = V2VmFixture::from_objects(&[&defer_call_obj], 100);
+    .expect("calling value-returning helper with internal break inside on_drop must compile");
+    let mut vm_def = V2VmFixture::from_objects(&[&cleanup_call_obj], 100);
     let did = vm_def.spawn(0x7F42_0007, 4, 4);
     vm_def.run_interaction(did, "Go", None);
     assert_eq!(vm_def.obj_attr(did, 0), 30);
 
-    let defer_escape_fn_err = compile_v2_source(
-        "defer_escape_fn.antics",
+    let cleanup_escape_fn_err = compile_v2_source(
+        "cleanup_escape_fn.antics",
         wrap_tree_with(
             r#"fn bad() -> i16 {
-    defer {
+    let _c = on_drop(|| {
         return 1;
-    }
+    });
     return 2;
 }
 
@@ -202,34 +202,34 @@ impl DeferHelper {
         ),
         &cfg,
     )
-    .expect_err("return inside defer attempting to escape helper must still fail");
+    .expect_err("return inside on_drop attempting to escape helper must still fail");
     assert!(
-        defer_escape_fn_err
+        cleanup_escape_fn_err
             .message
-            .contains("'return' cannot exit out of a 'defer' block"),
-        "{defer_escape_fn_err}"
+            .contains("'return' cannot leave an 'on_drop' closure"),
+        "{cleanup_escape_fn_err}"
     );
 
-    let defer_escape_loop_err = compile_v2_source(
-        "defer_escape_loop.antics",
+    let cleanup_escape_loop_err = compile_v2_source(
+        "cleanup_escape_loop.antics",
         wrap_tree(
             r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
             r#"
         for _ in 0..2 {
-            defer {
+            let _c = on_drop(|| {
                 break;
-            }
+            });
         }
 "#,
         ),
         &cfg,
     )
-    .expect_err("break inside defer targeting outer loop must fail");
+    .expect_err("break inside on_drop targeting outer loop must fail");
     assert!(
-        defer_escape_loop_err
+        cleanup_escape_loop_err
             .message
-            .contains("'break' cannot exit out of a 'defer' block"),
-        "{defer_escape_loop_err}"
+            .contains("'break' cannot leave an 'on_drop' closure"),
+        "{cleanup_escape_loop_err}"
     );
 
     // P2-1: Declaring state conflicting with built-in object property (`room`, `id`, etc.) is rejected!
@@ -239,7 +239,7 @@ impl DeferHelper {
             &["room: bool = false"],
             "",
             r#"
-    #[interaction("Go", lock = self.room)]
+    #[interaction("Go")]
     fn go(&mut self, sim: &mut Sim) {
         sleep(1);
     }
@@ -429,27 +429,16 @@ impl OrderAndForeignDefault {
         "stack_obj must be restored to self after foreign-object default evaluation"
     );
 
-    // P2-3b: `lock:` + nested `with lock(self.inner)` + `defer` + `continue` & `break`!
+    // P2-3b: an outer guard + a nested guard in a loop + `on_drop` + `continue` & `break`!
     let nested_lock_obj = compile_v2_source(
         "nested_lock_loop.antics",
-        r#"struct NestedLockLoop {
-    outer_lock: bool,
-    inner_lock: bool,
-    defer_runs: i16,
+        r#"#[derive(Default)]
+struct NestedLockLoop {
+    outer_lock: Mutex<()>,
+    inner_lock: Mutex<()>,
+    cleanup_runs: i16,
     outer_held_after_inner: i16,
     inner_free_after_iter: i16,
-}
-
-impl Default for NestedLockLoop {
-    fn default() -> Self {
-        Self {
-            outer_lock: false,
-            inner_lock: false,
-            defer_runs: 0,
-            outer_held_after_inner: 0,
-            inner_free_after_iter: 0,
-        }
-    }
 }
 
 impl Object for NestedLockLoop {
@@ -458,29 +447,33 @@ impl Object for NestedLockLoop {
 }
 
 impl NestedLockLoop {
-    #[interaction("Loop Exits", lock = self.outer_lock)]
+    #[interaction("Loop Exits")]
     fn loop_exits(&mut self, sim: &mut Sim) {
+        let Some(_outer) = self.outer_lock.try_lock() else {
+            return false;
+        };
         let mut i: i16 = 0;
         while i < 4 {
             i += 1;
-            with lock(self.inner_lock) {
-                defer {
-                    self.defer_runs += 1;
-                }
-                if i == 1 {
-                    continue;
-                }
-                if i == 2 {
-                    break;
-                }
+            let Some(_inner) = self.inner_lock.try_lock() else {
+                return false;
+            };
+            let _c = on_drop(|| {
+                self.cleanup_runs += 1;
+            });
+            if i == 1 {
+                continue;
+            }
+            if i == 2 {
+                break;
             }
         }
         // After loop exits via continue (iter 1) and break (iter 2):
-        // - inner_lock must be 0, outer_lock must STILL be 1, defer_runs must be exactly 2!
-        if self.outer_lock {
+        // - inner_lock must be 0, outer_lock must STILL be 1, cleanup_runs must be exactly 2!
+        if self.outer_lock.is_locked() {
             self.outer_held_after_inner = 1;
         }
-        if !self.inner_lock {
+        if !self.inner_lock.is_locked() {
             self.inner_free_after_iter = 1;
         }
     }
@@ -499,7 +492,7 @@ impl NestedLockLoop {
     assert_eq!(
         vm_nl.obj_attr(nl_id, 2),
         2,
-        "defer ran exactly once on continue + once on break"
+        "on_drop ran exactly once on continue + once on break"
     );
     assert_eq!(
         vm_nl.obj_attr(nl_id, 3),

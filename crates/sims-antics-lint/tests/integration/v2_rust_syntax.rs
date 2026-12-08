@@ -416,12 +416,12 @@ fn temp_range_loops_count_in_the_temp() {
         ),
         "applies to range loops",
     );
-    // A `defer` in the body, raw code (in either spelling of the cell), and a write that
+    // An `on_drop` in the body, raw code (in either spelling of the cell), and a write that
     // repeats the loop's own step text after a discarded `continue` are all writes.
     for body in [
         "Rel::from_me().column(1).get(&mut temp[0]);",
         "self.n = Distance::to(self).get();",
-        "defer { temp[0] = 0; } self.n += i;",
+        "let _c = on_drop(|| { temp[0] = 0; }); self.n += i;",
         "raw { temp [ 0 ]:= 0; }",
         "raw { scope(8, 0) := 0; }",
         "if false { continue; } if i == 32767 { break; } temp[0] += 1;",

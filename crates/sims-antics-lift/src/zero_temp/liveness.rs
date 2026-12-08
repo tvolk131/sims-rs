@@ -623,10 +623,7 @@ fn body_has_let(stmts: &[V2Stmt]) -> bool {
             else_body,
             ..
         } => body_has_let(then_body) || body_has_let(else_body),
-        V2Stmt::While { body, .. }
-        | V2Stmt::Block { body, .. }
-        | V2Stmt::WithLock { body, .. }
-        | V2Stmt::Defer { body, .. } => body_has_let(body),
+        V2Stmt::While { body, .. } | V2Stmt::Block { body, .. } => body_has_let(body),
         V2Stmt::Expr { expr, .. } => sims_antics::v2::specialize::closure_bodies(expr)
             .into_iter()
             .any(body_has_let),

@@ -541,7 +541,7 @@ impl<'a> TreeLowerer<'a> {
                 ScopeFrame {
                     is_loop_body: true,
                     is_air_while: true,
-                    owner_defer_id: c.current_defer_id,
+                    owner_glue_id: c.current_glue_id,
                     jump,
                     ..ScopeFrame::block()
                 }
@@ -584,7 +584,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// Runs `f` for a discarded (dead) branch, throwing away everything it emitted or allocated
-    /// (output, fresh names, dialog strings, defer ids) AND restoring enclosing scope jump facts.
+    /// (output, fresh names, dialog strings, glue ids) AND restoring enclosing scope jump facts.
     pub(super) fn check_discarded(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<()>,
@@ -635,7 +635,7 @@ impl<'a> TreeLowerer<'a> {
         let param_words = self.param_words_used.get();
         let expansions = self.inline_expansions;
         let next_id = self.next_id;
-        let defer_generation = self.defer_generation;
+        let glue_generation = self.glue_generation;
         let strings = self.env.dialog_strings.borrow().clone();
         let saved_scope_jumps: Vec<(bool, bool, bool, bool)> = if preserve_enclosing_jumps {
             Vec::new()
@@ -693,7 +693,7 @@ impl<'a> TreeLowerer<'a> {
         self.event_scratch = event_scratch;
         self.inline_expansions = expansions;
         self.next_id = next_id;
-        self.defer_generation = defer_generation;
+        self.glue_generation = glue_generation;
         *self.env.dialog_strings.borrow_mut() = strings;
         r
     }

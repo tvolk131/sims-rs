@@ -158,7 +158,7 @@ impl<'a> TreeLowerer<'a> {
     /// ([`Self::stmts_ignore_last_result`]), so the flipped compare `a op' b`, whose result is
     /// the opposite, builds a tree that behaves the same. A test lowered more than once (an
     /// inlined helper's copies) is quiet only if each copy is. One lowered under a pending
-    /// cleanup (a `defer`, a lock's release) is not: a jump out of its scope, or falling off
+    /// cleanup (an `on_drop` closure, a lock's release) is not: a jump out of its scope, or falling off
     /// its end, runs the cleanup first, which may read the result or yield.
     pub(in crate::v2::lower) fn note_negation(&self, cond: &V2Expr, on_true: bool, on_false: bool) {
         let V2Expr::Unary {

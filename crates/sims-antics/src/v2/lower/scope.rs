@@ -1,4 +1,4 @@
-//! Lexical scopes and cleanups: `defer`, locks, loop exits, `continue` steps and cancel
+//! Lexical scopes and cleanups: guard glue (`on_drop`, `Mutex` unlocks), loop exits, `continue` steps and cancel
 //! propagation.
 
 use super::*;
@@ -96,11 +96,11 @@ impl<'a> TreeLowerer<'a> {
             .ok_or_else(|| {
                 Error::at(
                     span,
-                    if self.in_defer() {
+                    if self.in_glue() {
                         if is_continue {
-                            "'continue' cannot exit out of a 'defer' block"
+                            "'continue' cannot exit out of an 'on_drop' closure"
                         } else {
-                            "'break' cannot exit out of a 'defer' block"
+                            "'break' cannot exit out of an 'on_drop' closure"
                         }
                     } else if is_continue {
                         "'continue' outside of a loop"
@@ -109,13 +109,13 @@ impl<'a> TreeLowerer<'a> {
                     },
                 )
             })?;
-        if self.cleanup_scopes[loop_idx].owner_defer_id != self.current_defer_id {
+        if self.cleanup_scopes[loop_idx].owner_glue_id != self.current_glue_id {
             return Err(Error::at(
                 span,
                 if is_continue {
-                    "'continue' cannot exit out of a 'defer' block"
+                    "'continue' cannot exit out of an 'on_drop' closure"
                 } else {
-                    "'break' cannot exit out of a 'defer' block"
+                    "'break' cannot exit out of an 'on_drop' closure"
                 },
             ));
         }
@@ -167,10 +167,10 @@ impl<'a> TreeLowerer<'a> {
             return Ok(None);
         };
         let floor = self.fn_scope_floor();
-        // A `defer` body is lowered where its scope closes, inside whatever loops are open
+        // An `on_drop` closure is lowered where its scope closes, inside whatever loops are open
         // there; it cannot jump to them, so their labels do not clash with its own.
         if self.cleanup_scopes[floor..].iter().any(|f| {
-            f.owner_defer_id == self.current_defer_id
+            f.owner_glue_id == self.current_glue_id
                 && f.jump.as_ref().is_some_and(|j| j.name == name)
         }) {
             return Err(Error::at(
@@ -203,8 +203,8 @@ impl<'a> TreeLowerer<'a> {
         else {
             return Err(Error::at(
                 span,
-                if self.in_defer() {
-                    format!("'{what}' cannot exit out of a 'defer' block")
+                if self.in_glue() {
+                    format!("'{what}' cannot exit out of an 'on_drop' closure")
                 } else if self.active_inline_fn.is_some() || floor > 0 {
                     format!(
                         "use of undeclared label '{label} ('{what}' cannot leave a helper function)"
@@ -221,10 +221,10 @@ impl<'a> TreeLowerer<'a> {
                 format!("'continue '{label};' names a block: 'continue' needs a loop label"),
             ));
         }
-        if frame.owner_defer_id != self.current_defer_id {
+        if frame.owner_glue_id != self.current_glue_id {
             return Err(Error::at(
                 span,
-                format!("'{what}' cannot exit out of a 'defer' block"),
+                format!("'{what}' cannot exit out of an 'on_drop' closure"),
             ));
         }
         if self.cleanup_scopes[target + 1..]
@@ -306,7 +306,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         restore_stack: Option<Option<&str>>,
     ) -> Result<()> {
-        if self.in_defer() {
+        if self.in_glue() {
             return Ok(());
         }
         let Some((_, flag)) = self.enclosing_cancel_flag() else {
@@ -335,7 +335,7 @@ impl<'a> TreeLowerer<'a> {
                         self.held_locks.remove(pos);
                     }
                 }
-                CleanupAction::Defer {
+                CleanupAction::Glue {
                     owner_module,
                     in_object_scope,
                     self_receiver,
@@ -344,8 +344,8 @@ impl<'a> TreeLowerer<'a> {
                     body,
                     saved_bindings,
                 } => {
-                    self.defer_generation += 1;
-                    let prev_defer_id = self.current_defer_id.replace(self.defer_generation);
+                    self.glue_generation += 1;
+                    let prev_glue_id = self.current_glue_id.replace(self.glue_generation);
                     let prev_in_obj = self.in_object_scope;
                     let prev_recv = self.self_receiver;
                     let prev_ro = self.readonly_self_context;
@@ -364,7 +364,7 @@ impl<'a> TreeLowerer<'a> {
                         c.next_ignores_last_result = prev_next;
                         r.and(p)
                     });
-                    self.current_defer_id = prev_defer_id;
+                    self.current_glue_id = prev_glue_id;
                     self.in_object_scope = prev_in_obj;
                     self.self_receiver = prev_recv;
                     self.readonly_self_context = prev_ro;

@@ -1,4 +1,4 @@
-//! Span error diagnostics, LIFO `defer`, short-circuit operators and `mut` reference helpers.
+//! Span error diagnostics, LIFO `on_drop`, short-circuit operators and `mut` reference helpers.
 
 use super::*;
 use crate::common::assert_contains_all;
@@ -217,31 +217,34 @@ impl Recursive {
     .expect_err("recursive fn cycle must fail");
     assert_contains_all(&err.message, &["recursive function call cycle"]);
 
-    // 1l. `return` inside `defer` rejected
+    // 1l. `return` inside `on_drop` rejected
     let err = compile_v2_source(
-        "defer_return.antics",
+        "on_drop_return.antics",
         wrap_tree(
             r#"#[interaction("Go")] fn go(&mut self, sim: &mut Sim)"#,
             r#"
-        defer {
+        let _c = on_drop(|| {
             return false;
-        }
+        });
         return true;
 "#,
         ),
         &empty_cfg,
     )
-    .expect_err("return inside defer must fail");
-    assert_contains_all(&err.message, &["cannot exit out of a 'defer'"]);
+    .expect_err("return inside on_drop must fail");
+    assert_contains_all(
+        &err.message,
+        &["'return' cannot leave an 'on_drop' closure"],
+    );
 }
 
 // ===========================================================================
-// 2. Semantic Tests: LIFO `defer`, Short-Circuit `&&`/`||`/`!`, `&mut` Helpers,
+// 2. Semantic Tests: LIFO `on_drop`, Short-Circuit `&&`/`||`/`!`, `&mut` Helpers,
 //    `bool` Params, Extra Template Interactions, Multi-Tile & Multi-Graphic
 // ===========================================================================
 
 #[test]
-fn lifo_defer_short_circuit_and_mut_ref_helpers_execute_exact_in_vm() {
+fn lifo_on_drop_short_circuit_and_mut_ref_helpers_execute_exact_in_vm() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "test_pack::util".to_owned(),
@@ -268,7 +271,7 @@ pub fn clear_done(flag: &mut bool) {
     let src = r#"use test_pack::util::{bump_and_report, clear_done, mark_done};
 
 struct SemanticsProbe {
-    occupied: bool,
+    occupied: Mutex<()>,
     trace: i16,
     side_effects: i16,
     flag: bool,
@@ -277,7 +280,6 @@ struct SemanticsProbe {
 impl Default for SemanticsProbe {
     fn default() -> Self {
         Self {
-            occupied: false,
             trace: 0,
             side_effects: 0,
             flag: false,
@@ -289,7 +291,7 @@ impl Object for SemanticsProbe {
     const NAME: &str = "Semantics Probe";
     const GUID: u32 = 0x7F10_0100;
     const PRICE: u16 = 50;
-    const DESCRIPTION: &str = "Exercises LIFO defer, short-circuit &&/||, and &mut helpers.";
+    const DESCRIPTION: &str = "Exercises LIFO on_drop, short-circuit &&/||, and &mut helpers.";
     const SPRITE: Sprite = Sprite::procedural("box", #6688AA, #99BBDD, #334455);
 }
 
@@ -306,27 +308,28 @@ impl SemanticsProbe {
         facing: north,
     };
 
-    // LIFO defer test: pushes 1 (defer A), then 2 (defer B) -> executes B (*10+2), then A (*10+1) = 21!
-    #[interaction("Test LIFO Defer", guard = Self::can_test_lifo_defer)]
-    fn test_lifo_defer(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            defer {
-                self.trace *= 10;
-                self.trace += 1;
-            }
-            defer {
-                self.trace *= 10;
-                self.trace += 2;
-            }
-            if SKIP_BRANCH {
-                self.trace = 999;
-            }
-            return true;
+    // LIFO on_drop test: registers 1 (A), then 2 (B) -> executes B (*10+2), then A (*10+1) = 21!
+    #[interaction("Test LIFO Cleanup", guard = Self::can_test_lifo_cleanup)]
+    fn test_lifo_cleanup(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        let _a = on_drop(|| {
+            self.trace *= 10;
+            self.trace += 1;
+        });
+        let _b = on_drop(|| {
+            self.trace *= 10;
+            self.trace += 2;
+        });
+        if SKIP_BRANCH {
+            self.trace = 999;
         }
+        return true;
     }
 
-    fn can_test_lifo_defer(&self, sim: &Sim) -> bool {
-        !self.occupied && ENABLE_BONUS && !SKIP_BRANCH
+    fn can_test_lifo_cleanup(&self, sim: &Sim) -> bool {
+        !self.occupied.is_locked() && ENABLE_BONUS && !SKIP_BRANCH
     }
 
     // Short-circuit && / || test:
@@ -339,19 +342,20 @@ impl SemanticsProbe {
     // Total side_effects MUST equal 3!
     #[interaction("Test Short Circuit", guard = Self::can_test_short_circuit)]
     fn test_short_circuit(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            if bump_and_report(&mut self.side_effects, 1, false) && bump_and_report(&mut self.side_effects, 50, true) {
-                self.side_effects += 500;
-            }
-            if bump_and_report(&mut self.side_effects, 2, true) || bump_and_report(&mut self.side_effects, 50, true) {
-                mark_done(&mut self.flag);
-            }
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        if bump_and_report(&mut self.side_effects, 1, false) && bump_and_report(&mut self.side_effects, 50, true) {
+            self.side_effects += 500;
+        }
+        if bump_and_report(&mut self.side_effects, 2, true) || bump_and_report(&mut self.side_effects, 50, true) {
+            mark_done(&mut self.flag);
         }
         return true;
     }
 
     fn can_test_short_circuit(&self, sim: &Sim) -> bool {
-        !self.occupied
+        !self.occupied.is_locked()
     }
 
     #[interaction("Reset Flag", guard = Self::can_reset_flag)]
@@ -361,7 +365,7 @@ impl SemanticsProbe {
     }
 
     fn can_reset_flag(&self, sim: &Sim) -> bool {
-        !self.occupied && self.flag
+        !self.occupied.is_locked() && self.flag
     }
 }
 "#;
@@ -373,7 +377,7 @@ impl SemanticsProbe {
     let mut vm = V2VmFixture::from_objects(&[&compiled], 500);
     let obj_id = vm.spawn(0x7F10_0100, 4, 4);
 
-    vm.run_interaction(obj_id, "Test LIFO Defer", None);
+    vm.run_interaction(obj_id, "Test LIFO Cleanup", None);
     assert_eq!(
         vm.obj_attr(obj_id, 0),
         0,
@@ -382,7 +386,7 @@ impl SemanticsProbe {
     assert_eq!(
         vm.obj_attr(obj_id, 1),
         21,
-        "defers must run in strict LIFO order (2 then 1)"
+        "on_drop closures must run in strict LIFO order (2 then 1)"
     );
 
     vm.run_interaction(obj_id, "Test Short Circuit", None);

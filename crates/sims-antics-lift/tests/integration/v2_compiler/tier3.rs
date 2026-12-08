@@ -380,14 +380,13 @@ impl OpenHub {
 fn tier3_guard_is_autonomous_runtime_vm() {
     let cfg = PackResolverConfig::default();
     let src = r#"struct AutonomyGate {
-    occupied: bool,
+    occupied: Mutex<()>,
     uses: i16,
 }
 
 impl Default for AutonomyGate {
     fn default() -> Self {
         Self {
-            occupied: false,
             uses: 0,
         }
     }
@@ -399,13 +398,16 @@ impl Object for AutonomyGate {
 }
 
 impl AutonomyGate {
-    #[interaction("Smart Nap", autonomy = 50, lock = self.occupied, guard = Self::can_smart_nap)]
+    #[interaction("Smart Nap", autonomy = 50, guard = Self::can_smart_nap)]
     fn smart_nap(&mut self, sim: &mut Sim) {
+        let Some(_g) = self.occupied.try_lock() else {
+            return;
+        };
         self.uses += 1;
     }
 
     fn can_smart_nap(&self, sim: &Sim, is_autonomous: bool) -> bool {
-        !is_autonomous || sim.motive.energy < 20
+        !self.occupied.is_locked() && (!is_autonomous || sim.motive.energy < 20)
     }
 
     #[interaction("Manual Only", autonomy = 50, guard = Self::can_manual_only)]
@@ -487,7 +489,7 @@ impl AutonomyGate {
         "autonomous probe must pass when energy == 10"
     );
 
-    // 4. Lock held (`occupied = true`) must reject BOTH user and autonomous probes!
+    // 4. Lock held (`occupied` locked) must reject BOTH user and autonomous probes!
     vm.world.objects.get_mut(&oid).unwrap().attributes[0] = 1;
     assert!(!vm.eval_guard_tree(oid, smart_nap_guard, 1));
     assert!(!vm.eval_guard_tree(oid, smart_nap_guard, 0));

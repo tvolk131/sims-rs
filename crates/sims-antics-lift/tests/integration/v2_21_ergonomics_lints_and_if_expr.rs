@@ -192,8 +192,8 @@ fn needless_return_keeps_returns_the_build_or_the_body_needs() {
     for members in [
         // A `no_trailing_return` frame adds no return of its own.
         "    #[bhav(id = 4300, kind = 4, no_trailing_return)]\n    fn indexed(&mut self) {\n        self.n = 1;\n        return;\n    }",
-        // A `defer` runs where each exit is written.
-        "    #[bhav(id = 4300)]\n    fn deferred(&mut self) {\n        defer { self.m = 2; }\n        self.n = 1;\n        return;\n    }",
+        // An `on_drop` closure runs where each exit is written.
+        "    #[bhav(id = 4300)]\n    fn cleanup(&mut self) {\n        let _c = on_drop(|| { self.m = 2; });\n        self.n = 1;\n        return;\n    }",
         // A body ending in `raw { }` keeps its layout.
         "    #[bhav(id = 4300)]\n    fn rawish(&mut self) {\n        raw {\n            my.attr[0] := 1;\n        }\n        return;\n    }",
         // A `-> bool` tree's `return true;` is a value, not a needless return.

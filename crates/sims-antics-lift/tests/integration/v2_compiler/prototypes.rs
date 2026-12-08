@@ -64,20 +64,21 @@ pub trait RestFurniture: Object {
         )
     ]
     fn take_a_nap(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            play_sound(settle, self);
-            for _ in 0..NAP_CYCLES cancel_on_abort {
-                sleep(NAP_TICKS);
-                sim.motive.energy += ENERGY_STEP;
-                sim.motive.comfort += COMFORT_STEP;
-                self.total_cycles += 1;
-            }
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        play_sound(settle, self);
+        for _ in 0..NAP_CYCLES cancel_on_abort {
+            sleep(NAP_TICKS);
+            sim.motive.energy += ENERGY_STEP;
+            sim.motive.comfort += COMFORT_STEP;
+            self.total_cycles += 1;
         }
         return true;
     }
 
     fn can_take_a_nap(&self, sim: &Sim) -> bool {
-        !self.occupied && sim.motive.energy < MAX_ENERGY
+        !self.occupied.is_locked() && sim.motive.energy < MAX_ENERGY
     }
 }
 "#;
@@ -86,14 +87,13 @@ pub(super) const CAMP_COT_V2: &str = r#"
 use proto_pack::templates::RestFurniture;
 
 struct OpenCampCotV2 {
-    occupied: bool,
+    occupied: Mutex<()>,
     total_cycles: i16,
 }
 
 impl Default for OpenCampCotV2 {
     fn default() -> Self {
         Self {
-            occupied: false,
             total_cycles: 0,
         }
     }
@@ -124,17 +124,18 @@ impl RestFurniture for OpenCampCotV2 {
         )
     ]
     fn quick_power_nap(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            play_sound(settle, self);
-            sleep(1);
-            sim.motive.energy += ENERGY_STEP;
-            self.total_cycles += 1;
-        }
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        play_sound(settle, self);
+        sleep(1);
+        sim.motive.energy += ENERGY_STEP;
+        self.total_cycles += 1;
         return true;
     }
 
     fn can_quick_power_nap(&self, sim: &Sim) -> bool {
-        !self.occupied && sim.motive.energy < MAX_ENERGY
+        !self.occupied.is_locked() && sim.motive.energy < MAX_ENERGY
     }
 }
 "#;
@@ -142,7 +143,7 @@ impl RestFurniture for OpenCampCotV2 {
 pub(super) const RETRO_TV_V2: &str = r#"use proto_pack::common::restore_motive_loop;
 
 struct OpenRetroTelevisionV2 {
-    occupied: bool,
+    occupied: Mutex<()>,
     power: bool,
     watch_cycles: i16,
 }
@@ -150,7 +151,6 @@ struct OpenRetroTelevisionV2 {
 impl Default for OpenRetroTelevisionV2 {
     fn default() -> Self {
         Self {
-            occupied: false,
             power: false,
             watch_cycles: 0,
         }
@@ -203,7 +203,7 @@ impl OpenRetroTelevisionV2 {
     }
 
     fn can_turn_off(&self, sim: &Sim) -> bool {
-        self.power && !self.occupied
+        self.power && !self.occupied.is_locked()
     }
 
     #[
@@ -218,40 +218,40 @@ impl OpenRetroTelevisionV2 {
         )
     ]
     fn watch_tv(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            if !self.power {
-                self.power = true;
-                play_sound(switch_click, self);
-            }
-            play_sound(jingle, self);
-            restore_motive_loop(
-                sim,
-                Motive::Fun,
-                MAX_CYCLES,
-                WATCH_TICKS,
-                FUN_STEP,
-                100,
-                &mut self.watch_cycles,
-            );
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        if !self.power {
+            self.power = true;
+            play_sound(switch_click, self);
         }
+        play_sound(jingle, self);
+        restore_motive_loop(
+            sim,
+            Motive::Fun,
+            MAX_CYCLES,
+            WATCH_TICKS,
+            FUN_STEP,
+            100,
+            &mut self.watch_cycles,
+        );
         return true;
     }
 
     fn can_watch_tv(&self, sim: &Sim) -> bool {
-        !self.occupied && sim.motive.fun < MAX_ENTRY_FUN
+        !self.occupied.is_locked() && sim.motive.fun < MAX_ENTRY_FUN
     }
 }
 "#;
 
 pub(super) const FLOOR_LAMP_V2: &str = r#"struct OpenFloorLampV2 {
-    occupied: bool,
+    occupied: Mutex<()>,
     lit: bool,
 }
 
 impl Default for OpenFloorLampV2 {
     fn default() -> Self {
         Self {
-            occupied: false,
             lit: true,
         }
     }
@@ -315,15 +315,16 @@ impl OpenFloorLampV2 {
 
     #[interaction("Enjoy Warm Light", autonomy = 30, attenuation = 0.02, advertises = [room +45 (min: -100)], guard = Self::can_enjoy_warm_light)]
     fn enjoy_warm_light(&mut self, sim: &mut Sim) {
-        with lock(self.occupied) {
-            sleep(ENJOY_TICKS);
-            sim.motive.room += ROOM_BOOST;
-        }
+        let Some(_g) = self.occupied.try_lock() else {
+            return false;
+        };
+        sleep(ENJOY_TICKS);
+        sim.motive.room += ROOM_BOOST;
         return true;
     }
 
     fn can_enjoy_warm_light(&self, sim: &Sim) -> bool {
-        !self.occupied && self.lit
+        !self.occupied.is_locked() && self.lit
     }
 }
 "#;
@@ -548,7 +549,7 @@ impl Object for OpenFrostFridgeV2 {
     const GUID: u32 = 0x7F20_0020;
     const PRICE: u16 = 550;
     const CATEGORY: Category = Category::Appliances;
-    const DESCRIPTION: &str = "A v2 fridge coordinating Counter + Stove with defer rollback and auto stack_obj safety.";
+    const DESCRIPTION: &str = "A v2 fridge coordinating Counter + Stove with on_drop rollback and auto stack_obj safety.";
     const SPRITE: Sprite = Sprite::procedural("fridge", #E4EAEE, #B0BCC6, #5C6670);
 }
 
@@ -597,12 +598,12 @@ impl OpenFrostFridgeV2 {
         play_sound(door, self);
 
         let mut committed = false;
-        defer {
+        let _rollback = on_drop(|| {
             if !committed {
                 self.stock += 1;
                 credit_funds(MEAL_COST);
             }
-        }
+        });
 
         if !counter.run_functional(prep, sim.skill.cooking, sim.id, 0, 0) {
             return false;
@@ -798,8 +799,8 @@ fn prototypes_camp_cot_retro_tv_floor_lamp_and_frost_fridge_verify_and_run_in_vm
         "Meal Plate must schedule itself for removal via destroy_self()"
     );
 
-    // 6. Frost Fridge cooking chain — FAILURE + `defer` ROLLBACK path!
-    // Force the Stove to fail -> Fridge's `defer { if !committed { self.stock += 1; credit_funds(meal_cost); } }`
+    // 6. Frost Fridge cooking chain — FAILURE + `on_drop` ROLLBACK path!
+    // Force the Stove to fail -> Fridge's `on_drop(|| { if !committed { self.stock += 1; credit_funds(meal_cost); } })`
     // MUST refund BOTH the $15 AND the pantry stock!
     vm.world.objects.get_mut(&stove_id).unwrap().attributes[2] = 1; // force_fail = true
     let funds_pre_fail = vm.world.budget.funds;
@@ -816,12 +817,12 @@ fn prototypes_camp_cot_retro_tv_floor_lamp_and_frost_fridge_verify_and_run_in_vm
     vm.run_interaction(fridge_id, "Cook Meal", None);
     assert_eq!(
         vm.world.budget.funds, funds_pre_fail,
-        "defer rollback must refund meal_cost on Stove failure"
+        "on_drop rollback must refund meal_cost on Stove failure"
     );
     assert_eq!(
         vm.obj_attr(fridge_id, 0),
         stock_pre_fail,
-        "defer rollback must restore Fridge stock on Stove failure"
+        "on_drop rollback must restore Fridge stock on Stove failure"
     );
     assert_eq!(
         vm.obj_attr(fridge_id, 1),

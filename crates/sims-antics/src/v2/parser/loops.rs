@@ -1,4 +1,4 @@
-//! Attribute statements, param `let`, locks, `loop`, labels, `while` and `for` ranges.
+//! Attribute statements, param `let`, `loop`, labels, `while` and `for` ranges.
 
 use super::*;
 
@@ -340,22 +340,6 @@ impl Parser {
             slot: None,
             param: Some(n),
             temp: None,
-        })
-    }
-
-    pub(super) fn parse_with_lock_stmt(&mut self, span: Span) -> Result<V2Stmt> {
-        self.bump(); // 'with'
-        if !self.eat_ident("lock") {
-            return Err(Error::at(self.span(), "expected 'lock(...)' after 'with'"));
-        }
-        self.expect(&TokenKind::LParen, "'('")?;
-        let lock_expr = self.parse_expr()?;
-        self.expect(&TokenKind::RParen, "')'")?;
-        let body = self.parse_block()?;
-        Ok(V2Stmt::WithLock {
-            span,
-            lock_expr,
-            body,
         })
     }
 

@@ -785,11 +785,11 @@ fn an_earlier_glob_binds_its_helper_first() {
     );
 }
 
-/// Repeated pins of one method with a `lock` name its one guard tree.
+/// Repeated pins of one method name its one guard tree.
 #[test]
-fn repeated_pins_with_a_lock_share_their_guard() {
+fn repeated_pins_share_their_guard() {
     let table = ttab(
-        "#[derive(Default)]\nstruct SynthProbe {\n    busy: bool,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[interaction(\"Push\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", lock = self.busy, id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: &mut Sim) {}\n\n    fn allowed(&self, sim: &Sim) -> bool {\n        true\n    }\n}\n",
+        "#[derive(Default)]\nstruct SynthProbe {\n    busy: bool,\n}\n\nimpl Object for SynthProbe {\n    const NAME: &str = \"Synth Probe\";\n    const GUID: u32 = 0x7E38_0321;\n}\n\nimpl SynthProbe {\n    #[interaction(\"Push\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    #[interaction(\"Pull\", id = 4500, guard = Self::allowed, guard_id = 4501)]\n    fn act(&mut self, sim: &mut Sim) {}\n\n    fn allowed(&self, sim: &Sim) -> bool {\n        true\n    }\n}\n",
     );
     assert_eq!(table.interactions.len(), 2);
     for entry in &table.interactions {

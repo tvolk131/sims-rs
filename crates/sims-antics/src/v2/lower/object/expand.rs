@@ -1187,11 +1187,11 @@ pub(super) fn lower_object_with(
     // its guard tree: the same pin repeated on them reserves the tree once.
     // Keyed as lowering shares them: the method's span for its action; the guard method's
     // span (or, for a lock-only guard, the method's) with the `lock` composed in.
-    let mut shared_pins: Vec<(&str, Span, Option<String>, u16)> = Vec::new();
+    let mut shared_pins: Vec<(&str, Span, u16)> = Vec::new();
     for inter in &interactions {
-        let mut register_once = |key: Option<(Span, Option<String>)>, id: u16| -> Result<()> {
-            if let Some((span, lock)) = key {
-                let entry = (inter.owner_module.as_str(), span, lock, id);
+        let mut register_once = |key: Option<Span>, id: u16| -> Result<()> {
+            if let Some(span) = key {
+                let entry = (inter.owner_module.as_str(), span, id);
                 if shared_pins.contains(&entry) {
                     return Ok(());
                 }
@@ -1200,17 +1200,16 @@ pub(super) fn lower_object_with(
             register_pinned(id, inter.decl.span)
         };
         let method = inter.decl.method.as_ref().map(|(_, span)| *span);
-        let lock = inter.decl.lock.as_ref().map(|(_, f)| f.clone());
         if let Some(id) = inter.decl.pinned_guard_id {
-            let guard = match (&inter.decl.guard, &lock) {
-                (Some(g), _) => method.map(|_| (g.span, lock.clone())),
-                (None, Some(_)) => method.map(|m| (m, lock.clone())),
-                (None, None) => None,
-            };
+            let guard = inter
+                .decl
+                .guard
+                .as_ref()
+                .and_then(|g| method.map(|_| g.span));
             register_once(guard, id)?;
         }
         if let Some(id) = inter.decl.pinned_id {
-            register_once(method.map(|m| (m, None)), id)?;
+            register_once(method, id)?;
         }
     }
     for t in &tree_members {
@@ -1780,33 +1779,22 @@ pub(super) fn lower_object_with(
     // 8f. Interactions (guard + action trees + TTAB metadata).
     let mut interaction_specs = Vec::with_capacity(interactions.len());
     // A v3 method with several `#[interaction]`s is one action tree: (owner, method) ->
-    // (action id, its `lock`).
-    type MethodAction<'a> = (&'a str, &'a (String, Span), u16, Option<&'a str>);
-    let mut method_actions: Vec<MethodAction<'_>> = Vec::new();
-    // One guard method guarding several interactions is one guard tree: (owner, its span,
-    // the `lock` composed into it). A method's lock-only guard is keyed by the method's span.
-    let mut method_guards: Vec<(&str, Span, Option<&str>, u16)> = Vec::new();
+    // action id.
+    let mut method_actions: Vec<(&str, &(String, Span), u16)> = Vec::new();
+    // One guard method guarding several interactions is one guard tree: (owner, its span).
+    let mut method_guards: Vec<(&str, Span, u16)> = Vec::new();
     for (idx, inter) in interactions.iter().enumerate() {
         let base_ident = sanitize_tree_ident(&inter.decl.label, idx);
         let shared_action = match &inter.decl.method {
             None => None,
             Some(method) => {
                 let m = &method.0;
-                let lock = inter.decl.lock.as_ref().map(|(_, f)| f.as_str());
                 match method_actions
                     .iter()
-                    .find(|(o, n, _, _)| *o == inter.owner_module && *n == method)
+                    .find(|(o, n, _)| *o == inter.owner_module && *n == method)
                 {
                     None => None,
-                    Some(&(_, _, id, first_lock)) => {
-                        if first_lock != lock {
-                            return Err(Error::at(
-                                inter.decl.span,
-                                format!(
-                                    "the interactions of method '{m}' share its action, so they take the same 'lock'"
-                                ),
-                            ));
-                        }
+                    Some(&(_, _, id)) => {
                         if inter.decl.pinned_id.is_some_and(|p| p != id) {
                             return Err(Error::at(
                                 inter.decl.span,
@@ -1821,118 +1809,20 @@ pub(super) fn lower_object_with(
             }
         };
 
-        // Validate optional declarative `lock: self.<bool_state>` and desugar into guard + `with lock(...)`.
-        let (effective_guard, effective_run_body) = if let Some((lspan, ref field_name)) =
-            inter.decl.lock
-        {
-            let st = env.states.get(field_name).ok_or_else(|| {
-                Error::at(
-                    lspan,
-                    format!(
-                        "interaction '{}' lock 'self.{field_name}' references unknown state '{field_name}'",
-                        inter.decl.label
-                    ),
-                )
-            })?;
-            if st.ty != ValueType::Bool {
-                let actual_ty = env.display_value_type(&st.ty);
-                return Err(Error::at(
-                    lspan,
-                    format!(
-                        "interaction '{}' lock 'self.{field_name}' requires a bool state, found '{actual_ty}'",
-                        inter.decl.label
-                    ),
-                ));
-            }
-            let lock_expr = V2Expr::Field {
-                span: lspan,
-                base: Box::new(V2Expr::Ident(lspan, "self".to_owned())),
-                field: field_name.clone(),
-            };
-            let not_locked = V2Expr::Unary {
-                span: lspan,
-                op: V2UnaryOp::Not,
-                inner: Box::new(lock_expr.clone()),
-            };
-            let composed_guard = match &inter.decl.guard {
-                None => GuardDecl {
-                    span: lspan,
-                    receiver: SelfReceiver::Ref,
-                    sim_binding: inter.decl.sim_binding.clone(),
-                    autonomous_binding: None,
-                    ctx: ContextSig::default(),
-                    kind: GuardBody::Expr(not_locked),
-                },
-                Some(existing) => match &existing.kind {
-                    GuardBody::Expr(expr) => {
-                        let combined = if expr_starts_with_not_self_field(expr, field_name) {
-                            expr.clone()
-                        } else {
-                            V2Expr::Binary {
-                                span: lspan,
-                                lhs: Box::new(not_locked),
-                                op: V2BinOp::And,
-                                rhs: Box::new(expr.clone()),
-                            }
-                        };
-                        GuardDecl {
-                            span: existing.span,
-                            receiver: existing.receiver,
-                            sim_binding: existing.sim_binding.clone(),
-                            autonomous_binding: existing.autonomous_binding.clone(),
-                            ctx: existing.ctx.clone(),
-                            kind: GuardBody::Expr(combined),
-                        }
-                    }
-                    GuardBody::Block(stmts) => {
-                        let mut body = Vec::with_capacity(stmts.len() + 1);
-                        body.push(V2Stmt::If {
-                            span: lspan,
-                            cond: lock_expr.clone(),
-                            then_body: vec![V2Stmt::Return {
-                                span: lspan,
-                                value: Some(V2Expr::Bool(lspan, false)),
-                                bare_error: false,
-                            }],
-                            else_body: Vec::new(),
-                        });
-                        body.extend(stmts.iter().cloned());
-                        GuardDecl {
-                            span: existing.span,
-                            receiver: existing.receiver,
-                            sim_binding: existing.sim_binding.clone(),
-                            autonomous_binding: existing.autonomous_binding.clone(),
-                            ctx: existing.ctx.clone(),
-                            kind: GuardBody::Block(body),
-                        }
-                    }
-                },
-            };
-            let wrapped_body = vec![V2Stmt::WithLock {
-                span: lspan,
-                lock_expr,
-                body: inter.decl.run_body.clone(),
-            }];
-            (Some(composed_guard), wrapped_body)
-        } else {
-            (inter.decl.guard.clone(), inter.decl.run_body.clone())
-        };
-
-        let guard_key = match (&inter.decl.method, &inter.decl.guard, &inter.decl.lock) {
-            (Some(_), Some(g), lock) => Some((g.span, lock.as_ref().map(|(_, f)| f.as_str()))),
-            (Some((_, mspan)), None, Some((_, f))) => Some((*mspan, Some(f.as_str()))),
+        let guard_key = match (&inter.decl.method, &inter.decl.guard) {
+            (Some(_), Some(g)) => Some(g.span),
             _ => None,
         };
-        let shared_guard = guard_key.and_then(|(span, lock)| {
+        let shared_guard = guard_key.and_then(|span| {
             method_guards
                 .iter()
-                .find(|(o, gs, l, _)| *o == inter.owner_module && *gs == span && *l == lock)
-                .map(|&(_, _, _, id)| id)
+                .find(|(o, gs, _)| *o == inter.owner_module && *gs == span)
+                .map(|&(_, _, id)| id)
                 .filter(|&id| inter.decl.pinned_guard_id.is_none_or(|p| p == id))
         });
         let guard_id = if shared_guard.is_some() {
             shared_guard
-        } else if let Some(guard) = &effective_guard {
+        } else if let Some(guard) = &inter.decl.guard {
             let gid = alloc_tree_id(inter.decl.pinned_guard_id, None, guard.span)?;
             let glabel = format!("Can_{base_ident}");
             emit_guard_tree(
@@ -1944,8 +1834,8 @@ pub(super) fn lower_object_with(
                 guard,
                 None,
             )?;
-            if let Some((span, lock)) = guard_key {
-                method_guards.push((&inter.owner_module, span, lock, gid));
+            if let Some(span) = guard_key {
+                method_guards.push((&inter.owner_module, span, gid));
             }
             Some(gid)
         } else {
@@ -1969,15 +1859,10 @@ pub(super) fn lower_object_with(
         }
         let action_id = alloc_tree_id(inter.decl.pinned_id, None, inter.decl.span)?;
         if let Some(m) = &inter.decl.method {
-            method_actions.push((
-                &inter.owner_module,
-                m,
-                action_id,
-                inter.decl.lock.as_ref().map(|(_, f)| f.as_str()),
-            ));
+            method_actions.push((&inter.owner_module, m, action_id));
         }
         let needs_self_save = stmts_may_clobber_stack_obj(
-            &effective_run_body,
+            &inter.decl.run_body,
             &env,
             &inter.owner_module,
             true,
@@ -1997,13 +1882,13 @@ pub(super) fn lower_object_with(
             format!("interaction '{}' run", inter.decl.label),
         );
         ctx.reassigns_stack_obj = ExplicitStackOps::for_tree().in_stmts(
-            &effective_run_body,
+            &inter.decl.run_body,
             &env,
             &inter.owner_module,
             true,
         );
         ctx.begin_body(ExplicitStackOps::default().in_stmts(
-            &effective_run_body,
+            &inter.decl.run_body,
             &env,
             &inter.owner_module,
             true,
@@ -2024,9 +1909,9 @@ pub(super) fn lower_object_with(
             }
             ctx.return_mode = TreeReturnMode::Bool;
         }
-        env.check_definite_init(&effective_run_body, &inter.owner_module, true)?;
-        ctx.lower_stmts(&effective_run_body)?;
-        if !stmts_always_return(&effective_run_body, &env, &inter.owner_module, true) {
+        env.check_definite_init(&inter.decl.run_body, &inter.owner_module, true)?;
+        ctx.lower_stmts(&inter.decl.run_body)?;
+        if !stmts_always_return(&inter.decl.run_body, &env, &inter.owner_module, true) {
             ctx.emit_all_cleanups()?;
             ctx.emit(mir::Inst::ret(mir::Ret::True));
         }

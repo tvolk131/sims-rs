@@ -107,14 +107,14 @@ fn if_returning_a_comparison_is_flagged_in_the_same_polarity() {
 }
 
 #[test]
-fn if_returning_a_test_that_may_fold_or_a_deferred_block_is_fine() {
+fn if_returning_a_test_that_may_fold_or_under_an_on_drop_is_fine() {
     for body in [
         // `1 < 2` folds away: the `if` leaves the earlier compare's result, where
         // `return 1 < 2;` would run a compare.
         "        if self.level > 0 { return false; }\n        if 1 < 2 { return true; }\n        return false;",
         "        if self.level > 0 && true { return true; }\n        return false;",
-        // A `defer` runs before each `return`: the two forms lower differently.
-        "        defer { self.level = 0; }\n        if self.level > 3 { return true; }\n        return false;",
+        // An `on_drop` runs before each `return`: the two forms lower differently.
+        "        let _c = on_drop(|| { self.level = 0; });\n        if self.level > 3 { return true; }\n        return false;",
     ] {
         none(
             &obj(&format!("    fn high() -> bool {{\n{body}\n    }}")),
@@ -144,12 +144,12 @@ fn if_returning_a_long_chain_or_inside_a_lock_is_fine() {
         // Three tests: `return` lowers the chain through a local.
         "        if temp[0] > 3 && temp[1] == 2 && temp[2] < 1 { return true; }\n        return false;",
         "        if temp[0] > 3 || temp[1] == 2 { return true; }\n        return false;",
-        // `return` inside `with lock` leaves through the unlock, after the test.
-        "        with lock(self.on) {\n            if temp[0] > 0 { return true; }\n            return false;\n        }\n        return false;",
+        // `return` under a mutex guard leaves through the unlock, after the test.
+        "        let Some(_g) = self.on.try_lock() else {\n            return false;\n        };\n        if temp[0] > 0 { return true; }\n        return false;",
     ] {
         none(
             &obj_fields(
-                "    on: bool,\n",
+                "    on: Mutex<()>,\n",
                 &format!("    fn high() -> bool {{\n{body}\n    }}"),
             ),
             "redundant_bool_return",

@@ -877,8 +877,11 @@ impl<'a> TreeLowerer<'a> {
         saved: Option<&str>,
         span: Span,
     ) -> Result<()> {
-        if self.in_defer() {
-            return Err(Error::at(span, "'?' cannot exit out of a 'defer' block"));
+        if self.in_glue() {
+            return Err(Error::at(
+                span,
+                "'?' cannot exit out of an 'on_drop' closure",
+            ));
         }
         self.open_if(mir::Cond::negate(call));
         if let Some(s) = saved {

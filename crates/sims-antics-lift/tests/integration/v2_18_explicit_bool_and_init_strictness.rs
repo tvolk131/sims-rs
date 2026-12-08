@@ -294,8 +294,8 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
             "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut i: i16;\n        if dec_gt(&mut i, 0) { self.m = i; }\n    }",
         ),
         (
-            "bhav_defer_early_return_uninit",
-            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        defer { self.m = x; }\n        if self.n > 0 { return; }\n        x = 7;\n    }",
+            "bhav_on_drop_early_return_uninit",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        let _c1 = on_drop(|| { self.m = x; });\n        if self.n > 0 { return; }\n        x = 7;\n    }",
         ),
         (
             "bhav_rel_try_get_discarded",
@@ -723,7 +723,8 @@ fn lifter_emits_explicit_bool_void_returns_and_folded_slot_inits_cleanly() {
 }
 
 #[test]
-fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const_if_and_lint_fix() {
+fn review_round1_regressions_raw_jumps_lifo_on_drop_shadow_for_imports_hooks_const_if_and_lint_fix()
+{
     // 1. P1: raw jump skipping initialization and raw comment mentioning `x` must both be rejected,
     //    while a raw jump that lands before initialization still passes.
     let raw_jump_skip = wrap_obj(
@@ -764,33 +765,33 @@ fn review_round1_regressions_raw_jumps_lifo_defer_shadow_for_imports_hooks_const
     );
     let _ = compile_ok(&raw_jump_before_init);
 
-    // 2. P1: `defer` runs in LIFO order: an older deferred write must NOT mask a newer deferred read,
-    //    while a newer deferred write DOES initialize an older deferred read.
-    let defer_lifo_bad = wrap_obj(
+    // 2. P1: `on_drop` runs in LIFO order: an older on_drop write must NOT mask a newer on_drop read,
+    //    while a newer on_drop write DOES initialize an older on_drop read.
+    let cleanup_lifo_bad = wrap_obj(
         r#"    #[bhav(id = 4300)]
     fn f(&mut self) {
         let x: i16;
         'b: {
-            defer { x = 123; }
-            defer { self.n = x; }
+            let _c2 = on_drop(|| { x = 123; });
+            let _c3 = on_drop(|| { self.n = x; });
         }
     }"#,
     );
-    let err = compile_err(&defer_lifo_bad);
-    // older deferred write must not mask newer deferred read
+    let err = compile_err(&cleanup_lifo_bad);
+    // older on_drop write must not mask newer on_drop read
     assert_contains_all(&err, &["may be read before it is initialized"]);
 
-    let defer_lifo_good = wrap_obj(
+    let cleanup_lifo_good = wrap_obj(
         r#"    #[bhav(id = 4300)]
     fn f(&mut self) {
         let x: i16;
         'b: {
-            defer { self.n = x; }
-            defer { x = 123; }
+            let _c4 = on_drop(|| { self.n = x; });
+            let _c5 = on_drop(|| { x = 123; });
         }
     }"#,
     );
-    let _ = compile_ok(&defer_lifo_good);
+    let _ = compile_ok(&cleanup_lifo_good);
 
     // 3. P1: `for x in ...` loop binding shadows outer `x` inside body; writing to loop `x`
     //    before `break` must NOT initialize outer `x`. Same for `if let Some(x)` break.
@@ -960,66 +961,66 @@ impl BaseBoolHook for DerivedVoidHook {{}}
 }
 
 #[test]
-fn review_round2_regressions_defer_mutated_flags_and_bare_or_raw_jump_targets() {
-    // F1 (P1): `defer` runs at scope exit, so flags mutated after registration (either by a
-    // later statement or by a newer `defer`) must NOT guard an uninitialized read inside `defer`.
-    let defer_mutated_flag_stmt = wrap_obj(
+fn review_round2_regressions_on_drop_mutated_flags_and_bare_or_raw_jump_targets() {
+    // F1 (P1): `on_drop` runs at scope exit, so flags mutated after registration (either by a
+    // later statement or by a newer `on_drop`) must NOT guard an uninitialized read inside `on_drop`.
+    let cleanup_mutated_flag_stmt = wrap_obj(
         r#"    #[bhav(id = 4300)]
     fn f(&mut self) {
         let x: i16;
         let mut ok = Rel::from_me().try_get(&mut x);
         'b: {
-            defer {
+            let _c6 = on_drop(|| {
                 if ok {
                     self.n = x;
                 }
-            }
+            });
             ok = true;
         }
     }"#,
     );
-    let err = compile_err(&defer_mutated_flag_stmt);
-    // flag mutated after defer registration must fail
+    let err = compile_err(&cleanup_mutated_flag_stmt);
+    // flag mutated after on_drop registration must fail
     assert_contains_all(&err, &["may be read before it is initialized"]);
 
-    let defer_mutated_flag_newer_defer = wrap_obj(
+    let cleanup_mutated_flag_newer_on_drop = wrap_obj(
         r#"    #[bhav(id = 4300)]
     fn f(&mut self) {
         let x: i16;
         let mut ok = Rel::from_me().try_get(&mut x);
         'b: {
-            defer {
+            let _c7 = on_drop(|| {
                 if ok {
                     self.n = x;
                 }
-            }
-            defer {
+            });
+            let _c8 = on_drop(|| {
                 ok = true;
-            }
+            });
         }
     }"#,
     );
-    let err = compile_err(&defer_mutated_flag_newer_defer);
-    // flag mutated in newer defer must fail
+    let err = compile_err(&cleanup_mutated_flag_newer_on_drop);
+    // flag mutated in newer on_drop must fail
     assert_contains_all(&err, &["may be read before it is initialized"]);
 
-    // Unmutated flag still validly guards a deferred read.
-    let defer_unmutated_flag = wrap_obj(
+    // Unmutated flag still validly guards a on_drop read.
+    let cleanup_unmutated_flag = wrap_obj(
         r#"    #[bhav(id = 4300)]
     fn f(&mut self) {
         let x: i16;
         let ok = Rel::from_me().try_get(&mut x);
         'b: {
-            defer {
+            let _c9 = on_drop(|| {
                 if ok {
                     self.n = x;
                 }
-            }
+            });
             self.m = 1;
         }
     }"#,
     );
-    let _ = compile_ok(&defer_unmutated_flag);
+    let _ = compile_ok(&cleanup_unmutated_flag);
 
     // F2 (P1): Bare labels (`after:` / `-> true: after`) and `raw(N)` targets in `raw { ... }`
     // must be rejected when they skip initialization.

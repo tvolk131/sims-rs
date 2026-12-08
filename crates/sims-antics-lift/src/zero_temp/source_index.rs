@@ -292,11 +292,7 @@ impl SourceIndex {
                 }
                 Some(start..self.tok_end(close)?)
             }
-            V2Stmt::While { .. }
-            | V2Stmt::Block { .. }
-            | V2Stmt::WithLock { .. }
-            | V2Stmt::Defer { .. }
-            | V2Stmt::Match { .. } => {
+            V2Stmt::While { .. } | V2Stmt::Block { .. } | V2Stmt::Match { .. } => {
                 let open = self.find_depth0_lbrace(start_idx)?;
                 let close = *self.pairs.get(&open)?;
                 Some(start..self.tok_end(close)?)
