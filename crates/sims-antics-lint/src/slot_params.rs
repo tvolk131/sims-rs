@@ -8,8 +8,9 @@
 //! write its body makes; a labelled block's end joins its writes too). A use reads the word's
 //! value where it runs.
 
+use crate::range_loop::int_literal;
 use sims_antics::error::Span;
-use sims_antics::v2::ast::{MatchPattern, V2AssignOp, V2Expr, V2Stmt, V2UnaryOp};
+use sims_antics::v2::ast::{MatchPattern, V2AssignOp, V2Expr, V2Stmt};
 use sims_antics::v2::specialize::{stmt_bodies, stmt_exprs, visit_expr};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,22 +63,6 @@ fn word_of(e: &V2Expr, names: &BTreeMap<String, i64>) -> Option<i64> {
             _ => None,
         },
         V2Expr::Ident(_, n) => names.get(n).copied(),
-        _ => None,
-    }
-}
-
-/// A constant written as a literal (`K` or `-K`).
-fn literal(e: &V2Expr) -> Option<i64> {
-    match e {
-        V2Expr::Int(_, n) => Some(*n),
-        V2Expr::Unary {
-            op: V2UnaryOp::Neg,
-            inner,
-            ..
-        } => match inner.as_ref() {
-            V2Expr::Int(_, n) => Some(-n),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -183,7 +168,7 @@ impl Walk<'_> {
                     target, op, value, ..
                 } if word_of(target, self.names) == Some(self.word) => {
                     out.push(if *op == V2AssignOp::Set {
-                        literal(value)
+                        int_literal(value)
                     } else {
                         None
                     });
@@ -304,7 +289,7 @@ impl Walk<'_> {
             } if word_of(target, self.names) == Some(self.word) => {
                 self.scan(value, state);
                 if *op == V2AssignOp::Set
-                    && let Some(k) = literal(value)
+                    && let Some(k) = int_literal(value)
                 {
                     self.facts
                         .const_writes
@@ -539,7 +524,7 @@ pub fn constant_slot_params(
 }
 
 fn collect_param_lets(list: &[V2Stmt], out: &mut Vec<(String, i64)>) {
-    for s in list {
+    for_each_stmt(list, &mut |s| {
         if let V2Stmt::LetUninit {
             name,
             param: Some(n),
@@ -548,10 +533,7 @@ fn collect_param_lets(list: &[V2Stmt], out: &mut Vec<(String, i64)>) {
         {
             out.push((name.clone(), i64::from(*n)));
         }
-        for b in stmt_bodies(s) {
-            collect_param_lets(b, out);
-        }
-    }
+    });
 }
 
 fn collect_let_names(list: &[V2Stmt], out: &mut BTreeSet<String>) {

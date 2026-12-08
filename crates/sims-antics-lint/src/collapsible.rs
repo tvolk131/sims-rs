@@ -519,7 +519,7 @@ impl FileLinter<'_> {
             ),
             RetKind::Other => return,
         };
-        self.emit(
+        self.warn(
             DROPPED_BOOL_CALL,
             span,
             format!(
@@ -531,8 +531,6 @@ impl FileLinter<'_> {
                 }
             ),
             Some(help),
-            None,
-            None,
         );
     }
 

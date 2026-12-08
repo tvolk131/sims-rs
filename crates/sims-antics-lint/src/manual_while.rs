@@ -35,22 +35,7 @@ pub fn find_loop_head_while_edit(
     }
     // The test runs to the first `{` outside parentheses and brackets; a block inside a
     // group (`(if a { 1 } else { 2 }) == 1`) is part of it.
-    let mut depth = 0i32;
-    let mut body_open = None;
-    for (k, t) in tokens.iter().enumerate().skip(at_if + 1) {
-        match t.kind {
-            K::LParen | K::LBracket => depth += 1,
-            K::RParen | K::RBracket => depth -= 1,
-            K::LBrace if depth == 0 => {
-                body_open = Some(k);
-                break;
-            }
-            K::Eof => return None,
-            K::Semicolon | K::RBrace if depth <= 0 => return None,
-            _ => {}
-        }
-    }
-    let body_open = body_open?;
+    let body_open = super::syntax::head_brace(tokens, at_if)?;
     // `{ break; }`, no `else`, and more of the loop after it.
     if !(matches!(kind(body_open + 1), Some(K::Ident(w)) if w == "break")
         && kind(body_open + 2) == Some(&K::Semicolon)

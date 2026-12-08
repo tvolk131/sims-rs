@@ -211,37 +211,12 @@ impl FileLinter<'_> {
     /// The token index of the `{` opening the block of the statement whose first token is
     /// `at` (`while c {` / `if c {`): the first `{` outside groups.
     pub(super) fn head_brace(&self, at: usize) -> Option<usize> {
-        let mut depth = 0i32;
-        for (k, t) in self.tokens.iter().enumerate().skip(at + 1) {
-            match t.kind {
-                K::LParen | K::LBracket => depth += 1,
-                K::RParen | K::RBracket => depth -= 1,
-                K::LBrace if depth == 0 => return Some(k),
-                K::Eof => return None,
-                K::Semicolon | K::RBrace if depth <= 0 => return None,
-                _ => {}
-            }
-        }
-        None
+        syntax::head_brace(self.tokens, at)
     }
 
     /// The token index of the `}` closing the `{` at `open`.
     pub(super) fn closing_brace(&self, open: usize) -> Option<usize> {
-        let mut depth = 0i32;
-        for (k, t) in self.tokens.iter().enumerate().skip(open) {
-            match t.kind {
-                K::LBrace => depth += 1,
-                K::RBrace => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(k);
-                    }
-                }
-                K::Eof => return None,
-                _ => {}
-            }
-        }
-        None
+        syntax::group_close(self.tokens, open, &K::LBrace, &K::RBrace)
     }
 
     /// The test of the statement whose first token is `at` (between its keyword and its

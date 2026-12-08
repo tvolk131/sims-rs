@@ -104,14 +104,7 @@ impl FileLinter<'_> {
             }
             return;
         }
-        self.emit(
-            MANUAL_RAW_HAS_BUILTIN,
-            span,
-            message,
-            Some(help),
-            None,
-            None,
-        );
+        self.warn(MANUAL_RAW_HAS_BUILTIN, span, message, Some(help));
         if let Some(stmts) = exact {
             self.layout_trial(span, &stmts, None);
         }

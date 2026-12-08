@@ -107,7 +107,7 @@ impl FileLinter<'_> {
                     s,
                     V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
                 )
-            }) || self.block_binds_const(at);
+            }) || self.binds_const(self.block_braces(at));
             let help = if defers {
                 format!(
                     "the block runs its `defer` at its `}}`; unwrapped (dropping `'{label}: {{` and its `}}`), the `defer` would run at the end of the enclosing block instead: keep the block and allow this lint"
@@ -116,7 +116,7 @@ impl FileLinter<'_> {
                 self.unwrap_trial(at, label, declares);
                 unwrap_unproven_help(label, declares)
             };
-            self.emit(UNUSED_LABEL, at, message, Some(help), None, None);
+            self.warn(UNUSED_LABEL, at, message, Some(help));
             return;
         };
         // A loop keeps its keyword's span: its label is the `'l` `:` before it.
@@ -179,11 +179,11 @@ impl FileLinter<'_> {
         Some((open, *self.brace_pairs.get(&open)?))
     }
 
-    /// Whether the labelled block whose label is at `at` binds a block `const` of its own
-    /// (a `const` statement at its top level; the parser has already expanded it). When its
+    /// Whether the block between the braces `block` binds a block `const` of its own (a
+    /// `const` statement at its top level; the parser has already expanded it). When its
     /// braces are not found, it is taken to (the help then stays cautious).
-    fn block_binds_const(&self, at: Span) -> bool {
-        let Some((open, close)) = self.block_braces(at) else {
+    pub(super) fn binds_const(&self, block: Option<(usize, usize)>) -> bool {
+        let Some((open, close)) = block else {
             return true;
         };
         let mut depth = 0usize;

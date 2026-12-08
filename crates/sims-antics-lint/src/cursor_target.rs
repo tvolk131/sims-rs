@@ -113,23 +113,8 @@ impl FileLinter<'_> {
         // The `)` closing the root call's arguments.
         let c = self.token_at(root.span())?;
         let open = (c..self.tokens.len()).find(|&k| self.tokens[k].kind == K::LParen)?;
-        let mut depth = 0usize;
-        let mut close = None;
-        for k in open..self.tokens.len() {
-            match self.tokens[k].kind {
-                K::LParen => depth += 1,
-                K::RParen => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(k);
-                        break;
-                    }
-                }
-                K::Eof => return None,
-                _ => {}
-            }
-        }
-        let close_off = self.offset(self.tokens[close?].span)? + 1;
+        let close = super::syntax::group_close(self.tokens, open, &K::LParen, &K::RParen)?;
+        let close_off = self.offset(self.tokens[close].span)? + 1;
         let on = format!(".on({o})");
         let edits = vec![
             TextEdit {

@@ -85,207 +85,95 @@ enum LintMode {
 /// discards. Produces the exact same `UNTYPED_ENGINE_FIELD` diagnostics because their proof groups
 /// and budget in `verified` are isolated from every other rule.
 pub fn lint_v2_engine_fields(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::EngineFieldsOnly,
-    )
+    lint_one(source, filename, LintMode::EngineFieldsOnly)
 }
 
 /// Runs only the `verified` proof path of [`lint_v2_source`] on one file, for the
 /// [`LIFT_SPELLING_RULES`] alone: it produces their suggestions while skipping
 /// `unwrap_proofs`, `layout_pins` and every other rule's byte checks.
 pub fn lint_v2_spellings(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::SpellingsOnly,
-    )
+    lint_one(source, filename, LintMode::SpellingsOnly)
 }
 
 /// `prefer_random_value`'s byte-checked proposals and the other rules' diagnostics of one
 /// file, as [`lint_v2_spellings`] finds them: the lift writes the value form of a draw after
 /// every pass that reads the statement form.
 pub fn lint_v2_random_values(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::RandomValues,
-    )
+    lint_one(source, filename, LintMode::RandomValues)
 }
 
 /// `manual_range_loop`'s byte-checked proposals and the other rules' diagnostics of one
 /// file, as [`lint_v2_spellings`] finds them: the lift writes range loops after every pass
 /// that reads the hand-written loop (its counter assignment and step).
 pub fn lint_v2_range_loops(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::RangeLoops,
-    )
+    lint_one(source, filename, LintMode::RangeLoops)
 }
 
 /// `never_loop`'s byte-checked proposals and the other rules' diagnostics of one file, as
 /// [`lint_v2_spellings`] finds them: the lift writes a single-shot `while` as `if` before
 /// it flips negated tests (a guard's `!b` may be one).
 pub fn lint_v2_never_loops(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::NeverLoops,
-    )
+    lint_one(source, filename, LintMode::NeverLoops)
 }
 
 /// `collapsible_if_chain`'s byte-checked proposals and the other rules' diagnostics of one
 /// file, as [`lint_v2_spellings`] finds them: the lift writes each `if` chain on one place as
 /// its `match` with these fixes, the chains in an arm on the round after their own.
 pub fn lint_v2_match_chains(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::MatchChains,
-    )
+    lint_one(source, filename, LintMode::MatchChains)
 }
 
 /// `prefer_positional_param`'s byte-checked proposals and the other rules' diagnostics of
 /// one file, as [`lint_v2_spellings`] finds them: the lift declares each tree's
 /// `#[param(N)] let` bindings as its parameters last.
 pub fn lint_v2_positional_params(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::PositionalParams,
-    )
+    lint_one(source, filename, LintMode::PositionalParams)
 }
 
 /// `explicit_contexts`' byte-checked proposals for one file: the lift's last rewrite, which
 /// declares each tree's and hook's capability contexts (v3 Stage 1) and passes them at its
 /// calls. No other entry point proposes the rule: the forms it rewrites are lift-internal.
 pub fn lint_v2_explicit_contexts(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::ExplicitContexts,
-    )
+    lint_one(source, filename, LintMode::ExplicitContexts)
 }
 
 /// `quarantine_raw_registers`'s byte-checked proposals of one file (the lift's quarantine
 /// mode).
 pub fn lint_v2_quarantine(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::Quarantine,
-    )
+    lint_one(source, filename, LintMode::Quarantine)
 }
 
 /// `cursor_handle`'s byte-checked proposals of one file (the behavioral lift's runs of
 /// cursor reads written with a handle), and the other rules' diagnostics.
 pub fn lint_v2_cursor_handles(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::CursorHandles,
-    )
+    lint_one(source, filename, LintMode::CursorHandles)
 }
 
 /// `cursor_walk`'s byte-checked proposals of one file (the lift's `SetToNext` step loops
 /// written as walks, `for obj in SetToNext::X(..)`), and the other rules' diagnostics.
 pub fn lint_v2_cursor_walks(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::CursorWalks,
-    )
+    lint_one(source, filename, LintMode::CursorWalks)
 }
 
 /// `cursor_target`'s byte-checked proposals of one file (the lift's `stack_obj = o;` right
 /// before a primitive acting on the cursor's object, written as its `.on(o)`), and the other
 /// rules' diagnostics.
 pub fn lint_v2_cursor_targets(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::CursorTargets,
-    )
+    lint_one(source, filename, LintMode::CursorTargets)
 }
 
 /// `temp_args`'s byte-checked proposals of one file (the lift's `temp[0] = v0; ..` right
 /// before a call taking its arguments in the temps, written as its `temps(v0, ..)`), and the
 /// other rules' diagnostics.
 pub fn lint_v2_temp_args(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::TempArgs,
-    )
+    lint_one(source, filename, LintMode::TempArgs)
 }
 
 /// `temp_binding`'s byte-checked proposals of one file (the lift's `temp[k] = v;` whose
 /// register later statements read, written as a `#[temp(k)] let` those reads name), and the
 /// other rules' diagnostics.
 pub fn lint_v2_temp_bindings(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::TempBindings,
-    )
+    lint_one(source, filename, LintMode::TempBindings)
 }
 
 /// [`lint_v2_cursor_handles`] for files that may share a pack (`lint --fix --cursor-handles`).
@@ -297,45 +185,21 @@ pub(crate) fn lint_v2_cursor_handle_sources(inputs: &[LintInput]) -> Result<Vec<
 /// as [`lint_v2_spellings`] finds them: the lift writes each animation's step loop with a
 /// local of its own as the loop over its events, after the passes that move a `let`.
 pub fn lint_v2_anim_loops(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::AnimLoops,
-    )
+    lint_one(source, filename, LintMode::AnimLoops)
 }
 
 /// `manual_any`'s byte-checked proposals and the other rules' diagnostics of one file, as
 /// [`lint_v2_spellings`] finds them: the lift writes each search loop that returns as soon as
 /// an object passes as the tree's result `ITER.any(|p| test)`.
 pub fn lint_v2_iter_anys(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::IterAnys,
-    )
+    lint_one(source, filename, LintMode::IterAnys)
 }
 
 /// `prefer_void_fn`'s byte-checked proposals and the other rules' diagnostics of one file,
 /// as [`lint_v2_spellings`] finds them: the lift writes each private always-`true` tree its
 /// file only calls as a statement as a void `fn`.
 pub fn lint_v2_void_fns(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::VoidFns,
-    )
+    lint_one(source, filename, LintMode::VoidFns)
 }
 
 /// `hoist_common_tail`'s and `collapsible_if`'s byte-checked proposals and the other rules'
@@ -343,30 +207,14 @@ pub fn lint_v2_void_fns(source: &str, filename: &str) -> Result<Vec<LintDiagnost
 /// chain's shared last statement once, after its chains became `match`es, and joins the
 /// nested `if` (or `else { if .. }`) the hoist leaves.
 pub fn lint_v2_common_tails(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::CommonTails,
-    )
+    lint_one(source, filename, LintMode::CommonTails)
 }
 
 /// `collapsible_guard_chain`'s and `prefer_if_let`'s byte-checked proposals and the other
 /// rules' diagnostics of one file, as [`lint_v2_spellings`] finds them: the lift tries them
 /// once more after its last pass, which may make the shapes they read.
 pub fn lint_v2_late_gated(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::LateGated,
-    )
+    lint_one(source, filename, LintMode::LateGated)
 }
 
 /// The `manual_raw_has_builtin` findings of one file's raw blocks naming a frame word
@@ -374,30 +222,14 @@ pub fn lint_v2_late_gated(source: &str, filename: &str) -> Result<Vec<LintDiagno
 /// block the lint gives (`stack_obj.attr[5] = local[4];`), which the lift writes for the blocks
 /// the locals pass left raw in a tree it blamed as a whole.
 pub fn lint_v2_raw_local_blocks(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::RawLocalBlocks,
-    )
+    lint_one(source, filename, LintMode::RawLocalBlocks)
 }
 
 /// Runs [`lint_v2_source`] without byte-checked `same_bytes` proof trials (used by lifter passes
 /// that only inspect non-byte-checked rules such as `FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
 /// `NEGATED_COMPARISON`, and their `STALE_LINT_ALLOW` directives).
 pub fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::NoByteTrials,
-    )
+    lint_one(source, filename, LintMode::NoByteTrials)
 }
 
 /// The behavioral-only idiom rewrites of one file (`prefer_std_rng`, and `manual_range_loop`
@@ -410,29 +242,13 @@ pub fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec<LintDi
 ///
 /// When the file does not parse or tokenize.
 pub fn lint_v2_behavioral_idioms(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::BehavioralIdioms,
-    )
+    lint_one(source, filename, LintMode::BehavioralIdioms)
 }
 
 /// Runs pure AST/token lint rules on one file without lowering or compiling (used by lifter
 /// passes for purely syntactic rules such as `COLLAPSIBLE_ELSE_IF`).
 pub fn lint_v2_ast_only(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(
-        &[LintInput {
-            name: filename.to_owned(),
-            source: source.to_owned(),
-            path: None,
-            pack_dir: None,
-        }],
-        LintMode::AstOnly,
-    )
+    lint_one(source, filename, LintMode::AstOnly)
 }
 
 /// Lints the `.antics` files named by `paths` (directories walked for `*.antics`)
@@ -467,6 +283,19 @@ pub fn pack_dir_of(path: &Path) -> Option<PathBuf> {
         .skip(1)
         .find(|d| d.join("pack.toml").is_file())
         .map(Path::to_path_buf)
+}
+
+/// [`lint_v2_sources_inner`] on the one in-memory file `source`, named `filename`.
+fn lint_one(source: &str, filename: &str, mode: LintMode) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        mode,
+    )
 }
 
 /// Lints a set of files sharing one symbol table.
@@ -690,6 +519,7 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
             air_consts: BTreeMap::new(),
             source: &input.source,
             tokens,
+            only_called: std::cell::OnceCell::new(),
             else_named: else_named(tokens),
             uses: &ast.uses,
             item_names: ast

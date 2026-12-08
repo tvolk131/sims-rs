@@ -54,12 +54,10 @@ impl FileLinter<'_> {
         mut clobbered: Option<Span>,
     ) -> (bool, Option<Span>) {
         let finds_best = |e: &V2Expr| {
-            let mut found = false;
-            walk_expr(e, &mut |x| {
-                found |= matches!(x, V2Expr::Call { callee, .. }
-                    if is_ident(callee, "find_best_interaction"));
-            });
-            found
+            expr_any(
+                e,
+                &mut |x| matches!(x, V2Expr::Call { callee, .. } if is_ident(callee, "find_best_interaction")),
+            )
         };
         let mut ended = false;
         // The `defer` bodies of this list, run when control leaves it, each with the handles
@@ -238,17 +236,14 @@ impl FileLinter<'_> {
     }
 
     fn report_clobber(&mut self, use_at: Span, clobber_at: Span) {
-        self.emit(
+        self.warn(
             STACK_OBJ_CLOBBER_AFTER_SELF,
             use_at,
             format!(
                 "`self` here is the object `stack_obj` was set to on line {}, not this object",
                 clobber_at.line
             ),
-            Some("in a Sim-context body `self` follows `stack_obj`. To act on the other object, write `stack_obj.<field>` (`stack_obj.attr[N]` for a state) — it compiles to the same operand and says so; to act on this object, restore it first with `stack_obj = self;` (or a handle saved before the swap)".to_owned()),
-            None,
-            None,
-        );
+            Some("in a Sim-context body `self` follows `stack_obj`. To act on the other object, write `stack_obj.<field>` (`stack_obj.attr[N]` for a state) — it compiles to the same operand and says so; to act on this object, restore it first with `stack_obj = self;` (or a handle saved before the swap)".to_owned()));
     }
 
     pub(super) fn redundant_bool_return(&mut self, list: &[V2Stmt], i: usize) {

@@ -28,7 +28,7 @@ impl FileLinter<'_> {
                     .raw_bcon_numbers
                     .contains(&i64::from(e.address));
             if !read {
-                self.emit(
+                self.warn(
                     UNUSED_DECL,
                     e.span,
                     format!(
@@ -36,8 +36,6 @@ impl FileLinter<'_> {
                         e.name, b.name
                     ),
                     Some("remove it".to_owned()),
-                    None,
-                    None,
                 );
             }
         }
@@ -59,12 +57,9 @@ impl FileLinter<'_> {
         let name = t.ident.as_str();
         // A string literal (as the lexer reads it: not in a comment) naming the label,
         // ignoring ASCII case, other than a `label = "..."` attribute value (the tree's own,
-        // or a resource's: neither runs it). A file that does not lex counts as naming it.
+        // or a resource's: neither runs it).
         let quoted_label = |label: &str| {
-            use sims_antics::v2::lexer::TokenKind;
-            let Ok(tokens) = sims_antics::v2::lexer::tokenize(self.source) else {
-                return true;
-            };
+            let tokens = self.tokens;
             tokens.iter().enumerate().any(|(at, tok)| {
                 let TokenKind::Str(s) = &tok.kind else {
                     return false;
@@ -94,7 +89,7 @@ impl FileLinter<'_> {
             || t.pinned_id.is_some_and(raw_id)
             || quoted_label(&t.label);
         if !used {
-            self.emit(
+            self.warn(
                 DEAD_CODE,
                 t.span,
                 format!(
@@ -103,10 +98,7 @@ impl FileLinter<'_> {
                 Some(
                     "declare it `pub fn` if another object runs it by name, or remove it"
                         .to_owned(),
-                ),
-                None,
-                None,
-            );
+                ));
         }
     }
 
@@ -413,13 +405,11 @@ impl FileLinter<'_> {
                 "`me` is the object in its own tree and has no fields: write `self.{field}`, or index a cell (`me.data[N]`)"
             )
         };
-        self.emit(
+        self.warn(
             OBJECT_TREE_ME_FIELD,
             *at,
             format!("`me.{field}` in an object's own tree"),
             Some(help),
-            None,
-            None,
         );
     }
 
@@ -514,13 +504,11 @@ impl FileLinter<'_> {
                 Some((start + s.column.saturating_sub(1)).min(code.len()))
             });
             let at = pos.map_or(*span, |pos| self.raw_span(*span, pos));
-            self.emit(
+            self.warn(
                 RAW_SYNTAX,
                 at,
                 format!("invalid `.air` in `raw {{ }}`: {}", e.message),
                 Some("`check` rejects the file until the `.air` parses".to_owned()),
-                None,
-                None,
             );
         }
     }
@@ -729,13 +717,11 @@ impl FileLinter<'_> {
                     }
                 }
                 if !b.param && !self.const_used(name, true) {
-                    self.emit(
+                    self.warn(
                         UNUSED_DECL,
                         at,
                         format!("block constant `{name}` is never used"),
                         Some("remove it".to_owned()),
-                        None,
-                        None,
                     );
                 }
             }
@@ -743,7 +729,7 @@ impl FileLinter<'_> {
     }
 
     fn shadowed(&mut self, at: Span, name: &str, what: &str, outer: Span) {
-        self.emit(
+        self.warn(
             SHADOWED_CONST,
             at,
             format!(
@@ -753,13 +739,11 @@ impl FileLinter<'_> {
             Some(format!(
                 "rename one of them: here `{name}` means the inner binding, not the outer constant"
             )),
-            None,
-            None,
         );
     }
 
     fn shadowed_template_const(&mut self, at: Span, name: &str, what: &str, template: &str) {
-        self.emit(
+        self.warn(
             SHADOWED_CONST,
             at,
             format!(
@@ -768,8 +752,6 @@ impl FileLinter<'_> {
             Some(format!(
                 "rename one of them: here `{name}` means the inner binding, not the outer constant"
             )),
-            None,
-            None,
         );
     }
 

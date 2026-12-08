@@ -7,26 +7,19 @@ use super::*;
 /// lowering's `ExplicitStackOps` builtins, found anywhere in the body (helpers are not
 /// followed); taking more bodies only hides `stack_obj_clobber_after_self` findings.
 pub(super) fn keeps_entry_object(body: &[V2Stmt]) -> bool {
-    let mut found = false;
-    walk_stmts(body, &mut |s| {
-        for e in stmt_exprs(s) {
-            walk_expr(e, &mut |x| {
-                found |= match x {
-                    V2Expr::Call { callee, .. } => ["find_best_object", "make_new_character"]
-                        .iter()
-                        .any(|n| is_ident(callee, n)),
-                    V2Expr::MethodCall { .. } => sims_antics::v2::lower::extract_builder_chain(x)
-                        .is_some_and(|c| {
-                            (c.noun == "SetToNext" && c.terminal == "step")
-                                || (c.noun == "CreateObject" && c.terminal == "spawn_into_stack")
-                        }),
-                    V2Expr::MutRef { inner, .. } => is_ident(inner, "stack_obj"),
-                    _ => false,
-                };
-            });
+    any_expr(body, &mut |x| match x {
+        V2Expr::Call { callee, .. } => ["find_best_object", "make_new_character"]
+            .iter()
+            .any(|n| is_ident(callee, n)),
+        V2Expr::MethodCall { .. } => {
+            sims_antics::v2::lower::extract_builder_chain(x).is_some_and(|c| {
+                (c.noun == "SetToNext" && c.terminal == "step")
+                    || (c.noun == "CreateObject" && c.terminal == "spawn_into_stack")
+            })
         }
-    });
-    found
+        V2Expr::MutRef { inner, .. } => is_ident(inner, "stack_obj"),
+        _ => false,
+    })
 }
 
 /// The one value every exit of a `-> bool` body returns: `Some(true)` when each is `return
@@ -70,6 +63,15 @@ pub fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
     let (Ok(ast), Ok(toks)) = (parse_v2_file(source), tokenize(source)) else {
         return Vec::new();
     };
+    void_helper_candidates_in(source, &ast, &toks)
+}
+
+/// [`void_helper_candidates`] of `source`, parsed as `ast` and lexed as `toks`.
+pub(super) fn void_helper_candidates_in(
+    source: &str,
+    ast: &V2File,
+    toks: &[sims_antics::v2::lexer::Token],
+) -> Vec<VoidHelperCandidate> {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
@@ -94,22 +96,8 @@ pub fn void_helper_candidates(source: &str) -> Vec<VoidHelperCandidate> {
                 .any(|w| w == word)
         })
     };
-    let close_of = |open: usize| -> Option<usize> {
-        let mut depth = 0i32;
-        for (k, t) in toks.iter().enumerate().skip(open) {
-            match t.kind {
-                TokenKind::LParen => depth += 1,
-                TokenKind::RParen => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(k);
-                    }
-                }
-                TokenKind::Eof => return None,
-                _ => {}
-            }
-        }
-        None
+    let close_of = |open: usize| {
+        super::syntax::group_close(toks, open, &TokenKind::LParen, &TokenKind::RParen)
     };
     let is_kw = |k: usize, w: &str| matches!(toks.get(k).map(|t| &t.kind), Some(TokenKind::Ident(x)) if x == w);
     let stmt_start = |k: usize| {

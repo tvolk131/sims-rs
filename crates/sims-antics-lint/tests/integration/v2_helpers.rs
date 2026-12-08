@@ -146,3 +146,20 @@ pub fn check_fmt_and_lint(name: &str, src: &str) {
         "{name}: expected 0 lint warnings, got: {diags:#?}\n{formatted}"
     );
 }
+
+/// `source` with its raw block `raw` written as `native`, and the probe tree's attribute
+/// `attr` as `pinned_attr` (with `keep_layout`).
+#[track_caller]
+pub fn native_pinned(
+    source: &str,
+    raw: &str,
+    native: &str,
+    attr: &str,
+    pinned_attr: &str,
+) -> String {
+    assert_eq!(source.matches(raw).count(), 1, "{raw:?}");
+    assert_eq!(source.matches(attr).count(), 1, "{attr:?}");
+    source
+        .replacen(raw, native, 1)
+        .replacen(attr, pinned_attr, 1)
+}

@@ -26,7 +26,7 @@ impl FileLinter<'_> {
         {
             return;
         }
-        for c in void_helper_candidates(self.source) {
+        for c in body_facts::void_helper_candidates_in(self.source, file, self.tokens) {
             if c.tries != 0
                 || c.calls == 0
                 || !sims_antics::arity_catalog::PRIVATE_TREES.contains(&c.id)

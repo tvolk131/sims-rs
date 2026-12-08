@@ -426,7 +426,7 @@ impl FileLinter<'_> {
                 "name the object with a typed handle (`let h: Object = ..;`, `if let Some(h) = ..`, `for h in ..`) or a `std` helper, or keep the cursor move in an `unsafe { }` block".to_owned(),
             )
         };
-        self.emit(rule_name, place_at, message, Some(help), None, None);
+        self.warn(rule_name, place_at, message, Some(help));
     }
 
     /// `prefer_std_rng`, offered to behavioral lifts only: a draw into a plain local whose
@@ -682,26 +682,19 @@ impl FileLinter<'_> {
             return;
         }
         let what = format!("`{call_text}` then `if {cond}`");
-        self.behavioral.push(LintDiagnostic {
-            rule: PREFER_STD_RNG,
-            severity: Severity::Warning,
-            file: self.file.to_owned(),
-            line: draw_at.line,
-            column: draw_at.column,
-            message: format!("{what} is `if {replacement}`"),
-            help: Some(format!(
+        // Other bytes, and a candidate only: frame words read through a helper the
+        // body calls, and the like, are left to the proof the lift runs on it.
+        self.behavioral_candidate(
+            PREFER_STD_RNG,
+            *draw_at,
+            format!("{what} is `if {replacement}`"),
+            format!(
                 "write `if {replacement}`; `std::{module}::{name}` draws into a local of its own"
-            )),
-            suggestion: Some(replacement),
-            note: None,
-            fix: Some(LintFix {
-                edits,
-                imports: import.into_iter().collect(),
-                // Other bytes, and a candidate only: frame words read through a helper the
-                // body calls, and the like, are left to the proof the lift runs on it.
-                applicability: Applicability::MaybeIncorrect,
-            }),
-        });
+            ),
+            Some(replacement),
+            edits,
+            import.into_iter().collect(),
+        );
     }
 
     pub(super) fn propose_method(
