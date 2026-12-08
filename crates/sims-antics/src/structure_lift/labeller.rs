@@ -6,9 +6,11 @@ use super::*;
 /// labels are named. Loops and blocks are keyed by the node they are for.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LStmt {
-    Text(String),
+    /// The statement of the instruction `.0` (its statement form, for a condition).
+    Text(usize),
     If {
-        cond: String,
+        /// The instruction whose condition this is.
+        cond: usize,
         /// Written `!cond`.
         negated: bool,
         then: Vec<LStmt>,
@@ -19,7 +21,8 @@ pub(super) enum LStmt {
     /// A loop whose body starts by leaving it unless `cond` holds, as `while cond { body }`.
     While {
         head: usize,
-        cond: String,
+        /// The instruction whose condition this is.
+        cond: usize,
         negated: bool,
         body: Vec<LStmt>,
     },
@@ -128,30 +131,28 @@ impl<'a> Labeller<'a> {
 
     /// Node `x`'s own statement and its branches.
     fn node(&mut self, x: usize, out: &mut Vec<LStmt>) -> Option<()> {
-        let lifted = self.lifted.get(self.g.orig[x])?.as_ref()?;
+        let ins = self.g.orig[x];
+        let lifted = self.lifted.get(ins)?.as_ref()?;
         let succ = &self.g.succ[x];
         match lifted {
-            LiftedIns::Stmt { text, .. } => {
-                out.push(LStmt::Text(text.clone()));
+            LiftedIns::Stmt { .. } => {
+                out.push(LStmt::Text(ins));
                 self.branch(x, *succ.first()?, out)
             }
             LiftedIns::Cond {
-                text,
-                stmt_form,
-                is_call,
-                ..
+                stmt_form, is_call, ..
             } => {
                 let (t, f) = (*succ.first()?, *succ.get(1)?);
                 // As the clean structurer writes them: a primitive with both branches the
                 // same, and a call whose false branch returns false, are statements.
-                if let Some(stmt) = stmt_form
+                if stmt_form.is_some()
                     && ((t == f && !*is_call) || (*is_call && f == LEdge::Exit(TARGET_FALSE)))
                 {
-                    out.push(LStmt::Text(stmt.clone()));
+                    out.push(LStmt::Text(ins));
                     return self.branch(x, t, out);
                 }
                 let cond = |negated, then, els| LStmt::If {
-                    cond: text.clone(),
+                    cond: ins,
                     negated,
                     then,
                     els,

@@ -151,14 +151,17 @@ fn copied_tails(
     arities: &BTreeMap<u16, usize>,
     behavioral: bool,
 ) -> Option<Box<(OrderedLift, Option<OrderedLift>)>> {
-    let copy = |node_order| match lift_bhav_structured_copying_tails(
-        &t.original,
-        opts,
-        Some(arities),
-        node_order,
-    ) {
-        StructuredLiftOutcome::Lifted(text) => ordered_lift(&text),
-        _ => None,
+    let copy = |node_order| {
+        let spelling = StructuredSpelling {
+            node_order,
+            joins: false,
+        };
+        ordered_lift(lift_bhav_structured_typed(
+            &t.original,
+            opts,
+            Some(arities),
+            spelling,
+        )?)
     };
     let first = copy(!behavioral)?;
     let second = copy(behavioral).filter(|o| o.lifted != first.lifted);
@@ -176,9 +179,9 @@ pub(super) struct OrderedLift {
     body: Option<Vec<Stmt>>,
 }
 
-/// `text`'s tree as an [`OrderedLift`], or `None` when it holds no tree.
-fn ordered_lift(text: &str) -> Option<OrderedLift> {
-    let lifted: Vec<String> = text.lines().map(str::to_owned).collect();
+/// `lift`'s tree as an [`OrderedLift`], or `None` when its text holds no tree.
+fn ordered_lift(lift: TypedLift) -> Option<OrderedLift> {
+    let lifted: Vec<String> = lift.text.lines().map(str::to_owned).collect();
     let head = lifted
         .iter()
         .position(|l| l.starts_with("tree ") && l.trim_end().ends_with('{'))?;
@@ -187,20 +190,10 @@ fn ordered_lift(text: &str) -> Option<OrderedLift> {
         .rposition(|l| l.trim_end() == "}")
         .filter(|&i| i > head)
         .unwrap_or(lifted.len());
-    let body = sims_antics::parser::parse_module(text)
-        .ok()
-        .and_then(|m| {
-            m.items.into_iter().find_map(|item| match item {
-                sims_antics::ast::Item::Tree(t) => Some(t.body),
-                _ => None,
-            })
-        })
-        // Labeled-CFG bodies (`@n0:` labels) are only ever written raw.
-        .filter(|b| !b.iter().any(|s| matches!(s, Stmt::Label { .. })));
     Some(OrderedLift {
         lifted,
         body_lines: (head, close),
-        body,
+        body: lift.body,
     })
 }
 
@@ -572,28 +565,29 @@ impl Model {
             let labeled =
                 format_bhav_labeled_air_with_arities(&tree.original, opts, Some(&lift_arities));
             tree.labeled = tree_body(&labeled);
-            let text =
-                match lift_bhav_structured_in_node_order(&tree.original, opts, Some(&lift_arities))
-                {
-                    StructuredLiftOutcome::Lifted(text) => {
-                        tree.structured = true;
-                        text
-                    }
-                    // Control flow the clean structurer gives up on gets labelled loops and
-                    // blocks; it has no other branch order and no tails to copy.
-                    _ => match lift_bhav_structured_labelled(
-                        &tree.original,
-                        opts,
-                        Some(&lift_arities),
-                    ) {
-                        StructuredLiftOutcome::Lifted(text) => {
-                            tree.structured = true;
-                            text
-                        }
-                        _ => labeled,
-                    },
-                };
-            let Some(lift) = ordered_lift(&text) else {
+            let node_order = StructuredSpelling {
+                node_order: true,
+                joins: true,
+            };
+            let typed =
+                lift_bhav_structured_typed(&tree.original, opts, Some(&lift_arities), node_order)
+                    // Control flow the clean structurer gives up on gets labelled loops and blocks;
+                    // it has no other branch order and no tails to copy.
+                    .or_else(|| {
+                        lift_bhav_structured_labelled_typed(
+                            &tree.original,
+                            opts,
+                            Some(&lift_arities),
+                        )
+                    });
+            tree.structured = typed.is_some();
+            // Labeled-CFG bodies (`@n0:` labels) are only ever written raw.
+            let lift = typed.unwrap_or(TypedLift {
+                text: labeled,
+                body: None,
+            });
+            let text = lift.text.clone();
+            let Some(lift) = ordered_lift(lift) else {
                 tree.lifted = text.lines().map(str::to_owned).collect();
                 tree.omitted = Some("the lifter produced no tree".to_owned());
                 trees.push(tree);
@@ -602,12 +596,20 @@ impl Model {
             tree.lifted = lift.lifted;
             tree.body_lines = lift.body_lines;
             tree.body = lift.body;
+            let true_first = StructuredSpelling {
+                node_order: false,
+                joins: true,
+            };
             if tree.structured
-                && let StructuredLiftOutcome::Lifted(other) =
-                    lift_bhav_structured_with_arities(&tree.original, opts, Some(&lift_arities))
-                && other != text
+                && let Some(other) = lift_bhav_structured_typed(
+                    &tree.original,
+                    opts,
+                    Some(&lift_arities),
+                    true_first,
+                )
+                && other.text != text
             {
-                tree.other_order = ordered_lift(&other).map(Box::new);
+                tree.other_order = ordered_lift(other).map(Box::new);
                 // Node numbers are not compared in behavioral mode: the true branch goes
                 // first, as written, which needs no negated conditions.
                 if behavioral {

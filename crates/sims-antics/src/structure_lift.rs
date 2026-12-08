@@ -9,7 +9,11 @@
 use crate::analysis::{
     canonicalize_primitive_operands, is_always_true_instruction, operand_pad_for,
 };
-use crate::ast::OperandPad;
+use crate::ast::{
+    AssignOp, CallTarget, CompareOp, Condition, LocalRef, Operand, OperandPad, OperandRef,
+    PrimitiveCall, SlotSpec, Stmt, StringRef, Target,
+};
+use crate::error::Span;
 use crate::ir::BhavChunk;
 use crate::lower::{TARGET_ERROR, TARGET_FALSE, TARGET_TRUE};
 use sims_formats::behavior::Instruction;
@@ -31,22 +35,24 @@ mod tests;
 pub(crate) use comments::instruction_comment;
 pub(crate) use decode::decode_instruction_for_labeled_air;
 use decode::{
-    DecodedIns, LiftedIns, format_limits, format_operand, lift_instruction, word_i16, word_u16,
+    DecodedIns, LiftedIns, Typed, format_limits, format_operand, lift_instruction, operand_ref,
+    word_i16, word_u16,
 };
 use decode_named::decode_named;
 use dominators::{compute_dominators, compute_immediate_postdominators, compute_loop_ipdoms};
 use entry::lift_nodes;
 pub use entry::{
-    StructuredLiftOutcome, UnsupportedHeaderReason, callee_scope_name, lift_bhav_air_structured,
-    lift_bhav_air_structured_with_options, lift_bhav_structured,
+    StructuredLiftOutcome, StructuredSpelling, UnsupportedHeaderReason, callee_scope_name,
+    lift_bhav_air_structured, lift_bhav_air_structured_with_options, lift_bhav_structured,
     lift_bhav_structured_copying_tails, lift_bhav_structured_in_node_order,
-    lift_bhav_structured_with_arities, lift_bhav_structured_with_context,
-    lift_bhav_structured_with_options, structured_lift_header_check,
+    lift_bhav_structured_typed, lift_bhav_structured_with_arities,
+    lift_bhav_structured_with_context, lift_bhav_structured_with_options,
+    structured_lift_header_check,
 };
 use label_printer::lift_labelled;
 use labeller::{LStmt, count_breaks, drop_tail_jumps, loop_forms, unwrap_blocks};
-pub use split_graph::lift_bhav_structured_labelled;
 use split_graph::{Construct, LABELLED_MAX_DEPTH, LABELLED_MAX_NODES, LEdge};
+pub use split_graph::{lift_bhav_structured_labelled, lift_bhav_structured_labelled_typed};
 
 /// Configuration for lifting raw `BHAV` bytecode into `.air` (Antics IR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +205,39 @@ struct LiftedNodes {
     has_terminal_edge: Vec<bool>,
 }
 
+/// A structured lift: the tree's `.air` text, and the statements of its body as
+/// [`crate::parser::parse_module`] reads them from that text (`None` where the parser refuses
+/// the text). The statements carry the spans the parser gives them in `text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedLift {
+    /// The whole tree, header included.
+    pub text: String,
+    /// The tree's body statements.
+    pub body: Option<Vec<Stmt>>,
+}
+
+/// [`lift_nodes`]'s early outcome as a typed lift: the empty tree, whose body is empty, or
+/// the refusal.
+fn early_lift(
+    outcome: StructuredLiftOutcome,
+) -> std::result::Result<TypedLift, StructuredLiftOutcome> {
+    match outcome {
+        StructuredLiftOutcome::Lifted(text) => Ok(TypedLift {
+            text,
+            body: Some(Vec::new()),
+        }),
+        other => Err(other),
+    }
+}
+
+/// The structured lift's text alone.
+fn untyped(lift: std::result::Result<TypedLift, StructuredLiftOutcome>) -> StructuredLiftOutcome {
+    match lift {
+        Ok(lift) => StructuredLiftOutcome::Lifted(lift.text),
+        Err(outcome) => outcome,
+    }
+}
+
 fn lift_structured(
     chunk: &BhavChunk,
     opts: LiftOptions,
@@ -206,7 +245,7 @@ fn lift_structured(
     symbols: Option<&LiftSymbols>,
     node_order: bool,
     joins: bool,
-) -> StructuredLiftOutcome {
+) -> std::result::Result<TypedLift, StructuredLiftOutcome> {
     let LiftedNodes {
         header,
         n,
@@ -216,7 +255,7 @@ fn lift_structured(
         has_terminal_edge,
     } = match lift_nodes(chunk, opts, callee_arities, symbols) {
         Ok(nodes) => nodes,
-        Err(outcome) => return outcome,
+        Err(outcome) => return early_lift(outcome),
     };
 
     // 3. Compute dominators (to detect natural loops) and post-dominators (for if/else merges).
@@ -273,6 +312,8 @@ fn lift_structured(
         loop_bodies: &loop_bodies,
         loop_ipdoms: &loop_ipdoms,
         out: header,
+        line: 1,
+        typed_ok: true,
         node_order,
         emitted_nodes: 0,
         max_emitted_nodes: 245, // Stay safely under MAX_BHAV_NODES (251)
@@ -287,24 +328,28 @@ fn lift_structured(
     let header_len = emitter.out.len();
     let mut emit = |joins: bool| {
         emitter.out.truncate(header_len);
+        emitter.line = 1;
+        emitter.typed_ok = true;
         emitter.emitted_nodes = 0;
         emitter.joins = joins;
         emitter.join_regions.clear();
+        let mut body = Vec::new();
         emitter
-            .emit_region(0, None, None, &mut BTreeSet::new(), 1, false)
+            .emit_region(0, None, None, &mut BTreeSet::new(), 1, false, &mut body)
             .ok()?;
-        Some((emitter.out.clone(), emitter.emitted_nodes))
+        let body = emitter.typed_ok.then_some(body);
+        Some((emitter.out.clone(), body, emitter.emitted_nodes))
     };
     let copied = emit(false);
     let joined = if joins { emit(true) } else { None };
-    let mut out = match (copied, joined) {
-        (Some(c), Some(j)) if j.1 < c.1 => j.0,
-        (Some(c), _) => c.0,
-        (None, Some(j)) => j.0,
-        (None, None) => return StructuredLiftOutcome::Unstructured,
+    let (mut text, body) = match (copied, joined) {
+        (Some(c), Some(j)) if j.2 < c.2 => (j.0, j.1),
+        (Some(c), _) => (c.0, c.1),
+        (None, Some(j)) => (j.0, j.1),
+        (None, None) => return Err(StructuredLiftOutcome::Unstructured),
     };
-    out.push_str("}\n");
-    StructuredLiftOutcome::Lifted(out)
+    text.push_str("}\n");
+    Ok(TypedLift { text, body })
 }
 
 /// The tree's control flow graph, with the node copies T1/T2 splitting makes. Node 0 is the
@@ -353,6 +398,12 @@ struct StructEmitter<'a> {
     loop_bodies: &'a BTreeMap<usize, BTreeSet<usize>>,
     loop_ipdoms: &'a BTreeMap<usize, BTreeMap<usize, usize>>,
     out: String,
+    /// The lines `out` holds (each ends with a newline): the next one written is line
+    /// `line + 1`, as the parser numbers them.
+    line: usize,
+    /// Whether every statement written so far has a typed form; when one has none (the
+    /// parser would refuse the text), the lift's typed body is `None`.
+    typed_ok: bool,
     /// Whether a two-way `if`/`else` puts the branch with the lower first node first.
     node_order: bool,
     emitted_nodes: usize,

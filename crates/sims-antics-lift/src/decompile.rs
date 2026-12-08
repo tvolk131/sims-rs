@@ -29,9 +29,8 @@ use sims_antics::prim_schema::op::{
     RUN_FUNCTIONAL_TREE, RUN_TREE_BY_NAME,
 };
 use sims_antics::structure_lift::{
-    LiftOptions, StructuredLiftOutcome, lift_bhav_structured_copying_tails,
-    lift_bhav_structured_in_node_order, lift_bhav_structured_labelled,
-    lift_bhav_structured_with_arities,
+    LiftOptions, StructuredSpelling, TypedLift, lift_bhav_structured_labelled_typed,
+    lift_bhav_structured_typed,
 };
 use sims_antics::v2::ast::{ContextSig, is_reserved_type_name, object_type_ident};
 use sims_antics::v2::fmt::format_v2_source;

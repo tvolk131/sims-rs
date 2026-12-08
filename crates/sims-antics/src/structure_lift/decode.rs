@@ -65,6 +65,119 @@ pub(super) fn format_operand(
     }
 }
 
+/// The typed `.air` form of one decoded instruction: what [`crate::parser::parse_module`]
+/// reads from its structured text, without the span (the emitters give each statement and
+/// condition the line and column they write it at).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Typed {
+    /// A named primitive (`sleep(..)`, `expr(..) pad ..`, ..).
+    Prim(PrimitiveCall),
+    /// An Expression assignment, `lhs op rhs;`.
+    Assign(OperandRef, AssignOp, OperandRef),
+    /// An Expression comparison, `lhs op rhs`.
+    Compare(OperandRef, CompareOp, OperandRef),
+    /// A subroutine call: tree, arguments, and whether it passes the temps (`call N(temps)`).
+    Call(u16, Vec<i16>, bool),
+    /// An inline raw instruction, `op 0xNNNN (..)`.
+    Raw(u16, [u8; 8]),
+}
+
+impl Typed {
+    /// The statement written at `span`, or `None` where the parser refuses the text: an
+    /// assignment to a literal starts with an integer, which no statement does.
+    pub(super) fn stmt(&self, span: Span) -> Option<Stmt> {
+        Some(match self {
+            Self::Prim(prim) => Stmt::Primitive {
+                span,
+                prim: prim.clone(),
+                branches: None,
+            },
+            Self::Assign(lhs, op, rhs) => {
+                if matches!(lhs, OperandRef::Direct(o) if o.scope == 7) {
+                    return None;
+                }
+                Stmt::Assign {
+                    span,
+                    lhs: lhs.clone(),
+                    op: *op,
+                    rhs: rhs.clone(),
+                }
+            }
+            Self::Call(id, args, pass_temps) => Stmt::Call {
+                span,
+                target: CallTarget::Id(*id),
+                args: args.clone(),
+                pass_temps: *pass_temps,
+                branches: None,
+            },
+            Self::Raw(opcode, operands) => Stmt::InlineRawOp {
+                span,
+                opcode: *opcode,
+                operands: *operands,
+            },
+            // A comparison has no statement form.
+            Self::Compare(..) => return None,
+        })
+    }
+
+    /// The condition written at `span` (its first token, after any `!`), or `None` for an
+    /// assignment, which has no condition form.
+    pub(super) fn cond(&self, span: Span) -> Option<Condition> {
+        Some(match self {
+            Self::Prim(prim) => Condition::Primitive {
+                span,
+                prim: prim.clone(),
+            },
+            Self::Compare(lhs, op, rhs) => Condition::Compare {
+                span,
+                lhs: lhs.clone(),
+                op: *op,
+                rhs: rhs.clone(),
+            },
+            Self::Call(id, args, pass_temps) => Condition::Call {
+                span,
+                target: CallTarget::Id(*id),
+                args: args.clone(),
+                pass_temps: *pass_temps,
+            },
+            Self::Raw(opcode, operands) => Condition::RawOp {
+                span,
+                opcode: *opcode,
+                operands: *operands,
+            },
+            Self::Assign(..) => return None,
+        })
+    }
+
+    /// The same instruction with a `pad` clause, which only the primitive-call spelling takes
+    /// (`expr(..)` for an Expression).
+    fn padded(self, pad: &OperandPad) -> Self {
+        let call = match self {
+            Self::Prim(prim) => prim,
+            Self::Assign(lhs, op, rhs) => PrimitiveCall::ExprRaw {
+                lhs,
+                operator: op.code(),
+                rhs,
+            },
+            Self::Compare(lhs, op, rhs) => PrimitiveCall::ExprRaw {
+                lhs,
+                operator: op.code(),
+                rhs,
+            },
+            other @ (Self::Call(..) | Self::Raw(..)) => return other,
+        };
+        Self::Prim(PrimitiveCall::Padded {
+            call: Box::new(call),
+            pad: pad.clone(),
+        })
+    }
+}
+
+/// A `(scope, index)` operand as the parser reads [`format_operand`]'s text.
+pub(super) fn operand_ref(scope: u8, index: i16) -> OperandRef {
+    OperandRef::Direct(Operand::new(scope, index))
+}
+
 /// Lifted high-level representation of a single SimAntics instruction.
 #[derive(Debug, Clone)]
 pub(super) enum LiftedIns {
@@ -73,6 +186,8 @@ pub(super) enum LiftedIns {
         text: String,
         comment: Option<String>,
         next: u8,
+        /// The typed form of `text`.
+        typed: Typed,
     },
     /// Branching high-level condition (used in `if` / `while`).
     Cond {
@@ -86,6 +201,8 @@ pub(super) enum LiftedIns {
         is_call: bool,
         on_true: u8,
         on_false: u8,
+        /// The typed form of `text` (and of `stmt_form`, its statement spelling).
+        typed: Typed,
     },
 }
 
@@ -98,6 +215,8 @@ pub(super) enum DecodedIns {
         structured_stmt: String,
         /// Text for labeled-CFG mode (precedes ` -> true: ..., false: ...;`).
         labeled_head: String,
+        /// The typed form of `structured_stmt`.
+        typed: Typed,
     },
     /// Branching instruction (comparison, branching primitive, or subroutine call).
     Branching {
@@ -109,49 +228,64 @@ pub(super) enum DecodedIns {
         labeled_head: String,
         /// True when `stmt_form` is a `call` (whose standalone `Stmt::Call` branches `on_false = 0xFF`).
         is_call: bool,
+        /// The typed form of `cond_text` (and of `stmt_form`).
+        typed: Typed,
     },
 }
 
 impl DecodedIns {
     /// A linear primitive written `head;` in every mode.
-    pub(super) fn always_true(head: String) -> Self {
+    pub(super) fn always_true(head: String, prim: PrimitiveCall) -> Self {
         Self::AlwaysTrue {
             structured_stmt: format!("{head};"),
             labeled_head: head,
+            typed: Typed::Prim(prim),
         }
     }
 
     /// A branching (non-call) primitive whose text is the same as statement, condition
     /// and labeled head.
-    pub(super) fn branching(expr: String) -> Self {
+    pub(super) fn branching(expr: String, prim: PrimitiveCall) -> Self {
         Self::Branching {
             stmt_form: Some(format!("{expr};")),
             labeled_head: expr.clone(),
             cond_text: expr,
             is_call: false,
+            typed: Typed::Prim(prim),
         }
     }
 
     /// The same primitive with a `pad` clause. The labeled head is always the
     /// primitive-call spelling (`expr(...)` for an Expression), which takes the clause.
     fn padded(self, pad: &OperandPad) -> Self {
-        let pad = format_operand_pad(pad);
+        let text = format_operand_pad(pad);
         match self {
-            Self::AlwaysTrue { labeled_head, .. } => {
-                Self::always_true(format!("{labeled_head} {pad}"))
+            Self::AlwaysTrue {
+                labeled_head,
+                typed,
+                ..
+            } => {
+                let head = format!("{labeled_head} {text}");
+                Self::AlwaysTrue {
+                    structured_stmt: format!("{head};"),
+                    labeled_head: head,
+                    typed: typed.padded(pad),
+                }
             }
             Self::Branching {
                 labeled_head,
                 stmt_form,
                 is_call,
+                typed,
                 ..
             } => {
-                let head = format!("{labeled_head} {pad}");
+                let head = format!("{labeled_head} {text}");
                 Self::Branching {
                     stmt_form: stmt_form.map(|_| format!("{head};")),
                     labeled_head: head.clone(),
                     cond_text: head,
                     is_call,
+                    typed: typed.padded(pad),
                 }
             }
         }
@@ -232,16 +366,20 @@ pub(super) fn lift_instruction(
     if let Some(decoded) = try_decode_instruction(ins, max_args, max_locals, opts) {
         return match decoded {
             DecodedIns::AlwaysTrue {
-                structured_stmt, ..
+                structured_stmt,
+                typed,
+                ..
             } => LiftedIns::Stmt {
                 text: structured_stmt,
                 comment,
                 next: ins.on_true,
+                typed,
             },
             DecodedIns::Branching {
                 cond_text,
                 stmt_form,
                 is_call,
+                typed,
                 ..
             } => LiftedIns::Cond {
                 text: cond_text,
@@ -250,6 +388,7 @@ pub(super) fn lift_instruction(
                 is_call,
                 on_true: ins.on_true,
                 on_false: ins.on_false,
+                typed,
             },
         };
     }
@@ -257,11 +396,13 @@ pub(super) fn lift_instruction(
     // Per-instruction inline raw `op 0xNNNN (...)` fallback: preserves the surrounding
     // structured `if`/`while` control flow instead of abandoning the entire tree!
     let raw = format_raw_op(ins);
+    let typed = Typed::Raw(ins.opcode, ins.operands);
     if is_always_true_instruction(ins) {
         LiftedIns::Stmt {
             text: format!("{raw};"),
             comment,
             next: ins.on_true,
+            typed,
         }
     } else {
         LiftedIns::Cond {
@@ -271,6 +412,7 @@ pub(super) fn lift_instruction(
             is_call: false,
             on_true: ins.on_true,
             on_false: ins.on_false,
+            typed,
         }
     }
 }
