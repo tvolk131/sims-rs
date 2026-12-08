@@ -142,7 +142,19 @@ All of these were run with release builds of base `54d144f6b` and of this branch
 
 `check-corpus --jobs 4` with release builds: the best of 3 interleaved runs, in seconds.
 
-BENCH_TABLE
+| Corpus | Base runs | New runs | Base best | New best | Change |
+|---|---|---|---|---|---|
+| v78 `strict4` | 31.46, 26.52, 28.50 | 24.98, 35.37, 25.95 | 26.52 | 24.98 | −5.8% |
+| v78 `beh4` | 36.92, 38.31, 43.83 | 35.80, 35.77, 43.30 | 36.92 | 35.77 | −3.1% |
+
+All 12 runs print the summary of §3.2. The spread between runs (up to ±20%) is larger than
+the change, so the speedup is modest and only indicative. It matches the profile: the lint
+work this wave removed (§2.2) was about 5% of a run, and the rest is compiling and byte
+trials.
+
+The one-pass `only_called` reads every raw block's words once per file, on the first query.
+The old per-tree scan could return early without reading them. Either way the cost grows
+linearly with the file. Before, it was paid once per queried tree.
 
 ## 4. Follow-ups
 
