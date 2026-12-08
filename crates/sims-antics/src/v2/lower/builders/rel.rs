@@ -3,6 +3,42 @@
 use super::*;
 
 impl<'a> TreeLowerer<'a> {
+    /// `Rel::..column(c)` takes a relationship column: an integer constant, a variant of a
+    /// `#[rel_row]` enum (`std::engine::RelColumn` is one), or a variant of the file's own
+    /// enum. A variant of another `std` enum (`Direction::North`), or a bitflags constant,
+    /// names something else, so it is refused; `c as i16` passes its number.
+    ///
+    /// A file's own enum without `#[rel_row]` still names columns, as it did before
+    /// `#[rel_row]` (a file's own `RelColumn` stands for its own columns); requiring the
+    /// attribute there is a follow-up
+    /// (`docs/decisions/20261207-antics-v3-2-wave6b2-enums-and-names.md`).
+    fn check_rel_column(&self, expr: &V2Expr) -> Result<()> {
+        let other = if let Some((key, _)) = self.try_eval_keyed_const_enum(expr)? {
+            match self.env.all_enums.get(&key) {
+                Some(e) if !e.rel_row && key.starts_with("enum::std::") => {
+                    Some(format!("enum '{}'", e.display_name))
+                }
+                _ => None,
+            }
+        } else if let Some((key, _, _)) = self.try_eval_any_const_bitflag(expr)? {
+            Some(format!(
+                "bitflags '{}'",
+                self.env.display_value_type(&ValueType::Bitflags(key))
+            ))
+        } else {
+            None
+        };
+        match other {
+            Some(what) => Err(Error::at(
+                expr.span(),
+                format!(
+                    "'Rel::column(..)' takes a relationship column: a '#[rel_row]' enum's variant (such as 'RelColumn::Lifetime') or a number, not a constant of {what} (write 'as i16' to pass its number)"
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 5. Rel (Relationship opcode 26 + OldRelationship opcode 24)
     // -------------------------------------------------------------------------
@@ -140,7 +176,10 @@ impl<'a> TreeLowerer<'a> {
         }
 
         let column = match column_arg {
-            Some(a) => self.eval_builtin_int(&a.value, "Rel column", 0, 255)?,
+            Some(a) => {
+                self.check_rel_column(&a.value)?;
+                self.eval_builtin_int(&a.value, "Rel column", 0, 255)?
+            }
             None => 0,
         };
         let extra_flags = match extra_flags_arg {

@@ -147,7 +147,7 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// [`Self::try_eval_any_const_enum`] with the enum's key.
-    fn try_eval_keyed_const_enum(&self, expr: &V2Expr) -> Result<Option<(String, i16)>> {
+    pub(super) fn try_eval_keyed_const_enum(&self, expr: &V2Expr) -> Result<Option<(String, i16)>> {
         match expr {
             V2Expr::Path(span, segs) if segs.len() == 2 => {
                 let Some(e) =

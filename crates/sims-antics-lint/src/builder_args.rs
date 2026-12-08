@@ -6,7 +6,6 @@
 //! no variant names stays a number. Every rewrite is proposed and stands only when the file
 //! builds to the same bytes.
 
-use super::engine::std_engine_name;
 use super::*;
 
 /// What a builder argument takes.
@@ -80,7 +79,7 @@ fn mask_spelling(spelled: &str, ty: &str, mask: i64) -> Option<String> {
         if mask & m == 0 {
             continue;
         }
-        if let Some(name) = std_engine_name("flags", ty, bit) {
+        if let Some(name) = proposed_engine_name("flags", ty, bit) {
             parts.push(format!("{spelled}::{name}"));
             rest &= !m;
         }
@@ -161,7 +160,7 @@ impl FileLinter<'_> {
         };
         match ty {
             ArgType::Enum(ty) => {
-                let Some(variant) = std_engine_name("engine", ty, v) else {
+                let Some(variant) = proposed_engine_name("engine", ty, v) else {
                     return;
                 };
                 let Some((spelled, import)) = self.engine_type_scope("engine", ty) else {

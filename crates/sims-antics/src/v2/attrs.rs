@@ -99,6 +99,9 @@ pub(crate) struct ItemAttrs {
     pub cancel_on_abort: Option<Span>,
     /// `#[bitflags]` on an `enum`: a bitflags type (v3.0 Stage 3A).
     pub bitflags: Option<Span>,
+    /// `#[rel_row]` on an `enum`: its variants name columns of a relationship row, so
+    /// `Rel::..column(..)` takes them (v3.2 Wave 6B-2).
+    pub rel_row: Option<Span>,
     /// `#[derive(Default)]` on a `struct`: every field starts at zero (v3.0 Stage 3A).
     pub derive_default: Option<Span>,
     /// `#[interaction(..)]` on a method, once per attribute (the parser reads the arguments).
@@ -225,6 +228,12 @@ impl ItemAttrs {
                     return Err(Error::at(span, "'#[bitflags]' takes no arguments"));
                 }
                 set_once(&mut self.bitflags, span, span, "#[bitflags]")?;
+            }
+            "rel_row" => {
+                if args.is_some() {
+                    return Err(Error::at(span, "'#[rel_row]' takes no arguments"));
+                }
+                set_once(&mut self.rel_row, span, span, "#[rel_row]")?;
             }
             "derive" => {
                 let ok = matches!(

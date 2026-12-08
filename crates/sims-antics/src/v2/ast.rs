@@ -470,6 +470,9 @@ pub struct EnumDecl {
     pub is_pub: bool,
     pub name: String,
     pub variants: Vec<EnumVariant>,
+    /// `#[rel_row]`: the variants name columns of a relationship row (`0..=255`), which
+    /// `Rel::..column(..)` takes (v3.2 Wave 6B-2).
+    pub rel_row: bool,
 }
 
 /// One variant inside an `enum` declaration.

@@ -299,7 +299,7 @@ impl FileLinter<'_> {
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .unwrap_or(text.len());
         let raw = text[..len].to_owned();
-        let Some(variant) = std_engine_name(module, ty, *v) else {
+        let Some(variant) = proposed_engine_name(module, ty, *v) else {
             return;
         };
         let Some((spelled, import)) = self.engine_type_scope(module, ty) else {
@@ -394,7 +394,7 @@ impl FileLinter<'_> {
             .unwrap_or(text.len());
         let raw = text[..len].to_owned();
         let bit = i64::from(v.trailing_zeros()) + 1;
-        let Some(variant) = std_engine_name("flags", "RouteSide", bit) else {
+        let Some(variant) = proposed_engine_name("flags", "RouteSide", bit) else {
             return;
         };
         let Some((spelled, import)) = self.engine_type_scope("flags", "RouteSide") else {
