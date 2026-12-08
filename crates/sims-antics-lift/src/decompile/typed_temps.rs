@@ -205,6 +205,16 @@ fn typed_rewrites(src: &Src, p: &PassThrough, slots: &[AbiParamSlot]) -> Option<
     Some(out)
 }
 
+/// Whether no two of `group`'s rewrites touch the same bytes (an insertion at a point
+/// another's range starts or ends at is apart from it, but two at one point are not).
+fn disjoint(group: &[Rewrite]) -> bool {
+    let mut ranges: Vec<&std::ops::Range<usize>> = group.iter().map(|r| &r.range).collect();
+    ranges.sort_by_key(|r| (r.start, r.end));
+    ranges
+        .windows(2)
+        .all(|w| w[0].end <= w[1].start && w[0] != w[1])
+}
+
 /// The byte span a group touches.
 fn span_of(group: &[Rewrite]) -> std::ops::Range<usize> {
     let start = group.iter().map(|r| r.range.start).min().unwrap_or(0);
@@ -285,6 +295,11 @@ fn extern_groups(src: &Src, callees: &Callees, sites: &[PassThrough]) -> Vec<Vec
             continue;
         };
         group.extend(decl);
+        // Two calls taking one run of stores (`f(temps) && f(temps)` after it), or a call
+        // in another's arguments, touch one range twice: no group.
+        if !disjoint(&group) {
+            continue;
+        }
         out.push(group);
     }
     out
@@ -522,6 +537,13 @@ mod tests {
         // A call that passes no temps keeps the declaration as it is.
         let other = text.replace("lib::k(temps(3, 4))", "lib::k()");
         let src = Src::new(&other).expect("tokenizes");
+        assert!(extern_groups(&src, &found, &pass_throughs(&src)).is_empty());
+        // Two calls taking one run of stores make no group (their deletions overlap).
+        let shared = text.replace("        #[temp(0)] let w = 1;\n", "").replace(
+            "        lib::k(temps(w, 2))?;\n",
+            "        unsafe { temp[0] = 3; temp[1] = 5; }\n        'b: {\n            if lib::k(temps) && lib::k(temps) {\n                return true;\n            }\n        }\n",
+        );
+        let src = Src::new(&shared).expect("tokenizes");
         assert!(extern_groups(&src, &found, &pass_throughs(&src)).is_empty());
     }
 }

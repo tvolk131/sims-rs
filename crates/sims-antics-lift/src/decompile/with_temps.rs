@@ -117,13 +117,18 @@ impl<'a> Src<'a> {
     }
 
     /// Whether `{` at `k` (an `unsafe {`) is an expression, not a statement block: the
-    /// `unsafe` follows an operator, `(`, `=` or a keyword, not a statement's end.
+    /// `unsafe` follows an operator, `(`, `=` or a keyword, not a statement's end, or its
+    /// `}` takes a `?` (`unsafe { f() }?;`, an expression statement).
     pub(super) fn is_unsafe_expr(&self, k: usize) -> bool {
         self.is_unsafe_brace(k)
-            && !matches!(
+            && (!matches!(
                 k.checked_sub(2).and_then(|p| self.kind(p)),
                 Some(K::Semicolon | K::LBrace | K::RBrace | K::RawBlock(_)) | None
-            )
+            ) || self
+                .tree
+                .pair
+                .get(&k)
+                .is_some_and(|&c| self.kind(c + 1) == Some(&K::Question)))
     }
 
     /// Whether token `k` sits inside an `unsafe { }` block or expression.
@@ -237,6 +242,10 @@ impl<'a> Src<'a> {
             return None;
         };
         let mut at = j + 6;
+        // A `for` binding's scope is its loop's body, which `in_scope` does not model.
+        if self.ident(at, "for") {
+            return None;
+        }
         if self.ident(at, "let") {
             at += 1;
         }
@@ -246,9 +255,10 @@ impl<'a> Src<'a> {
         matches!(self.kind(at), Some(K::Ident(_))).then_some((u8::try_from(*n).ok()?, at))
     }
 
-    /// Whether the declaration at token `j` (a `let`'s attribute or a parameter) is in scope
-    /// at token `k`, in the fn at `f`: a parameter anywhere in its body, a `let` in the
-    /// blocks it opens on.
+    /// Whether the declaration at token `j` (a `let`'s attribute or name, or a parameter) is
+    /// in scope at token `k`, in the fn at `f`: a parameter anywhere in its body, a `let`
+    /// past its own statement's `;` (its initializer still sees the binding it shadows), in
+    /// the blocks it opens on.
     fn in_scope(&self, f: usize, j: usize, k: usize) -> bool {
         match self.tree.encl[j] {
             Some(o)
@@ -257,7 +267,12 @@ impl<'a> Src<'a> {
             {
                 true
             }
-            Some(o) => self.within(o, k),
+            Some(o) => {
+                self.within(o, k)
+                    && (j + 1..k).any(|q| {
+                        self.kind(q) == Some(&K::Semicolon) && self.tree.encl[q] == Some(o)
+                    })
+            }
             None => false,
         }
     }
@@ -797,6 +812,26 @@ mod tests {
         assert_eq!(
             spell(text),
             "impl A {\n    fn f(&mut self) -> bool {\n        raw {\n            idle(1);\n        }\n        unsafe { temp[0] = 1; call_with_temps!(g())?; }\n        unsafe { temp[0] = 2; } if unsafe { call_with_temps!(h()) } {\n            true\n        } else {\n            false\n        }\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn an_unsafe_expression_under_try_takes_its_stores_before_it() {
+        let text = "impl A {\n    fn f(&mut self) -> bool {\n        unsafe { self.helper(temps(3)) }?;\n        true\n    }\n}\n";
+        assert_eq!(
+            spell(text),
+            "impl A {\n    fn f(&mut self) -> bool {\n        unsafe { temp[0] = 3; } unsafe { call_with_temps!(self.helper()) }?;\n        true\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_let_initializer_sees_the_binding_its_name_shadows() {
+        // The initializer reads the old `word` (temp 0's own binding: no store); a binding
+        // is not in scope in its own initializer either.
+        let text = "impl A {\n    fn f(&mut self) {\n        #[temp(0)] let word = 3;\n        let word = self.helper(temps(word));\n        #[temp(1)] let next = self.helper(temps(word, 4));\n    }\n}\n";
+        assert_eq!(
+            spell(text),
+            "impl A {\n    fn f(&mut self) {\n        #[temp(0)] let word = 3;\n        let word = unsafe { call_with_temps!(self.helper()) };\n        unsafe { temp[0] = word; temp[1] = 4; } #[temp(1)] let next = unsafe { call_with_temps!(self.helper()) };\n    }\n}\n"
         );
     }
 

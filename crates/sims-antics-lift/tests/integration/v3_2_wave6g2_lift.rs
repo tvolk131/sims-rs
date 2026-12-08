@@ -54,10 +54,20 @@ fn a_behavioral_scratch_word_only_stored_into_is_no_parameter() {
         return true;
     }
 
+    #[bhav(id = 4302, args = 1)]
+    fn later(&mut self) -> bool {
+        raw {
+            @n0: expr(param[0] := 5) -> true: @n1, false: @n1;
+            @n1: expr(my.attr[1] := param[0]) -> true: true, false: true;
+        }
+        return true;
+    }
+
     #[bhav(id = 4300)]
     fn work(&mut self) {
         let _ = self.helper();
         let _ = self.helper();
+        let _ = self.later();
     }
 ",
     );
@@ -67,6 +77,9 @@ fn a_behavioral_scratch_word_only_stored_into_is_no_parameter() {
     // The frame keeps its shape; the store into the word nothing reads goes.
     assert_contains_all(helper, &["args = 1", "fn helper(&mut self)"]);
     assert!(!helper.contains("param"), "{behavioral}");
+    // A later tree's word, stored before it is read, is still a local after the deletion
+    // above moved its text.
+    assert_contains_all(tree(&behavioral, 4302), &["scratch_0"]);
     assert_contains_all(tree(&behavioral, 4300), &["self.helper()"]);
     assert!(!behavioral.contains("call_with_temps!"), "{behavioral}");
     // Strict mode keeps the word, and its callers pass the temps it is read from.

@@ -705,11 +705,19 @@ impl Model {
         // The fixes that only delete stores first: a fix that declares a local may not build
         // (a word read before any store), and a batch that does not build keeps none. So
         // the locals, where their batch keeps nothing, go one at a time (a few).
-        let (dead, locals): (Vec<_>, Vec<_>) = scratch_param_fixes(&text)
+        let only_deletes =
+            |f: &sims_antics_lint::LintFix| f.edits.iter().all(|e| e.replacement.is_empty());
+        let dead: Vec<_> = scratch_param_fixes(&text)
             .into_iter()
-            .partition(|f| f.edits.iter().all(|e| e.replacement.is_empty()));
+            .filter(only_deletes)
+            .collect();
         let (text, recompiled, checks) =
             self.behavioral_fixes(text, (recompiled, checks), cache, dead, true);
+        // The locals from the text the deletions left (their offsets moved).
+        let locals: Vec<_> = scratch_param_fixes(&text)
+            .into_iter()
+            .filter(|f| !only_deletes(f))
+            .collect();
         let one_by_one = locals.len() > 1 && locals.len() <= SCRATCH_ALONE;
         let before = text.clone();
         let mut out =
