@@ -123,3 +123,22 @@ fn a_busy_flag_another_tree_clears_stays_a_word() {
         assert!(lifted.contains("    attr_0: i16,\n"), "{lifted}");
     }
 }
+
+#[test]
+fn a_unit_tree_guard_lifts_back_with_its_bare_return() {
+    let src = object(
+        "    busy: Mutex<()>,\n    value: i16,\n",
+        "    #[bhav(id = 4200)]\n    fn tidy(&mut self) {\n        let Some(_guard) = self.busy.try_lock() else {\n            return;\n        };\n        self.value = 7;\n    }\n",
+    );
+    for behavioral in [false, true] {
+        let lifted = lift_source(&src, behavioral);
+        assert!(lifted.contains("    attr_0: Mutex<()>,\n"), "{lifted}");
+        assert!(
+            tree(&lifted, "tidy").contains(
+                "let Some(_guard) = self.attr_0.try_lock() else {\n            return;\n        };\n"
+            ),
+            "{lifted}"
+        );
+        settled_and_same(&lifted, &src);
+    }
+}

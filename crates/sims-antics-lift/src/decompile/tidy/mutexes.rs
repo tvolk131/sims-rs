@@ -93,16 +93,25 @@ fn ident_char(c: char) -> bool {
 }
 
 /// Whether the file reaches attribute slot `slot` other than by a field: an `attr[..]` cell
-/// whose index is not a number other than `slot` (`None`: any `attr[..]` cell).
+/// whose index is not a number other than `slot` (`None`: any `attr[..]` cell), or any raw
+/// `scope(..)` operand, which may name an attribute through a cursor (`scope(22, 0)` is the
+/// stack object's slot 0).
 fn reaches_slot_by_index(text: &str, slot: Option<usize>) -> bool {
-    text.match_indices("attr[").any(|(at, _)| {
-        let rest = &text[at + "attr[".len()..];
-        let index = rest.split(']').next().unwrap_or_default().trim();
-        match (index.parse::<usize>(), slot) {
-            (Ok(n), Some(s)) => n == s,
-            _ => true,
-        }
-    })
+    let word = |at: usize| !text[..at].chars().next_back().is_some_and(ident_char);
+    if text.match_indices("scope(").any(|(at, _)| word(at)) {
+        return true;
+    }
+    // `type_attr[..]` is the type's own table, not an instance slot.
+    text.match_indices("attr[")
+        .filter(|&(at, _)| word(at))
+        .any(|(at, _)| {
+            let rest = &text[at + "attr[".len()..];
+            let index = rest.split(']').next().unwrap_or_default().trim();
+            match (index.parse::<usize>(), slot) {
+                (Ok(n), Some(s)) => n == s,
+                _ => true,
+            }
+        })
 }
 
 /// `line` with each zero test of `self.<name>` written as the mutex's `is_locked()`:
@@ -200,7 +209,7 @@ fn bodies<'a>(lines: &[&'a str]) -> Vec<Body<'a>> {
 }
 
 /// The acquire at `lines[i]`: `if self.f != 0 { EXIT } self.f = V;` (or `if !(self.f ==
-/// 0)`), with `EXIT` one `return ..;` / `panic!();` line. `(V, end)`: the stored value, and
+/// 0)`), with `EXIT` one `return ..;` / `return;` / `panic!();` line. `(V, end)`: the stored value, and
 /// the line past the end of the block the guard's scope fills.
 fn acquire_at<'a>(
     lines: &[&'a str],
@@ -215,7 +224,9 @@ fn acquire_at<'a>(
     }
     let exit = lines.get(i + 1)?;
     let e = exit.trim_start();
-    if indent_of(exit) != ind + 4 || !(e.starts_with("return ") || e == "panic!();") {
+    if indent_of(exit) != ind + 4
+        || !(e.starts_with("return ") || e == "return;" || e == "panic!();")
+    {
         return None;
     }
     if lines.get(i + 2)?.get(ind..)? != "}" || indent_of(lines[i + 2]) != ind {
@@ -308,7 +319,8 @@ fn field_rewrite(lines: &[&str], text: &str, f: &Field, trees: &[Body]) -> Optio
             let t = lines[j].trim_start();
             if stored(t, name) == Some("0") {
                 let in_scope = scope.is_some_and(|(a, b)| (a..b).contains(&j));
-                let lifecycle = scope.is_none() && matches!(tree.name, "init" | "reset");
+                // Init and `reset` clear every mutex word themselves, an acquire there or not.
+                let lifecycle = matches!(tree.name, "init" | "reset");
                 if !(in_scope || lifecycle) {
                     return None;
                 }
@@ -353,19 +365,27 @@ fn mentions(line: &str, name: &str) -> bool {
 
 /// `text` with the rewrites of `found` written.
 /// Where more than one field is written, each guard is named for its field
-/// (`_occupied_guard`): two guards in one scope may not share a name.
+/// (`_occupied_guard`): two guards in one scope may not share a name. A line two fields
+/// test (`if self.a != 0 && self.b != 0 {`) takes both fields' `is_locked()` rewrites.
 pub(in crate::decompile) fn apply_mutex_fields(text: &str, found: &[MutexField]) -> String {
     let mut edits: BTreeMap<usize, Option<String>> = BTreeMap::new();
     for m in found {
         let named = format!("let Some(_{}_guard) = ", m.field);
         for (k, e) in &m.edits {
-            let e = e.as_ref().map(|l| {
-                if found.len() > 1 {
-                    l.replace("let Some(_guard) = ", &named)
-                } else {
-                    l.clone()
+            let e = match (edits.get(k), e) {
+                // Only zero tests share a line: an acquire, a clear and a struct line each
+                // name one field.
+                (Some(Some(earlier)), Some(_)) => {
+                    Some(locked_tests(earlier, &m.field).unwrap_or_else(|| earlier.clone()))
                 }
-            });
+                _ => e.as_ref().map(|l| {
+                    if found.len() > 1 {
+                        l.replace("let Some(_guard) = ", &named)
+                    } else {
+                        l.clone()
+                    }
+                }),
+            };
             edits.insert(*k, e);
         }
     }

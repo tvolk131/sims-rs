@@ -358,3 +358,82 @@ fn two_locks_name_their_guards_for_their_fields() {
         "{out}"
     );
 }
+
+#[test]
+fn a_raw_scope_operand_is_no_way_past_the_lock() {
+    // `scope(22, 0)` writes the stack object's slot 0, and `stack_obj` may be `self`: a raw
+    // scope operand in any spelling may reach the word.
+    for operand in ["scope(22, 0)", "scope(0x16, 0)"] {
+        let items = format!(
+            "{}    fn poke(&mut self) -> bool {{\n        raw {{\n            relationship(column: 0, dir: 0, flags: 0, value: {operand}) pad(5: 0xff);\n        }}\n        true\n    }}\n",
+            sit("1")
+        );
+        assert!(
+            mutex_fields(&object(&["attr_0"], &items)).is_empty(),
+            "{operand}"
+        );
+    }
+}
+
+#[test]
+fn a_type_attribute_cell_is_not_an_instance_slot() {
+    // `type_attr[0]` is the type's table: it does not reach the instance's slot 0.
+    let items = format!(
+        "{}    fn peek(&self) -> bool {{\n        me.type_attr[0] == 0\n    }}\n",
+        sit("1")
+    );
+    assert_eq!(mutex_fields(&object(&["attr_0"], &items)).len(), 1);
+}
+
+#[test]
+fn a_lifecycle_hook_that_takes_the_lock_may_clear_it_first() {
+    // `reset` clears every mutex word itself, before its own acquire as anywhere else.
+    let items = format!(
+        "{}    fn reset(&mut self) -> bool {{\n        self.attr_0 = 0;\n        if self.attr_0 != 0 {{\n            return false;\n        }}\n        self.attr_0 = 1;\n        self.attr_0 = 0;\n        true\n    }}\n",
+        sit("1")
+    );
+    let out = all_mutexes(&object(&["attr_0"], &items));
+    assert!(
+        out.contains(
+            "    fn reset(&mut self) -> bool {\n        let Some(_guard) = self.attr_0.try_lock() else {\n            return false;\n        };\n        true\n    }\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_line_testing_two_locks_takes_both_rewrites() {
+    let items = format!(
+        "{}{}    fn peek(&self) -> bool {{\n        if self.attr_0 != 0 && self.attr_1 != 0 {{\n            return false;\n        }}\n        true\n    }}\n",
+        sit("1"),
+        sit("1")
+            .replace("attr_0", "attr_1")
+            .replace("fn sit(", "fn perch(")
+            .replace("fn can_sit(", "fn can_perch(")
+    );
+    let out = all_mutexes(&object(&["attr_0", "attr_1"], &items));
+    assert!(
+        out.contains("        if self.attr_0.is_locked() && self.attr_1.is_locked() {\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_unit_tree_leaving_with_a_bare_return_takes_a_guard() {
+    let items = "    fn sit(&mut self, sim: &mut Sim) {
+        if self.attr_0 != 0 {
+            return;
+        }
+        self.attr_0 = 1;
+        sim.motive.comfort = 7;
+        self.attr_0 = 0;
+    }
+";
+    let out = all_mutexes(&object(&["attr_0"], items));
+    assert!(
+        out.contains(
+            "        let Some(_guard) = self.attr_0.try_lock() else {\n            return;\n        };\n        sim.motive.comfort = 7;\n    }\n"
+        ),
+        "{out}"
+    );
+}

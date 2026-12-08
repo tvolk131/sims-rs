@@ -218,10 +218,12 @@ fn a_handle_local_is_an_is_type_receiver() {
         "slot_0 += 2;",
         "temp[0] = slot_0;",
         "obj = slot_1;",
-        "return slot_1.is_type(",
+        // The tail before the `dead_nodes` footer (Wave 6D-Lift).
+        "        slot_1.is_type(",
     ] {
         assert!(t.contains(statement), "{statement}\n{}", report.source);
     }
+    assert!(!t.contains("return slot_1"), "{}", report.source);
     assert!(!t.contains("raw {"), "{}", report.source);
     assert_eq!(compile_bytes(&report.source), compile_bytes(&source));
 }
