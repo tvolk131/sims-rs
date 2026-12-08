@@ -596,3 +596,465 @@ fn write_contained_file_verified_rejects_replaced_parent_symlink() {
     assert!(!err.is_empty());
     assert!(!outside.join("escaped.antics").exists());
 }
+
+/// `sims-antics test` (and `check --tests`), on synthetic objects and on `open-pack/`.
+mod test_command {
+    use super::super::dispatch::cmd_check;
+    use super::super::test_command::{json_str, run_test_command};
+    use super::*;
+
+    /// A synthetic object whose test names say what the runner must make of them.
+    const PROBE: &str = r#"
+#[derive(Default)]
+struct Probe {
+    n: i16,
+}
+
+impl Object for Probe {
+    const NAME: &str = "Cli Probe";
+    const GUID: u32 = 0x7E00_6E2B;
+}
+
+impl Probe {
+    #[bhav(id = 4096)]
+    #[ret(temp = 0)]
+    fn twice(&mut self, by: i16) -> i16 {
+        by * 2
+    }
+
+    #[test]
+    fn pass_unit(&mut self) {
+        assert_eq!(self.twice(4), 8);
+    }
+
+    #[test]
+    #[should_panic]
+    fn pass_should_panic(&mut self) {
+        assert_eq!(self.twice(2), 5);
+    }
+
+    #[test]
+    fn pass_bool(&self) -> bool {
+        self.n == 0
+    }
+}
+"#;
+
+    /// [`PROBE`] with one more test, which fails.
+    fn probe_with_failure() -> String {
+        PROBE.replace(
+            "    #[test]\n    fn pass_bool",
+            "    #[test]\n    fn fail_assert(&mut self) {\n        assert_eq!(self.twice(3), 7);\n    }\n\n    #[test]\n    fn pass_bool",
+        )
+    }
+
+    /// [`PROBE`] with a test whose body names a field the object lacks: a production build
+    /// only parses it.
+    fn probe_with_broken_test() -> String {
+        PROBE.replace(
+            "    #[test]\n    fn pass_bool",
+            "    #[test]\n    fn broken(&mut self) {\n        self.no_such_field = 3;\n    }\n\n    #[test]\n    fn pass_bool",
+        )
+    }
+
+    struct Run {
+        result: Result<(), CliError>,
+        stdout: String,
+        stderr: String,
+    }
+
+    impl Run {
+        fn exit_code(&self) -> u8 {
+            match &self.result {
+                Ok(()) => 0,
+                Err(CliError::Exit(c)) => *c,
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+    }
+
+    fn run_test(args: &[&OsStr]) -> Run {
+        let mut argv: Vec<OsString> = vec![OsString::from("test")];
+        argv.extend(args.iter().map(|a| a.to_os_string()));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let result = {
+            let mut out = OutWriter::from_writer(&mut stdout);
+            let r = run_test_command(&argv, &mut out, &mut stderr);
+            out.flush().expect("flush");
+            r
+        };
+        Run {
+            result,
+            stdout: String::from_utf8(stdout).expect("utf-8 stdout"),
+            stderr: String::from_utf8(stderr).expect("utf-8 stderr"),
+        }
+    }
+
+    fn os(s: &str) -> &OsStr {
+        OsStr::new(s)
+    }
+
+    fn open_pack() -> PathBuf {
+        // No `..`: the `.antics` loader refuses a path that climbs.
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join("open-pack")
+    }
+
+    #[test]
+    fn a_passing_file_reports_each_test_and_exits_zero() {
+        let dir = TestTempDir::new("cli-test-pass");
+        let file = dir.join("probe.antics");
+        std::fs::write(&file, PROBE).expect("write");
+        let run = run_test(&[file.as_os_str()]);
+        assert_eq!(run.exit_code(), 0, "{}", run.stdout);
+        let shown = sanitize_path_display(&file);
+        assert!(
+            run.stdout.starts_with("running 3 tests\n"),
+            "{}",
+            run.stdout
+        );
+        for name in ["pass_unit", "pass_should_panic", "pass_bool"] {
+            assert!(
+                run.stdout
+                    .contains(&format!("test {shown}::{name} ... ok\n")),
+                "{name}: {}",
+                run.stdout
+            );
+        }
+        assert!(
+            run.stdout
+                .ends_with("\ntest result: ok. 3 passed; 0 failed; 0 filtered out\n"),
+            "{}",
+            run.stdout
+        );
+        assert!(!run.stdout.contains("failures:"));
+    }
+
+    #[test]
+    fn a_failing_test_fails_the_run_and_is_listed_under_failures() {
+        let dir = TestTempDir::new("cli-test-fail");
+        let file = dir.join("probe.antics");
+        std::fs::write(&file, probe_with_failure()).expect("write");
+        let run = run_test(&[file.as_os_str()]);
+        assert_eq!(run.exit_code(), 1, "{}", run.stdout);
+        let id = format!("{}::fail_assert", sanitize_path_display(&file));
+        assert!(
+            run.stdout.contains(&format!("test {id} ... FAILED\n")),
+            "{}",
+            run.stdout
+        );
+        // The reason, then the names, as `cargo test` lists them.
+        let failures = run.stdout.split("\nfailures:\n").collect::<Vec<_>>();
+        assert_eq!(failures.len(), 3, "{}", run.stdout);
+        assert!(
+            failures[1].starts_with(&format!("    {id}: ")),
+            "{}",
+            run.stdout
+        );
+        assert!(
+            failures[2].starts_with(&format!("    {id}\n")),
+            "{}",
+            run.stdout
+        );
+        assert!(
+            run.stdout
+                .ends_with("\ntest result: FAILED. 3 passed; 1 failed; 0 filtered out\n"),
+            "{}",
+            run.stdout
+        );
+    }
+
+    #[test]
+    fn should_panic_passes_only_through_the_error_exit() {
+        let dir = TestTempDir::new("cli-test-panic");
+        let file = dir.join("probe.antics");
+        // A `#[should_panic]` test that returns normally fails.
+        let src = PROBE.replace(
+            "assert_eq!(self.twice(2), 5);",
+            "assert_eq!(self.twice(2), 4);",
+        );
+        std::fs::write(&file, src).expect("write");
+        let run = run_test(&[os("--json"), file.as_os_str()]);
+        assert_eq!(run.exit_code(), 1, "{}", run.stdout);
+        assert!(
+            run.stdout
+                .contains("\"name\":\"pass_should_panic\",\"id\":")
+                && run
+                    .stdout
+                    .contains("\"should_panic\":true,\"passed\":false,\"reason\":\"did not panic"),
+            "{}",
+            run.stdout
+        );
+    }
+
+    #[test]
+    fn filter_runs_only_matching_tests_and_counts_the_rest() {
+        let dir = TestTempDir::new("cli-test-filter");
+        let file = dir.join("probe.antics");
+        std::fs::write(&file, probe_with_failure()).expect("write");
+        // The failing test is filtered out, so the run passes.
+        let run = run_test(&[os("--filter"), os("pass_"), file.as_os_str()]);
+        assert_eq!(run.exit_code(), 0, "{}", run.stdout);
+        assert!(
+            run.stdout.starts_with("running 3 tests\n"),
+            "{}",
+            run.stdout
+        );
+        assert!(!run.stdout.contains("fail_assert"), "{}", run.stdout);
+        assert!(
+            run.stdout
+                .ends_with("test result: ok. 3 passed; 0 failed; 1 filtered out\n"),
+            "{}",
+            run.stdout
+        );
+        // The filter matches `file::name`, so a file name selects all of its tests.
+        let run = run_test(&[os("--filter"), os("probe.antics::pass_b"), file.as_os_str()]);
+        assert_eq!(run.exit_code(), 0);
+        assert!(run.stdout.contains("::pass_bool ... ok"), "{}", run.stdout);
+        assert!(run.stdout.contains("1 passed; 0 failed; 3 filtered out"));
+        // No match: nothing runs, the run passes as `cargo test` does, and says so.
+        let run = run_test(&[os("--filter"), os("no_such_test"), file.as_os_str()]);
+        assert_eq!(run.exit_code(), 0);
+        assert!(
+            run.stdout.starts_with("running 0 tests\n"),
+            "{}",
+            run.stdout
+        );
+        assert!(run.stdout.contains("0 passed; 0 failed; 4 filtered out"));
+        assert!(
+            run.stderr
+                .contains("warning: no test matched --filter 'no_such_test'"),
+            "{}",
+            run.stderr
+        );
+    }
+
+    #[test]
+    fn list_names_tests_without_running_them() {
+        let dir = TestTempDir::new("cli-test-list");
+        let file = dir.join("probe.antics");
+        // A broken test body: `--list` only parses, so it still lists.
+        std::fs::write(&file, probe_with_broken_test()).expect("write");
+        let shown = sanitize_path_display(&file);
+        let run = run_test(&[os("--list"), file.as_os_str()]);
+        assert_eq!(run.exit_code(), 0, "{}", run.stdout);
+        assert_eq!(
+            run.stdout,
+            format!(
+                "{shown}::pass_unit: test\n{shown}::pass_should_panic: test\n{shown}::broken: test\n{shown}::pass_bool: test\n\n4 tests\n"
+            )
+        );
+        let run = run_test(&[
+            os("--list"),
+            os("--json"),
+            os("--filter"),
+            os("panic"),
+            file.as_os_str(),
+        ]);
+        assert_eq!(run.exit_code(), 0);
+        assert_eq!(
+            run.stdout,
+            format!(
+                "{{\"version\":1,\"mode\":\"list\",\"tests\":[{{\"file\":{f},\"name\":\"pass_should_panic\",\"id\":{id},\"kind\":\"inline\",\"should_panic\":true}}],\"errors\":[],\"summary\":{{\"listed\":1,\"filtered_out\":3,\"errors\":0,\"ok\":true}}}}\n",
+                f = json_str(&shown),
+                id = json_str(&format!("{shown}::pass_should_panic")),
+            )
+        );
+    }
+
+    #[test]
+    fn json_reports_every_field_and_the_totals() {
+        let dir = TestTempDir::new("cli-test-json");
+        let file = dir.join("probe.antics");
+        std::fs::write(&file, probe_with_failure()).expect("write");
+        let run = run_test(&[os("--json"), file.as_os_str()]);
+        assert_eq!(run.exit_code(), 1);
+        assert_eq!(
+            run.stdout.lines().count(),
+            1,
+            "one JSON document: {}",
+            run.stdout
+        );
+        assert!(
+            run.stdout
+                .starts_with("{\"version\":1,\"mode\":\"run\",\"tests\":[{\"file\":")
+        );
+        assert!(
+            run.stdout.contains(&format!(
+                "{{\"file\":{},\"name\":\"pass_unit\",\"id\":{},\"kind\":\"inline\",\"should_panic\":false,\"passed\":true,\"reason\":null,\"steps\":",
+                json_str(&sanitize_path_display(&file)),
+                json_str(&format!("{}::pass_unit", sanitize_path_display(&file)))
+            )),
+            "{}",
+            run.stdout
+        );
+        assert!(run.stdout.contains("\"name\":\"fail_assert\""));
+        assert!(run.stdout.contains("\"passed\":false,\"reason\":\""));
+        assert!(run.stdout.ends_with(
+            "\"errors\":[],\"summary\":{\"total\":4,\"passed\":3,\"failed\":1,\"filtered_out\":0,\"errors\":0,\"ok\":false}}\n"
+        ), "{}", run.stdout);
+        // No human lines and no notes around the document.
+        assert!(!run.stdout.contains("running "));
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+    }
+
+    #[test]
+    fn json_strings_escape_quotes_backslashes_and_controls() {
+        assert_eq!(json_str("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(json_str("l1\nl2\r\t"), "\"l1\\nl2\\r\\t\"");
+        assert_eq!(json_str("\u{1}\u{1f}\u{7f}é"), "\"\\u0001\\u001f\\u007fé\"");
+    }
+
+    #[test]
+    fn a_test_that_does_not_build_fails_the_run_and_only_check_tests_catches_it() {
+        let dir = TestTempDir::new("cli-test-broken");
+        let file = dir.join("probe.antics");
+        std::fs::write(&file, probe_with_broken_test()).expect("write");
+        let arg = |a: &str| OsString::from(a);
+        // Plain `check` builds the production object, which leaves test bodies unchecked.
+        cmd_check(&[arg("check"), file.clone().into_os_string()]).expect("plain check passes");
+        // `check --tests` builds them, before or after the path.
+        for argv in [
+            vec![arg("check"), arg("--tests"), file.clone().into_os_string()],
+            vec![arg("check"), file.clone().into_os_string(), arg("--tests")],
+        ] {
+            match cmd_check(&argv) {
+                Err(CliError::Message(m)) => assert!(
+                    m.contains("could not build its tests") && m.contains("no_such_field"),
+                    "{m}"
+                ),
+                other => panic!("check --tests: {other:?}"),
+            }
+        }
+        // `test` reports the file as one that could not run, and fails, even when the
+        // filter selects none of its tests: every file with a test is built.
+        for filter in [None, Some("no_such_test")] {
+            let mut args = vec![];
+            if let Some(f) = filter {
+                args.extend([os("--filter"), os(f)]);
+            }
+            args.push(file.as_os_str());
+            let run = run_test(&args);
+            assert_eq!(run.exit_code(), 1, "{}", run.stdout);
+            assert!(
+                run.stdout.contains("could not build its tests")
+                    && run.stdout.contains("no_such_field"),
+                "{}",
+                run.stdout
+            );
+            assert!(
+                run.stdout.ends_with("; 1 file could not run\n"),
+                "{}",
+                run.stdout
+            );
+        }
+        // A sound file still passes `check --tests` and says how many tests it built.
+        let good = dir.join("good.antics");
+        std::fs::write(&good, PROBE).expect("write");
+        cmd_check(&[arg("check"), arg("--tests"), good.into_os_string()]).expect("check --tests");
+        // `--tests` after `--` is a path, not the flag.
+        assert!(cmd_check(&[arg("check"), arg("--"), arg("--tests")]).is_err());
+    }
+
+    #[test]
+    fn arguments_are_checked() {
+        let dir = TestTempDir::new("cli-test-args");
+        let file = dir.join("probe.antics");
+        std::fs::write(&file, PROBE).expect("write");
+        let msg = |run: Run| match run.result {
+            Err(CliError::Message(m)) => m,
+            other => panic!("expected an error, got {other:?}"),
+        };
+        assert!(msg(run_test(&[])).contains("test requires at least one"));
+        assert!(msg(run_test(&[os("--filter")])).contains("missing substring after --filter"));
+        assert!(
+            msg(run_test(&[
+                os("--filter"),
+                os("a"),
+                os("--filter"),
+                os("b"),
+                file.as_os_str()
+            ]))
+            .contains("duplicate --filter")
+        );
+        assert!(
+            msg(run_test(&[os("--bogus"), file.as_os_str()])).contains("unknown flag '--bogus'")
+        );
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, "x").expect("write");
+        assert!(
+            msg(run_test(&[other.as_os_str()])).contains("is not a .antics or *.test.toml file")
+        );
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).expect("mkdir");
+        assert!(
+            msg(run_test(&[empty.as_os_str()])).contains("no .antics or *.test.toml files under")
+        );
+        assert!(
+            msg(run_test(&[dir.join("missing.antics").as_os_str()])).contains("failed to access")
+        );
+    }
+
+    #[test]
+    fn a_directory_skips_modules_but_a_named_module_is_an_error() {
+        let dir = TestTempDir::new("cli-test-dir");
+        std::fs::create_dir_all(dir.join("objects")).expect("mkdir");
+        std::fs::create_dir_all(dir.join("common")).expect("mkdir");
+        std::fs::write(dir.join("objects/probe.antics"), PROBE).expect("write");
+        let module = dir.join("common/helpers.antics");
+        std::fs::write(&module, "pub fn helper(a: i16) -> i16 {\n    a + 1\n}\n").expect("write");
+        let run = run_test(&[dir.0.as_os_str()]);
+        assert_eq!(run.exit_code(), 0, "{}", run.stdout);
+        assert!(run.stdout.contains("3 passed; 0 failed"), "{}", run.stdout);
+        assert!(!run.stdout.contains("helpers"), "{}", run.stdout);
+        let run = run_test(&[module.as_os_str()]);
+        assert_eq!(run.exit_code(), 1);
+        assert!(run.stdout.contains("declares no object"), "{}", run.stdout);
+    }
+
+    #[test]
+    fn open_pack_objects_inline_tests_all_pass() {
+        let objects = open_pack().join("objects");
+        let run = run_test(&[objects.as_os_str()]);
+        assert_eq!(run.exit_code(), 0, "{}", run.stdout);
+        let ran = run
+            .stdout
+            .lines()
+            .filter(|l| l.ends_with(" ... ok"))
+            .count();
+        assert!(ran >= 89, "{ran} tests: {}", run.stdout);
+        assert!(run.stdout.contains(&format!(
+            "test result: ok. {ran} passed; 0 failed; 0 filtered out"
+        )));
+        // Every object of the pack has tests.
+        let files: BTreeSet<&str> = run
+            .stdout
+            .lines()
+            .filter(|l| l.ends_with(" ... ok"))
+            .filter_map(|l| l.strip_prefix("test ")?.split("::").next())
+            .collect();
+        assert_eq!(files.len(), 27, "{files:?}");
+    }
+
+    #[test]
+    fn open_pack_runs_inline_and_toml_tests_skipping_templates_and_common() {
+        let run = run_test(&[open_pack().as_os_str()]);
+        assert_eq!(run.exit_code(), 0, "{}", run.stdout);
+        assert!(run.stdout.contains(".antics::"), "{}", run.stdout);
+        assert!(run.stdout.contains(".test.toml::"), "{}", run.stdout);
+        assert!(!run.stdout.contains("/templates/") && !run.stdout.contains("/common/"));
+        assert!(!run.stdout.contains("error:"), "{}", run.stdout);
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+        // `check --tests` on the pack builds every object's tests.
+        cmd_check(&[
+            OsString::from("check"),
+            OsString::from("--tests"),
+            open_pack().into_os_string(),
+        ])
+        .expect("check --tests open-pack");
+    }
+}

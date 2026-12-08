@@ -4,7 +4,8 @@
 //!
 //! Usage:
 //! - `sims-antics expand <file.antics> [--pack <pack_dir>]`
-//! - `sims-antics check <pack_dir|file.antics> [--pack <pack_dir>]`
+//! - `sims-antics check [--tests] <pack_dir|file.antics> [--pack <pack_dir>]` (`--tests` also builds
+//!   each object's `#[test] fn`s, which a production build only parses)
 //! - `sims-antics verify <pack_dir|file.antics> [--pack <pack_dir>]`
 //! - `sims-antics equiv <a.antics|a.air> <b.iff> --tree <id> [--pack <pack_dir>] [--ignore-last-result] [--ignore-frame-residue]`
 //! - `sims-antics verify-equiv <a.iff> <b.iff> [--tree <id>] [--global <Global.iff>] [--semi-global <semi.iff>] [--my-attributes <n>] [--ignore-scratch-pointer] [--ignore-last-result] [--ignore-frame-residue] [--ignore-fault-last-result] [--ignore-fault-scratch-pointer] [--behavioral] [--param-domain <tree>:<index>=<set>]... [--assume-equiv <id[,id...]>] [--v2-enum-domains <file.antics> [--pack <pack_dir>]] [--all]`
@@ -27,6 +28,9 @@
 //! - `sims-antics check-corpus [--jobs N] [--deny-warnings|--allow-warnings] <path...>` (`check`,
 //!   `fmt --check`, `lint` and `lint --fix --dry-run` on every `.antics` file, each alone, in
 //!   parallel in one process; exits 1 when any file fails one)
+//! - `sims-antics test [--filter <substr>] [--list] [--json] <file.antics|file.test.toml|dir...>`
+//!   (inline `#[test] fn`s and `*.test.toml` cases on a live sims-vm lot, reported as `cargo test`
+//!   reports them; `test_command.rs`)
 //! - `sims-antics lift --v2 <file.iff|archive.far> [--entry <name.iff>] [--install <dir>] [--behavioral]` (decompile to `.antics` v2;
 //!   `--behavioral` checks trees without node numbers and frame storage, like `verify-equiv --behavioral`)
 //! - `sims-antics lift --v2 --batch <manifest.tsv|-> [--out-dir <dir>] [--jobs <N>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]`
@@ -81,6 +85,7 @@ mod files;
 mod inputs;
 mod lift;
 mod lift_v2;
+mod test_command;
 #[cfg(test)]
 mod tests;
 mod verify_equiv;
@@ -99,7 +104,7 @@ use batch::{
 };
 use batch_command::cmd_lift_v2_batch;
 use check_corpus::cmd_check_corpus;
-use commands::{cmd_expand, cmd_fmt, cmd_lint, cmd_test};
+use commands::{cmd_expand, cmd_fmt, cmd_lint};
 use dispatch::run;
 use files::{
     duplicates_note, ensure_real_dir, parse_path_and_optional_pack, read_regular_text_file,
@@ -115,6 +120,7 @@ use lift::emit_lifted_bhavs;
 use lift_v2::{
     LiftV2Mode, lift_v2, lift_v2_library_info, print_lift_v2_report_summary, summarize_v2_report,
 };
+use test_command::{check_object_tests, check_pack_tests, cmd_test};
 use verify_equiv::cmd_verify_equiv;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
