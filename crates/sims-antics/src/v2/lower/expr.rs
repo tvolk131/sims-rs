@@ -488,7 +488,11 @@ impl<'a> TreeLowerer<'a> {
             }
             other => {
                 let (b_air, b_ty) = self.lower_value_expr(other)?;
-                if !ops.is_empty() && !matches!(b_ty, ValueType::I16 | ValueType::Bitflags(_)) {
+                // A `keeps_i16_ops` word (`self.pace`, `world.interface_mode`) is its `i16` here.
+                if !ops.is_empty()
+                    && !matches!(b_ty, ValueType::I16 | ValueType::Bitflags(_))
+                    && !keeps_i16_ops(&b_ty)
+                {
                     return Err(Error::at(
                         other.span(),
                         format!(

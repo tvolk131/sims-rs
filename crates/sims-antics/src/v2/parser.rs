@@ -48,7 +48,7 @@ pub const WORLD_GLOBALS: &[(&str, u8)] = &[
     ("day", 1),
     // The selected Sim's object ID (0 = none).
     ("selected_sim", 3),
-    // 0 day, 1 dusk, 2 night, 3 dawn.
+    // 0 day, 1 dusk, 2 night, 3 dawn (`std::engine::TimeOfDay`).
     ("time_of_day", 4),
     ("minute", 5),
     ("second", 6),
@@ -63,8 +63,8 @@ pub const WORLD_GLOBALS: &[(&str, u8)] = &[
     ("funds_low", 13),
     ("funds_high", 14),
     ("paused", 17),
-    // The interface mode: 0 live, 1 build, 2 buy, 3 options, 4 camera (sims-vm `buy.rs`
-    // `panel_mode`).
+    // The interface mode: 0 live, 1 build, 2 buy, 3 options, 4 camera (`std::engine::InterfaceMode`;
+    // sims-vm `buy.rs` `panel_mode`).
     ("interface_mode", 19),
     // The installed-expansions mask (`std::flags::Expansions`).
     ("expansions", 20),

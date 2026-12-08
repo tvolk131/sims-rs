@@ -160,6 +160,22 @@ pub enum RouteSide {
     FrontLeft = 8,
 }
 
+// Object data word 53 (`self.closed_directions`): the directions the object closes its tile
+// off in, relative to its facing (clockwise eighths of a turn; `sims-vm` `placement/find.rs`
+// `closed_directions`, which turns the word by the object's facing, and `routing/slot.rs`,
+// where a place approached through a closed direction is refused).
+#[bitflags]
+pub enum ClosedDirections {
+    Front = 1,
+    FrontRight = 2,
+    Right = 3,
+    BackRight = 4,
+    Back = 5,
+    BackLeft = 6,
+    Left = 7,
+    FrontLeft = 8,
+}
+
 // Animate Sim (opcode 44, `sims-vm` `primitives/animate.rs`) operand byte 5.
 // Bit 6 (`0x20`, store events in a local) is implied by `&mut` or `.event_local(...)`.
 #[bitflags]

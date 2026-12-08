@@ -50,6 +50,7 @@
 
 use super::*;
 use crate::prim_schema::Lot as PrimLot;
+use crate::v2::ast::{CallbackSlotRef, TableGuard};
 
 /// The contexts one unit (tree, hook, guard, `run` handler) reads and writes, with the first
 /// source position of each for diagnostics.
@@ -174,7 +175,9 @@ pub struct ContextNeed {
 /// How a unit's runner is named and checked.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Runner<'a> {
-    /// An object tree or hook: `me` is the object, governed by its receiver.
+    /// An object tree or hook, governed by its receiver. A hook runs on the object; an object
+    /// tree runs on whoever runs its thread, the object or a Sim that calls into it (a door's
+    /// portal tree runs on the Sim walking through), and its `me` is that runner.
     Object,
     /// A Sim tree, guard or `run` handler: the Sim (`sim`, also `me` / `my`).
     Sim(&'a str, SimAccess),
@@ -194,6 +197,35 @@ struct Unit<'a> {
     body: UnitBody<'a>,
     /// Names bound on entry (parameters).
     params: Vec<&'a str>,
+    /// The callback-table entries the unit is the action or guard of: the object runs it
+    /// on whoever runs `run_functional` / `find_best_object`.
+    entries: Vec<Entry>,
+}
+
+/// A callback-table (OBJf) entry a unit serves, for the person-runner check.
+#[derive(Clone)]
+struct Entry {
+    /// `#[functional(kind)]` / `functional kind`; `None` for `#[callback(N)]`, whose
+    /// function index this check does not map.
+    kind: Option<String>,
+    /// The entry's guard (run by `find_best_object`) rather than its action (run by
+    /// `run_functional`).
+    guard: bool,
+}
+
+impl Entry {
+    /// Whether a dispatch `dispatch:<run|find>:<kind|*>` may run this entry's unit.
+    fn reached_by(&self, dispatch: &str) -> bool {
+        let Some((mode, kind)) = dispatch.split_once(':') else {
+            return false;
+        };
+        let mode_ok = if self.guard {
+            mode == "find"
+        } else {
+            mode == "run"
+        };
+        mode_ok && (kind == "*" || self.kind.as_deref().is_none_or(|k| k == kind))
+    }
 }
 
 enum UnitBody<'a> {
@@ -205,6 +237,33 @@ enum UnitBody<'a> {
 struct Direct {
     needs: Needs,
     calls: Vec<(String, Span)>,
+    /// The first place the unit reads or writes a person cell of its runner (see
+    /// [`is_person_field`]), if any.
+    person: Option<Span>,
+}
+
+/// Whether `field`, named on the runner (`me.<field>`, `me.<field>[i]`, `me.<field>.<name>`),
+/// is one of its person cells: a named person word (lowering's `SIM_PERSON_WORDS`), the Sim
+/// properties `priority`, `age` and `visitor_kind`, the person words by number
+/// (`person[N]`), or a skill or personality trait. Each reads person data (scopes 18 and 30),
+/// which on an object that is no person is native error 0x1c (`sims-vm` `memory.rs`). Object
+/// words (`data[N]`, `facing`, ..) are every object's. The motives (`me.motive.<name>`, scope
+/// 14) trap the same way but are not counted yet: a `sims-antics-lift` test builds a hook that
+/// reaches a motive read, and that crate is another track's (see the Wave 6C-Types-1 ADR).
+fn is_person_field(field: &str) -> bool {
+    matches!(
+        field,
+        "person" | "skill" | "personality" | "priority" | "age" | "visitor_kind"
+    ) || sim_person_word(field).is_some()
+}
+
+/// The kind a `run_functional(kind, ..)` / `find_best_object(kind, ..)` names, or `*` for a
+/// function index or anything else.
+fn dispatch_kind(args: &[CallArg]) -> String {
+    match args.first().map(|a| &a.value) {
+        Some(V2Expr::Ident(_, k)) => k.clone(),
+        _ => "*".to_owned(),
+    }
 }
 
 /// What calling `sig` needs of its caller, given the callee's own computed needs: what it
@@ -261,6 +320,9 @@ struct Walker<'a, 'e> {
     typed_externs: bool,
     /// Names that are the runner (`me`, `my`, the Sim binding); empty in an object's own tree.
     runner: Vec<&'a str>,
+    /// Names whose person cells the person-runner check notes: the runner's, and in an
+    /// object's own tree or hook `me` / `my`, whoever runs it.
+    person_roots: Vec<&'a str>,
     bound: BTreeSet<String>,
     out: Direct,
     inline_stack: Vec<String>,
@@ -568,6 +630,34 @@ impl<'a> Walker<'a, '_> {
         }
     }
 
+    /// Notes `e` when it is a person cell of the runner ([`is_person_field`]).
+    fn note_person(&mut self, e: &V2Expr) {
+        if self.out.person.is_some() {
+            return;
+        }
+        let mut cur = e;
+        loop {
+            match cur {
+                V2Expr::Index { base, .. } | V2Expr::Deref { inner: base, .. } => cur = base,
+                V2Expr::Field {
+                    base, field, span, ..
+                } => {
+                    if let V2Expr::Ident(_, n) = base.as_ref() {
+                        if self.free(n)
+                            && self.person_roots.contains(&n.as_str())
+                            && is_person_field(field)
+                        {
+                            self.out.person = Some(*span);
+                        }
+                        return;
+                    }
+                    cur = base;
+                }
+                _ => return,
+            }
+        }
+    }
+
     /// A use this check cannot follow: a write of every context.
     fn reach_everything(&mut self, span: Span) {
         for cap in Capability::ALL {
@@ -636,6 +726,7 @@ impl<'a> Walker<'a, '_> {
                 _ => break,
             }
         }
+        self.note_person(e);
         if let Some((cap, span)) = self.root_cap(e) {
             let wakes = cap == Capability::Actor && self.may_wake_runner(e);
             self.out.needs.note(cap, write || wakes, span);
@@ -779,6 +870,9 @@ impl<'a> Walker<'a, '_> {
             Some("find_best_object") => {
                 self.out.needs.note(Capability::Lot, false, span);
                 self.runner_write(span);
+                // It may test this object's guards of the kind, on the caller's runner.
+                let kind = dispatch_kind(args);
+                self.out.calls.push((format!("dispatch:find:{kind}"), span));
                 true
             }
             // In a Sim's tree it writes the object's graphic (`stack.data[0]`), which the
@@ -936,6 +1030,12 @@ impl<'a> Walker<'a, '_> {
             return;
         }
         if matches!(receiver, V2Expr::Ident(_, r) if r == "self" && self.free(r)) {
+            // `self.run_functional(kind)` runs this object's action of the kind on the
+            // caller's runner (`sims-vm` `primitives/run_functional_tree.rs`).
+            if matches!(method, "run_functional" | "run_functional_with_icon") {
+                let kind = dispatch_kind(args);
+                self.out.calls.push((format!("dispatch:run:{kind}"), span));
+            }
             if self.env.trees.contains_key(method) {
                 self.tree_args(method, args);
                 self.out.calls.push((method.to_owned(), span));
@@ -998,7 +1098,36 @@ fn units<'a>(
             ctx: &d.ctx,
             body: UnitBody::Stmts(&d.body),
             params: d.params.iter().map(|p| p.name.as_str()).collect(),
+            entries: d
+                .callbacks
+                .iter()
+                .map(|c| Entry {
+                    kind: match &c.slot {
+                        CallbackSlotRef::Kind(_, k) => Some(k.clone()),
+                        CallbackSlotRef::Index(..) => None,
+                    },
+                    guard: false,
+                })
+                .collect(),
         });
+    }
+    // A `#[functional(..)]` / `#[callback(..)]` entry's `guard = Self::name` tree.
+    for t in trees {
+        for c in &t.decl.callbacks {
+            let Some(TableGuard::Tree(_, name)) = &c.guard else {
+                continue;
+            };
+            let kind = match &c.slot {
+                CallbackSlotRef::Kind(_, k) => Some(k.clone()),
+                CallbackSlotRef::Index(..) => None,
+            };
+            for u in out.iter_mut().filter(|u| u.name.as_deref() == Some(name)) {
+                u.entries.push(Entry {
+                    kind: kind.clone(),
+                    guard: true,
+                });
+            }
+        }
     }
     let guard_unit = |m: &'a str, what: String, g: &'a GuardDecl| Unit {
         owner_module: m,
@@ -1012,6 +1141,7 @@ fn units<'a>(
             GuardBody::Block(b) => UnitBody::Stmts(b),
         },
         params: g.autonomous_binding.iter().map(String::as_str).collect(),
+        entries: Vec::new(),
     };
     for i in interactions {
         let d = &i.decl;
@@ -1031,16 +1161,22 @@ fn units<'a>(
             ctx: &d.run_ctx,
             body: UnitBody::Stmts(&d.run_body),
             params: Vec::new(),
+            entries: Vec::new(),
         });
     }
     for f in functionals {
         let d = &f.decl;
         if let Some(g) = &d.guard {
-            out.push(guard_unit(
+            let mut u = guard_unit(
                 &f.owner_module,
                 format!("the guard of functional '{}'", d.kind),
                 g,
-            ));
+            );
+            u.entries.push(Entry {
+                kind: Some(d.kind.clone()),
+                guard: true,
+            });
+            out.push(u);
         }
         out.push(Unit {
             owner_module: &f.owner_module,
@@ -1051,6 +1187,10 @@ fn units<'a>(
             ctx: &d.run_ctx,
             body: UnitBody::Stmts(&d.body),
             params: d.params.iter().map(|p| p.name.as_str()).collect(),
+            entries: vec![Entry {
+                kind: Some(d.kind.clone()),
+                guard: false,
+            }],
         });
     }
     for (name, b) in hooks {
@@ -1063,6 +1203,7 @@ fn units<'a>(
             ctx: &b.ctx,
             body: UnitBody::Stmts(&b.stmts),
             params: Vec::new(),
+            entries: Vec::new(),
         });
     }
     out
@@ -1077,6 +1218,7 @@ pub(super) fn check_object(
     functionals: &[OwnedFunctional],
     hooks: &[(&'static str, &OwnedStmtBlock)],
     hook_labels: &BTreeMap<&'static str, String>,
+    person_object: bool,
 ) -> Result<Vec<ContextNeed>> {
     let units = units(trees, interactions, functionals, hooks);
     let mut tree_ids: BTreeMap<u16, String> = env
@@ -1126,10 +1268,15 @@ pub(super) fn check_object(
                     Runner::Sim(sim, _) => vec![sim, "me", "my"],
                     Runner::Inherit(_) => vec!["me", "my"],
                 },
+                person_roots: match u.runner {
+                    Runner::Sim(sim, _) => vec![sim, "me", "my"],
+                    Runner::Object | Runner::Inherit(_) => vec!["me", "my"],
+                },
                 bound: u.params.iter().map(|p| (*p).to_owned()).collect(),
                 out: Direct {
                     needs: Needs::default(),
                     calls: Vec::new(),
+                    person: None,
                 },
                 inline_stack: Vec::new(),
                 inherit: matches!(u.runner, Runner::Inherit(_)),
@@ -1199,6 +1346,14 @@ pub(super) fn check_object(
     for (u, n) in units.iter().zip(&needs) {
         verify(u, n)?;
     }
+    if !person_object {
+        check_person_runners(&units, &direct, |name| {
+            callees_of(name)
+                .into_iter()
+                .filter_map(|(_, j)| j)
+                .collect()
+        })?;
+    }
     Ok(units
         .iter()
         .zip(needs)
@@ -1208,6 +1363,87 @@ pub(super) fn check_object(
             write: n.write,
         })
         .collect())
+}
+
+/// Refuses a lifecycle hook that reaches, through its calls, a tree that reads or writes a
+/// person cell of its runner (Wave 6C-Types-1).
+///
+/// A tree runs on its caller's runner: an inherit or `me: &Actor` tree, and also an object's
+/// tree without a Sim, whose `me` the engine resolves to whoever runs the thread (a door's
+/// portal tree runs on the Sim walking through it). Such a tree's person cells
+/// ([`is_person_field`]) exist only when that runner is a person, so the need passes up the
+/// call graph, to a fixed point: a tree needs a person runner when it is an inherit tree whose
+/// body names a person cell of `me`, or when it calls a tree that needs one. A Sim's tree,
+/// guard, `run` handler or functional runs on its Sim and meets the need. A lifecycle hook
+/// runs on the object itself, so a hook that needs one is refused. `check_object` skips this
+/// for an object of type 2 (`const OBJECT_TYPE: u16 = 2`), a person: its hooks run on a
+/// person.
+fn check_person_runners(
+    units: &[Unit<'_>],
+    direct: &[Direct],
+    callee_units: impl Fn(&str) -> Vec<usize>,
+) -> Result<()> {
+    // Units that run on their caller's runner: every unit but a Sim's, and also a Sim's
+    // functional action or guard, which runs on whoever dispatches it.
+    let passes =
+        |i: usize| !matches!(units[i].runner, Runner::Sim(..)) || !units[i].entries.is_empty();
+    let reached = |callee: &str| -> Vec<usize> {
+        match callee.strip_prefix("dispatch:") {
+            Some(dispatch) => (0..units.len())
+                .filter(|&j| units[j].entries.iter().any(|e| e.reached_by(dispatch)))
+                .collect(),
+            None => callee_units(callee),
+        }
+    };
+    let hook = |i: usize| {
+        units[i]
+            .name
+            .as_deref()
+            .is_some_and(|n| n.starts_with("hook:"))
+    };
+    // Each unit's need: where a person cell of its runner is named, directly or in a callee.
+    // A hook's own reads are not counted yet: a `sims-antics-lift` test
+    // (`the_objects_own_person_words_and_motives_get_their_names`) writes `me.person[3]` in
+    // an `init` hook. Only what a hook calls counts.
+    let mut person: Vec<Option<Span>> = direct
+        .iter()
+        .enumerate()
+        .map(|(i, d)| d.person.filter(|_| passes(i) && !hook(i)))
+        .collect();
+    loop {
+        let mut changed = false;
+        for (i, d) in direct.iter().enumerate() {
+            if !passes(i) || person[i].is_some() {
+                continue;
+            }
+            let at = d.calls.iter().find_map(|(callee, span)| {
+                reached(callee)
+                    .into_iter()
+                    .any(|j| passes(j) && person[j].is_some())
+                    .then_some(*span)
+            });
+            if at.is_some() {
+                person[i] = at;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (i, u) in units.iter().enumerate() {
+        let Some(at) = person[i].filter(|_| hook(i)) else {
+            continue;
+        };
+        return Err(Error::at(
+            at,
+            format!(
+                "{} runs on the object, which is no person, but this call reaches a tree that reads or writes a person cell of its runner ('me.person[N]', a named person word, a skill or trait): call it from a Sim's tree or interaction",
+                u.display
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Refuses a unit whose explicit signature declares less than it needs.

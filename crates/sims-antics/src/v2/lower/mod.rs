@@ -809,13 +809,28 @@ fn is_engine_word(ty: &ValueType) -> bool {
 }
 
 /// Whether enum `key` is the type of a named engine word (`facing`'s `Direction`,
-/// `gender_kind`'s `PersonKind`): lenient as the engine flags words are. Every other engine enum
-/// (`BudgetCategory`, `RefreshMode`, ..) stays strict.
+/// `gender_kind`'s `PersonKind`, `world.time_of_day`'s `TimeOfDay`): lenient as the engine
+/// flags words are. Every other engine enum (`BudgetCategory`, `RefreshMode`, ..) stays strict.
 fn is_engine_word_enum_key(key: &str) -> bool {
+    OBJECT_DATA_WORDS.iter().chain(SIM_PERSON_WORDS).any(
+        |(_, w)| matches!(w.ty, EngineWordTy::Enum(k) | EngineWordTy::StagedEnum(k) if k == key),
+    ) || lvalue::GLOBAL_ENUM_WORDS.iter().any(|&(_, k)| k == key)
+}
+
+/// Whether `ty` is an engine enum word typed in Wave 6C-Types-1 (`self.pace`,
+/// `sim.posture`, `world.interface_mode`, ..), which also keeps its `i16` cell's arithmetic,
+/// compound stores and number patterns: the lift writes those words as numbers. `facing`
+/// and `gender_kind` keep the stricter Wave 6B-2 rules, so the lint's fix trials on them do
+/// not change.
+fn keeps_i16_ops(ty: &ValueType) -> bool {
+    let ValueType::Enum(key) = ty else {
+        return false;
+    };
     OBJECT_DATA_WORDS
         .iter()
         .chain(SIM_PERSON_WORDS)
-        .any(|(_, w)| matches!(w.ty, EngineWordTy::Enum(k) if k == key))
+        .any(|(_, w)| matches!(w.ty, EngineWordTy::StagedEnum(k) if k == key))
+        || lvalue::GLOBAL_ENUM_WORDS.iter().any(|&(_, k)| k == key)
 }
 
 /// Whether a value of type `ty` goes where an `i16` is asked for: an `i16`, or a lenient engine

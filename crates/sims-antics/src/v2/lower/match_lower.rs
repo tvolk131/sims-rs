@@ -348,37 +348,10 @@ impl<'a> TreeLowerer<'a> {
             });
         }
 
-        // Enforce exhaustiveness for enum matches when no `_` fallback is provided.
-        let mut exhaustive_without_wildcard = false;
-        if let ValueType::Enum(ref key) = val_ty
-            && wildcard.is_none()
-            && let Some(e) = self.env.all_enums.get(key)
-        {
-            // An engine word may hold a value no variant names.
-            if is_engine_enum_key(key) {
-                return Err(Error::at(
-                    span,
-                    format!(
-                        "a match on engine enum '{}' needs a '_' arm (the engine word may hold a value with no variant)",
-                        e.display_name
-                    ),
-                ));
-            }
-            for (vname, &vval) in &e.variants {
-                if !seen_vals.contains(&vval) {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "non-exhaustive match on enum '{}': missing variant '{}' (add the missing arm or a '_' fallback)",
-                            e.display_name, vname
-                        ),
-                    ));
-                }
-            }
-            exhaustive_without_wildcard = true;
-        }
-        if val_ty == ValueType::I16 && wildcard.is_none() {
-            // A BCON entry's arm tests the word it reads at run time, so it covers nothing here.
+        // The first `i16` the arms' own values leave uncovered (past `i16::MAX` when they
+        // cover every one). A BCON entry's arm tests the word it reads at run time, so it
+        // covers nothing here.
+        let uncovered = || {
             let mut ranges: Vec<(i32, i32)> = cases
                 .iter()
                 .flat_map(|c| c.alts.iter().zip(&c.operands))
@@ -393,6 +366,42 @@ impl<'a> TreeLowerer<'a> {
                 }
                 next = next.max(hi + 1);
             }
+            next
+        };
+        // Enforce exhaustiveness for enum matches when no `_` fallback is provided.
+        let mut exhaustive_without_wildcard = false;
+        if let ValueType::Enum(ref key) = val_ty
+            && wildcard.is_none()
+            && let Some(e) = self.env.all_enums.get(key)
+        {
+            // A `keeps_i16_ops` word's number patterns that cover every `i16` need no `_`,
+            // as on the `i16` it was. Otherwise an engine word may hold a value no variant
+            // names.
+            let covered = keeps_i16_ops(&val_ty) && uncovered() > i32::from(i16::MAX);
+            if !covered && is_engine_enum_key(key) {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "a match on engine enum '{}' needs a '_' arm (the engine word may hold a value with no variant)",
+                        e.display_name
+                    ),
+                ));
+            }
+            for (vname, &vval) in e.variants.iter().filter(|_| !covered) {
+                if !seen_vals.contains(&vval) {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "non-exhaustive match on enum '{}': missing variant '{}' (add the missing arm or a '_' fallback)",
+                            e.display_name, vname
+                        ),
+                    ));
+                }
+            }
+            exhaustive_without_wildcard = true;
+        }
+        if val_ty == ValueType::I16 && wildcard.is_none() {
+            let next = uncovered();
             if next > i32::from(i16::MAX) {
                 exhaustive_without_wildcard = true;
             } else if is_expr {
@@ -528,8 +537,10 @@ impl<'a> TreeLowerer<'a> {
                 .any(|&(a, b)| a <= hi && lo <= b)
         };
         match pattern {
+            // A `keeps_i16_ops` engine word (`match world.interface_mode { 0 => .. }`) keeps the
+            // number patterns its `i16` cell takes.
             MatchPattern::Int(pspan, v) => {
-                if *val_ty != ValueType::I16 {
+                if *val_ty != ValueType::I16 && !keeps_i16_ops(val_ty) {
                     return Err(Error::at(
                         *pspan,
                         format!(
@@ -547,7 +558,7 @@ impl<'a> TreeLowerer<'a> {
                 Ok((*v, *v))
             }
             MatchPattern::Range(pspan, lo, hi, ..) => {
-                if *val_ty != ValueType::I16 {
+                if *val_ty != ValueType::I16 && !keeps_i16_ops(val_ty) {
                     return Err(Error::at(
                         *pspan,
                         format!(

@@ -278,3 +278,100 @@ pub enum PushPriority {
     // Priority 50.
     Medium = 3,
 }
+
+// Person data word 0 (`sim.posture`): how the person holds itself, which picks the base clip
+// its animator plays (`sims-vm` `animator.rs` `base_selection`, `primitives/animate.rs`
+// `posture_state`). Routing, autonomy and the reach test treat 0 as standing and 1 as sitting
+// (`primitives/go_to_slot.rs`, `autonomy.rs`, `primitives/reach.rs`). Posture 2 also has a
+// base clip, but the engine gives it no meaning we can name, so it has no variant.
+pub enum Posture {
+    Standing = 0,
+    Sitting = 1,
+}
+
+// Person data word 60 (`sim.skin_tone`): the person's skin tone, the one-based entry of the
+// tone list (`sims-vm` `caf/sim_traits.rs` `nbrs_index`, `people.rs` `reload_profile`). 0 is
+// a tone the list does not name.
+pub enum SkinTone {
+    Light = 1,
+    Dark = 2,
+    Medium = 3,
+}
+
+// Person data word 62 (`sim.route_result`): how the person's last route ended (`sims-vm`
+// `primitives/go_to_slot.rs` `ROUTE_RESULT`, `routing/planner.rs`, `routing/slot.rs`). A
+// route that fails without a reason ends with `Failed`. When no place to stand is left,
+// values 8 to 13 report the highest-priority refusal seen over every candidate place, in the
+// order `SeatTaken`, `PersonInWay`, `ObjectInWay`, `WallInWay`, `Sloped`, `NoFreeSeat`
+// (`routing/slot.rs` `Refusals::result`): a person and an object both in the way report
+// `PersonInWay`.
+pub enum RouteResult {
+    // The route arrived.
+    Arrived = 0,
+    // The route gave up with no other reason.
+    Failed = 1,
+    // No door led on, or its tree could not be run.
+    NoDoor = 2,
+    // The planner found no path (`routing/planner.rs` `NO_WAY`).
+    NoPath = 3,
+    // The person was interrupted.
+    Interrupted = 4,
+    // The seat's sit tree failed, or could not be run.
+    SitFailed = 5,
+    // The person could not stand up first.
+    StandFailed = 6,
+    // The planner had no place to go to (`routing/planner.rs` `gives_up`).
+    NoPlace = 7,
+    // An object that is no person was in the way, and no higher refusal was seen.
+    ObjectInWay = 8,
+    // A seat was taken by someone else (the highest refusal).
+    SeatTaken = 9,
+    // Only seats would do, no free one was found, and no other refusal was seen.
+    NoFreeSeat = 10,
+    // A place was in another room or closed off by a wall, and no higher refusal was seen.
+    WallInWay = 11,
+    // A place stood on sloped ground, or on a flat tile at another elevation than the
+    // target, and no higher refusal was seen.
+    Sloped = 12,
+    // A person was in the way, and no seat was taken.
+    PersonInWay = 13,
+}
+
+// Object data word 17 (`self.pace`): how the object walks (`sims-vm` `animator.rs` `PACE`:
+// the walk's state and speed follow it only at 1; the planner leaves the ground uncosted at
+// any nonzero value, `routing/planner.rs`).
+pub enum Pace {
+    Walk = 0,
+    Run = 1,
+}
+
+// Object data word 30 (`self.outdoor_rule`): where the object may be placed (`sims-vm`
+// `placement/find.rs` `TILE_FLAG_RULE`: tile flag 4 marks a tile outside every enclosure,
+// sims-sim `rooms.rs`). Any other value is no rule.
+pub enum OutdoorRule {
+    Anywhere = 0,
+    // Only on tiles outside every enclosure.
+    OutdoorsOnly = 1,
+    // Only on tiles inside one.
+    IndoorsOnly = 2,
+}
+
+// Object data word 52 (`self.snap_result`): how the last Snap that did not fit ended
+// (`sims-vm` `primitives/snap.rs` `not_fit`). A Snap that fits also sets it to 0.
+pub enum SnapResult {
+    // It fit, or did not fit for a reason other than the two below.
+    Other = 0,
+    // A person in the way was asked to make way.
+    AskedToMove = 1,
+    // The place is off the lot.
+    OffLot = 2,
+}
+
+// Global 4 (`world.time_of_day`): the part of the day, from the hour (`sims-vm` `tick.rs`
+// `time_of_day`: night before 6, dawn at 6, day from 7 to 17, dusk at 18, night from 19).
+pub enum TimeOfDay {
+    Day = 0,
+    Dusk = 1,
+    Night = 2,
+    Dawn = 3,
+}
