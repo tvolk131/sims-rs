@@ -639,12 +639,27 @@ pub(super) fn unread_binding_groups(text: &str) -> Vec<Vec<Rewrite>> {
                     .start(k + 1)
                     .is_some_and(|at| !src.text[at..].starts_with(":="))
         };
-        if uses.iter().filter(|&&k| declared(k)).count() != 1
-            || uses.iter().any(|&k| !declared(k) && !written(k))
-        {
+        // Each use's declaration: the latest one of the name in scope there (the same
+        // name may be declared again, in another branch or shadowing this one).
+        let decls: Vec<usize> = uses.iter().copied().filter(|&k| declared(k)).collect();
+        let mine: Vec<usize> = uses
+            .iter()
+            .copied()
+            .filter(|&k| {
+                k == at
+                    || !declared(k)
+                        && decls
+                            .iter()
+                            .copied()
+                            .filter(|&d| d < k && src.in_scope(f, d, k))
+                            .max()
+                            == Some(at)
+            })
+            .collect();
+        if !decls.contains(&at) || mine.iter().any(|&k| k != at && !written(k)) {
             continue;
         }
-        let group: Option<Vec<Rewrite>> = uses
+        let group: Option<Vec<Rewrite>> = mine
             .iter()
             .map(|&k| {
                 let at = src.start(k)?;
@@ -790,6 +805,14 @@ mod tests {
         assert_eq!(
             apply_groups(&spelled, &unread_binding_groups(&spelled)),
             spelled.replace("let w", "let _w")
+        );
+        // A name declared in each branch: each binding by its own uses (one read keeps
+        // its binding's name, the other's write does not).
+        let text = "impl A {\n    fn f(&mut self) {\n        if c() {\n            #[temp(0)] let mut w = 1;\n            w = 3;\n            unsafe { call_with_temps!(g()); }\n        } else {\n            #[temp(0)] let w = 2;\n            h(w);\n        }\n    }\n}\n";
+        assert_eq!(
+            apply_groups(text, &unread_binding_groups(text)),
+            text.replacen("let mut w", "let mut _w", 1)
+                .replacen("w = 3", "_w = 3", 1)
         );
         // A binding out of scope at the call is no store target.
         let text = "impl A {\n    fn f(&mut self) {\n        if c() {\n            #[temp(0)] let roll = 1;\n        }\n        g(temps(s));\n    }\n}\n";

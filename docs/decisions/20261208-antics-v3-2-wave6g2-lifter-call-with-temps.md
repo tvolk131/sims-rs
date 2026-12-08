@@ -155,12 +155,39 @@ the v92-6f2 corpus (main at #914):
 
 | Verdicts | v92-6f2 | Wave 6G-2 |
 |---|---:|---:|
-| behavioral identical / equivalent | 2,401 / 23,805 | BEH_ID / BEH_EQ |
+| behavioral identical / equivalent | 2,401 / 23,805 | 2,401 / 23,805 |
 | behavioral inconclusive / omitted / different | 0 / 0 / 0 | 0 / 0 / 0 |
-| strict identical / equivalent | 24,278 / 1,917 | ST_ID / ST_EQ |
+| strict identical / equivalent | 24,278 / 1,917 | 24,278 / 1,917 |
 | strict inconclusive / omitted / different | 10 / 1 / 0 | 10 / 1 / 0 |
 
-METRICS_TABLE
+Both modes keep every verdict. Behavioral stays 26,206 / 26,206 proven. Strict stays
+26,195 / 26,206, with no tree lost and none different. The typed calls and stores the lift
+keeps build the same bytes, or (behavioral) hold their tree's proof. `check-corpus` on both
+directories reports 0 check failures, 0 unformatted files, 0 lint errors and 0 files `lint
+--fix` would change. Warnings go from 7,435 to 7,464 behavioral (in 774 files both times)
+and stay at 8,696 strict.
+
+| Metric | v92-6f2 beh | 6G-2 beh | v92-6f2 strict | 6G-2 strict |
+|---|---:|---:|---:|---:|
+| lines | 856,412 | 866,958 | 963,886 | 967,128 |
+| lines inside `unsafe { }` | 21,879 | 27,247 | 30,501 | 32,572 |
+| `raw { }` blocks | 1,118 | 1,118 | 11,305 | 11,305 |
+| bare `f(.., temps)` | 4,461 | 0 | 1,410 | 0 |
+| `f(.., temps(..))` | 1,886 | 0 | 905 | 0 |
+| `call_with_temps!` | 0 | 5,610 | 0 | 2,246 |
+| `temp[N] =` stores | 8,259 | 9,847 | 9,653 | 10,278 |
+| extern `#[temp(k)]` parameters | 870 | 916 | 804 | 813 |
+| `scratch_` locals (§2.4) | 17 | 108 | 0 | 0 |
+
+The audit covers all 2,382 files and counts a pass-through as `temps` after `(` or `,`.
+Calls inside `raw { }` blocks (`call N(temps)`, 992 behavioral and 10,374 strict) are `.air`,
+not `.antics` calls, and are unchanged.
+
+About 740 of the behavioral pass-throughs and about 70 of the strict ones are now typed
+calls. The rest are `call_with_temps!`. Strict mode types few calls, because a typed call of
+literal words, a compound word, or an own word at position ≥ 1 builds other bytes (§5). The
+lines and `unsafe` lines grow, because each statement-form call takes its own
+`unsafe { .. }` block. Behavioral mode demotes 91 more scratch words to locals.
 
 ## 4. Tests
 
