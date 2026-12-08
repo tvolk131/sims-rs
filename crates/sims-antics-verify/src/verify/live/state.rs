@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// A generic primitive operand read by value ([`Explorer::value_operands`]).
+pub(super) struct ValueOperand {
+    pub(super) scope: u8,
+    pub(super) idx: i16,
+    pub(super) val: Val,
+    /// The operand bytes that spell it.
+    pub(super) bytes: &'static [usize],
+}
+
 impl<'a> Explorer<'a> {
     // ------------------------------------------------------------------------
     // Operands
@@ -71,6 +80,95 @@ impl<'a> Explorer<'a> {
             .filter(|&(_, writes)| !writes)
             .map(|(pos, _)| pos.get(ops))
             .filter(|idx| !written.contains(idx))
+            .collect()
+    }
+
+    /// Whether reading `(scope, idx)` is a pure read of a global under the behavioral
+    /// relation ([`PURE_GLOBALS`]).
+    pub(super) fn pure_global(&self, scope: u8, idx: i16) -> bool {
+        self.opts.behavioral && scope == 6 && (0..PURE_GLOBALS).contains(&idx) && idx != COOP_GLOBAL
+    }
+
+    /// The generic operands primitive `opcode` with `ops` reads and acts on by value
+    /// only, under the behavioral relation: each one's value and the operand bytes that
+    /// spell it (scope and index), or `None` unless every such operand qualifies.
+    ///
+    /// These primitives return `bool` from their handler (`primitives.rs:144`–`174`), so they
+    /// never yield, run no tree, and write no temp ([`builtin_temp_reads_no_write`]);
+    /// each reads its operands with `Machine::read` (`memory.rs:962`) and uses only the
+    /// value read, never the scope or index that spelled it:
+    ///
+    /// - Breakpoint 15 (`debug.rs:33`): word 0 in the scope word 2 (bytes 0..4);
+    /// - Alter Budget 25 (`budget.rs:38`): word 2 in scope 7, 9 or 25 by byte 0, or the
+    ///   scope in byte 1 (bytes 0..4);
+    /// - Set Motive Change 29 without flag 1 (`motive_change.rs:59`): word 4 in scope
+    ///   byte 0, then word 6 in scope byte 1 (bytes 0, 4, 5 and 1, 6, 7);
+    /// - Test Object Type 32 (`object_type.rs:31`): word 4 in scope byte 6 (bytes 4..7);
+    /// - Sim Interacting With 37 with byte 0 at 1 (`interacting.rs:28`): word 2 in scope
+    ///   byte 1 (bytes 1..4).
+    ///
+    /// An operand qualifies when reading it can neither fail nor change anything, so
+    /// where it sits among the primitive's other checks does not matter: a literal
+    /// (scope 7), a temp `0..8` (8), a parameter in range (9), or a local in range the
+    /// tree has written (25; an unwritten one may fail, `memory.rs:778`). Two
+    /// spellings with the same value then run the primitive the same way. The value is
+    /// what the event records ([`FrameVal::Value`]), so the temps it reads need not be in
+    /// the event's snapshot either.
+    pub(super) fn value_operands(
+        &self,
+        state: &PathState,
+        opcode: u16,
+        ops: &[u8; 8],
+        interner: &mut Interner,
+    ) -> Option<Vec<ValueOperand>> {
+        if !self.opts.behavioral {
+            return None;
+        }
+        let spelled: Vec<(u8, i16, &'static [usize])> = match opcode {
+            15 => vec![(
+                u8::try_from(word_i16(ops, 2)).ok()?,
+                word_i16(ops, 0),
+                &[0, 1, 2, 3],
+            )],
+            25 => {
+                let scope = match ops[0] {
+                    0 => 7,
+                    1 => 9,
+                    2 => 25,
+                    _ => ops[1],
+                };
+                vec![(scope, word_i16(ops, 2), &[0, 1, 2, 3])]
+            }
+            29 if ops[3] & 1 == 0 => vec![
+                (ops[0], word_i16(ops, 4), &[0, 4, 5]),
+                (ops[1], word_i16(ops, 6), &[1, 6, 7]),
+            ],
+            32 => vec![(ops[6], word_i16(ops, 4), &[4, 5, 6])],
+            37 if ops[0] == 1 => vec![(ops[1], word_i16(ops, 2), &[1, 2, 3])],
+            _ => return None,
+        };
+        let in_range = |idx: i16, count: usize| idx >= 0 && (idx as usize) < count;
+        spelled
+            .into_iter()
+            .map(|(scope, idx, bytes)| {
+                let val = match scope {
+                    7 => Val::Const(idx),
+                    8 if (0..TEMP_COUNT).contains(&idx) => {
+                        self.tracked(state, Loc::Tracked(Cell::Temp(idx)), interner)?
+                    }
+                    9 if in_range(idx, self.args) => state.params[idx as usize],
+                    25 if in_range(idx, self.locals) && !state.unwritten[idx as usize] => {
+                        state.locals[idx as usize]
+                    }
+                    _ => return None,
+                };
+                Some(ValueOperand {
+                    scope,
+                    idx,
+                    val,
+                    bytes,
+                })
+            })
             .collect()
     }
 
@@ -197,6 +295,10 @@ impl<'a> Explorer<'a> {
             // object (`memory.rs:137`) without ending the epoch.
             return Ok(Ok(interner.sym(SymKey::MyData(state.prefix, idx))));
         }
+        if self.pure_global(scope, idx) {
+            // See `PURE_GLOBALS`: never fails, changes nothing, and only events write it.
+            return Ok(Ok(interner.sym(SymKey::Global(state.prefix, idx))));
+        }
         let loc = self.locate(state, scope, idx)?;
         if let Loc::Trap(code) = loc {
             return Ok(Err(code));
@@ -257,7 +359,7 @@ impl<'a> Explorer<'a> {
     }
 
     /// Records the read of a local the tree may not have written yet as an event: the
-    /// VM can fail reading it (`interpreter.rs:1277`), so it is not a pure read, and
+    /// VM can fail reading it (`memory.rs:778`), so it is not a pure read, and
     /// leaves a faulting path in `out`.
     pub(super) fn note_unwritten_read(
         &self,
@@ -401,7 +503,7 @@ impl<'a> Explorer<'a> {
         out: &mut Vec<Step>,
         interner: &mut Interner,
     ) -> Option<PathState> {
-        match decide(&state.cond, atom) {
+        match decide(&state.cond, atom, interner) {
             Some(v) if v == trap_when => {
                 out.push(self.finish(state, Exit::Trap(code), interner));
                 None
@@ -421,24 +523,25 @@ impl<'a> Explorer<'a> {
         }
     }
 
-    /// Continues at `on_true` where `atom` holds and `on_false` where it does not. The
-    /// instruction's own result (`last_result`) is the atom's value, negated for the
-    /// `>=`, `<=` and `!=` tests, which take their false branch when the atom holds.
+    /// Continues at `on_true` where `atom` holds and `on_false` where it does not
+    /// (`targets`). The instruction's own result (`last_result`) is the atom's value,
+    /// negated for the `>=`, `<=` and `!=` tests, which take their false branch when the
+    /// atom holds.
     pub(super) fn branch(
         &self,
         state: PathState,
         atom: Atom,
-        on_true: u8,
-        on_false: u8,
+        (on_true, on_false): (u8, u8),
         negated: bool,
         out: &mut Vec<Step>,
+        interner: &Interner,
     ) {
         let go = |mut s: PathState, value: bool| {
             s.pc = if value { on_true } else { on_false };
             s.last_result = Some(value != negated);
             Step::Continue(s)
         };
-        match decide(&state.cond, atom) {
+        match decide(&state.cond, atom, interner) {
             Some(value) => out.push(go(state, value)),
             None => {
                 let mut t = state.fork();

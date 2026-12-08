@@ -79,7 +79,7 @@ impl<'a> Explorer<'a> {
                     (Atom::Flag(lhs, rhs), ins.on_true, ins.on_false, false)
                 }
             };
-            self.branch(state, atom, t, f, negated, &mut out);
+            self.branch(state, atom, (t, f), negated, &mut out, interner);
             return Ok(out);
         }
 
@@ -182,7 +182,14 @@ impl<'a> Explorer<'a> {
             } else {
                 Atom::Lt(rhs, value)
             };
-            self.branch(state, atom, ins.on_true, ins.on_false, false, &mut out);
+            self.branch(
+                state,
+                atom,
+                (ins.on_true, ins.on_false),
+                false,
+                &mut out,
+                interner,
+            );
             return Ok(out);
         }
 

@@ -236,6 +236,13 @@ pub(super) fn can_differ(
     cond: &[(Atom, bool)],
     interner: &Interner,
 ) -> Option<bool> {
+    // Equal symbols, pinned values and operator terms over them ([`Facts`]) make two
+    // spellings of one value equal. A condition that cannot hold says nothing here.
+    if let Some(facts) = Facts::solve(cond, interner)
+        && facts.resolve(x, interner) == facts.resolve(y, interner)
+    {
+        return Some(false);
+    }
     let pin = |v: Val| match v {
         Val::Sym(s) if interner.key(s).is_leaf() => range_of(cond, s).single().map(Val::Const),
         _ => None,

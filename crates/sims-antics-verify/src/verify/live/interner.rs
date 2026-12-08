@@ -90,6 +90,10 @@ pub(super) enum FrameVal {
     TextLocals(Vec<(i16, Result<Val, Outside>, bool)>),
     /// Every parameter and local, and which locals may be unwritten (unmodeled primitive).
     WholeFrame(Vec<Val>, Vec<Val>, Vec<bool>),
+    /// A generic operand a primitive reads and acts on by value only, under the
+    /// behavioral relation (`Explorer::value_operands`): its value, whatever scope and
+    /// slot spell it. The event's operand bytes for it are 0.
+    Value(Val),
     /// The arguments a call passes, whether from its operand words or the temps; `None`
     /// for one the callee overwrites unseen ([`LiveContext::dead_args`]). The call's
     /// operands are then compared as zeros: with at most 4 arguments and a callee that is

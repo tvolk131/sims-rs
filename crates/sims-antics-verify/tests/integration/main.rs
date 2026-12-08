@@ -7,6 +7,7 @@
 //! `v2_helpers` include the upstream test binaries' files with `#[path]` and add their own.
 
 mod air_pad;
+mod algebra_reads;
 #[allow(dead_code)] // Shared helpers: each test binary uses some of them.
 mod common;
 #[allow(dead_code)] // Shared helpers: each test binary uses some of them.
