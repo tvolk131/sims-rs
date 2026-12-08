@@ -6,9 +6,9 @@
 - **Scope:** the behavioral relation of the live checker,
   `crates/sims-antics-verify/src/verify/live/`: `live.rs` (`MY_PERSON_WORDS`,
   `UNKNOWN_PERSON_WORD`, `PathState::{me_is_person, unknown_word_read}`),
-  `live/{state,values,interner,describe,difference,behavioral,bisim,explore}.rs`. The
-  strict relation is unchanged.
-- **Tests:** `tests/integration/me_is_person.rs` (new, 10 tests), each rewrite run in
+  `live/{state,values,interner,describe,difference,bisim,explore}.rs`. The strict
+  relation is unchanged.
+- **Tests:** `tests/integration/me_is_person.rs` (new, 11 tests), each rewrite run in
   `sims-vm` on people and on an object that is not a person.
 - **Track:** Track 8 `.antics` language, lints and lifter.
 - **Builds on:**
@@ -69,6 +69,14 @@ Under the behavioral relation, for scope 18 and `0 <= i < 80`:
    `can_differ` never makes it a definite one, and an event before it keeps
    `decisive_difference` (`reached_without_events`) from firing.
 
+6. **Only `Expression` reads.** The rule applies where an `Expression` reads an
+   operand (`Machine::read`, read intent, `memory.rs:962`). A primitive operand that
+   names a person word stays opaque: Relationship (26) resolves its value operand with
+   **write** intent in both directions (`primitives/relationship.rs:179`), and with that
+   intent words 68, 74 and 84 release portraits and 77 and 81 queue indicator refreshes
+   (`memory.rs:146`, `memory.rs:158`). So `safe_tracked_read` (Random range, Get Distance
+   To source, Relationship value) does not take the pure path.
+
 Words 80 to 255, scope 19 (another person) and scope 14 (motives) stay opaque events.
 
 ## 4. Soundness argument
@@ -82,7 +90,33 @@ condition is never shared with another word's check: a tree that reads 37 before
 one that reads 38 before 37 stay apart, and `sims-vm` shows they differ when 37 is
 unknown (`word_37_keeps_its_own_read_event`).
 
-## 5. Tests (`me_is_person.rs`)
+### 4.1 Model assumptions
+
+As with `MY_DATA_WORDS` (72 data words) and `PURE_GLOBALS` (32 globals), `Equivalent`
+holds for worlds `sims-vm` builds itself: every person holds at least 80 data words, and
+`routing.unknown_words` holds no word of the running object other than 37. A caller can
+break both through the public entry points (`Interpreter::run_tree` on a hand-built
+world, or a decoded snapshot, `sims-sim/src/world/encoding.rs:58`): then
+`person[0] == person[0]` and `person[79] == person[79]` are proved equivalent though the
+second fails on a one-word person or with word 79 marked unknown. No `sims-vm` code path
+makes such a world (§2); if one ever marks another word unknown, it joins word 37 in
+`UNKNOWN_PERSON_WORD`'s treatment.
+
+## 5. Review
+
+One Sol (`gpt-6.2-sol`, high) soundness round. Findings:
+
+1. **Fixed (high):** the first version also let `safe_tracked_read` return pure person
+   words, so `temp[0] := person[77]; Relationship(value person[77])` was proved equivalent
+   to the same with `value temp[0]`, though only the first queues a date refresh in
+   `sims-vm` (write-intent resolve, §3.6). Reverted; regression test
+   `primitive_operands_naming_person_words_stay_opaque` (checker rejects it; `sims-vm`
+   shows the queue differs).
+2. **Documented (low):** caller-built worlds that break the assumptions in §4.1.
+
+No spurious counterexample and no strict-mode change were found.
+
+## 6. Tests (`me_is_person.rs`)
 
 - The route-side match with and without `1 => 0`, for words 37, 12, 0 and 79, into a temp
   or a local: proved under the behavioral relation, not under the strict one. In
@@ -97,3 +131,5 @@ unknown (`word_37_keeps_its_own_read_event`).
   another word or another person's word, a primitive, or a Random draw (`sims-vm`: the
   write changes what the re-read sees).
 - No counterexample from a difference behind a person word or after its check.
+- A Relationship value operand naming a person word stays opaque (words 77, 81, 68,
+  12); `sims-vm` queues my date indicator for word 77 only when the operand names it.

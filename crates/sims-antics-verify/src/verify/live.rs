@@ -203,6 +203,14 @@ pub(super) const MY_DATA_LOCKOUT: i16 = 25;
 ///   the running object be a person keeps it one. A value may change at any event: an
 ///   `Expression` that writes scope 18 is an opaque write event, and primitives and calls
 ///   are events.
+/// - Only an `Expression` read (`Machine::read`, read intent, `memory.rs:962`) takes this
+///   path. A primitive operand naming a person word stays opaque: Relationship resolves
+///   its value operand with write intent (`primitives/relationship.rs:179`), which queues
+///   indicators or releases portraits for words 68, 74, 77, 81 and 84.
+///
+/// These hold for worlds `sims-vm` builds; a hand-built or decoded world with fewer than
+/// 80 person words, or another word in `unknown_words`, is outside the model, as a world
+/// with fewer than [`MY_DATA_WORDS`] data words is.
 pub(super) const MY_PERSON_WORDS: i16 = 80;
 
 /// The one person data word `sims-vm` may mark unknown: Go To Routing Slot inserts

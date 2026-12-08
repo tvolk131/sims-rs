@@ -21,9 +21,8 @@ impl<'a> Explorer<'a> {
     }
 
     /// Resolves a safe, never-faulting readable value for behavioral primitive modeling
-    /// (excluding unwritten locals, traps, Global 34, and opaque scopes; my data words,
-    /// the pure globals, [`PURE_GLOBALS`], and person data words whose read is pure on
-    /// this path, [`MY_PERSON_WORDS`], count).
+    /// (excluding unwritten locals, traps, Global 34, and opaque scopes; my data words
+    /// and the pure globals, [`PURE_GLOBALS`], count).
     fn safe_tracked_read(
         &self,
         state: &PathState,
@@ -36,9 +35,6 @@ impl<'a> Explorer<'a> {
         }
         if self.pure_global(scope, idx) {
             return Ok(Some(interner.sym(SymKey::Global(state.prefix, idx))));
-        }
-        if let Some(v) = self.pure_my_person(state, scope, idx, interner) {
-            return Ok(Some(v));
         }
         let loc = self.locate(state, scope, idx)?;
         if let Loc::Local(i) = loc

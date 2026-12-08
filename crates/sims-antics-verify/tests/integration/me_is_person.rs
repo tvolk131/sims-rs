@@ -562,6 +562,62 @@ fn person_reads_stay_apart_across_events() {
     }
 }
 
+/// A primitive operand that names a person word is not a pure read, even once the path
+/// has seen a person: Relationship (26) resolves its value operand with write intent
+/// (`relationship.rs:179`), and with that intent words 68, 74, 77, 81 and 84 queue
+/// indicator refreshes or release portraits (`memory.rs:146`, `memory.rs:158`). So
+/// taking the value from the person word or from a temp holding it stay apart, and in
+/// `sims-vm`, with a stack object that is not a person, only the first queues my date
+/// indicator.
+#[test]
+fn primitive_operands_naming_person_words_stay_opaque() {
+    let relationship = |scope: u8, idx: i16| {
+        let mut ops = [0u8, 0, 4, 0, scope, 0, 0, 0];
+        ops[6..8].copy_from_slice(&idx.to_le_bytes());
+        prim(26, ops, T, F)
+    };
+    for word in [77, 81, 68, 12] {
+        let read_then = |src: (u8, i16)| {
+            tree(
+                4097,
+                0,
+                0,
+                vec![
+                    expr((TEMP, 0), SET, (PERSON, word), 1, F),
+                    relationship(src.0, src.1),
+                ],
+            )
+        };
+        let (a, b) = (read_then((PERSON, word)), read_then((TEMP, 0)));
+        assert_rejected(&format!("Relationship value from word {word}"), &a, &b);
+    }
+    let a = tree(
+        4097,
+        0,
+        0,
+        vec![
+            expr((TEMP, 0), SET, (PERSON, 77), 1, F),
+            relationship(PERSON, 77),
+        ],
+    );
+    let b = tree(
+        4097,
+        0,
+        0,
+        vec![
+            expr((TEMP, 0), SET, (PERSON, 77), 1, F),
+            relationship(TEMP, 0),
+        ],
+    );
+    let me = vm::Me::person_with(77, 5);
+    let (ra, rb) = (
+        vm::run_with(&a, &[], &me, true),
+        vm::run_with(&b, &[], &me, true),
+    );
+    assert!(!ra.faulted() && !rb.faulted(), "{ra:?} vs {rb:?}");
+    assert_eq!((ra.dates(), rb.dates()), (&[1u16][..], &[][..]));
+}
+
 /// Pure person reads never make a counterexample on their own: a difference behind a
 /// test of a person word needs a person with that word's value, which the checker
 /// cannot pick, and the check event before them rules out a decisive route difference
@@ -674,6 +730,7 @@ mod vm {
     use std::collections::BTreeMap;
 
     const ME: u16 = 1;
+    const OTHER: u16 = 2;
     const TYPE: u16 = 1;
     const GUID: u32 = 0x5D3A_0001;
     const DEFINITION: u16 = 128;
@@ -846,6 +903,8 @@ mod vm {
         temps: Vec<i16>,
         person: Option<Vec<i16>>,
         last_result: bool,
+        /// People queued for a date indicator refresh (`IndicatorQueues::dates`).
+        dates: Vec<u16>,
     }
 
     impl Outcome {
@@ -856,20 +915,39 @@ mod vm {
         pub(super) fn temp(&self, i: usize) -> i16 {
             self.temps[i]
         }
+
+        pub(super) fn dates(&self) -> &[u16] {
+            &self.dates
+        }
     }
 
     /// Runs `bhav` on `me` (also the stack object) with `args`.
     pub(super) fn run(bhav: &BhavChunk, args: &[i16], me: &Me) -> Outcome {
+        run_with(bhav, args, me, false)
+    }
+
+    /// Runs `bhav` on `me` with `args`; with `other`, the stack object is a second
+    /// object that is not a person.
+    pub(super) fn run_with(bhav: &BhavChunk, args: &[i16], me: &Me, other: bool) -> Outcome {
         let program = program(bhav);
         let catalog = catalog();
+        let mut objects = BTreeMap::from([(ME, object(me))]);
+        let mut order = vec![ME];
+        if other {
+            let mut thing = object(&Me::NotPerson);
+            thing.id = OTHER;
+            objects.insert(OTHER, thing);
+            order.push(OTHER);
+        }
         let mut world = World {
             globals: vec![0; 64],
-            order: vec![ME],
+            order,
             types: BTreeMap::from([(TYPE, GUID)]).into(),
-            objects: BTreeMap::from([(ME, object(me))]).into(),
+            objects: objects.into(),
             frame_storage: BTreeMap::from([(ME, FrameStorage::default())]).into(),
             ..World::empty()
         };
+        let stack_object = if other { OTHER } else { ME };
         if let Me::Person { unknown, .. } = me {
             for &word in unknown {
                 world.routing.unknown_words.insert((ME, word as usize));
@@ -877,7 +955,7 @@ mod vm {
         }
         let vm = Interpreter::new(&program, &catalog, Stream::Lot);
         let result = vm
-            .run_tree(&mut world, ME, bhav.id, ME as i16, args, BUDGET)
+            .run_tree(&mut world, ME, bhav.id, stack_object as i16, args, BUDGET)
             .map_err(|fault| format!("{:?}", fault.trap.kind()));
         let me = &world.objects[&ME];
         Outcome {
@@ -885,6 +963,7 @@ mod vm {
             temps: me.temps.to_vec(),
             person: me.person.as_ref().map(|p| p.data.clone()),
             last_result: me.last_result,
+            dates: world.indicator_queues.dates.clone(),
         }
     }
 }
