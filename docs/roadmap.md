@@ -11398,7 +11398,8 @@ through their public interfaces only; the simulation never depends on it.
       lifts in both modes are byte-identical to `main`.
     - **Left (outside its fence):** two stale paths, fixed by #855 (the
       open pack's test README) and #856 (`docs/legacy-mining-audit.md`);
-      `live_equiv`'s API-only submodules could move to the verify suite.
+      `live_equiv`'s API-only submodules could move to the verify suite
+      (moved by #877, Batch 69).
   - **`.antics` v3.1 Wave 3A: one primitive schema table and
     `Some(o: Object)` cursor handles (#857, `fe35abcf8`,
     `docs/decisions/20261206-antics-v3-1-wave3a-prim-schema-and-option-object.md`):**
@@ -11462,7 +11463,9 @@ through their public interfaces only; the simulation never depends on it.
       warnings equal v75's.
     - **Left for Wave 3C (MIR cursor allocation):** the moves before
       primitives whose schema rows are still `Unstated`, and walks whose
-      initializer is not adjacent.
+      initializer is not adjacent. Wave 3C (#875, Batch 69) took #862's
+      other gaps (supplied defaults, the `#[stack_obj]` slot before
+      `temps(..)`, spills in regions); these two stay open.
   - **Open pack Wave 3: work and income on the wall phone and front door
     (#852, `da99cbd53`; no ADR):**
     - **Wall phone:** Find Work (offered while the line is free, the lot
@@ -11768,7 +11771,9 @@ through their public interfaces only; the simulation never depends on it.
     - **Left for Wave 4B:** runs whose lower words are staged on each
       branch (333 blocks in v76), permuted runs (148), post-call result
       reads (~540) and the ~100 Headline indices computed in steps or on
-      branches.
+      branches. Wave 4B (#873, Batch 69) binds the per-branch and
+      out-of-order words (`temps(word_0, ..)`); post-call result reads
+      and the step-wise Headline indices stay open.
   - **Every stale Options press is silent and inert; Water flatness
     waits on the basin (#867, `884b32c1d`,
     `docs/decisions/20261207-options-stale-presses-and-water-flatness.md`):**
@@ -11810,7 +11815,9 @@ through their public interfaces only; the simulation never depends on it.
       `starter-house.toml` is unchanged. **Left (fenced off from
       `crates/sims-antics/`):** the stereo plays no looping music (the
       sound API has no loop option), and the mirror reuses the wall
-      phone's sprite shape.
+      phone's sprite shape. Both closed in Batch 69: #872 added the
+      mirror shape and the music preset, and #876 drew the one and
+      looped the other.
   - **Water edits only `Arry 10` and paints on flat ground (#869,
     `2de6279a6`,
     `docs/decisions/20261207-water-flatness-and-no-basin.md`):**
@@ -11866,8 +11873,380 @@ through their public interfaces only; the simulation never depends on it.
     `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4, the store layout 1
     and the open-pack save slot key `open-pack:v4:` are unchanged across
     the batch.
+- **Done (Batch 69 — Roadmap Batch 68, Open-Pack Waves 8–10, `.antics` v3.1 Waves 4B, 3C, 5A, 5B-1 to 5B-4, 5C-1, 5C-2A, 5C-2B and 5D-0 to 5D-2, and the Roof View with the Scroll Limits, #871–#888):**
+  - **Roadmap Batch 68 (#871, `82ef4c8f7`; no ADR):** the Batch 68 entry
+    above.
+  - **Open pack Wave 8: the starter house's rooms are indoors, joined by
+    archways (#872, `daa46859b`,
+    `docs/decisions/20261207-open-pack-indoor-rooms-archways.md`):**
+    - **What was wrong:** each `[[doorway]]` removed its wall segment, so
+      the room partition (which splits only on wall bits) joined the four
+      rooms into one, and the flood from the lot's corner came in through
+      the porch: the whole house was room 0, outdoors, where only
+      negative room impacts count.
+    - **The fix:** a doorway with an `object` keeps its segment in wall
+      style 3 (a door's style: routed across, still bounding rooms), and
+      `open-archway`, a two-tile unsold type-8 door, stands across it.
+      Its door function (callback 15) walks the Sim to its tile, holds it
+      on the threshold two ticks and snaps it across (slot flag 0x800),
+      retrying 20 times 3 ticks apart when the far tile is taken; it
+      walks plainly, not through `approach_near`, which would clear
+      `no_idle_interrupt`. Build Mode takes the archway out with its
+      wall, as it does a door. A doorway without an object still removes
+      its wall, so a custom house can stay open-plan. The front door
+      moves out to the porch wall.
+    - **Consequences:** the four rooms are separate indoor rooms (the
+      porch stays outdoors), every room impact counts (the stereo's +4,
+      the broken TV's −5, a clogged toilet's −12), and the toilet's
+      Unclog and Repair also advertise Bladder, since the Room motive no
+      longer drives them alone. Floor Up is enabled in Build Mode, as
+      the closed rooms can hold an upper floor. The PR also adds the
+      clean-room `FurnitureShape::Mirror` and the 2-second
+      `SoundPreset::StereoMusic` bar (v1 manifest names only, until
+      #876). Save slot v4 → v5.
+    - **Left:** a real door (a swinging leaf, open and close) to replace
+      the archway; a Sim parked on the threshold for more than ~60 ticks
+      still fails the crossing (nothing in play parks one there, so no
+      test forces it).
+  - **Open pack Wave 9: five daylight windows and a fern that needs
+    watering (#874, `7cb0818da`,
+    `docs/decisions/20261207-open-pack-windows-and-houseplant.md`):**
+    - **`open-window`:** an engine window (type 8, `flags2`
+      `LightSource | Window`, light 40 in data word 51, needs a wall
+      behind it) built as a group of one lead tile, since the VM builds a
+      type-8 object only through a group factory. Its light adds to the
+      room's window light, which daylight scales into the room score; it
+      is never one of the room's lamps.
+    - **`[[window]]`** in `starter-house.toml` hangs one against a wall
+      segment (`west`, `north`, `east` or `south`), facing away from it.
+      The segment keeps its wall in style 22, which still bounds rooms
+      and is one of the styles the wall tool sells a portal with. A
+      segment takes one window or doorway, from either side. The starter
+      house gets two windows in the Living Room and one each in the
+      Kitchen, Bedroom and Bathroom.
+    - **`open-houseplant`** (§75) dries a point every 300 ticks: healthy
+      (50 and over) +3 room impact, thirsty (20–49) 0, wilted (under 20)
+      −2, each with its own graphic and a room recount. `Water` is
+      offered only when thirsty or wilted, locked and cancel-safe, from
+      any free tile beside the fern, pours up to five times and
+      advertises Room +80, so a Sim waters a wilted fern unasked. One
+      stands in the Living Room. Save slot v5 → v6.
+    - **Left:** a window bought in Buy Mode and hung on a plain wall
+      keeps that wall plain (`.antics` cannot set a definition's wall
+      style yet), so the wall tool does not sell it with its wall and
+      demolishing the wall leaves it standing; the wall tool finds a
+      window only from the two views facing its side; a sold starter
+      window's wall (and a doorway's style-3 wall) keeps its style and
+      refunds nothing when demolished.
+  - **Open pack Wave 10: one name table each for shapes and sounds, the
+    objects' own art, and the stereo's music (#876, `0b0fdb30b`,
+    `docs/decisions/20261207-open-pack-real-art-and-stereo-music.md`):**
+    - `FurnitureShape::NAMES` and `SoundPreset::NAMES` with `from_name`
+      replace the two hand-written match tables in each of `.antics` and
+      `object.toml`, whose copies had drifted. `.antics` now takes
+      `mirror`, `window`, `houseplant` and `plant`; an unknown name lists
+      every valid one; a `[[sound]]` with no preset still clicks.
+    - `open-mirror`, `open-window` (master and pane) and all three fern
+      graphics draw their own shapes, closing Wave 9's placeholder
+      sprites.
+    - **`open-stereo`'s main loop** plays the `stereo_music` bar while
+      `playing` is set, then sleeps 48 ticks (2.016 s at the normal
+      42 ms tick, so each bar starts as the last ends; the brief's 60
+      ticks assumed 30 ticks a second). It takes no lock, so the lock
+      proofs are unchanged. Save slot v6 → v7, since the stereo's `Main`
+      tree went from two nodes to four.
+    - **Left:** the music starts up to two seconds after the stereo is
+      switched on, and the playing bar ends after it is switched off;
+      bars overlap at fast and ultra speed (the mixer starts a voice per
+      event, and `.antics` has no name for the speed global), a fix that
+      belongs in `crates/sims-game/src/sound/`.
+  - **The Roof view draws the floors shown, and a scroll stops at the
+    lot's limits (#878, `f9700bb21`,
+    `docs/decisions/20261207-roof-mode-floor-visibility-and-camera-bounds.md`):**
+    - **Roof:** 1.91's draw loop shows floors `1..=[view+0x18]` only
+      (`0x4ad286..0x4ad369`), and its roof pass runs for the floor
+      shown (vtable `+0x38` = `0x4a6e0d`), so an upper storey's roof is
+      never drawn from a lower floor. `RoofPreviewConfig::top_level`
+      caps the automatic roof layers at `camera.level`, for both the
+      Roof view and the Roof tool's preview, ending the floating second
+      storey roof on a two-storey house. Floor Up/Down keep the Roof
+      view (`0x4cee08`), and a pitch or listed-pattern press turns it on
+      (`0x4cef10(8, 0)`); it stays on when leaving Build Mode.
+    - **Scroll limits:** every 1.91 origin write clamps through
+      `0x4a81cc` to `0x4a9fa9`'s limits. `Move::Scroll` (arrow keys,
+      edge scroll, right-drag) now clamps with `View::clamp_origin` to
+      `scroll_limits` for the viewport, zoom and rotation, so a scroll
+      past the edge stops on the limit and a scroll back moves at once;
+      `Move::Centre` is `0x4a7777` + `0x4a81cc` exactly, now from the
+      original's origin (`+ pick::ORIGIN_COLUMN`, which also fixes a
+      4 px short landing shared with the Special Effect PiP).
+    - **Deliberate differences and residuals:** scrolls skip the
+      `(x + 1) & !3` alignment (it would move every in-bounds scroll and
+      the ratchet scenes); startup centring and `--view-centre` are not
+      clamped; a window resize does not re-clamp; the arrow keys step at
+      once instead of retargeting a glide (older); the follow camera's
+      roof-off on a floor change or recentre (`0x586e9a`, `0x592a83`) is
+      not ported; the Roof tool shows its preview whenever chosen, where
+      1.91 waits for the Roof view. All 28 ratchet scenes match.
+  - **`.antics` v3.1 Wave 4B: temp-bound variables `#[temp(N)] let`
+    (#873, `3f848d920`,
+    `docs/decisions/20261207-antics-v3-1-wave4b-temp-bindings.md`):**
+    - **Why ~31,000 `temp[` lines stayed:** the live-out analysis gives a
+      fault exit all eight temps, so nearly every tree has `exit_live ==
+      0xFF` and the behavioral zero-temp rules almost never fire. That is
+      sound, and narrowing it is a verifier change this wave does not
+      make.
+    - **`#[temp(N)] let [mut] name = init;`** (and the uninitialized
+      `: i16` form whose branches store it) names `temp[N]` itself: the
+      `let` is the store, and each later mention in its range is the
+      register, so it builds the register spelling's bytes.
+      `check_binding` refuses a read where the register may no longer
+      hold the value: any call but the builtin `random(..)` (a file with
+      its own `random` has no draw), raw blocks, computed, deref and
+      staged `sprite_flags[i]` writes, lock blocks, walk, animation and
+      counter loop steps, a name beside or after a call in one
+      statement, and `defer`. `&mut` destinations are classed (always,
+      read-then-written, on true, on false, perhaps), joins need every
+      path, and a tree a numbered raw branch or `kind = 4` may enter past
+      the store takes no binding.
+    - **Lint `temp_binding`** (a lift rule) proposes store bindings
+      (`roll`, `value`), declarations before branch stores, and
+      pass-through words as `f(temps(word_0, ..))`, cut back until
+      `check_binding` accepts; the lift runs it byte-gated in both modes.
+    - **v78:** 0 of 1,191 per-file verdicts move. Strict / behavioral:
+      lines naming `temp[` 35,277 → 24,430 (−30.7%) / 31,300 → 16,248
+      (−48.1%); lines with `unsafe` 39,509 → 38,617 / 35,491 → 31,030;
+      `temps(word_..)` calls +246 / +701. `check-corpus` is clean and its
+      warnings equal v77's.
+    - **Left:** results read right after a call (a per-path `#[ret]`
+      analysis), values read after a call, computed and live-in temps,
+      and stores the strict lift keeps in raw blocks; three refusals of
+      valid source (a shadowing `if let`, an exhaustive `match` that
+      stores in every arm, a `mut` that could trip `needless_mut`).
+  - **`.antics` v3.1 Wave 3C: cursor allocation on a typed cursor IR
+    (#875, `6baa56290`,
+    `docs/decisions/20261207-antics-v3-1-wave3c-mir-cursor-allocation.md`):**
+    - **Allocation** moves to `v2/mir/cursor.rs`, a small AST-free IR, as
+      a forward must-analysis of "the cursor holds the handle's object"
+      (moves clear it, restores set it, branches join with *and*, loops
+      reach a fixpoint, `break`/`continue` carry their state), ending
+      with a `verify` pass that refuses an unheld use, an unheld save or
+      a restore before its save. Stage 2B's placement is kept wherever it
+      applied, so every accepted source builds the same bytes.
+    - **New cases:** regions (a branch, `let .. else`, a labelled or
+      `unsafe` block, a `while` or range `for` whose head does not read
+      the handle) that use the handle and move the cursor are looked
+      into, and `stack_obj = <value reading o>;` may sit anywhere. A
+      `#[stack_obj]` argument before `temps(..)` builds, and only a
+      helper's omitted defaults move the cursor (closing #565's
+      "Conservative" residual).
+    - The review closed a `defer` inside a region, a raw `break`, raw
+      code in an inline helper between a save and its restore, and a
+      handle needing a save in a tree whose raw code branches by number.
+      2,402 tests pass; every corpus and open-pack file expands to the
+      same `.air`, so v78 stands without a relift.
+    - **Left:** spills are applied as AST statements before lowering;
+      loops whose head reads the handle, object loops, `for .. else`,
+      abort-cancelled loops, `with lock` and `defer` bodies are still
+      refused; module signatures carry names, not argument counts or raw
+      helpers; numbered raw branches into a no-save stretch and indexed
+      trees still see the entry's cursor. #862's two named gaps (moves
+      before `Unstated` primitives, walks whose initializer is not
+      adjacent) are not in its scope.
+  - **`.antics` v3.1 Wave 5A: a relevance-sliced lock prover, and
+    `live_equiv`'s library tests in the verify crate (#877, `803a7b5b0`,
+    `docs/decisions/20261207-antics-v3-1-wave5a-sliced-lock-prover.md`):**
+    - **The slice** (`verify/lock_slice.rs`) keeps `stack_obj`, the
+      tracked lock attributes and every trap-deciding operand, closed
+      under data dependence, parameter fills and control dependence over
+      a coarsest-bisimulation quotient of each tree (exits merged unless
+      a callee's result matters). Every other slot is widened to
+      `Unknown` before the `visited` lookup.
+    - **Soundness:** projection is one more widening, every transfer
+      function already accepts `Unknown`, and the held set, lock
+      attributes, `stack_obj`, `synchronous` and the frame shape are
+      never projected, so a sliced proof holds against the VM. A failed
+      slice reruns the exact walk and reports its verdict and trace;
+      under `cfg(test)` every sliced proof is cross-checked against it.
+      A verdict can move from a false leak to a proof, never back.
+    - **Open pack:** the 46 lock proofs explore 5,856 states instead of
+      66,363 (8.8%), all by the slice alone; the largest is 848 (each of
+      the double bed's sleeps). A busy test stereo that was inconclusive
+      past the 8,192-state limit proves in 48.
+    - **Test move (#854's residual):** the 76 `live_equiv` tests that
+      use only the library API move to `sims-antics-verify`; the 10 that
+      run the `sims-antics` command stay in `sims-antics-lift`, sharing
+      the fixtures by `#[path]`.
+  - **`.antics` v3.1 Wave 5B-1: a direct v2 → typed backend (#879,
+    `c449decd3`,
+    `docs/decisions/20261207-antics-v3-1-wave5b1-direct-mir-backend.md`):**
+    - `ExpandedV2Object::air` is an `AirModule` (preamble, typed BCON and
+      STR# tables, tree texts) instead of one string; `to_ast()` builds
+      the `ast::Module` with each tree parsed alone, falling back to the
+      whole text for irregular modules, and feeds the unchanged lowering
+      and encoder. `text()` prints the old string on demand.
+    - `TextMemo`, a bounded process-wide memo, shares the lexer and
+      parser reads of `raw` blocks and MIR lines.
+    - The `.air` text, IFF, WAV and pack FAR hashes of all 2,382 v78
+      files and the 27 open-pack objects are identical.
+      `check-corpus --jobs 8` (best of three, loaded machine): strict4
+      21.64 s → 16.90 s (−22%), beh4 24.34 s → 21.87 s (−10%).
+  - **`.antics` v3.1 Wave 5B-2: typed MIR instructions and passes (#880,
+    `3154bfee0`,
+    `docs/decisions/20261207-antics-v3-1-wave5b2-typed-mir.md`):**
+    - MIR lines carry a memoized typed form (`Code<F>`, read by
+      `LineParser`), `finish` returns a `Finished` body, `body_ast`
+      builds `ast::Stmt`s from nodes without lexing the body, and
+      `AirTree` holds a typed header; `parse_tree_shared` is removed. The
+      frame, effects, option-alias, entry-save and opt passes read nodes
+      and line tokens instead of text.
+    - 97.8% of the 56,492 corpus trees build typed (the rest were raw
+      node graphs and escaped labels); output is byte-identical.
+      `check-corpus`: strict4 −6%, beh4 −5%, after a shared body parse
+      fixed a first version that was slower than 5B-1.
+  - **`.antics` v3.1 Wave 5B-3: typed raw blocks, no `Laid` bodies, typed
+    lint and lift consumers (#881, `805357914`,
+    `docs/decisions/20261207-antics-v3-1-wave5b3-direct-typed-mir.md`):**
+    - **Policy (user-approved, kept by 5B-4 and 5C-1):** `expand`'s
+      `.air` text may differ but must stay valid; the invariant is the
+      compiled IFF, WAV and FAR bytes.
+    - `RawCode` lexes and parses a `raw { .. }` block once per text,
+      shared across builds; `Laid` bodies become canonical `Mir` (896
+      files' `.air` reindents), labels are always escaped, and
+      `AirModule` holds built trees only, with `take_tree_locals` and
+      `tree_frames` replacing the lift's and the lint's text edits and
+      scans. The lint's frames now follow the compiler (no frames for
+      tables, a primitive's `local:` field counted); lint output is
+      identical file by file.
+    - IFF, WAV and FAR bytes identical; `check-corpus` flat within noise.
+      **Left:** `take_tree_locals` still gives `min_locals` objects no
+      locals counts (a lift behaviour change of its own).
+  - **`.antics` v3.1 Wave 5B-4: a typed event emitter, raw regions and
+    100% typed trees (#882, `f8057c862`,
+    `docs/decisions/20261207-antics-v3-1-wave5b4-direct-emission.md`):**
+    - The emitter is a log of typed events (`Inst`, `If`/`ElseIf`/
+      `Else`/`End`, `While`, `Block`, `Raw`), with marks replacing the
+      ~15 text splice sites; `finish` assembles nodes and parses no body.
+      A raw block's lines become MIR events, or one opaque `RawRegion`
+      when they do not nest alone or hold whitespace `.air` refuses; a
+      body with a block left open across raw blocks is read whole.
+    - **All 56,492 trees (100.0%) are built from typed nodes by
+      `AirTree::decl`**: the old 1,245 `Text` bodies are 1,139 trees with
+      a raw region and 106 with an unmodelled `Inst`. `Finished::Text`,
+      `parse_body_shared`, `parse_module_shared` and the deep-stack span
+      shift are deleted. IFF, WAV and FAR bytes identical (78 files'
+      `.air` differs in whitespace only); `check-corpus` flat within
+      noise after a digest-keyed finish memo.
+  - **`.antics` v3.1 Wave 5D-0: every tree of the install proven (#884,
+    `81e41154a`,
+    `docs/decisions/20261207-antics-v3-1-wave5d0-100pct-proof.md`):**
+    - **Behavioral:** 26,206 of 26,206 private trees proven across all
+      1,191 objects (2,802 identical, 23,404 equivalent; 0
+      inconclusive, 0 omitted, 0 different), from 26,110 with 95
+      inconclusive and 1 omitted. No verifier code changed, and each
+      tree is still checked against the original's own bytes.
+    - **The two fixes, both in `sims-antics-lift`:** a format-`0x8001`
+      header with more than four arguments or locals (one damaged tree)
+      is written behaviorally with the frame the VM builds
+      (`frame_clamped`, `args.min(4)`), proven Equivalent against the
+      real header; and an extra definition is a catalog variant only
+      when `variant_callbacks_match` holds for every slot the build
+      fills, so a variant whose own `load` callback differs is left to
+      the base and the overlay keeps the original tables byte for byte.
+    - **Strict:** 26,110 → 26,195 proven (10 inconclusive, 1 omitted):
+      the damaged tree has no strict spelling, so it and its 10 callers
+      stay unproven there.
+  - **`.antics` v3.1 Wave 5D-1: lean-TCB behavioral frame wins (#883,
+    `6dd29a1f8`,
+    `docs/decisions/20261207-antics-v3-1-wave5d1-lean-tcb-frame.md`):**
+    - Behavioral relation only; strict output is unchanged bit for bit.
+      **The stack object** is a tracked frame cell: observed by every
+      event that can read it and at a fault, not at a normal exit,
+      havocked by primitives, calls and store-havocking writes. **A
+      private helper's last branch result** is dead at a normal return
+      (it reaches only `release_use`, and uses are counted only for
+      root pushes), with one assumption line per helper (no external
+      Run Tree By Name, saved queues name current actions, a person's
+      uses match its frames).
+    - **Kept observed after a `sims-vm` audit:** fault-exit temps (reset
+      and Idle For Input expose them) and the scratch pointer (its
+      unsound upper bound moved no verdict and only 2 raw statements).
+      The review added a semi-global interaction table's actions and
+      guards as roots and tightened the route witness.
+    - Corpus (measured on #881's main, before #884): 13 objects lose 26
+      raw statements in idiomatic trees (1,329 → 1,303), 1 tree moves to
+      identical, the 95 inconclusive trees unmoved. Frame storage and
+      instruction counts stay outside the relation.
+  - **`.antics` v3.1 Wave 5C-1: typed MIR atoms (#885, `f02719d7e`,
+    `docs/decisions/20261207-antics-v3-1-wave5c1-typed-atoms.md`):**
+    - `v2/mir/atom.rs` replaces `Code<F>`: typed operands (`Opnd`), `Inst`
+      and `Cond` forms and primitive `Call`s that write their spelling
+      and tokens and build their AST directly; a spelling that does not
+      print back exactly stays a `Text` atom. The 101 `inst(&format!(..))`
+      and 106 header sites write forms, and `out_operand_write_with`, the
+      counter scans, the entry-save check, the context probes and
+      `names_token` read forms.
+    - **Deleted:** `parser::LineParser`, `lexer::tokenize_shared`,
+      `v2/mir/code.rs` and `mir::events_text`. The review fixed five
+      typed reads that differed from `.air`'s (among them `flags:4` read
+      as a positional argument).
+    - Bytes and `.air` text identical. **No measurable speed win**, and
+      net +2,045 lines (the reduction is expected from 5C-2).
+  - **`.antics` v3.1 Wave 5D-2: verifier 16-bit algebra, pure global
+    reads and by-value operands (#886, `54d144f6b`,
+    `docs/decisions/20261207-antics-v3-1-wave5d2-algebra-and-pure-reads.md`):**
+    - **Algebra (both relations):** `fold` computes exactly what
+      `sims-vm` stores, and `mk_op` rewrites only by laws that hold for
+      every pair of 16-bit values (identities, annihilators, constant
+      gathering, commutative ordering, Set/Clear Flag overwrite), each
+      checked in `sims-vm` over all 65,536 `i16`s. Path conditions solve
+      equal symbols, pins and flag tests (flags 0 and 16 test `x < 0`).
+    - **Soundness fix:** a negative square root was a checker trap,
+      which hid what two trees did after it; `sims-vm` stores 0 and
+      continues, and so does the checker now (pre-existing, found in
+      review).
+    - **Behavioral only:** reads of `Global(0..32)` other than Global 3
+      are pure (no event; one symbol until the next event), and the
+      generic operands of Breakpoint, Alter Budget, Set Motive Change,
+      Test Object Type and Sim Interacting With compare by value when
+      every one is a literal, temp, in-range parameter or written local
+      (`BY_VALUE`).
+    - **Left:** library BCON constants (need `LiveContext` in
+      `sims-antics`), Global 3 and globals 32..64, other primitives'
+      operands, and laws needing unbounded integers. No corpus relift is
+      reported.
+  - **`.antics` v3.1 Wave 5C-2A: slimming the lift tests (#887,
+    `311a11002`,
+    `docs/decisions/20261207-antics-v3-1-wave5c2a-lift-test-slimming.md`):**
+    - Tests only: shared `wrap_*`, `assert_contains_all` and
+      `assert_same_bytes` helpers, shorter assertion runs, four covered
+      tests and ~20 covered cases removed, and most `.air` text checks
+      turned into compiled BHAV or IFF-byte checks (`.air_source()` calls
+      74 → 18, local `tree_air` helpers 38 → 0). 74,628 → 69,984 lines
+      (−4,644), 1,345 → 1,341 integration tests.
+    - The −25k to −40k target was not met: nearly every test was a
+      distinct case. Eleven over-eager ports were restored in review
+      (about 420 lines), and the `.air` uses kept are listed for Wave 5C
+      to retire.
+  - **`.antics` v3.1 Wave 5C-2B: lint walker unification (#888,
+    `8595ecd40`,
+    `docs/decisions/20261207-antics-v3-1-wave5c2b-lint-unification.md`):**
+    - Shared `group_close` / `head_brace` bracket helpers (ten copies),
+      `expr_any`, `lint_one`, `behavioral_candidate`, `warn` and
+      `binds_const`; `only_called` filled once per file, and `dead_tree`
+      and `void_fn` reuse the linter's tokens and AST. −440 lines (−399
+      production), far short of the −5,000 hoped for: the remaining
+      walkers each track scope or flow.
+    - Parity: per-file `lint --json` on all 2,382 v78 files and a
+      119-object `--fix` lift in both modes are byte-identical.
+      `check-corpus --jobs 4` strict4 −5.8%, beh4 −3.1% (within the
+      runs' spread).
+  - FORMAT 18, `SNAPSHOT_FORMAT` 32, PROTOCOL 12, ALBUM 2,
+    `COOP_SNAPSHOT_VERSION` 3, `AUTOSAVE_FORMAT` 4 and the store layout 1
+    are unchanged across the batch; the open-pack save slot key goes
+    `open-pack:v4:` → `open-pack:v7:` (#872, #874, #876).
 - **Next (in flight, in order of player impact):**
-  - **Closed parity waves (Batches 46–68):**
+  - **Closed parity waves (Batches 46–69):**
     - **1.91 VM→UI parity audit:** **100% complete** across all 79 `cWin*` /
       `cTSWin*` RTTI window classes (#601–#617) and all 16 `cTSOptions`
       controls (#618).
@@ -12066,6 +12445,25 @@ through their public interfaces only; the simulation never depends on it.
       (#821 items 7 and 9, traced by #867 and ported by #869); and the
       co-op pie picks' L2 and L4 for the player who picked (#870): all
       landed.
+    - **Batch 69:** open-pack Waves 8–10 (#872, #874, #876: indoor rooms
+      joined by archways, five daylight windows and a fern that needs
+      watering, one name table each for shapes and sounds, the objects'
+      own art and the stereo's looping music; save slot `open-pack:v7:`);
+      the Roof view capped at the floor shown and scrolls clamped to the
+      lot's limits (#878); `.antics` v3.1 Wave 4B (#873: `#[temp(N)]
+      let`, v78, behavioral lines naming `temp[` 31,300 → 16,248 and
+      lines with `unsafe` 35,491 → 31,030, 0 verdict moves), Wave 3C
+      (#875: cursor allocation on a typed IR with a verifier), Wave 5A
+      (#877: the sliced lock prover, 66,363 → 5,856 open-pack states, and
+      `live_equiv`'s library tests in the verify crate), Waves 5B-1 to
+      5B-4 (#879–#882: no module `.air` round-trip, typed MIR, typed raw
+      blocks, a typed emitter and 100.0% of 56,492 trees built from
+      typed nodes), Wave 5C-1 (#885: typed atoms, `LineParser` deleted),
+      Waves 5C-2A and 5C-2B (#887, #888: −4,644 lift test lines and −440
+      lint lines), and Waves 5D-0 to 5D-2 (#884, #883, #886: 26,206 of
+      26,206 behavioral trees proven with no verifier change, then
+      lean-TCB frame wins, 16-bit algebra, pure global reads, by-value
+      operands and the negative square root trap fixed): all landed.
   - **Active / queued waves:**
     - **Maintainer triage (2026-12-07):**
       - **Active focus:** the `.antics` v3.1 core language and compiler
@@ -12075,6 +12473,30 @@ through their public interfaces only; the simulation never depends on it.
         `live_equiv`'s submodules; and standalone `open-pack/`
         playability: indoor rooms in the starter house, the mirror's own
         sprite and the stereo's audio, and the next gameplay loops.
+        Batch 69 landed all of these but the gameplay loops (#872–#888);
+        the compiler roadmap now runs in two phases:
+        - **Phase 1, finish Wave 5C (direct typed MIR, retiring the
+          `.air` IR):** Waves 5B-1 to 5B-4, 5C-1, 5C-2A and 5C-2B landed
+          (#879–#882, #885, #887, #888). Left: the ~35 primitive
+          `format_*` builders and `Opnd::of`, which still build `.air`
+          strings that `Call::read` reads back; the padded forms and the
+          `PIN_SLOT` unpin; `Call` facts from a typed primitive table;
+          the text fallbacks and the text-keyed MIR passes (`classify`,
+          `idents`, `rename_idents`); `layout_free_raw_lines`; the
+          region depth bail and the 106 unmodelled-`Inst` trees; the
+          lift's `decompile/model.rs` `.air` parse with `parser/`;
+          `take_tree_locals` for `min_locals` objects; and the `.air`
+          test uses #887 lists.
+        - **Phase 2, Waves 6A–6E (language features, after Wave 5C;
+          planned, no ADR yet):** `assert!`, automatic BHAV IDs,
+          `Option<T>`, expression `if` and `match`, `mut` cursors,
+          `Mutex<T>` with `Drop` replacing `lock` and `defer`, and inline
+          `#[test]`.
+        - **`open-pack/`:** the gameplay loops; a real door with a
+          swinging leaf to replace `open-archway`; bought windows that
+          style their walls (needs `.antics` to set a definition's wall
+          style); and the stereo's bars overlapping at fast speed (a
+          `sims-game` sound mixer fix).
       - **Parked (diminishing returns):** the remaining Build, interface
         and VM micro-parity residuals (#821's items 5, 6, 8 and 10 and
         the validator's message `0x4863ba`; the Build card across the
@@ -12086,8 +12508,9 @@ through their public interfaces only; the simulation never depends on it.
         #645; and the control-panel redraw for VM routines 16, 24, 29,
         30 and 31 and deleting portraits already on disk, #653); the
         tail of `.antics` corpus chasing (the 95 inconclusive trees in
-        two files, Headline indices computed in steps, permuted and
-        per-branch temp staging, and strict-mode layout gaps); and the
+        two files, closed by #884, Batch 69; Headline indices computed in
+        steps; permuted and per-branch temp staging, bound by #873,
+        Batch 69; and strict-mode layout gaps); and the
         deferred emulator and tooling items (pool people's looks and
         portraits, the Sit and snack-bob captures, the oracle
         comparator). The residual lists below stay as records; they are
@@ -12096,14 +12519,16 @@ through their public interfaces only; the simulation never depends on it.
       a refused Pool or Water press (`0x4863ba`, #847; parked by the
       2026-12-07 triage); `.antics` incremental lint baselines (#836,
       deferred by #850), the 95 inconclusive trees in two files (#842;
-      parked), `--prune-dead` (#842) and Wave 2B's leftovers (#839).
+      closed by #884, Batch 69), `--prune-dead` (#842) and Wave 2B's
+      leftovers (#839).
       Batch 67 closed the whole-drag commit re-check (#853) and the
       committed pre-#848 store test (#856).
     - **Queued from Batch 67's ADRs and PRs:** `.antics` Wave 3C, MIR
       cursor allocation (the moves before `Unstated` primitives and walks
       whose initializer is not adjacent, #862), and `live_equiv`'s
-      API-only submodules in the verify suite (#854), both in the active
-      focus; #821's items 5, 6, 8 and 10, the Build card across the gap
+      API-only submodules in the verify suite (#854), both landed in
+      Batch 69 (#875, whose ADR leaves the two named Wave 3C gaps open,
+      and #877); #821's items 5, 6, 8 and 10, the Build card across the gap
       between buttons and its whoosh after a co-op restore (#853), and
       the hand cursor after a focus loss mid-press and in a window under
       36 px high (#858), all parked. Batch 68 closed Terrain Undo/Redo
@@ -12115,15 +12540,30 @@ through their public interfaces only; the simulation never depends on it.
     - **Queued from Batch 68's ADRs and PRs:** `.antics` Wave 4B (runs
       whose lower words are staged on each branch, permuted runs,
       post-call result reads, Headline indices computed in steps, #866;
-      the active focus takes `#[temp(k)] let` first, and the step-wise
-      Headline indices and permuted and per-branch staging are parked);
-      the open pack's mirror sprite and the stereo's looping music, both
-      needing `crates/sims-antics/` (#868, active focus); 1.91's Grass
+      `#[temp(N)] let` landed as #873, Batch 69, binding the per-branch
+      and permuted words; post-call result reads and the step-wise
+      Headline indices stay open); the open pack's mirror sprite and the
+      stereo's looping music (#868; closed by #872 and #876, Batch 69);
+      1.91's Grass
       tool filing no history while the port files a grass-only Terrain
       entry (#864, needs a decision); `sims-render`'s Water preview
       overlay level (item 17), the release that re-plans at its tile, and
       Ctrl re-read during a Pool drag (#869); and co-op picks that are
       sent but never run, which stay silent (#870).
+    - **Queued from Batch 69's ADRs and PRs:** Wave 5C's Phase 1
+      remainder and Phase 2's Waves 6A–6E (see the active focus);
+      `.antics` post-call result reads (a per-path `#[ret]` analysis,
+      #873), the fault-exit liveness narrowing that needs a proof of
+      which primitives cannot fault (#873, #883), loops whose head reads
+      a cursor handle, object loops, `with lock` and `defer` bodies and
+      handles in indexed trees (#875), cross-module argument counts in
+      module signatures (#875), library BCON constants in the checker
+      (needs `LiveContext`, #886) and the 10 strict-mode trees behind
+      the damaged header (#884); the follow camera's roof-off, the Roof
+      tool's preview before the Roof view, the scroll alignment and the
+      resize re-clamp (#878); and the open pack's real door, bought
+      windows' wall style, the sold window's style-22 refund and the
+      stereo's bars at fast speed (#872, #874, #876).
     - **Track 8 — `.antics` Milestone 4, purity pass** (landed, Batch 54,
       #671): the `direct_temp_access` and `raw_stack_obj` lints, the
       `std::rel` `try_*` reads and foreign-handle `std::sim` predicates.
