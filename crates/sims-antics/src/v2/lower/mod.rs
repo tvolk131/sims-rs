@@ -912,7 +912,7 @@ struct ScopeFrame {
     /// `true` when this frame is the root lexical scope of an inlined helper function.
     is_fn_root: bool,
     /// `true` when this frame corresponds to an emitted `.air` `while` loop
-    /// (`repeat`, `while`, `for`, or wrapped inline helper `while true`).
+    /// (`while`, `loop`, `for`, or wrapped inline helper `while true`).
     is_air_while: bool,
     /// Active `defer` token when this scope was entered (used to distinguish loop breaks inside
     /// a defer-local loop from breaks attempting to escape out of a `defer` block).
@@ -961,7 +961,7 @@ struct JumpLabel {
 /// Work a `continue` emits before it jumps back to the loop head.
 #[derive(Debug, Clone)]
 enum ContinueStep {
-    /// `repeat`: bump the iteration counter.
+    /// Counted `for _ in 0..N`: bump the iteration counter.
     Counter(String),
     /// Edge-safe range loop: leave after the last value, otherwise step the cursor.
     Range {

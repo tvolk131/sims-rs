@@ -5,11 +5,33 @@ use super::*;
 impl<'a> TreeLowerer<'a> {
     pub(in crate::v2::lower) fn lower_expr_stmt(&mut self, expr: &V2Expr) -> Result<()> {
         match expr {
-            V2Expr::Try { span, inner } => {
+            V2Expr::Try {
+                span,
+                inner,
+                assert,
+            } => {
                 // Checked up front: the generic desugaring below may constant-fold its error
                 // branch away before `return error;` would report it.
                 if self.in_defer() {
-                    return Err(Error::at(*span, "'?' cannot exit out of a 'defer' block"));
+                    let what = if *assert { "assert!" } else { "?" };
+                    return Err(Error::at(
+                        *span,
+                        format!("'{what}' cannot exit out of a 'defer' block"),
+                    ));
+                }
+                if *assert {
+                    // `assert!(cond);` is `if cond {} else { panic!() }`: a call or comparison
+                    // is one node whose false edge is the error exit (the bytes of `cond?;`
+                    // on a call), and `&&` / `||` keep their short-circuit branches.
+                    return self.lower_stmt(&V2Stmt::If {
+                        span: *span,
+                        cond: inner.as_ref().clone(),
+                        then_body: Vec::new(),
+                        else_body: vec![V2Stmt::ReturnError {
+                            span: *span,
+                            panic: false,
+                        }],
+                    });
                 }
                 if let V2Expr::Call {
                     span: cspan,

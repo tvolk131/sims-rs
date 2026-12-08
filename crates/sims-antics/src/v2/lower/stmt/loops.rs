@@ -178,7 +178,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// Counted loop fast path for `for _ in 0..N [cancel_on_abort] { ... }`.
     /// Lowers directly to `let __rep = 0; while __rep < limit { ...; __rep += 1; }`, preserving
-    /// compact BHAV codegen (byte-identical to the removed `repeat N` form) while snapshotting
+    /// compact BHAV codegen while snapshotting
     /// any upper bound that the loop body could mutate.
     pub(super) fn lower_counted_for(
         &mut self,

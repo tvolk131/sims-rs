@@ -943,6 +943,10 @@ pub struct InteractionDecl {
     /// The `run` handler's explicit contexts (`run(&mut self, sim: &mut Sim, lot: &Lot)`).
     pub run_ctx: ContextSig,
     pub run_body: Vec<V2Stmt>,
+    /// The method is written `fn name(..) -> bool`: its tail expression is its result, every
+    /// path must return a `bool`, and a bare `return;` is refused. Without it the action tree
+    /// still takes `return true;` / `return false;`, and its end returns true.
+    pub returns_bool: bool,
     /// The method an `#[interaction(..)]` attribute is written on, with the span of its `fn`
     /// (v3.0 Stage 3A): the interactions of one method declaration share its action tree,
     /// which the first of them builds.
@@ -1182,12 +1186,12 @@ pub enum V2Stmt {
         /// returns, which also read a `const error`.
         bare_error: bool,
     },
-    /// Exits the whole BHAV through the SimAntics error exit (253): a written `panic!()`, or
-    /// the false edge of `cond?;`. (`return error;` is an ordinary `return` of a value named
-    /// `error`.)
+    /// Exits the whole BHAV through the SimAntics error exit (253): a written `panic!()` or
+    /// `assert!(false)`, or the false edge of `cond?;` / `assert!(cond);`. (`return error;`
+    /// is an ordinary `return` of a value named `error`.)
     ReturnError {
         span: Span,
-        /// Written `panic!()`, rather than synthesized by `cond?;`.
+        /// Written `panic!()` (or `assert!(false)`), rather than synthesized by `cond?;`.
         panic: bool,
     },
     Expr {
@@ -1440,6 +1444,11 @@ pub enum V2Expr {
     Try {
         span: Span,
         inner: Box<V2Expr>,
+        /// Written as the statement `assert!(inner);` (a `bool` condition), not `inner?`:
+        /// it means the same, and lowers as `if inner {} else { panic!() }`, which keeps a
+        /// compound condition's short-circuit branches instead of a stored `bool`.
+        /// (`assert!(false);` parses as [`V2Stmt::ReturnError`].)
+        assert: bool,
     },
     /// Expression `match`: every arm yields a value, and the arms are exhaustive.
     Match {

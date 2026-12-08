@@ -277,7 +277,7 @@ impl<'a> TreeLowerer<'a> {
         Ok(())
     }
 
-    /// A `continue`'s step: a `repeat` counter's increment, or a range's edge test and step.
+    /// A `continue`'s step: a counted loop's counter increment, or a range's edge test and step.
     /// The edge test's `break` leaves the range loop: `brk_label` names it when the `continue`
     /// sits in an inner loop.
     pub(super) fn emit_continue_step(&mut self, step: &ContinueStep, brk_label: Option<&str>) {

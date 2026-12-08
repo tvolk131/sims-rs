@@ -42,7 +42,7 @@ impl<'a> TreeLowerer<'a> {
         &self,
         value: &'e V2Expr,
     ) -> Result<Option<RandomValue<'e>>> {
-        if let V2Expr::Try { span, inner } = value
+        if let V2Expr::Try { span, inner, .. } = value
             && let V2Expr::Call { callee, .. } = inner.as_ref()
             && self.is_builtin_random(callee, *span)?
         {

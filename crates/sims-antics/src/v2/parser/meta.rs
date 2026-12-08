@@ -258,8 +258,13 @@ impl Parser {
             ));
         }
         self.expect(&TokenKind::LParen, "'('")?;
-        let (shape_str, sspan) = self.expect_string("sprite shape name")?;
-        let shape = parse_furniture_shape(&shape_str, sspan)?;
+        let shape = if let Some((variant, vspan)) = self.eat_enum_variant("SpriteShape")? {
+            sprite_shape_variant(&variant, vspan)?
+        } else {
+            let (shape_str, sspan) =
+                self.expect_string("sprite shape ('SpriteShape::Name' or a name string)")?;
+            parse_furniture_shape(&shape_str, sspan)?
+        };
         let mut primary_rgb = [152u8, 112, 76];
         let mut accent_rgb = [204u8, 172, 132];
         let mut trim_rgb = [84u8, 58, 38];
@@ -300,6 +305,17 @@ impl Parser {
             accent_rgb,
             trim_rgb,
         })
+    }
+
+    /// `Enum::Variant` when the next tokens spell the path `ty::..` (its variant and span),
+    /// or nothing (no token is consumed).
+    pub(super) fn eat_enum_variant(&mut self, ty: &str) -> Result<Option<(String, Span)>> {
+        if !(self.is_ident(ty) && self.peek_at(1).kind == TokenKind::ColonColon) {
+            return Ok(None);
+        }
+        self.bump(); // the enum
+        self.bump(); // '::'
+        Ok(Some(self.expect_ident(&format!("a '{ty}' variant"))?))
     }
 
     fn parse_color_value(&mut self) -> Result<[u8; 3]> {

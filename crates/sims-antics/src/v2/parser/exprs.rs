@@ -374,6 +374,7 @@ impl Parser {
                     expr = V2Expr::Try {
                         span,
                         inner: Box::new(expr),
+                        assert: false,
                     };
                 }
                 TokenKind::LParen => {
@@ -536,6 +537,10 @@ impl Parser {
                     "_" => Err(Error::at(
                         tok.span,
                         "'_' is not a value: it only discards one ('let _ = expr;')",
+                    )),
+                    "assert" if self.peek().kind == TokenKind::Bang => Err(Error::at(
+                        tok.span,
+                        "'assert!(cond)' is not a value: it is a statement ('assert!(cond);')",
                     )),
                     "panic" if self.peek().kind == TokenKind::Bang => Err(Error::at(
                         tok.span,

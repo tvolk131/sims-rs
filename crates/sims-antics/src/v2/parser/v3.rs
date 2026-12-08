@@ -918,8 +918,24 @@ impl Parser {
                 attrs.only(&["interaction"], "an interaction method")?;
                 self.bump();
                 let (run_receiver, sim_binding, run_ctx) = self.parse_run_handler_params()?;
+                let returns_bool = if self.eat(&TokenKind::Arrow) {
+                    let ret_span = self.span();
+                    let ty = self.parse_type()?;
+                    if ty != V2Type::Bool {
+                        return Err(Error::at(
+                            ret_span,
+                            format!(
+                                "an interaction method returns 'bool' (whether the action succeeded) or nothing, not '{}'",
+                                ty.display_name()
+                            ),
+                        ));
+                    }
+                    true
+                } else {
+                    false
+                };
                 self.bound_vars.clear();
-                let run_body = self.parse_fn_body(false)?;
+                let run_body = self.parse_fn_body(returns_bool)?;
                 for a in interactions {
                     if let Some((ispan, _)) = a.index {
                         return Err(Error::at(
@@ -964,6 +980,7 @@ impl Parser {
                         sim_binding: sim_binding.clone(),
                         run_ctx: run_ctx.clone(),
                         run_body: run_body.clone(),
+                        returns_bool,
                         method: Some((name.clone(), kw_span)),
                     };
                     out.push(Pending::Interaction(Box::new(decl), guard));
