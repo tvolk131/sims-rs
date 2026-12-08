@@ -293,7 +293,11 @@ pub struct Callees {
 pub fn callees(text: &str, std_globals: &BTreeMap<&'static str, usize>) -> Option<Callees> {
     let file = parse_v2_file(text).ok()?;
     let mut out = Callees::default();
-    if file.uses.iter().any(|u| u.module_path == ["std", "globals"]) {
+    if file
+        .uses
+        .iter()
+        .any(|u| u.module_path == ["std", "globals"])
+    {
         for (&name, &arity) in std_globals {
             out.params.insert(
                 (Some("globals".to_owned()), name.to_owned()),

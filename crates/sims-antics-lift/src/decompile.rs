@@ -97,8 +97,8 @@ mod temps;
 mod tests;
 mod tidy;
 mod translate;
-mod unpin;
 mod typed_temps;
+mod unpin;
 mod walk;
 mod with_temps;
 

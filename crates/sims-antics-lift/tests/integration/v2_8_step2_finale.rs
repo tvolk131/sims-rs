@@ -86,7 +86,9 @@ fn a_temps_call_passes_the_temps_through() {
             "{caller}"
         );
         assert!(
-            caller.contains("temp[0] = 3;\n            temp[1] = 4;\n            call_with_temps!(self.add())?;"),
+            caller.contains(
+                "temp[0] = 3;\n            temp[1] = 4;\n            call_with_temps!(self.add())?;"
+            ),
             "{caller}"
         );
         lacks(caller, &["call 4300", "add(temp[0]", "(temps"]);
@@ -115,7 +117,10 @@ fn a_sim_tree_passes_the_sim_and_the_temps() {
     for report in both(source, 4301) {
         let caller = function(&report.source, "caller");
         // A behavioral lift drops the `?` of a helper that never returns `false`.
-        assert!(caller.contains("call_with_temps!(self.helper(sim))"), "{caller}");
+        assert!(
+            caller.contains("call_with_temps!(self.helper(sim))"),
+            "{caller}"
+        );
         assert!(!caller.contains("temps)"), "{caller}");
     }
 }

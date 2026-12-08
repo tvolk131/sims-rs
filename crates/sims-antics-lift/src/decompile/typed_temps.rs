@@ -137,7 +137,10 @@ fn typed_call(
     }
     let own = |n: u8, value: &str, single: bool| {
         value.replace(' ', "") == format!("temp[{n}]")
-            || (single && src.binding_at(p.temps, n).is_some_and(|(name, _)| name == value))
+            || (single
+                && src
+                    .binding_at(p.temps, n)
+                    .is_some_and(|(name, _)| name == value))
     };
     // A word staged for no parameter must already be in its temp.
     for (n, &(a, b)) in p.staged.iter().enumerate() {
@@ -190,8 +193,7 @@ fn typed_rewrites(src: &Src, p: &PassThrough, slots: &[AbiParamSlot]) -> Option<
         // The run's line goes whole when nothing else is on it.
         let mut range = pre?.range;
         let line = src.text[..range.start].rfind('\n').map_or(0, |n| n + 1);
-        if src.text[line..range.start].trim().is_empty()
-            && src.text[range.end..].starts_with('\n')
+        if src.text[line..range.start].trim().is_empty() && src.text[range.end..].starts_with('\n')
         {
             range = line..range.end + 1;
         }
@@ -331,7 +333,9 @@ fn extern_decl(
             })
             .collect();
     }
-    let new: Vec<String> = (0..width).map(|k| format!("#[temp({k})] arg_{k}: i16")).collect();
+    let new: Vec<String> = (0..width)
+        .map(|k| format!("#[temp({k})] arg_{k}: i16"))
+        .collect();
     let at = src.start(close)?;
     Some(vec![Rewrite {
         range: at..at,
@@ -431,7 +435,10 @@ impl Model {
 mod tests {
     use super::*;
 
-    fn typed(text: &str, params: &[((Option<&str>, &str), Vec<AbiParamSlot>)]) -> String {
+    /// A callee's module (or none) and name, with its parameter slots.
+    type Callee<'a> = ((Option<&'a str>, &'a str), Vec<AbiParamSlot>);
+
+    fn typed(text: &str, params: &[Callee]) -> String {
         let mut found = Callees::default();
         for ((m, f), slots) in params {
             found
@@ -446,34 +453,51 @@ mod tests {
     #[test]
     fn staged_words_bindings_and_a_store_run_name_the_parameters() {
         use AbiParamSlot::{Positional, Temp};
-        let body = |b: &str| format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n");
+        let body = |b: &str| {
+            format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n")
+        };
         let pair = vec![Positional, Positional];
         assert_eq!(
-            typed(&body("        globals::h(temps(3, x))?;"), &[((Some("globals"), "h"), pair.clone())]),
+            typed(
+                &body("        globals::h(temps(3, x))?;"),
+                &[((Some("globals"), "h"), pair.clone())]
+            ),
             body("        globals::h(3, x)?;")
         );
         // A binding of the temp, then a store run before a labelled block.
         assert_eq!(
             typed(
-                &body("        #[temp(0)] let mut v = 1;\n        unsafe { temp[1] = s; }\n        'b: {\n            if self.g(sim, temps) {\n                break 'b;\n            }\n        }"),
+                &body(
+                    "        #[temp(0)] let mut v = 1;\n        unsafe { temp[1] = s; }\n        'b: {\n            if self.g(sim, temps) {\n                break 'b;\n            }\n        }"
+                ),
                 &[((None, "g"), pair.clone())]
             ),
-            body("        #[temp(0)] let mut v = 1;\n        'b: {\n            if self.g(sim, v, s) {\n                break 'b;\n            }\n        }")
+            body(
+                "        #[temp(0)] let mut v = 1;\n        'b: {\n            if self.g(sim, v, s) {\n                break 'b;\n            }\n        }"
+            )
         );
         // `#[temp(k)]` parameters take their temps' words.
         assert_eq!(
-            typed(&body("        semi::j(temps(a, b));"), &[((Some("semi"), "j"), vec![Temp(1), Temp(0)])]),
+            typed(
+                &body("        semi::j(temps(a, b));"),
+                &[((Some("semi"), "j"), vec![Temp(1), Temp(0)])]
+            ),
             body("        semi::j(b, a);")
         );
         // A temp with no word to name it stays the pass-through's.
         assert_eq!(
-            typed(&body("        self.g(sim, temps(a));"), &[((None, "g"), pair.clone())]),
+            typed(
+                &body("        self.g(sim, temps(a));"),
+                &[((None, "g"), pair.clone())]
+            ),
             body("        self.g(sim, temps(a));")
         );
         // A store run a parameter does not take stays, and so does the call.
         assert_eq!(
             typed(
-                &body("        unsafe { temp[1] = s; temp[4] = t; }\n        self.g(sim, temps(a));"),
+                &body(
+                    "        unsafe { temp[1] = s; temp[4] = t; }\n        self.g(sim, temps(a));"
+                ),
                 &[((None, "g"), pair)]
             ),
             body("        unsafe { temp[1] = s; temp[4] = t; }\n        self.g(sim, temps(a));")
@@ -484,7 +508,9 @@ mod tests {
     fn an_extern_whose_calls_all_pass_the_temps_takes_temp_parameters() {
         let text = "object A {\n    extern \"L\" mod lib {\n        #[id(8200)] fn k(me: &mut Actor) -> bool;\n    }\n}\nimpl A {\n    fn f(&mut self) -> bool {\n        #[temp(0)] let w = 1;\n        lib::k(temps(w, 2))?;\n        lib::k(temps(3, 4))\n    }\n}\n";
         let mut found = Callees::default();
-        found.params.insert((Some("lib".into()), "k".into()), Vec::new());
+        found
+            .params
+            .insert((Some("lib".into()), "k".into()), Vec::new());
         found.open_externs.insert(("lib".into(), "k".into()));
         let src = Src::new(text).expect("tokenizes");
         let groups = extern_groups(&src, &found, &pass_throughs(&src));

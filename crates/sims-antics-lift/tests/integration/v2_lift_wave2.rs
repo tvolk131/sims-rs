@@ -252,8 +252,14 @@ fn temps_calls_to_trees_with_arguments_pass_the_temps() {
         };
         // v3.2 Wave 6G-2: the store, then the pass-through `call_with_temps!(..)` (a
         // literal call would pass no temps).
-        has(heat, &["temp[0] = 5;", "call_with_temps!(self.boil())", header]);
-        lacks(heat, &["call 4300(temps)", "(temps", "raw", "temp[0], temp[1]"]);
+        has(
+            heat,
+            &["temp[0] = 5;", "call_with_temps!(self.boil())", header],
+        );
+        lacks(
+            heat,
+            &["call 4300(temps)", "(temps", "raw", "temp[0], temp[1]"],
+        );
     }
 }
 

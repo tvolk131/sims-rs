@@ -169,8 +169,11 @@ impl<'a> Src<'a> {
         loop {
             // The `if`'s block: the first `{` at the statement's level that does not open an
             // `unsafe { }` expression.
-            let open = (at + 1..self.tokens.len())
-                .find(|&j| self.tree.encl[j] == Some(b) && self.kind(j) == Some(&K::LBrace) && !self.is_unsafe_brace(j))?;
+            let open = (at + 1..self.tokens.len()).find(|&j| {
+                self.tree.encl[j] == Some(b)
+                    && self.kind(j) == Some(&K::LBrace)
+                    && !self.is_unsafe_brace(j)
+            })?;
             let close = *self.tree.pair.get(&open)?;
             if !self.ident(close + 1, "else") {
                 return Some(close);
@@ -231,7 +234,12 @@ impl<'a> Src<'a> {
     /// blocks it opens on.
     fn in_scope(&self, f: usize, j: usize, k: usize) -> bool {
         match self.tree.encl[j] {
-            Some(o) if self.kind(o) == Some(&K::LParen) && (f..o).all(|p| self.kind(p) != Some(&K::LBrace)) => true,
+            Some(o)
+                if self.kind(o) == Some(&K::LParen)
+                    && (f..o).all(|p| self.kind(p) != Some(&K::LBrace)) =>
+            {
+                true
+            }
             Some(o) => self.within(o, k),
             None => false,
         }
@@ -259,7 +267,8 @@ impl<'a> Src<'a> {
         let shadowed = (at + 1..k).any(|p| {
             let named = self.ident(p, name)
                 && (self.ident(p.wrapping_sub(1), "let")
-                    || (self.ident(p.wrapping_sub(1), "mut") && self.ident(p.wrapping_sub(2), "let")));
+                    || (self.ident(p.wrapping_sub(1), "mut")
+                        && self.ident(p.wrapping_sub(2), "let")));
             (named || self.temp_attr(p).is_some_and(|(t, _)| t == n)) && self.in_scope(f, p, k)
         });
         (!shadowed).then(|| (self.slice(at, at).unwrap_or(""), at))
@@ -435,7 +444,10 @@ pub(super) fn pass_throughs(src: &Src) -> Vec<PassThrough> {
 /// The rewrites for the pass-through `p`.
 fn site(src: &Src, p: &PassThrough) -> Option<Site> {
     let (head, c, i) = (p.head, p.close, p.temps);
-    let wrapped = format!("call_with_temps!({})", p.call_with(src, &p.kept_text(src)?)?);
+    let wrapped = format!(
+        "call_with_temps!({})",
+        p.call_with(src, &p.kept_text(src)?)?
+    );
     let call_range = src.start(head)?..src.end(c)?;
 
     // The words `temps(..)` stores, in order: none for a word that is its own register, by
@@ -448,7 +460,9 @@ fn site(src: &Src, p: &PassThrough) -> Option<Site> {
             Some((name, _)) if a == b && value == name => {}
             // A word read by number keeps the store in `unsafe { }`.
             Some((name, _)) => stores.push((
-                ["temp[", "param[", "local["].iter().any(|w| value.contains(w)),
+                ["temp[", "param[", "local["]
+                    .iter()
+                    .any(|w| value.contains(w)),
                 format!("{name} = {value}; "),
             )),
             None if value.replace(' ', "") == format!("temp[{n}]") => {}
@@ -484,9 +498,15 @@ fn site(src: &Src, p: &PassThrough) -> Option<Site> {
             format!("{}{wrapped}{tail}", render(&stores))
         } else {
             // The raw stores after the last named one share the call's block.
-            let split = stores.iter().rposition(|(raw, _)| !raw).map_or(0, |n| n + 1);
+            let split = stores
+                .iter()
+                .rposition(|(raw, _)| !raw)
+                .map_or(0, |n| n + 1);
             let inner: String = stores[split..].iter().map(|(_, s)| s.as_str()).collect();
-            format!("{}unsafe {{ {inner}{wrapped}{tail} }}", render(&stores[..split]))
+            format!(
+                "{}unsafe {{ {inner}{wrapped}{tail} }}",
+                render(&stores[..split])
+            )
         };
         let range = src.start(first)?..src.end(after)?;
         return Some(Site {
@@ -539,7 +559,9 @@ pub(super) fn with_param_muts(text: &str) -> String {
     let mut at: BTreeSet<usize> = BTreeSet::new();
     for p in pass_throughs(&src) {
         for (n, &(a, b)) in p.staged.iter().enumerate() {
-            let Some((name, decl)) = u8::try_from(n).ok().and_then(|k| src.binding_at(p.temps, k))
+            let Some((name, decl)) = u8::try_from(n)
+                .ok()
+                .and_then(|k| src.binding_at(p.temps, k))
             else {
                 continue;
             };
@@ -584,9 +606,9 @@ pub(super) fn unread_binding_groups(text: &str) -> Vec<Vec<Rewrite>> {
         let Some(f) = src.fn_of(j) else {
             continue;
         };
-        let Some(body) = (f..j).find(|&k| {
-            src.kind(k) == Some(&K::LBrace) && src.tree.encl[k] == src.tree.encl[f]
-        }) else {
+        let Some(body) = (f..j)
+            .find(|&k| src.kind(k) == Some(&K::LBrace) && src.tree.encl[k] == src.tree.encl[f])
+        else {
             continue;
         };
         let Some(&end) = src.tree.pair.get(&body) else {
@@ -655,7 +677,8 @@ impl Model {
             }
             self.refresh_incremental_base(&text, iff_bytes);
             let base = text.clone();
-            let ok = |g: &[Vec<Rewrite>]| self.same_bytes(&mutable(apply_groups(&base, g)), iff_bytes);
+            let ok =
+                |g: &[Vec<Rewrite>]| self.same_bytes(&mutable(apply_groups(&base, g)), iff_bytes);
             let kept = keep_joint(&groups, &ok, WITH_TEMPS_BUILDS);
             if kept.is_empty() {
                 break;
@@ -694,7 +717,9 @@ mod tests {
 
     #[test]
     fn statements_conditions_and_staged_words() {
-        let body = |b: &str| format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n");
+        let body = |b: &str| {
+            format!("impl A {{\n    fn f(&mut self, sim: &mut Sim) -> bool {{\n{b}\n    }}\n}}\n")
+        };
         assert_eq!(
             spell(&body("        self.g(sim, temps);")),
             body("        unsafe { call_with_temps!(self.g(sim)); }")
@@ -704,16 +729,24 @@ mod tests {
             body("        unsafe { temp[0] = 3; temp[1] = x; call_with_temps!(globals::h())?; }")
         );
         assert_eq!(
-            spell(&body("        if !self.g(sim, temps, obj) {\n            return false;\n        }")),
-            body("        if !unsafe { call_with_temps!(self.g(sim, obj)) } {\n            return false;\n        }")
+            spell(&body(
+                "        if !self.g(sim, temps, obj) {\n            return false;\n        }"
+            )),
+            body(
+                "        if !unsafe { call_with_temps!(self.g(sim, obj)) } {\n            return false;\n        }"
+            )
         );
         assert_eq!(
             spell(&body("        let y = g(me, temps(temp[0], 4));")),
             body("        unsafe { temp[1] = 4; } let y = unsafe { call_with_temps!(g(me)) };")
         );
         assert_eq!(
-            spell(&body("        unsafe {\n            temp[1] = 2;\n            g(me, temps);\n        }")),
-            body("        unsafe {\n            temp[1] = 2;\n            call_with_temps!(g(me));\n        }")
+            spell(&body(
+                "        unsafe {\n            temp[1] = 2;\n            g(me, temps);\n        }"
+            )),
+            body(
+                "        unsafe {\n            temp[1] = 2;\n            call_with_temps!(g(me));\n        }"
+            )
         );
     }
 
@@ -751,7 +784,8 @@ mod tests {
 
     #[test]
     fn a_temp_parameter_stored_into_takes_mut() {
-        let text = "impl A {\n    fn f(&self, #[temp(0)] w: i16) {\n        g(temps(3));\n    }\n}\n";
+        let text =
+            "impl A {\n    fn f(&self, #[temp(0)] w: i16) {\n        g(temps(3));\n    }\n}\n";
         assert_eq!(
             spell(text),
             "impl A {\n    fn f(&self, #[temp(0)] mut w: i16) {\n        w = 3; unsafe { call_with_temps!(g()); }\n    }\n}\n"

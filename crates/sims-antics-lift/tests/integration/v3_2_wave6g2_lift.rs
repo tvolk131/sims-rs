@@ -139,7 +139,10 @@ fn a_temp_binding_and_a_local_lift_to_a_typed_call_with_no_unsafe() {
             let lifted = lift_source(src, behavioral);
             no_temps(&lifted);
             let stand = tree(&lifted, 4300);
-            assert!(stand.contains("self.snap_4301(sim, sim.motive.energy"), "{lifted}");
+            assert!(
+                stand.contains("self.snap_4301(sim, sim.motive.energy"),
+                "{lifted}"
+            );
             assert!(!stand.contains("unsafe"), "{lifted}");
             assert!(!stand.contains("call_with_temps!"), "{lifted}");
         }
