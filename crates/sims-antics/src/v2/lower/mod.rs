@@ -77,6 +77,9 @@ use self::builders::require_mut_ref;
 pub use self::builders::{BuilderChain, extract_builder_chain, is_builder_noun};
 use self::env::*;
 pub use self::incremental::{IncrementalBuildErr, IncrementalOutcome, IncrementalV2Base};
+/// The engine-word tables lowering names fields by, which the lint's typed-field tables are
+/// built from.
+pub use self::lvalue::GLOBAL_ENUM_WORDS;
 use self::matching::*;
 use self::object::*;
 use self::prim_table::*;
@@ -85,10 +88,9 @@ use self::raw::*;
 use self::schema::*;
 use self::scope::air_loop_label;
 use self::stmt::{is_unwrap_adapter, iter_combinator_misuse};
-/// The engine-word tables lowering names fields by, which the lint's typed-field tables are
-/// built from.
 pub use self::tree::{
     DEFINITION_FIELDS, EngineWord, EngineWordTy, OBJECT_DATA_WORDS, SIM_PERSON_WORDS,
+    STRICT_WORD_ENUM_KEYS, keeps_i16_uses,
 };
 use self::tree::{
     definition_field, neighbor_cell, neighbor_indexed_scope, object_data_word, sim_person_word,
@@ -812,25 +814,23 @@ fn is_engine_word(ty: &ValueType) -> bool {
 /// `gender_kind`'s `PersonKind`, `world.time_of_day`'s `TimeOfDay`): lenient as the engine
 /// flags words are. Every other engine enum (`BudgetCategory`, `RefreshMode`, ..) stays strict.
 fn is_engine_word_enum_key(key: &str) -> bool {
-    OBJECT_DATA_WORDS.iter().chain(SIM_PERSON_WORDS).any(
-        |(_, w)| matches!(w.ty, EngineWordTy::Enum(k) | EngineWordTy::StagedEnum(k) if k == key),
-    ) || lvalue::GLOBAL_ENUM_WORDS.iter().any(|&(_, k)| k == key)
+    OBJECT_DATA_WORDS
+        .iter()
+        .chain(SIM_PERSON_WORDS)
+        .any(|(_, w)| matches!(w.ty, EngineWordTy::Enum(k) if k == key))
+        || lvalue::GLOBAL_ENUM_WORDS.iter().any(|&(_, k)| k == key)
 }
 
-/// Whether `ty` is an engine enum word typed in Wave 6C-Types-1 (`self.pace`,
-/// `sim.posture`, `world.interface_mode`, ..), which also keeps its `i16` cell's arithmetic,
-/// compound stores and number patterns: the lift writes those words as numbers. `facing`
-/// and `gender_kind` keep the stricter Wave 6B-2 rules, so the lint's fix trials on them do
-/// not change.
+/// Whether `ty` is a lenient engine enum word that also keeps its `i16` cell's arithmetic,
+/// compound stores and number patterns (Wave 6C-Types-1's `self.pace`, `sim.posture`,
+/// `world.interface_mode`, ..): every engine word enum but the [`STRICT_WORD_ENUM_KEYS`].
+/// `facing` and `gender_kind` keep the stricter Wave 6B-2 rules, so the lint's fix trials on
+/// them do not change.
 fn keeps_i16_ops(ty: &ValueType) -> bool {
     let ValueType::Enum(key) = ty else {
         return false;
     };
-    OBJECT_DATA_WORDS
-        .iter()
-        .chain(SIM_PERSON_WORDS)
-        .any(|(_, w)| matches!(w.ty, EngineWordTy::StagedEnum(k) if k == key))
-        || lvalue::GLOBAL_ENUM_WORDS.iter().any(|&(_, k)| k == key)
+    is_engine_word_enum_key(key) && !STRICT_WORD_ENUM_KEYS.contains(&key.as_str())
 }
 
 /// Whether a value of type `ty` goes where an `i16` is asked for: an `i16`, or a lenient engine

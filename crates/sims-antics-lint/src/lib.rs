@@ -114,7 +114,7 @@ use consts::{
 pub use definite_init::{check_stmts_definite_init, first_unassigned_read};
 use directives::{Directives, stale_allows, unsuppressible_note};
 use draw_sites::{DrawSites, draw_sites};
-use engine::{data_flags, std_glob_fns};
+use engine::{CLOSED_DIRECTIONS_WORD, data_flags, std_glob_fns};
 pub use entry::lint_v2_ast_only;
 pub use entry::{
     lint_v2_anim_loops, lint_v2_common_tails, lint_v2_engine_fields, lint_v2_iter_anys,
@@ -129,8 +129,8 @@ pub use entry::{
 };
 use fields::{
     DEFINITION_WORDS, ENGINE_ENUM_WORDS, HANDLE_WORDS, OBJECT_WORDS, SELF_FIELDS, SIM_FIELDS,
-    SIM_GROUP_WORDS, SIM_WORDS, TypedField, hex_guid, is_enum_word, may_fold, one_or_two_tests,
-    proposed_engine_name, reads_ident, runs_a_quiet_node,
+    SIM_GROUP_WORDS, SIM_WORDS, TypedField, global_enum, hex_guid, is_strict_enum_word, may_fold,
+    one_or_two_tests, proposed_engine_name, reads_ident, runs_a_quiet_node,
 };
 use file_scope::{
     BodyScope, body_scope, cell_text_is, file_callables, file_callables_with, file_consts,

@@ -588,6 +588,7 @@ impl FileLinter<'_> {
         } = s
         {
             self.engine_enum_constant(target, value);
+            self.direction_mask_constant(target, value);
         }
         if let V2Stmt::Assign {
             target,
@@ -646,9 +647,12 @@ impl FileLinter<'_> {
                         Some("add `idle(n);` / `sleep(n);` inside it, or a `break` / `return`; a loop that never yields runs until the VM's per-tick iteration limit errors the object out".to_owned()));
                 }
             }
-            V2Stmt::Match { arms, .. } => {
+            V2Stmt::Match {
+                scrutinee, arms, ..
+            } => {
                 let pats: Vec<&MatchPattern> = arms.iter().map(|a| &a.pattern).collect();
                 self.enum_wildcard(&pats);
+                self.engine_match_constants(scrutinee, &pats);
             }
             V2Stmt::Expr { span, expr } => {
                 self.dropped_bool_call(*span, expr);
@@ -705,8 +709,8 @@ impl FileLinter<'_> {
                 rhs,
                 ..
             } => {
-                self.interface_mode_constant(lhs, rhs);
-                self.route_side_constant(lhs, rhs);
+                self.world_enum_constant(lhs, rhs);
+                self.direction_mask_constant(lhs, rhs);
                 self.engine_enum_constant(lhs, rhs);
                 self.engine_enum_constant(rhs, lhs);
             }
@@ -730,9 +734,12 @@ impl FileLinter<'_> {
                     );
                 }
             }
-            V2Expr::Match { arms, .. } => {
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => {
                 let pats: Vec<&MatchPattern> = arms.iter().map(|a| &a.pattern).collect();
                 self.enum_wildcard(&pats);
+                self.engine_match_constants(scrutinee, &pats);
             }
             V2Expr::If { else_value, .. } => {
                 if let V2Expr::If { span, .. } = else_value.as_ref() {

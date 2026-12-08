@@ -35,6 +35,9 @@ pub(super) fn std_glob_fns(path: &[String]) -> &'static [String] {
     }
 }
 
+/// Object data word 53, `closed_directions` (`std::flags::ClosedDirections`).
+pub(super) const CLOSED_DIRECTIONS_WORD: i64 = 53;
+
 /// The `std::flags` type of an object's data word, by index.
 pub(super) fn data_flags(index: i64) -> Option<&'static str> {
     Some(match index {
@@ -45,9 +48,15 @@ pub(super) fn data_flags(index: i64) -> Option<&'static str> {
         40 => "ObjectFlags2",
         42 => "Placement",
         43 => "BuyFlags",
+        CLOSED_DIRECTIONS_WORD => "ClosedDirections",
         _ => return None,
     })
 }
+
+/// The `std::flags` types whose words hold one direction's bit at a time, relative to an
+/// object's facing (`sim.route_side`, `self.closed_directions`): a one-bit mask compared
+/// with, assigned to or matched against one is a flag ([`FileLinter::direction_mask_constant`]).
+const DIRECTION_FLAGS: &[&str] = &["RouteSide", "ClosedDirections"];
 
 /// The `std::flags` type of an object or Sim's named flag word.
 fn field_flags(field: &str) -> Option<&'static str> {
@@ -60,6 +69,7 @@ fn field_flags(field: &str) -> Option<&'static str> {
         "placement" => "Placement",
         "buy_flags" => "BuyFlags",
         "route_side" => "RouteSide",
+        "closed_directions" => "ClosedDirections",
         _ => return None,
     })
 }
@@ -271,6 +281,11 @@ impl FileLinter<'_> {
             }
         }
         if foreign_glob {
+            // The new import outranks the glob for the whole file, so a name the file
+            // already spells may be the glob's and would change meaning.
+            if mentions_word(self.source, ty) {
+                return None;
+            }
             return Some((ty.to_owned(), Some(format!("use std::{module}::{ty};"))));
         }
         Some((ty.to_owned(), None))
@@ -333,19 +348,25 @@ impl FileLinter<'_> {
         );
     }
 
-    /// `untyped_engine_constant` on `world.interface_mode == N` (or `global[19]`, either
-    /// side, `!=` too): `N` as `InterfaceMode::<V> as i16`. The global is an `i16`, so the
-    /// enum value is cast back; an ordering (`<`) or a `match` arm is left alone.
-    pub(super) fn interface_mode_constant(&mut self, lhs: &V2Expr, rhs: &V2Expr) {
-        let is_mode = |e: &V2Expr| {
-            matches!(e, V2Expr::Index { base, index, .. }
-                if matches!(base.as_ref(), V2Expr::Ident(_, g) if g == "global")
-                    && matches!(index.as_ref(), V2Expr::Int(_, 19)))
+    /// `untyped_engine_constant` on a typed engine enum world word compared with a literal
+    /// (`world.interface_mode == 2`, `global[19]`, `world.time_of_day != 2`; either side):
+    /// the literal as its enum's variant (`InterfaceMode::Buy`, `TimeOfDay::Night`), which
+    /// builds the same nodes. An ordering (`world.time_of_day > 1`) is left alone.
+    pub(super) fn world_enum_constant(&mut self, lhs: &V2Expr, rhs: &V2Expr) {
+        let world_enum = |e: &V2Expr| match e {
+            V2Expr::Index { base, index, .. } if matches!(base.as_ref(), V2Expr::Ident(_, g) if g == "global") =>
+            {
+                let V2Expr::Int(_, n) = index.as_ref() else {
+                    return None;
+                };
+                global_enum(*n)
+            }
+            _ => None,
         };
-        if is_mode(lhs) {
-            self.engine_constant_as(rhs, "engine", "InterfaceMode", " as i16");
-        } else if is_mode(rhs) {
-            self.engine_constant_as(lhs, "engine", "InterfaceMode", " as i16");
+        if let Some(ty) = world_enum(lhs) {
+            self.engine_constant(rhs, "engine", ty);
+        } else if let Some(ty) = world_enum(rhs) {
+            self.engine_constant(lhs, "engine", ty);
         }
     }
 
@@ -353,30 +374,101 @@ impl FileLinter<'_> {
     /// assigned a literal (`self.facing = 4`, `sim.gender_kind == 0`): the literal as the
     /// enum's variant (`Direction::South`, `PersonKind::Male`), which builds the same nodes.
     pub(super) fn engine_enum_constant(&mut self, place: &V2Expr, lit: &V2Expr) {
-        let V2Expr::Field { field, .. } = place else {
-            return;
-        };
-        let Some(ty) = ENGINE_ENUM_WORDS
-            .iter()
-            .find(|(name, _)| name == field)
-            .map(|(_, ty)| *ty)
-        else {
+        let Some(ty) = self.enum_word_type(place) else {
             return;
         };
         self.engine_constant(lit, "engine", ty);
     }
 
-    /// `untyped_engine_constant` on `sim.route_side == N` (or `person[37]`, either side, `!=`
-    /// too): a single-bit mask `1, 2, 4, 8, 16, 32, 64, 128` as `RouteSide::<V>`.
-    pub(super) fn route_side_constant(&mut self, lhs: &V2Expr, rhs: &V2Expr) {
-        let is_route_side = |e: &V2Expr| self.flag_word_type(e) == Some("RouteSide");
-        let lit = if is_route_side(lhs) {
-            rhs
-        } else if is_route_side(rhs) {
-            lhs
-        } else {
-            return;
+    /// The `std::engine` enum of the typed engine word `place` names (`sim.posture`,
+    /// `self.pace`), as [`Self::flag_word_type`] reads a flag word: not on a state of the
+    /// same name, nor on a handle the body binds itself (`x: Board` may have a `pace` of
+    /// its own).
+    fn enum_word_type(&self, place: &V2Expr) -> Option<&'static str> {
+        let V2Expr::Field {
+            base: root, field, ..
+        } = place
+        else {
+            return None;
         };
+        let V2Expr::Ident(_, root) = root.as_ref() else {
+            return None;
+        };
+        if (root == "self" || root == "me") && self.states.contains_key(field) {
+            return None;
+        }
+        if !self.engine_flag_root(root) {
+            return None;
+        }
+        ENGINE_ENUM_WORDS
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, ty)| *ty)
+    }
+
+    /// `untyped_engine_constant` on a direction flags word ([`DIRECTION_FLAGS`]:
+    /// `sim.route_side`, `self.closed_directions`, by name or number) compared with (`==`,
+    /// `!=`, either side) or assigned a literal: a one-bit mask `1, 2, 4, .., 128` as the flag
+    /// it holds (`16` is `RouteSide::Back`, bit 5), which builds the same nodes.
+    pub(super) fn direction_mask_constant(&mut self, lhs: &V2Expr, rhs: &V2Expr) {
+        let direction = |e: &V2Expr| {
+            self.flag_word_type(e)
+                .filter(|ty| DIRECTION_FLAGS.contains(ty))
+        };
+        if let Some(ty) = direction(lhs) {
+            self.mask_constant(rhs, ty);
+        } else if let Some(ty) = direction(rhs) {
+            self.mask_constant(lhs, ty);
+        }
+    }
+
+    /// `untyped_engine_constant` on the integer patterns of a `match` on a typed engine
+    /// word: on an enum word (`match sim.posture`, `match world.time_of_day`) each value as
+    /// its variant (`1 =>` is `Posture::Sitting =>`); on a direction flags word
+    /// ([`DIRECTION_FLAGS`], `match sim.route_side`) each one-bit mask as its flag (`16 =>` is
+    /// `RouteSide::Back =>`). A pattern lowering matches by the same value builds the same
+    /// nodes.
+    pub(super) fn engine_match_constants(&mut self, scrutinee: &V2Expr, pats: &[&MatchPattern]) {
+        let enum_ty = match scrutinee {
+            V2Expr::Field { .. } => self.enum_word_type(scrutinee),
+            V2Expr::Index { base, index, .. } if matches!(base.as_ref(), V2Expr::Ident(_, g) if g == "global") => {
+                match index.as_ref() {
+                    V2Expr::Int(_, n) => global_enum(*n),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let flags_ty = self
+            .flag_word_type(scrutinee)
+            .filter(|ty| DIRECTION_FLAGS.contains(ty));
+        if enum_ty.is_none() && flags_ty.is_none() {
+            return;
+        }
+        fn ints(p: &MatchPattern, out: &mut Vec<(Span, i16)>) {
+            match p {
+                MatchPattern::Int(at, v) => out.push((*at, *v)),
+                MatchPattern::Or(_, alts) => alts.iter().for_each(|a| ints(a, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for p in pats {
+            ints(p, &mut found);
+        }
+        for (at, v) in found {
+            let lit = V2Expr::Int(at, i64::from(v));
+            if let Some(ty) = enum_ty {
+                self.engine_constant(&lit, "engine", ty);
+            } else if let Some(ty) = flags_ty {
+                self.mask_constant(&lit, ty);
+            }
+        }
+    }
+
+    /// `untyped_engine_constant` on the literal `lit` where a value of the direction flags
+    /// type `ty` goes: a one-bit mask as its flag.
+    fn mask_constant(&mut self, lit: &V2Expr, ty: &str) {
         let V2Expr::Int(at, v) = lit else {
             return;
         };
@@ -394,10 +486,10 @@ impl FileLinter<'_> {
             .unwrap_or(text.len());
         let raw = text[..len].to_owned();
         let bit = i64::from(v.trailing_zeros()) + 1;
-        let Some(variant) = proposed_engine_name("flags", "RouteSide", bit) else {
+        let Some(variant) = proposed_engine_name("flags", ty, bit) else {
             return;
         };
-        let Some((spelled, import)) = self.engine_type_scope("flags", "RouteSide") else {
+        let Some((spelled, import)) = self.engine_type_scope("flags", ty) else {
             return;
         };
         let Some(start) = self.offset(*at) else {
@@ -411,7 +503,7 @@ impl FileLinter<'_> {
         self.propose(
             UNTYPED_ENGINE_CONSTANT,
             *at,
-            format!("`{raw}` is `RouteSide` mask {v}, `{typed}`"),
+            format!("`{raw}` is `{ty}` mask {v}, `{typed}`"),
             help,
             typed.clone(),
             vec![TextEdit {
@@ -701,4 +793,12 @@ impl FileLinter<'_> {
             _ => {}
         }
     }
+}
+
+/// Whether `source` spells `word` as a whole identifier anywhere.
+fn mentions_word(source: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    source.match_indices(word).any(|(at, _)| {
+        !source[..at].ends_with(ident) && !source[at + word.len()..].starts_with(ident)
+    })
 }

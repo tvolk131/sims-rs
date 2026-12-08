@@ -410,7 +410,12 @@ impl FableLamp {
     );
     has(
         &lifted,
-        &["sim.posture = 1;", "self.in_use = 1;", "world.hour > 20"],
+        // Person word 0 is `posture`, and its value 1 `Posture::Sitting` (Wave 6C-Types-2).
+        &[
+            "sim.posture = Posture::Sitting;",
+            "self.in_use = 1;",
+            "world.hour > 20",
+        ],
     );
 }
 
