@@ -29,8 +29,8 @@ impl Object for OpenFloorLamp {
     const CATEGORY: Category = Category::Lighting;
     const DESCRIPTION: &str = "A clean-room standing floor lamp with toggleable warm light that boosts Room mood.";
     const GRAPHICS: &[Sprite] = &[
-        Sprite::procedural("floor_lamp", #F2E0AE, #FCF0CE, #745E3E),
-        Sprite::procedural("floor_lamp", #988C74, #B4A890, #604E34),
+        Sprite::procedural(SpriteShape::FloorLamp, #F2E0AE, #FCF0CE, #745E3E),
+        Sprite::procedural(SpriteShape::FloorLamp, #988C74, #B4A890, #604E34),
     ];
 
     fn init(&mut self) {
@@ -64,7 +64,7 @@ impl ToggleablePower for OpenFloorLamp {
     /// light.
     const LIT_LIGHT: i16 = 50;
 
-    const SWITCH_CLICK: Sound = Sound::preset("ui_click", "open_lamp_switch");
+    const SWITCH_CLICK: Sound = Sound::preset(SoundPreset::UiClick, "open_lamp_switch");
 
     const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
@@ -83,11 +83,12 @@ impl ToggleablePower for OpenFloorLamp {
     }
 
     #[interaction("Turn On Light", autonomy = 40, advertises = [room +40 (min: 0), fun +0 (min: 0)], guard = Self::can_turn_on_light)]
-    fn turn_on_light(&mut self, sim: &mut Sim) {
+    fn turn_on_light(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.turn_on_light_here(sim);
+        true
     }
 
     /// Clicks the lamp on, once the Sim stands at it.
@@ -101,11 +102,12 @@ impl ToggleablePower for OpenFloorLamp {
     }
 
     #[interaction("Turn Off Light", autonomy = 0, guard = Self::can_turn_off_light)]
-    fn turn_off_light(&mut self, sim: &mut Sim) {
+    fn turn_off_light(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.turn_off_light_here(sim);
+        true
     }
 
     /// Clicks the lamp off, once the Sim stands at it.

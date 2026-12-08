@@ -43,7 +43,7 @@ impl Object for OpenRetroTelevision {
     const PRICE: u16 = 380;
     const CATEGORY: Category = Category::Electronics;
     const DESCRIPTION: &str = "A clean-room cabinet television with three channels to flip between, a set that wears out with use, and a panel any Sim can repair (a handy one sooner).";
-    const SPRITE: Sprite = Sprite::procedural("television", #765438, #364856, #423022);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Television, #765438, #364856, #423022);
 
     /// A set saved broken before a broken set dragged its room down gets its static back (and a
     /// working one none), and its room is counted again: the load counts the rooms before it
@@ -94,19 +94,20 @@ impl ToggleableDevice for OpenRetroTelevision {
     /// The room impact (object data word 7) of a broken set showing static.
     const BROKEN_ROOM_IMPACT: i16 = -5;
 
-    const SWITCH_CLICK: Sound = Sound::preset("ui_click", "open_tv_click");
-    const JINGLE: Sound = Sound::preset("chime", "open_tv_jingle");
-    const FIZZLE: Sound = Sound::preset("soft_thud", "open_tv_fizzle");
-    const WRENCH: Sound = Sound::preset("wrench_clank", "open_tv_wrench");
+    const SWITCH_CLICK: Sound = Sound::preset(SoundPreset::UiClick, "open_tv_click");
+    const JINGLE: Sound = Sound::preset(SoundPreset::Chime, "open_tv_jingle");
+    const FIZZLE: Sound = Sound::preset(SoundPreset::SoftThud, "open_tv_fizzle");
+    const WRENCH: Sound = Sound::preset(SoundPreset::WrenchClank, "open_tv_wrench");
 
     const VIEWER: Slot = Slot::routing([0.0, -1.25, 0.0]).sitting();
 
     #[interaction("Watch TV", autonomy = 60, advertises = [fun +70 (min: 0)], lock = self.occupied, guard = Self::can_watch_tv)]
-    fn watch_tv(&mut self, sim: &mut Sim) {
+    fn watch_tv(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.watch_here(sim);
+        true
     }
 
     /// Watches the current channel until Fun is full, the Sim is called away, or the sitting
@@ -120,7 +121,8 @@ impl ToggleableDevice for OpenRetroTelevision {
         // The sitting's count, shown on the set as each cycle ends.
         let mut cycles: i16 = 0;
         self.watch_cycles = cycles;
-        for _ in 0..MAX_WATCH_CYCLES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_WATCH_CYCLES {
             if sim.motive.fun >= 100 {
                 break;
             }
@@ -151,11 +153,12 @@ impl ToggleableDevice for OpenRetroTelevision {
     }
 
     #[interaction("Change Channel", autonomy = 0, guard = Self::can_change_channel)]
-    fn change_channel(&mut self, sim: &mut Sim) {
+    fn change_channel(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.change_channel_here(sim);
+        true
     }
 
     /// Clicks over to the next of the three channels.
@@ -170,7 +173,7 @@ impl ToggleableDevice for OpenRetroTelevision {
     }
 
     #[interaction("Repair", autonomy = 40, advertises = [room +30 (min: 0), fun +40 (min: 0)], lock = self.occupied, guard = Self::can_repair)]
-    fn repair(&mut self, sim: &mut Sim) {
+    fn repair(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
@@ -179,6 +182,7 @@ impl ToggleableDevice for OpenRetroTelevision {
             return false;
         }
         self.repair_here(sim);
+        true
     }
 
     /// Works on the set's back panel; a handier Sim finishes sooner, and a novice tires more

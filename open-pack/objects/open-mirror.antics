@@ -5,6 +5,7 @@
 use crate::common::helpers::{approach_near, fit_for_hobby, gain_skill, hobby_stretch};
 use std::math::min;
 
+#[derive(Default)]
 struct OpenHallMirror {
     occupied: bool,
     /// The last speech's stretches.
@@ -15,24 +16,13 @@ struct OpenHallMirror {
     freshen_cycles: i16,
 }
 
-impl Default for OpenHallMirror {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-            lines: 0,
-            speeches: 0,
-            freshen_cycles: 0,
-        }
-    }
-}
-
 impl Object for OpenHallMirror {
     const NAME: &str = "Open Hall Mirror";
     const GUID: u32 = 0x7F00_00A2;
     const PRICE: u16 = 180;
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room oval glass in a birch frame: rehearse a speech for Fun and Charisma, or straighten up for a quick lift in Hygiene and Comfort.";
-    const SPRITE: Sprite = Sprite::procedural("mirror", #C8D8E4, #EEF4F8, #8A6E4A);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Mirror, #C8D8E4, #EEF4F8, #8A6E4A);
 
     fn init(&mut self) {
         // Buy Mode: it hangs at the floor level, on a floor or on bare ground, with a wall (not a
@@ -66,14 +56,14 @@ impl OpenHallMirror {
     /// The mirror's tallies stop here rather than wrap.
     const MAX_TALLY: i16 = 30000;
 
-    const RECITE: Sound = Sound::preset("ui_click", "open_mirror_recite");
-    const BOW: Sound = Sound::preset("chime", "open_mirror_bow");
-    const PRIM: Sound = Sound::preset("ui_click", "open_mirror_prim");
+    const RECITE: Sound = Sound::preset(SoundPreset::UiClick, "open_mirror_recite");
+    const BOW: Sound = Sound::preset(SoundPreset::Chime, "open_mirror_bow");
+    const PRIM: Sound = Sound::preset(SoundPreset::UiClick, "open_mirror_prim");
 
     const FRONT: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
     #[interaction("Practice Speech", autonomy = 40, advertises = [fun +40 (min: 0)], lock = self.occupied, guard = Self::can_practice_speech)]
-    fn practice_speech(&mut self, sim: &mut Sim) {
+    fn practice_speech(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
@@ -82,6 +72,7 @@ impl OpenHallMirror {
             return false;
         }
         self.speech_here(sim);
+        true
     }
 
     /// Rehearses stretch after stretch until the speech runs its course, the Sim is called away,
@@ -94,7 +85,8 @@ impl OpenHallMirror {
         // The speech's stretches, shown on the mirror as each one ends.
         let mut lines: i16 = 0;
         self.lines = lines;
-        for _ in 0..MAX_LINES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_LINES {
             if !fit_for_hobby(sim) {
                 break;
             }
@@ -125,11 +117,12 @@ impl OpenHallMirror {
     }
 
     #[interaction("Freshen Up", autonomy = 0, lock = self.occupied)]
-    fn freshen_up(&mut self, sim: &mut Sim) {
+    fn freshen_up(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
         self.freshen_here(sim);
+        true
     }
 
     /// Straightens up at the glass: each short stretch gives a little Hygiene and Comfort (never
@@ -139,7 +132,8 @@ impl OpenHallMirror {
         play_sound(PRIM);
         let mut cycles: i16 = 0;
         self.freshen_cycles = cycles;
-        for _ in 0..FRESHEN_CYCLES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..FRESHEN_CYCLES {
             sleep(FRESHEN_TICKS);
             sim.motive.hygiene = min(sim.motive.hygiene + HYGIENE_STEP, 100);
             sim.motive.comfort = min(sim.motive.comfort + COMFORT_STEP, 100);

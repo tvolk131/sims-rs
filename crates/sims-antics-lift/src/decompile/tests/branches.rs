@@ -748,3 +748,36 @@ fn a_tree_without_its_extras_spells_the_padded_idle_notice() {
     };
     assert_eq!(bytes(&rebuilt), bytes(&iff), "{text}");
 }
+
+#[test]
+fn a_tree_without_its_wave3_spellings_keeps_its_error_guard_an_if() {
+    // Without the wave 3 spellings a guard with an error arm is the `if` it was before
+    // v3.2, and builds the same bytes. `assert_test` asks `wave3()` itself, so the chain
+    // fold in `if_rest` and `assert_guard` agree on it (v3.2 Wave 6A-2, Sol review round 1).
+    let iff = compile_source(
+        "#[derive(Default)]\nstruct V32ChainGate {}\n\nimpl Object for V32ChainGate {\n    const NAME: &str = \"V3.2 Chain Gate\";\n    const GUID: u32 = 0x7E32_0010;\n}\n\nimpl V32ChainGate {\n    #[bhav(id = 4200)] fn t(&mut self, sim: &mut Sim) {\n        if sim.motive.hunger == 1 {\n            sim.motive.fun = 3;\n        } else if sim.motive.hunger == 2 {\n            sim.motive.fun = 4;\n        } else {\n            panic!();\n        }\n        sim.motive.comfort = 5;\n    }\n}\n",
+    );
+    let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+    let mut plan = Plan::initial(&model);
+    let text = tree_text(&model.generate(&plan));
+    assert!(text.contains("assert!("), "{text}");
+    plan.pre_wave3.insert(4200);
+    assert_ne!(plan.tree_drops(4200) & DROP_WAVE3, 0);
+    let generated = model.generate(&plan);
+    let text = tree_text(&generated);
+    let flat: String = text.split_whitespace().collect();
+    assert!(!flat.contains("assert!"), "{text}");
+    assert!(
+        flat.contains("}else{if!(sim.motive[Motive::Hunger]==2){panic!();}"),
+        "{text}"
+    );
+    let rebuilt = {
+        let _legacy = sims_antics::v2::LiftSyntaxGuard::set(true);
+        compile_source(&generated.text)
+    };
+    let bytes = |iff: &Iff| {
+        iff.data(iff.get(b"BHAV", 4200).expect("BHAV 4200"))
+            .to_vec()
+    };
+    assert_eq!(bytes(&rebuilt), bytes(&iff), "{text}");
+}

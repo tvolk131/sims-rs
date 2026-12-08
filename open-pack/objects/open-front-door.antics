@@ -23,6 +23,7 @@ use crate::common::work::write_record;
 use std::math::max;
 use std::math::min;
 
+#[derive(Default)]
 struct OpenOakFrontDoor {
     occupied: bool,
     welcomed_guests: i16,
@@ -34,26 +35,13 @@ struct OpenOakFrontDoor {
     promotions: i16,
 }
 
-impl Default for OpenOakFrontDoor {
-    fn default() -> Self {
-        Self {
-            occupied: false,
-            welcomed_guests: 0,
-            locked: false,
-            shifts_worked: 0,
-            shifts_cut_short: 0,
-            promotions: 0,
-        }
-    }
-}
-
 impl Object for OpenOakFrontDoor {
     const NAME: &str = "Open Oak Front Door";
     const GUID: u32 = 0x7F00_0080;
     const PRICE: u16 = 180;
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room architectural entry door with knock/welcome social interaction, lock state, and the daily walk out to work.";
-    const SPRITE: Sprite = Sprite::procedural("front_door", #885634, #D6C698, #4E3422);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::FrontDoor, #885634, #D6C698, #4E3422);
 
     fn init(&mut self, lot: &Lot) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -79,8 +67,8 @@ impl OpenOakFrontDoor {
     /// A Sim with this much Social stays inside.
     const MAX_GREETER_SOCIAL: i16 = 90;
 
-    const KNOCK: Sound = Sound::preset("wood_creak", "open_door_knock");
-    const BELL: Sound = Sound::preset("chime", "open_door_bell");
+    const KNOCK: Sound = Sound::preset(SoundPreset::WoodCreak, "open_door_knock");
+    const BELL: Sound = Sound::preset(SoundPreset::Chime, "open_door_bell");
 
     /// A shift at the co-op: an hour of work at the door (1800 ticks, a tick being two game
     /// seconds), in 40 stretches of 45 ticks. Each stretch costs a point of Energy and earns two
@@ -115,11 +103,12 @@ impl OpenOakFrontDoor {
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     #[interaction("Knock and Welcome", autonomy = 35, advertises = [social +40 (min: 0), fun +15 (min: 0)], lock = self.occupied, guard = Self::can_knock_and_welcome)]
-    fn knock_and_welcome(&mut self, sim: &mut Sim) {
+    fn knock_and_welcome(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.greet_passersby(sim);
+        true
     }
 
     fn can_knock_and_welcome(&self, sim: &Sim) -> bool {
@@ -132,7 +121,8 @@ impl OpenOakFrontDoor {
     fn greet_passersby(&mut self, sim: &mut Sim) {
         play_sound(KNOCK);
         self.welcomed_guests += 1;
-        for _ in 0..GREET_CYCLES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..GREET_CYCLES {
             sleep(GREET_TICKS);
             sim.motive.social = min(sim.motive.social + SOCIAL_STEP, 100);
             sim.motive.fun = min(sim.motive.fun + FUN_STEP, 100);
@@ -141,11 +131,12 @@ impl OpenOakFrontDoor {
     }
 
     #[interaction("Lock Door", autonomy = 0, guard = Self::can_lock_door)]
-    fn lock_door(&mut self, sim: &mut Sim) {
+    fn lock_door(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.turn_lock(sim, true);
+        true
     }
 
     fn can_lock_door(&self, sim: &Sim) -> bool {
@@ -153,11 +144,12 @@ impl OpenOakFrontDoor {
     }
 
     #[interaction("Unlock Door", autonomy = 0, guard = Self::can_unlock_door)]
-    fn unlock_door(&mut self, sim: &mut Sim) {
+    fn unlock_door(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.turn_lock(sim, false);
+        true
     }
 
     fn can_unlock_door(&self, sim: &Sim) -> bool {
@@ -206,7 +198,8 @@ impl OpenOakFrontDoor {
     fn work_shift(&mut self, sim: &mut Sim, world: &World, lot: &Lot) -> bool {
         play_sound(KNOCK);
         let mut stretches: i16 = 0;
-        for _ in 0..SHIFT_CYCLES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..SHIFT_CYCLES {
             if !fit_for_work(sim) {
                 break;
             }

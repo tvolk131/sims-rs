@@ -203,7 +203,7 @@ pub(super) fn mac_string_table(iff: &Iff, id: u16) -> Option<Vec<String>> {
 
 /// A `strings` entry name from its text: its first words in snake case, else `s<N>`
 /// (`n` is the entry's number from 1), unique within the object.
-fn string_entry_name(text: &str, n: usize, used: &mut BTreeSet<String>) -> String {
+pub(super) fn string_entry_name(text: &str, n: usize, used: &mut BTreeSet<String>) -> String {
     const RESERVED: &[&str] = &[
         "if",
         "else",
@@ -227,7 +227,6 @@ fn string_entry_name(text: &str, n: usize, used: &mut BTreeSet<String>) -> Strin
         "continue",
         "raw",
         "defer",
-        "repeat",
         "sound",
         "object",
         "mod",

@@ -21,7 +21,7 @@ Patterns the specs use, for writing new ones:
   lost. An object changes Room by its room impact (`self.room_impact`, data word 7), which the
   room score adds up. Check the word with `data = { 7 = ... }`, and the room itself in a placed
   room (below).
-- **Cancel-safe loops through `action`, as the Sim, with a priority.** `cancel_on_abort`
+- **Cancel-safe loops through `action`, as the Sim, with a priority.** `#[cancel_on_abort]`
   (and the `std::motives` loops) stop when the Sim's action priority is 0, which it is for a
   Sim with no running action. `me = "sim"` with `given = { sim = { priority = 50 } }` runs the
   loop; `priority = 0` is a cancelled action.

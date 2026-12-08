@@ -10,13 +10,8 @@
 // The starter house puts one in each `[[doorway]]` (`starter-house.toml`). It is not sold: it has
 // no catalog category.
 
+#[derive(Default)]
 struct OpenArchway {}
-
-impl Default for OpenArchway {
-    fn default() -> Self {
-        Self {}
-    }
-}
 
 impl Object for OpenArchway {
     const NAME: &str = "Open Archway";
@@ -24,7 +19,7 @@ impl Object for OpenArchway {
     const PRICE: u16 = 0;
     const OBJECT_TYPE: u16 = 8;
     const DESCRIPTION: &str = "A clean-room doorway through a starter-house wall, with a threshold mat on either side.";
-    const SPRITE: Sprite = Sprite::procedural("meal_plate", #7A5A3A, #7A5A3A, #5E4430);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::MealPlate, #7A5A3A, #7A5A3A, #5E4430);
     const MASTER_ID: u16 = 1;
     const TILES: &[Tile] = &[
         Tile {

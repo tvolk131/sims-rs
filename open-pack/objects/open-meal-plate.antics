@@ -31,7 +31,7 @@ impl Object for OpenMealPlate {
     const GUID: u32 = 0x7F00_0023;
     const PRICE: u16 = 0;
     const DESCRIPTION: &str = "A clean-room plated meal that restores Hunger bite by bite and leaves a dirty plate to clear away.";
-    const SPRITE: Sprite = Sprite::procedural("meal_plate", #F2F0EA, #C48044, #58924C);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::MealPlate, #F2F0EA, #C48044, #58924C);
 
     fn init(&mut self) {
         // The floor, or a counter top the counter plates it on.
@@ -54,16 +54,17 @@ impl OpenMealPlate {
     const CLEAR_CYCLES: i16 = 2;
     const CLEAR_TICKS: i16 = 4;
 
-    const EAT_SFX: Sound = Sound::preset("chime", "open_plate_eat");
-    const DISPOSE_SFX: Sound = Sound::preset("ui_click", "open_plate_dispose");
+    const EAT_SFX: Sound = Sound::preset(SoundPreset::Chime, "open_plate_eat");
+    const DISPOSE_SFX: Sound = Sound::preset(SoundPreset::UiClick, "open_plate_dispose");
 
     const FRONT: Slot = Slot::routing([0.0, -0.55, 0.0]).sitting();
 
     #[interaction("Eat Meal", autonomy = 60, advertises = [hunger +80 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_eat_meal)]
-    fn eat_meal(&mut self, sim: &mut Sim) {
+    fn eat_meal(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) || !self.eat_here(sim) {
             return false;
         }
+        true
     }
 
     fn can_eat_meal(&self, sim: &Sim) -> bool {
@@ -78,7 +79,8 @@ impl OpenMealPlate {
         let per_bite = self.nutrition / BITES;
         let mut left = self.nutrition;
         let mut eaten: i16 = 0;
-        for _ in 0..BITES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..BITES {
             sleep(BITE_TICKS);
             sim.motive.hunger += per_bite;
             left -= per_bite;
@@ -99,11 +101,12 @@ impl OpenMealPlate {
     }
 
     #[interaction("Clean Up", autonomy = 70, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_clean_up)]
-    fn clean_up(&mut self, sim: &mut Sim, lot: &mut Lot) {
+    fn clean_up(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool {
         if !approach_near(sim) {
             return false;
         }
         self.clean_up_here(sim, lot);
+        true
     }
 
     fn can_clean_up(&self, sim: &Sim) -> bool {

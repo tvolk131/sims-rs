@@ -7,22 +7,12 @@ use crate::common::helpers::{approach, gain_skill};
 use std::engine::RefreshMode;
 use std::math::{max, min};
 
+#[derive(Default)]
 struct OpenHearthStove {
     meals_cooked: i16,
     occupied: bool,
     grime: i16,
     scorched_meals: i16,
-}
-
-impl Default for OpenHearthStove {
-    fn default() -> Self {
-        Self {
-            meals_cooked: 0,
-            occupied: false,
-            grime: 0,
-            scorched_meals: 0,
-        }
-    }
 }
 
 impl Object for OpenHearthStove {
@@ -31,7 +21,7 @@ impl Object for OpenHearthStove {
     const PRICE: u16 = 490;
     const CATEGORY: Category = Category::Appliances;
     const DESCRIPTION: &str = "A clean-room kitchen range that simmers meals faster and better with Cooking skill, and needs a scrub once it gets greasy.";
-    const SPRITE: Sprite = Sprite::procedural("stove", #DADEE4, #949CA6, #2E343C);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Stove, #DADEE4, #949CA6, #2E343C);
 
     fn init(&mut self) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -74,9 +64,9 @@ impl OpenHearthStove {
     const MAX_SCRUB_CYCLES: i16 = 12;
     const SCRUB_XP: i16 = 3;
 
-    const SIZZLE: Sound = Sound::preset("sizzle", "open_stove_sizzle");
-    const SMOKE: Sound = Sound::preset("soft_thud", "open_stove_smoke");
-    const SCRUB: Sound = Sound::preset("wood_creak", "open_stove_scrub");
+    const SIZZLE: Sound = Sound::preset(SoundPreset::Sizzle, "open_stove_sizzle");
+    const SMOKE: Sound = Sound::preset(SoundPreset::SoftThud, "open_stove_smoke");
+    const SCRUB: Sound = Sound::preset(SoundPreset::WoodCreak, "open_stove_scrub");
 
     const FRONT: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
@@ -96,7 +86,8 @@ impl OpenHearthStove {
             play_sound(SIZZLE);
             let cycles = max(NOVICE_COOK_CYCLES - cooking_skill / SKILL_PER_SAVED_CYCLE, QUICKEST_COOK_CYCLES);
             let mut stirred: i16 = 0;
-            for _ in 0..cycles cancel_on_abort {
+            #[cancel_on_abort]
+            for _ in 0..cycles {
                 sleep(COOK_TICKS);
                 stirred += 1;
             }
@@ -135,11 +126,12 @@ impl OpenHearthStove {
     }
 
     #[interaction("Scrub Stove", autonomy = 40, advertises = [room +40 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_scrub_stove)]
-    fn scrub_stove(&mut self, sim: &mut Sim) {
+    fn scrub_stove(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.scrub_here(sim);
+        true
     }
 
     fn can_scrub_stove(&self, sim: &Sim) -> bool {
@@ -152,7 +144,8 @@ impl OpenHearthStove {
     fn scrub_here(&mut self, sim: &mut Sim) {
         play_sound(SCRUB);
         let mut grime = self.grime;
-        for _ in 0..MAX_SCRUB_CYCLES cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_SCRUB_CYCLES {
             if grime <= 0 {
                 break;
             }

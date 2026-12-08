@@ -6,7 +6,7 @@ use crate::common::helpers::{approach, set_toggle_state};
 pub trait ToggleablePower: Object {
     const INITIAL_POWER: bool = false;
 
-    const SWITCH_CLICK: Sound = Sound::preset("ui_click");
+    const SWITCH_CLICK: Sound = Sound::preset(SoundPreset::UiClick);
 
     fn on_power_changed(&mut self, sim: &mut Sim, on: bool) {}
 
@@ -22,7 +22,7 @@ pub trait ToggleablePower: Object {
 pub trait ToggleableDevice: Object {
     const INITIAL_POWER: bool = false;
 
-    const SWITCH_CLICK: Sound = Sound::preset("ui_click");
+    const SWITCH_CLICK: Sound = Sound::preset(SoundPreset::UiClick);
 
     fn on_power_changed(&mut self, sim: &mut Sim, on: bool) {}
 
@@ -32,11 +32,12 @@ pub trait ToggleableDevice: Object {
     }
 
     #[interaction("Turn On", autonomy = 0, guard = Self::can_turn_on)]
-    fn turn_on(&mut self, sim: &mut Sim) {
+    fn turn_on(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.turn_on_here(sim);
+        true
     }
 
     /// Flips the switch on, once the Sim stands at the device.
@@ -50,11 +51,12 @@ pub trait ToggleableDevice: Object {
     }
 
     #[interaction("Turn Off", autonomy = 0, guard = Self::can_turn_off)]
-    fn turn_off(&mut self, sim: &mut Sim) {
+    fn turn_off(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.turn_off_here(sim);
+        true
     }
 
     /// Flips the switch off, once the Sim stands at the device.

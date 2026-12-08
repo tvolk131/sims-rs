@@ -499,3 +499,18 @@ fn the_late_gated_lint_proposes_its_two_rules_only() {
         "{late:?}"
     );
 }
+
+#[test]
+fn repeat_names_a_string_entry() {
+    // `repeat` is an ordinary name since v3.2 (no loop keyword): a text that starts with it
+    // is named by it, as any other word, and a reserved word still is not.
+    let mut used = BTreeSet::new();
+    assert_eq!(
+        super::strings::string_entry_name("Repeat", 1, &mut used),
+        "repeat"
+    );
+    assert_eq!(
+        super::strings::string_entry_name("Loop", 2, &mut used),
+        "s2"
+    );
+}

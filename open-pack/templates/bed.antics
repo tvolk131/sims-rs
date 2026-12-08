@@ -24,8 +24,8 @@ pub trait BedBase: Object {
     /// The room impact (object data word 7) of rumpled covers: the room score counts it.
     const UNMADE_ROOM_IMPACT: i16 = -3;
 
-    const SETTLE: Sound = Sound::preset("soft_thud");
-    const TIDY: Sound = Sound::preset("soft_thud");
+    const SETTLE: Sound = Sound::preset(SoundPreset::SoftThud);
+    const TIDY: Sound = Sound::preset(SoundPreset::SoftThud);
 
     /// Sleeps until Energy reaches `WAKE_ENERGY`, the cycles run out, or the Sim is woken,
     /// counting the cycles slept in `completed`.

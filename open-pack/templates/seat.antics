@@ -12,7 +12,7 @@ pub trait SeatBase: Object {
     const COMFORT_STEP: i16 = 5;
     const MAX_ENTRY_COMFORT: i16 = 95;
 
-    const CREAK: Sound = Sound::preset("wood_creak");
+    const CREAK: Sound = Sound::preset(SoundPreset::WoodCreak);
 
     const SEAT_ENTRY: Slot = Slot::routing([0.0, -0.75, 0.0]).sitting();
 

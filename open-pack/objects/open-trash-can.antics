@@ -27,7 +27,7 @@ impl Object for OpenPedalTrashCan {
     const PRICE: u16 = 45;
     const CATEGORY: Category = Category::Misc;
     const DESCRIPTION: &str = "A clean-room kitchen pedal bin with dispose and cancel-safe empty loops to keep rooms tidy.";
-    const SPRITE: Sprite = Sprite::procedural("trash_can", #A4AEB6, #C4CED4, #585E66);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::TrashCan, #A4AEB6, #C4CED4, #585E66);
 
     fn init(&mut self) {
         // Buy Mode: it stands at the floor level, on a floor or on bare ground, turns a quarter at
@@ -69,7 +69,7 @@ impl OpenPedalTrashCan {
     /// How keen the kitchen is to scrape a plate into this can.
     const SCRAPS_SCORE: i16 = 50;
 
-    const LID: Sound = Sound::preset("soft_thud", "open_trash_lid");
+    const LID: Sound = Sound::preset(SoundPreset::SoftThud, "open_trash_lid");
 
     const FRONT: Slot = Slot::routing([0.0, -0.60, 0.0]);
 
@@ -89,11 +89,12 @@ impl OpenPedalTrashCan {
     }
 
     #[interaction("Dispose Trash", autonomy = 0, lock = self.occupied, guard = Self::can_dispose_trash)]
-    fn dispose_trash(&mut self, sim: &mut Sim) {
+    fn dispose_trash(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.dispose_here(sim);
+        true
     }
 
     fn can_dispose_trash(&self, sim: &Sim) -> bool {
@@ -116,11 +117,12 @@ impl OpenPedalTrashCan {
     }
 
     #[interaction("Empty Trash", autonomy = 65, advertises = [room +45 (min: 0), fun +0 (min: 0)], lock = self.occupied, guard = Self::can_empty_trash)]
-    fn empty_trash(&mut self, sim: &mut Sim) {
+    fn empty_trash(&mut self, sim: &mut Sim) -> bool {
         if !approach(sim) {
             return false;
         }
         self.empty_here(sim);
+        true
     }
 
     fn can_empty_trash(&self, sim: &Sim) -> bool {
@@ -132,7 +134,8 @@ impl OpenPedalTrashCan {
     #[bhav(id = 4201)]
     fn empty_here(&mut self, sim: &mut Sim) {
         play_sound(LID);
-        for _ in 0..MAX_TRASH cancel_on_abort {
+        #[cancel_on_abort]
+        for _ in 0..MAX_TRASH {
             if self.trash_count <= 0 {
                 break;
             }

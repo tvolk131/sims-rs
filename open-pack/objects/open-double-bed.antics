@@ -11,6 +11,7 @@ enum BedSide {
     Right = 2,
 }
 
+#[derive(Default)]
 struct OpenDoubleBed {
     occupancy: BedSide,
     reserved: i16, // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
@@ -18,23 +19,12 @@ struct OpenDoubleBed {
     unmade: bool,
 }
 
-impl Default for OpenDoubleBed {
-    fn default() -> Self {
-        Self {
-            occupancy: BedSide::None,
-            reserved: 0,
-            completed_cycles: 0,
-            unmade: false,
-        }
-    }
-}
-
 impl Object for OpenDoubleBed {
     const NAME: &str = "Open Double Bed";
     const GUID: u32 = 0x7F00_0012;
     const PRICE: u16 = 680;
     const DESCRIPTION: &str = "A clean-room two-tile double bed for a full night's sleep on either side; make it in the morning to keep the room tidy.";
-    const SPRITE: Sprite = Sprite::procedural("double_bed", #4C6C92, #ECE8DC, #5E3E2A);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::DoubleBed, #4C6C92, #ECE8DC, #5E3E2A);
     const MASTER_ID: u16 = 1;
     const TILES: &[Tile] = &[
         Tile {
@@ -82,9 +72,9 @@ impl BedBase for OpenDoubleBed {
     const SLEEP_CYCLES: i16 = 60;
     const MAX_ENTRY_ENERGY: i16 = 85;
 
-    const SETTLE: Sound = Sound::preset("soft_thud", "open_double_bed_settle");
-    const WAKE: Sound = Sound::preset("wood_creak", "open_double_bed_wake");
-    const TIDY: Sound = Sound::preset("soft_thud", "open_double_bed_tidy");
+    const SETTLE: Sound = Sound::preset(SoundPreset::SoftThud, "open_double_bed_settle");
+    const WAKE: Sound = Sound::preset(SoundPreset::WoodCreak, "open_double_bed_wake");
+    const TIDY: Sound = Sound::preset(SoundPreset::SoftThud, "open_double_bed_tidy");
 
     const LEFT_ENTRY: Slot = Slot::routing([-0.85, 0.0, 0.0]).facing(west);
     const RIGHT_ENTRY: Slot = Slot::routing([1.85, 0.0, 0.0]).facing(east);
@@ -122,11 +112,12 @@ impl BedBase for OpenDoubleBed {
     }
 
     #[interaction("Sleep (Left Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +80 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], guard = Self::can_sleep_left_side)]
-    fn sleep_left_side(&mut self, sim: &mut Sim) {
+    fn sleep_left_side(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
         self.sleep_left_here(sim);
+        true
     }
 
     #[bhav(id = 4200)]
@@ -139,11 +130,12 @@ impl BedBase for OpenDoubleBed {
     }
 
     #[interaction("Sleep (Right Side)", autonomy = 60, attenuation = 0.015, advertises = [energy +80 (min: 0), comfort +30 (min: 0), fun +0 (min: 0)], guard = Self::can_sleep_right_side)]
-    fn sleep_right_side(&mut self, sim: &mut Sim) {
+    fn sleep_right_side(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
         self.sleep_right_here(sim);
+        true
     }
 
     #[bhav(id = 4201)]
@@ -156,11 +148,12 @@ impl BedBase for OpenDoubleBed {
     }
 
     #[interaction("Make Bed", autonomy = 40, attenuation = 0.02, advertises = [room +45 (min: 0), fun +0 (min: 0)], guard = Self::can_make_bed)]
-    fn make_bed(&mut self, sim: &mut Sim) {
+    fn make_bed(&mut self, sim: &mut Sim) -> bool {
         if !approach_near(sim) {
             return false;
         }
         self.make_bed_here(sim);
+        true
     }
 
     /// Straightens the covers; a Sim called away part way leaves them rumpled.

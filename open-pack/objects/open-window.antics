@@ -18,13 +18,8 @@
 
 use std::flags::ObjectFlags2;
 
+#[derive(Default)]
 struct OpenCasementWindow {}
-
-impl Default for OpenCasementWindow {
-    fn default() -> Self {
-        Self {}
-    }
-}
 
 impl Object for OpenCasementWindow {
     const NAME: &str = "Open Casement Window";
@@ -33,7 +28,7 @@ impl Object for OpenCasementWindow {
     const OBJECT_TYPE: u16 = 8;
     const CATEGORY: Category = Category::Lighting;
     const DESCRIPTION: &str = "A clean-room casement window in a white frame: daylight through its panes brightens the room, and so its score.";
-    const SPRITE: Sprite = Sprite::procedural("window", #A8CCE4, #F4F8FA, #F0EEE8);
+    const SPRITE: Sprite = Sprite::procedural(SpriteShape::Window, #A8CCE4, #F4F8FA, #F0EEE8);
     const MASTER_ID: u16 = 1;
     const TILES: &[Tile] = &[
         Tile {

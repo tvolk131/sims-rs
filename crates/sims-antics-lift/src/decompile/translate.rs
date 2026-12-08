@@ -392,6 +392,9 @@ impl Translator<'_> {
                     self.record(id, start, out);
                     return;
                 }
+                if self.assert_guard(id, cond, then_body, else_body, out) {
+                    return;
+                }
                 let Some(c) = self.cond(cond) else {
                     self.emit_raw(id, s);
                     skip_children(self);
@@ -458,6 +461,87 @@ impl Translator<'_> {
                 None => self.emit_raw(id, s),
             },
         }
+    }
+
+    /// `if c { B } else { panic!(); }`, statement `id`, as `assert!(c);` and then `B` (v3.2):
+    /// v2 reads `assert!(c);` as `if c {} else { panic!(); }`, so the test is the same node
+    /// with the same error exit, and `B` follows its true exit as before (see
+    /// [`Self::assert_test`] for the shapes). Its statements keep their ids.
+    fn assert_guard(
+        &mut self,
+        id: usize,
+        cond: &Condition,
+        then_body: &[Stmt],
+        else_body: &[Stmt],
+        out: &mut Out,
+    ) -> bool {
+        let Some((test, rest, rest_first)) = self.assert_test(id, cond, then_body, else_body)
+        else {
+            return false;
+        };
+        self.flush_raw(out);
+        let start = out.lines.len();
+        if is_call_text(&test) {
+            out.line(format!("{test}?;"));
+        } else {
+            out.line(format!("assert!({test});"));
+        }
+        self.next_id = rest_first;
+        self.block(rest, out);
+        self.flush_raw(out);
+        self.next_id = id + 1 + count_stmts(then_body) + count_stmts(else_body);
+        self.record(id, start, out);
+        true
+    }
+
+    /// The check `if c { B } else { panic!(); }` (statement `id`) makes, the arm that follows
+    /// it and that arm's first statement id, when the `if` is written `assert!(test);` and
+    /// then that arm ([`Self::assert_guard`]):
+    /// - `if c { B } else { panic!(); }` tests `c`;
+    /// - `if !c { panic!(); } else { B }` tests `c` too (`assert!(c)` is the `!`'s node with
+    ///   its exits swapped back);
+    /// - `if f(..) { panic!(); } else { B }` tests `!f(..)`: `!` swaps the call's exits.
+    ///
+    /// `B` may be empty, a return, or any block. A test that is a call is written `f(..)?;`,
+    /// as the `?` above writes it (`assert!(f(..))` is `f(..)?;`). Not where `panic!()` may
+    /// not stand for the error exit ([`Self::may_panic`]), nor with the error exit forced
+    /// raw, nor without the wave 3 spellings ([`Self::wave3`]), nor where the negated test would need parentheses (`!(a == b)`,
+    /// `!(!x.is_empty())`): the `if` reads better there.
+    pub(super) fn assert_test<'s>(
+        &self,
+        id: usize,
+        cond: &Condition,
+        then_body: &'s [Stmt],
+        else_body: &'s [Stmt],
+    ) -> Option<(String, &'s [Stmt], usize)> {
+        let is_error = |body: &[Stmt]| {
+            matches!(
+                body,
+                [Stmt::Return {
+                    target: Target::Error,
+                    ..
+                }]
+            )
+        };
+        // Pre-order ids: the `then` arm's statements follow `id`, then the `else` arm's.
+        let (negated, rest, rest_first, error_id) = match (is_error(then_body), is_error(else_body))
+        {
+            (false, true) => (false, then_body, id + 1, id + 1 + count_stmts(then_body)),
+            (true, false) => (true, else_body, id + 2, id + 1),
+            _ => return None,
+        };
+        if !self.may_panic() || self.forced_raw(error_id) {
+            return None;
+        }
+        let test = match (negated, cond) {
+            (false, c) => self.cond(c)?,
+            (true, Condition::Not(inner)) => self.cond(inner)?,
+            (true, c) => Some(self.cond(&Condition::Not(Box::new(c.clone())))?)
+                .filter(|t| !t.starts_with("!("))?,
+        };
+        // Last, as it notes the spelling written: the chain fold asks too (`chains.rs`), so a
+        // tree without the wave 3 spellings keeps its `else if`.
+        self.wave3().then_some((test, rest, rest_first))
     }
 
     /// `if [!]random(..) { A } else { B }`, statement `id`: Random Number never takes its false
