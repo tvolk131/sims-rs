@@ -116,10 +116,6 @@ use values::{
 };
 pub(crate) use values::{arity_temp_mask, builtin_temp_reads_no_write, scope_reads_temps};
 
-/// Exit code for a square root of a negative number, which needs the original's x87
-/// exception policy (`expression.rs:206`); outside the native error-code range.
-const NEGATIVE_SQRT: u16 = 0xFFFF;
-
 /// Native error for a branch target or instruction index past node 250
 /// (`interpreter.rs:766`, `interpreter.rs:1695`).
 const INVALID_NODE: u16 = 0x44c;
@@ -155,12 +151,14 @@ pub(super) const MY_DATA_WORDS: i16 = 72;
 /// - Reading `Cell::Global(i)` is a plain array read (`memory.rs:769`), except Global 3
 ///   in co-op mode, which resolves through the stack object and the session
 ///   (`memory.rs:758`, [`COOP_GLOBAL`]).
-/// - Every lot has at least 32 globals: a save keeps 32 (before SIMI version 0x41) or
-///   64, applying the load context pads them to 64 (`sims-sim/src/load.rs:574`), and
-///   the VM refuses a lot whose context was not applied (`sims-vm/src/load.rs:140`).
-///   Globals 32 to 63 are missing from a world that holds a pre-0x41 save's 32 before
-///   its context is applied, so reading them stays an event. Only test fixtures make
-///   fewer than 32.
+/// - Every world has at least 32 globals, as every object has [`MY_DATA_WORDS`] data
+///   words: `World::empty` makes 64 (`sims-sim/src/world/construction.rs:60`), a save
+///   holds 32 (before SIMI version 0x41) or 64 (`sims-formats/src/lot.rs:728`), and
+///   applying the load context refuses any other count and pads to 64
+///   (`sims-sim/src/load.rs:575`). Globals 32 to 63 are missing from a world that
+///   holds a pre-0x41 save's 32 before its context is applied, so reading them stays
+///   an event. Only test code builds a world with fewer than 32
+///   (`sims-vm/src/selection.rs:793`, under `#[cfg(test)]`); `run_tree` does not check.
 /// - Only events change a global: an `Expression` that writes scope 6 is an opaque write
 ///   event (`sims-vm` refuses one except for globals 3, 34 and 36, `memory.rs:722`), and
 ///   primitives and calls are events. The engine changes globals only between ticks,

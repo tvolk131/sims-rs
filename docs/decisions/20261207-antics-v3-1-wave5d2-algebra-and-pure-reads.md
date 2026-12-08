@@ -10,7 +10,7 @@
     `verify/live.rs` (`PURE_GLOBALS`, `COOP_GLOBAL`), `verify/live/{values,state,behavioral}.rs`.
   - **Generic operands by value** (§5): the behavioral relation only.
     `verify/live/{state,primitives,interner,difference}.rs`.
-- **Tests:** `tests/integration/algebra_reads.rs` (new, 17 tests). The rewrites are checked
+- **Tests:** `tests/integration/algebra_reads.rs` (new, 18 tests). The rewrites are checked
   against `sims-vm` over every 16-bit value: a tree loops `temp[0]` from -32768 to 32767,
   computes both sides of a rewrite, and returns false at the first value where they
   differ.
@@ -53,8 +53,7 @@ and stores the low 16 bits (`as i16`, line 248). So every operator wraps at 16 b
 
 ### 2.2 Folding and simplifying (`mk_op`, `fold`)
 
-`fold(op, l, r)` computes exactly what `sims-vm` stores, or `None` where the VM traps (or,
-for square root, where the checker keeps its own trap; §7). `mk_op` builds an operator
+`fold(op, l, r)` computes exactly what `sims-vm` stores, or `None` where the VM traps. `mk_op` builds an operator
 term and rewrites it only by laws that hold for every pair of 16-bit values:
 
 | Rule | Operators |
@@ -71,6 +70,7 @@ term and rewrites it only by laws that hold for every pair of 16-bit values:
 | `(x op c1) op c2 = x op fold(c1, c2)` | `+`, `*`, `&`, `\|`, `^` |
 | `flag_op2(flag_op1(x, f), f) = flag_op2(x, f)`, `f` in `1..=16` | Set and Clear Flag |
 | operands in a fixed order | `+`, `*`, `&`, `\|`, `^` |
+| `sqrt` depends on its right operand alone; `sqrt(c)` folds, to 0 when `c < 0` | square root |
 
 Each holds over `i16` because `+`, `*`, `&`, `|`, `^` are commutative and associative
 in wrapping 16-bit arithmetic. Laws that need unbounded integers are not used:
@@ -89,6 +89,24 @@ every operator over 24 × 37 constant pairs and checks the checker's result is t
 `sims-vm` stores. `overflowing_and_mismatched_rewrites_are_rejected` shows the checker
 refuses `x + 1 > x`, `(x * 2) / 2 = x`, `x / -1 = x`, `x | 1 = x` and a Set Flag 3 then
 Clear Flag 4 as Clear Flag 4, each with the `sims-vm` input that breaks it.
+
+### 2.4 Square root of a negative number
+
+The checker used to end a path at its own trap (`NEGATIVE_SQRT`) when a square root's
+operand could be negative. `sims-vm` stores 0 and continues to the node's true target
+(`expression.rs:239–245`). That trap was unsound, not just incomplete: two trees that
+take the square root of a negative number and then return different values both ended
+at the same trap, so the checker never compared what followed. The folding above made
+this easy to reach (`x | -1` is a known `-1`; found in the Sol review). The trap is
+gone: a square root never traps, `fold` stores 0 for a negative operand, and `mk_op`
+drops the left operand, which the VM reads but does not use.
+`tests/integration/live_equiv/replay.rs` used a square root of -1 as a fault after the
+VM clears an unwritten local's marker; that fault no longer exists, and no operator
+faults after that point, so the test now uses an out-of-range operand, which faults
+before it, and its comment says so.
+`negative_square_roots_store_zero` checks both a known `-1` and a symbolic `x < 0`
+under both relations, with the `sims-vm` run that tells them apart, and `sqrt(x | -1) =
+0` over every 16-bit `x`.
 
 ## 3. Path conditions: equal symbols, pins and flags
 
@@ -135,11 +153,16 @@ then a `sims-vm` differential over 81 temp pairs), `flag_tests_of_flag_and_bit_o
   co-op mode, which resolves through the stack object and the session (`memory.rs:758`).
 - An `Expression` may write only globals 3 (in co-op), 34 and 36 (`memory.rs:722`); the
   others change only by native primitives and by the engine between ticks.
-- A save keeps 32 globals before SIMI version 0x41, and 64 after. Applying the load
-  context pads them to 64 (`sims-sim/src/load.rs:574–594`), and `sims-vm` refuses a lot
-  whose context was not applied (`sims-vm/src/load.rs:140`). So every lot has globals
-  `0..32`; globals `32..64` are missing from a world that holds a pre-0x41 save's 32 before
-  its context is applied.
+- Every world has globals `0..32`, the same kind of world invariant the earlier wave's
+  pure data words rely on (every object has 72 data words). `World::empty` makes 64
+  (`sims-sim/src/world/construction.rs:60`). A save holds 32 before SIMI version 0x41
+  and 64 after (`sims-formats/src/lot.rs:728`), and applying the load context refuses
+  any other count and pads to 64 (`sims-sim/src/load.rs:575–594`). Globals `32..64` are
+  missing from a world that holds a pre-0x41 save's 32 before its context is applied.
+- `Interpreter::run_tree` does not check the count itself, so a hand-built world with
+  fewer than 32 globals can fault where the checker sees a pure read. Only test code
+  builds one (`sims-vm/src/selection.rs:793`, under `#[cfg(test)]`); it is outside the
+  worlds the relation covers, as an object with fewer than 72 data words is.
 
 ### 4.2 The model
 
@@ -165,7 +188,7 @@ fail, so both trees reach the difference in every world.
 
 The library BCON constants (scope 26) were considered for folding. The checker gets them
 through `LiveContext` in `sims-antics`, which this wave may not change, so they stay
-events (§7).
+events (§8).
 
 ### 4.3 Tests
 
@@ -229,18 +252,27 @@ others, and agree on each).
 
 ## 6. Results
 
-- `sims-antics-verify`: 95 unit tests and 145 integration tests pass.
+- `sims-antics-verify`: 95 unit tests and 146 integration tests pass.
 - `sims-antics-lift`: the full suite passes unchanged.
 
-## 7. Kept conservative
+## 7. Review
+
+One Sol (`gpt-6.2-sol`, high) soundness round found two issues:
+
+1. **High, fixed:** a square root of a negative number was a checker trap (§2.4).
+2. **Medium, documented:** a world with fewer than 32 globals, which only test code
+   builds, can fault on a read the checker treats as pure (§4.1). Kept, as the invariant
+   the data-word reads already use.
+
+It found no other issue in the rewrites, the solver or the by-value operands, and no
+spurious counterexample.
+
+## 8. Kept conservative
 
 - **Library BCON constants (scope 26).** They need a field in `LiveContext`, which lives in
   `sims-antics`. Deferred to a wave that may touch it.
 - **Global 3 and globals 32..64.** Global 3 runs co-op code through the stack object.
   Globals 32..64 may be missing from a pre-0x41 save's world.
-- **Square root of a negative number.** `sims-vm` stores 0 (`expression.rs:239–245`); the
-  checker still models it as its own trap (`NEGATIVE_SQRT`), which only costs
-  completeness. Aligning it is a follow-up.
 - **By-value operands of other primitives.** Only the five above read their generic
   operands by value alone. A primitive whose behavior depends on the scope, or that may
   yield or run a tree, keeps the operand bytes.

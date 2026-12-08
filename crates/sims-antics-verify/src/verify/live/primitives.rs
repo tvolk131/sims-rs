@@ -405,7 +405,8 @@ fn event_operands(opcode: u16, ops: [u8; 8]) -> [u8; 8] {
 ///   `(x & c1) & c2`, `(x | c1) | c2` and `(x ^ c1) ^ c2` fold their constants;
 /// - Set Flag and Clear Flag of the same flag `s` (`1..=16`) twice in a row keep only the
 ///   last one;
-/// - `+`, `*`, `&`, `|` and `^` commute, so their operands are kept in order.
+/// - `+`, `*`, `&`, `|` and `^` commute, so their operands are kept in order;
+/// - a square root reads only its right operand, and stores 0 for a negative one.
 ///
 /// The integration tests check each of these in `sims-vm` for every 16-bit `x`
 /// (`tests/integration/algebra_reads.rs`).
@@ -413,6 +414,8 @@ pub(super) fn mk_op(op: u8, lhs: Val, rhs: Val, interner: &mut Interner) -> Val 
     if op == 5 {
         return rhs;
     }
+    // A square root's value depends on its right operand alone (`expression.rs:240`).
+    let lhs = if op == 20 { Val::Const(0) } else { lhs };
     if let (Val::Const(l), Val::Const(r)) = (lhs, rhs)
         && let Some(v) = fold(op, l, r)
     {

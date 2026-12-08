@@ -29,7 +29,6 @@ impl std::fmt::Display for Exit {
             Self::True => write!(f, "return true"),
             Self::False => write!(f, "return false"),
             Self::Error => write!(f, "error"),
-            Self::Trap(NEGATIVE_SQRT) => write!(f, "square root of a negative number"),
             Self::Trap(code) => write!(f, "VM trap {code:#x}"),
             Self::BadNode(n, count) => {
                 write!(f, "jump to missing node {n} of a {count}-node tree")

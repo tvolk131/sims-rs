@@ -303,9 +303,8 @@ fn set_and_clear_of_one_flag_overwrite_each_other_for_every_x() {
 
 /// The checker folds two constants to the word `sims-vm` stores, for every arithmetic and
 /// bit operator over pairs of the sample constants (and flag indices `0..=16`). Pairs
-/// the VM refuses (division by zero, a flag index out of range) are left alone, and so
-/// is a square root of a negative number: `sims-vm` stores 0 (`expression.rs:240`), but
-/// the checker still keeps it a trap of its own, which only costs completeness.
+/// the VM refuses (division by zero, a flag index out of range) are left alone. A square
+/// root of a negative number stores 0 (`expression.rs:240`).
 #[test]
 fn constant_folding_matches_sims_vm() {
     const SQRT: u8 = 20;
@@ -315,7 +314,7 @@ fn constant_folding_matches_sims_vm() {
             for &c2 in &rhs {
                 let a = straight(&[((TEMP, 1), SET, (LIT, c1)), ((TEMP, 1), op, (LIT, c2))]);
                 let run = vm::run_temps(&a, [0; 8]);
-                if run.faulted() || (op == SQRT && c2 < 0) {
+                if run.faulted() {
                     continue;
                 }
                 let folded = run.temp(1);
@@ -324,6 +323,72 @@ fn constant_folding_matches_sims_vm() {
             }
         }
     }
+}
+
+/// A square root of a negative number stores 0 and continues (`expression.rs:240`): it
+/// is not a trap, so trees that differ after one stay apart (Sol review, Wave 5D-2),
+/// and it folds to 0.
+#[test]
+fn negative_square_roots_store_zero() {
+    const SQRT: u8 = 20;
+    // Each tree takes the square root of a negative number, then returns `ret`: one with
+    // a known `-1` (`x | -1`), one behind a test that `x` is negative.
+    let known = |ret: u8| {
+        tree(
+            4097,
+            0,
+            0,
+            vec![
+                expr((TEMP, 0), OR, (LIT, -1), 1, F),
+                expr((TEMP, 1), SQRT, (TEMP, 0), ret, F),
+            ],
+        )
+    };
+    let behind = |ret: u8| {
+        tree(
+            4097,
+            0,
+            0,
+            vec![
+                expr((TEMP, 0), LT, (LIT, 0), 1, T),
+                expr((TEMP, 1), SQRT, (TEMP, 0), ret, F),
+            ],
+        )
+    };
+    for (name, a, b) in [
+        ("known -1", known(T), known(F)),
+        ("x < 0", behind(T), behind(F)),
+    ] {
+        for opts in [behavioral(), strict()] {
+            assert_not_equivalent(&live_with(&a, &b, &opts));
+        }
+        let temps = [-4, 0, 0, 0, 0, 0, 0, 0];
+        let (ra, rb) = (vm::run_temps(&a, temps), vm::run_temps(&b, temps));
+        assert!(!ra.faulted(), "{name}: {ra:?}");
+        assert_ne!(ra, rb, "{name}");
+    }
+    // `sqrt(x | -1)` is 0 for every x.
+    let a = straight(&[
+        ((TEMP, 1), SET, (TEMP, 0)),
+        ((TEMP, 1), OR, (LIT, -1)),
+        ((TEMP, 2), SQRT, (TEMP, 1)),
+    ]);
+    let a_tail = straight(&[
+        ((TEMP, 1), SET, (TEMP, 0)),
+        ((TEMP, 1), OR, (LIT, -1)),
+        ((TEMP, 2), SET, (LIT, 0)),
+    ]);
+    assert_proved("sqrt(x | -1)", &a, &a_tail);
+    vm::forall_x(
+        "sqrt(x | -1) is 0",
+        &[
+            ((TEMP, 3), SET, (TEMP, 0)),
+            ((TEMP, 3), OR, (LIT, -1)),
+            ((TEMP, 1), SQRT, (TEMP, 3)),
+            ((TEMP, 2), SET, (LIT, 0)),
+        ],
+        [0; 8],
+    );
 }
 
 /// Rewrites that do not hold for every 16-bit value: the checker must not prove them,

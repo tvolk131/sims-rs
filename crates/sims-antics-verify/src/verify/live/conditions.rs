@@ -337,7 +337,9 @@ pub(super) fn fold(op: u8, l: i16, r: i16) -> Option<i16> {
         13 => l32 & r32,
         18 => l32 | r32,
         19 => l32 ^ r32,
+        // A negative square root stores 0 (`expression.rs:240`).
         20 if r32 >= 0 => (r32 as u32).isqrt() as i32,
+        20 => 0,
         _ => return None,
     };
     Some(v as i16)

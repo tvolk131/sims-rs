@@ -241,17 +241,8 @@ impl<'a> Explorer<'a> {
                     );
                 }
             }
-            20 => {
-                // A negative square root needs the original's x87 policy (`expression.rs:206`).
-                state = self.guard(
-                    state.take().unwrap(),
-                    Atom::Lt(rhs, Val::Const(0)),
-                    true,
-                    NEGATIVE_SQRT,
-                    &mut out,
-                    interner,
-                );
-            }
+            // A square root never traps: `sims-vm` stores 0 for a negative number
+            // (`expression.rs:240`), as the original's masked x87 invalid operation does.
             _ => {}
         }
         let Some(mut state) = state else {
