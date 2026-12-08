@@ -252,7 +252,7 @@ impl Parser {
                         let args = if FLAG_LIST_METHODS.contains(&field.as_str()) {
                             self.parse_flag_list_args(&field)?
                         } else {
-                            self.parse_call_args()?
+                            self.parse_call_args(field == "unwrap_or_else")?
                         };
                         refuse_play_events(span, &field, &args)?;
                         expr = V2Expr::MethodCall {
@@ -266,7 +266,7 @@ impl Parser {
                         let args = if FLAG_LIST_METHODS.contains(&field.as_str()) {
                             self.parse_flag_list_args(&field)?
                         } else {
-                            self.parse_call_args()?
+                            self.parse_call_args(field == "unwrap_or_else")?
                         };
                         refuse_play_events(span, &field, &args)?;
                         if field == "has_bit" {
@@ -321,7 +321,7 @@ impl Parser {
                         ));
                     }
                     let type_args = self.parse_turbofish_type_args()?;
-                    let args = self.parse_call_args()?;
+                    let args = self.parse_call_args(false)?;
                     expr = V2Expr::Call {
                         span,
                         callee: Box::new(expr),
@@ -388,7 +388,7 @@ impl Parser {
                             ),
                         ));
                     }
-                    let args = self.parse_call_args()?;
+                    let args = self.parse_call_args(false)?;
                     expr = V2Expr::Call {
                         span,
                         callee: Box::new(expr),
@@ -449,7 +449,9 @@ impl Parser {
         Ok(args)
     }
 
-    fn parse_call_args(&mut self) -> Result<Vec<CallArg>> {
+    /// `bare_closure`: whether a closure with no parameter (`|| value`) may be passed, as
+    /// `.unwrap_or_else(..)`'s default only.
+    fn parse_call_args(&mut self, bare_closure: bool) -> Result<Vec<CallArg>> {
         let open_span = self.expect(&TokenKind::LParen, "'('")?;
         self.enter_nesting(open_span)?;
         let mut args = Vec::new();
@@ -477,6 +479,28 @@ impl Parser {
                 let arr = self.parse_array_expr(bspan);
                 self.leave_nesting();
                 arr
+            } else if self.peek().kind == TokenKind::OrOr {
+                // `|| value`: a closure with no parameter (`.unwrap_or_else(|| d)`'s default),
+                // one value expression.
+                let cspan = self.bump().span;
+                if !bare_closure {
+                    Err(Error::at(
+                        cspan,
+                        "a closure with no parameter ('|| value') is '.unwrap_or_else(..)''s default only",
+                    ))
+                } else if self.peek().kind == TokenKind::LBrace {
+                    Err(Error::at(
+                        self.span(),
+                        "a closure with no parameter is one value expression ('|| value'), not a block",
+                    ))
+                } else {
+                    let espan = self.span();
+                    self.parse_expr().map(|expr| V2Expr::Closure {
+                        span: aspan,
+                        param: String::new(),
+                        body: vec![V2Stmt::Expr { span: espan, expr }],
+                    })
+                }
             } else if self.eat(&TokenKind::Pipe) {
                 // The closure's parameter is bound in its body only.
                 let vars_in_scope = self.bound_vars.clone();

@@ -494,6 +494,7 @@ pub(super) fn lower_standalone_tree(
                     sig.ret,
                     ResolvedReturnAbi::ResultValue { .. } | ResolvedReturnAbi::OptionValue { .. }
                 ),
+                option: matches!(sig.ret, ResolvedReturnAbi::OptionValue { .. }),
                 in_place: true,
                 what: "tree",
             });

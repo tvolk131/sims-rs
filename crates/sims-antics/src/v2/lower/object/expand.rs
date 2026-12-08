@@ -1704,6 +1704,7 @@ pub(super) fn lower_object_with(
             ty,
             temp: 0,
             allow_none: true,
+            option: false,
             in_place: false,
             what: "functional",
         });

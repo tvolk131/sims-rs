@@ -31,7 +31,13 @@ impl<'a> TreeLowerer<'a> {
         let init_aliases_self = self.expr_may_alias_self(init);
         let init_restores_self = self.expr_restores_self_cursor(init);
         let air_name = self.local_air_name(name, slot, span)?;
-        let inferred_ty = if let V2Expr::Match {
+        let inferred_ty = if is_unwrap_adapter(init) {
+            // `let x = f().unwrap_or(d);`: `let x; if let Some(v) = f() { x = v; } else { x = d; }`.
+            self.emit_decl(&air_name);
+            // A `#[slot(N)]` binding is frame word `N`, which the call may read.
+            self.try_lower_unwrap_into_local(init, &air_name, slot.is_none())?
+                .expect("an unwrap adapter")
+        } else if let V2Expr::Match {
             span: mspan,
             scrutinee,
             arms,

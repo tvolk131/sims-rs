@@ -438,6 +438,27 @@ impl Parser {
                 span,
                 via: ErrorExit::Assert,
             },
+            // `assert!(f().is_none())` tests the negation, as `assert!(!f())` does.
+            V2Expr::MethodCall {
+                ref method,
+                ref receiver,
+                ..
+            } if method == "is_none"
+                && matches!(
+                    receiver.without_unsafe(),
+                    V2Expr::Call { .. } | V2Expr::MethodCall { .. }
+                ) =>
+            {
+                V2Stmt::If {
+                    span,
+                    cond,
+                    then_body: Vec::new(),
+                    else_body: vec![V2Stmt::ReturnError {
+                        span,
+                        via: ErrorExit::Assert,
+                    }],
+                }
+            }
             V2Expr::Call { .. } | V2Expr::MethodCall { .. } => V2Stmt::Expr {
                 span,
                 expr: V2Expr::Try {

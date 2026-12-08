@@ -84,7 +84,7 @@ pub use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
 use self::scope::air_loop_label;
-use self::stmt::iter_combinator_misuse;
+use self::stmt::{is_unwrap_adapter, iter_combinator_misuse};
 /// The engine-word tables lowering names fields by, which the lint's typed-field tables are
 /// built from.
 pub use self::tree::{
@@ -499,6 +499,9 @@ struct ValueReturnAbi {
     temp: u8,
     /// `true` when `return None;` / `return false;` (non-bool `T`) exits through `return false;`.
     allow_none: bool,
+    /// `true` for a `-> Option<T>` tree, which returns `Some(value)` or `None` only (a bare
+    /// value is refused; `return false;` stays `None` for a non-`bool` `T`).
+    option: bool,
     /// `true` to lower compound arithmetic returns directly into `temp[N]` when alias/trap-safe.
     in_place: bool,
     /// Diagnostic noun (`functional` / `#[bhav] fn`).
