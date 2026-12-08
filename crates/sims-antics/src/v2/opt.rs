@@ -126,7 +126,7 @@ fn drop_unreachable(nodes: &mut Vec<Stmt>) {
         collect_lets(&dropped, &mut names);
         let decls: Vec<Stmt> = names
             .into_iter()
-            .map(|n| Stmt::Inst(Inst::new(format!("let {n};"))))
+            .map(|n| Stmt::Inst(Inst::decl(&n)))
             .collect();
         // Keep the declarations (no nodes) ahead of the jump; unused ones are dropped later.
         block.splice(cut..cut, decls);
@@ -384,7 +384,7 @@ fn drop_dead_local_stores(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: boo
                 continue;
             }
             match name {
-                Some(name) => block[i] = Stmt::Inst(Inst::new(format!("let {name};"))),
+                Some(name) => block[i] = Stmt::Inst(Inst::decl(&name)),
                 None => {
                     block.remove(i);
                 }
@@ -445,15 +445,15 @@ fn forward_copies(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: bool) {
                 continue;
             }
             let merged = if d_is_let {
-                format!("let {d} = {e};")
+                Inst::let_(d, e)
             } else {
-                format!("{d} := {e};")
+                Inst::set(Opnd::of(d), Opnd::of(e))
             };
-            let decl = t_is_let.then(|| format!("let {t};"));
-            block[i + 1] = Stmt::Inst(Inst::new(merged));
+            let decl = t_is_let.then(|| Inst::decl(t));
+            block[i + 1] = Stmt::Inst(merged);
             skip = true;
             match decl {
-                Some(decl) => block[i] = Stmt::Inst(Inst::new(decl)),
+                Some(decl) => block[i] = Stmt::Inst(decl),
                 None => {
                     block.remove(i);
                 }
@@ -544,7 +544,7 @@ fn drop_unused_decls(nodes: &mut Vec<Stmt>, text_reads: bool) {
                 && lhs == name
                 && !idents(rhs).contains(&name)
             {
-                block[i] = Stmt::Inst(Inst::new(format!("let {name} = {rhs};")));
+                block[i] = Stmt::Inst(Inst::let_(name, rhs));
                 block.remove(i + 1);
             }
             i += 1;

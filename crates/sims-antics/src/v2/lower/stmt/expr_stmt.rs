@@ -80,16 +80,16 @@ impl<'a> TreeLowerer<'a> {
                             } else {
                                 self.format_stop_all_sounds(args)?
                             };
-                            return self.emit_sound_prim(&prim, on_self, *span);
+                            return self.emit_sound_prim(prim, on_self, *span);
                         }
                         "debit_funds" => {
                             let s = self.format_alter_budget(args, *span, false, false)?;
-                            self.emit_call(&s);
+                            self.emit_call(s);
                             return Ok(());
                         }
                         "credit_funds" => {
                             let s = self.format_alter_budget(args, *span, false, true)?;
-                            self.emit_call(&s);
+                            self.emit_call(s);
                             return Ok(());
                         }
                         "destroy_self" => {
@@ -99,12 +99,9 @@ impl<'a> TreeLowerer<'a> {
                                 TreeContext::ObjectSelf => "me",
                                 TreeContext::SimOnObject { .. } => "stack_obj",
                             };
-                            let prim = if flags == 0 {
-                                format!("remove_object({target})")
-                            } else {
-                                format!("remove_object({target}, flags: {flags})")
-                            };
-                            self.emit_on_self(prim);
+                            self.emit_on_self(crate::v2::lower::actions::remove_object(
+                                target, flags,
+                            ));
                             return Ok(());
                         }
                         "set_graphic" => {
@@ -121,12 +118,12 @@ impl<'a> TreeLowerer<'a> {
                         }
                         "set_motive_change" => {
                             let s = self.format_set_motive_change(args, *span)?;
-                            self.emit_call(&s);
+                            self.emit_call(s);
                             return Ok(());
                         }
                         "clear_motive_changes" => {
                             let pad = match args.as_slice() {
-                                [] => String::new(),
+                                [] => Pad::None,
                                 [arr] => {
                                     let V2Expr::Array(aspan, elems) = &arr.value else {
                                         return Err(Error::at(
@@ -144,7 +141,7 @@ impl<'a> TreeLowerer<'a> {
                                         ));
                                     }
                                     const BASE: [u8; 8] = [0, 0, 0, 1, 0, 0, 0, 0];
-                                    let mut parts = Vec::new();
+                                    let mut bytes = Vec::new();
                                     for (i, e) in elems.iter().enumerate() {
                                         let b = self.eval_builtin_int(
                                             e,
@@ -153,16 +150,16 @@ impl<'a> TreeLowerer<'a> {
                                             255,
                                         )? as u8;
                                         if b != BASE[i] {
-                                            parts.push(format!("{i}: {b:#04x}"));
+                                            bytes.push((i as u8, b));
                                         }
                                     }
-                                    if parts.is_empty() {
+                                    if bytes.is_empty() {
                                         return Err(Error::at(
                                             *aspan,
                                             "clear_motive_changes() pad array matches default operand bytes; omit it",
                                         ));
                                     }
-                                    format!(" pad({})", parts.join(", "))
+                                    Pad::Bytes(bytes)
                                 }
                                 _ => {
                                     return Err(Error::at(
@@ -171,7 +168,7 @@ impl<'a> TreeLowerer<'a> {
                                     ));
                                 }
                             };
-                            self.inst(format!("clear_motive_changes(){pad};"));
+                            self.emit_call(Call::new("clear_motive_changes").pad(pad));
                             return Ok(());
                         }
                         _ => {
@@ -184,18 +181,10 @@ impl<'a> TreeLowerer<'a> {
                                     && self.helper_returns_condition(&fn_mod, &fn_decl, is_local)
                                     && self.has_single_inline_tail_return(&fn_decl)
                                 {
-                                    let (prim, _) = self
-                                        .inline_helper_call_mode(
-                                            &fn_mod,
-                                            &fn_decl,
-                                            is_local,
-                                            args,
-                                            *span,
-                                            InlineCallMode::TailCondition,
-                                            false,
-                                        )?
-                                        .expect("std::prelude bool helper returns a condition");
-                                    self.emit_call(&prim);
+                                    let test = self.inline_tail_condition(
+                                        &fn_mod, &fn_decl, is_local, args, *span, false,
+                                    )?;
+                                    self.emit(mir::Inst::test(&test));
                                     return Ok(());
                                 }
                                 let _ = self.inline_helper_call(
@@ -217,17 +206,17 @@ impl<'a> TreeLowerer<'a> {
                             // exits on to the next statement (as `if expr(..) {}`).
                             if fname == "expr" {
                                 let cmp = self.format_padded_compare(args, *span)?;
-                                self.open_if(&cmp);
+                                self.open_if(cmp);
+                                self.close();
+                                return Ok(());
+                            }
+                            if let Some(test) = self.format_step_test(fname, args, *span)? {
+                                self.open_if(test);
                                 self.close();
                                 return Ok(());
                             }
                             if let Some(prim) = self.format_prim_builtin(fname, args, *span)? {
-                                if matches!(fname.as_str(), "inc_lt" | "dec_gt") {
-                                    self.open_if(&prim);
-                                    self.close();
-                                } else {
-                                    self.emit_call(&prim);
-                                }
+                                self.emit_call(prim);
                                 return Ok(());
                             }
                             if fname == "random" {
@@ -299,7 +288,7 @@ impl<'a> TreeLowerer<'a> {
                                 let prim = self
                                     .format_prim_builtin("refresh", &full, *span)?
                                     .expect("refresh is a primitive builtin");
-                                self.emit_call(&prim);
+                                self.emit_call(prim);
                             }
                             "play_sound" => {
                                 if args.len() != 1 {
@@ -310,7 +299,7 @@ impl<'a> TreeLowerer<'a> {
                                 }
                                 let full = vec![args[0].clone(), recv_arg];
                                 let (prim, on_self) = self.format_play_sound(&full, *span)?;
-                                self.emit_sound_prim(&prim, on_self, *span)?;
+                                self.emit_sound_prim(prim, on_self, *span)?;
                             }
                             _ => {
                                 if !args.is_empty() {
@@ -321,7 +310,7 @@ impl<'a> TreeLowerer<'a> {
                                 }
                                 let full = vec![recv_arg];
                                 let (prim, on_self) = self.format_stop_all_sounds(&full)?;
-                                self.emit_sound_prim(&prim, on_self, *span)?;
+                                self.emit_sound_prim(prim, on_self, *span)?;
                             }
                         }
                         Ok(())
@@ -330,7 +319,7 @@ impl<'a> TreeLowerer<'a> {
                     "debit_funds" | "credit_funds" => {
                         let s =
                             self.format_budget_method(receiver, method, type_args, args, *span)?;
-                        self.emit_call(&s);
+                        self.emit_call(s);
                         Ok(())
                     }
                     "set" | "clear" | "set_all" | "clear_all" => {
@@ -344,7 +333,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                     "remove" => {
                         let prim = self.format_remove_method(receiver, type_args, args, *span)?;
-                        self.emit_call(&prim);
+                        self.emit_call(prim);
                         Ok(())
                     }
                     _ => {
@@ -378,12 +367,12 @@ impl<'a> TreeLowerer<'a> {
 
     pub(in crate::v2::lower) fn emit_sound_prim(
         &mut self,
-        prim: &str,
+        prim: Call,
         on_self: bool,
         _span: Span,
     ) -> Result<()> {
         if on_self {
-            self.emit_on_self(prim.to_owned());
+            self.emit_on_self(prim);
         } else {
             self.emit_call(prim);
         }
@@ -392,7 +381,7 @@ impl<'a> TreeLowerer<'a> {
 
     pub(in crate::v2::lower) fn lower_sound_prim_value(
         &mut self,
-        prim: &str,
+        prim: Call,
         on_self: bool,
         _span: Span,
     ) -> Result<String> {

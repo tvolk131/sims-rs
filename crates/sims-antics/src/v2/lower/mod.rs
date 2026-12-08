@@ -22,7 +22,7 @@ use crate::v2::ast::{
     VariantDecl, object_type_ident,
 };
 use crate::v2::loader::{ModuleScope, ResolvedModule};
-use crate::v2::mir::{Event, Inst};
+use crate::v2::mir::{Call, Event, Inst, Opnd, Pad};
 use crate::v2::parser::snake_case_ident;
 use crate::v2::specialize;
 use crate::v2::{mir, raw_facts};
@@ -1031,7 +1031,7 @@ struct ActiveInlineFn {
 }
 
 struct PreparedFunctional {
-    prim: String,
+    prim: Call,
     sig: Option<ResolvedFunctionalSig>,
     kind_name: String,
     saved_stack_obj: StackRestore,
@@ -1338,7 +1338,7 @@ struct TreeLowerer<'a> {
 struct FindBestObjectPlan {
     kind_name: String,
     flags: u8,
-    prim_air: String,
+    prim: Call,
     typed_schema: Option<ResolvedObjectSchema>,
 }
 

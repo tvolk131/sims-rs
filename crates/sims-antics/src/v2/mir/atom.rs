@@ -11,11 +11,11 @@
 //!
 //! An atom's identity is its spelling: two atoms are equal, and order, as they are spelled.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use crate::ast::{self, AssignOp, CompareOp, Operand, OperandRef};
-use crate::error::Span;
+use crate::ast::{self, AssignOp, CompareOp};
 use crate::lexer::{Token, TokenKind};
 use crate::text_memo::TextMemo;
 
@@ -105,6 +105,12 @@ impl Opnd {
             Ok(v) => Opnd::Int(v),
             Err(_) => Opnd::Raw(v.to_string().into()),
         }
+    }
+
+    /// `v` spelled in hex with `digits` digits (`0x04`, `0x0000abcd`): read through the
+    /// spelling, as `.air` reads it.
+    pub(crate) fn hex(v: impl Into<u64>, digits: usize) -> Self {
+        Opnd::Raw(format!("{:#0w$x}", v.into(), w = digits + 2).into())
     }
 
     /// `BASE[i]` (`temp`, `param`, `global`, `local`, `bcon`).
@@ -230,20 +236,7 @@ impl Opnd {
     /// The operand spelled `text`, if it is one of the forms above spelled as they print.
     pub(crate) fn read(text: &str) -> Option<Self> {
         let op = read_operand(text)?;
-        let mut printed = String::new();
-        op.write(&mut Writer::text(&mut printed));
-        (printed == text).then_some(op)
-    }
-
-    /// The operand `.air` reads.
-    pub(crate) fn to_ref(&self) -> OperandRef {
-        match self {
-            Opnd::Local(name) => OperandRef::NamedLocal(name.to_string()),
-            Opnd::Int(v) => OperandRef::Direct(Operand::literal(*v)),
-            Opnd::Cell { scope, index, .. } => OperandRef::Direct(Operand::new(*scope, *index)),
-            Opnd::Bcon(name) => OperandRef::NamedBcon(name.to_string()),
-            Opnd::Raw(_) => unreachable!("a raw operand's atom reads its spelling"),
-        }
+        (op.to_string() == text).then_some(op)
     }
 
     /// It is spelled `temp[..]`.
@@ -301,75 +294,51 @@ impl Opnd {
         matches!(self, Opnd::Raw(_))
     }
 
-    /// It names a frame word by number in the way the passes treat as opaque: `scope(25, n)`.
-    fn names_local_slot(&self) -> bool {
-        matches!(
-            self,
-            Opnd::Cell {
-                scope: 25,
-                spell: Spell::Scope,
-                ..
-            }
-        ) || matches!(self, Opnd::Local(name) if &**name == "op")
+    /// The operand with its identifiers renamed per `map` ([`super::rename_idents`] of its
+    /// spelling), `None` when none is: a local by name, any other operand through its spelling
+    /// (a cell's or bcon's root word too, though callers rename only locals).
+    fn renamed(&self, map: &BTreeMap<String, String>) -> Option<Opnd> {
+        let respell = |text: &str| {
+            let to = super::rename_idents(text, map);
+            (to != text).then(|| Opnd::of(&to))
+        };
+        match self {
+            Opnd::Local(name) => map.get(&**name).map(|to| Opnd::of(to)),
+            Opnd::Raw(text) => respell(text),
+            Opnd::Int(_) => None,
+            Opnd::Cell { .. } | Opnd::Bcon(_) => respell(&self.to_string()),
+        }
     }
 
-    fn write(&self, w: &mut Writer<'_>) {
-        match self {
-            Opnd::Local(name) => w.ident(name),
-            Opnd::Raw(text) => w.text.push_str(text),
-            Opnd::Int(v) => w.int(i64::from(*v)),
-            Opnd::Bcon(name) => {
-                w.ident("bcon");
-                w.punct(TokenKind::Dot, ".");
-                w.ident(name);
-            }
-            Opnd::Cell {
-                scope,
-                index,
-                spell,
-            } => match *spell {
-                Spell::Index(base) => {
-                    w.ident(base);
-                    w.bracket_index(*index);
-                }
-                Spell::Scope => {
-                    w.ident("scope");
-                    w.punct(TokenKind::LParen, "(");
-                    w.int(i64::from(*scope));
-                    w.punct(TokenKind::Comma, ",");
-                    w.space();
-                    w.int(i64::from(*index));
-                    w.punct(TokenKind::RParen, ")");
-                }
-                Spell::StackObj => w.ident("stack_obj"),
-                Spell::Member { stack, field } => {
-                    w.ident(if stack { "stack" } else { "my" });
-                    w.punct(TokenKind::Dot, ".");
-                    w.ident(field);
-                    w.bracket_index(*index);
-                }
-                Spell::Word { stack, field } => {
-                    w.ident(if stack { "stack" } else { "my" });
-                    w.punct(TokenKind::Dot, ".");
-                    w.ident(field);
-                }
-                Spell::Named { stack, group, name } => {
-                    w.ident(if stack { "stack" } else { "my" });
-                    w.punct(TokenKind::Dot, ".");
-                    w.ident(group);
-                    w.punct(TokenKind::Dot, ".");
-                    w.ident(name);
-                }
-            },
-        }
+    /// A raw operand's spelling runs a text-formatting primitive ([`super::formats_text`]); no
+    /// typed spelling does.
+    fn formats_text(&self) -> bool {
+        matches!(self, Opnd::Raw(text) if super::formats_text(text))
     }
 }
 
 impl fmt::Display for Opnd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut text = String::new();
-        self.write(&mut Writer::text(&mut text));
-        f.write_str(&text)
+        let root = |stack: bool| if stack { "stack" } else { "my" };
+        match self {
+            Opnd::Local(name) | Opnd::Raw(name) => f.write_str(name),
+            Opnd::Int(v) => write!(f, "{v}"),
+            Opnd::Bcon(name) => write!(f, "bcon.{name}"),
+            Opnd::Cell {
+                scope,
+                index,
+                spell,
+            } => match *spell {
+                Spell::Index(base) => write!(f, "{base}[{index}]"),
+                Spell::Scope => write!(f, "scope({scope}, {index})"),
+                Spell::StackObj => f.write_str("stack_obj"),
+                Spell::Member { stack, field } => write!(f, "{}.{field}[{index}]", root(stack)),
+                Spell::Word { stack, field } => write!(f, "{}.{field}", root(stack)),
+                Spell::Named { stack, group, name } => {
+                    write!(f, "{}.{group}.{name}", root(stack))
+                }
+            },
+        }
     }
 }
 
@@ -394,6 +363,31 @@ impl From<u8> for Opnd {
 impl From<i16> for Opnd {
     fn from(v: i16) -> Self {
         Opnd::Int(v)
+    }
+}
+
+impl From<i32> for Opnd {
+    fn from(v: i32) -> Self {
+        Opnd::int(v)
+    }
+}
+
+impl From<u16> for Opnd {
+    fn from(v: u16) -> Self {
+        Opnd::int(v)
+    }
+}
+
+impl From<i64> for Opnd {
+    fn from(v: i64) -> Self {
+        Opnd::int(v)
+    }
+}
+
+/// `true` / `false`: a named argument's flag, spelled as written.
+impl From<bool> for Opnd {
+    fn from(v: bool) -> Self {
+        Opnd::Raw(if v { "true" } else { "false" }.into())
     }
 }
 
@@ -495,74 +489,6 @@ fn stack_root(root: &str) -> Option<bool> {
 }
 
 // ---------------------------------------------------------------------------
-// Writing: spelling and tokens at once
-// ---------------------------------------------------------------------------
-
-/// Writes an atom's spelling, and its tokens (spans as lexing the spelling from line 1,
-/// column 1 gives them).
-struct Writer<'a> {
-    text: &'a mut String,
-    tokens: Option<&'a mut Vec<Token>>,
-}
-
-impl<'a> Writer<'a> {
-    fn text(text: &'a mut String) -> Self {
-        Self { text, tokens: None }
-    }
-
-    /// Writes one token: `spell` appends its spelling, `kind` gives its kind.
-    fn token(&mut self, kind: impl FnOnce() -> TokenKind, spell: impl FnOnce(&mut String)) {
-        if let Some(tokens) = self.tokens.as_deref_mut() {
-            tokens.push(Token {
-                kind: kind(),
-                span: Span::new(1, self.text.len() + 1),
-            });
-        }
-        spell(self.text);
-    }
-
-    fn push(&mut self, kind: impl FnOnce() -> TokenKind, spelled: &str) {
-        self.token(kind, |t| t.push_str(spelled));
-    }
-
-    fn ident(&mut self, word: &str) {
-        self.push(|| TokenKind::Ident(word.to_owned()), word);
-    }
-
-    fn int(&mut self, v: i64) {
-        use std::fmt::Write as _;
-        self.token(
-            || TokenKind::Int(v),
-            |t| write!(t, "{v}").expect("a String takes any write"),
-        );
-    }
-
-    fn punct(&mut self, kind: TokenKind, spelled: &str) {
-        self.push(|| kind, spelled);
-    }
-
-    fn space(&mut self) {
-        self.text.push(' ');
-    }
-
-    fn bracket_index(&mut self, index: i16) {
-        self.punct(TokenKind::LBracket, "[");
-        self.int(i64::from(index));
-        self.punct(TokenKind::RBracket, "]");
-    }
-
-    fn label(&mut self, name: &str) {
-        self.token(
-            || TokenKind::LoopLabel(name.to_owned()),
-            |t| {
-                t.push('\'');
-                t.push_str(name);
-            },
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Instructions
 // ---------------------------------------------------------------------------
 
@@ -608,23 +534,6 @@ impl AOp {
             AssignOp::Sqrt => "sqrt",
         }
     }
-
-    fn token(self) -> TokenKind {
-        match self.0 {
-            AssignOp::Set => TokenKind::Assign,
-            AssignOp::Add => TokenKind::PlusEq,
-            AssignOp::Sub => TokenKind::MinusEq,
-            AssignOp::Mul => TokenKind::StarEq,
-            AssignOp::Div => TokenKind::SlashEq,
-            AssignOp::Mod => TokenKind::PercentEq,
-            AssignOp::BitAnd => TokenKind::AmpEq,
-            AssignOp::BitOr => TokenKind::PipeEq,
-            AssignOp::BitXor => TokenKind::CaretEq,
-            AssignOp::FlagSet | AssignOp::FlagClear | AssignOp::Sqrt => {
-                TokenKind::Ident(self.as_str().to_owned())
-            }
-        }
-    }
 }
 
 impl PartialOrd for AOp {
@@ -651,6 +560,12 @@ pub(crate) enum Ret {
     True,
     False,
     Error,
+}
+
+impl From<bool> for Ret {
+    fn from(b: bool) -> Self {
+        if b { Ret::True } else { Ret::False }
+    }
 }
 
 impl Ret {
@@ -690,9 +605,74 @@ pub(crate) struct Call {
     pub(crate) name: Name,
     pub(crate) args: Vec<Opnd>,
     pub(crate) keyed: Vec<(Name, Opnd)>,
+    /// `op 0xNNNN (b0, .., b7)`: a raw opcode, its operand bytes the arguments.
+    pub(crate) opcode: Option<u16>,
+    /// The operand bytes past the arguments (`pad 0xNN`, `pad(i: 0xNN, ..)`).
+    pub(crate) pad: Pad,
+}
+
+/// Operand bytes a primitive call carries past its arguments.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub(crate) enum Pad {
+    #[default]
+    None,
+    /// `pad 0xNN`: every byte the VM never reads holds `NN`.
+    Fill(u8),
+    /// `pad(i: 0xNN, ..)`: operand byte `i` holds `NN`, ascending.
+    Bytes(Vec<(u8, u8)>),
 }
 
 impl Call {
+    /// `name()`: add its arguments with [`Call::arg`] and [`Call::key`].
+    pub(crate) fn new(name: &str) -> Self {
+        Call {
+            name: name.into(),
+            args: Vec::new(),
+            keyed: Vec::new(),
+            opcode: None,
+            pad: Pad::None,
+        }
+    }
+
+    /// `op 0xNNNN (b0, .., b7)`.
+    pub(crate) fn op(opcode: u16, bytes: impl IntoIterator<Item = Opnd>) -> Self {
+        Call {
+            opcode: Some(opcode),
+            args: bytes.into_iter().collect(),
+            ..Call::new("op")
+        }
+    }
+
+    /// The call with the positional argument `arg` added (before any keyed one).
+    pub(crate) fn arg(mut self, arg: impl Into<Opnd>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    /// The call with the keyed argument `key: arg` added.
+    pub(crate) fn key(mut self, key: &str, arg: impl Into<Opnd>) -> Self {
+        self.keyed.push((key.into(), arg.into()));
+        self
+    }
+
+    /// The call padded with `pad`'s operand bytes; `pad(..)` bytes go in ascending order.
+    pub(crate) fn pad(mut self, mut pad: Pad) -> Self {
+        if let Pad::Bytes(bytes) = &mut pad {
+            bytes.sort_unstable();
+            if bytes.is_empty() {
+                pad = Pad::None;
+            }
+        }
+        self.pad = pad;
+        self
+    }
+
+    /// A plain call `name(..)`: no opcode or pad, the form the passes read by its parts. Any
+    /// other is read through its spelling, as a [`Text`] atom.
+    fn is_plain(&self) -> bool {
+        self.opcode.is_none() && self.pad == Pad::None
+    }
+
     /// The operands, positional then keyed (with their keys).
     pub(crate) fn operands(&self) -> impl Iterator<Item = (Option<&str>, &Opnd)> {
         let keyed = self.keyed.iter().map(|(k, a)| (Some(&**k), a));
@@ -700,86 +680,102 @@ impl Call {
     }
 
     /// The keyed operand `key`, if there is one.
-    pub(crate) fn key(&self, key: &str) -> Option<&Opnd> {
+    pub(crate) fn keyed_arg(&self, key: &str) -> Option<&Opnd> {
         self.keyed.iter().find(|(k, _)| &**k == key).map(|(_, a)| a)
     }
 
     /// The `.air` spelling, `name(..)` without a `;`.
     pub(crate) fn text(&self) -> String {
-        let mut text = String::new();
-        self.write(&mut Writer::text(&mut text));
-        text
+        self.to_string()
     }
 
-    fn write(&self, w: &mut Writer<'_>) {
-        w.ident(&self.name);
-        w.punct(TokenKind::LParen, "(");
-        for (i, (key, arg)) in self.operands().enumerate() {
-            if i > 0 {
-                w.punct(TokenKind::Comma, ",");
-                w.space();
+    /// The call with each operand `f` maps replaced (`None` when it maps none).
+    fn map(&self, f: &dyn Fn(&Opnd) -> Option<Opnd>) -> Option<Call> {
+        let mut call = self.clone();
+        let mut changed = false;
+        let keyed = call.keyed.iter_mut().map(|(_, arg)| arg);
+        for arg in call.args.iter_mut().chain(keyed) {
+            if let Some(to) = f(arg) {
+                *arg = to;
+                changed = true;
             }
-            if let Some(key) = key {
-                w.ident(key);
-                w.punct(TokenKind::Colon, ":");
-                w.space();
-            }
-            arg.write(w);
         }
-        w.punct(TokenKind::RParen, ")");
+        changed.then_some(call)
     }
 
-    /// The call spelled `text`, as it prints (the caller checks that it prints `text` back):
-    /// `name(` up to the `)` that closes it at the end, arguments split at top-level commas.
-    fn read(text: &str) -> Option<Call> {
-        Call::read_spaced(text, true)
+    /// It is a text-formatting primitive (`dialog`, `action_string`), or a raw argument runs
+    /// one.
+    fn formats_text(&self) -> bool {
+        matches!(&*self.name, "dialog" | "action_string")
+            || self.operands().any(|(_, arg)| arg.formats_text())
     }
 
     /// The call `text` spells however it is spaced (`random(x,5)`, `flags:4`), as `.air` lexes
     /// it: what the passes read a [`Text`] atom's call as.
     fn read_loose(text: &str) -> Option<Call> {
-        Call::read_spaced(air_trim(text), false)
-    }
-
-    fn read_spaced(text: &str, printed: bool) -> Option<Call> {
+        let text = air_trim(text);
         let open = text.find('(')?;
-        let name = &text[..open];
-        let name = if printed { name } else { name.trim_end() };
+        let name = text[..open].trim_end();
         let inner = text[open + 1..].strip_suffix(')')?;
         if !is_word(name) || !closes_at_end(inner) {
             return None;
         }
-        let mut call = Call {
-            name: name.into(),
-            args: Vec::new(),
-            keyed: Vec::new(),
-        };
-        if inner.is_empty() || (!printed && air_trim(inner).is_empty()) {
+        let mut call = Call::new(name);
+        if air_trim(inner).is_empty() {
             return Some(call);
         }
-        for (i, part) in super::split_top_level(inner).into_iter().enumerate() {
-            let part = match (printed, i) {
-                (true, 0) => part,
-                (true, _) => part.strip_prefix(' ')?,
-                (false, _) => air_trim(part),
-            };
-            let keyed = if printed {
-                part.split_once(": ")
-            } else {
-                part.split_once(':')
-                    .map(|(k, v)| (air_trim(k), air_trim(v)))
-            };
+        for part in super::split_top_level(inner) {
+            let part = air_trim(part);
+            let keyed = part
+                .split_once(':')
+                .map(|(k, v)| (air_trim(k), air_trim(v)));
             match keyed.filter(|(k, _)| is_word(k)) {
                 Some((key, value)) => call.keyed.push((key.into(), Opnd::of(value))),
-                // A `:` that does not key the argument (`flags:4` as printed) is not read.
+                // A `:` that does not key the argument is not read.
                 None if super::strip_strings(part).contains(':') => return None,
-                None if call.keyed.is_empty() || !printed => call.args.push(Opnd::of(part)),
-                // A positional argument after a keyed one does not print back.
-                None => return None,
+                None => call.args.push(Opnd::of(part)),
             }
         }
         Some(call)
     }
+}
+
+impl fmt::Display for Call {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)?;
+        if let Some(opcode) = self.opcode {
+            write!(f, " {opcode:#06x} ")?;
+        }
+        f.write_str("(")?;
+        for (i, (key, arg)) in self.operands().enumerate() {
+            let sep = if i > 0 { ", " } else { "" };
+            match key {
+                Some(key) => write!(f, "{sep}{key}: {arg}")?,
+                None => write!(f, "{sep}{arg}")?,
+            }
+        }
+        f.write_str(")")?;
+        match &self.pad {
+            Pad::None => Ok(()),
+            Pad::Fill(byte) => write!(f, " pad {byte:#04x}"),
+            Pad::Bytes(bytes) => {
+                f.write_str(" pad(")?;
+                for (i, (at, byte)) in bytes.iter().enumerate() {
+                    let sep = if i > 0 { ", " } else { "" };
+                    write!(f, "{sep}{at}: {byte:#04x}")?;
+                }
+                f.write_str(")")
+            }
+        }
+    }
+}
+
+/// `map` names a word a typed atom spells as a keyword (`let`, `return`, `break`, `continue`),
+/// which only a rename of the spelling renames.
+fn renames_keyword(map: &BTreeMap<String, String>) -> bool {
+    ["let", "return", "break", "continue"]
+        .iter()
+        .any(|k| map.contains_key(*k))
 }
 
 /// Whether the brackets of `inner` (a call's arguments) never close more than they open, outside
@@ -817,19 +813,15 @@ pub(crate) struct Inst(Arc<InstData>);
 
 struct InstData {
     form: InstForm,
-    text: OnceLock<Box<str>>,
-    tokens: OnceLock<Arc<[Token]>>,
-    /// The spelling's reads, for a form holding a raw operand.
-    spelled: OnceLock<Text>,
+    /// The spelling, printed on first use (a [`InstForm::Text`] atom's is its own).
+    spelling: OnceLock<Text>,
 }
 
 impl Inst {
     fn of(form: InstForm) -> Self {
         Inst(Arc::new(InstData {
             form,
-            text: OnceLock::new(),
-            tokens: OnceLock::new(),
-            spelled: OnceLock::new(),
+            spelling: OnceLock::new(),
         }))
     }
 
@@ -859,6 +851,11 @@ impl Inst {
         Inst::assign(lhs, AOp::SET, rhs)
     }
 
+    /// `return TARGET;`.
+    pub(crate) fn ret(target: Ret) -> Self {
+        Inst::of(InstForm::Return(target))
+    }
+
     /// `break;` / `break 'label;`.
     pub(crate) fn brk(label: Option<&str>) -> Self {
         Inst::of(InstForm::Break(label.map(Into::into)))
@@ -869,60 +866,15 @@ impl Inst {
         Inst::of(InstForm::Continue(label.map(Into::into)))
     }
 
-    /// The instruction spelled `text` (trimmed): typed where it is one of the typed forms spelled
-    /// as they print, a [`Text`] atom otherwise.
-    /// A typed form is kept only where `.air` reads the spelling as it does ([`Inst::agrees`]):
-    /// `1 := 2;` prints back, but `.air` refuses it. The atom is read once per spelling across
-    /// the process (most recur: `return true;`, a `stack_obj` restore) and shared.
+    /// The instruction spelled `text`, as a [`Text`] atom: a line the lowering did not build
+    /// from parts (a raw block's line, a renamed or re-placed spelling).
     pub(crate) fn new(text: impl AsRef<str>) -> Self {
-        static MEMO: TextMemo<Inst> = TextMemo::new(64 << 20);
-        let text = text.as_ref();
-        MEMO.get_or(
-            text,
-            || {
-                read_inst(text)
-                    .map(Inst::of)
-                    .filter(Inst::agrees)
-                    .unwrap_or_else(|| Inst::of(InstForm::Text(Text::new(text))))
-            },
-            |_| text.len() * 8 + 256,
-        )
-    }
-
-    /// Whether the typed reads are `.air`'s reads of the spelling ([`read_facts`]): the same
-    /// tokens, statements and modelled subset. A form read through its spelling agrees.
-    fn agrees(&self) -> bool {
-        if self.spelled().is_some() {
-            return true;
-        }
-        let facts = read_facts(self.text());
-        facts.stmts == self.stmts()
-            && facts.tokens.as_deref() == self.tokens()
-            && facts.modelled_inst == self.modelled()
+        Inst::of(InstForm::Text(Text::new(text.as_ref())))
     }
 
     /// What the instruction is.
     pub(crate) fn form(&self) -> &InstForm {
         &self.0.form
-    }
-
-    /// The reads of the spelling, for a form read through it: a `Text` atom, or one holding a
-    /// raw operand.
-    fn spelled(&self) -> Option<&Text> {
-        let raw = match &self.0.form {
-            InstForm::Text(t) => return Some(t),
-            InstForm::Let { name, init } => {
-                local_name(name).is_none() || init.as_ref().is_some_and(Opnd::is_raw)
-            }
-            InstForm::Assign { lhs, rhs, .. } => lhs.is_raw() || rhs.is_raw(),
-            InstForm::Return(_) => false,
-            // A call reads as its primitive's own syntax.
-            InstForm::Call(_) => true,
-            InstForm::Break(label) | InstForm::Continue(label) => {
-                label.as_deref().is_some_and(|l| !is_word(l))
-            }
-        };
-        raw.then(|| self.0.spelled.get_or_init(|| Text::new(self.text())))
     }
 
     /// `lhs OP rhs;`, `OP` spelled as `.air` spells an assignment operator.
@@ -933,23 +885,40 @@ impl Inst {
 
     /// `name(arg, ..);`.
     pub(crate) fn prim(name: &str, args: Vec<Opnd>) -> Self {
-        Inst::of(InstForm::Call(Call {
-            name: name.into(),
+        Inst::call(Call {
             args,
-            keyed: Vec::new(),
-        }))
+            ..Call::new(name)
+        })
     }
 
     /// `name(arg, .., from: FROM);`, or without the `from` argument.
     pub(crate) fn prim_from(name: &str, args: Vec<Opnd>, from: Option<&str>) -> Self {
-        Inst::of(InstForm::Call(Call {
-            name: name.into(),
+        let call = Call {
             args,
-            keyed: from
-                .map(|f| ("from".into(), Opnd::of(f)))
-                .into_iter()
-                .collect(),
-        }))
+            ..Call::new(name)
+        };
+        Inst::call(match from {
+            Some(from) => call.key("from", from),
+            None => call,
+        })
+    }
+
+    /// The test node `cond` run as a statement (`cond;`), both exits on to the next.
+    pub(crate) fn test(cond: &Cond) -> Self {
+        match cond.form() {
+            CondForm::Call { not: false, call } => Inst::call(call.clone()),
+            _ => Inst::new(format!("{};", cond.text())),
+        }
+    }
+
+    /// `call;`: a plain call is read by its parts, a padded or raw-opcode one through its
+    /// spelling.
+    pub(crate) fn call(call: Call) -> Self {
+        if call.is_plain() {
+            Inst::of(InstForm::Call(call))
+        } else {
+            Inst::new(format!("{call};"))
+        }
     }
 
     /// `const name = value;`.
@@ -990,20 +959,12 @@ impl Inst {
         }
     }
 
-    /// `call;`: a primitive or call statement, `call` its spelling without the `;`.
-    pub(crate) fn call(call: &str) -> Self {
-        let mut text = String::with_capacity(call.len() + 1);
-        text.push_str(air_trim(call));
-        text.push(';');
-        Inst::new(&text)
-    }
-
     /// The primitive call: a [`InstForm::Call`], or a [`Text`] atom that spells one however it
     /// is spaced ([`Call::read_loose`]).
     pub(crate) fn as_call(&self) -> Option<&Call> {
         match &self.0.form {
             InstForm::Call(call) => Some(call),
-            InstForm::Text(t) => match &t.facts().call {
+            InstForm::Text(t) => match t.call() {
                 Some((false, call)) => Some(call),
                 _ => None,
             },
@@ -1011,199 +972,135 @@ impl Inst {
         }
     }
 
-    /// The `.air` spelling.
-    pub(crate) fn text(&self) -> &str {
-        if let InstForm::Text(t) = &self.0.form {
-            return t.text();
-        }
-        self.0.text.get_or_init(|| {
-            let mut text = String::new();
-            self.write(&mut Writer::text(&mut text));
-            text.into()
-        })
+    /// The instruction with each operand `f` maps replaced: `None` for a [`Text`] atom, whose
+    /// operands are not read apart, and the same atom where `f` maps none.
+    pub(crate) fn map_operands(&self, f: &dyn Fn(&Opnd) -> Option<Opnd>) -> Option<Inst> {
+        let form = match &self.0.form {
+            InstForm::Let {
+                name,
+                init: Some(init),
+            } => f(init).map(|init| InstForm::Let {
+                name: name.clone(),
+                init: Some(init),
+            }),
+            InstForm::Assign { lhs, op, rhs } => match (f(lhs), f(rhs)) {
+                (None, None) => None,
+                (l, r) => Some(InstForm::Assign {
+                    lhs: l.unwrap_or_else(|| lhs.clone()),
+                    op: *op,
+                    rhs: r.unwrap_or_else(|| rhs.clone()),
+                }),
+            },
+            InstForm::Call(call) => call.map(f).map(InstForm::Call),
+            InstForm::Text(_) => return None,
+            InstForm::Let { init: None, .. }
+            | InstForm::Return(_)
+            | InstForm::Break(_)
+            | InstForm::Continue(_) => None,
+        };
+        Some(form.map_or_else(|| self.clone(), Inst::of))
     }
 
-    /// The instruction's tokens, without the end marker (`None` when a `Text` atom does not lex).
-    pub(crate) fn tokens(&self) -> Option<&[Token]> {
-        if let Some(t) = self.spelled() {
-            return t.facts().tokens.as_deref();
-        }
-        Some(
-            self.0
-                .tokens
-                .get_or_init(|| shared_tokens(self.text(), |w| self.write(w))),
-        )
+    /// The instruction with its identifiers renamed per `map`, as [`super::rename_idents`]
+    /// renames its spelling (a label is no identifier).
+    pub(crate) fn rename(&self, map: &BTreeMap<String, String>) -> Inst {
+        let typed = match &self.0.form {
+            // A keyword the map names is renamed in the spelling, as `rename_idents` does.
+            _ if renames_keyword(map) => None,
+            InstForm::Let { name, init } if map.contains_key(&**name) => {
+                let init = init
+                    .as_ref()
+                    .map(|i| i.renamed(map).unwrap_or_else(|| i.clone()));
+                Some(Inst::of(InstForm::Let {
+                    name: map[&**name].as_str().into(),
+                    init,
+                }))
+            }
+            // A call's name and keys are identifiers too.
+            InstForm::Call(call)
+                if map.contains_key(&*call.name)
+                    || call.keyed.iter().any(|(k, _)| map.contains_key(&**k)) =>
+            {
+                None
+            }
+            _ => self.map_operands(&|o| o.renamed(map)),
+        };
+        typed.unwrap_or_else(|| Inst::new(super::rename_idents(self.text(), map)))
     }
 
-    fn write(&self, w: &mut Writer<'_>) {
+    /// It runs a primitive that formats text ([`super::formats_text`] of its spelling).
+    pub(crate) fn formats_text(&self) -> bool {
         match &self.0.form {
-            InstForm::Let { name, init } => {
-                w.ident("let");
-                w.space();
-                w.ident(name);
-                if let Some(init) = init {
-                    w.space();
-                    w.punct(TokenKind::Assign, "=");
-                    w.space();
-                    init.write(w);
-                }
-                w.punct(TokenKind::Semicolon, ";");
-            }
-            InstForm::Assign { lhs, op, rhs } => {
-                lhs.write(w);
-                w.space();
-                w.punct(op.token(), op.as_str());
-                w.space();
-                rhs.write(w);
-                w.punct(TokenKind::Semicolon, ";");
-            }
-            InstForm::Return(target) => {
-                w.ident("return");
-                w.space();
-                w.ident(target.as_str());
-                w.punct(TokenKind::Semicolon, ";");
-            }
-            InstForm::Break(label) | InstForm::Continue(label) => {
-                w.ident(if matches!(self.0.form, InstForm::Break(_)) {
-                    "break"
-                } else {
-                    "continue"
-                });
-                if let Some(label) = label {
-                    w.space();
-                    w.label(label);
-                }
-                w.punct(TokenKind::Semicolon, ";");
-            }
-            InstForm::Call(call) => {
-                call.write(w);
-                w.punct(TokenKind::Semicolon, ";");
-            }
-            InstForm::Text(_) => unreachable!("a text atom is spelled"),
+            InstForm::Let { init, .. } => init.as_ref().is_some_and(Opnd::formats_text),
+            InstForm::Assign { lhs, rhs, .. } => lhs.formats_text() || rhs.formats_text(),
+            InstForm::Return(_) | InstForm::Break(_) | InstForm::Continue(_) => false,
+            InstForm::Call(call) => call.formats_text(),
+            InstForm::Text(t) => super::formats_text(t.text()),
         }
+    }
+
+    /// The `.air` spelling, printed on first use.
+    pub(crate) fn text(&self) -> &str {
+        self.spelling().text()
+    }
+
+    /// The spelling as a [`Text`]: its tokens are read through it, once per spelling.
+    fn spelling(&self) -> &Text {
+        match &self.0.form {
+            InstForm::Text(t) => t,
+            form => self.0.spelling.get_or_init(|| Text::new(&form.to_string())),
+        }
+    }
+
+    /// The instruction's tokens, without the end marker (`None` when it does not lex): lexed
+    /// from the spelling on first use.
+    pub(crate) fn tokens(&self) -> Option<&[Token]> {
+        self.spelling().tokens()
     }
 
     /// The statements the instruction parses to on its own line in a tree with no named
     /// constants, spans from line 1 (`None` when it does not parse).
     pub(crate) fn stmts(&self) -> Option<Vec<ast::Stmt>> {
-        if let Some(t) = self.spelled() {
-            return t.facts().stmts.clone();
-        }
-        let at = Span::new(1, 1);
-        Some(vec![match &self.0.form {
-            InstForm::Let { name, init } => ast::Stmt::Let {
-                span: at,
-                name: name.to_string(),
-                init: init.as_ref().map(Opnd::to_ref),
-            },
-            InstForm::Assign { lhs, op, rhs } => ast::Stmt::Assign {
-                span: at,
-                lhs: lhs.to_ref(),
-                op: op.0,
-                rhs: rhs.to_ref(),
-            },
-            InstForm::Return(target) => ast::Stmt::Return {
-                span: at,
-                target: match target {
-                    Ret::True => ast::Target::ReturnTrue,
-                    Ret::False => ast::Target::ReturnFalse,
-                    Ret::Error => ast::Target::Error,
-                },
-            },
-            InstForm::Break(label) => ast::Stmt::Break {
-                span: at,
-                label: label.as_ref().map(ToString::to_string),
-            },
-            InstForm::Continue(label) => ast::Stmt::Continue {
-                span: at,
-                label: label.as_ref().map(ToString::to_string),
-            },
-            InstForm::Call(_) | InstForm::Text(_) => {
-                unreachable!("a call or text atom reads its spelling")
-            }
-        }])
+        self.spelling().stmts().cloned()
     }
 
     /// It may declare a named constant (a `const` token), which changes how the lines after it
     /// parse.
     pub(crate) fn names_const(&self) -> bool {
-        self.spelled().is_some_and(|t| t.facts().names_const)
+        self.spelling().names_const()
     }
 
     /// It is in the modelled subset ([`super::line_modelled`], and one simple statement).
     pub(crate) fn modelled(&self) -> bool {
-        if let Some(t) = self.spelled() {
-            return t.facts().modelled_inst;
-        }
-        match &self.0.form {
-            InstForm::Let { name, init } => {
-                &**name != "op" && init.as_ref().is_none_or(|i| !i.names_local_slot())
-            }
-            InstForm::Assign { lhs, rhs, .. } => !lhs.names_local_slot() && !rhs.names_local_slot(),
-            InstForm::Return(_) | InstForm::Break(_) | InstForm::Continue(_) => true,
-            InstForm::Call(_) | InstForm::Text(_) => {
-                unreachable!("a call or text atom reads its spelling")
-            }
-        }
+        self.spelling().modelled_inst()
     }
 
     /// It holds only `.air`'s whitespace ([`super::air_whitespace_only`]).
     pub(crate) fn air_whitespace(&self) -> bool {
-        self.spelled().is_none_or(|t| t.facts().air_whitespace)
+        self.spelling().air_whitespace()
     }
 }
 
-fn read_inst(text: &str) -> Option<InstForm> {
-    let body = text.strip_suffix(';')?;
-    let form = if let Some(rest) = body.strip_prefix("let ") {
-        match rest.split_once(" = ") {
-            Some((name, init)) => InstForm::Let {
-                name: local_name(name)?,
-                init: Some(Opnd::read(init)?),
-            },
-            None => InstForm::Let {
-                name: local_name(rest)?,
-                init: None,
-            },
+impl fmt::Display for InstForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let jump = |f: &mut fmt::Formatter<'_>, kw: &str, label: &Option<Name>| match label {
+            Some(label) => write!(f, "{kw} '{label};"),
+            None => write!(f, "{kw};"),
+        };
+        match self {
+            InstForm::Let { name, init: None } => write!(f, "let {name};"),
+            InstForm::Let {
+                name,
+                init: Some(init),
+            } => write!(f, "let {name} = {init};"),
+            InstForm::Assign { lhs, op, rhs } => write!(f, "{lhs} {} {rhs};", op.as_str()),
+            InstForm::Return(target) => write!(f, "return {};", target.as_str()),
+            InstForm::Break(label) => jump(f, "break", label),
+            InstForm::Continue(label) => jump(f, "continue", label),
+            InstForm::Call(call) => write!(f, "{call};"),
+            InstForm::Text(t) => f.write_str(t.text()),
         }
-    } else if let Some(target) = body.strip_prefix("return ") {
-        InstForm::Return(match target {
-            "true" => Ret::True,
-            "false" => Ret::False,
-            "error" => Ret::Error,
-            _ => return None,
-        })
-    } else if let Some(rest) = body.strip_prefix("break") {
-        InstForm::Break(jump_label(rest)?)
-    } else if let Some(rest) = body.strip_prefix("continue") {
-        InstForm::Continue(jump_label(rest)?)
-    } else if let Some(call) = Call::read(body) {
-        InstForm::Call(call)
-    } else {
-        let mut parts = body.splitn(3, ' ');
-        let (lhs, op, rhs) = (parts.next()?, parts.next()?, parts.next()?);
-        InstForm::Assign {
-            lhs: Opnd::read(lhs)?,
-            op: AOp::read(op)?,
-            rhs: Opnd::read(rhs)?,
-        }
-    };
-    // Typed only where the parts print the text back as written.
-    let inst = Inst::of(form);
-    (inst.text() == text).then(|| inst.0.form.clone())
-}
-
-fn local_name(name: &str) -> Option<Name> {
-    (is_word(name) && !crate::parser::is_reserved_ident(name)).then(|| name.into())
-}
-
-/// `` (no label) or ` 'label`.
-fn jump_label(rest: &str) -> Option<Option<Name>> {
-    if rest.is_empty() {
-        return Some(None);
     }
-    let label = rest.strip_prefix(" '")?;
-    is_word(label).then(|| Some(label.into()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1242,20 +1139,6 @@ impl COp {
             CompareOp::FlagTest => "flag_test",
             CompareOp::IncLt => "inc_lt",
             CompareOp::DecGt => "dec_gt",
-        }
-    }
-
-    fn token(self) -> TokenKind {
-        match self.0 {
-            CompareOp::Eq => TokenKind::EqEq,
-            CompareOp::Ne => TokenKind::BangEq,
-            CompareOp::Lt => TokenKind::Lt,
-            CompareOp::Le => TokenKind::LtEq,
-            CompareOp::Gt => TokenKind::Gt,
-            CompareOp::Ge => TokenKind::GtEq,
-            CompareOp::FlagTest | CompareOp::IncLt | CompareOp::DecGt => {
-                TokenKind::Ident(self.as_str().to_owned())
-            }
         }
     }
 }
@@ -1300,19 +1183,15 @@ pub(crate) struct Cond(Arc<CondData>);
 
 struct CondData {
     form: CondForm,
-    text: OnceLock<Box<str>>,
-    tokens: OnceLock<Arc<[Token]>>,
-    /// The spelling's reads, for a form holding a raw operand.
-    spelled: OnceLock<Text>,
+    /// The spelling, printed on first use (a [`CondForm::Text`] atom's is its own).
+    spelling: OnceLock<Text>,
 }
 
 impl Cond {
     fn of(form: CondForm) -> Self {
         Cond(Arc::new(CondData {
             form,
-            text: OnceLock::new(),
-            tokens: OnceLock::new(),
-            spelled: OnceLock::new(),
+            spelling: OnceLock::new(),
         }))
     }
 
@@ -1326,34 +1205,9 @@ impl Cond {
         })
     }
 
-    /// The condition spelled `text` (trimmed): typed where it is a comparison spelled as it
-    /// prints, a [`Text`] atom otherwise.
-    /// Typed only where `.air` reads the spelling alike ([`Cond::agrees`]), and read once per
-    /// spelling across the process, as [`Inst::new`] is.
+    /// The condition spelled `text`, as a [`Text`] atom, as [`Inst::new`] is.
     pub(crate) fn new(text: impl AsRef<str>) -> Self {
-        static MEMO: TextMemo<Cond> = TextMemo::new(32 << 20);
-        let text = text.as_ref();
-        MEMO.get_or(
-            text,
-            || {
-                read_cond(text)
-                    .map(Cond::of)
-                    .filter(Cond::agrees)
-                    .unwrap_or_else(|| Cond::of(CondForm::Text(Text::new(text))))
-            },
-            |_| text.len() * 8 + 256,
-        )
-    }
-
-    /// Whether the typed reads are `.air`'s reads of the spelling, as [`Inst::agrees`] asks.
-    fn agrees(&self) -> bool {
-        if self.spelled().is_some() {
-            return true;
-        }
-        let facts = read_facts(self.text());
-        facts.cond == self.cond()
-            && facts.tokens.as_deref() == self.tokens()
-            && facts.modelled_cond == self.modelled()
+        Cond::of(CondForm::Text(Text::new(text.as_ref())))
     }
 
     /// What the condition is.
@@ -1361,15 +1215,14 @@ impl Cond {
         &self.0.form
     }
 
-    /// The reads of the spelling, for a form read through it: a `Text` atom, or one holding a
-    /// raw operand.
-    fn spelled(&self) -> Option<&Text> {
-        let raw = match &self.0.form {
-            CondForm::Text(t) => return Some(t),
-            CondForm::Compare { lhs, rhs, .. } => lhs.is_raw() || rhs.is_raw(),
-            CondForm::Call { .. } => true,
-        };
-        raw.then(|| self.0.spelled.get_or_init(|| Text::new(self.text())))
+    /// The test node `call`: a plain call is read by its parts, a padded or raw-opcode one
+    /// through its spelling.
+    pub(crate) fn call(call: Call) -> Self {
+        if call.is_plain() {
+            Cond::of(CondForm::Call { not: false, call })
+        } else {
+            Cond::new(call.to_string())
+        }
     }
 
     /// `lhs OP rhs`, `OP` spelled as `.air` spells a comparison operator.
@@ -1442,102 +1295,90 @@ impl Cond {
         }
     }
 
-    /// The `.air` spelling.
-    pub(crate) fn text(&self) -> &str {
-        if let CondForm::Text(t) = &self.0.form {
-            return t.text();
-        }
-        self.0.text.get_or_init(|| {
-            let mut text = String::new();
-            self.write(&mut Writer::text(&mut text));
-            text.into()
-        })
-    }
-
-    /// The condition's tokens, without the end marker (`None` when a `Text` atom does not lex).
-    pub(crate) fn tokens(&self) -> Option<&[Token]> {
-        if let Some(t) = self.spelled() {
-            return t.facts().tokens.as_deref();
-        }
-        Some(
-            self.0
-                .tokens
-                .get_or_init(|| shared_tokens(self.text(), |w| self.write(w))),
-        )
-    }
-
-    fn write(&self, w: &mut Writer<'_>) {
-        match &self.0.form {
-            CondForm::Compare { not, lhs, op, rhs } => {
-                if *not {
-                    w.punct(TokenKind::Bang, "!");
-                }
-                lhs.write(w);
-                w.space();
-                w.punct(op.token(), op.as_str());
-                w.space();
-                rhs.write(w);
-            }
+    /// The condition with each operand `f` maps replaced, as [`Inst::map_operands`] maps an
+    /// instruction's.
+    pub(crate) fn map_operands(&self, f: &dyn Fn(&Opnd) -> Option<Opnd>) -> Option<Cond> {
+        let form = match &self.0.form {
+            CondForm::Compare { not, lhs, op, rhs } => match (f(lhs), f(rhs)) {
+                (None, None) => None,
+                (l, r) => Some(CondForm::Compare {
+                    not: *not,
+                    lhs: l.unwrap_or_else(|| lhs.clone()),
+                    op: *op,
+                    rhs: r.unwrap_or_else(|| rhs.clone()),
+                }),
+            },
             CondForm::Call { not, call } => {
-                if *not {
-                    w.punct(TokenKind::Bang, "!");
-                }
-                call.write(w);
+                call.map(f).map(|call| CondForm::Call { not: *not, call })
             }
-            CondForm::Text(_) => unreachable!("a text atom is spelled"),
+            CondForm::Text(_) => return None,
+        };
+        Some(form.map_or_else(|| self.clone(), Cond::of))
+    }
+
+    /// The condition with its identifiers renamed per `map`, as [`Inst::rename`] renames an
+    /// instruction's.
+    pub(crate) fn rename(&self, map: &BTreeMap<String, String>) -> Cond {
+        let typed = match &self.0.form {
+            _ if renames_keyword(map) => None,
+            CondForm::Call { call, .. }
+                if map.contains_key(&*call.name)
+                    || call.keyed.iter().any(|(k, _)| map.contains_key(&**k)) =>
+            {
+                None
+            }
+            _ => self.map_operands(&|o| o.renamed(map)),
+        };
+        typed.unwrap_or_else(|| Cond::new(super::rename_idents(self.text(), map)))
+    }
+
+    /// It runs a primitive that formats text, as [`Inst::formats_text`] asks.
+    pub(crate) fn formats_text(&self) -> bool {
+        match &self.0.form {
+            CondForm::Compare { lhs, rhs, .. } => lhs.formats_text() || rhs.formats_text(),
+            CondForm::Call { call, .. } => call.formats_text(),
+            CondForm::Text(t) => super::formats_text(t.text()),
         }
+    }
+
+    /// The `.air` spelling, printed on first use.
+    pub(crate) fn text(&self) -> &str {
+        self.spelling().text()
+    }
+
+    /// The spelling as a [`Text`]: its tokens are read through it, once per spelling.
+    fn spelling(&self) -> &Text {
+        match &self.0.form {
+            CondForm::Text(t) => t,
+            form => self.0.spelling.get_or_init(|| Text::new(&form.to_string())),
+        }
+    }
+
+    /// The condition's tokens, as [`Inst::tokens`] reads an instruction's.
+    pub(crate) fn tokens(&self) -> Option<&[Token]> {
+        self.spelling().tokens()
     }
 
     /// The condition it parses to in a tree with no named constants, spans from line 1.
     pub(crate) fn cond(&self) -> Option<ast::Condition> {
-        if let Some(t) = self.spelled() {
-            return t.facts().cond.clone();
-        }
-        match &self.0.form {
-            CondForm::Compare { not, lhs, op, rhs } => {
-                let compare = ast::Condition::Compare {
-                    span: Span::new(1, 1 + usize::from(*not)),
-                    lhs: lhs.to_ref(),
-                    op: op.0,
-                    rhs: rhs.to_ref(),
-                };
-                Some(if *not {
-                    ast::Condition::Not(Box::new(compare))
-                } else {
-                    compare
-                })
-            }
-            CondForm::Call { .. } | CondForm::Text(_) => {
-                unreachable!("a call or text atom reads its spelling")
-            }
-        }
+        self.spelling().cond().cloned()
     }
 
     /// It is in the modelled subset ([`super::line_modelled`], and no `;`, `{` or `}`).
     pub(crate) fn modelled(&self) -> bool {
-        if let Some(t) = self.spelled() {
-            return t.facts().modelled_cond;
-        }
-        match &self.0.form {
-            CondForm::Compare { lhs, rhs, .. } => {
-                !lhs.names_local_slot() && !rhs.names_local_slot()
-            }
-            CondForm::Call { .. } | CondForm::Text(_) => {
-                unreachable!("a call or text atom reads its spelling")
-            }
-        }
+        self.spelling().modelled_cond()
     }
 
     /// It holds only `.air`'s whitespace ([`super::air_whitespace_only`]).
     pub(crate) fn air_whitespace(&self) -> bool {
-        self.spelled().is_none_or(|t| t.facts().air_whitespace)
+        self.spelling().air_whitespace()
     }
 
     /// The primitive call and whether a `!` swaps its exits, for a [`CondForm::Call`].
     pub(crate) fn as_call(&self) -> Option<(bool, &Call)> {
         match &self.0.form {
             CondForm::Call { not, call } => Some((*not, call)),
-            CondForm::Text(t) => t.facts().call.as_ref().map(|(not, call)| (*not, call)),
+            CondForm::Text(t) => t.call().map(|(not, call)| (*not, call)),
             _ => None,
         }
     }
@@ -1546,33 +1387,32 @@ impl Cond {
     /// loop, however the MIR holds it.
     pub(crate) fn is_true(&self) -> bool {
         matches!(&self.0.form, CondForm::Text(t)
-            if matches!(t.facts().tokens.as_deref(), Some([t]) if matches!(&t.kind, TokenKind::Ident(w) if w == "true")))
+            if matches!(t.tokens(), Some([t]) if matches!(&t.kind, TokenKind::Ident(w) if w == "true")))
     }
 }
 
-fn read_cond(text: &str) -> Option<CondForm> {
-    let (not, body) = match text.strip_prefix('!') {
-        Some(rest) => (true, rest),
-        None => (false, text),
-    };
-    let form = match Call::read(body) {
-        Some(call) => CondForm::Call { not, call },
-        None => {
-            let mut parts = body.splitn(3, ' ');
-            let (lhs, op, rhs) = (parts.next()?, parts.next()?, parts.next()?);
-            CondForm::Compare {
-                not,
-                lhs: Opnd::read(lhs)?,
-                op: COp::read(op)?,
-                rhs: Opnd::read(rhs)?,
+impl fmt::Display for CondForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bang = |not: bool| if not { "!" } else { "" };
+        match self {
+            CondForm::Compare { not, lhs, op, rhs } => {
+                write!(f, "{}{lhs} {} {rhs}", bang(*not), op.as_str())
             }
+            CondForm::Call { not, call } => write!(f, "{}{call}", bang(*not)),
+            CondForm::Text(t) => f.write_str(t.text()),
         }
-    };
-    let cond = Cond::of(form);
-    (cond.text() == text).then(|| cond.0.form.clone())
+    }
 }
 
-/// `.air`'s whitespace around a line or condition, which the MIR does not keep.
+/// `.air`'s tokens of `text`, without the end marker (`None` when it does not lex).
+fn lex(text: &str) -> Option<Box<[Token]>> {
+    let mut tokens = crate::lexer::tokenize(text).ok()?;
+    if tokens.last().is_some_and(|t| t.kind == TokenKind::Eof) {
+        tokens.pop();
+    }
+    Some(tokens.into())
+}
+
 pub(crate) fn air_trim(text: &str) -> &str {
     text.trim_matches([' ', '\t', '\r', '\n'])
 }
@@ -1589,6 +1429,18 @@ impl From<String> for Cond {
     }
 }
 
+impl From<Call> for Cond {
+    fn from(call: Call) -> Self {
+        Cond::call(call)
+    }
+}
+
+impl From<&Call> for Cond {
+    fn from(call: &Call) -> Self {
+        Cond::call(call.clone())
+    }
+}
+
 impl From<&Cond> for Cond {
     fn from(cond: &Cond) -> Self {
         cond.clone()
@@ -1599,8 +1451,8 @@ impl From<&Cond> for Cond {
 // Text atoms
 // ---------------------------------------------------------------------------
 
-/// An instruction or condition the atoms do not model, by its spelling: its tokens and parse are
-/// read once per distinct spelling across the process.
+/// An instruction or condition the atoms do not model, by its spelling: each of its reads is
+/// made on first use, once per distinct spelling across the process.
 #[derive(Clone)]
 pub(crate) struct Text(Arc<TextData>);
 
@@ -1609,27 +1461,22 @@ struct TextData {
     facts: OnceLock<Arc<TextFacts>>,
 }
 
-/// What a text atom reads as on its own.
-pub(crate) struct TextFacts {
+/// What a spelling reads as on its own, each read made on first use.
+#[derive(Default)]
+struct TextFacts {
     /// Its tokens (`None` when it does not lex).
-    pub(crate) tokens: Option<Arc<[Token]>>,
+    tokens: OnceLock<Option<Box<[Token]>>>,
     /// The statements it parses to as an instruction in a tree with no named constants, spans
     /// from line 1 (`None` when it does not parse).
-    pub(crate) stmts: Option<Vec<ast::Stmt>>,
+    stmts: OnceLock<Option<Vec<ast::Stmt>>>,
     /// The condition it parses to as a condition (`None` when it does not parse).
-    pub(crate) cond: Option<ast::Condition>,
-    /// It has a `const` token: it may declare a named constant.
-    pub(crate) names_const: bool,
-    /// It is a modelled instruction ([`super::line_modelled`], and one simple statement: exactly
-    /// one `;`, at the end, and no braces).
-    pub(crate) modelled_inst: bool,
-    /// It is a modelled condition ([`super::line_modelled`], and no `;`, `{` or `}`).
-    pub(crate) modelled_cond: bool,
-    /// It holds only `.air`'s whitespace ([`super::air_whitespace_only`]).
-    pub(crate) air_whitespace: bool,
+    cond: OnceLock<Option<ast::Condition>>,
     /// The primitive call it spells ([`Call::read_loose`]), after a `!` (the `bool`) for a
     /// condition and before a `;` for an instruction.
-    pub(crate) call: Option<(bool, Call)>,
+    call: OnceLock<Option<(bool, Call)>>,
+    /// [`Text::modelled_inst`] and [`Text::modelled_cond`].
+    modelled_inst: OnceLock<bool>,
+    modelled_cond: OnceLock<bool>,
 }
 
 impl Text {
@@ -1645,73 +1492,86 @@ impl Text {
         &self.0.text
     }
 
-    /// The atom's reads, made on first use (shared per spelling).
-    pub(crate) fn facts(&self) -> &TextFacts {
+    /// The spelling's reads, shared per spelling.
+    fn facts(&self) -> &TextFacts {
         self.0.facts.get_or_init(|| {
             static MEMO: TextMemo<Arc<TextFacts>> = TextMemo::new(128 << 20);
             let text = self.text();
-            MEMO.get_or(
-                text,
-                || Arc::new(read_facts(text)),
-                |_| text.len() * 16 + 128,
-            )
+            MEMO.get_or(text, Arc::default, |_| text.len() * 16 + 128)
         })
     }
-}
 
-fn read_facts(text: &str) -> TextFacts {
-    let tokens = crate::lexer::tokenize(text).ok().map(|mut tokens| {
-        if tokens.last().is_some_and(|t| t.kind == TokenKind::Eof) {
-            tokens.pop();
-        }
-        Arc::<[Token]>::from(tokens)
-    });
-    let stmts = tokens.as_ref().and_then(|_| super::stmts_alone(text));
-    let cond = tokens.as_ref().and_then(|_| super::cond_alone(text));
-    let names_const = tokens.as_deref().is_some_and(|t| {
-        t.iter()
-            .any(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "const"))
-    });
-    let stripped = super::strip_strings(text);
-    let line_modelled = super::line_modelled(text);
-    TextFacts {
-        tokens,
-        stmts,
-        cond,
-        names_const,
-        modelled_inst: line_modelled
-            && stripped.ends_with(';')
-            && stripped.matches(';').count() == 1
-            && !stripped.contains(['{', '}']),
-        modelled_cond: line_modelled && !stripped.contains([';', '{', '}']),
-        air_whitespace: super::air_whitespace_only(text),
-        call: {
-            let call = air_trim(text);
-            let call = air_trim(call.strip_suffix(';').unwrap_or(call));
-            match call.strip_prefix('!') {
-                Some(rest) => Call::read_loose(rest).map(|c| (true, c)),
-                None => Call::read_loose(call).map(|c| (false, c)),
-            }
-        },
+    /// Its tokens, without the end marker (`None` when it does not lex).
+    fn tokens(&self) -> Option<&[Token]> {
+        self.facts()
+            .tokens
+            .get_or_init(|| lex(self.text()))
+            .as_deref()
     }
-}
 
-/// The tokens a typed atom spelled `text` writes (`write`), shared per spelling across the
-/// process: they are the tokens `.air` lexes the spelling to, so they depend on it alone.
-fn shared_tokens(text: &str, write: impl FnOnce(&mut Writer<'_>)) -> Arc<[Token]> {
-    static MEMO: TextMemo<Arc<[Token]>> = TextMemo::new(64 << 20);
-    MEMO.get_or(
-        text,
-        || {
-            let (mut spelled, mut tokens) = (String::new(), Vec::new());
-            write(&mut Writer {
-                text: &mut spelled,
-                tokens: Some(&mut tokens),
-            });
-            tokens.into()
-        },
-        |tokens| tokens.len() * 48,
-    )
+    /// The statements it parses to as an instruction alone.
+    fn stmts(&self) -> Option<&Vec<ast::Stmt>> {
+        self.facts()
+            .stmts
+            .get_or_init(|| self.tokens().and_then(|_| super::stmts_alone(self.text())))
+            .as_ref()
+    }
+
+    /// The condition it parses to as a condition alone.
+    fn cond(&self) -> Option<&ast::Condition> {
+        self.facts()
+            .cond
+            .get_or_init(|| self.tokens().and_then(|_| super::cond_alone(self.text())))
+            .as_ref()
+    }
+
+    /// It has a `const` token: it may declare a named constant.
+    fn names_const(&self) -> bool {
+        self.tokens().is_some_and(|t| {
+            t.iter()
+                .any(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "const"))
+        })
+    }
+
+    /// It is a modelled instruction ([`super::line_modelled`], and one simple statement: exactly
+    /// one `;`, at the end, and no braces).
+    fn modelled_inst(&self) -> bool {
+        *self.facts().modelled_inst.get_or_init(|| {
+            let stripped = super::strip_strings(self.text());
+            stripped.ends_with(';')
+                && stripped.matches(';').count() == 1
+                && !stripped.contains(['{', '}'])
+                && super::line_modelled(self.text())
+        })
+    }
+
+    /// It is a modelled condition ([`super::line_modelled`], and no `;`, `{` or `}`).
+    fn modelled_cond(&self) -> bool {
+        *self.facts().modelled_cond.get_or_init(|| {
+            !super::strip_strings(self.text()).contains([';', '{', '}'])
+                && super::line_modelled(self.text())
+        })
+    }
+
+    /// It holds only `.air`'s whitespace ([`super::air_whitespace_only`]).
+    fn air_whitespace(&self) -> bool {
+        super::air_whitespace_only(self.text())
+    }
+
+    /// The primitive call it spells.
+    fn call(&self) -> Option<&(bool, Call)> {
+        self.facts()
+            .call
+            .get_or_init(|| {
+                let call = air_trim(self.text());
+                let call = air_trim(call.strip_suffix(';').unwrap_or(call));
+                match call.strip_prefix('!') {
+                    Some(rest) => Call::read_loose(rest).map(|c| (true, c)),
+                    None => Call::read_loose(call).map(|c| (false, c)),
+                }
+            })
+            .as_ref()
+    }
 }
 
 /// A line a MIR pass reads: a typed instruction or condition (whose tokens it writes), or a
@@ -1814,54 +1674,5 @@ impl Line for str {
     }
     fn typed_tokens(&self) -> Option<&[Token]> {
         None
-    }
-}
-
-#[cfg(test)]
-impl Inst {
-    /// Panics where the typed reads differ from `.air`'s reads of the spelling.
-    pub(crate) fn check(&self) {
-        if matches!(self.0.form, InstForm::Text(_)) {
-            return;
-        }
-        let facts = read_facts(self.text());
-        assert_eq!(facts.stmts, self.stmts(), "stmts of {:?}", self.text());
-        assert_eq!(
-            facts.tokens.as_deref(),
-            self.tokens(),
-            "tokens of {:?}",
-            self.text()
-        );
-        assert_eq!(
-            facts.modelled_inst,
-            self.modelled(),
-            "modelled {:?}",
-            self.text()
-        );
-        assert!(facts.air_whitespace && !facts.names_const);
-    }
-}
-
-#[cfg(test)]
-impl Cond {
-    /// Panics where the typed reads differ from `.air`'s reads of the spelling.
-    pub(crate) fn check(&self) {
-        if matches!(self.0.form, CondForm::Text(_)) {
-            return;
-        }
-        let facts = read_facts(self.text());
-        assert_eq!(facts.cond, self.cond(), "cond of {:?}", self.text());
-        assert_eq!(
-            facts.tokens.as_deref(),
-            self.tokens(),
-            "tokens of {:?}",
-            self.text()
-        );
-        assert_eq!(
-            facts.modelled_cond,
-            self.modelled(),
-            "modelled {:?}",
-            self.text()
-        );
     }
 }

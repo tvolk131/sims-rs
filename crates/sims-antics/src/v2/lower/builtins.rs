@@ -274,12 +274,69 @@ impl<'a> TreeLowerer<'a> {
     /// `inc_lt`/`dec_gt`, `remove_object`, `generic_call`, `refresh`, `action_label`, `show_string`,
     /// `burn`, `look_towards`, `drop_onto`, `make_new_character`) as `.air` primitive text usable
     /// as a statement or a condition. Returns `None` for other names.
+    /// `inc_lt(&mut x, n)` / `dec_gt(&mut x, n)`: the stepping comparison `x inc_lt n`, a test
+    /// node usable as a statement (both exits on) or a condition. Returns `None` for other names.
+    pub(super) fn format_step_test(
+        &mut self,
+        fname: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Result<Option<mir::Cond>> {
+        if !matches!(fname, "inc_lt" | "dec_gt") {
+            return Ok(None);
+        }
+        let [place, bound] = args else {
+            return Err(Error::at(
+                span,
+                format!("{fname}(&mut x, n) expects 2 positional arguments"),
+            ));
+        };
+        let inner = require_mut_ref(place, &format!("{fname}()"))?;
+        self.reject_read_only_sim_slot(inner)?;
+        let lval = self.resolve_borrowed_lvalue(inner)?;
+        let LValue::Direct { air, ty } = lval else {
+            return Err(Error::at(
+                place.span,
+                format!(
+                    "{fname}(&mut x, n): 'x' must be a local, field, or other direct i16 slot of this object{}",
+                    self.rebased_stack_cell_note(&lval)
+                ),
+            ));
+        };
+        if !i16_like(&ty) {
+            return Err(Error::at(
+                place.span,
+                format!(
+                    "{fname}(&mut x, n): 'x' must be an i16, found '{}'",
+                    self.env.display_value_type(&ty)
+                ),
+            ));
+        }
+        if air != "stack_obj" && reads_stack_obj(&air) && self.expr_may_move_cursor(&bound.value) {
+            return Err(Error::at(
+                bound.span,
+                format!(
+                    "{fname}(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)"
+                ),
+            ));
+        }
+        let (n, n_ty) = self.lower_value_expr(&bound.value)?;
+        if !i16_like(&n_ty) {
+            return Err(Error::at(
+                bound.span,
+                format!("{fname}(&mut x, n): 'n' must be an i16"),
+            ));
+        }
+        self.forget_saved_self(&air);
+        Ok(Some(mir::Cond::cmp(air.as_str(), fname, n)))
+    }
+
     pub(super) fn format_prim_builtin(
         &mut self,
         fname: &str,
         args: &[CallArg],
         span: Span,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Call>> {
         if let Some(&(_, opcode)) = OP_BUILTINS.iter().find(|(n, _)| *n == fname) {
             if !args.is_empty() {
                 return Err(Error::at(span, format!("{fname}() takes no arguments")));
@@ -289,66 +346,17 @@ impl<'a> TreeLowerer<'a> {
                 self.cursor_moved_here = true;
             }
             if opcode == 0x0031 {
-                return Ok(Some("notify_idle() pad 0xff".to_owned()));
+                return Ok(Some(Call::new("notify_idle").pad(Pad::Fill(0xff))));
             }
-            return Ok(Some(format!("op {opcode:#06x} (0, 0, 0, 0, 0, 0, 0, 0)")));
+            return Ok(Some(Call::op(opcode, [0i16; 8].map(Opnd::Int))));
         }
         match fname {
             "remove_object" => Ok(Some(self.format_remove_object_call(args, span)?)),
-            "inc_lt" | "dec_gt" => {
-                let [place, bound] = args else {
-                    return Err(Error::at(
-                        span,
-                        format!("{fname}(&mut x, n) expects 2 positional arguments"),
-                    ));
-                };
-                let inner = require_mut_ref(place, &format!("{fname}()"))?;
-                self.reject_read_only_sim_slot(inner)?;
-                let lval = self.resolve_borrowed_lvalue(inner)?;
-                let LValue::Direct { air, ty } = lval else {
-                    return Err(Error::at(
-                        place.span,
-                        format!(
-                            "{fname}(&mut x, n): 'x' must be a local, field, or other direct i16 slot of this object{}",
-                            self.rebased_stack_cell_note(&lval)
-                        ),
-                    ));
-                };
-                if !i16_like(&ty) {
-                    return Err(Error::at(
-                        place.span,
-                        format!(
-                            "{fname}(&mut x, n): 'x' must be an i16, found '{}'",
-                            self.env.display_value_type(&ty)
-                        ),
-                    ));
-                }
-                if air != "stack_obj"
-                    && reads_stack_obj(&air)
-                    && self.expr_may_move_cursor(&bound.value)
-                {
-                    return Err(Error::at(
-                        bound.span,
-                        format!(
-                            "{fname}(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)"
-                        ),
-                    ));
-                }
-                let (n, n_ty) = self.lower_value_expr(&bound.value)?;
-                if !i16_like(&n_ty) {
-                    return Err(Error::at(
-                        bound.span,
-                        format!("{fname}(&mut x, n): 'n' must be an i16"),
-                    ));
-                }
-                self.forget_saved_self(&air);
-                Ok(Some(format!("{air} {fname} {n}")))
-            }
             "breakpoint" => match args {
-                [] => Ok(Some("breakpoint()".to_owned())),
+                [] => Ok(Some(Call::new("breakpoint"))),
                 [a] => {
                     let (v, _) = self.lower_value_expr(&a.value)?;
-                    Ok(Some(format!("breakpoint({v})")))
+                    Ok(Some(Call::new("breakpoint").arg(v)))
                 }
                 _ => Err(Error::at(
                     span,
@@ -403,7 +411,7 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 self.forget_saved_self(&air);
-                Ok(Some(format!("random({air}, {range_air})")))
+                Ok(Some(Call::new("random").arg(air).arg(range_air)))
             }
             "generic_call" => {
                 let (r, targs) = match args {
@@ -420,7 +428,7 @@ impl<'a> TreeLowerer<'a> {
                 if let Some(targs) = targs {
                     self.stage_builtin_array_temps(fname, targs)?;
                 }
-                Ok(Some(format!("generic_call({routine})")))
+                Ok(Some(Call::new("generic_call").arg(routine)))
             }
             "refresh" => {
                 let (target_arg, mode_arg) = match args {
@@ -434,7 +442,7 @@ impl<'a> TreeLowerer<'a> {
                         ));
                     }
                 };
-                let mut parts = Vec::new();
+                let mut call = Call::new("refresh");
                 if let Some(a) = target_arg {
                     let target_text = match (&a.value, &self.tree_ctx) {
                         (V2Expr::Ident(_, n), TreeContext::ObjectSelf) if self.is_self_ident(n) => {
@@ -477,15 +485,15 @@ impl<'a> TreeLowerer<'a> {
                             sel.to_string()
                         }
                     };
-                    parts.push(format!("target: {target_text}"));
+                    call = call.key("target", target_text);
                 } else {
                     self.check_prim_self_effect("refresh", PrimSelfEffect::MutatesMe, span)?;
                 }
                 if let Some(m) = mode_arg {
                     let mode = self.eval_builtin_int(&m.value, "refresh mode", 0, 65535)?;
-                    parts.push(format!("mode: {mode}"));
+                    call = call.key("mode", mode);
                 }
-                Ok(Some(format!("refresh({})", parts.join(", "))))
+                Ok(Some(call))
             }
             "action_label" => {
                 let [table_arg, index_arg] = args else {
@@ -498,9 +506,11 @@ impl<'a> TreeLowerer<'a> {
                     self.eval_builtin_int(&table_arg.value, "action_label table", 0, 65535)?;
                 let index =
                     self.eval_builtin_int(&index_arg.value, "action_label index", 0, 255)?;
-                Ok(Some(format!(
-                    "action_string(table: {table}, index: {index})"
-                )))
+                Ok(Some(
+                    Call::new("action_string")
+                        .key("table", table)
+                        .key("index", index),
+                ))
             }
             "show_string" => {
                 let [table_arg, index_arg] = args else {
@@ -513,7 +523,11 @@ impl<'a> TreeLowerer<'a> {
                     self.eval_builtin_int(&table_arg.value, "show_string table", 0, 65535)?;
                 let index =
                     self.eval_builtin_int(&index_arg.value, "show_string index", 0, 65535)?;
-                Ok(Some(format!("show_string(table: {table}, index: {index})")))
+                Ok(Some(
+                    Call::new("show_string")
+                        .key("table", table)
+                        .key("index", index),
+                ))
             }
             "burn" => {
                 let (mode_arg, flags_arg) = match args {
@@ -532,7 +546,9 @@ impl<'a> TreeLowerer<'a> {
                     Some(f) => self.eval_builtin_int(&f.value, "burn flags", 0, 255)?,
                     None => 0,
                 };
-                Ok(Some(format!("burn(mode: {mode}, flags: {flags})")))
+                Ok(Some(
+                    Call::new("burn").key("mode", mode).key("flags", flags),
+                ))
             }
             "look_towards" => {
                 let [mode_arg] = args else {
@@ -543,7 +559,7 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let mode =
                     self.eval_builtin_int(&mode_arg.value, "look_towards mode", -32768, 32767)?;
-                Ok(Some(format!("look_towards(mode: {mode})")))
+                Ok(Some(Call::new("look_towards").key("mode", mode)))
             }
             "drop_onto" => {
                 let [src_arg, dst_arg] = args else {
@@ -553,9 +569,9 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 };
                 self.check_prim_self_effect("drop_onto", PrimSelfEffect::MutatesBoth, span)?;
-                let mut slot_or_param = |a: &CallArg, key: &str| -> Result<String> {
+                let mut slot_or_param = |a: &CallArg, key: &str| -> Result<Opnd> {
                     match self.builtin_param_index(&a.value)? {
-                        Some(index) => Ok(format!("param[{index}]")),
+                        Some(index) => Ok(Opnd::index("param", index).expect("param is a cell base")),
                         None => Ok(self
                             .eval_builtin_int(&a.value, &format!("drop_onto {key}"), -32768, 32767)
                             .map_err(|_| {
@@ -566,12 +582,12 @@ impl<'a> TreeLowerer<'a> {
                                     ),
                                 )
                             })?
-                            .to_string()),
+                            .into()),
                     }
                 };
                 let src = slot_or_param(src_arg, "src")?;
                 let dst = slot_or_param(dst_arg, "dst")?;
-                Ok(Some(format!("drop_onto(src: {src}, dst: {dst})")))
+                Ok(Some(Call::new("drop_onto").key("src", src).key("dst", dst)))
             }
             "make_new_character" => {
                 let (skin_arg, age_arg, sex_arg, species_arg) = match args {
@@ -600,9 +616,13 @@ impl<'a> TreeLowerer<'a> {
                     }
                     None => 0,
                 };
-                Ok(Some(format!(
-                    "make_new_character(skin: {skin}, age: {age}, sex: {sex}, species: {species})"
-                )))
+                Ok(Some(
+                    Call::new("make_new_character")
+                        .key("skin", skin)
+                        .key("age", age)
+                        .key("sex", sex)
+                        .key("species", species),
+                ))
             }
             _ => Ok(None),
         }
@@ -762,7 +782,7 @@ impl<'a> TreeLowerer<'a> {
         receiver: &V2Expr,
         args: &[CallArg],
         span: Span,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         let [a] = args else {
             return Err(Error::at(
                 span,
@@ -780,7 +800,9 @@ impl<'a> TreeLowerer<'a> {
                 ),
             ));
         }
-        Ok(format!("test_object_type({guid:#010x}, object: {obj})"))
+        Ok(Call::new("test_object_type")
+            .arg(Opnd::hex(guid, 8))
+            .key("object", obj))
     }
 
     pub(super) fn emit_sleep(&mut self, args: &[CallArg], span: Span) -> Result<()> {
@@ -808,7 +830,7 @@ impl<'a> TreeLowerer<'a> {
             ));
             self.emit_store(flag, ":=", "1");
             self.emit_cleanups_down_to(target_while)?;
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
             self.close();
         }
         self.emit(mir::Inst::prim("idle", vec![mir::Opnd::of(&ticks_air)]));
@@ -823,7 +845,7 @@ impl<'a> TreeLowerer<'a> {
             ));
             self.emit_store(flag, ":=", "1");
             self.emit_cleanups_down_to(target_while)?;
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
             self.close();
         }
         Ok(())

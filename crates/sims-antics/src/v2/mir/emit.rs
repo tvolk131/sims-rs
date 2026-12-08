@@ -66,6 +66,7 @@ impl Emitter {
 
     /// Writes one simple instruction (a blank one writes nothing; several lines write one
     /// instruction each).
+    #[cfg(test)]
     pub(crate) fn inst(&mut self, text: &str) {
         let text = air_trim(text);
         if text.contains('\n') {

@@ -7,7 +7,7 @@ impl<'a> TreeLowerer<'a> {
     // 5. Rel (Relationship opcode 26 + OldRelationship opcode 24)
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_rel_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_rel_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Rel")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -278,9 +278,12 @@ impl<'a> TreeLowerer<'a> {
                 self.forget_saved_self(&format!("param[{param_idx}]"));
             }
             let flags = extra_flags | i64::from(fail_if_missing) | if neighborhood { 2 } else { 0 };
-            return Ok(format!(
-                "old_relationship(write: {write}, column: {column}, param: {param_idx}, dir: {dir}, flags: {flags})"
-            ));
+            return Ok(Call::new("old_relationship")
+                .key("write", write)
+                .key("column", column)
+                .key("param", param_idx)
+                .key("dir", dir)
+                .key("flags", flags));
         }
 
         let flags = extra_flags
@@ -296,11 +299,10 @@ impl<'a> TreeLowerer<'a> {
             self.forget_saved_self(&value);
             value
         };
-        let mut parts = vec![
-            format!("column: {column}"),
-            format!("dir: {dir}"),
-            format!("flags: {flags}"),
-        ];
+        let mut call = Call::new("relationship")
+            .key("column", column)
+            .key("dir", dir)
+            .key("flags", flags);
         if let Some(oarg) = local_arg {
             let loc = match &oarg.value {
                 V2Expr::Ident(_, name) => match self.lookup_var(name) {
@@ -311,10 +313,9 @@ impl<'a> TreeLowerer<'a> {
                 },
                 _ => self.builtin_local_arg(&oarg.value, "Rel local")?,
             };
-            parts.push(format!("local: {loc}"));
+            call = call.key("local", loc);
         }
-        parts.push(format!("value: {value_air}"));
-        Ok(format!("relationship({})", parts.join(", ")))
+        Ok(call.key("value", value_air))
     }
 
     /// Value-returning `Rel::...get() -> i16` (allocates a fresh local and returns its value).
@@ -361,7 +362,7 @@ impl<'a> TreeLowerer<'a> {
         let res = self.format_rel_builder(&synthetic);
         let _ = self.pop_scope_and_run_cleanups();
         let prim = res?;
-        self.emit_call(&prim);
+        self.emit_call(prim);
         Ok((tmp, ValueType::I16))
     }
 }

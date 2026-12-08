@@ -141,13 +141,20 @@ pub(crate) fn follows_dot(bytes: &[u8], start: usize) -> bool {
 /// coalescing named locals would silently retarget: a raw `op` (its operands may encode a
 /// local), or `scope(N, …)` whose scope is the locals scope (25) or not a plain literal.
 pub(crate) fn names_local_slot(stripped: &str) -> bool {
-    // The operand-free primitives v2 builtins spell as raw ops name no local.
-    let mut cleaned = stripped.to_owned();
-    for p in crate::prim_schema::PRIMS.iter().filter(|p| p.operand_free) {
-        let spelled = format!("op {:#06x} (0, 0, 0, 0, 0, 0, 0, 0)", p.opcode);
-        cleaned = cleaned.replace(&spelled, "");
+    if !stripped.contains("op") && !stripped.contains("scope") {
+        return false;
     }
-    let stripped = cleaned.as_str();
+    // The operand-free primitives v2 builtins spell as raw ops name no local.
+    let mut cleaned = std::borrow::Cow::Borrowed(stripped);
+    if stripped.contains("op 0x") {
+        for p in crate::prim_schema::PRIMS.iter().filter(|p| p.operand_free) {
+            let spelled = format!("op {:#06x} (0, 0, 0, 0, 0, 0, 0, 0)", p.opcode);
+            if cleaned.contains(&spelled) {
+                cleaned = cleaned.replace(&spelled, "").into();
+            }
+        }
+    }
+    let stripped = &*cleaned;
     let bytes = stripped.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -274,7 +281,12 @@ pub(crate) fn plain_store(line: &str) -> Option<(&str, &str, bool)> {
 
 /// Whether a tree body runs a primitive that formats text (see [`formats_text`]).
 pub(crate) fn events_format_text(events: &[Event]) -> bool {
-    events.iter().any(|e| e.line().lines().any(formats_text))
+    events.iter().any(|e| match e {
+        Event::Inst(l) => l.formats_text(),
+        Event::If(c) | Event::ElseIf(c) | Event::While { cond: Some(c), .. } => c.formats_text(),
+        Event::Raw(region) => region.lines().any(formats_text),
+        Event::Else | Event::End | Event::While { cond: None, .. } | Event::Block(_) => false,
+    })
 }
 
 /// Whether `text` runs a primitive that formats text (Dialog, Action String), which reads frame
@@ -293,14 +305,14 @@ pub(crate) fn formats_text(text: &str) -> bool {
 
 pub(crate) fn nodes_format_text(nodes: &[Stmt]) -> bool {
     nodes.iter().any(|n| match n {
-        Stmt::Inst(l) => formats_text(l),
+        Stmt::Inst(l) => l.formats_text(),
         Stmt::If { arms, else_body } => {
             arms.iter()
-                .any(|(c, body)| formats_text(c) || nodes_format_text(body))
+                .any(|(c, body)| c.formats_text() || nodes_format_text(body))
                 || else_body.as_deref().is_some_and(nodes_format_text)
         }
         Stmt::While { cond, body, .. } => {
-            cond.as_deref().is_some_and(formats_text) || nodes_format_text(body)
+            cond.as_ref().is_some_and(Cond::formats_text) || nodes_format_text(body)
         }
         Stmt::Block { body, .. } => nodes_format_text(body),
         Stmt::Raw(region) => region.lines().any(formats_text),

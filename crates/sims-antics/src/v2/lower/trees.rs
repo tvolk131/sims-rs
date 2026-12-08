@@ -110,13 +110,13 @@ pub(super) fn emit_hook_tree(
             })?;
             if !stmts_always_return(&blk.stmts, env, &blk.owner_module, true) {
                 ctx.emit_all_cleanups()?;
-                ctx.inst("return true;");
+                ctx.emit(mir::Inst::ret(mir::Ret::True));
             }
         } else {
             // An object with no `run` idles: `loop { sleep(1); }`. A Main that returns is
             // an error (0x3e9) in the original engine, so the default never returns.
             ctx.open_loop(None);
-            ctx.inst("idle(1);");
+            ctx.emit(mir::Inst::prim("idle", vec![mir::Opnd::Int(1)]));
             ctx.close();
         }
     } else {
@@ -188,7 +188,7 @@ pub(super) fn emit_hook_tree(
             .is_some_and(|b| stmts_always_return(&b.stmts, env, &b.owner_module, true))
         {
             ctx.emit_all_cleanups()?;
-            ctx.inst("return true;");
+            ctx.emit(mir::Inst::ret(mir::Ret::True));
         }
     }
     if h.write {
@@ -557,7 +557,7 @@ pub(super) fn lower_standalone_tree(
     let mut frame = frame;
     if !frame.empty && !stmts_always_return(&d.body, env, &t.owner_module, true) {
         ctx.emit_all_cleanups()?;
-        ctx.inst("return true;");
+        ctx.emit(mir::Inst::ret(mir::Ret::True));
     } else {
         frame.no_trailing_return = false;
     }
@@ -806,7 +806,7 @@ pub(super) fn emit_guard_tree(
             ctx.lower_stmts(stmts)?;
             if !stmts_always_return(stmts, env, owner_module, true) {
                 ctx.emit_all_cleanups()?;
-                ctx.inst("return true;");
+                ctx.emit(mir::Inst::ret(mir::Ret::True));
             }
         }
     }

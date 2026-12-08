@@ -396,48 +396,43 @@ mod tests {
     /// The typed counter scans read each atom as its spelling's text scan does.
     #[test]
     fn typed_counter_scans_match_the_spelling() {
+        use mir::{Call, Cond, Inst, Opnd};
         let insts = [
-            "x := 1;",
-            "y := x;",
-            "x += 1;",
-            "x -= y;",
-            "y |= x;",
-            "x flag_set 4;",
-            "let x = 3;",
-            "let y = x;",
-            "idle(x);",
-            "random(temp[1], x);",
-            "random(x, 5);",
-            "f(dest: x);",
-            "f(from: x);",
-            "f(x);",
-            "y := x_1;",
-            "continue 'x;",
+            Inst::store("x", ":=", 1),
+            Inst::store("y", ":=", "x"),
+            Inst::store("x", "+=", 1),
+            Inst::store("x", "-=", "y"),
+            Inst::store("y", "|=", "x"),
+            Inst::store("x", "flag_set", 4),
+            Inst::let_("x", 3),
+            Inst::let_("y", "x"),
+            Inst::prim("idle", vec![Opnd::of("x")]),
+            Inst::prim("random", vec![Opnd::temp(1), Opnd::of("x")]),
+            Inst::prim("random", vec![Opnd::of("x"), Opnd::int(5)]),
+            Inst::call(Call::new("f").key("dest", "x")),
+            Inst::call(Call::new("f").key("from", "x")),
+            Inst::call(Call::new("f").arg("x")),
+            Inst::store("y", ":=", "x_1"),
+            Inst::cont(Some("x")),
         ];
         let conds = [
-            "x == 0",
-            "!x >= 3",
-            "y < x",
-            "x inc_lt 8",
-            "x dec_gt 0",
-            "f(x)",
+            Cond::cmp("x", "==", 0),
+            Cond::negate(Cond::cmp("x", ">=", 3)),
+            Cond::cmp("y", "<", "x"),
+            Cond::cmp("x", "inc_lt", 8),
+            Cond::cmp("x", "dec_gt", 0),
+            Cond::call(Call::new("f").arg("x")),
         ];
         let events = insts
-            .iter()
-            .map(|t| (*t, mir::Event::Inst(mir::Inst::new(t))))
-            .chain(
-                conds
-                    .iter()
-                    .map(|t| (*t, mir::Event::If(mir::Cond::new(t)))),
-            );
-        for (text, event) in events {
-            match &event {
-                mir::Event::Inst(i) => {
-                    assert!(!matches!(i.form(), mir::InstForm::Text(_)), "{text}")
-                }
-                mir::Event::If(c) => assert!(!matches!(c.form(), mir::CondForm::Text(_)), "{text}"),
-                _ => unreachable!(),
-            }
+            .into_iter()
+            .map(mir::Event::Inst)
+            .chain(conds.into_iter().map(mir::Event::If));
+        for event in events {
+            let text = event.line().into_owned();
+            let text = text
+                .strip_prefix("if ")
+                .and_then(|t| t.strip_suffix(" {"))
+                .unwrap_or(&text);
             let one = [event];
             assert_eq!(
                 counter_only_read(&one, "x"),

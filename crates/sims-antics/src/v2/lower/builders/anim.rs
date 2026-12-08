@@ -213,7 +213,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         chain: &BuilderChain<'_>,
         out_arg: Option<&CallArg>,
-    ) -> Result<(String, Option<String>)> {
+    ) -> Result<(Call, Option<String>)> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Anim::new()")?;
         if chain.ctor != "new" {
             return Err(Error::at(
@@ -319,10 +319,8 @@ impl<'a> TreeLowerer<'a> {
             }
             self.event_scratch = true;
             flags |= 0x20;
-            let text = format!(
-                "animate(clip: {clip}, table: {table}, flags: {flags:#04x}, events: {events}, local: {ANIM_EVENT_SCRATCH})"
-            );
-            return Ok((text, None));
+            let call = animate(clip, table, flags, events).key("local", ANIM_EVENT_SCRATCH);
+            return Ok((call, None));
         }
         if let Some(a) = event_local_arg {
             if let Some(out) = out_arg {
@@ -350,11 +348,9 @@ impl<'a> TreeLowerer<'a> {
             self.event_local.get_or_insert((a.span, slot));
             flags |= 0x20;
             let [c0, c1] = (clip as u16).to_le_bytes();
-            let text = format!(
-                "op 0x002c ({c0:#04x}, {c1:#04x}, {slot:#04x}, 0x00, {table:#04x}, {flags:#04x}, {:#04x}, 0x00)",
-                events as u8
-            );
-            return Ok((text, None));
+            let bytes = [c0, c1, slot, 0, table as u8, flags as u8, events as u8, 0];
+            let call = Call::op(0x002c, bytes.map(|b| Opnd::hex(b, 2)));
+            return Ok((call, None));
         }
         let local = match out_arg {
             Some(a) => {
@@ -374,13 +370,11 @@ impl<'a> TreeLowerer<'a> {
             }
             None => None,
         };
-        let mut text =
-            format!("animate(clip: {clip}, table: {table}, flags: {flags:#04x}, events: {events}");
+        let mut call = animate(clip, table, flags, events);
         if let Some(l) = &local {
-            text.push_str(&format!(", local: {l}"));
+            call = call.key("local", l);
         }
-        text.push(')');
-        Ok((text, local))
+        Ok((call, local))
     }
 
     pub(super) fn lower_anim_play_loop(
@@ -424,7 +418,7 @@ impl<'a> TreeLowerer<'a> {
         let (prim, local) = self.format_anim_builder(chain, out_arg)?;
         let before_loop_stack_self = self.stack_obj_may_be_self;
         let before_loop_cursor_moved = self.cursor_moved_here;
-        self.open_while(None, mir::Cond::negate(&prim));
+        self.open_while(None, mir::Cond::negate(prim));
         self.push_scope(ScopeFrame {
             cleanups: Vec::new(),
             is_loop_body: true,
@@ -525,4 +519,13 @@ impl<'a> TreeLowerer<'a> {
         self.emit_cancel_propagation(None)?;
         Ok(())
     }
+}
+
+/// `animate(clip: .., table: .., flags: 0x.., events: ..)`, without its event local.
+fn animate(clip: i64, table: i64, flags: i64, events: i64) -> Call {
+    Call::new("animate")
+        .key("clip", clip)
+        .key("table", table)
+        .key("flags", Opnd::hex(flags as u64, 2))
+        .key("events", events)
 }

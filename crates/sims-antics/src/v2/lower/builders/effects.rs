@@ -7,7 +7,7 @@ impl<'a> TreeLowerer<'a> {
     // 12. Inventory (Manage Inventory opcode 51)
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_inventory_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_inventory_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Inventory")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -146,16 +146,18 @@ impl<'a> TreeLowerer<'a> {
             }
             self.stage_builtin_temp_pairs("Inventory", &pairs)?;
         }
-        Ok(format!(
-            "manage_inventory(op: {op}, kind: {kind}, flags: {flags}, guid: {guid:#010x})"
-        ))
+        Ok(Call::new("manage_inventory")
+            .key("op", op)
+            .key("kind", kind)
+            .key("flags", flags)
+            .key("guid", Opnd::hex(guid, 8)))
     }
 
     // -------------------------------------------------------------------------
     // 13. Headline (Set Balloon/Headline opcode 32)
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_headline_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_headline_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "Headline")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -302,25 +304,26 @@ impl<'a> TreeLowerer<'a> {
             }
             options |= HEADLINE_ADD_TEMP0;
         }
-        let mut parts = vec![
-            format!("kind: {kind}"),
-            format!("index: {index}"),
-            format!("duration: {duration}"),
-            format!("options: {options}"),
-            format!("stack_obj: {on_stack_obj}"),
-        ];
-        if let Some(a) = local_arg {
-            let loc = self.builtin_local_arg(&a.value, "Headline::local()")?;
-            parts.push(format!("local: {loc}"));
-        }
-        Ok(format!("set_headline({})", parts.join(", ")))
+        let call = Call::new("set_headline")
+            .key("kind", kind)
+            .key("index", index)
+            .key("duration", duration)
+            .key("options", options)
+            .key("stack_obj", on_stack_obj);
+        Ok(match local_arg {
+            Some(a) => call.key(
+                "local",
+                self.builtin_local_arg(&a.value, "Headline::local()")?,
+            ),
+            None => call,
+        })
     }
 
     // -------------------------------------------------------------------------
     // 14. SpecialEffect
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_special_effect_builder(&self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_special_effect_builder(&self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "SpecialEffect")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -427,19 +430,19 @@ impl<'a> TreeLowerer<'a> {
             Some(a) => self.eval_builtin_int(&a.value, "SpecialEffect str_index", 0, 255)?,
             None => 0,
         };
-        Ok(format!(
-            "special_effect(duration: {duration}, kind: {kind}, size: {size}, flags: {flags}, str_index: {str_index})"
-        ))
+        Ok(Call::new("special_effect")
+            .key("duration", duration)
+            .key("kind", kind)
+            .key("size", size)
+            .key("flags", flags)
+            .key("str_index", str_index))
     }
 
     // -------------------------------------------------------------------------
     // 15. ChangeSuit
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_change_suit_builder(
-        &mut self,
-        chain: &BuilderChain<'_>,
-    ) -> Result<String> {
+    pub(super) fn format_change_suit_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "ChangeSuit")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -495,13 +498,14 @@ impl<'a> TreeLowerer<'a> {
         )?;
         let index = self.eval_builtin_int(&index_arg.value, "ChangeSuit index", 0, 255)?;
         let scope = self.eval_builtin_int(&scope_arg.value, "ChangeSuit scope", 0, 255)?;
-        if remove {
-            Ok(format!(
-                "change_suit(index: {index}, scope: {scope}, remove: true)"
-            ))
+        let call = Call::new("change_suit")
+            .key("index", index)
+            .key("scope", scope);
+        Ok(if remove {
+            call.key("remove", true)
         } else {
-            Ok(format!("change_suit(index: {index}, scope: {scope})"))
-        }
+            call
+        })
     }
 
     // -------------------------------------------------------------------------
@@ -513,7 +517,7 @@ impl<'a> TreeLowerer<'a> {
     /// The node reads its target itself, so an `i16` cell or an object handle is passed as
     /// the node's operand. The VM always takes the node's true exit, so `.run()` is a
     /// statement.
-    pub(super) fn format_ui_effect_builder(&mut self, chain: &BuilderChain<'_>) -> Result<String> {
+    pub(super) fn format_ui_effect_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "UiEffect")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -592,9 +596,10 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
         let flags = u8::from(highlight);
-        Ok(format!(
-            "ui_effect(mode: {mode}, target: {target}, flags: {flags})"
-        ))
+        Ok(Call::new("ui_effect")
+            .key("mode", mode)
+            .key("target", target)
+            .key("flags", flags))
     }
 }
 

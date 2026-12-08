@@ -1055,15 +1055,20 @@ impl<'a> TreeLowerer<'a> {
         call_span: Span,
         via_self: bool,
     ) -> Result<Option<(String, ValueType)>> {
-        self.inline_helper_call_mode(
+        let mode = InlineCallMode::Materialize;
+        let inlined = self.inline_helper_call_mode(
             fn_mod,
             fn_decl,
             is_local_fn,
             args,
             call_span,
-            InlineCallMode::Materialize,
+            mode,
             via_self,
-        )
+        )?;
+        Ok(inlined.map(|(value, ty)| match value {
+            Inlined::Value(value) => (value, ty),
+            Inlined::Test(_) => unreachable!("only a tail-condition inline yields a test"),
+        }))
     }
 
     /// An inline Result uses the same true/false edges as bool. `panic!()` still exits the
@@ -1121,7 +1126,7 @@ impl<'a> TreeLowerer<'a> {
         call_span: Span,
         mode: InlineCallMode<'_>,
         via_self: bool,
-    ) -> Result<Option<(String, ValueType)>> {
+    ) -> Result<Option<(Inlined, ValueType)>> {
         self.check_receiver_call(&fn_decl.name, fn_decl.receiver, via_self, call_span)?;
         let fqn = format!(
             "{}::{fn_mod}::{}",
@@ -1386,13 +1391,13 @@ impl<'a> TreeLowerer<'a> {
                 let prefix_res = c.lower_stmts(prefix);
                 c.next_ignores_last_result = prev_next;
                 let r = prefix_res.and_then(|()| {
-                    if let Some(text) = c.try_lower_simple_air_cond(tail)? {
-                        return Ok(text.text().to_owned());
+                    if let Some(test) = c.try_lower_simple_air_cond(tail)? {
+                        return Ok(test);
                     }
                     let cond = c.fresh("cond");
                     c.emit_let(&cond, mir::Opnd::Int(0));
                     c.emit_bool_into_local(tail, &cond)?;
-                    Ok(format!("{cond} != 0"))
+                    Ok(mir::Cond::cmp(&cond, "!=", mir::Opnd::Int(0)))
                 });
                 let p = c.pop_scope_and_run_cleanups();
                 let text = r?;
@@ -1406,7 +1411,7 @@ impl<'a> TreeLowerer<'a> {
             self.active_inline_fn = prev_active_fn;
             self.var_scopes = prev_vars;
             self.inline_call_stack.pop();
-            return Ok(Some((res?, ValueType::Bool)));
+            return Ok(Some((Inlined::Test(res?), ValueType::Bool)));
         }
 
         let has_returns = stmts_have_return(&fn_decl.body);
@@ -1500,7 +1505,7 @@ impl<'a> TreeLowerer<'a> {
             c.next_ignores_last_result = prev_next;
             let p = c.pop_scope_and_run_cleanups();
             if needs_wrapper {
-                c.inst("break;");
+                c.emit(mir::Inst::brk(None));
                 c.close();
             }
             r.and(p)
@@ -1523,9 +1528,41 @@ impl<'a> TreeLowerer<'a> {
                 FnReturnKind::Value(v) => v,
                 FnReturnKind::Void => unreachable!("ret_val_local only set for non-void"),
             };
-            (rv, vty)
+            (Inlined::Value(rv), vty)
         }))
     }
+
+    /// The tail condition of a [`Self::has_single_inline_tail_return`] helper call, its prefix
+    /// emitted: the caller's branch condition.
+    pub(super) fn inline_tail_condition(
+        &mut self,
+        fn_mod: &str,
+        fn_decl: &FnDecl,
+        is_local_fn: bool,
+        args: &[CallArg],
+        call_span: Span,
+        via_self: bool,
+    ) -> Result<mir::Cond> {
+        let mode = InlineCallMode::TailCondition;
+        match self.inline_helper_call_mode(
+            fn_mod,
+            fn_decl,
+            is_local_fn,
+            args,
+            call_span,
+            mode,
+            via_self,
+        )? {
+            Some((Inlined::Test(test), _)) => Ok(test),
+            _ => unreachable!("a tail-condition inline yields its test"),
+        }
+    }
+}
+
+/// What an inlined helper call yields: its value's operand, or (`TailCondition`) its tail test.
+pub(super) enum Inlined {
+    Value(String),
+    Test(mir::Cond),
 }
 
 fn stmts_may_cancel_or_call_helper(stmts: &[V2Stmt]) -> bool {

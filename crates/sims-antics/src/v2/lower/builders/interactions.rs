@@ -7,10 +7,7 @@ impl<'a> TreeLowerer<'a> {
     // 9. SetToNext
     // -------------------------------------------------------------------------
 
-    pub(super) fn format_set_to_next_builder(
-        &mut self,
-        chain: &BuilderChain<'_>,
-    ) -> Result<String> {
+    pub(super) fn format_set_to_next_builder(&mut self, chain: &BuilderChain<'_>) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "SetToNext")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -144,10 +141,10 @@ impl<'a> TreeLowerer<'a> {
             }
         }
 
-        let mut air = format!("set_to_next({mode}");
+        let mut call = Call::new("set_to_next").arg(mode);
         if let Some(arg) = guid_arg {
             let guid = self.resolve_guid_expr(&arg.value)?;
-            let _ = write!(air, ", guid: {guid:#010x}");
+            call = call.key("guid", Opnd::hex(guid, 8));
         }
         let writes_stack_obj = match chain.terminal_args {
             [] => true,
@@ -156,8 +153,9 @@ impl<'a> TreeLowerer<'a> {
                 let dest = self.set_to_next_dest(inner)?;
                 // The step writes the next object into `dest`.
                 self.forget_saved_self(&dest);
-                let _ = write!(air, ", dest: {dest}");
-                dest == "stack_obj"
+                let writes_stack_obj = dest == "stack_obj";
+                call = call.key("dest", dest);
+                writes_stack_obj
             }
             _ => {
                 return Err(Error::at(
@@ -181,7 +179,7 @@ impl<'a> TreeLowerer<'a> {
                     },
                     _ => self.builtin_local_arg(&arg.value, "SetToNext::beside()")?,
                 };
-                let _ = write!(air, ", local: {local}");
+                call = call.key("local", local);
             }
             (9, None) => {
                 return Err(Error::at(
@@ -197,8 +195,7 @@ impl<'a> TreeLowerer<'a> {
             }
             _ => {}
         }
-        air.push(')');
-        Ok(air)
+        Ok(call)
     }
 
     // -------------------------------------------------------------------------
@@ -208,7 +205,7 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn format_push_interaction_builder(
         &mut self,
         chain: &BuilderChain<'_>,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "PushInteraction")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -300,7 +297,6 @@ impl<'a> TreeLowerer<'a> {
                 "PushInteraction: operand byte 4 is spelled by '.icon()', not '.pad(4, ...)'",
             ));
         }
-        let pad_suffix = format_pad_suffix(&mut pads);
 
         // The local that holds the object (flag 0x02): a `#[slot(N)]` local by its number, an
         // `i16` `let` local by name (the frame places it), or `local[N]`. Any other
@@ -406,44 +402,39 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
         }
-        let mut parts = Vec::new();
+        let mut call = Call::new("push_interaction");
         if let Some(m) = menu_arg {
             let v = self.eval_builtin_int(&m.value, "PushInteraction menu", 0, 255)?;
-            parts.push(format!("menu: {v}"));
+            call = call.key("menu", v);
         }
         if let Some(o) = obj_arg {
-            if pinned_object {
-                parts.push(format!("object: {PIN_SLOT}"));
+            let object = if pinned_object {
+                Opnd::of(PIN_SLOT)
             } else if let Some(n) = slot_object {
-                parts.push(format!("object: {n}"));
+                Opnd::from(n)
             } else {
-                let v = self.eval_builtin_int(&o.value, "PushInteraction object", 0, 255)?;
-                parts.push(format!("object: {v}"));
-            }
+                Opnd::from(self.eval_builtin_int(&o.value, "PushInteraction object", 0, 255)?)
+            };
+            call = call.key("object", object);
         }
         if let Some(p) = priority_arg {
             let v = self.eval_builtin_int(&p.value, "PushInteraction priority", 0, 255)?;
-            parts.push(format!("priority: {v}"));
+            call = call.key("priority", v);
         }
         match flags_arg {
             Some(f) => {
                 let v = self.eval_builtin_int(&f.value, "PushInteraction flags", 0, 255)?
                     | implied_bits;
-                parts.push(format!("flags: {v}"));
+                call = call.key("flags", v);
             }
-            None if implied_bits != 0 => {
-                parts.push(format!("flags: {implied_bits}"));
-            }
+            None if implied_bits != 0 => call = call.key("flags", implied_bits),
             None => {}
         }
         if let Some(i) = icon_arg {
             let air = self.push_icon_local(&i.value, obj_arg, pinned_object)?;
-            parts.push(format!("icon: {air}"));
+            call = call.key("icon", air);
         }
-        Ok(format!(
-            "push_interaction({}){pad_suffix}",
-            parts.join(", ")
-        ))
+        Ok(call.pad(Pad::Bytes(pads)))
     }
 
     // -------------------------------------------------------------------------
@@ -453,7 +444,7 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn format_run_tree_by_name_builder(
         &mut self,
         chain: &BuilderChain<'_>,
-    ) -> Result<String> {
+    ) -> Result<Call> {
         reject_type_args(chain.ctor_type_args, chain.ctor_span, "RunTreeByName")?;
         reject_type_args(
             chain.terminal_type_args,
@@ -548,8 +539,10 @@ impl<'a> TreeLowerer<'a> {
         if let Some(targs) = temp_args {
             self.stage_builtin_array_temps("RunTreeByName", targs)?;
         }
-        Ok(format!(
-            "run_tree_by_name(table: {table}, index: {index}, mode: {mode}, global: {global})"
-        ))
+        Ok(Call::new("run_tree_by_name")
+            .key("table", table)
+            .key("index", index)
+            .key("mode", mode)
+            .key("global", global))
     }
 }

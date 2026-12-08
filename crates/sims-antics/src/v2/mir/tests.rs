@@ -391,75 +391,145 @@ fn typed_frame_reads_are_the_region_reads() {
     }
 }
 
-/// Each typed atom prints its spelling back and reads (tokens, statements, condition, modelled)
-/// as `.air` reads that spelling.
+/// Each typed atom prints its spelling and reads (tokens, statements, condition, modelled) as
+/// `.air` reads that spelling; a spelling given as text stays a `Text` atom, read as written.
 #[test]
 fn typed_atoms_read_as_their_spelling() {
     let insts = [
-        "let x;",
-        "let x = 3;",
-        "let x = -7;",
-        "let x = stack_obj;",
-        "let x = my.attr[2];",
-        "let x = stack.motive.fun;",
-        "x := temp[0];",
-        "local[3] += 1;",
-        "stack_obj := my.id;",
-        "temp[1] flag_set 4;",
-        "global[4] -= bcon.Seats;",
-        "return true;",
-        "return error;",
-        "break;",
-        "continue 'outer;",
-        "random(temp[0], 5);",
-        "idle(30);",
-        "animate(clip: 2, table: 0, flags: 0x20, events: 0, local: x);",
+        (Inst::decl("x"), "let x;"),
+        (Inst::let_("x", -7), "let x = -7;"),
+        (Inst::let_("x", Opnd::stack_obj()), "let x = stack_obj;"),
+        (
+            Inst::let_("x", "stack.motive.fun"),
+            "let x = stack.motive.fun;",
+        ),
+        (Inst::store("local[3]", "+=", 1), "local[3] += 1;"),
+        (Inst::store("temp[1]", "flag_set", 4), "temp[1] flag_set 4;"),
+        (
+            Inst::store("global[4]", "-=", "bcon.Seats"),
+            "global[4] -= bcon.Seats;",
+        ),
+        (
+            Inst::set(Opnd::scope(25, 4), Opnd::int(4_000)),
+            "scope(25, 4) := 4000;",
+        ),
+        (Inst::ret(Ret::Error), "return error;"),
+        (Inst::jump("continue", Some("outer")), "continue 'outer;"),
+        (Inst::prim("idle", vec![Opnd::int(30)]), "idle(30);"),
+        (
+            Inst::call(
+                Call::new("animate")
+                    .key("clip", 2)
+                    .key("flags", Opnd::hex(0x20u8, 2)),
+            ),
+            "animate(clip: 2, flags: 0x20);",
+        ),
+        (
+            Inst::call(Call::op(0x002c, [1, 2, 3, 0, 0, 0, 0, 0].map(Opnd::from))),
+            "op 0x002c (1, 2, 3, 0, 0, 0, 0, 0);",
+        ),
+        (
+            Inst::call(
+                Call::new("expr")
+                    .arg(Opnd::Raw("temp[0] += 1".into()))
+                    .pad(Pad::Fill(2)),
+            ),
+            "expr(temp[0] += 1) pad 0x02;",
+        ),
     ];
-    for text in insts {
-        let inst = Inst::new(text);
+    for (inst, text) in insts {
         assert_eq!(inst.text(), text);
-        assert!(!matches!(inst.form(), InstForm::Text(_)), "{text} is typed");
-        inst.check();
+        assert!(inst.stmts().is_some(), "{text}");
+        // A frame word by number, or a raw op, is outside the modelled subset.
+        let slot = text.starts_with("scope(25") || text.starts_with("op ");
+        assert_eq!(inst.modelled(), !slot, "{text}");
     }
-    let built = [
-        Inst::let_("y", Opnd::temp(2)),
-        Inst::store(Opnd::stack_obj(), ":=", Opnd::of("my.id")),
-        Inst::set(Opnd::scope(25, 4), Opnd::int(40_000)),
-        Inst::jump("break", Some("l")),
-        Inst::prim("idle", vec![Opnd::int(1)]),
-        Inst::prim_from("distance", vec![Opnd::temp(0)], Some("stack_obj")),
+    let conds = [
+        (Cond::cmp("x", "==", 0), "x == 0"),
+        (
+            Cond::negate(Cond::cmp("temp[0]", ">=", "my.attr[3]")),
+            "!temp[0] >= my.attr[3]",
+        ),
+        (
+            Cond::cmp("stack_obj", "flag_test", "bcon.Flags"),
+            "stack_obj flag_test bcon.Flags",
+        ),
+        (
+            Cond::negate(Call::new("random").arg("x").arg(5)),
+            "!random(x, 5)",
+        ),
     ];
-    for inst in built {
-        assert_eq!(Inst::new(inst.text()), inst);
-        inst.check();
-    }
-    for text in [
-        "x == 0",
-        "!temp[0] >= my.attr[3]",
-        "local[2] inc_lt 8",
-        "stack_obj flag_test bcon.Flags",
-        "random(temp[0], 5)",
-        "!animate(clip: 2, local: x)",
-    ] {
-        let cond = Cond::new(text);
+    for (cond, text) in conds {
         assert_eq!(cond.text(), text);
-        assert!(!matches!(cond.form(), CondForm::Text(_)), "{text} is typed");
-        cond.check();
+        assert!(cond.cond().is_some() && cond.modelled(), "{text}");
         assert_eq!(cond.swap_exits().swap_exits(), cond);
     }
-    // Spellings the typed forms do not print back stay text atoms, read as written.
-    for text in [
-        "x  := 1;",
-        "random(x,5);",
-        "f(a: 1, 2);",
-        "expr(x + 1) pad 0x02;",
-    ] {
-        assert!(
-            matches!(Inst::new(text).form(), InstForm::Text(_)),
-            "{text}"
-        );
+    for text in ["x := 1;", "x  := 1;", "random(x,5);", "1 := 2;"] {
+        let inst = Inst::new(text);
+        assert!(matches!(inst.form(), InstForm::Text(_)), "{text}");
+        assert_eq!(inst.text(), text);
     }
     assert!(Cond::new("f(x) == g(y)").as_call().is_none());
+}
+
+/// A typed rename and operand map spell what renaming the spelling spells, and keep the atom
+/// typed; a call whose name or key the map names, and a `Text` atom, rename their spelling.
+#[test]
+fn typed_renames_match_the_spelling() {
+    let map = BTreeMap::from([
+        ("x".to_owned(), "__s1".to_owned()),
+        ("flags".to_owned(), "f2".to_owned()),
+    ]);
+    let insts = [
+        (Inst::let_("x", "y"), true),
+        (Inst::let_("y", "x"), true),
+        (Inst::store("x", "+=", Opnd::Raw("x + 1".into())), true),
+        (Inst::store("my.attr[2]", ":=", "x"), true),
+        (
+            Inst::prim("random", vec![Opnd::of("x"), Opnd::int(5)]),
+            true,
+        ),
+        (
+            Inst::call(Call::new("relationship").key("flags", 4).key("value", "x")),
+            false,
+        ),
+        (Inst::jump("break", Some("x")), true),
+        (Inst::new("let x = f(x);"), false),
+    ];
+    for (inst, typed) in insts {
+        let renamed = inst.rename(&map);
+        assert_eq!(renamed.text(), rename_idents(inst.text(), &map), "{inst:?}");
+        assert_eq!(
+            typed,
+            !matches!(renamed.form(), InstForm::Text(_)),
+            "{inst:?}"
+        );
+    }
+    let cond = Cond::negate(Cond::cmp("x", "<", "temp[x]"));
+    assert_eq!(cond.rename(&map).text(), "!__s1 < temp[__s1]");
+    // The pinned-slot placeholder reads as word 0 through the operand map.
+    let pin = |o: &Opnd| (o == &Opnd::Raw("@pin@".into())).then(|| Opnd::int(0));
+    let call = Inst::prim("push_interaction", vec![Opnd::Raw("@pin@".into())]);
+    let unpinned = call.map_operands(&pin).expect("typed");
+    assert_eq!(unpinned.text(), "push_interaction(0);");
+    assert!(matches!(unpinned.form(), InstForm::Call(_)));
+    assert!(Inst::new("f(@pin@);").map_operands(&pin).is_none());
+    // A map naming a cell's root word or a keyword renames what `rename_idents` renames.
+    for map in [
+        BTreeMap::from([("temp".to_owned(), "local".to_owned())]),
+        BTreeMap::from([("return".to_owned(), "r".to_owned())]),
+    ] {
+        for inst in [
+            Inst::store("temp[0]", ":=", 1),
+            Inst::ret(Ret::True),
+            Inst::let_("x", "temp[2]"),
+        ] {
+            let renamed = inst.rename(&map);
+            assert_eq!(renamed.text(), rename_idents(inst.text(), &map), "{inst:?}");
+        }
+        let cond = Cond::cmp("temp[0]", "<", 1);
+        assert_eq!(cond.rename(&map).text(), rename_idents(cond.text(), &map));
+    }
 }
 
 /// A primitive's out-operand is found from its typed operands: the written cell, the call
@@ -533,7 +603,7 @@ fn atoms_read_as_air_reads_them() {
     let rel = Inst::new("relationship(flags:4, value: x);");
     assert!(matches!(rel.form(), InstForm::Text(_)));
     let call = rel.as_call().expect("a call");
-    assert_eq!(call.key("flags").and_then(Opnd::literal), Some(4));
+    assert_eq!(call.keyed_arg("flags").and_then(Opnd::literal), Some(4));
     assert!(out_operand_write(call, "x").is_none());
     let rel = Inst::new("relationship(stack_obj, 1, value:x, flags:0x1);");
     let (_, exit) = out_operand_write(rel.as_call().expect("a call"), "x").expect("writes x");
@@ -563,4 +633,45 @@ fn atoms_read_as_air_reads_them() {
     ] {
         assert_eq!(range_may_take_draw(&Opnd::of(range)), takes, "{range}");
     }
+}
+
+/// A raw call compiles the same however `.air` spaces it: `random( __v_a_0, 2)` defines
+/// `__v_a_0` as `random(__v_a_0, 2)` does, so neither keeps an entry save for it. (Before 5C-2
+/// the spaced spelling read as a typed call with a ` __v_a_0` operand and kept the save.)
+#[test]
+fn raw_call_spacing_compiles_the_same() {
+    use crate::v2::{compile_expanded_v2_object, expand_v2_source_to_objects};
+    let compile = |call: &str| {
+        let source = format!(
+            r#"#[derive(Default)]
+struct Spaced {{}}
+
+impl Object for Spaced {{
+    const NAME: &str = "Spaced";
+    const GUID: u32 = 0x0010_0002;
+}}
+
+impl Spaced {{
+    #[bhav(id = 4300)]
+    fn a(&mut self, sim: &mut Sim, world: &mut World) {{
+        let a: i16;
+        stack_obj = sim.container;
+        raw {{
+            {call}
+            temp[1] := __v_a_0;
+        }}
+    }}
+}}
+"#
+        );
+        let mut objs =
+            expand_v2_source_to_objects("spaced", &source, &Default::default()).expect("expands");
+        let obj = compile_expanded_v2_object(objs.remove(0)).expect("compiles");
+        let bhav = &obj.behaviors[&4300];
+        (obj.iff_bytes, bhav.instructions.len())
+    };
+    let (spaced, spaced_len) = compile("random( __v_a_0, 2);");
+    let (plain, plain_len) = compile("random(__v_a_0, 2);");
+    assert_eq!(spaced, plain);
+    assert_eq!((spaced_len, plain_len), (3, 3));
 }

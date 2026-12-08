@@ -243,11 +243,7 @@ impl<'a> TreeLowerer<'a> {
             {
                 self.emit_const_result_node(b);
             }
-            self.inst(if b {
-                "return true;".to_owned()
-            } else {
-                "return false;".to_owned()
-            });
+            self.emit(mir::Inst::ret(mir::Ret::from(b)));
             return Ok(());
         }
         match expr {
@@ -260,7 +256,7 @@ impl<'a> TreeLowerer<'a> {
                 // `!` swaps the test's exits, so the false exit still ends on `lhs`'s own result.
                 if let Some(pos_lhs) = self.try_lower_simple_air_cond(lhs)? {
                     self.open_if(pos_lhs.swap_exits());
-                    self.inst("return false;");
+                    self.emit(mir::Inst::ret(mir::Ret::False));
                     self.close();
                     self.emit_return_bool_expr_after(rhs, Some(test_result(&pos_lhs, true)))
                 } else {
@@ -268,7 +264,7 @@ impl<'a> TreeLowerer<'a> {
                     self.emit_let(&tmp, mir::Opnd::Int(0));
                     self.emit_bool_into_local(lhs, &tmp)?;
                     self.open_if(mir::Cond::cmp(&tmp, "==", mir::Opnd::Int(0)));
-                    self.inst("return false;");
+                    self.emit(mir::Inst::ret(mir::Ret::False));
                     self.close();
                     self.emit_return_bool_expr_after(rhs, Some(Some(false)))
                 }
@@ -281,7 +277,7 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 if let Some(pos_lhs) = self.try_lower_simple_air_cond(lhs)? {
                     self.open_if(&pos_lhs);
-                    self.inst("return true;");
+                    self.emit(mir::Inst::ret(mir::Ret::True));
                     self.close();
                     self.emit_return_bool_expr_after(rhs, Some(test_result(&pos_lhs, false)))
                 } else {
@@ -289,7 +285,7 @@ impl<'a> TreeLowerer<'a> {
                     self.emit_let(&tmp, mir::Opnd::Int(0));
                     self.emit_bool_into_local(lhs, &tmp)?;
                     self.open_if(mir::Cond::cmp(&tmp, "!=", mir::Opnd::Int(0)));
-                    self.inst("return true;");
+                    self.emit(mir::Inst::ret(mir::Ret::True));
                     self.close();
                     self.emit_return_bool_expr_after(rhs, Some(Some(false)))
                 }
@@ -309,28 +305,28 @@ impl<'a> TreeLowerer<'a> {
                         mir::Cond::from(&prim)
                     });
                     self.emit_stack_restore(&saved_stack_obj);
-                    self.inst("return true;");
+                    self.emit(mir::Inst::ret(mir::Ret::True));
                     self.close();
                     self.emit_stack_restore(&saved_stack_obj);
-                    self.inst("return false;");
+                    self.emit(mir::Inst::ret(mir::Ret::False));
                     return Ok(());
                 }
                 // `return a == b;` tests `a == b` itself and returns on its exits, so the last
                 // result at each return is the test's own (a flipped `a != b` would invert it).
                 if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
                     self.open_if(&pos);
-                    self.inst("return true;");
+                    self.emit(mir::Inst::ret(mir::Ret::True));
                     self.close();
-                    self.inst("return false;");
+                    self.emit(mir::Inst::ret(mir::Ret::False));
                     Ok(())
                 } else {
                     let tmp = self.fresh("ret");
                     self.emit_let(&tmp, mir::Opnd::Int(0));
                     self.emit_bool_into_local(expr, &tmp)?;
                     self.open_if(mir::Cond::cmp(&tmp, "!=", mir::Opnd::Int(0)));
-                    self.inst("return true;");
+                    self.emit(mir::Inst::ret(mir::Ret::True));
                     self.open_else();
-                    self.inst("return false;");
+                    self.emit(mir::Inst::ret(mir::Ret::False));
                     self.close();
                     Ok(())
                 }

@@ -118,10 +118,10 @@ fn count_mentions(nodes: &[Stmt], name: &str) -> usize {
 fn rename_all(nodes: &mut [Stmt], map: &BTreeMap<String, String>) {
     for n in nodes {
         match n {
-            Stmt::Inst(l) => *l = Inst::new(rename_idents(l, map)),
+            Stmt::Inst(l) => *l = l.rename(map),
             Stmt::If { arms, else_body } => {
                 for (c, b) in arms.iter_mut() {
-                    *c = Cond::new(rename_idents(c, map));
+                    *c = c.rename(map);
                     rename_all(b, map);
                 }
                 if let Some(b) = else_body {
@@ -130,7 +130,7 @@ fn rename_all(nodes: &mut [Stmt], map: &BTreeMap<String, String>) {
             }
             Stmt::While { cond, body, .. } => {
                 if let Some(c) = cond {
-                    *c = Cond::new(rename_idents(c, map));
+                    *c = c.rename(map);
                 }
                 rename_all(body, map);
             }

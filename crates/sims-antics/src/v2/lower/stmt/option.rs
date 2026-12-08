@@ -31,7 +31,7 @@ impl<'a> TreeLowerer<'a> {
             if let Some(saved) = restore_stack {
                 self.emit_loop_stack_restore(saved);
             }
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
             self.close();
         }
         Ok(())
@@ -370,7 +370,7 @@ impl<'a> TreeLowerer<'a> {
             let (prim_air, inferred_ty) = self.format_create_object_builder(&chain)?;
             let final_ty = self.some_binding_type("let", span, name, ty_ann, inferred_ty)?;
             let saved_stack_obj = self.save_stack_obj_for_move();
-            self.open_if(mir::Cond::negate(&prim_air));
+            self.open_if(mir::Cond::negate(prim_air));
             self.emit_restore_stack_obj(saved_stack_obj.as_deref());
             self.push_scope(ScopeFrame::block());
             let r = self.lower_stmts(else_body);
@@ -486,7 +486,7 @@ impl<'a> TreeLowerer<'a> {
             let allow_fallback = !matches!(guard_summary, FunctionalGuardSummary::Complex);
             self.emit_let(&found_var, mir::Opnd::Int(0));
             let saved_stack_obj = self.save_stack_obj_for_move();
-            self.open_if(plan.prim_air);
+            self.open_if(plan.prim);
             self.stack_op(mir::StackObjOp::Save(&raw_var));
             self.emit_let(&cand_var, mir::Opnd::Int(0));
             let best_var = if allow_fallback && score_field.is_some() {
@@ -505,7 +505,7 @@ impl<'a> TreeLowerer<'a> {
             );
             self.open_if(mir::Cond::cmp(&cand_var, "==", &raw_var));
             self.emit_store(&found_var, ":=", &cand_var);
-            self.inst("break;");
+            self.emit(mir::Inst::brk(None));
             self.close();
             if allow_fallback {
                 self.stack_op(mir::StackObjOp::Set(&cand_var));
@@ -570,7 +570,7 @@ impl<'a> TreeLowerer<'a> {
                 );
                 self.open_if(mir::Cond::cmp(&tchk, "==", &raw_var));
                 self.emit_store(&found_var, ":=", &raw_var);
-                self.inst("break;");
+                self.emit(mir::Inst::brk(None));
                 self.close();
                 self.close();
                 self.close();
@@ -602,7 +602,7 @@ impl<'a> TreeLowerer<'a> {
         let (prim_air, inferred_ty) = match fname.as_str() {
             "find_best_object" => {
                 let plan = self.parse_find_best_object(type_args, args, span)?;
-                (plan.prim_air, ValueType::ObjectId)
+                (plan.prim, ValueType::ObjectId)
             }
             other => {
                 return Err(Error::at(
@@ -633,7 +633,7 @@ impl<'a> TreeLowerer<'a> {
         };
 
         let saved_stack_obj = self.save_stack_obj_for_move();
-        self.open_if(mir::Cond::negate(&prim_air));
+        self.open_if(mir::Cond::negate(prim_air));
         self.emit_restore_stack_obj(saved_stack_obj.as_deref());
         self.push_scope(ScopeFrame::block());
         let r = self.lower_stmts(else_body);

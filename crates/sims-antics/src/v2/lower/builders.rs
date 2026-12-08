@@ -183,12 +183,3 @@ fn expect_arity<'e>(
     }
     Ok(args)
 }
-
-fn format_pad_suffix(pads: &mut [(u8, u8)]) -> String {
-    if pads.is_empty() {
-        return String::new();
-    }
-    pads.sort_unstable();
-    let bytes: Vec<String> = pads.iter().map(|(i, v)| format!("{i}: {v:#04x}")).collect();
-    format!(" pad({})", bytes.join(", "))
-}

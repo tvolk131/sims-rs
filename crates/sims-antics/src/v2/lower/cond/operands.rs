@@ -444,7 +444,7 @@ impl<'a> TreeLowerer<'a> {
         &mut self,
         args: &[CallArg],
         span: Span,
-    ) -> Result<String> {
+    ) -> Result<mir::Cond> {
         self.format_padded_compare_as(args, span, false)
     }
 
@@ -455,7 +455,7 @@ impl<'a> TreeLowerer<'a> {
         args: &[CallArg],
         span: Span,
         negate: bool,
-    ) -> Result<String> {
+    ) -> Result<mir::Cond> {
         const USAGE: &str = "expr(<a> <op> <b>, 0xNN) takes one comparison of two plain \
                              operands ('==', '!=', '<', '<=', '>', '>=' or '.has_bit(...)') and its \
                              operand byte 4";
@@ -479,7 +479,6 @@ impl<'a> TreeLowerer<'a> {
             return Err(Error::at(arg.span, USAGE));
         };
         let byte = self.eval_builtin_int(&pad_arg.value, "expr pad4", 0, 255)? as u8;
-        let pad = format!(" pad(4: {byte:#04x})");
         // An operand that writes a node before the comparison (a call, a sum) would put it
         // between the comparison and what reads it.
         let mark = self.em.mark();
@@ -491,10 +490,18 @@ impl<'a> TreeLowerer<'a> {
                  goes in a 'let' first",
             ));
         }
-        Ok(match (negate, op) {
-            (true, V2BinOp::FlagTest) => format!("!expr({l} flag_test {r}){pad}"),
-            (true, op) => format!("expr({l} {} {r}){pad}", cmp_op_str(negated_cmp(*op))),
-            (false, op) => format!("expr({l} {} {r}){pad}", cmp_op_str(*op)),
+        let op = match (negate, op) {
+            (true, V2BinOp::FlagTest) | (false, _) => *op,
+            (true, op) => negated_cmp(*op),
+        };
+        let cmp = mir::Cond::cmp(&l, cmp_op_str(op), &r);
+        let node = Call::new("expr")
+            .arg(Opnd::Raw(cmp.text().into()))
+            .pad(Pad::Bytes(vec![(4, byte)]));
+        Ok(if negate && op == V2BinOp::FlagTest {
+            mir::Cond::negate(node)
+        } else {
+            mir::Cond::call(node)
         })
     }
 }
