@@ -2,6 +2,7 @@
 //! layout, slot spans).
 
 use super::*;
+use crate::lexer::{Token, TokenKind};
 
 /// Lowers and emits one standalone `#[bhav] fn` member as a real (non-inlined) BHAV.
 pub(super) fn emit_standalone_tree(
@@ -49,7 +50,7 @@ pub(super) struct HookTree {
     pub(super) id: u16,
     pub(super) frame: TreeFrame,
     /// The lines the tree starts with (`Init`'s functional scores and state initializers).
-    pub(super) prefix: Vec<String>,
+    pub(super) prefix: Vec<mir::Inst>,
     /// Whether the tree is written (an asset overlay lowers but leaves out a default `Init` or
     /// `Main`).
     pub(super) write: bool,
@@ -114,7 +115,7 @@ pub(super) fn emit_hook_tree(
         } else {
             // An object with no `run` idles: `loop { sleep(1); }`. A Main that returns is
             // an error (0x3e9) in the original engine, so the default never returns.
-            ctx.open_while(None, "true");
+            ctx.open_loop(None);
             ctx.inst("idle(1);");
             ctx.close();
         }
@@ -129,8 +130,8 @@ pub(super) fn emit_hook_tree(
         ctx.reassigns_stack_obj = blocks
             .iter()
             .any(|b| stack_ops.in_stmts(&b.stmts, env, &b.owner_module, true));
-        for line in &h.prefix {
-            ctx.inst(line.clone());
+        for inst in &h.prefix {
+            ctx.emit(inst.clone());
         }
         // Template + object hooks, each in its own lexical/cleanup scope.
         let hook_returns_bool = blocks.iter().any(|b| b.returns_bool);
@@ -208,96 +209,162 @@ pub(super) struct ContextProbe {
     marks: Vec<(usize, Span)>,
 }
 
-/// `air` with every local a `let` or `local` declares renamed `__ctx_local_<N>` by declaration
-/// order. `.air` gives named locals their frame words in that order, so two texts that agree
-/// after this rename assemble to the same instructions. Text that does not lex is returned as
-/// it is.
-pub(super) fn canonical_locals(air: &str) -> String {
-    let Ok(tokens) = crate::lexer::tokenize_shared(air) else {
-        return air.to_owned();
-    };
-    mir::rename_idents(air, &declaration_order_names([&tokens[..]]))
+/// One line of a lowered body, for comparing two lowerings up to their locals' names: its kind
+/// (an instruction, a header, an `else`, a closer, a region), its label, and its tokens
+/// (`Err(spelling)` where it does not lex).
+type LineKey<'a> = (
+    u8,
+    Option<&'a str>,
+    std::result::Result<&'a [Token], &'a str>,
+);
+
+/// A line key with every name renamed ([`canonical_lines`]).
+type CanonicalLine<'a> = (
+    u8,
+    Option<&'a str>,
+    std::result::Result<Vec<TokenKind>, &'a str>,
+);
+
+/// The key of the line `event` prints.
+fn event_key(event: &mir::Event) -> LineKey<'_> {
+    fn inst(l: &mir::Inst) -> std::result::Result<&[Token], &str> {
+        l.tokens().ok_or(l.text())
+    }
+    fn cond(c: &mir::Cond) -> std::result::Result<&[Token], &str> {
+        c.tokens().ok_or(c.text())
+    }
+    match event {
+        mir::Event::Inst(l) => (0, None, inst(l)),
+        mir::Event::If(c) => (1, None, cond(c)),
+        mir::Event::ElseIf(c) => (2, None, cond(c)),
+        mir::Event::Else => (3, None, Ok(&[])),
+        mir::Event::End => (4, None, Ok(&[])),
+        mir::Event::While { label, cond: c } => {
+            (5, label.as_deref(), c.as_ref().map_or(Ok(&[][..]), cond))
+        }
+        mir::Event::Block(label) => (6, Some(label), Ok(&[])),
+        mir::Event::Raw(region) => (7, None, region.tokens().ok_or(region.text())),
+    }
 }
 
-/// `__ctx_local_<N>` for each local a `let` or `local` in `lines` declares, by declaration
-/// order ([`canonical_locals`]).
-fn declaration_order_names<'a>(
-    lines: impl IntoIterator<Item = &'a [crate::lexer::Token]>,
-) -> BTreeMap<String, String> {
-    use crate::lexer::TokenKind as T;
-    let mut rename: BTreeMap<String, String> = BTreeMap::new();
-    for tokens in lines {
-        for pair in tokens.windows(2) {
-            if let (T::Ident(kw), T::Ident(name)) = (&pair[0].kind, &pair[1].kind)
-                && (kw == "let" || kw == "local")
-                && !rename.contains_key(name)
-            {
-                let canonical = format!("__ctx_local_{}", rename.len());
-                rename.insert(name.clone(), canonical);
+/// The keys of the lines MIR `nodes` print as, as [`event_key`] gives them.
+fn node_keys<'a>(nodes: &'a [mir::Stmt], out: &mut Vec<LineKey<'a>>) {
+    for n in nodes {
+        match n {
+            mir::Stmt::Inst(l) => out.push((0, None, l.tokens().ok_or(l.text()))),
+            mir::Stmt::If { arms, else_body } => {
+                for (i, (c, body)) in arms.iter().enumerate() {
+                    out.push((if i == 0 { 1 } else { 2 }, None, c.tokens().ok_or(c.text())));
+                    node_keys(body, out);
+                }
+                if let Some(body) = else_body {
+                    out.push((3, None, Ok(&[])));
+                    node_keys(body, out);
+                }
+                out.push((4, None, Ok(&[])));
+            }
+            mir::Stmt::While { label, cond, body } => {
+                let tokens = cond
+                    .as_ref()
+                    .map_or(Ok(&[][..]), |c| c.tokens().ok_or(c.text()));
+                out.push((5, label.as_deref(), tokens));
+                node_keys(body, out);
+                out.push((4, None, Ok(&[])));
+            }
+            mir::Stmt::Block { label, body } => {
+                out.push((6, Some(label), Ok(&[])));
+                node_keys(body, out);
+                out.push((4, None, Ok(&[])));
+            }
+            mir::Stmt::Raw(region) => out.push((7, None, region.tokens().ok_or(region.text()))),
+        }
+    }
+}
+
+/// `lines` with every name `entry` maps renamed, then every local a `let` or `local` declares
+/// renamed `__ctx_local_<N>` by declaration order. `.air` gives named locals their frame words
+/// in that order, so two bodies that agree after this rename assemble to the same instructions.
+/// Where a line does not lex, no local is renamed (its spelling is compared as it is). A field
+/// after `.` (`bcon.a`, `my.attr`) names no local and keeps its name.
+fn canonical_lines<'a>(
+    lines: &[LineKey<'a>],
+    entry: &BTreeMap<&'a str, &'a str>,
+) -> Vec<CanonicalLine<'a>> {
+    /// The name token `i` of `tokens` gives (the entry save's by `entry`), if it is no field.
+    fn named<'n>(
+        tokens: &'n [Token],
+        i: usize,
+        entry: &BTreeMap<&'n str, &'n str>,
+    ) -> Option<&'n str> {
+        match &tokens[i].kind {
+            TokenKind::Ident(n) if i == 0 || tokens[i - 1].kind != TokenKind::Dot => {
+                Some(entry.get(n.as_str()).copied().unwrap_or(n))
+            }
+            _ => None,
+        }
+    }
+    let mut rename: BTreeMap<&str, String> = BTreeMap::new();
+    if lines.iter().all(|(_, _, tokens)| tokens.is_ok()) {
+        for (_, _, tokens) in lines {
+            let tokens = tokens.as_deref().unwrap_or_default();
+            for i in 1..tokens.len() {
+                if let (Some("let" | "local"), Some(name)) =
+                    (named(tokens, i - 1, entry), named(tokens, i, entry))
+                    && !rename.contains_key(name)
+                {
+                    let canonical = format!("__ctx_local_{}", rename.len());
+                    rename.insert(name, canonical);
+                }
             }
         }
     }
-    rename
+    lines
+        .iter()
+        .map(|&(kind, label, tokens)| {
+            let tokens = tokens.map(|tokens| {
+                (0..tokens.len())
+                    .map(|i| match named(tokens, i, entry) {
+                        Some(n) => {
+                            TokenKind::Ident(rename.get(n).map_or(n, String::as_str).to_owned())
+                        }
+                        None => tokens[i].kind.clone(),
+                    })
+                    .collect()
+            });
+            (kind, label, tokens)
+        })
+        .collect()
 }
 
-/// Whether the trees `a` and `b` agree once each has its locals renamed by declaration order:
-/// their [`canonical_locals`] texts are equal. Two printed MIR bodies are compared on their
-/// instructions' tokens (no declaration pattern spans a line), others on their texts.
+/// Whether the trees `a` and `b` agree once each has its locals renamed by declaration order
+/// ([`canonical_lines`]).
 fn same_up_to_locals(a: &AirTree, b: &AirTree) -> bool {
-    let canonical_nodes = |tree: &AirTree| -> Option<String> {
-        let nodes = tree.body.nodes()?;
-        let rename = declaration_order_names(mir::line_tokens(nodes)?);
-        let mut head = String::new();
-        tree.head.write_line(&mut head);
-        let mut out = mir::rename_idents(&head, &rename);
-        let nodes = mir::map_lines(
-            nodes,
-            &mut |l| mir::Inst::new(mir::rename_idents(l, &rename)),
-            &mut |c| mir::Cond::new(mir::rename_idents(c, &rename)),
-        );
-        mir::print_nodes(&nodes, 1, &mut out);
-        Some(out)
-    };
-    match (canonical_nodes(a), canonical_nodes(b)) {
-        (Some(a), Some(b)) => a == b,
-        _ => canonical_locals(&a.text()) == canonical_locals(&b.text()),
-    }
+    let (mut ka, mut kb) = (Vec::new(), Vec::new());
+    node_keys(a.body.stmts(), &mut ka);
+    node_keys(b.body.stmts(), &mut kb);
+    a.head == b.head
+        && canonical_lines(&ka, &BTreeMap::new()) == canonical_lines(&kb, &BTreeMap::new())
 }
 
 /// The tree statement whose lowering first differs between the two passes: the last statement
-/// to start at or before the first line where their canonical body texts differ. `None` when
-/// the bodies agree (the difference is elsewhere) or no statement precedes it.
+/// to start at or before the first line where their canonical bodies differ. `None` when the
+/// bodies agree (the difference is elsewhere) or no statement precedes it.
 fn differing_statement(a: &ContextProbe, b: &ContextProbe) -> Option<Span> {
     // Before `finish` neither pass declares its entry save, which each names its own way.
     let entry = BTreeMap::from([
-        (mir::SELF_OBJ.to_owned(), "__ctx_entry_obj".to_owned()),
-        (
-            mir::SAVED_STACK_OBJ.to_owned(),
-            "__ctx_entry_obj".to_owned(),
-        ),
+        (mir::SELF_OBJ, "__ctx_entry_obj"),
+        (mir::SAVED_STACK_OBJ, "__ctx_entry_obj"),
     ]);
-    let canonical = |text: &str| canonical_locals(&mir::rename_idents(text, &entry));
-    let (ta, tb) = (mir::events_text(&a.events), mir::events_text(&b.events));
-    let (ca, cb) = (canonical(&ta), canonical(&tb));
-    let line = ca
-        .lines()
-        .zip(cb.lines())
+    let ka: Vec<_> = a.events.iter().map(event_key).collect();
+    let kb: Vec<_> = b.events.iter().map(event_key).collect();
+    let (ca, cb) = (canonical_lines(&ka, &entry), canonical_lines(&kb, &entry));
+    let at = ca
+        .iter()
+        .zip(&cb)
         .position(|(x, y)| x != y)
-        .or_else(|| {
-            (ca.lines().count() != cb.lines().count())
-                .then(|| ca.lines().count().min(cb.lines().count()))
-        })?;
-    // The pass whose text still has that line locates it: the event that prints it.
-    let probe = if ta.lines().count() > line { a } else { b };
-    let mut at = probe.events.len();
-    let mut seen = 0;
-    for (idx, event) in probe.events.iter().enumerate() {
-        seen += event.line().lines().count().max(1);
-        if seen > line {
-            at = idx;
-            break;
-        }
-    }
+        .or_else(|| (ca.len() != cb.len()).then(|| ca.len().min(cb.len())))?;
+    // The pass that still has that line locates it.
+    let probe = if a.events.len() > at { a } else { b };
     probe
         .marks
         .iter()
@@ -460,7 +527,7 @@ pub(super) fn lower_standalone_tree(
                     continue;
                 }
                 let local = ctx.fresh(&format!("p_{}", p.name));
-                ctx.inst(format!("let {local} = temp[{n}];"));
+                ctx.emit_let(&local, mir::Opnd::temp(n));
                 ctx.record_option_alias(&local);
                 ctx.bind_var(
                     p.name.clone(),
@@ -878,5 +945,69 @@ pub(super) fn expr_mentions_ident(expr: &V2Expr, name: &str) -> bool {
         V2Expr::Block { body, .. } => stmts_mention_ident(body, name),
         V2Expr::Closure { param, body, .. } => param == name || stmts_mention_ident(body, name),
         V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Str(..) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe(lines: &[&str]) -> ContextProbe {
+        ContextProbe {
+            events: lines
+                .iter()
+                .map(|l| match l.strip_prefix("if ") {
+                    Some(cond) => mir::Event::If(mir::Cond::new(cond)),
+                    None if *l == "}" => mir::Event::End,
+                    None => mir::Event::Inst(mir::Inst::new(l)),
+                })
+                .collect(),
+            marks: (0..lines.len()).map(|i| (i, Span::new(i + 1, 1))).collect(),
+        }
+    }
+
+    /// Two passes compare by their typed lines up to the locals' names and the entry save's.
+    #[test]
+    fn differing_statement_compares_typed_lines_up_to_locals() {
+        let a = probe(&[
+            "let a = 1;",
+            "if a == 0",
+            "a := __self_obj;",
+            "}",
+            "x := a;",
+        ]);
+        let same = probe(&[
+            "let b = 1;",
+            "if b == 0",
+            "b := __saved_stack_obj;",
+            "}",
+            "x := b;",
+        ]);
+        assert_eq!(differing_statement(&a, &same), None);
+        let differs = probe(&[
+            "let b = 1;",
+            "if b == 0",
+            "b := __self_obj;",
+            "}",
+            "x := 3;",
+        ]);
+        assert_eq!(differing_statement(&a, &differs), Some(Span::new(5, 1)));
+        let shorter = probe(&["let b = 1;", "if b == 0"]);
+        assert_eq!(differing_statement(&a, &shorter), Some(Span::new(3, 1)));
+        // A changed comparison is the statement that differs, whatever the local is named.
+        let negated = probe(&[
+            "let c = 1;",
+            "if c != 0",
+            "c := __self_obj;",
+            "}",
+            "x := c;",
+        ]);
+        assert_eq!(differing_statement(&a, &negated), Some(Span::new(2, 1)));
+        // A field after `.` is no local: `bcon.a` and `bcon.b` differ though `a`, `b` rename.
+        let fa = probe(&["let a;", "temp[0] := bcon.a;"]);
+        let fb = probe(&["let b;", "temp[0] := bcon.b;"]);
+        assert_eq!(differing_statement(&fa, &fb), Some(Span::new(2, 1)));
+        let fc = probe(&["let c;", "temp[0] := bcon.a;"]);
+        assert_eq!(differing_statement(&fa, &fc), None);
     }
 }

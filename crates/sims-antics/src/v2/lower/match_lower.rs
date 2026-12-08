@@ -79,7 +79,7 @@ impl<'a> TreeLowerer<'a> {
             Some(d) => d.to_owned(),
             None => {
                 let d = self.fresh("mval");
-                self.inst(format!("let {d};"));
+                self.emit_decl(&d);
                 d
             }
         };
@@ -681,13 +681,13 @@ impl<'a> TreeLowerer<'a> {
         let mut after_cursor_moved = !exhaustive && wildcard.is_none() && before_cursor_moved;
         let last_idx = cases.len() - 1;
         let mut extra_closes = 0usize;
-        let mut tests: Vec<Option<String>> = Vec::new();
+        let mut tests: Vec<Option<mir::Cond>> = Vec::new();
         for (idx, case) in cases.iter().enumerate() {
             tests.clear();
             let prior = &cases[..idx];
             tests.extend(case.alts.iter().zip(&case.operands).zip(&case.ends).map(
                 |((&(lo, hi), operand), end)| match operand {
-                    Some(op) => Some(format!("{scrut} == {op}")),
+                    Some(op) => Some(mir::Cond::cmp(scrut, "==", op)),
                     None => range_test(scrut, lo, hi, *end, prior),
                 },
             ));
@@ -709,9 +709,9 @@ impl<'a> TreeLowerer<'a> {
                     && tests.iter().all(Option::is_some)
                     && self.match_loop_form_ok(&cases[idx..], wildcard)
                 {
-                    self.open_while(None, "true");
+                    self.open_loop(None);
                     for cond in tests.iter().flatten() {
-                        self.open_if(negate_air_cond(cond));
+                        self.open_if(cond.swap_exits());
                     }
                     self.stack_obj_may_be_self = before_stack_self;
                     self.cursor_moved_here = before_cursor_moved;
@@ -744,13 +744,13 @@ impl<'a> TreeLowerer<'a> {
                     return r;
                 }
                 let flag = self.fresh("in_range");
-                self.inst(format!("let {flag} = 0;"));
+                self.emit_let(&flag, mir::Opnd::Int(0));
                 for (&(lo, hi), test) in case.alts.iter().zip(&tests) {
                     if let Some(cond) = test {
                         self.open_if(cond);
                     } else {
-                        self.open_if(format!("{scrut} >= {lo}"));
-                        self.open_if(format!("{scrut} <= {hi}"));
+                        self.open_if(mir::Cond::cmp(scrut, ">=", lo));
+                        self.open_if(mir::Cond::cmp(scrut, "<=", hi));
                     }
                     self.emit_store(&flag, ":=", "1");
                     if test.is_none() {
@@ -758,7 +758,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                     self.close();
                 }
-                self.open_if(format!("{flag} != 0"));
+                self.open_if(mir::Cond::cmp(&flag, "!=", mir::Opnd::Int(0)));
             }
             self.stack_obj_may_be_self = before_stack_self;
             self.cursor_moved_here = before_cursor_moved;

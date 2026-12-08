@@ -110,7 +110,7 @@ impl<'a> TreeLowerer<'a> {
                 let Some(prim) = self.format_builder_prim_inner(&chain)? else {
                     return Ok(false);
                 };
-                self.inst(format!("{prim};"));
+                self.emit_call(&prim);
                 Ok(true)
             }
         }
@@ -257,7 +257,7 @@ impl<'a> TreeLowerer<'a> {
                     return Ok(None);
                 };
                 let dst = self.fresh("prim");
-                self.inst(format!("let {dst};"));
+                self.emit_decl(&dst);
                 self.open_if(&prim);
                 self.emit_store(&dst, ":=", "1");
                 self.open_else();

@@ -329,7 +329,7 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
         let tmp = self.fresh("rel");
-        self.inst(format!("let {tmp};"));
+        self.emit_decl(&tmp);
         let synthetic_arg = CallArg {
             span: chain.terminal_span,
             value: V2Expr::MutRef {
@@ -361,7 +361,7 @@ impl<'a> TreeLowerer<'a> {
         let res = self.format_rel_builder(&synthetic);
         let _ = self.pop_scope_and_run_cleanups();
         let prim = res?;
-        self.inst(format!("{prim};"));
+        self.emit_call(&prim);
         Ok((tmp, ValueType::I16))
     }
 }

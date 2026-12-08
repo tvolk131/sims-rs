@@ -81,14 +81,14 @@ impl<'a> TreeLowerer<'a> {
                     saved_stack_obj,
                     ..
                 } = self.prepare_run_functional(receiver, args, span, change_icon)?;
-                (prim, Some(saved_stack_obj))
+                (mir::Cond::from(prim), Some(saved_stack_obj))
             } else if let Some(test) = self.try_lower_simple_air_cond(expr)? {
                 (test, None)
             } else {
                 let local = self.fresh("cond");
-                self.inst(format!("let {local};"));
+                self.emit_decl(&local);
                 self.emit_bool_into_local(expr, &local)?;
-                (format!("{local} != 0"), None)
+                (mir::Cond::cmp(&local, "!=", mir::Opnd::Int(0)), None)
             };
         self.emit_test_edges(&test, restore.as_ref(), terminal, edge)
     }
@@ -138,11 +138,11 @@ impl<'a> TreeLowerer<'a> {
             return edge(self, value);
         }
         if value {
-            self.open_if("1 == 1");
+            self.open_if(mir::Cond::cmp("1", "==", mir::Opnd::Int(1)));
             edge(self, true)?;
             self.close();
         } else {
-            self.open_if("1 == 0");
+            self.open_if(mir::Cond::cmp("1", "==", mir::Opnd::Int(0)));
             self.close();
             edge(self, false)?;
         }
@@ -154,7 +154,11 @@ impl<'a> TreeLowerer<'a> {
     /// whose arm exits the tree with a result: the test that decided the path before it left
     /// the opposite value.
     fn emit_const_result_node(&mut self, value: bool) {
-        self.open_if(format!("1 == {}", u8::from(value)));
+        self.open_if(mir::Cond::cmp(
+            mir::Opnd::Int(1),
+            "==",
+            mir::Opnd::Int(i16::from(value)),
+        ));
         self.close();
         self.edge_node_result = Some(value);
     }
@@ -255,15 +259,15 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 // `!` swaps the test's exits, so the false exit still ends on `lhs`'s own result.
                 if let Some(pos_lhs) = self.try_lower_simple_air_cond(lhs)? {
-                    self.open_if(swap_exits(&pos_lhs));
+                    self.open_if(pos_lhs.swap_exits());
                     self.inst("return false;");
                     self.close();
                     self.emit_return_bool_expr_after(rhs, Some(test_result(&pos_lhs, true)))
                 } else {
                     let tmp = self.fresh("and");
-                    self.inst(format!("let {tmp} = 0;"));
+                    self.emit_let(&tmp, mir::Opnd::Int(0));
                     self.emit_bool_into_local(lhs, &tmp)?;
-                    self.open_if(format!("{tmp} == 0"));
+                    self.open_if(mir::Cond::cmp(&tmp, "==", mir::Opnd::Int(0)));
                     self.inst("return false;");
                     self.close();
                     self.emit_return_bool_expr_after(rhs, Some(Some(false)))
@@ -282,9 +286,9 @@ impl<'a> TreeLowerer<'a> {
                     self.emit_return_bool_expr_after(rhs, Some(test_result(&pos_lhs, false)))
                 } else {
                     let tmp = self.fresh("or");
-                    self.inst(format!("let {tmp} = 0;"));
+                    self.emit_let(&tmp, mir::Opnd::Int(0));
                     self.emit_bool_into_local(lhs, &tmp)?;
-                    self.open_if(format!("{tmp} != 0"));
+                    self.open_if(mir::Cond::cmp(&tmp, "!=", mir::Opnd::Int(0)));
                     self.inst("return true;");
                     self.close();
                     self.emit_return_bool_expr_after(rhs, Some(Some(false)))
@@ -299,8 +303,11 @@ impl<'a> TreeLowerer<'a> {
                         saved_stack_obj,
                         ..
                     } = self.prepare_run_functional(receiver, args, rspan, change_icon)?;
-                    let bang = if negated { "!" } else { "" };
-                    self.open_if(format!("{bang}{prim}"));
+                    self.open_if(if negated {
+                        mir::Cond::negate(&prim)
+                    } else {
+                        mir::Cond::from(&prim)
+                    });
                     self.emit_stack_restore(&saved_stack_obj);
                     self.inst("return true;");
                     self.close();
@@ -318,9 +325,9 @@ impl<'a> TreeLowerer<'a> {
                     Ok(())
                 } else {
                     let tmp = self.fresh("ret");
-                    self.inst(format!("let {tmp} = 0;"));
+                    self.emit_let(&tmp, mir::Opnd::Int(0));
                     self.emit_bool_into_local(expr, &tmp)?;
-                    self.open_if(format!("{tmp} != 0"));
+                    self.open_if(mir::Cond::cmp(&tmp, "!=", mir::Opnd::Int(0)));
                     self.inst("return true;");
                     self.open_else();
                     self.inst("return false;");

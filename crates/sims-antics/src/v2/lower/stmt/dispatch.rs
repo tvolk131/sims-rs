@@ -149,7 +149,7 @@ impl<'a> TreeLowerer<'a> {
                     *span,
                 )?;
                 let air_name = self.local_air_name(name, *slot, *span)?;
-                self.inst(format!("let {air_name};"));
+                self.emit_decl(&air_name);
                 self.bind_var(
                     name.clone(),
                     Binding::Local {
@@ -611,7 +611,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 let cancel_flag = if *cancel_on_abort {
                     let f = self.fresh("abort");
-                    self.inst(format!("let {f} = 0;"));
+                    self.emit_let(&f, mir::Opnd::Int(0));
                     Some(f)
                 } else {
                     None
@@ -619,7 +619,7 @@ impl<'a> TreeLowerer<'a> {
                 // `loop { }` / `while true { }` (or a literal-true comparison) lower to `.air`
                 // `while true`, which has no condition node at all.
                 let header = if folded == Some(true) {
-                    Some("true".to_owned())
+                    Some(mir::Cond::from("true"))
                 } else if self.is_pure_simple_air_cond(cond) {
                     self.try_lower_simple_air_cond(cond)?
                 } else {
@@ -675,7 +675,11 @@ impl<'a> TreeLowerer<'a> {
                         after_loop,
                     );
                     if let Some(flag) = &cancel_flag {
-                        self.open_if("my.person.priority == 0");
+                        self.open_if(mir::Cond::cmp(
+                            "my.person.priority",
+                            "==",
+                            mir::Opnd::Int(0),
+                        ));
                         self.emit_store(flag, ":=", "1");
                         self.inst("break;");
                         self.close();
@@ -699,7 +703,7 @@ impl<'a> TreeLowerer<'a> {
                 } else {
                     // The test lowers through a `while true` and its exit: not noted quiet.
                     self.note_negation(cond, false, false);
-                    self.open_while(lp.as_deref(), "true");
+                    self.open_loop(lp.as_deref());
                     self.push_scope(ScopeFrame {
                         cleanups: Vec::new(),
                         is_loop_body: true,
@@ -715,7 +719,11 @@ impl<'a> TreeLowerer<'a> {
                         ..ScopeFrame::block()
                     });
                     if let Some(flag) = &cancel_flag {
-                        self.open_if("my.person.priority == 0");
+                        self.open_if(mir::Cond::cmp(
+                            "my.person.priority",
+                            "==",
+                            mir::Opnd::Int(0),
+                        ));
                         self.emit_store(flag, ":=", "1");
                         self.inst("break;");
                         self.close();
@@ -728,14 +736,14 @@ impl<'a> TreeLowerer<'a> {
                     let cond_res = match self.try_lower_simple_air_cond(cond) {
                         Ok(Some(test)) => {
                             continue_ignores = self.expr_starts_with_infallible_test(cond);
-                            self.open_if(swap_exits(&test));
+                            self.open_if(test.swap_exits());
                             Ok(())
                         }
                         Ok(None) => {
                             let cond_loc = self.fresh("wcond");
-                            self.inst(format!("let {cond_loc} = 0;"));
+                            self.emit_let(&cond_loc, mir::Opnd::Int(0));
                             let r = self.emit_bool_into_local(cond, &cond_loc);
-                            self.open_if(format!("{cond_loc} == 0"));
+                            self.open_if(mir::Cond::cmp(&cond_loc, "==", mir::Opnd::Int(0)));
                             r
                         }
                         Err(e) => Err(e),
@@ -801,7 +809,7 @@ impl<'a> TreeLowerer<'a> {
                             this.try_lower_simple_air_cond(cond).and_then(|opt| {
                                 if opt.is_none() {
                                     let tmp = this.fresh("wcond_recheck");
-                                    this.inst(format!("let {tmp} = 0;"));
+                                    this.emit_let(&tmp, mir::Opnd::Int(0));
                                     this.emit_bool_into_local(cond, &tmp)
                                 } else {
                                     Ok(())
@@ -827,7 +835,7 @@ impl<'a> TreeLowerer<'a> {
                 if let Some(inner_flag) = &cancel_flag
                     && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
                 {
-                    self.open_if(format!("{inner_flag} != 0"));
+                    self.open_if(mir::Cond::cmp(inner_flag, "!=", mir::Opnd::Int(0)));
                     self.emit_store(&outer_flag, ":=", "1");
                     self.close();
                 }
@@ -967,9 +975,9 @@ impl<'a> TreeLowerer<'a> {
                     self.fresh(&format!("v_{binding}"))
                 };
                 let init_line = if stack_cursor {
-                    mir::StackObjOp::Set("0").text()
+                    mir::StackObjOp::Set("0").inst()
                 } else {
-                    format!("let {iter_var} = 0;")
+                    mir::Inst::let_(&iter_var, mir::Opnd::Int(0))
                 };
                 let mut parts_root_opt = None;
                 let mut iter_may_alias_self = false;
@@ -990,7 +998,7 @@ impl<'a> TreeLowerer<'a> {
                         if own_lead_guid == Some(guid) {
                             iter_may_alias_self = true;
                         }
-                        self.inst(init_line);
+                        self.emit(init_line.clone());
                         (format!("guid, {guid:#010x}"), ValueType::ObjectId)
                     }
                     ForEachIter::LotSims | ForEachIter::LotObjects => {
@@ -999,7 +1007,7 @@ impl<'a> TreeLowerer<'a> {
                         } else {
                             "all"
                         };
-                        self.inst(init_line);
+                        self.emit(init_line.clone());
                         (mode.to_owned(), ValueType::ObjectId)
                     }
                     ForEachIter::ObjectsOf { span, object_type } => {
@@ -1023,14 +1031,14 @@ impl<'a> TreeLowerer<'a> {
                         if key == self.env.self_object_key {
                             iter_may_alias_self = true;
                         }
-                        self.inst(format!("let {iter_var} = 0;"));
+                        self.emit_let(&iter_var, mir::Opnd::Int(0));
                         (format!("guid, {guid:#010x}"), ValueType::ObjectRef(key))
                     }
                     ForEachIter::SelfParts => {
                         let root_expr = match self.tree_ctx {
                             TreeContext::ObjectSelf => {
                                 let root_loc = self.fresh("parts_root");
-                                self.inst(format!("let {root_loc} = my.id;"));
+                                self.emit_let(&root_loc, "my.id");
                                 root_loc
                             }
                             TreeContext::SimOnObject { .. } => {
@@ -1053,14 +1061,14 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let step = format!("set_to_next({step}, dest: {iter_var})");
                 if else_body.is_some() {
-                    self.open_while(lp.as_deref(), "true");
+                    self.open_loop(lp.as_deref());
                 } else {
                     self.open_while(lp.as_deref(), &step);
                 }
                 if let Some(root_expr) = &parts_root_opt
                     && else_body.is_none()
                 {
-                    self.open_if(format!("{iter_var} == {root_expr}"));
+                    self.open_if(mir::Cond::cmp(&iter_var, "==", root_expr));
                     self.inst("break;");
                     self.close();
                 }
@@ -1091,7 +1099,9 @@ impl<'a> TreeLowerer<'a> {
                     // (or wrapping to the root part) reaches the single exhaustion block.
                     self.open_if(&step);
                     if let Some(root_expr) = &parts_root_opt {
-                        self.open_if(format!("!{iter_var} == {root_expr}"));
+                        self.open_if(mir::Cond::negate(mir::Cond::cmp(
+                            &iter_var, "==", root_expr,
+                        )));
                     }
                 }
                 if iter_may_alias_self {
@@ -1197,7 +1207,7 @@ impl<'a> TreeLowerer<'a> {
                     None if self.has_self_obj_local => mir::SELF_OBJ,
                     None => mir::SAVED_STACK_OBJ,
                 })
-                .text();
+                .inst();
                 let (pass_moved, break_moved) = super::mir::body_may_leave_stack_obj_moved(
                     self.em.since(body_start),
                     &restore_line,
@@ -1296,8 +1306,11 @@ impl<'a> TreeLowerer<'a> {
                     } = self.prepare_run_functional(receiver, args, rspan, change_icon)?;
                     let before_stack_self = self.stack_obj_may_be_self;
                     let before_cursor_moved = self.cursor_moved_here;
-                    let bang = if negated { "!" } else { "" };
-                    self.open_if(format!("{bang}{prim}"));
+                    self.open_if(if negated {
+                        mir::Cond::negate(&prim)
+                    } else {
+                        mir::Cond::from(&prim)
+                    });
                     self.emit_stack_restore(&saved_stack_obj);
                     self.push_scope(ScopeFrame::block());
                     let r1 = self.lower_stmts(then_body);
@@ -1354,9 +1367,9 @@ impl<'a> TreeLowerer<'a> {
                     simple
                 } else {
                     let c = self.fresh("cond");
-                    self.inst(format!("let {c} = 0;"));
+                    self.emit_let(&c, mir::Opnd::Int(0));
                     self.emit_bool_into_local(cond, &c)?;
-                    format!("{c} != 0")
+                    mir::Cond::cmp(&c, "!=", mir::Opnd::Int(0))
                 };
 
                 let before_stack_self = self.stack_obj_may_be_self;
@@ -1639,10 +1652,10 @@ impl<'a> TreeLowerer<'a> {
                                 Ok(())
                             } else {
                                 let ret_loc = self.fresh("ret");
-                                self.inst(format!("let {ret_loc} = 0;"));
+                                self.emit_let(&ret_loc, mir::Opnd::Int(0));
                                 self.emit_bool_into_local(expr, &ret_loc)?;
                                 self.emit_all_cleanups()?;
-                                self.open_if(format!("{ret_loc} != 0"));
+                                self.open_if(mir::Cond::cmp(&ret_loc, "!=", mir::Opnd::Int(0)));
                                 self.inst("return true;");
                                 self.open_else();
                                 self.inst("return false;");

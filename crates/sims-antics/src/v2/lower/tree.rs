@@ -229,12 +229,10 @@ impl<'a> TreeLowerer<'a> {
         };
         let mut before = Vec::new();
         if saves_self_obj {
-            before.push(mir::Inst::new(mir::StackObjOp::Save(mir::SELF_OBJ).text()));
+            before.push(mir::StackObjOp::Save(mir::SELF_OBJ).inst());
         }
         if self.used_saved_stack_obj {
-            before.push(mir::Inst::new(
-                mir::StackObjOp::Save(mir::SAVED_STACK_OBJ).text(),
-            ));
+            before.push(mir::StackObjOp::Save(mir::SAVED_STACK_OBJ).inst());
         }
         // A raw block that reads a source constant named like the scratch word would read the
         // word instead (`.air` locals win over constants).
@@ -277,7 +275,7 @@ impl<'a> TreeLowerer<'a> {
         // The events `.ignore_events()` drops go to a word after every other local.
         let after = self
             .event_scratch
-            .then(|| mir::Inst::new(format!("let {};", builders::ANIM_EVENT_SCRATCH)));
+            .then(|| mir::Inst::decl(builders::ANIM_EVENT_SCRATCH));
         let out = match assembled {
             Some(nodes) => mir::Finished::from_nodes(
                 before
@@ -406,19 +404,34 @@ impl<'a> TreeLowerer<'a> {
         name
     }
 
-    /// Writes one simple instruction.
+    /// Writes the instruction(s) spelled `text` (one per line).
     pub(super) fn inst(&mut self, text: impl AsRef<str>) {
         self.em.inst(text.as_ref());
     }
 
+    /// Writes one instruction.
+    pub(super) fn emit(&mut self, inst: mir::Inst) {
+        self.em.push(inst);
+    }
+
+    /// Writes `let name;`.
+    pub(super) fn emit_decl(&mut self, name: &str) {
+        self.em.push(mir::Inst::decl(name));
+    }
+
+    /// Writes the call statement `call;`.
+    pub(super) fn emit_call(&mut self, call: &str) {
+        self.em.push(mir::Inst::call(call));
+    }
+
     /// Opens `if COND {`.
-    pub(super) fn open_if(&mut self, cond: impl AsRef<str>) {
-        self.em.open_if(cond.as_ref());
+    pub(super) fn open_if(&mut self, cond: impl Into<mir::Cond>) {
+        self.em.open_if(cond.into());
     }
 
     /// Closes the open arm and opens `} else if COND {`.
-    pub(super) fn else_if(&mut self, cond: impl AsRef<str>) {
-        self.em.else_if(cond.as_ref());
+    pub(super) fn else_if(&mut self, cond: impl Into<mir::Cond>) {
+        self.em.else_if(cond.into());
     }
 
     /// Closes the open arm and opens `} else {`.
@@ -432,8 +445,13 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// Opens `'label: while COND {` (`while true {` for the condition `true`).
-    pub(super) fn open_while(&mut self, label: Option<&str>, cond: impl AsRef<str>) {
-        self.em.open_while(label, cond.as_ref());
+    pub(super) fn open_while(&mut self, label: Option<&str>, cond: impl Into<mir::Cond>) {
+        self.em.open_while(label, Some(cond.into()));
+    }
+
+    /// Opens `'label: while true {`, the condition-free loop.
+    pub(super) fn open_loop(&mut self, label: Option<&str>) {
+        self.em.open_while(label, None);
     }
 
     /// Opens the labelled block `'label: {`.
@@ -1233,7 +1251,10 @@ impl<'a> TreeLowerer<'a> {
     /// is in the temp the operand names. Returns the setup line, if any, and the cell:
     /// `sprite_flags[temp[k]]` is `scope(27, k)` with no setup; any other index is set into
     /// `temp[0]` first.
-    pub(super) fn sprite_flag_cell(&mut self, index: &V2Expr) -> Result<(Option<String>, String)> {
+    pub(super) fn sprite_flag_cell(
+        &mut self,
+        index: &V2Expr,
+    ) -> Result<(Option<mir::Opnd>, String)> {
         if let Some(k) = self.temp_word_index(index) {
             return Ok((None, format!("scope(27, {k})")));
         }
@@ -1257,10 +1278,7 @@ impl<'a> TreeLowerer<'a> {
                 "sprite_flags index must be a constant or a plain variable",
             ));
         };
-        Ok((
-            Some(format!("temp[0] := {idx_air};")),
-            "scope(27, 0)".to_owned(),
-        ))
+        Ok((Some(mir::Opnd::of(&idx_air)), "scope(27, 0)".to_owned()))
     }
 
     pub(super) fn self_prefix(&self) -> &'static str {
@@ -1418,11 +1436,17 @@ fn unpin_events(events: &[mir::Event]) -> std::borrow::Cow<'_, [mir::Event]> {
 /// such as `name.tuning`, since a local has no fields, nor the tree a `call name` runs). A body
 /// that does not lex counts as naming it.
 fn names_token(events: &[mir::Event], name: &str) -> bool {
-    // The MIR keeps `if`, `else`, `while` and a `while true` loop's `true` in its structure,
-    // not in any line's tokens: those names scan the text.
-    if matches!(name, "if" | "else" | "while" | "true") {
-        return crate::lexer::tokenize(&mir::events_text(events))
-            .map_or(true, |t| names_token_in(&t, name));
+    // The MIR keeps `if`, `else`, `while` and a `while true` loop's `true` in its headers,
+    // not in any line's tokens.
+    let header = |e: &mir::Event| match e {
+        mir::Event::If(_) => name == "if",
+        mir::Event::ElseIf(_) => matches!(name, "if" | "else"),
+        mir::Event::Else => name == "else",
+        mir::Event::While { cond, .. } => name == "while" || (name == "true" && cond.is_none()),
+        _ => false,
+    };
+    if events.iter().any(header) {
+        return true;
     }
     // A token scan over each instruction, condition and region alone is one over the text: no
     // pattern below spans a line break.
@@ -1872,7 +1896,7 @@ mod names_token_tests {
              y := 2;\n        }\n    }\n",
         ];
         for body in bodies {
-            let tokens = crate::lexer::tokenize_shared(body).expect("lexes");
+            let tokens = crate::lexer::tokenize(body).expect("lexes");
             for name in [
                 "x", "y", "tuning", "call", "n0", "if", "else", "while", "true",
             ] {

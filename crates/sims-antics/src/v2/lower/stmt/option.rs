@@ -27,7 +27,7 @@ impl<'a> TreeLowerer<'a> {
             // If we're still inside an outer loop inside the inline fn (Wait: the inline fn's
             // own wrapper loop is at `fn_scope_depth`!), breaking out of an inner loop needs to
             // propagate upward until we exit the wrapper loop.
-            self.open_if(format!("{ret_flag} != 0"));
+            self.open_if(mir::Cond::cmp(&ret_flag, "!=", mir::Opnd::Int(0)));
             if let Some(saved) = restore_stack {
                 self.emit_loop_stack_restore(saved);
             }
@@ -120,7 +120,7 @@ impl<'a> TreeLowerer<'a> {
 
     fn bind_option_temp(&mut self, name: &str, ty: ValueType, temp: u8) {
         let air_name = self.fresh(&format!("v_{name}"));
-        self.emit_let(&air_name, &format!("temp[{temp}]"));
+        self.emit_let(&air_name, format!("temp[{temp}]"));
         self.record_option_alias(&air_name);
         self.bind_var(name.to_owned(), Binding::Local { air_name, ty });
     }
@@ -184,7 +184,7 @@ impl<'a> TreeLowerer<'a> {
         saved: Option<&str>,
         else_body: &[V2Stmt],
     ) -> Result<()> {
-        self.open_if(format!("!{call}"));
+        self.open_if(mir::Cond::negate(call));
         if let Some(s) = saved {
             self.stack_op(mir::StackObjOp::Set(s));
         }
@@ -238,12 +238,12 @@ impl<'a> TreeLowerer<'a> {
         let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
         if let Some(s) = &saved {
             let ok = self.fresh("opt_ok");
-            self.inst(format!("let {ok} = 0;"));
+            self.emit_let(&ok, mir::Opnd::Int(0));
             self.open_if(&call);
             self.emit_store(&ok, ":=", "1");
             self.close();
             self.stack_op(mir::StackObjOp::Set(s));
-            self.open_if(format!("{ok} != 0"));
+            self.open_if(mir::Cond::cmp(&ok, "!=", mir::Opnd::Int(0)));
         } else {
             self.open_if(&call);
         }
@@ -323,7 +323,7 @@ impl<'a> TreeLowerer<'a> {
                 change_icon,
             )?;
             let air_name = self.fresh(&format!("v_{name}"));
-            self.inst(format!("let {air_name} = temp[0];"));
+            self.emit_let(&air_name, "temp[0]");
             self.emit_stack_restore(&saved_stack_obj);
             self.bind_var(
                 name.to_owned(),
@@ -370,7 +370,7 @@ impl<'a> TreeLowerer<'a> {
             let (prim_air, inferred_ty) = self.format_create_object_builder(&chain)?;
             let final_ty = self.some_binding_type("let", span, name, ty_ann, inferred_ty)?;
             let saved_stack_obj = self.save_stack_obj_for_move();
-            self.open_if(format!("!{prim_air}"));
+            self.open_if(mir::Cond::negate(&prim_air));
             self.emit_restore_stack_obj(saved_stack_obj.as_deref());
             self.push_scope(ScopeFrame::block());
             let r = self.lower_stmts(else_body);
@@ -484,14 +484,14 @@ impl<'a> TreeLowerer<'a> {
                 .get(&plan.kind_name)
                 .map_or(FunctionalGuardSummary::Complex, |s| s.guard);
             let allow_fallback = !matches!(guard_summary, FunctionalGuardSummary::Complex);
-            self.inst(format!("let {found_var} = 0;"));
+            self.emit_let(&found_var, mir::Opnd::Int(0));
             let saved_stack_obj = self.save_stack_obj_for_move();
             self.open_if(plan.prim_air);
             self.stack_op(mir::StackObjOp::Save(&raw_var));
-            self.inst(format!("let {cand_var} = 0;"));
+            self.emit_let(&cand_var, mir::Opnd::Int(0));
             let best_var = if allow_fallback && score_field.is_some() {
                 let b = self.fresh("fbo_best");
-                self.inst(format!("let {b} = 0;"));
+                self.emit_let(&b, mir::Opnd::Int(0));
                 Some(b)
             } else {
                 None
@@ -503,17 +503,21 @@ impl<'a> TreeLowerer<'a> {
                     schema.lead_guid
                 ),
             );
-            self.open_if(format!("{cand_var} == {raw_var}"));
+            self.open_if(mir::Cond::cmp(&cand_var, "==", &raw_var));
             self.emit_store(&found_var, ":=", &cand_var);
             self.inst("break;");
             self.close();
             if allow_fallback {
                 self.stack_op(mir::StackObjOp::Set(&cand_var));
-                self.open_if("stack.in_use == 0");
-                self.open_if("!stack.data[8] flag_test 10");
+                self.open_if(mir::Cond::cmp("stack.in_use", "==", mir::Opnd::Int(0)));
+                self.open_if(mir::Cond::negate(mir::Cond::cmp(
+                    "stack.data[8]",
+                    "flag_test",
+                    mir::Opnd::Int(10),
+                )));
                 let mut extra_blocks = 0usize;
                 if (plan.flags & 4) != 0 {
-                    self.open_if("stack.room == my.room");
+                    self.open_if(mir::Cond::cmp("stack.room", "==", "my.room"));
                     extra_blocks += 1;
                 }
                 if let FunctionalGuardSummary::AttrBool {
@@ -521,26 +525,26 @@ impl<'a> TreeLowerer<'a> {
                     expect_true,
                 } = guard_summary
                 {
-                    let cond = if expect_true {
-                        format!("stack.attr[{attr_index}] != 0")
-                    } else {
-                        format!("stack.attr[{attr_index}] == 0")
-                    };
+                    let cond = mir::Cond::cmp(
+                        mir::Opnd::stack_attr(attr_index),
+                        if expect_true { "!=" } else { "==" },
+                        mir::Opnd::Int(0),
+                    );
                     self.open_if(&cond);
                     extra_blocks += 1;
                 }
                 if let (Some(sf), Some(bvar)) = (score_field.as_deref(), &best_var) {
-                    self.open_if(format!("{sf} != 0"));
-                    self.open_if(format!("{found_var} == 0"));
+                    self.open_if(mir::Cond::cmp(sf, "!=", mir::Opnd::Int(0)));
+                    self.open_if(mir::Cond::cmp(&found_var, "==", mir::Opnd::Int(0)));
                     self.emit_store(&found_var, ":=", &cand_var);
                     self.emit_store(bvar, ":=", sf);
-                    self.else_if(format!("{sf} > {bvar}"));
+                    self.else_if(mir::Cond::cmp(sf, ">", bvar));
                     self.emit_store(&found_var, ":=", &cand_var);
                     self.emit_store(bvar, ":=", sf);
                     self.close();
                     self.close();
                 } else {
-                    self.open_if(format!("{found_var} == 0"));
+                    self.open_if(mir::Cond::cmp(&found_var, "==", mir::Opnd::Int(0)));
                     self.emit_store(&found_var, ":=", &cand_var);
                     self.close();
                 }
@@ -558,13 +562,13 @@ impl<'a> TreeLowerer<'a> {
                     continue;
                 }
                 let tchk = self.fresh("fbo_tile");
-                self.open_if(format!("{found_var} != {raw_var}"));
-                self.inst(format!("let {tchk} = 0;"));
+                self.open_if(mir::Cond::cmp(&found_var, "!=", &raw_var));
+                self.emit_let(&tchk, mir::Opnd::Int(0));
                 self.open_while(
                     None,
                     format!("set_to_next(guid, {tile_guid:#010x}, dest: {tchk})"),
                 );
-                self.open_if(format!("{tchk} == {raw_var}"));
+                self.open_if(mir::Cond::cmp(&tchk, "==", &raw_var));
                 self.emit_store(&found_var, ":=", &raw_var);
                 self.inst("break;");
                 self.close();
@@ -573,7 +577,7 @@ impl<'a> TreeLowerer<'a> {
             }
             self.close();
 
-            self.open_if(format!("{found_var} == 0"));
+            self.open_if(mir::Cond::cmp(&found_var, "==", mir::Opnd::Int(0)));
             self.emit_restore_stack_obj(saved_stack_obj.as_deref());
             self.push_scope(ScopeFrame::block());
             let r = self.lower_stmts(else_body);
@@ -629,7 +633,7 @@ impl<'a> TreeLowerer<'a> {
         };
 
         let saved_stack_obj = self.save_stack_obj_for_move();
-        self.open_if(format!("!{prim_air}"));
+        self.open_if(mir::Cond::negate(&prim_air));
         self.emit_restore_stack_obj(saved_stack_obj.as_deref());
         self.push_scope(ScopeFrame::block());
         let r = self.lower_stmts(else_body);

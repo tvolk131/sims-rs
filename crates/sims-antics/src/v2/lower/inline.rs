@@ -688,7 +688,7 @@ impl<'a> TreeLowerer<'a> {
                 match &mut lval {
                     LValue::ForeignAttr { obj_air, .. } | LValue::ForeignCell { obj_air, .. } => {
                         let snap = self.fresh(&format!("ref_obj_{}", param.name));
-                        self.emit_let(&snap, obj_air);
+                        self.emit_let(&snap, &*obj_air);
                         *obj_air = snap;
                     }
                     LValue::Direct { .. } => {}
@@ -723,14 +723,11 @@ impl<'a> TreeLowerer<'a> {
                 if let LValue::ForeignCell {
                     setup: Some(setup), ..
                 } = &mut lval
-                    && let Some(idx) = setup
-                        .strip_prefix("temp[0] := ")
-                        .and_then(|r| r.strip_suffix(';'))
-                    && idx.parse::<i16>().is_err()
+                    && !setup.is_int()
                 {
                     let snap = self.fresh(&format!("ref_idx_{}", param.name));
-                    self.emit_let(&snap, idx);
-                    *setup = format!("temp[0] := {snap};");
+                    self.emit_let(&snap, setup.clone());
+                    *setup = mir::Opnd::of(&snap);
                 }
                 Binding::MutRef { target: lval }
             }
@@ -922,7 +919,7 @@ impl<'a> TreeLowerer<'a> {
     pub(super) fn capture_inline_arm(
         &mut self,
         body: &[V2Stmt],
-        declarations: &mut Vec<String>,
+        declarations: &mut Vec<Inst>,
     ) -> Result<Vec<Event>> {
         let start = self.em.mark();
         let result = self.lower_block(body);
@@ -934,16 +931,11 @@ impl<'a> TreeLowerer<'a> {
                 let Event::Inst(inst) = &event else {
                     return Some(event);
                 };
-                let Some(decl) = inst.text().strip_prefix("let ") else {
+                let Some((decl, init)) = inst.split_let() else {
                     return Some(event);
                 };
-                let (name, init) = decl
-                    .strip_suffix(';')
-                    .unwrap_or(decl)
-                    .split_once(" = ")
-                    .map_or((decl.trim_end_matches(';'), None), |(n, v)| (n, Some(v)));
-                declarations.push(format!("let {name};"));
-                init.map(|init| Event::Inst(Inst::new(format!("{name} := {init};"))))
+                declarations.push(decl);
+                init.map(Event::Inst)
             })
             .collect())
     }
@@ -1046,7 +1038,7 @@ impl<'a> TreeLowerer<'a> {
             return Ok(false);
         }
         for decl in declarations {
-            trial.inst(decl);
+            trial.emit(decl);
         }
         self.em.append(trial.em.take());
         trial.em.set(self.em.take());
@@ -1395,10 +1387,10 @@ impl<'a> TreeLowerer<'a> {
                 c.next_ignores_last_result = prev_next;
                 let r = prefix_res.and_then(|()| {
                     if let Some(text) = c.try_lower_simple_air_cond(tail)? {
-                        return Ok(text);
+                        return Ok(text.text().to_owned());
                     }
                     let cond = c.fresh("cond");
-                    c.inst(format!("let {cond} = 0;"));
+                    c.emit_let(&cond, mir::Opnd::Int(0));
                     c.emit_bool_into_local(tail, &cond)?;
                     Ok(format!("{cond} != 0"))
                 });
@@ -1431,12 +1423,12 @@ impl<'a> TreeLowerer<'a> {
             InlineCallMode::Into(dest) => {
                 // Keep later source-local names stable when the result slot is elided.
                 self.next_id += 1;
-                self.inst(format!("let {dest};"));
+                self.emit_decl(dest);
                 Some((*dest).to_owned())
             }
             InlineCallMode::Materialize if ret_kind != FnReturnKind::Void => {
                 let rv = self.fresh(&format!("ret_{}", fn_decl.name));
-                self.inst(format!("let {rv} = 0;"));
+                self.emit_let(&rv, mir::Opnd::Int(0));
                 Some(rv)
             }
             _ => None,
@@ -1444,7 +1436,7 @@ impl<'a> TreeLowerer<'a> {
         let ret_flag = if !branch && has_returns {
             let flag = self.fresh("fn_ret");
             if stmts_return_through_loop(&fn_decl.body) {
-                self.inst(format!("let {flag} = 0;"));
+                self.emit_let(&flag, mir::Opnd::Int(0));
                 Some(flag)
             } else {
                 None
@@ -1494,7 +1486,7 @@ impl<'a> TreeLowerer<'a> {
 
         let res = self.with_owner_module(fn_mod, |c| {
             if needs_wrapper {
-                c.open_while(None, "true");
+                c.open_loop(None);
             }
             c.push_scope(ScopeFrame {
                 is_fn_root: true,

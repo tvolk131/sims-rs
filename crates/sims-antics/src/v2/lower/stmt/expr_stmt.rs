@@ -84,12 +84,12 @@ impl<'a> TreeLowerer<'a> {
                         }
                         "debit_funds" => {
                             let s = self.format_alter_budget(args, *span, false, false)?;
-                            self.inst(format!("{s};"));
+                            self.emit_call(&s);
                             return Ok(());
                         }
                         "credit_funds" => {
                             let s = self.format_alter_budget(args, *span, false, true)?;
-                            self.inst(format!("{s};"));
+                            self.emit_call(&s);
                             return Ok(());
                         }
                         "destroy_self" => {
@@ -121,7 +121,7 @@ impl<'a> TreeLowerer<'a> {
                         }
                         "set_motive_change" => {
                             let s = self.format_set_motive_change(args, *span)?;
-                            self.inst(format!("{s};"));
+                            self.emit_call(&s);
                             return Ok(());
                         }
                         "clear_motive_changes" => {
@@ -195,7 +195,7 @@ impl<'a> TreeLowerer<'a> {
                                             false,
                                         )?
                                         .expect("std::prelude bool helper returns a condition");
-                                    self.inst(format!("{prim};"));
+                                    self.emit_call(&prim);
                                     return Ok(());
                                 }
                                 let _ = self.inline_helper_call(
@@ -226,7 +226,7 @@ impl<'a> TreeLowerer<'a> {
                                     self.open_if(&prim);
                                     self.close();
                                 } else {
-                                    self.inst(format!("{prim};"));
+                                    self.emit_call(&prim);
                                 }
                                 return Ok(());
                             }
@@ -299,7 +299,7 @@ impl<'a> TreeLowerer<'a> {
                                 let prim = self
                                     .format_prim_builtin("refresh", &full, *span)?
                                     .expect("refresh is a primitive builtin");
-                                self.inst(format!("{prim};"));
+                                self.emit_call(&prim);
                             }
                             "play_sound" => {
                                 if args.len() != 1 {
@@ -330,7 +330,7 @@ impl<'a> TreeLowerer<'a> {
                     "debit_funds" | "credit_funds" => {
                         let s =
                             self.format_budget_method(receiver, method, type_args, args, *span)?;
-                        self.inst(format!("{s};"));
+                        self.emit_call(&s);
                         Ok(())
                     }
                     "set" | "clear" | "set_all" | "clear_all" => {
@@ -344,7 +344,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                     "remove" => {
                         let prim = self.format_remove_method(receiver, type_args, args, *span)?;
-                        self.inst(format!("{prim};"));
+                        self.emit_call(&prim);
                         Ok(())
                     }
                     _ => {
@@ -385,7 +385,7 @@ impl<'a> TreeLowerer<'a> {
         if on_self {
             self.emit_on_self(prim.to_owned());
         } else {
-            self.inst(format!("{prim};"));
+            self.emit_call(prim);
         }
         Ok(())
     }
@@ -397,7 +397,7 @@ impl<'a> TreeLowerer<'a> {
         _span: Span,
     ) -> Result<String> {
         let dst = self.fresh("snd");
-        self.inst(format!("let {dst} = 0;"));
+        self.emit_let(&dst, mir::Opnd::Int(0));
         let saved = if on_self && self.self_stack_target() != "stack_obj" {
             let s = self.save_stack_obj_for_move();
             let target = self.self_stack_target().to_owned();
@@ -508,8 +508,8 @@ impl<'a> TreeLowerer<'a> {
             self.emit_lvalue_assign(&lval, V2AssignOp::BitOr, &rhs_air)
         } else {
             let inv = self.fresh("bf_inv");
-            self.inst(format!("let {inv} = -1;"));
-            self.inst(format!("{inv} ^= {rhs_air};"));
+            self.emit_let(&inv, mir::Opnd::Int(-1));
+            self.emit_store(&inv, "^=", &rhs_air);
             self.emit_lvalue_assign(&lval, V2AssignOp::BitAnd, &inv)
         }
     }

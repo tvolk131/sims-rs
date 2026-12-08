@@ -266,7 +266,7 @@ impl<'a> TreeLowerer<'a> {
         }
         let out = match dest {
             Dest::Fresh(name) | Dest::Let(name) => {
-                self.inst(format!("let {name};"));
+                self.emit_decl(name);
                 name
             }
             Dest::Word(air) => air,
@@ -278,10 +278,11 @@ impl<'a> TreeLowerer<'a> {
         } else {
             None
         };
-        self.inst(match &from {
-            Some(f) => format!("get_direction_to({out}, from: {f});"),
-            None => format!("get_direction_to({out});"),
-        });
+        self.emit(mir::Inst::prim_from(
+            "get_direction_to",
+            vec![mir::Opnd::of(out)],
+            from.as_deref(),
+        ));
         if moves {
             self.emit_restore_stack_obj(saved.as_deref());
         }

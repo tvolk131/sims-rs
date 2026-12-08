@@ -455,7 +455,7 @@ impl<'a> TreeLowerer<'a> {
         if let Some(found) = found {
             let ty = self.object_iter_value_type(iter)?;
             let air_name = self.local_air_name(found, None, span)?;
-            self.inst(format!("let {air_name};"));
+            self.emit_decl(&air_name);
             self.bind_var(found.to_owned(), Binding::Local { air_name, ty });
             then_body.push(V2Stmt::Assign {
                 span,

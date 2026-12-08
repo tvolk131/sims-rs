@@ -165,7 +165,7 @@ impl<'a> TreeLowerer<'a> {
             }
         }
         for (i, (val, _, _)) in staged_args.iter().enumerate() {
-            self.inst(format!("temp[{i}] := {val};"));
+            self.emit_store(mir::Opnd::temp(i), ":=", val);
         }
         let saved_stack_obj = if cursor_saved {
             self.stack_op(mir::StackObjOp::Set(&staged_target));
@@ -213,7 +213,7 @@ impl<'a> TreeLowerer<'a> {
             self.emit_store(dst, ":=", "0");
             self.close();
         } else {
-            self.inst(format!("{prim};"));
+            self.emit_call(&prim);
         }
         self.emit_stack_restore(&saved_stack_obj);
         Ok(())
@@ -308,7 +308,7 @@ impl<'a> TreeLowerer<'a> {
             ));
         }
 
-        self.open_if(format!("!{prim}"));
+        self.open_if(mir::Cond::negate(&prim));
         self.emit_stack_restore(&saved_stack_obj);
         self.push_scope(ScopeFrame::block());
         let r = self.lower_stmts(else_body);

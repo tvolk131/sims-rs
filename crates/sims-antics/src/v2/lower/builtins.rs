@@ -801,18 +801,26 @@ impl<'a> TreeLowerer<'a> {
             let target_while = self
                 .nearest_air_while_idx()
                 .expect("enclosing cancel_flag implies an enclosing air while loop");
-            self.open_if("my.person.priority == 0");
+            self.open_if(mir::Cond::cmp(
+                "my.person.priority",
+                "==",
+                mir::Opnd::Int(0),
+            ));
             self.emit_store(flag, ":=", "1");
             self.emit_cleanups_down_to(target_while)?;
             self.inst("break;");
             self.close();
         }
-        self.inst(format!("idle({ticks_air});"));
+        self.emit(mir::Inst::prim("idle", vec![mir::Opnd::of(&ticks_air)]));
         if let Some((_, ref flag)) = cancel {
             let target_while = self
                 .nearest_air_while_idx()
                 .expect("enclosing cancel_flag implies an enclosing air while loop");
-            self.open_if("my.person.priority == 0");
+            self.open_if(mir::Cond::cmp(
+                "my.person.priority",
+                "==",
+                mir::Opnd::Int(0),
+            ));
             self.emit_store(flag, ":=", "1");
             self.emit_cleanups_down_to(target_while)?;
             self.inst("break;");

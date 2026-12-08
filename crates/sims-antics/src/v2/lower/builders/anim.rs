@@ -424,7 +424,7 @@ impl<'a> TreeLowerer<'a> {
         let (prim, local) = self.format_anim_builder(chain, out_arg)?;
         let before_loop_stack_self = self.stack_obj_may_be_self;
         let before_loop_cursor_moved = self.cursor_moved_here;
-        self.open_while(None, format!("!{prim}"));
+        self.open_while(None, mir::Cond::negate(&prim));
         self.push_scope(ScopeFrame {
             cleanups: Vec::new(),
             is_loop_body: true,

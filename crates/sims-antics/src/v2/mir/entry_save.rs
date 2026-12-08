@@ -23,9 +23,12 @@ pub(crate) fn drop_unread_entry_save_nodes(
     if !matches!(nodes.first(), Some(Stmt::Inst(l)) if l.trim() == SAVE) {
         return None;
     }
-    // The checks read the body's text: they look at it line by line, comments and strings
-    // included.
-    if unread_entry_save_line(&print_body(nodes), ranges)? != 0 {
+    let typed = nodes_modelled(nodes).then(|| modelled_save_unread(nodes, ranges));
+    // A body outside the modelled subset (raw regions) is checked line by line in its text,
+    // comments and strings included.
+    let unread =
+        typed.unwrap_or_else(|| unread_entry_save_line(&print_body(nodes), ranges) == Some(0));
+    if !unread {
         return None;
     }
     let rest = &nodes[1..];
@@ -46,6 +49,48 @@ pub(crate) fn drop_unread_entry_save(
 
 /// The entry save `.air` spells.
 const SAVE: &str = "let __self_obj = stack_obj;";
+
+/// [`unread_entry_save_line`] of a body in the modelled subset, whose save is its first node:
+/// the save is unread when no instruction or condition but it names `__self_obj` or holds a
+/// `/*` (even in a string), no raw `local x;` declares a local, and every named local after
+/// the save is written before it is read. The subset has no positional branch target and no
+/// local named by number.
+fn modelled_save_unread(nodes: &[Stmt], ranges: DrawRanges) -> bool {
+    fn atoms(nodes: &[Stmt], f: &mut impl FnMut(&str, bool)) {
+        for n in nodes {
+            match n {
+                Stmt::Inst(l) => f(l.text(), true),
+                Stmt::If { arms, else_body } => {
+                    for (c, body) in arms {
+                        f(c.text(), false);
+                        atoms(body, f);
+                    }
+                    if let Some(body) = else_body {
+                        atoms(body, f);
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    if let Some(c) = cond {
+                        f(c.text(), false);
+                    }
+                    atoms(body, f);
+                }
+                Stmt::Block { body, .. } => atoms(body, f),
+                Stmt::Raw(_) => f("/*", false),
+            }
+        }
+    }
+    let keyword = |text: &str, kw: &str| {
+        text.strip_prefix(kw)
+            .is_some_and(|r| r.starts_with(char::is_whitespace))
+    };
+    let (mut ok, mut mentions) = (true, 0);
+    atoms(nodes, &mut |text, inst| {
+        ok &= !text.contains("/*") && !(inst && keyword(text, "local"));
+        mentions += idents(text).iter().filter(|id| **id == SELF_OBJ).count();
+    });
+    ok && mentions == 1 && locals_defined_before_reads(nodes, ranges)
+}
 
 /// The line of `body` holding an entry save nothing reads, which may go but for the frame
 /// words text reads ([`drop_unread_entry_save_nodes`]).
@@ -229,5 +274,43 @@ pub(crate) fn drop_unread_entry_save_node(
         && locals_defined_before_reads(&nodes[1..], ranges)
     {
         nodes.remove(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In the modelled subset, the typed check agrees with the line check of the printed body.
+    #[test]
+    fn modelled_save_check_matches_the_line_check() {
+        let bodies = [
+            ("idle(1);\nreturn true;", true),
+            ("stack_obj := __self_obj;\nreturn true;", false),
+            ("let x;\ntemp[0] := x;\nreturn true;", false),
+            ("let x = 1;\ntemp[0] := x;\nreturn true;", true),
+            (
+                "let x;\nif temp[0] == 0 {\n    x := 2;\n} else {\n    x := 3;\n}\ntemp[1] := x;",
+                true,
+            ),
+            (
+                "let x;\nif temp[0] == 0 {\n    x := 2;\n}\ntemp[1] := x;",
+                false,
+            ),
+            (
+                "if stack_obj == __self_obj {\n    return true;\n}\nreturn false;",
+                false,
+            ),
+        ];
+        for (rest, unread) in bodies {
+            let text = format!("{SAVE}\n{rest}\n");
+            let body = Finished::from_text(&text);
+            let nodes = body.stmts();
+            assert!(nodes_modelled(nodes), "{text}");
+            let r = DrawRanges::NotGlobal;
+            let by_line = unread_entry_save_line(&print_body(nodes), r) == Some(0);
+            assert_eq!(modelled_save_unread(nodes, r), by_line, "{text}");
+            assert_eq!(by_line, unread, "{text}");
+        }
     }
 }

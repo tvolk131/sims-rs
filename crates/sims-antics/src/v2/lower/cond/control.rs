@@ -23,7 +23,7 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 // Short-circuit `lhs && rhs`: evaluate rhs ONLY when lhs is true!
                 self.emit_bool_into_local(lhs, dst_local)?;
-                self.open_if(format!("{dst_local} != 0"));
+                self.open_if(mir::Cond::cmp(dst_local, "!=", mir::Opnd::Int(0)));
                 self.emit_bool_into_local(rhs, dst_local)?;
                 self.close();
                 Ok(())
@@ -36,7 +36,7 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 // Short-circuit `lhs || rhs`: evaluate rhs ONLY when lhs is false!
                 self.emit_bool_into_local(lhs, dst_local)?;
-                self.open_if(format!("{dst_local} == 0"));
+                self.open_if(mir::Cond::cmp(dst_local, "==", mir::Opnd::Int(0)));
                 self.emit_bool_into_local(rhs, dst_local)?;
                 self.close();
                 Ok(())
@@ -54,7 +54,7 @@ impl<'a> TreeLowerer<'a> {
                     self.close();
                 } else {
                     self.emit_bool_into_local(inner, dst_local)?;
-                    self.open_if(format!("{dst_local} == 0"));
+                    self.open_if(mir::Cond::cmp(dst_local, "==", mir::Opnd::Int(0)));
                     self.emit_store(dst_local, ":=", "1");
                     self.open_else();
                     self.emit_store(dst_local, ":=", "0");
@@ -294,7 +294,7 @@ impl<'a> TreeLowerer<'a> {
             Some(d) => d.to_owned(),
             None => {
                 let d = self.fresh("ifv");
-                self.inst(format!("let {d};"));
+                self.emit_decl(&d);
                 d
             }
         };
@@ -321,9 +321,9 @@ impl<'a> TreeLowerer<'a> {
                 simple
             } else {
                 let c = self.fresh("cond");
-                self.inst(format!("let {c} = 0;"));
+                self.emit_let(&c, mir::Opnd::Int(0));
                 self.emit_bool_into_local(cond, &c)?;
-                format!("{c} != 0")
+                mir::Cond::cmp(&c, "!=", mir::Opnd::Int(0))
             };
             self.open_if(&cond_text);
             let r1 = self.lower_match_arm(then_b, Some(&mut result));
@@ -448,7 +448,7 @@ impl<'a> TreeLowerer<'a> {
             *this.env.inherit_calls.borrow_mut() = inherit_calls;
         };
         if looped {
-            trial.open_while(None, "true");
+            trial.open_loop(None);
         }
         // Whether each leaf's setup and test overwrite the last result first (`negated_comparison`).
         let mut leaf_ignores = Vec::with_capacity(leaves.len());
@@ -470,7 +470,7 @@ impl<'a> TreeLowerer<'a> {
                 &text,
             ));
             let text = if op == V2BinOp::Or {
-                negate_air_cond(&text)
+                text.swap_exits()
             } else {
                 text
             };

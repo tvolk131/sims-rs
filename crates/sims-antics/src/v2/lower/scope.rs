@@ -273,7 +273,7 @@ impl<'a> TreeLowerer<'a> {
             self.cleanup_scopes[target].break_stack_obj_may_be_self |= self.stack_obj_may_be_self;
             self.cleanup_scopes[target].break_cursor_moved_here |= self.cursor_moved_here;
         }
-        self.inst(format!("{what} '{air};"));
+        self.emit(mir::Inst::jump(what, Some(&air)));
         Ok(())
     }
 
@@ -282,32 +282,20 @@ impl<'a> TreeLowerer<'a> {
     /// sits in an inner loop.
     pub(super) fn emit_continue_step(&mut self, step: &ContinueStep, brk_label: Option<&str>) {
         match step {
-            ContinueStep::Counter(counter) => self.inst(format!("{counter} += 1;")),
+            ContinueStep::Counter(counter) => self.emit_store(counter, "+=", mir::Opnd::Int(1)),
             ContinueStep::Bottom { var, op, bound } => {
-                let operand = match var.strip_prefix("temp[").and_then(|r| r.strip_suffix(']')) {
-                    Some(n) => format!("scope(8, {n})"),
-                    None => var.clone(),
-                };
-                self.open_if(format!("!{operand} {op} {bound}"));
-                match brk_label {
-                    Some(l) => self.inst(format!("break '{l};")),
-                    None => self.inst("break;"),
-                }
+                let operand = mir::Opnd::of(var).temp_as_scope();
+                self.open_if(mir::Cond::negate(mir::Cond::cmp(operand, op, *bound)));
+                self.emit(mir::Inst::brk(brk_label));
                 self.close();
             }
             ContinueStep::Range { var, last, step } => {
-                self.open_if(format!("{var} == {last}"));
-                match brk_label {
-                    Some(l) => self.inst(format!("break '{l};")),
-                    None => self.inst("break;"),
-                }
+                self.open_if(mir::Cond::cmp(var, "==", last));
+                self.emit(mir::Inst::brk(brk_label));
                 self.close();
                 // A `#[temp(N)]` counter steps as `scope(8, N)`: the same operand, in a spelling
                 // only raw code could also write (see `check_temp_counter_untouched`).
-                match var.strip_prefix("temp[").and_then(|r| r.strip_suffix(']')) {
-                    Some(n) => self.inst(format!("scope(8, {n}) {step} 1;")),
-                    None => self.inst(format!("{var} {step} 1;")),
-                }
+                self.emit_store(mir::Opnd::of(var).temp_as_scope(), step, mir::Opnd::Int(1));
             }
         }
     }
@@ -327,7 +315,7 @@ impl<'a> TreeLowerer<'a> {
         let target_while = self
             .nearest_air_while_idx()
             .expect("enclosing cancel_flag implies an enclosing air while loop");
-        self.open_if(format!("{flag} != 0"));
+        self.open_if(mir::Cond::cmp(&flag, "!=", mir::Opnd::Int(0)));
         self.emit_cleanups_down_to(target_while)?;
         if let Some(saved) = restore_stack {
             self.emit_loop_stack_restore(saved);

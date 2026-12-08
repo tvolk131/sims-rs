@@ -59,11 +59,6 @@ pub(crate) struct Emitter {
     events: Vec<Event>,
 }
 
-/// `.air`'s whitespace: what a line is trimmed of.
-fn air_trim(text: &str) -> &str {
-    text.trim_matches([' ', '\t', '\r', '\n'])
-}
-
 impl Emitter {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -86,17 +81,22 @@ impl Emitter {
             !text.ends_with('{') && text != "}",
             "a block's header or closer written as an instruction: {text}"
         );
-        self.events.push(Event::Inst(Inst::new(text)));
+        self.push(Inst::new(text));
+    }
+
+    /// Writes one instruction.
+    pub(crate) fn push(&mut self, inst: Inst) {
+        self.events.push(Event::Inst(inst));
     }
 
     /// Opens `if COND {`.
-    pub(crate) fn open_if(&mut self, cond: &str) {
-        self.events.push(Event::If(Cond::new(air_trim(cond))));
+    pub(crate) fn open_if(&mut self, cond: Cond) {
+        self.events.push(Event::If(cond));
     }
 
     /// Closes the open arm and opens `} else if COND {`.
-    pub(crate) fn else_if(&mut self, cond: &str) {
-        self.events.push(Event::ElseIf(Cond::new(air_trim(cond))));
+    pub(crate) fn else_if(&mut self, cond: Cond) {
+        self.events.push(Event::ElseIf(cond));
     }
 
     /// Closes the open arm and opens `} else {`.
@@ -111,11 +111,10 @@ impl Emitter {
 
     /// Opens `'label: while COND {`; a condition that is `true` opens `while true {`, the
     /// condition-free loop.
-    pub(crate) fn open_while(&mut self, label: Option<&str>, cond: &str) {
-        let cond = air_trim(cond);
+    pub(crate) fn open_while(&mut self, label: Option<&str>, cond: Option<Cond>) {
         self.events.push(Event::While {
             label: label.map(str::to_owned),
-            cond: (cond != "true").then(|| Cond::new(cond)),
+            cond: cond.filter(|c| c.text() != "true"),
         });
     }
 
@@ -191,19 +190,6 @@ impl Emitter {
     pub(crate) fn into_events(self) -> Vec<Event> {
         self.events
     }
-}
-
-/// The `.air` lines `events` print as, unindented, joined by `\n`: for the text scans that look
-/// across lines.
-pub(crate) fn events_text(events: &[Event]) -> String {
-    let mut text = String::new();
-    for event in events {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&event.line());
-    }
-    text
 }
 
 /// The MIR nodes of `events`, a whole body: `None` when its headers and closers do not nest
@@ -362,10 +348,10 @@ pub(crate) enum StackObjOp<'a> {
 
 impl StackObjOp<'_> {
     /// The `.air` statement.
-    pub(crate) fn text(&self) -> String {
-        match self {
-            StackObjOp::Save(name) => format!("let {name} = stack_obj;"),
-            StackObjOp::Set(value) => format!("stack_obj := {value};"),
+    pub(crate) fn inst(&self) -> Inst {
+        match *self {
+            StackObjOp::Save(name) => Inst::let_(name, Opnd::stack_obj()),
+            StackObjOp::Set(value) => Inst::set(Opnd::stack_obj(), Opnd::of(value)),
         }
     }
 }

@@ -86,10 +86,124 @@ pub(super) fn fold_flag_list(method: &str, args: &[CallArg], span: Span) -> Resu
     })
 }
 
-/// Whether every use of `cell` in the `.air` text is a read: the right side of an assignment or
-/// an operator, a side of a comparison, or the input of `idle` / `random`. Anything else (a
+/// How each atom of a loop body uses a counter `cell` (spelled as `.air` spells it).
+#[derive(Clone, Copy)]
+enum CellUse {
+    /// The body stores into `cell` ([`air_writes_cell`]).
+    Writes,
+    /// Every use of `cell` in the body is a read ([`counter_only_read`]).
+    OnlyRead,
+}
+
+/// Whether `use_` holds for every atom of `events` (`Writes`: for some atom). A typed atom is
+/// read by its parts; a [`mir::InstForm::Text`] atom, a call holding a raw operand, and a raw
+/// region by their spelling ([`text_writes_cell`], [`text_only_reads`]), line by line.
+fn body_uses_cell(events: &[mir::Event], cell: &str, use_: CellUse) -> bool {
+    let is = |o: &mir::Opnd| !o.is_raw() && o.to_string() == cell;
+    let by_text = |text: &str| match use_ {
+        CellUse::Writes => text_writes_cell(text, cell),
+        CellUse::OnlyRead => text_only_reads(text, cell),
+    };
+    // A measure's `from:` operand and the input of a statement `idle(cell);` or
+    // `random(.., cell);` are only read; a primitive's output argument (`dest: temp[0]`) writes.
+    let call = |c: &mir::Call, statement: bool| -> bool {
+        if c.operands().any(|(_, a)| a.is_raw()) {
+            return by_text(&c.text());
+        }
+        match use_ {
+            CellUse::Writes => c.keyed.iter().any(|(key, a)| &**key == "dest" && is(a)),
+            CellUse::OnlyRead => {
+                let last = c.args.len().wrapping_sub(1);
+                c.args.iter().enumerate().all(|(k, a)| {
+                    !is(a)
+                        || (statement && &*c.name == "idle" && k == 0 && last == 0)
+                        || (statement && &*c.name == "random" && k >= 1 && k == last)
+                }) && c.keyed.iter().all(|(key, a)| !is(a) || &**key == "from")
+            }
+        }
+    };
+    let inst = |i: &mir::Inst| -> bool {
+        match (i.form(), use_) {
+            (mir::InstForm::Let { init, .. }, _)
+                if init.as_ref().is_some_and(mir::Opnd::is_raw) =>
+            {
+                by_text(i.text())
+            }
+            (mir::InstForm::Assign { lhs, rhs, .. }, _) if lhs.is_raw() || rhs.is_raw() => {
+                by_text(i.text())
+            }
+            (mir::InstForm::Call(c), _) => call(c, true),
+            (mir::InstForm::Text(_), _) => by_text(i.text()),
+            // `let cell = ..` and `cell OP ..` store into it.
+            (mir::InstForm::Let { name, .. }, CellUse::Writes) => &**name == cell,
+            (mir::InstForm::Assign { lhs, .. }, CellUse::Writes) => is(lhs),
+            (mir::InstForm::Let { name, .. }, CellUse::OnlyRead) => &**name != cell,
+            (mir::InstForm::Assign { lhs, .. }, CellUse::OnlyRead) => !is(lhs),
+            (mir::InstForm::Return(_), _) => matches!(use_, CellUse::OnlyRead),
+            (mir::InstForm::Break(label) | mir::InstForm::Continue(label), _) => match use_ {
+                CellUse::Writes => false,
+                CellUse::OnlyRead => label.as_deref() != Some(cell),
+            },
+        }
+    };
+    let cond = |c: &mir::Cond| -> bool {
+        match c.form() {
+            mir::CondForm::Compare { lhs, rhs, .. } if lhs.is_raw() || rhs.is_raw() => {
+                by_text(c.text())
+            }
+            mir::CondForm::Text(_) => by_text(c.text()),
+            mir::CondForm::Call { call: c, .. } => call(c, false),
+            // `cell inc_lt ..` / `cell dec_gt ..` step it; any other compare reads it.
+            mir::CondForm::Compare { lhs, op, .. } => {
+                let steps = matches!(op.as_str(), "inc_lt" | "dec_gt");
+                match use_ {
+                    CellUse::Writes => steps && is(lhs),
+                    CellUse::OnlyRead => !(steps && is(lhs)),
+                }
+            }
+        }
+    };
+    let label = |l: Option<&str>| match use_ {
+        CellUse::Writes => false,
+        CellUse::OnlyRead => l != Some(cell),
+    };
+    let mut atoms = events.iter().map(|e| match e {
+        mir::Event::Inst(i) => inst(i),
+        mir::Event::If(c) | mir::Event::ElseIf(c) => cond(c),
+        mir::Event::While { label: l, cond: c } => {
+            // A bare `while true` neither reads nor writes `cell`.
+            let c = c.as_ref().map_or(matches!(use_, CellUse::OnlyRead), cond);
+            match use_ {
+                CellUse::Writes => c,
+                CellUse::OnlyRead => label(l.as_deref()) && c,
+            }
+        }
+        mir::Event::Block(l) => label(Some(l)),
+        mir::Event::Raw(region) => by_text(region.text()),
+        mir::Event::Else | mir::Event::End => matches!(use_, CellUse::OnlyRead),
+    });
+    match use_ {
+        CellUse::Writes => atoms.any(|w| w),
+        CellUse::OnlyRead => atoms.all(|r| r),
+    }
+}
+
+/// Whether every use of `cell` in a loop body is a read: the right side of an assignment or an
+/// operator, a side of a comparison, or the input of `idle` / `random`. Anything else (a
 /// primitive's argument, which may be an output) may write it.
-fn counter_only_read(air: &str, cell: &str) -> bool {
+fn counter_only_read(events: &[mir::Event], cell: &str) -> bool {
+    body_uses_cell(events, cell, CellUse::OnlyRead)
+}
+
+/// Whether a loop body stores into `cell` (an assignment, compound assignment, or one of the
+/// in-place operators `inc_lt` / `dec_gt` / `flag_set` / `flag_clear` / `sqrt` with `cell` on
+/// the left). Calls and primitives that write temps as a side effect are not visible here.
+fn air_writes_cell(events: &[mir::Event], cell: &str) -> bool {
+    body_uses_cell(events, cell, CellUse::Writes)
+}
+
+/// [`counter_only_read`] of an atom by its `.air` spelling.
+fn text_only_reads(air: &str, cell: &str) -> bool {
     const AFTER_READS: &[&str] = &["==", "!=", "<=", ">=", "<", ">", "flag_test"];
     const BEFORE_READS: &[&str] = &[
         "=",
@@ -125,10 +239,8 @@ fn counter_only_read(air: &str, cell: &str) -> bool {
     })
 }
 
-/// Whether the `.air` text stores into `cell` (an assignment, compound assignment, or one of the
-/// in-place operators `inc_lt` / `dec_gt` / `flag_set` / `flag_clear` / `sqrt` with `cell` on the
-/// left). Calls and primitives that write temps as a side effect are not visible here.
-fn air_writes_cell(air: &str, cell: &str) -> bool {
+/// [`air_writes_cell`] of an atom by its `.air` spelling.
+fn text_writes_cell(air: &str, cell: &str) -> bool {
     const WRITES: &[&str] = &[
         ":=",
         "=",
@@ -275,4 +387,68 @@ fn in_place_if_store(air: &str, op: V2AssignOp, parts: &[&V2Expr]) -> bool {
         });
     }
     !calls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The typed counter scans read each atom as its spelling's text scan does.
+    #[test]
+    fn typed_counter_scans_match_the_spelling() {
+        let insts = [
+            "x := 1;",
+            "y := x;",
+            "x += 1;",
+            "x -= y;",
+            "y |= x;",
+            "x flag_set 4;",
+            "let x = 3;",
+            "let y = x;",
+            "idle(x);",
+            "random(temp[1], x);",
+            "random(x, 5);",
+            "f(dest: x);",
+            "f(from: x);",
+            "f(x);",
+            "y := x_1;",
+            "continue 'x;",
+        ];
+        let conds = [
+            "x == 0",
+            "!x >= 3",
+            "y < x",
+            "x inc_lt 8",
+            "x dec_gt 0",
+            "f(x)",
+        ];
+        let events = insts
+            .iter()
+            .map(|t| (*t, mir::Event::Inst(mir::Inst::new(t))))
+            .chain(
+                conds
+                    .iter()
+                    .map(|t| (*t, mir::Event::If(mir::Cond::new(t)))),
+            );
+        for (text, event) in events {
+            match &event {
+                mir::Event::Inst(i) => {
+                    assert!(!matches!(i.form(), mir::InstForm::Text(_)), "{text}")
+                }
+                mir::Event::If(c) => assert!(!matches!(c.form(), mir::CondForm::Text(_)), "{text}"),
+                _ => unreachable!(),
+            }
+            let one = [event];
+            assert_eq!(
+                counter_only_read(&one, "x"),
+                text_only_reads(text, "x"),
+                "reads {text}"
+            );
+            assert_eq!(
+                air_writes_cell(&one, "x"),
+                text_writes_cell(text, "x"),
+                "writes {text}"
+            );
+        }
+    }
 }

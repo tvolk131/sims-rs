@@ -253,7 +253,7 @@ impl AirModule {
     /// ([`crate::v2::mir::body_ast`]).
     fn typed_ast(&self) -> Option<Module> {
         if !ends_a_line(&self.preamble)
-            || !crate::lexer::tokenize_shared(&self.preamble).is_ok_and(|t| t.len() == 1)
+            || !crate::lexer::tokenize(&self.preamble).is_ok_and(|t| t.len() == 1)
         {
             return None;
         }
