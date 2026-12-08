@@ -203,13 +203,15 @@ pub(super) struct InlineSelectorCandidate {
 const MAX_INLINE_SELECTOR_LINE: usize = 100;
 
 /// The arms of `bodies` anti-unified with exactly one hole, used once, as a whole operand of
-/// their first statement: the shared body with that statement's hole replaced by
-/// `selector(values)`, one value per arm. `None` otherwise.
+/// their first statement (or of the condition of an `if` opening them, Wave 6F-2): the shared
+/// body with that statement's hole replaced by `selector(values)`, one value per arm, and the
+/// selector's byte range in its line. `None` otherwise, and where the statement already holds
+/// an inline `if` / `match` operand (a call takes at most one branching constant argument).
 fn inline_selector_body(
     bodies: &[Vec<String>],
     syms: &BranchSymbols,
     selector: &dyn Fn(&[&str]) -> String,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, usize, std::ops::Range<usize>)> {
     let refs: Vec<&[String]> = bodies.iter().map(Vec::as_slice).collect();
     let au = anti_unify_bodies(&refs, syms)?;
     let ([values], [(li, range, 0)]) = (au.unique_values.as_slice(), au.occurrences.as_slice())
@@ -223,17 +225,28 @@ fn inline_selector_body(
     }
     let line = &unified[first];
     let rest_empty = unified[first + 1..].iter().all(|l| l.trim().is_empty());
-    let complete = line.ends_with(';') || (rest_empty && !line.ends_with(['{', '(', ',', '[']));
+    // An `if` opening the arms, the hole in its condition: `if f(K) {` .. `}`, the rest shared.
+    let if_head = line.starts_with("if ") && line.ends_with(" {") && range.end < line.len() - 2;
+    let complete =
+        if_head || line.ends_with(';') || (rest_empty && !line.ends_with(['{', '(', ',', '[']));
     let word = line.split([' ', '(', '!']).next().unwrap_or("");
     if line.starts_with(' ')
         || line.starts_with('}')
         || line.starts_with('\'')
         || !complete
-        || matches!(
+        || (matches!(
             word,
             "if" | "while" | "loop" | "for" | "match" | "else" | "unsafe"
-        )
+        ) && !if_head)
     {
+        return None;
+    }
+    // Another branching operand in the statement: never two in one call.
+    let rest = line.strip_prefix("if ").unwrap_or(line);
+    if ["match ", "if "].iter().any(|w| {
+        rest.match_indices(w)
+            .any(|(at, _)| at == 0 || !matches!(rest.as_bytes()[at - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))
+    }) {
         return None;
     }
     // A whole operand: the value of an assignment or `return`, or an argument.
@@ -242,19 +255,25 @@ fn inline_selector_body(
     let assigns = ["=", "+=", "-=", "*=", "|=", "&=", "^="]
         .iter()
         .any(|op| before.ends_with(&format!(" {op}")));
-    let whole = (assigns
-        || before.ends_with('(')
-        || before.ends_with(',')
-        || before == "return"
-        || before.ends_with(" return"))
-        && (after.is_empty() || after.starts_with([';', ')', ',']));
+    let whole = if if_head {
+        (before.ends_with('(') || before.ends_with(',')) && after.starts_with([')', ','])
+    } else {
+        (assigns
+            || before.ends_with('(')
+            || before.ends_with(',')
+            || before == "return"
+            || before.ends_with(" return"))
+            && (after.is_empty() || after.starts_with([';', ')', ',']))
+    };
     if !whole {
         return None;
     }
     let vals: Vec<&str> = values.iter().map(String::as_str).collect();
+    let sel = selector(&vals);
     let mut out = unified.clone();
-    out[first].replace_range(range.clone(), &selector(&vals));
-    Some(out)
+    out[first].replace_range(range.clone(), &sel);
+    let sel_range = range.start..range.start + sel.len();
+    Some((out, first, sel_range))
 }
 
 /// Outermost `if`/`else if`/`else` chains and `match` statements ending in `_` whose arm
@@ -295,7 +314,35 @@ pub(super) fn inline_selector_spellings(
             l[cut..].to_owned()
         }
     };
-    let render = |pad: &str, body: Vec<String>| -> Option<Vec<String>> {
+    // `broken`: the selector is a `match` (its head `match x {` and its arms), which the
+    // formatter writes one arm a line, so its line need not fit whole: the statement's text
+    // before and after the selector, the head and each arm must.
+    let render = |pad: &str,
+                  (body, first, sel): (Vec<String>, usize, std::ops::Range<usize>),
+                  broken: Option<(&str, &[String])>|
+     -> Option<Vec<String>> {
+        let fits = |n: usize| n <= MAX_INLINE_SELECTOR_LINE;
+        let selector_fits = |line: &str| match broken {
+            None => fits(pad.len() + line.len()),
+            Some((head, arms)) => {
+                // An assigned or returned `match` keeps its head on the statement's line
+                // (`x = match y {`); a call argument's goes on a line of its own.
+                let before = line.get(..sel.start).unwrap_or(line).trim_end();
+                let head_inline = before.ends_with('=') || before.ends_with("return");
+                fits(pad.len() + sel.start)
+                    && (!head_inline || fits(pad.len() + sel.start + head.len()))
+                    && fits(pad.len() + 1 + line.len().saturating_sub(sel.end))
+                    && fits(pad.len() + 4 + head.len())
+                    && arms.iter().all(|a| fits(pad.len() + 8 + a.len() + 1))
+            }
+        };
+        let ok = body.iter().enumerate().all(|(k, l)| {
+            if k == first {
+                selector_fits(l)
+            } else {
+                l.is_empty() || fits(pad.len() + l.len())
+            }
+        });
         let out: Vec<String> = body
             .into_iter()
             .map(|l| {
@@ -306,9 +353,17 @@ pub(super) fn inline_selector_spellings(
                 }
             })
             .collect();
-        out.iter()
-            .all(|l| l.len() <= MAX_INLINE_SELECTOR_LINE)
-            .then_some(out)
+        ok.then_some(out)
+    };
+    // A branch that only faults (`panic!();`) takes no part in the fold: it is the selector's
+    // diverging arm (`_ => panic!()`), which v2 lowers as the statement's own fault exit.
+    let diverges = |body: &[String]| {
+        let lines: Vec<&str> = body
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        lines == ["panic!();"]
     };
 
     let mut out = Vec::new();
@@ -426,9 +481,22 @@ pub(super) fn inline_selector_spellings(
                                 .collect()
                         })
                         .collect();
+                    let diverging: Vec<bool> = arm_bodies.iter().map(|b| diverges(b)).collect();
+                    let value_bodies: Vec<Vec<String>> = arm_bodies
+                        .iter()
+                        .zip(&diverging)
+                        .filter(|(_, d)| !**d)
+                        .map(|(b, _)| b.clone())
+                        .collect();
                     let selector = |vals: &[&str]| -> String {
                         let mut sel = String::new();
-                        for (ai, (cond, v)) in conds.iter().zip(vals).enumerate() {
+                        let mut vals = vals.iter();
+                        for (ai, (cond, d)) in conds.iter().zip(&diverging).enumerate() {
+                            let v = if *d {
+                                "panic!()"
+                            } else {
+                                vals.next().copied().unwrap_or_default()
+                            };
                             match (ai, cond) {
                                 (0, Some(c)) => sel.push_str(&format!("if {c} {{ {v} }}")),
                                 (_, Some(c)) => sel.push_str(&format!(" else if {c} {{ {v} }}")),
@@ -437,8 +505,9 @@ pub(super) fn inline_selector_spellings(
                         }
                         sel
                     };
-                    if let Some(body) = inline_selector_body(&arm_bodies, &syms, &selector)
-                        && let Some(rewritten) = render(&pad, body)
+                    if value_bodies.len() >= 2
+                        && let Some(body) = inline_selector_body(&value_bodies, &syms, &selector)
+                        && let Some(rewritten) = render(&pad, body, None)
                         && end - i + 1 >= rewritten.len() + 2
                     {
                         out.push(InlineSelectorCandidate {
@@ -553,19 +622,41 @@ pub(super) fn inline_selector_spellings(
                             k += 1;
                         }
                     }
+                    let diverging: Vec<bool> = arm_bodies.iter().map(|b| diverges(b)).collect();
+                    let value_bodies: Vec<Vec<String>> = arm_bodies
+                        .iter()
+                        .zip(&diverging)
+                        .filter(|(_, d)| !**d)
+                        .map(|(b, _)| b.clone())
+                        .collect();
+                    let written_arms = std::cell::RefCell::new(Vec::new());
                     let selector = |vals: &[&str]| -> String {
+                        let mut vals = vals.iter();
                         let arms: Vec<String> = pats
                             .iter()
-                            .zip(vals)
-                            .map(|(p, v)| format!("{p} => {v}"))
+                            .zip(&diverging)
+                            .map(|(p, d)| {
+                                let v = if *d {
+                                    "panic!()"
+                                } else {
+                                    vals.next().copied().unwrap_or_default()
+                                };
+                                format!("{p} => {v}")
+                            })
                             .collect();
-                        format!("match {scrutinee} {{ {} }}", arms.join(", "))
+                        let sel = format!("match {scrutinee} {{ {} }}", arms.join(", "));
+                        *written_arms.borrow_mut() = arms;
+                        sel
                     };
+                    let head = format!("match {scrutinee} {{");
                     if valid
                         && pats.len() >= 2
+                        && pats.len() == arm_bodies.len()
+                        && value_bodies.len() >= 2
                         && pats.last().is_some_and(|p| p == "_")
-                        && let Some(body) = inline_selector_body(&arm_bodies, &syms, &selector)
-                        && let Some(rewritten) = render(&pad, body)
+                        && let Some(body) = inline_selector_body(&value_bodies, &syms, &selector)
+                        && let Some(rewritten) =
+                            render(&pad, body, Some((&head, &written_arms.borrow())))
                         && end - i + 1 >= rewritten.len() + 2
                     {
                         out.push(InlineSelectorCandidate {
@@ -585,4 +676,43 @@ pub(super) fn inline_selector_spellings(
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tree assigning `temp[1]` by a `match` on `scrutinee`, one arm a value.
+    fn assigned_match(scrutinee: &str) -> String {
+        let arms: String = [("0", 10), ("1", 20), ("_", 30)]
+            .iter()
+            .map(|(p, v)| {
+                format!("            {p} => {{\n                temp[1] = {v};\n            }}\n")
+            })
+            .collect();
+        format!(
+            "#[derive(Default)]\nstruct A {{}}\n\nimpl Object for A {{\n    const NAME: &str = \"A\";\n    const GUID: u32 = 0x7E00_0001;\n}}\n\nimpl A {{\n    #[bhav(id = 4300, locals = 0)]\n    fn f(&mut self) {{\n        match {scrutinee} {{\n{arms}        }}\n    }}\n}}\n"
+        )
+    }
+
+    #[test]
+    fn an_assigned_match_head_fits_on_the_statements_line() {
+        // The formatter keeps `temp[1] = match X {` on one line: with the head 85 columns long
+        // that line is 103 columns, over the cap, though the head alone (at the arm indent)
+        // would fit; 6 columns shorter, it fits.
+        let sum = format!("temp[0]{}", " + temp[0]".repeat(6));
+        let long = format!("{sum} + temp[2]");
+        let short = format!("{sum} + 1");
+        assert_eq!(format!("match {long} {{").len(), 85);
+        let refused = BTreeSet::new();
+        assert!(inline_selector_spellings(&assigned_match(&long), &refused).is_empty());
+        let fits = inline_selector_spellings(&assigned_match(&short), &refused);
+        assert_eq!(fits.len(), 1);
+        let want = format!("temp[1] = match {short} {{ 0 => 10, 1 => 20, _ => 30 }};");
+        assert!(
+            fits[0].rewrite.text.contains(&want),
+            "{}",
+            fits[0].rewrite.text
+        );
+    }
 }

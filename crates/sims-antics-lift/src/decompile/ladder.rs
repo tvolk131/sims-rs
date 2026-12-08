@@ -339,6 +339,12 @@ pub(super) fn finish_finalize_lift(
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
+    // Behavioral: `if C { X } else { X }` on a pure `C` the lint's rule leaves (a constant
+    // path, a state it would leave unread), as `X` (Wave 6F-2).
+    let (text, recompiled, checks) = model.pure_twin_ifs(text, (recompiled, checks), cache);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) = model.needless_ifs(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
@@ -437,6 +443,13 @@ pub(super) fn finish_finalize_lift(
     } else {
         text
     };
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // Behavioral: an early `return` before a short tail as an `if` around the tail, where
+    // its test negates with no new `!` and the tree's proof holds (Wave 6F-2).
+    let (text, recompiled, checks) =
+        model.behavioral_tail_guards(text, (recompiled, checks), cache);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -621,6 +634,12 @@ pub(super) fn finish_finalize_lift(
     // block, and a body ending in a `dead_nodes { .. }` footer takes it before the footer
     // (v3.2 Wave 6D-Lift).
     let text = model.tail_expressions(text, &recompiled);
+    if sims_antics::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    // A guard `if C { return X; }` before a body's last plain statements and its tail `X`, as
+    // `if !C { .. } X` where `!C` spells no more `!` (both modes, Wave 6F-2): after the tails.
+    let text = model.tail_guards(text, &recompiled);
     if sims_antics::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }

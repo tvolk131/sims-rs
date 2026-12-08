@@ -197,10 +197,11 @@ fn definition_and_job_cells_lift_by_name() {
                 "if is_person(stack_obj) {",
                 "temp[2] = stack_obj.sub_index;",
                 "if stack_obj.has_function[3] {",
-                // The behavioral lift flips the last test into a guard: only the strict
-                // relation observes the last result it leaves.
+                // The behavioral lift's early `return` before the short tail folds back into
+                // the `if` (Wave 6F-2); the strict one keeps the bytes' guard before its
+                // `unsafe` tail.
                 if behavioral {
-                    "if job_field(5) <= 2 {"
+                    "if job_field(5) > 2 {"
                 } else {
                     "job_field(5) > 2"
                 },

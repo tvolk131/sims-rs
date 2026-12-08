@@ -49,6 +49,7 @@ use sims_formats::strings::StringTable;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod branch_polish;
 mod branch_units;
 mod builtin_calls;
 mod builtins;
@@ -101,6 +102,7 @@ mod walk;
 
 pub use library_contexts::infer_library_contexts;
 
+use branch_polish::{outermost_disjoint, promoted_assert_arms};
 use branch_units::{BranchConstKind, BranchSymbols, BranchUnit, BranchUnitKind, branch_line_units};
 use builtins::{
     BEHAVIORAL_HEADER, OVERLAY_HEADER, assign_op_of, builtin_local, call_params, compare_op_of,
@@ -164,7 +166,8 @@ use spelling::{
     POLISH_IF_LET_CENSUS_BUILDS, POLISH_IF_LET_SHORT_BUILDS, POLISH_INLINE_SELECTOR_BUILDS,
     POLISH_LAYOUT_BUILDS, POLISH_NAME_BUILDS, POLISH_RANDOM_BUILDS, POLISH_RANGE_LOOP_BUILDS,
     POLISH_RAW_BUILDS, POLISH_RAW_LOCAL_PASSES, POLISH_TWIN_BUILDS, POLISH_WHILE_BUILDS,
-    POLISH_ZERO_TEMP_BUILDS, SIZE_ALLOW, TokenOffsets, apply_renames, code_words, loop_allows,
+    POLISH_ZERO_TEMP_BUILDS, PROMOTED_ASSERT_ROUNDS, SIZE_ALLOW, TokenOffsets, apply_renames,
+    code_words, loop_allows,
 };
 use strings::{
     STRING_TAGS, string_table_read, string_texts, strings_models, without_unused_operands,
