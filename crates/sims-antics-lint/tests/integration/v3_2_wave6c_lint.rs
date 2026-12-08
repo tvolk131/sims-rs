@@ -66,7 +66,5 @@ impl Cursors {
 fn wave6c_syntax_formats_and_lints_clean() {
     compile_bytes(SRC);
     check_fmt_and_lint("wave6c.antics", SRC);
-    for rule in ["needless_mut", "missing_mut"] {
-        none(SRC, rule);
-    }
+    none(SRC, "needless_mut");
 }

@@ -267,11 +267,11 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
         ),
         (
             "bhav_while_zero_trip",
-            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let x: i16;\n        while self.n > 0 { x = 1; self.n -= 1; }\n        self.m = x;\n    }",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut x: i16;\n        while self.n > 0 { x = 1; self.n -= 1; }\n        self.m = x;\n    }",
         ),
         (
             "bhav_flag_loop_carried",
-            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut first: i16 = 0;\n        let best: i16;\n        while self.n > 0 {\n            if first == 0 {\n                best = self.m;\n                first = 1;\n            } else if self.m < best {\n                best = self.m;\n            }\n            self.n -= 1;\n        }\n    }",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self) {\n        let mut first: i16 = 0;\n        let mut best: i16;\n        while self.n > 0 {\n            if first == 0 {\n                best = self.m;\n                first = 1;\n            } else if self.m < best {\n                best = self.m;\n            }\n            self.n -= 1;\n        }\n    }",
         ),
         (
             "bhav_labelled_break_skips_write",
@@ -283,7 +283,7 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
         ),
         (
             "bhav_set_to_next_uninit",
-            "    #[bhav(id = 4300)]\n    fn f(&mut self, lot: &Lot) {\n        let cur: ObjectId;\n        while SetToNext::all().step(&mut cur) { self.m += 1; }\n    }",
+            "    #[bhav(id = 4300)]\n    fn f(&mut self, lot: &Lot) {\n        let mut cur: ObjectId;\n        while SetToNext::all().step(&mut cur) { self.m += 1; }\n    }",
         ),
         (
             "bhav_inc_lt_uninit",
@@ -376,7 +376,7 @@ fn hard_definite_initialization_enforced_across_all_bodies_and_patterns() {
         if Rel::from_me().try_get(&mut tv) {
             self.n = tv;
         }
-        let ev: i16;
+        let mut ev: i16;
         while !Anim::new(1).step(&mut ev) {
             self.n = ev;
         }
@@ -617,7 +617,7 @@ fn separate_let_init_lint_and_autofix_fold_cleanly_with_same_bytes() {
         b = 2;
         #[slot(3)] let c: i16;
         c = c + 1;
-        #[slot(4)] let d: i16;
+        #[slot(4)] let mut d: i16;
         d += 1;
         self.m = b + c + d;
     }"#,

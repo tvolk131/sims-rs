@@ -1347,6 +1347,14 @@ struct TreeLowerer<'a> {
     /// Some call staged its arguments in place ([`TreeLowerer::emit_temp_moves`]): its nodes
     /// differ from the copying form's.
     staged_in_place: bool,
+    /// The statement whose call [`TreeLowerer::distribute_const_branch`] is trying as written
+    /// (a discarded build), which it does not distribute again.
+    const_branch_trial: Option<Span>,
+    /// How many more calls the tree may put in the arms of their constant arguments
+    /// ([`TreeLowerer::distribute_const_branch`]), shared by every copy of the lowerer: a
+    /// failing build that distributes at each level of nested helpers would otherwise try
+    /// both forms at each.
+    branch_budget: std::rc::Rc<std::cell::Cell<u32>>,
     /// The tree has an explicit `kind` (an indexed tree is entered at a numbered node), so its
     /// calls stage in the copying form.
     fixed_entry: bool,

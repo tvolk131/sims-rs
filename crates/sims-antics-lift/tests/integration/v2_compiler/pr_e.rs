@@ -469,7 +469,7 @@ impl Object for ArgProbe {
         let v = 3;
         let w = 4;
         self.a = add(v, w);
-        let k = 5;
+        let mut k = 5;
         bump(k, &mut k);
         self.b = k;
     }
@@ -498,7 +498,7 @@ impl ArgProbe {
     assert_same_tree(
         src,
         &src.replace(
-            "self.a = add(v, w);\n        let k = 5;\n        bump(k, &mut k);",
+            "self.a = add(v, w);\n        let mut k = 5;\n        bump(k, &mut k);",
             "let mut r: i16 = v;\n        r += w;\n        self.a = r;\n        let mut k = 5;\n        r = k;\n        k += r;",
         ),
         4096,

@@ -320,7 +320,6 @@ pub const PREFER_VOID_FN: &str = "prefer_void_fn";
 pub const PREFER_POSITIONAL_PARAM: &str = "prefer_positional_param";
 /// The lift's v3 explicit capability contexts (proposed only in the lift's own mode).
 pub const EXPLICIT_CONTEXTS: &str = "explicit_contexts";
-pub const MISSING_MUT: &str = "missing_mut";
 pub const NEEDLESS_MUT: &str = "needless_mut";
 pub const PREFER_RANDOM_VALUE: &str = "prefer_random_value";
 pub const MANUAL_RANGE_LOOP: &str = "manual_range_loop";
@@ -410,12 +409,12 @@ pub const LIFT_SPELLING_RULES: &[&str] = &[
 ];
 
 /// Whether a finding of `rule` refuses a lift's rewrite that brings it out: every rule but the
-/// advisory ones ([`is_advisory_rule`]) and the `mut` of a `let` ([`MISSING_MUT`],
-/// [`NEEDLESS_MUT`]), which the lift's last pass settles for whatever the rewrites leave (an
-/// unpinned `let` written through `&mut` takes its `mut` there).
+/// advisory ones ([`is_advisory_rule`]) and a `let`'s needless `mut` ([`NEEDLESS_MUT`]), which
+/// the lift's last pass settles for whatever the rewrites leave (a rewrite keeps a `mut` the
+/// compiler may need, and the pass drops the ones it does not).
 #[must_use]
 pub fn gates_lift_rewrites(rule: &str) -> bool {
-    !is_advisory_rule(rule) && !matches!(rule, MISSING_MUT | NEEDLESS_MUT)
+    !is_advisory_rule(rule) && rule != NEEDLESS_MUT
 }
 
 /// Every rule `lint` knows.
@@ -551,10 +550,6 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         UNREAD_ANIM_EVENT,
         "`let ev: i16;` only an `Anim` writes events to, instead of `.ignore_events()`",
-    ),
-    warn(
-        MISSING_MUT,
-        "a `let` without `mut` whose binding is written after it may hold a value",
     ),
     warn(
         NEEDLESS_MUT,

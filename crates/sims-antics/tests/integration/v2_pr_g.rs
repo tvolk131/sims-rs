@@ -165,7 +165,7 @@ fn n2_entry_save_only_when_the_entry_stack_object_is_read_after_a_move() {
         "n2_unread.antics",
         &tree(
             "if g::probe() { return false; } \
-             let count = 0; \
+             let mut count = 0; \
              for p in lot.sims() { if p.kind < 2 { count += 1; } } \
              if count > 2 { return true; } \
              return false;",
@@ -262,7 +262,7 @@ fn tier2_primitives_lower_to_their_opcodes() {
     #[bhav(id = 4210, label = "Prims", args = 1)]
     fn prims(&mut self, sim: &mut Sim, value: i16) -> bool {
         let other = 0;
-        let score = 0;
+        let mut score = 0;
         ChangeSuit::remove(2, 1).run();
         burn(1, 1);
         look_towards(2);

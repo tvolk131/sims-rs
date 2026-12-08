@@ -26,7 +26,7 @@ fn pr_e_review_fixes_lower_soundly() {
 
     #[bhav(id = 4401, label = "Sprite Ref")]
     fn sprite_ref(&mut self, sim: &mut Sim) {
-        let i = self.k;
+        let mut i = self.k;
         bump(&mut self.sprite_flags[i], &mut i);
         self.n = i;
     }
@@ -59,7 +59,7 @@ fn pr_e_review_fixes_lower_soundly() {
     assert_same_tree(
         src,
         &src.replace(
-            "let i = self.k;\n        bump(&mut self.sprite_flags[i], &mut i);",
+            "let mut i = self.k;\n        bump(&mut self.sprite_flags[i], &mut i);",
             "let i: i16;\n        let r = self.k;\n        i = 0;\n        self.sprite_flags[r] = 1;",
         ),
         4401,

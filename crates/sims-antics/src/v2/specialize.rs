@@ -538,7 +538,7 @@ fn root_ident(e: &V2Expr) -> Option<&str> {
 
 /// A statement that may change `name`: a declaration of it, an assignment to it, `&mut name`,
 /// or `name` passed bare to any call (builtins write out-operands this way).
-fn find_write(stmts: &[V2Stmt], name: &str) -> Option<Span> {
+pub(crate) fn find_write(stmts: &[V2Stmt], name: &str) -> Option<Span> {
     if let Some(span) = find_binding_of(stmts, name) {
         return Some(span);
     }
@@ -829,7 +829,7 @@ fn subst_expr(e: &mut V2Expr, pairs: &[(String, V2Expr)]) -> Result<()> {
 // ---------------------------------------------------------------------------------------------
 
 /// `f(.., key: match s { P => v, .. }, ..);` → `match s { P => f(.., key: v, ..); .. }` when
-/// every arm of the first such operand is a compile-time operand, and neither its tests nor the
+/// it is the statement's only `match` / `if` operand, every arm of it is a compile-time operand, and neither its tests nor the
 /// other operands make calls or borrow (so testing first does not reorder anything observable:
 /// a test that wrote a cell would run before an earlier operand reads it). `args` are the statement's
 /// call arguments; `rebuild` makes the statement again from rewritten arguments. `None` when no
@@ -840,6 +840,15 @@ pub(crate) fn split_inline_operand(
     rebuild: &dyn Fn(Vec<CallArg>) -> V2Stmt,
 ) -> Option<V2Stmt> {
     let at = args.iter().position(|a| inline_selector(&a.value))?;
+    // Two `match` / `if` operands are not split into a nest of arms: the lowering's
+    // `distribute_const_branch` refuses them where the call does not build as written.
+    let branches = args
+        .iter()
+        .filter(|a| matches!(a.value, V2Expr::Match { .. } | V2Expr::If { .. }))
+        .count();
+    if branches > 1 {
+        return None;
+    }
     let others_pure = args.iter().enumerate().all(|(i, a)| {
         i == at
             || match &a.value {

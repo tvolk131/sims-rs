@@ -202,7 +202,7 @@ fn ignored_local_bytes_reserve_no_frame_word() {
         "Plain",
         r#"    #[bhav(id = 4300)]
     fn a(&mut self, sim: &mut Sim, lot: &mut Lot) -> bool {
-        let n = sim.person[3];
+        let mut n = sim.person[3];
         if !CreateObject::new(0x7F40_0901).at(off_lot).flags(1).spawn_into_stack() {
             return false;
         }
@@ -215,7 +215,7 @@ fn ignored_local_bytes_reserve_no_frame_word() {
     fn b(&mut self, sim: &mut Sim) {
         let who: i16;
         who = sim.person[4];
-        let n = sim.person[3];
+        let mut n = sim.person[3];
         Rel::between(stack_obj, who).get(&mut n);
         stack_obj.attr[0] = n;
     }"#,
@@ -501,7 +501,7 @@ fn an_out_operand_keeps_the_old_value_on_the_exit_it_does_not_write() {
         "Plain",
         r#"    #[bhav]
     fn a(&mut self, sim: &mut Sim) {
-        let ev: i16 = 7;
+        let mut ev: i16 = 7;
         temp[0] = 1;
         while !Anim::new(0).step(&mut ev) {}
         sim.person[3] = ev;
@@ -743,7 +743,7 @@ fn a_tree_that_may_read_global_34_keeps_stores_out_operands_kill() {
         "Plain",
         r#"    #[bhav]
     fn a(&mut self, world: &World) {
-        let n: i16 = 7;
+        let mut n: i16 = 7;
         if 0 == global[34] {
             temp[2] = 1;
         }
@@ -801,7 +801,7 @@ fn only_a_raw_expression_or_ui_effect_naming_global_34_reads_it() {
             &format!(
                 r#"    #[bhav]
     fn a(&mut self, world: &World) {{
-        let n: i16 = 7;
+        let mut n: i16 = 7;
         if 0 == global[5] {{
             temp[2] = 1;
         }}
@@ -859,7 +859,7 @@ fn a_bottom_frame_that_reads_a_local_first_keeps_main_rules() {
         let a: i16 = 7;
         #[slot(1)] let incoming: i16;
         temp[2] = 1;
-        let n = a;
+        let mut n = a;
         temp[3] = 1;
         random(&mut n, 1);
         {use_line}
@@ -920,7 +920,7 @@ fn declaration_groups_never_overflow_the_largest_frame() {
     );
     for i in 0..16 {
         src.push_str(&format!(
-            "    fn h{i}() {{ let n{i}: i16 = me.attr[0]; random(&mut n{i}, 4); temp[0] = n{i}; }}\n"
+            "    fn h{i}() {{ let mut n{i}: i16 = me.attr[0]; random(&mut n{i}, 4); temp[0] = n{i}; }}\n"
         ));
     }
     src.push_str("    #[bhav] fn a(&mut self) -> bool {\n");
@@ -1091,7 +1091,7 @@ fn push_interaction_pins_only_where_main_pins() {
     assert!(a.contains("local[0] := stack_obj;"), "pinned:\n{a}");
     // An initialized local is defined before the draw, so main pins with a BCON range too, on
     // the body its own rules give (which keep the initializer the draw overwrites).
-    let initialized = members("Limits.draw", "").replace("let n: i16;", "let n: i16 = 7;");
+    let initialized = members("Limits.draw", "").replace("let n: i16;", "let mut n: i16 = 7;");
     let air = expand("pin_initialized.antics", &obj("Plain", &initialized));
     let a = tree(&air, "a");
     assert!(a.contains("local[0] := stack_obj;"), "pinned:\n{a}");
@@ -1154,7 +1154,7 @@ impl RoundThree {
     }
 
     fn second() {
-        let event: i16 = temp[6];
+        let mut event: i16 = temp[6];
         temp[5] = 0;
         random(&mut event, 4);
         temp[2] = event;
@@ -1189,7 +1189,7 @@ fn a_format_limited_frame_shares_out_operand_locals_as_main() {
     let helpers: String = (0..5)
         .map(|i| {
             format!(
-                "    fn h{i}() {{\n        let n{i}: i16 = me.attr[0];\n        random(&mut n{i}, 4);\n        temp[{i}] = n{i};\n    }}\n"
+                "    fn h{i}() {{\n        let mut n{i}: i16 = me.attr[0];\n        random(&mut n{i}, 4);\n        temp[{i}] = n{i};\n    }}\n"
             )
         })
         .collect();

@@ -185,8 +185,8 @@ mod wall_placement {
         // A local inferred from it is the lenient type, and still takes numbers.
         same_iff(
             "local",
-            "let w = self.wall_placement; let v: i16 = w; w.set(WallPlacement::NoCorner); self.n = w + v;",
-            "let w = self.data[13]; let v: i16 = w; w.set_bit(5); self.n = w + v;",
+            "let mut w = self.wall_placement; let v: i16 = w; w.set(WallPlacement::NoCorner); self.n = w + v;",
+            "let mut w = self.data[13]; let v: i16 = w; w.set_bit(5); self.n = w + v;",
         );
     }
 
@@ -337,7 +337,10 @@ mod former_i16_uses {
 
     #[test]
     fn compound_operators() {
-        same_as_untyped("compound", "let w = W; w += 3; w -= self.n; self.n = w;");
+        same_as_untyped(
+            "compound",
+            "let mut w = W; w += 3; w -= self.n; self.n = w;",
+        );
         same_as_untyped("compound on the word", "W += W; W *= 2; W -= self.n;");
     }
 
@@ -381,17 +384,17 @@ mod former_i16_uses {
     #[test]
     fn mut_i16_parameters_and_builtins() {
         same_as_untyped("&mut field", "bump(&mut W);");
-        same_as_untyped("&mut local", "let w = W; bump(&mut w); self.n = w;");
+        same_as_untyped("&mut local", "let mut w = W; bump(&mut w); self.n = w;");
         same_as_untyped("sprite value", "set_dynamic_sprite(2, W);");
         same_as_untyped(
             "cursor local",
-            "let w = W; SetToNext::person().step(&mut w);",
+            "let mut w = W; SetToNext::person().step(&mut w);",
         );
         same_as_untyped("helper argument", "self.n = pass(W);");
         same_as_untyped("relationship cell", "Rel::from_me().get(&mut W);");
         same_as_untyped(
             "relationship local",
-            "let w = W; Rel::from_me().get(&mut w); self.n = w;",
+            "let mut w = W; Rel::from_me().get(&mut w); self.n = w;",
         );
     }
 

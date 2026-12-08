@@ -175,11 +175,14 @@ impl Model {
     }
 
     /// The final `text` with each `let` saying `mut` exactly when its binding is written after
-    /// it may hold a value (`missing_mut`, `needless_mut`). The compiler gives a `let` the same
-    /// frame word either way, so every fix builds `recompiled`'s bytes, which the build here
-    /// confirms. It runs after every pass that moves statements or writes a `let`.
+    /// it may hold a value: the compiler's mutability rule first adds each `mut` it asks for
+    /// ([`with_needed_mut`]), then `needless_mut` drops each one it does not. The compiler
+    /// gives a `let` the same frame word either way, so every fix builds `recompiled`'s bytes,
+    /// which the build here confirms. It runs after every pass that moves statements or writes
+    /// a `let`.
     pub(super) fn mut_bindings(&self, text: String, recompiled: &RecompiledFile) -> String {
-        use sims_antics_lint::{MISSING_MUT, NEEDLESS_MUT};
+        use sims_antics_lint::NEEDLESS_MUT;
+        let text = with_needed_mut(&text).unwrap_or(text);
         self.apply_verified_lint_fixes(
             text,
             recompiled,
@@ -187,7 +190,7 @@ impl Model {
                 sims_antics_lint::lint_v2_ast_only(t, "decompiled.antics")
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|d| matches!(d.rule, MISSING_MUT | NEEDLESS_MUT))
+                    .filter(|d| d.rule == NEEDLESS_MUT)
                     .collect()
             },
             2,
@@ -1224,4 +1227,67 @@ pub(super) fn raw_blocks_naming_local(text: &str) -> usize {
             .filter(|t| matches!(&t.kind, TokenKind::RawBlock(body) if body.contains("local[")))
             .count()
     })
+}
+
+/// `text` with `mut` on each `let` the compiler's mutability rule asks it of
+/// (`sims_antics::v2::analysis::file_mutability_violations`): `None` when it asks for none, or
+/// when the text does not parse. Adding `mut` changes no built byte, so a candidate the lift
+/// writes builds where it would without the rule.
+pub(super) fn with_needed_mut(text: &str) -> Option<String> {
+    let file = sims_antics::v2::parser::parse_v2_file(text).ok()?;
+    let found = sims_antics::v2::analysis::file_mutability_violations(&file);
+    if found.is_empty() {
+        return None;
+    }
+    // Each token with its byte range (a span's column is no byte offset).
+    let (tokens, ranges): (Vec<_>, Vec<_>) = sims_antics::v2::lexer::tokenize_byte_ranges(text)
+        .ok()?
+        .into_iter()
+        .unzip();
+    let mut inserts = std::collections::BTreeSet::new();
+    for v in found {
+        let Some(first) = tokens.iter().position(|t| t.span == v.let_span) else {
+            continue;
+        };
+        // A pinned `let` starts at its attributes: `#[slot(0)] let x: i16;`.
+        let Some(kw) = tokens[first..].iter().position(
+            |t| matches!(&t.kind, sims_antics::v2::lexer::TokenKind::Ident(w) if w == "let"),
+        ) else {
+            continue;
+        };
+        let Some(name) = tokens.get(first + kw + 1) else {
+            continue;
+        };
+        if !matches!(&name.kind, sims_antics::v2::lexer::TokenKind::Ident(w) if *w == v.name) {
+            continue;
+        }
+        let at = ranges[first + kw + 1].start;
+        if text[at..].starts_with(&v.name) {
+            inserts.insert(at);
+        }
+    }
+    if inserts.is_empty() {
+        return None;
+    }
+    let mut out = text.to_owned();
+    for at in inserts.into_iter().rev() {
+        out.insert_str(at, "mut ");
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_needed_mut;
+
+    #[test]
+    fn needed_mut_lands_on_the_name_after_a_multibyte_comment() {
+        // The comment's bytes count in a span's column: `mut` goes by byte range.
+        let text = "#[derive(Default)]\nstruct A { a: i16 }\nimpl Object for A {\n    const NAME: &str = \"A\";\n    const GUID: u32 = 0x7E00_6F30;\n}\nimpl A {\n    #[bhav(id = 4096)]\n    fn f(&mut self) -> bool {\n        /* \u{161}\u{161} */ let x = 1; x = 2; self.a = x;\n        true\n    }\n}\n";
+        let out = with_needed_mut(text).expect("x needs mut");
+        assert!(
+            out.contains("/* \u{161}\u{161} */ let mut x = 1; x = 2;"),
+            "{out}"
+        );
+    }
 }

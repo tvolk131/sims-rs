@@ -712,7 +712,7 @@ fn round1_review_p1_and_p2_regressions() {
     let src_p2_4 = wrap_tree(
         r#"#[interaction("Roll")] fn roll(&mut self, sim: &mut Sim)"#,
         r#"
-        #[slot(0)] let dst: i16 = 0;
+        #[slot(0)] let mut dst: i16 = 0;
         random(&mut temp[0], 5);
         dst = temp[0];
         temp[0] = 0;
@@ -943,7 +943,7 @@ fn round2_review_p1_and_p2_regressions() {
         r#"
     #[bhav(id = 4096)]
     fn probe(&mut self, sim: &mut Sim) {
-        let x: i16 = 0;
+        let mut x: i16 = 0;
         let ok: bool = random(&mut x, 5);
         if ok {
             self.n = x;

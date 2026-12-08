@@ -117,7 +117,7 @@ mod lowering {
         );
         // One Expression node with a cell target.
         expect_err(
-            &tree("let x = 1;\n        #[pad4(1)] x = 2;\n        self.n = x;"),
+            &tree("let mut x = 1;\n        #[pad4(1)] x = 2;\n        self.n = x;"),
             "takes a cell target",
         );
         expect_err(

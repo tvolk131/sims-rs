@@ -75,7 +75,7 @@ fn out_operand_writes_do_not_keep_the_entry_save() {
         &obj(r#"    #[bhav]
     fn t(&mut self, sim: &mut Sim) {
         let a: i16;
-        let ev: i16;
+        let mut ev: i16;
         random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
@@ -120,7 +120,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
         &obj(r#"    #[bhav]
     fn t(&mut self, sim: &mut Sim) {
         let a: i16;
-        #[slot(2)] let ev: i16;
+        #[slot(2)] let mut ev: i16;
         random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
@@ -142,7 +142,7 @@ fn a_read_of_an_unwritten_out_operand_keeps_the_entry_save() {
     #[bhav]
     fn v(&mut self, sim: &mut Sim) {
         let a: i16;
-        #[slot(2)] let ev: i16;
+        #[slot(2)] let mut ev: i16;
         random(&mut a, 10);
         stack_obj = sim.container;
         stack_obj.attr[0] = a;
@@ -299,7 +299,7 @@ fn relationship_reads_store_into_their_local() {
         "rel_write.antics",
         &obj(r#"    #[bhav]
     fn t(&mut self, sim: &mut Sim) {
-        let score = 3;
+        let mut score = 3;
         Rel::from_me().get(&mut score);
         self.n = score;
     }"#),
@@ -602,7 +602,7 @@ fn bhav_locals(name: &str, src: &str, id: u16) -> u16 {
 fn slot_lets_pin_their_word_and_pack_the_rest() {
     let src = obj(r#"    #[bhav]
     fn t(&mut self, sim: &mut Sim) {
-        #[slot(3)] let ev: i16;
+        #[slot(3)] let mut ev: i16;
         let a = sim.attr[2];
         let b = sim.attr[3] + a;
         while !Anim::new(1).step(&mut ev) {

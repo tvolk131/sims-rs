@@ -81,7 +81,7 @@ impl Bench {
 fn wave6d1_syntax_formats_and_lints_clean() {
     compile_bytes(SRC);
     check_fmt_and_lint("wave6d1.antics", SRC);
-    for rule in ["unused_decl", "needless_mut", "missing_mut"] {
+    for rule in ["unused_decl", "needless_mut"] {
         none(SRC, rule);
     }
 }

@@ -84,6 +84,14 @@ pub(crate) fn tokenize_at(source: &str, start_line: usize, start_col: usize) -> 
     tokenize_inner(source, start_line, start_col, None)
 }
 
+/// Tokenizes `source`, pairing each token with its exact byte range in it (a span's column
+/// counts a comment's bytes but a string's characters, so it is no byte offset).
+pub fn tokenize_byte_ranges(source: &str) -> Result<Vec<(Token, std::ops::Range<usize>)>> {
+    let mut ranges = Vec::new();
+    let tokens = tokenize_with_ranges(source, &mut ranges)?;
+    Ok(tokens.into_iter().zip(ranges).collect())
+}
+
 /// Tokenizes while also recording each token's exact byte range, excluding trivia.
 pub(super) fn tokenize_with_ranges(
     source: &str,

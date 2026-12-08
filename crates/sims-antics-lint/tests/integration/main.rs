@@ -37,4 +37,5 @@ mod v3_2_wave6c_types2_lint;
 mod v3_2_wave6d1_lint;
 mod v3_2_wave6d2b_prep_lint;
 mod v3_2_wave6e1_lint;
+mod v3_2_wave6f1_lint;
 mod v3_stage1_contexts_and_range_match;

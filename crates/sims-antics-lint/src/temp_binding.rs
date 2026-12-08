@@ -16,10 +16,11 @@
 //! the register (a name only stored would never be read), up to the next store of the
 //! register that does not read it, cut back (to an earlier such statement) until the
 //! compiler's own check of the binding ([`check_binding`]) accepts it: no read after a call or
-//! raw block that may have written the register, and so on. `mut` is what `missing_mut` /
-//! `needless_mut` ask. A statement that does not start its line, a name the file already uses,
-//! and a `temp[k]` not spelled `temp[k]` are left alone. A declaration or a call's words over
-//! the statements of a store's binding wait for the next pass, which names the store first.
+//! raw block that may have written the register, and so on. `mut` is what the compiler's
+//! mutability rule asks (`needless_mut`'s `needs_mut`). A statement that does not start its
+//! line, a name the file already uses, and a `temp[k]` not spelled `temp[k]` are left alone. A
+//! declaration or a call's words over the statements of a store's binding wait for the next
+//! pass, which names the store first.
 //!
 //! [`temp_places`] tells the other lints where a name is its register.
 
@@ -472,7 +473,7 @@ impl FileLinter<'_> {
                 init: value.clone(),
                 slot: None,
                 temp: Some(p.k),
-                mut_handle: false,
+                is_mut: false,
             };
         }
         let mut decls: Vec<&Plan> = plans.iter().filter(|p| !p.init).collect();
@@ -487,6 +488,7 @@ impl FileLinter<'_> {
                     slot: None,
                     param: None,
                     temp: Some(p.k),
+                    is_mut: false,
                 },
             );
         }

@@ -533,7 +533,7 @@ fn a_named_std_rel_import_wins_over_a_user_glob_for_lint_too() {
     let probe = object(
         "use std::rel::try_daily;\nuse crate::common::helpers::*;\n\n",
         &sim_tree(
-            "        let mut x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n",
+            "        let x: i16;\n        if try_daily(&mut x) {\n            self.n = x;\n        }\n",
         ),
     );
     std::fs::write(dir.join("objects/probe.antics"), probe).expect("probe");
@@ -661,7 +661,7 @@ fn std_rel_try_names_are_judged_in_each_bodys_scope() {
     // Set and passed to the template's helper, which reads it: not unused.
     std::fs::write(
         dir.join("objects/probe.antics"),
-        probe("        let x: i16 = 1;\n        let _ = try_daily(&mut x);\n"),
+        probe("        let mut x: i16 = 1;\n        let _ = try_daily(&mut x);\n"),
     )
     .expect("probe");
     let (ok, text) = run(&["check"]);

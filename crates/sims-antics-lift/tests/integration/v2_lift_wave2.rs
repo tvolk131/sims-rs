@@ -272,7 +272,7 @@ fn set_to_next_into_a_local_declares_the_local() {
         has(
             &lifted,
             &[
-                "#[slot(0)] let mut slot_0: i16;",
+                "#[slot(0)] let slot_0: i16;",
                 "SetToNext::person().step(&mut slot_0)",
             ],
         );

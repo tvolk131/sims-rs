@@ -226,7 +226,7 @@ fn a_mixed_call_cycle_and_its_callee_keep_their_operands_contexts() {
 fn a_tree_that_steps_the_cursor_keeps_its_lot_loop_on_the_cursor() {
     lifts_to(
         &object(
-            "    #[bhav(id = 4300, locals = 1)]\n    fn count(&mut self, lot: &Lot) {\n        let n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        SetToNext::part().step(&mut stack_obj);\n        self.mood = n;\n    }\n",
+            "    #[bhav(id = 4300, locals = 1)]\n    fn count(&mut self, lot: &Lot) {\n        let mut n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        SetToNext::part().step(&mut stack_obj);\n        self.mood = n;\n    }\n",
         ),
         // The step loop is the cursor walk (Wave 3B), not `lot.objects()`.
         &[
@@ -243,7 +243,7 @@ fn a_tree_that_steps_the_cursor_keeps_its_lot_loop_on_the_cursor() {
 fn a_tree_that_keeps_the_cursor_counts_with_a_for_loop() {
     lifts_to(
         &object(
-            "    #[bhav(id = 4300, locals = 1, label = \"make_new_character( find_best_object(\")]\n    fn count(&mut self, lot: &Lot) {\n        let n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        self.mood = n;\n    }\n",
+            "    #[bhav(id = 4300, locals = 1, label = \"make_new_character( find_best_object(\")]\n    fn count(&mut self, lot: &Lot) {\n        let mut n: i16;\n        n = 0;\n        stack_obj = 0;\n        while SetToNext::all().step(&mut stack_obj) {\n            if stack_obj.room == 0 {\n                n += 1;\n            }\n        }\n        self.mood = n;\n    }\n",
         ),
         &["lot.objects()"],
         &["while SetToNext::all()"],

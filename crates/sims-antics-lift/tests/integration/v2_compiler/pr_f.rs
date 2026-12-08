@@ -519,7 +519,7 @@ fn pr_f_negative_diagnostics() {
     expect_err(
         "event_local_both.antics",
         &obj(
-            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let e = 0;\n        Anim::new(3).event_local(4).play(&mut e);\n    }",
+            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: &mut Sim) {\n        let mut e = 0;\n        Anim::new(3).event_local(4).play(&mut e);\n    }",
         ),
         "not both",
     );

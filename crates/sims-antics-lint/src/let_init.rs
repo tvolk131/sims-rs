@@ -116,6 +116,7 @@ impl FileLinter<'_> {
             slot,
             param: None,
             temp: None,
+            ..
         } = &list[i]
         else {
             return;
@@ -188,6 +189,7 @@ impl FileLinter<'_> {
                     slot,
                     param: None,
                     temp: None,
+                    ..
                 } => Some((span, name, ty, slot.is_some())),
                 _ => None,
             })

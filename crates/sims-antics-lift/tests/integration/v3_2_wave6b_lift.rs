@@ -51,7 +51,7 @@ fn a_pass_through_names_the_bindings_it_stages() {
     #[bhav(id = 4300)]
     fn check(&mut self, sim: &mut Sim) {
         #[temp(0)]
-        let roll = random(10);
+        let mut roll = random(10);
         if roll > 2 {
             roll += 1;
         }

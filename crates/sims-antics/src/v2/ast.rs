@@ -1173,11 +1173,12 @@ pub enum V2Stmt {
         /// `#[temp(N)] let ..`: the variable names `temp[N]` itself for the rest of its block
         /// (`temp_bindings` rewrites it to the register before lowering).
         temp: Option<u8>,
-        /// `let mut o: Object = E;`: a mutable cursor handle, which the body may assign
-        /// (`o = E;`) or step (`SetToNext::..step(&mut o)`) (`v2::cursor`). Only a handle's
-        /// `mut` is recorded: every other binding gets its frame word whether it says `mut` or
-        /// not, so its `mut` is the lint's (`missing_mut` / `needless_mut`).
-        mut_handle: bool,
+        /// `let mut ..`: the body may write the binding after it holds a value (assign it,
+        /// compound-assign it, pass it as `&mut`, or call a flag method that writes it), as
+        /// Rust asks (`analysis::mutability`). A cursor handle (`let mut o: Object = E;`) may
+        /// then be assigned (`o = E;`) or stepped (`SetToNext::..step(&mut o)`)
+        /// (`v2::cursor`). The compiler gives a binding the same frame word either way.
+        is_mut: bool,
     },
     LetSome {
         span: Span,
@@ -1330,6 +1331,11 @@ pub enum V2Stmt {
         /// `#[temp(N)] let [mut] name: i16;`: the name is `temp[N]` itself for the rest of its
         /// block, set by a later assignment; nothing is emitted.
         temp: Option<u8>,
+        /// `let mut name: T;`: the binding may be written after it holds a value (a second
+        /// assignment, a compound one, `&mut`); without it, one assignment on each path
+        /// initializes it (`analysis::mutability`). A `#[param(N)]` binding holds the
+        /// caller's argument, so any write needs `mut`.
+        is_mut: bool,
     },
 }
 
